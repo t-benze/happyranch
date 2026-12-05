@@ -8,6 +8,11 @@
  * Control bodies repeat the identical proof. Calls are sent once
  * (`replayOnUnauthorized: false`): an uncertain effect is reconciled with
  * Status on the ORIGINAL operation ID, never by blind re-send.
+ *
+ * `target` (optional, last argument) pins the call to the native target
+ * generation that owns the whole upload/send operation: a call made after a
+ * target switch is Not sent (`NotSentError`) instead of being repinned to the
+ * replacement target. Browser mode always pins `browser`.
  */
 import { request } from './client';
 import {
@@ -23,7 +28,7 @@ import {
 } from './threadFiles.generated';
 
 export type {
-  ThreadFileCapabilities, ThreadFileCapacityError, ThreadFileStatus, ThreadFileError,
+  ThreadFileCapabilities, ThreadFileCapacity, ThreadFileCapacityError, ThreadFileStatus, ThreadFileError,
   ThreadFileContentRefusal, ThreadFileComposeDestination, ThreadFileThreadDestination,
 } from './threadFiles.generated';
 
@@ -81,64 +86,69 @@ export interface BeginThreadFileInput {
 
 export function beginThreadFile(
   slug: string, operationId: string, input: BeginThreadFileInput,
-  control: ThreadFileControl = founderControl(), signal?: AbortSignal,
+  control: ThreadFileControl = founderControl(), signal?: AbortSignal, target?: string,
 ): Promise<ThreadFileStatus> {
   const body: ThreadFileBegin = { ...control, ...input };
   return request(routePath(threadFileRoutes.begin_thread_file, slug, operationId), {
-    method: 'PUT', body, signal, headers: proofHeaders(control), replayOnUnauthorized: false,
+    method: 'PUT', body, signal, headers: proofHeaders(control), replayOnUnauthorized: false, pinnedTarget: target,
   });
 }
 
 function putChunk(
   route: { path: string }, slug: string, operationId: string, index: number, chunk: Blob,
-  control: ThreadFileControl, signal?: AbortSignal,
+  control: ThreadFileControl, signal?: AbortSignal, target?: string,
 ): Promise<ThreadFileStatus> {
   return request(routePath(route, slug, operationId, index), {
     method: 'PUT', rawBody: chunk, signal, headers: proofHeaders(control), replayOnUnauthorized: false,
+    pinnedTarget: target,
   });
 }
 
 export const checkThreadFileChunk = (
   slug: string, operationId: string, index: number, chunk: Blob,
-  control: ThreadFileControl = founderControl(), signal?: AbortSignal,
+  control: ThreadFileControl = founderControl(), signal?: AbortSignal, target?: string,
 ): Promise<ThreadFileStatus> =>
-  putChunk(threadFileRoutes.check_thread_file, slug, operationId, index, chunk, control, signal);
+  putChunk(threadFileRoutes.check_thread_file, slug, operationId, index, chunk, control, signal, target);
 
 export const storeThreadFileChunk = (
   slug: string, operationId: string, index: number, chunk: Blob,
-  control: ThreadFileControl = founderControl(), signal?: AbortSignal,
+  control: ThreadFileControl = founderControl(), signal?: AbortSignal, target?: string,
 ): Promise<ThreadFileStatus> =>
-  putChunk(threadFileRoutes.store_thread_file, slug, operationId, index, chunk, control, signal);
+  putChunk(threadFileRoutes.store_thread_file, slug, operationId, index, chunk, control, signal, target);
 
 export function checkedThreadFile(
   slug: string, operationId: string, endCheck: { byte_count: number; sha256: string },
-  control: ThreadFileControl = founderControl(), signal?: AbortSignal,
+  control: ThreadFileControl = founderControl(), signal?: AbortSignal, target?: string,
 ): Promise<ThreadFileStatus> {
   const body: ThreadFileEndCheck = { ...control, ...endCheck };
   return request(routePath(threadFileRoutes.checked_thread_file, slug, operationId), {
-    method: 'POST', body, signal, headers: proofHeaders(control), replayOnUnauthorized: false,
+    method: 'POST', body, signal, headers: proofHeaders(control), replayOnUnauthorized: false, pinnedTarget: target,
   });
 }
 
 function controlPost(
   route: { path: string }, slug: string, operationId: string,
-  control: ThreadFileControl, signal?: AbortSignal,
+  control: ThreadFileControl, signal?: AbortSignal, target?: string,
 ): Promise<ThreadFileStatus> {
   return request(routePath(route, slug, operationId), {
     method: 'POST', body: control, signal, headers: proofHeaders(control), replayOnUnauthorized: false,
+    pinnedTarget: target,
   });
 }
 
 export const finalizeThreadFile = (
   slug: string, operationId: string, control: ThreadFileControl = founderControl(), signal?: AbortSignal,
-): Promise<ThreadFileStatus> => controlPost(threadFileRoutes.finalize_thread_file, slug, operationId, control, signal);
+  target?: string,
+): Promise<ThreadFileStatus> => controlPost(threadFileRoutes.finalize_thread_file, slug, operationId, control, signal, target);
 
 /** Read-only stored Status (no mutation). Use for every "Check status". */
 export const getThreadFileStatus = (
   slug: string, operationId: string, control: ThreadFileControl = founderControl(), signal?: AbortSignal,
-): Promise<ThreadFileStatus> => controlPost(threadFileRoutes.status_thread_file, slug, operationId, control, signal);
+  target?: string,
+): Promise<ThreadFileStatus> => controlPost(threadFileRoutes.status_thread_file, slug, operationId, control, signal, target);
 
 /** 200 terminal Status, or 202 `cancelling` while an owned worker drains. */
 export const cancelThreadFile = (
   slug: string, operationId: string, control: ThreadFileControl = founderControl(), signal?: AbortSignal,
-): Promise<ThreadFileStatus> => controlPost(threadFileRoutes.cancel_thread_file, slug, operationId, control, signal);
+  target?: string,
+): Promise<ThreadFileStatus> => controlPost(threadFileRoutes.cancel_thread_file, slug, operationId, control, signal, target);

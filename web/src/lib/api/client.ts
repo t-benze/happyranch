@@ -47,6 +47,13 @@ export interface RequestOptions {
    */
   replayOnUnauthorized?: boolean;
   /**
+   * Pin a non-GET to a generation captured earlier for a multi-request logical
+   * operation (THR-413 P8 upload/send custody). A changed generation is Not
+   * sent (`NotSentError`); it is never repinned to the replacement target.
+   * Unset keeps the per-request pin.
+   */
+  pinnedTarget?: string;
+  /**
    * Raw binary body (THR-413 P8 upload chunks). Sent verbatim as
    * `application/octet-stream`; mutually exclusive with `body`.
    */
@@ -497,7 +504,9 @@ export async function request<T = unknown>(
   const read = (init.method ?? 'GET') === 'GET';
   // F1: one generation for the whole logical operation, pinned before the
   // bearer bootstrap and kept across the 401 re-send.
-  const pinned = await pinTarget(read);
+  const pinned = opts.pinnedTarget !== undefined && !read
+    ? await repinBeforeSend(opts.pinnedTarget, read)
+    : await pinTarget(read);
   let token: string;
   if (opts.auth) {
     // Scoped-token path: use the caller-supplied token (prepared under the pin).

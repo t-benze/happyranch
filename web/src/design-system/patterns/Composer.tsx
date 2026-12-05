@@ -125,8 +125,24 @@ export interface ComposerUploads {
   hasFiles: boolean;
   /** Send AND Enter blocked (preparing, unresolved, sending/checking). */
   sendBlocked: boolean;
-  /** Frozen send snapshot (U17/U19): attach and text edits disabled. */
+  /** Frozen send snapshot (U17/U19) or pending submission: attach and text edits disabled. */
   frozen: boolean;
+  /**
+   * Recovered-commit continuation (review F1): clear this thread's draft only
+   * if it still equals the submitted text. A new `seq` requests one check.
+   */
+  clearRequest?: { seq: number; threadKey: string; text: string } | null;
+}
+
+/**
+ * Clear a thread's persisted draft only if it still equals `text` (the
+ * submitted revision). Used when a send commits after its composer left.
+ */
+export function clearStoredThreadDraftIfUnchanged(orgSlug: string, threadId: string, text: string): void {
+  const key = `happyranch:draft:${orgSlug}:${threadId}`;
+  try {
+    if ((localStorage.getItem(key) ?? '') === text) localStorage.removeItem(key);
+  } catch { /* ignore */ }
 }
 
 interface ComposerProps {
@@ -226,6 +242,16 @@ export function Composer({
   const canSend = Boolean(draft.trim() || (uploads ? uploads.hasFiles : attachments.length))
     && !uploads?.sendBlocked;
   const frozen = Boolean(uploads?.frozen);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+  const clearRequest = uploads?.clearRequest ?? null;
+  const clearSeq = clearRequest?.seq ?? null;
+  useEffect(() => {
+    if (!clearRequest) return;
+    if (clearRequest.threadKey === `${orgSlug}:${threadId}` && draftRef.current === clearRequest.text) clearDraft();
+    // One check per request sequence.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [clearSeq]);
 
   // Synchronous in-flight latch — blocks a second same-tick submit (double
   // click, Enter+Send race) before the async `onSend` can set a re-render

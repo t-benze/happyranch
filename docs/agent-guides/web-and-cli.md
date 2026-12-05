@@ -272,8 +272,11 @@ Owners: `web/src/lib/api/threadFiles.ts` (route wrappers over the generated
 once, never a query parameter), `web/src/lib/sha256.ts` (incremental SHA-256 for the
 EndCheck), `web/src/shared/threads/threadUploadController.ts` (queue and send
 custody per composer instance) and `web/src/shared/threads/ThreadUploadQueue.tsx`
-(rows, capability gate hook). `request()` gained a `rawBody` option for
-`application/octet-stream` chunks.
+(rows, capability gate hook, unresolved-operations panel) and
+`web/src/shared/threads/unresolvedUploadCustody.ts` (page-level custody of detached
+uncertain work). `request()` gained a `rawBody` option for `application/octet-stream`
+chunks and a `pinnedTarget` option: a non-GET pinned to an earlier native target
+generation is Not sent after a target switch instead of being repinned.
 
 Behaviour:
 
@@ -281,28 +284,65 @@ Behaviour:
   check pass (hashing), `checked`, store pass, `finalize`. Progress is
   server-confirmed `check_bytes + store_bytes` over 2 × size, labelled Pass 1/2;
   finalize shows indeterminate *Checking file*. Only a `ready` Status enables Send.
-- `upload_busy` 429 is resent after 1 s (positive non-admission). Any other lost or
-  ambiguous response marks the row *unknown*; only **Check status** (POST status on
-  the original operation ID) is offered. Retry first confirms the original is
+- `upload_busy` 429 is resent after 1 s (positive non-admission), up to 30 times.
+  A definite refusal of Begin means nothing was admitted. A definite refusal of a
+  later chunk, `checked` or `finalize` (including exhausted 429 and closed 503
+  codes) is **not** terminal for the operation: the row reads Status on the
+  original ID, cancels it if still live and shows *failed* only once a terminal
+  answer is confirmed; otherwise it stays unresolved (*Couldn't confirm
+  cancellation*, Check status) and keeps Send and recipients locked. Any other lost
+  or ambiguous response marks the row *unknown*; only **Check status** (POST status
+  on the original operation ID) is offered. Retry first confirms the original is
   terminal (status, then cancel if still live) and then starts a new operation UUID
   at byte 0. Quota (U10), secret refusal (U12r), over-maximum (U08) and
-  large-uploads-disabled rows offer Remove only.
+  large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
+  with a message*, never as Ready.
+- Each composer instance is pinned to the native target generation captured when it
+  was created; every Begin/chunk/status/cancel/send-status call carries that pin.
+  After a target switch no further call reaches the replacement target, the row
+  stays unresolved for the original target, and the capability answer and Ready
+  refs are not reused (desktop behaviour is source-traced; desktop not run).
+- Status `capacity.warning` (at or above the configured warning bytes) shows
+  *Attachment storage is nearly full (used of limit bytes used)* above the queue,
+  separately from a row's 413 quota refusal.
 - Files over 1,000,000,000 bytes are listed under *Not added* with their exact size
   and never begin. A selection that would exceed five refs in total is refused as
   a whole; existing rows stay.
-- Send freezes one snapshot with one `send_id` (Send, Enter, attach and text edits
-  disabled). A definite 4xx keeps the draft and Ready rows; the next Send uses a
-  new `send_id` with the same operation IDs (no re-upload). A lost response shows
-  *Check message status* on the original `send_id`; `committed` clears only that
-  snapshot in the same instance; `not_started` allows Send again reusing the
-  **same** `send_id`, so a delayed original cannot create a second message.
+- Only a message with at least one Ready file uses `file_commit`/`send_id`. A
+  text-only message (no Ready rows) uses the existing legacy send path and gets no
+  send-ID recovery.
+- The draft is frozen from the first async boundary (naming preflight): text,
+  Subject, recipients, attach/remove and Ready-row selection are disabled until the
+  outcome is known. Send freezes one snapshot with one `send_id` and the complete
+  payload. A definite 4xx keeps the draft and Ready rows; the next Send uses a new
+  `send_id` with the same operation IDs (no re-upload). A lost response shows
+  *Check message status* on the original `send_id`. A `committed` answer, direct or
+  recovered, runs the same success path: the reply draft is cleared only if it
+  still equals the submitted text (in the mounted composer and the stored draft),
+  and the New thread dialog navigates to the thread and closes. `not_started`
+  keeps every control locked and offers **Send again**, which resends the
+  identical frozen payload under the **same** `send_id`; edited content is never
+  sent under that ID.
+- If capabilities turn true while a draft already holds small-file chips, that
+  draft keeps the small-file flow until it is sent or cleared; the queue takes over
+  only for a draft with no legacy selection, so a selection is never dropped.
 - New thread binds each row to the recipients resolved when it was selected.
   Recipients are locked while files are preparing or unresolved. If the resolved
-  audience differs at Send, Ready rows are released (cancel) and the user is asked
-  to choose the files again; uncertain uploads are never transplanted.
-- Closing the dialog or leaving the thread disposes the instance: the transfer is
-  aborted, live unsent operations are cancelled best-effort, and late results are
-  ignored, so they cannot clear a reopened or new draft.
+  audience differs at Send, Ready rows are released and the user is asked to choose
+  the files again; a row is removed only after its cancel is confirmed terminal, and
+  a lost or failed cancel keeps it unresolved and recipients locked. Uncertain
+  uploads are never transplanted.
+- Closing the dialog, leaving the thread or a native target switch disposes the
+  instance: the transfer is aborted and late results cannot clear a reopened or new
+  draft. Ready and in-progress rows not in a send are cancelled on their original
+  IDs. Anything not positively resolved (unknown/cancel-unknown uploads, a lost
+  cancel, an unknown or not-started send) moves with its original IDs to a separate
+  **Unresolved from an earlier draft** panel held above the composer (Threads page
+  reply area and the New thread dialog), keyed by original target generation, org
+  and thread (or `new`). It offers Check status / Cancel upload / Check message
+  status / Send again, and Dismiss only after resolution. While a detached send in
+  that scope is unresolved, Send is blocked there, so reopening cannot resubmit
+  the same content under fresh IDs.
 - Connector 502 `attachment_response_too_large` and 503 `attachment_reads_busy`
   on read/Download already map to localized viewer copy (P7/P9,
   `lib/attachmentPreview.ts`); P8 adds no other read surface.
@@ -321,8 +361,8 @@ Frontend acceptance mapping (states from the spec's *Web state mapping*):
 | U11 disk, U12t unavailable, U12r secret | `failureKindOf` | proxy-injected refusals: `U11-*.png`, `U12t-*.png`, `U12r-*.png` |
 | U13 cancelling, U15 cancel uncertain | `cancel`, `checkStatus` | `U13-cancelling.png`, `U15-cancel-unknown.png` |
 | U16 upload unknown | lost finalize response | `U16-upload-unknown.png`, `U16-check-status-ready.png` |
-| U17 sending, U20 sent | `beginSend`, `sendSettled` | `U17-sending.png`, `U20-sent.png` (1 request, 1 message) |
-| U18 send failed, retry without re-upload | `sendSettled` 4xx | `U18-send-failed.png` (0 store chunks on retry) |
+| U17 sending, U20 sent | `send`, `issue` | `U17-sending.png`, `U20-sent.png` (1 request, 1 message) |
+| U18 send failed, retry without re-upload | `issue` 4xx | `U18-send-failed.png` (0 store chunks on retry) |
 | U19 send unknown | `checkSendStatus` | `U19-send-unknown.png`, `U19-check-status-committed.png` |
 | Capability off | `useLargeUploadsEnabled` | `cap-off-small-file-chip.png`, `cap-off-after-send.png` |
 

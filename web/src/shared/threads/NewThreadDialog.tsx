@@ -27,7 +27,13 @@ import { classifyThreadError, renderThreadError, type ThreadErrorView } from '@/
 import type { AgentSummary } from '@/lib/api/types';
 import type { PendingAttachment } from '@/design-system/patterns/Composer';
 import type { ThreadAttachmentRef } from '@/lib/api/types';
-import { ThreadUploadQueue, useLargeUploadsEnabled, useThreadUploadController } from './ThreadUploadQueue';
+import {
+  ThreadUploadQueue,
+  UnresolvedUploadsPanel,
+  useCustodyBlocksSend,
+  useLargeUploadsEnabled,
+  useThreadUploadController,
+} from './ThreadUploadQueue';
 import { sameDestination, type UploadDestination } from './threadUploadController';
 
 interface Prefill {
@@ -100,11 +106,24 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
   // THR-413 P8: the large-upload queue replaces local chips only when the
   // server reports large uploads enabled with capacity configured. Each open
   // is a new composer instance; closing disposes it (late results ignored).
+  // Closing disposes it: anything uncertain moves to the unresolved custody
+  // (F2) and is shown again here and on the Threads page.
+  // F5: one flow per draft — the queue takes over only while this open's
+  // draft has no legacy selection; otherwise the legacy flow is kept.
   const [openCount, setOpenCount] = useState(0);
   const largeUploads = useLargeUploadsEnabled(slug);
+  const [queueOpen, setQueueOpen] = useState<number | null>(null);
+  useEffect(() => {
+    if (!open || largeUploads !== true) {
+      setQueueOpen(null);
+      return;
+    }
+    if (pendingAttachments.length === 0 && !uploading) setQueueOpen(openCount);
+  }, [open, largeUploads, pendingAttachments.length, uploading, openCount]);
   const { controller: uploadController, state: uploadState } = useThreadUploadController(
-    slug, `new:${slug ?? ''}:${openCount}`, open && largeUploads === true,
+    slug, `new:${slug ?? ''}:${openCount}`, 'new', open && largeUploads === true && queueOpen === openCount,
   );
+  const custodyBlocksSend = useCustodyBlocksSend(slug, 'new');
   const [uploadNotice, setUploadNotice] = useState<'reselect' | null>(null);
 
   const idBase = useId();
@@ -164,40 +183,62 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
       return;
     }
     const capturedSlug = slug;
-    if (uploadController) {
+    // F7: only a message with Ready files uses file_commit/send_id custody;
+    // a text-only message keeps the existing legacy path below.
+    if (uploadController && uploadController.readyRows().length > 0) {
       const controller = uploadController;
+      // F4: freeze every submitted field (subject/recipients/body/Ready rows)
+      // from the first async boundary.
+      if (custodyBlocksSend || !controller.freeze()) {
+        submittingRef.current = false;
+        return;
+      }
       setUploading(true);
+      const frozenSubject = subject;
+      const frozenBody = body;
       try {
-        const resolved = await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', recipients, body, canonicalAgentIds: knownAgentIds, allowFounder: true });
-        if (!isCurrent()) return;
+        let resolved: Awaited<ReturnType<typeof preflight.mutateAsync>>;
+        try {
+          resolved = await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', recipients, body: frozenBody, canonicalAgentIds: knownAgentIds, allowFounder: true });
+        } catch (err) {
+          controller.unfreeze();
+          throw err;
+        }
+        if (!isCurrent()) {
+          controller.unfreeze();
+          return;
+        }
         const destination: UploadDestination = { kind: 'compose', draft_id: controller.draftId, recipients: resolved.recipients };
         // Audience changed since the files were prepared: never transplant
-        // them — release and ask for reselection under the new destination.
+        // them — release (confirmed) and ask for reselection.
         if (controller.readyRows().some((r) => !sameDestination(r.destination, destination))) {
+          controller.unfreeze();
           await controller.releaseForDestination(destination);
           if (isCurrent()) setUploadNotice('reselect');
           return;
         }
-        const started = controller.beginSend(destination);
-        if (!started) return;
-        try {
-          const result = await compose.mutateAsync({
-            subject,
-            recipients: resolved.recipients,
-            body_markdown: body,
-            ...(started.fileCommit ? { file_commit: started.fileCommit } : {}),
-            destination: { slug: capturedSlug },
-          } as Parameters<typeof compose.mutateAsync>[0]);
-          // U20: only this instance's snapshot; a reopened dialog is untouched.
-          if (!controller.sendSettled(started.snapshot.sendId, { receipt: { threadId: result.thread_id, messageSeq: result.message_seq ?? null } })) return;
-          if (!isCurrent()) return;
-          onCreated(result.thread_id);
-          onClose();
-        } catch (err) {
-          controller.sendSettled(started.snapshot.sendId, { error: err });
-          if (isCurrent() && controller.getSnapshot().send === 'failed') {
-            setErrorView({ detail: namingAddressError(err) ?? classifyThreadError(err) });
-          }
+        const outcome = await controller.send({
+          destination,
+          perform: async (fileCommit) => {
+            const result = await compose.mutateAsync({
+              subject: frozenSubject,
+              recipients: resolved.recipients,
+              body_markdown: frozenBody,
+              file_commit: fileCommit,
+              destination: { slug: capturedSlug },
+            } as Parameters<typeof compose.mutateAsync>[0]);
+            return { threadId: result.thread_id, messageSeq: result.message_seq ?? null };
+          },
+          // F1: the same continuation for a direct receipt and a recovered
+          // commit — only while this dialog open still owns the submission.
+          onCommitted: (receipt) => {
+            if (!isCurrent()) return;
+            onCreated(receipt.threadId);
+            onClose();
+          },
+        });
+        if (outcome.outcome === 'failed' && isCurrent()) {
+          setErrorView({ detail: namingAddressError(outcome.error) ?? classifyThreadError(outcome.error) });
         }
       } catch (err) {
         if (isCurrent()) setErrorView({ detail: namingAddressError(err) ?? classifyThreadError(err) });
@@ -286,7 +327,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     } finally {
       if (isCurrent()) setUploading(false);
     }
-  }, [subject, recipientsRaw, body, pendingAttachments, compose, slug, onCreated, onClose, preflight, knownAgentIds, uploadController]);
+  }, [subject, recipientsRaw, body, pendingAttachments, compose, slug, onCreated, onClose, preflight, knownAgentIds, uploadController, custodyBlocksSend]);
 
   /** Queue selected files under the CURRENT resolved recipients (frozen per row). */
   const addQueuedFiles = useCallback(async (files: File[]) => {
@@ -356,7 +397,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
   const inFlight = uploading;
   const queueFrozen = Boolean(uploadController?.mutationsLocked());
   const recipientsLocked = Boolean(uploadState && uploadController?.recipientsLocked());
-  const sendBlocked = Boolean(uploadState && uploadController && !uploadController.canSend());
+  const sendBlocked = custodyBlocksSend || Boolean(uploadState && uploadController && !uploadController.canSend());
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent closeLabel={t('common.close')}>
@@ -376,6 +417,7 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
               value={subject}
               onChange={(e) => setSubject(e.target.value)}
               className="input"
+              disabled={inFlight || queueFrozen}
               autoFocus
             />
           </FormField>
@@ -443,6 +485,12 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
               />
             </label>
           </FormField>
+          <UnresolvedUploadsPanel slug={slug} scopes={['new']} exclude={uploadController} locale={locale} />
+          {custodyBlocksSend && (
+            <p className="text-caption text-attention-text font-semibold" role="status">
+              {t('threads.uploadQueue.custody.blocked')}
+            </p>
+          )}
           {uploadController && uploadState && (
             <>
               {uploadNotice === 'reselect' && (

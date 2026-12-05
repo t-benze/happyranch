@@ -10,6 +10,7 @@ import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n/catalog';
 import { getThreadFileCapabilities, type ThreadFileCapabilities } from '@/lib/api/threadFiles';
+import { useTargetGeneration } from '@/lib/native/hooks';
 import { cn } from '@/lib/utils';
 import {
   ThreadUploadController,
@@ -17,6 +18,7 @@ import {
   type UploadControllerState,
   type UploadRow,
 } from './threadUploadController';
+import { unresolvedCustody, useUnresolvedCustodyVersion } from './unresolvedUploadCustody';
 
 /**
  * Capability gate. `true` only when the server answers Capabilities with
@@ -25,48 +27,64 @@ import {
  * `null` while unknown (callers also keep the legacy flow meanwhile).
  */
 export function useLargeUploadsEnabled(slug: string | null | undefined): boolean | null {
-  const [state, setState] = useState<{ slug: string; value: boolean } | null>(null);
+  // F6: a capability answer belongs to one native target generation.
+  const generation = useTargetGeneration();
+  const [state, setState] = useState<{ key: string; value: boolean } | null>(null);
+  const key = `${generation ?? ''}:${slug ?? ''}`;
   useEffect(() => {
-    if (!slug) return undefined;
+    if (!slug || !generation) return undefined;
     const abort = new AbortController();
     getThreadFileCapabilities(slug, undefined, abort.signal)
       .then((caps: ThreadFileCapabilities) => {
         if (!abort.signal.aborted) {
-          setState({ slug, value: caps.large_uploads_enabled === true && caps.capacity_configured === true });
+          setState({ key, value: caps.large_uploads_enabled === true && caps.capacity_configured === true });
         }
       })
-      .catch(() => { if (!abort.signal.aborted) setState({ slug, value: false }); });
+      .catch(() => { if (!abort.signal.aborted) setState({ key, value: false }); });
     return () => abort.abort();
-  }, [slug]);
-  if (!slug || state?.slug !== slug) return null;
+  }, [slug, generation, key]);
+  if (!slug || !generation || state?.key !== key) return null;
   return state.value;
 }
 
 /**
- * One controller per mounted composer instance and destination key. A new
- * key (org/thread switch, dialog reopen) creates a fresh instance; the old
- * one is disposed so its late results cannot touch the new draft.
+ * One controller per mounted composer instance, destination key and native
+ * target generation (F6). A new key (org/thread switch, dialog reopen, target
+ * switch) creates a fresh instance; the old one is disposed, which detaches
+ * anything uncertain to the unresolved-operations custody (F2) so its late
+ * results can never touch the new draft.
  */
 export function useThreadUploadController(
-  slug: string | null | undefined, key: string, active: boolean,
+  slug: string | null | undefined, key: string, scope: string, active: boolean,
 ): { controller: ThreadUploadController | null; state: UploadControllerState | null } {
+  const generation = useTargetGeneration();
   const [controller, setController] = useState<ThreadUploadController | null>(null);
   useEffect(() => {
-    if (!active || !slug) {
+    if (!active || !slug || !generation) {
       setController(null);
       return undefined;
     }
     // Created in the effect (not render) so StrictMode's mount/unmount/mount
     // never leaves a disposed instance in use.
-    const next = new ThreadUploadController({ slug, instanceId: `${key}:${crypto.randomUUID()}` });
+    const next = new ThreadUploadController({
+      slug, scope, targetGeneration: generation, instanceId: `${key}:${crypto.randomUUID()}`,
+    });
     setController(next);
     return () => next.dispose();
-  }, [slug, key, active]);
+  }, [slug, key, scope, active, generation]);
+  const live = controller && controller.targetGeneration === generation ? controller : null;
   const state = useSyncExternalStore(
-    controller ? controller.subscribe : noopSubscribe,
-    controller ? controller.getSnapshot : nullSnapshot,
+    live ? live.subscribe : noopSubscribe,
+    live ? live.getSnapshot : nullSnapshot,
   );
-  return { controller, state };
+  return { controller: live, state };
+}
+
+/** True while a detached send for this scope is unresolved (F2). */
+export function useCustodyBlocksSend(slug: string | null | undefined, scope: string): boolean {
+  useUnresolvedCustodyVersion();
+  const generation = useTargetGeneration();
+  return unresolvedCustody.blocksSend(generation, slug, scope);
 }
 const noopSubscribe = () => () => undefined;
 const nullSnapshot = () => null;
@@ -82,6 +100,7 @@ function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'i
         : { key: 'threads.uploadQueue.state.uploading', tone: 'busy', bar: 'det' };
     case 'checking': return { key: 'threads.uploadQueue.state.checking', tone: 'busy', bar: 'indet' };
     case 'ready': return { key: 'threads.uploadQueue.state.ready', tone: 'ok', bar: null };
+    case 'committed': return { key: 'threads.uploadQueue.state.committed', tone: 'ok', bar: null };
     case 'refused': return { key: 'threads.uploadQueue.state.tooLarge', tone: 'bad', bar: null };
     case 'cancelling': return { key: 'threads.uploadQueue.state.cancelling', tone: 'busy', bar: 'indet' };
     case 'cancelled': return { key: 'threads.uploadQueue.state.cancelled', tone: 'wait', bar: null };
@@ -98,6 +117,7 @@ function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'i
         case 'disabled': return { key: 'threads.uploadQueue.state.disabled', tone: 'bad', bar: null };
         default: return { key: 'threads.uploadQueue.state.failed', tone: 'bad', bar: null };
       }
+    default: return { key: 'threads.uploadQueue.state.unknown', tone: 'warn', bar: null };
   }
 }
 
@@ -134,11 +154,13 @@ interface QueueProps {
 export function ThreadUploadQueue({ controller, state, locale, hideLimit }: QueueProps): JSX.Element {
   const { t } = useTranslation();
   const fmt = useMemo(() => new Intl.NumberFormat(locale), [locale]);
-  const locked = controller.mutationsLocked();
+  const detached = controller.isDetached;
+  const locked = !detached && controller.mutationsLocked();
   const rows = state.rows;
   const accepted = rows.filter((r) => r.state !== 'refused');
   const notAdded = rows.filter((r) => r.state === 'refused');
 
+  const inSend = (row: UploadRow) => controller.sendUnresolved() && Boolean(state.snapshot?.rowIds.includes(row.rowId));
   const renderRow = (row: UploadRow) => {
     const view = rowView(row);
     const pct = rowProgress(row);
@@ -215,7 +237,13 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
               {t('threads.uploadQueue.action.checkStatus')}
             </Button>
           )}
-          {canRetry(row) && (
+          {detached && (row.state === 'unknown' || row.state === 'cancelUnknown') && !inSend(row) && (
+            // Custody only: cancel is safe on the ORIGINAL operation ID.
+            <Button size="sm" variant="outline" disabled={row.busy} onClick={() => void controller.cancel(row.rowId)}>
+              {t('threads.uploadQueue.action.cancel')}
+            </Button>
+          )}
+          {!detached && canRetry(row) && (
             <Button size="sm" variant="outline" disabled={locked || row.busy} onClick={() => void controller.retry(row.rowId)}>
               {t('threads.uploadQueue.action.retry')}
             </Button>
@@ -225,7 +253,7 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
               {t('threads.uploadQueue.action.remove')}
             </Button>
           )}
-          {(row.state === 'failed' || row.state === 'cancelled') && (
+          {(row.state === 'failed' || row.state === 'cancelled' || row.state === 'committed') && (
             <Button size="sm" variant="ghost" disabled={locked || row.busy} onClick={() => controller.dismiss(row.rowId)}>
               {t('threads.uploadQueue.action.remove')}
             </Button>
@@ -245,8 +273,18 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
 
   return (
     <div className="@container flex flex-col gap-2" data-testid="upload-queue">
-      {!hideLimit && rows.length === 0 && (
+      {!hideLimit && !detached && rows.length === 0 && (
         <p className="text-caption text-text-secondary">{t('threads.uploadQueue.limit')}</p>
+      )}
+      {state.capacity?.warning && (
+        // F8: authoritative 40 GB warning from Status.capacity, separate
+        // from a 413 quota refusal on a row.
+        <p className="text-caption text-attention-text font-semibold" role="status" data-testid="upload-capacity-warning">
+          {t('threads.uploadQueue.quotaWarning', {
+            used: fmt.format(state.capacity.used_bytes),
+            limit: fmt.format(state.capacity.limit_bytes),
+          })}
+        </p>
       )}
       {accepted.length > 0 && (
         <ul className="flex flex-col gap-1.5" aria-label={t('threads.uploadQueue.listAria')}>
@@ -288,8 +326,10 @@ function SendStatus({ controller, state, preparing, allReady }: {
     case 'failed': key = 'threads.uploadQueue.send.failed'; tone = 'bad'; break;
     case 'unknown': key = 'threads.uploadQueue.send.unknown'; tone = 'warn'; break;
     case 'checking': key = 'threads.uploadQueue.send.checking'; tone = 'busy'; break;
+    case 'notStarted': key = 'threads.uploadQueue.send.notStarted'; tone = 'warn'; break;
     case 'committed': key = 'threads.uploadQueue.send.sent'; tone = 'ok'; break;
     default:
+      if (controller.isDetached) break;
       if (preparing) key = 'threads.uploadQueue.preparing';
       else if (allReady) { key = 'threads.uploadQueue.filesReady'; tone = 'ok'; }
   }
@@ -302,6 +342,54 @@ function SendStatus({ controller, state, preparing, allReady }: {
           {t('threads.uploadQueue.action.checkSendStatus')}
         </Button>
       )}
+      {state.send === 'notStarted' && (
+        // F7: the SAME send ID with the complete frozen payload.
+        <Button size="sm" variant="outline" onClick={() => void controller.resendNotStarted()}>
+          {t('threads.uploadQueue.action.sendAgain')}
+        </Button>
+      )}
     </div>
+  );
+}
+
+/**
+ * F2: the separate unresolved-operations row, held above any composer. Lists
+ * detached controllers for this org, native target generation and scope,
+ * each with its original rows and Check status actions. Dismiss appears only
+ * after positive resolution.
+ */
+export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
+  slug: string | null | undefined;
+  scopes: readonly string[];
+  /** The live composer's own controller (never listed here). */
+  exclude?: ThreadUploadController | null;
+  locale?: string;
+}): JSX.Element | null {
+  const { t } = useTranslation();
+  useUnresolvedCustodyVersion();
+  const generation = useTargetGeneration();
+  const entries = scopes.flatMap((scope) => unresolvedCustody.list(generation, slug, scope))
+    .filter((c) => c !== exclude);
+  if (entries.length === 0) return null;
+  return (
+    <section
+      className="border-border-default bg-surface-raised flex flex-col gap-2 rounded-sm border px-2.5 py-2"
+      data-testid="upload-custody"
+      aria-label={t('threads.uploadQueue.custody.title')}
+    >
+      <p className="text-caption text-attention-text font-semibold">{t('threads.uploadQueue.custody.title')}</p>
+      {entries.map((c) => (
+        <div key={c.instanceId} className="flex flex-col gap-1.5" data-testid="upload-custody-entry">
+          <ThreadUploadQueue controller={c} state={c.getSnapshot()} locale={locale} hideLimit />
+          {c.resolved() && (
+            <div>
+              <Button size="sm" variant="ghost" onClick={() => c.dismissCustody()}>
+                {t('threads.uploadQueue.action.dismiss')}
+              </Button>
+            </div>
+          )}
+        </div>
+      ))}
+    </section>
   );
 }
