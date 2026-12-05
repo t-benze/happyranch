@@ -104,9 +104,23 @@ class Error(_Closed):
     retryable: bool
 
 
+class CapacityError(Error):
+    code: Literal["attachment_quota_exceeded"]
+    max_bytes: None
+    retryable: Literal[False]
+    used_bytes: _COUNT
+    reserved_bytes: _COUNT
+    requested_bytes: _COUNT
+    limit_bytes: _COUNT
+
+
 class ContentRefusal(_Closed):
     code: Literal["org_secret_content_refused"]
     message: str
+
+
+class Refusal(_Closed):
+    detail: Error | CapacityError | ContentRefusal
 
 
 class Capacity(_Closed):
@@ -397,6 +411,8 @@ class UploadRoute(APIRoute):
         for status, response in kwargs["responses"].items():
             if int(status) >= 400:
                 detail = Error.model_json_schema()
+                if int(status) == 413:
+                    detail = {"anyOf": [detail, CapacityError.model_json_schema()]}
                 if int(status) == 409:
                     detail = {"anyOf": [detail, ContentRefusal.model_json_schema()]}
                 response.setdefault("content", {}).setdefault("application/json", {})["schema"] = {
@@ -458,7 +474,7 @@ class UploadRoute(APIRoute):
                 headers = {"Cache-Control": "no-store", "Connection": "close"}
                 if error.code == UploadCode.BUSY:
                     headers["Retry-After"] = "1"
-                return JSONResponse({"detail": UploadError.detail(error, certain=error.code == UploadCode.BUSY)},
+                return JSONResponse({"detail": error.detail(certain=error.code == UploadCode.BUSY)},
                                     status_code=error.status, headers=headers)
             except ClientDisconnect:
                 return JSONResponse({"detail": _invalid().detail()}, status_code=400,

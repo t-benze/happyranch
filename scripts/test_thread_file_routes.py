@@ -249,7 +249,21 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         r = await self.v.client.put(BASE.replace("alpha", "off") + str(uuid4()), json=begin_body(20_000_000), headers=headers())
         self.error(r, 503, "large_uploads_disabled")
         r = await self.v.client.put(BASE.replace("alpha", "quota") + str(uuid4()), json=begin_body(2), headers=headers())
-        self.error(r, 413, "attachment_quota_exceeded")
+        self.assertEqual(r.status_code, 413, r.text)
+        self.assertEqual(r.json(), {"detail": {
+            "code": "attachment_quota_exceeded", "max_bytes": None, "retryable": False,
+            "used_bytes": 0, "reserved_bytes": 0, "requested_bytes": 2, "limit_bytes": 1}})
+        self.assertEqual(r.headers["cache-control"], "no-store")
+        quota = self.v.state.get_org("quota")
+        with quota.db._lock:
+            self.assertEqual(quota.db._conn.execute("SELECT COUNT(*) FROM thread_file_operations_v1").fetchone()[0], 0)
+        schema = (await self.v.client.get("/openapi.json")).json()
+        detail = schema["paths"][BASE.replace("alpha", "{slug}") + "{operation_id}"]["put"]["responses"]["413"][
+            "content"]["application/json"]["schema"]["properties"]["detail"]
+        self.assertEqual([set(branch["required"]) for branch in detail["anyOf"]], [
+            {"code", "max_bytes", "retryable"},
+            {"code", "max_bytes", "retryable", "used_bytes", "reserved_bytes", "requested_bytes", "limit_bytes"}])
+        self.assertTrue(all(branch["additionalProperties"] is False for branch in detail["anyOf"]))
         legacy = await self.v.client.post("/api/v1/orgs/unconfigured/threads/THR-1/attachments?agent=founder",
                                           files={"file": ("small.txt", b"x", "text/plain")})
         self.assertEqual((legacy.status_code, legacy.json()["size_bytes"]), (200, 1))

@@ -12,7 +12,7 @@ import sys
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runtime.daemon.routes.thread_files import Begin, Capabilities, Control, EndCheck, Status, router
+from runtime.daemon.routes.thread_files import Begin, Capabilities, Control, EndCheck, Refusal, Status, router
 
 
 def typescript(schema: dict[str, Any]) -> str:
@@ -38,7 +38,7 @@ def typescript(schema: dict[str, Any]) -> str:
 
 def generate() -> str:
     schemas: dict[str, dict] = {}
-    for model in (Control, Begin, EndCheck, Status, Capabilities):
+    for model in (Control, Begin, EndCheck, Status, Capabilities, Refusal):
         schema = model.model_json_schema()
         schemas.update(schema.pop("$defs", {}))
         schemas[model.__name__] = schema

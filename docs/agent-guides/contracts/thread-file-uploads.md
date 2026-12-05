@@ -1016,6 +1016,10 @@ Status = {version:1,operation_id,state,check_bytes,store_bytes,size_bytes:null|i
 Capabilities = {version:1,max_file_bytes:1000000000,max_files:5,chunk_bytes:2097152,
  large_uploads_enabled:boolean,capacity_configured:boolean,streaming_reads:boolean}
 Error = {code,max_bytes:null|integer,retryable:boolean}
+CapacityError = {code:"attachment_quota_exceeded",max_bytes:null,retryable:false,
+ used_bytes:integer,reserved_bytes:integer,requested_bytes:integer,limit_bytes:integer}
+ContentRefusal = {code:"org_secret_content_refused",message:string}
+Refusal = {detail:Error|CapacityError|ContentRefusal}
 ```
 
 States are checking, storing, finalizing, ready, bound, cancelling, failed,
@@ -1023,7 +1027,10 @@ cancelled, expired and held. No Status is a send receipt until P5 commits bound.
 Begin's mapping has a transport-only `.created=True` attribute only when its
 atomic new-operation branch wins; it is never a serialized Status field.
 
-All protocol refusals are `{"detail":Error}` with `Cache-Control: no-store`:
+Protocol refusals use `Refusal` with `Cache-Control: no-store`. Generic errors
+retain exactly the three `Error` members. A confirmed quota 413 uses the separate
+seven-member closed `CapacityError`, reporting the refusing org's actual
+used/reserved/requested/limit bytes. The fixed secret 409 uses `ContentRefusal`:
 
 | HTTP | Codes |
 | --- | --- |

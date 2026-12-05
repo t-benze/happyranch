@@ -3,6 +3,7 @@
 export type ThreadFileBegin = { version: 1; proof: ThreadFileFounderProof | ThreadFileTaskProof | ThreadFileInvocationProof; destination: ThreadFileComposeDestination | ThreadFileThreadDestination; display_name: string; content_type: string | null; size_bytes: number | null };
 export type ThreadFileCapabilities = { version: 1; max_file_bytes: 1000000000; max_files: 5; chunk_bytes: 2097152; large_uploads_enabled: boolean; capacity_configured: boolean; streaming_reads: boolean };
 export type ThreadFileCapacity = { used_bytes: number; reserved_bytes: number; limit_bytes: number; warning_bytes: number; warning: boolean };
+export type ThreadFileCapacityError = { code: 'attachment_quota_exceeded'; max_bytes: null; retryable: false; used_bytes: number; reserved_bytes: number; requested_bytes: number; limit_bytes: number };
 export type ThreadFileCommittedMessage = { thread_id: string; message_seq: number; send_id: string };
 export type ThreadFileComposeDestination = { kind: 'compose'; draft_id: string; recipients: Array<string> };
 export type ThreadFileContentRefusal = { code: 'org_secret_content_refused'; message: string };
@@ -11,6 +12,7 @@ export type ThreadFileEndCheck = { version: 1; proof: ThreadFileFounderProof | T
 export type ThreadFileError = { code: string; max_bytes: number | null; retryable: boolean };
 export type ThreadFileFounderProof = { kind: 'founder' };
 export type ThreadFileInvocationProof = { kind: 'invocation'; agent_id: string; thread_id: string; invocation_token: string };
+export type ThreadFileRefusal = { detail: ThreadFileError | ThreadFileCapacityError | ThreadFileContentRefusal };
 export type ThreadFileStatus = { version: 1; operation_id: string; state: 'checking' | 'storing' | 'finalizing' | 'ready' | 'bound' | 'cancelling' | 'failed' | 'cancelled' | 'expired' | 'held'; check_bytes: number; store_bytes: number; size_bytes: number | null; chunk_bytes: 2097152; next_index: number; expires_at: string; attachment_id: string | null; sha256: string | null; capacity: ThreadFileCapacity | null; error: ThreadFileError | ThreadFileContentRefusal | null; committed_message: ThreadFileCommittedMessage | null };
 export type ThreadFileTaskProof = { kind: 'task'; agent_id: string; task_id: string; session_id: string };
 export type ThreadFileThreadDestination = { kind: 'thread'; draft_id: string; thread_id: string };
