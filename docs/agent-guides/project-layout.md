@@ -386,8 +386,12 @@ it is neither product testing nor E2E coverage.
 `scripts/check_remote_access_policy.py`, `scripts/check_private_operator_endpoints.py`,
 `scripts/validate_source_boundaries.py`, and `scripts/validate_private_operator_endpoints.py`;
 `all` includes that lane before Web. Unconditional `Source Boundary Lint` in
-`.github/workflows/ci.yml` runs all five commands on every PR and push to main using
-Python 3.14, without installing project dependencies. See [Local CI](../operations/local-ci.md).
+`.github/workflows/ci.yml` runs those five commands plus the THR-416 admission-cause,
+lock/loop and bounded-history checks and their three synthetic companions on every
+PR and push to main using Python 3.14, without project dependencies. The three
+stability guards are run separately from the unchanged local wrapper; their scope,
+registry, justified exceptions and analysis limits are documented in
+[Local CI](../operations/local-ci.md#source-boundary-lint).
 
 ## Test placement
 

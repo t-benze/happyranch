@@ -125,6 +125,8 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.thread_queue import thread_worker_loop
 
         state: DaemonState = app.state.daemon
+        if state.runtime_health is not None:
+            state.runtime_health.watch_loop(asyncio.get_running_loop())
         if state.host_cleanup_recovery is not None:
             state.host_cleanup_recovery.start()
         from runtime.daemon.cleanup_diagnostics import _CleanupDiagnostics
@@ -404,6 +406,8 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if state.runtime_health is not None:
+            state.runtime_health.stop()
         # Fence synchronously before even scheduling the joined shutdown child.
         state._stop_runner_admission()
         from runtime.daemon.jobs_runner import begin_job_shutdown

@@ -26,7 +26,9 @@ import { useTopbarSlotRefs } from './TopbarSlots';
  * `.page-title` in Newsreader 18/500 with -0.2px tracking (THR-376 PR12).
  * There is no per-page presentation.
  * Optional `status` renders after the title and `actions` before the
- * language/theme controls; both are omitted when not supplied.
+ * language/theme controls; both are omitted when not supplied. Optional
+ * `globalControls` (the AppShell's "System health" button) leads the
+ * right-hand language/theme group on every page and org.
  *
  * THR-376 r2 PR-S1 (A1b/A2): the routed page fills the same two places through
  * `TopbarStatus` / `TopbarActions` (./TopbarSlots), which portal into the slot
@@ -76,9 +78,16 @@ export interface AppBarProps {
   status?: ReactNode;
   /** Page-level actions, rendered at the right before the shell controls. */
   actions?: ReactNode;
+  /**
+   * App-global controls rendered first in the right-hand shell group, before
+   * language and theme (THR-408 seq65: the "System health" button). Supplied
+   * by the daemon-backed AppShell only, so prototypes and stories stay free of
+   * live reads.
+   */
+  globalControls?: ReactNode;
 }
 
-export function AppBar({ status, actions }: AppBarProps): JSX.Element {
+export function AppBar({ status, actions, globalControls }: AppBarProps): JSX.Element {
   const location = useLocation();
   const { locale, setLocale, t } = useI18n();
   // THR-387 S1b: the org-less recovery Settings (/settings/*) exists only
@@ -100,6 +109,7 @@ export function AppBar({ status, actions }: AppBarProps): JSX.Element {
         <div ref={actionsRef} data-topbar-slot="actions" className="ml-auto flex shrink-0 items-center gap-2 empty:hidden" />
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-2">
+        {globalControls}
         <Select value={locale} onValueChange={(next) => {
           if (next === 'en' || next === 'zh-CN') setLocale(next);
         }}>
