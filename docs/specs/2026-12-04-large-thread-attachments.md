@@ -742,7 +742,7 @@ P11a journals minimum unresolved IDs, destination and file metadata in **per-tab
 `sessionStorage`**; no file bytes, message text or proofs are stored and there is no multi-tab
 sharing. The 50-record limit is an admission bound: new controllers cannot start uploads at
 the bound, existing records can still be updated, and no unresolved record is evicted.
-Storage unavailable/write failure is `unsaved`: refuse new uploads/file sends, withdraw a new
+Storage unavailable, read failure or write failure is `unsaved`: refuse new uploads/file sends, withdraw a new
 ID before Begin/send if it cannot be saved, and warn against reloading. Restored sends cannot
 **Send again** because their text was not persisted; `not_started` releases their files by
 cancelling the original operation IDs, retaining uncertainty until cancellation is confirmed.

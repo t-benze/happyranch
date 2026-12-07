@@ -392,7 +392,7 @@ Behaviour:
   and the queue says the tab cannot save recovery details and must not be
   reloaded. That warning also shows in the **Unresolved from an earlier draft**
   panel when no live composer queue is showing it (review F3). Both states clear
-  once earlier entries are resolved or a write succeeds. After
+  once earlier entries are resolved or a write succeeds, except a read failure stays `unsaved` for the page lifetime. After
   a reload the entries reappear in the same **Unresolved from an earlier draft**
   panel, pinned to a generation that is never current, so every Check status /
   Cancel upload / Check message status runs on the original target identity

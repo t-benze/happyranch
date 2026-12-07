@@ -17,6 +17,7 @@ this QA step, in addition to the existing review and delivery gates.
 
 | Path | Why protected |
 | --- | --- |
+| `runtime/daemon/admission_causes.py` | Declares admission causes and their clearing owners for static admission-cause validation. |
 | `runtime/orchestrator/host_supervisor.py` | Owns daemon-wide host admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
 | `runtime/infrastructure/producer_admission.py` | Reads and persists producer/native-writer lifecycle evidence whose unknown or unsettled state prevents fresh work. |
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
