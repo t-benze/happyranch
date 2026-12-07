@@ -123,6 +123,8 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.thread_queue import thread_worker_loop
 
         state: DaemonState = app.state.daemon
+        if state.runtime_health is not None:
+            state.runtime_health.watch_loop(asyncio.get_running_loop())
         if state.host_cleanup_recovery is not None:
             state.host_cleanup_recovery.start()
         from runtime.daemon.cleanup_diagnostics import _CleanupDiagnostics
@@ -405,6 +407,8 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if state.runtime_health is not None:
+            state.runtime_health.stop()
         # Fence runner starts (including stale OrgState references) and new org
         # attachment before the first shutdown await. Native owners remain live
         # through worker completion, effects unwind and their final settlement.

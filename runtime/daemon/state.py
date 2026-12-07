@@ -79,6 +79,8 @@ class DaemonState:
     # states (the producers then keep the legacy uncontained path).
     host_supervisor: "HostSessionSupervisor | None" = None
     host_cleanup_recovery: Any = None
+    # Process-local observations only; no persistence or admission authority.
+    runtime_health: Any = None
     # Bounded in-memory receipt + health store (THR-207 observability slice):
     # the supervisor's receipt publisher lands here, and the existing
     # /metrics + /health surfaces compose the bounded ``host_sessions`` block
@@ -110,6 +112,42 @@ class DaemonState:
     _attachment_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
     _attachment_workers: dict[object, dict] = field(init=False, default_factory=dict, repr=False)
     _attachment_owners: dict[object, dict] = field(init=False, default_factory=dict, repr=False)
+
+    def admission_health_snapshot(self) -> dict | None:
+        """In-memory facts only; the watchdog must never wait on an owner."""
+        supervisor = self.host_supervisor
+        host = supervisor.admission_observation() if supervisor is not None else {
+            "reason": "host_supervisor_unavailable" if self.runtime is not None else None,
+            "record_id": None, "oldest_wait_seconds": 0.0,
+        }
+        if host is None or not self._org_map_lock.acquire(blocking=False):
+            return None
+        try:
+            held = dict(self.broken_orgs)
+            if self._attachment_swap_failed or self._attachment_swap_pending:
+                held.setdefault("*", "runtime_attachment_unavailable")
+            coordinator = self.profile_coordinator
+            if coordinator is not None:
+                held.update(coordinator._startup_holds.copy())
+                for slug in coordinator._startup_missing_orgs.copy():
+                    held.setdefault(slug, "profile_org_unavailable")
+                if coordinator._startup_unknown:
+                    held.setdefault("*", "profile_startup_unavailable")
+            for slug, org in self._startup_held_orgs.items():
+                held.setdefault(slug, "startup_attachment_held")
+            for slug, org in self.orgs.items():
+                if org._runner_admission_closed:
+                    held.setdefault(slug, "runner_admission_closed")
+            blocks = {"org_admission:" + slug: {"org": slug, "cause": str(reason)[:200], "record_id": None}
+                      for slug, reason in held.items()}
+        finally:
+            self._org_map_lock.release()
+        if host["reason"] is not None:
+            blocks["host_admission:host"] = {"cause": str(host.get("cause") or host["reason"])[:200],
+                "reason": str(host["reason"])[:200],
+                "record_id": str(host["record_id"])[:200] if host["record_id"] is not None else None,
+                "oldest_wait_seconds": round(host["oldest_wait_seconds"], 3)}
+        return {"blocks": blocks, "org_held": bool(held), "host_blocked": host["reason"] is not None}
 
     def orgs_snapshot(self) -> dict[str, OrgState]:
         """Membership only; existing runner admission still owns execution."""

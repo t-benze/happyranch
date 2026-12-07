@@ -94,6 +94,8 @@ def test_capacity_reason_two_waiters_and_gate_replacement():
             view = observed()
             assert (view['active'], view['cap'], view['queue_depth']) == (1, 1, 2)
             assert view['head_stall_reason'] == 'capacity_full', 'C1 full queue must report capacity_full'
+            assert supervisor.admission_observation()['reason'] == 'capacity_full'
+            assert supervisor.admission_observation()['record_id'] == 'waiter-0'
         assert gate.calls == calls and not order, 'diagnostic reads must not evaluate gates or grant'
         first.release()
         first = None
@@ -105,6 +107,7 @@ def test_capacity_reason_two_waiters_and_gate_replacement():
         wait_for(lambda: admission.head_stall_reason() == 'synthetic_pressure')
         assert observed()['active'] == 0
         assert observed()['head_stall_reason'] == 'synthetic_pressure', 'C3 free slot uses the current gate'
+        assert supervisor.admission_observation()['reason'] == 'synthetic_pressure'
         calls = gate.calls
         observed()
         assert gate.calls == calls
@@ -113,6 +116,7 @@ def test_capacity_reason_two_waiters_and_gate_replacement():
         assert granted[1].wait(3)
         assert observed()['active'] == 1 and observed()['queue_depth'] == 0
         assert observed()['head_stall_reason'] is None, 'C4 empty queue with active lease'
+        assert supervisor.admission_observation()['reason'] is None
         releases[1].set()
         wait_for(lambda: admission.active_count() == 0)
         assert observed()['head_stall_reason'] is None
