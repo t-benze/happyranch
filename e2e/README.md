@@ -409,6 +409,8 @@ New code must load **both** orgs (including a successful task read for each),
 report healthy, wired, non-shutdown admission with no blocked residue/survivors
 within one60s startup bound, complete a fresh task through its genuine provider
 CLI callback, and persist an exact thread reply through `thread_provider.py`.
+The finite provider accepts the literal `UPGRADE_REPLY_DONE` at triggering seq1
+and closes after that single reply; the existing E05 turn sequences are retained.
 The reply is checked through both the public API and an independent read-only
 SQL query. Cleanup failure fails the case. Existing action/scenario/hard clocks
 remain unchanged; this addition does not claim budget fit until executed.
