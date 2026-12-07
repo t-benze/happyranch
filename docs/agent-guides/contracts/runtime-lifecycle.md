@@ -7,8 +7,9 @@ report-only logical cycle for eligible @2 orgs. Its separate owner-only JSON
 checkpoint resumes domain/run pages and retains unresolved ranges; a finding
 commits through the existing audit writer before a bad range is skipped. Logical
 failure never vetoes the physical monitor, workflow actions or org attachment.
-There is no new configuration key. The future light-attach hook is
-`workflow_logical_audit.run_cycle`; session5 installs that caller. See the
+There is no new configuration key. Each successful eligible light attachment
+asynchronously schedules one bounded report-only `workflow_logical_audit.run_cycle`
+attempt, independently of the daily date. See the
 [staged audit contract](reusable-workflows.md#d37-logical-audit-pr3-staged-delivery)
 for scheduling allowance, incomplete domains and checkpoint semantics.
 

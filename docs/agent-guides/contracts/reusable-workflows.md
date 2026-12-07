@@ -3722,8 +3722,9 @@ daily advisory report is I1b, and automatic A4 bootstrap is retired. See the
 Each existing daily integrity tick also invokes a separate report-only logical
 worker for the exact eligible @2 layout/mode. The physical check keeps its own
 outcome, storage and subprocess custody. No new configuration or schedule exists.
-`workflow_logical_audit.run_cycle` is the hook for session5's eligible light
-attach; this stage installs no attach trigger. Audit availability and findings
+Each successful eligible light attachment asynchronously schedules one bounded
+report-only `workflow_logical_audit.run_cycle` attempt, independently of the
+daily date. Audit availability and findings
 never gate acting, admission or load, and cause no holds or repairs.
 
 The logical worker spends at most eight page attempts per cycle, including its

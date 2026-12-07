@@ -316,7 +316,9 @@ notification list and query indexes, recognized as a complete second layout
 under marker 2. Installed readers accept both exact shapes; existing org startup
 never upgrades. Pending keys have no authority; immutable inbox/consumption
 receipts keep custody. Eligible run-owned writers now use that core; complete
-readers, settings Save and registration retain their previous reads. Source
+readers retain their previous reads. Settings Save and registration use
+current/pinned settings and their own receipts on eligible layouts; only
+compatibility layouts retain their previous chain reads. Source
 delivery validates its complete page (at most 32), and consumption/receipt
 replay validate that entire page and exact consumed set across runs. These
 source-session writes have no cancellation reservation; original source-outer
