@@ -653,7 +653,8 @@ class Controller:
         token = self.root / "client" / "daemon.token"
         token.write_text(self.token)
         token.chmod(0o600)
-        self.browser.base = f"http://127.0.0.1:{self.port}"
+        if self.browser is not None:
+            self.browser.base = f"http://127.0.0.1:{self.port}"
         self.validate_bindings()
         record["new"]["port"] = self.port
         record["seconds"] = time.monotonic() - begin

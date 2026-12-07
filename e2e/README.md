@@ -388,8 +388,16 @@ declaration reuse the web build; otherwise old source gets its own locked npm
 install and production build. Ref/selection/reuse facts appear in the case's
 JUnit `system-out`.
 
-The old daemon creates both orgs through ordinary CLI commands, launches a real
-fake-provider task, and pauses that root through the public CLI. An exact
+The old daemon initializes/registers the runtime and creates both orgs through
+ordinary CLI commands, then cleanly stops and starts on that registered runtime
+before launching any session. Its host cleanup store therefore belongs to the
+same runtime that the new code will start on. The live-daemon runtime-swap path
+is excluded from this upgrade scenario by design and tracked separately in
+[#2062](https://github.com/t-benze/happyranch/issues/2062). The daily baseline's
+existing bootstrap is unchanged.
+
+The restarted old daemon launches a real fake-provider task and pauses that root
+through the public CLI. An exact
 PID/start/marker-checked crash-stop leaves the persisted task `in_progress` with
 its issued SID and no result; native owned cleanup proves the provider is gone.
 The Pause hold prevents an unrelated retry while the new code starts on the same

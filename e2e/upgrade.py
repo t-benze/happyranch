@@ -191,6 +191,17 @@ def scenario(c: Controller, owners: list[Owned], build: dict, source: Path, revi
                 owner.add(c.daemon.pid)
                 owner.direct[c.daemon.pid] = identity(c.daemon.pid)
                 owner.processes.append(c.daemon)
+    # Public init registered root/runtime. Reboot old code before any session so
+    # its cleanup store owns that same runtime. Live-daemon swap is excluded
+    # from this upgrade scenario by design and tracked separately in #2062.
+    with owner.lock:
+        try:
+            c.restart_owned_daemon()
+        finally:
+            if c.daemon is not None and c.daemon not in owner.processes:
+                owner.add(c.daemon.pid)
+                owner.direct[c.daemon.pid] = identity(c.daemon.pid)
+                owner.processes.append(c.daemon)
     task = c.create("alpha", "UPGRADE_UNFINISHED_OLD_SESSION")
     provider = c.start("alpha", task, "case_manager")
     with owner.lock:
