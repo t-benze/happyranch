@@ -2303,9 +2303,57 @@ consistency check, private operator endpoint lint, and bounded standalone synthe
 validation; `all` runs the same lane before Web and propagates its nonzero exit. Local lint requires Python
 3.12+ on PATH and only stdlib; it needs
 no dependency installation. The unconditional `Source Boundary Lint` hosted job
-in `ci.yml` runs these scripts via `uv run --no-project --python 3.14 python ...`
+in `ci.yml` runs its source-only scripts via `uv run --no-project --python 3.14 python ...`
 on every PR and push to main, without project dependency sync. `Web Lint (Node 24)` is the other unconditional required check. Retained
 canonical/callback sources are not automated merge requirements.
+
+The hosted job also runs these stdlib-only stability guards and their isolated
+synthetic CLI companions (THR-416). Run them locally in addition to `boundary-lint`;
+the local wrapper retains its existing command set:
+
+```bash
+uv run --no-project --python 3.14 python scripts/check_admission_causes.py
+uv run --no-project --python 3.14 python scripts/validate_admission_causes.py
+uv run --no-project --python 3.14 python scripts/check_lock_loop.py
+uv run --no-project --python 3.14 python scripts/validate_lock_loop.py
+uv run --no-project --python 3.14 python scripts/check_bounded_history.py
+uv run --no-project --python 3.14 python scripts/validate_bounded_history.py
+```
+
+All three accept `--root` for repository-shaped synthetic/historical sources;
+lock/loop and history also accept `--allowlist` for a separate JSON exception
+file. They return 0 for clean sources, 1 for violations and 2 for incomplete
+scans. No product source is imported or executed. The admission registry in
+`runtime/daemon/admission_causes.py` is declarative only: each cause has a clearing
+owner, clear-call contract and documented conditional duration. Unknown native
+identity has no safe wall-clock expiry. Clearer existence/call shape does not
+prove reachability or eventual recovery.
+
+The lock/loop rule scopes top-level daemon/orchestrator modules and DB lock
+owners, expands one level of local/self helpers, and explicitly recognizes the
+DB-held TaskQueue publication boundary from #2033. It catches synchronous SQLite
+execute/connect and bounded-page helpers directly in async owners, synchronous
+DB locks on the loop, and future result waits under DB ownership. Arbitrary
+implicit DB methods, routes/subpackages and dynamic callbacks remain outside
+this bounded rule (#2042). Existing bounded publication waits remain explicitly
+allowlisted; their timeout safety is not inferred from a `.result()` call.
+
+The history script enumerates startup/recovery/cleanup/admission modules and
+history tables, reconstructs literal SQL, requires LIMIT plus a filter on a
+schema CREATE INDEX leading column or declared primary key, and flags unbounded
+paging across loops/turns even with per-page LIMIT. It does not run EXPLAIN,
+resolve dynamic table names or certify runtime budgets. A full-page predicate
+such as `while len(rows) == 1024` (or `>= 1024`) is not a total page bound.
+Finite loop shapes are an unshadowed `range` call with 1–3 integer literal
+arguments and nonzero step, or a local `while counter < N` / `<= N` with an
+immediately preceding nonnegative integer literal initializer and an unconditional
+final `counter += K` (`N` and `K` positive integer literals). Other counter writes,
+shared counters and `continue` prevent that exemption; other iteration shapes
+are conservatively reported. A nested unbounded loop still fails. Function-key JSON
+allowlists document existing debt, including #2034's history cursor and #2027's
+retained Coding discriminators; removing an entry exposes that debt. Their
+companions exercise the actual CLI with good/bad sources and schema changes;
+they are static lint validation, not Product E2E or runtime liveness evidence.
 
 The policy check reads `runtime/remote_access/route_policy.json` without product
 imports. It checks forbidden-class IDs against the runtime's independent lock,
