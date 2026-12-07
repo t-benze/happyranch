@@ -95,7 +95,7 @@ export function SequentialSetup({ slug }: { slug: string }): JSX.Element {
     return next;
   });
   return <div className="flex flex-col gap-4">
-    <SegmentedControl aria-label={t('seqwf.setup.workflowAria')} value={workflow.value} onValueChange={choose}
+    <SegmentedControl className="self-start" aria-label={t('seqwf.setup.workflowAria')} value={workflow.value} onValueChange={choose}
       options={WORKFLOWS.map(w => ({ value: w.value, label: t(w.label) }))} />
     <ReadState q={defs}>{() => {
       const data = defs.data!;
