@@ -1054,6 +1054,9 @@ class _DiagnosticServer(uvicorn.Server):
         # This is the actual same-app ASGI + listener endpoint, before signals.
         total_elapsed = _startup_log("startup_total", "serving", self._startup_origin)
         elapsed = _startup_log("normal_startup", "serving", self._startup_origin)
+        monitor = getattr(self._diagnostic_app.state.daemon, "runtime_health", None)
+        if monitor is not None:
+            monitor.serving()
         try:
             totals = _STARTUP_PARTITION.get()
             if totals is not None:
@@ -1142,6 +1145,9 @@ def main(argv: list[str] | None = None) -> int:
         timing_token = _STARTUP_PARTITION.set(observation)
     except BaseException:
         pass  # Missing diagnostics never gate the actual normal startup.
+    from runtime.daemon.runtime_health import RuntimeHealthMonitor
+    monitor = RuntimeHealthMonitor(boot_origin=_PROCESS_START_MONOTONIC)
+    monitor.start()
     try:
         paths.ensure_daemon_home()
 
@@ -1173,6 +1179,7 @@ def main(argv: list[str] | None = None) -> int:
         from runtime.orchestrator.executors import _normalize_path
         _normalize_path()
         state = _build_state(settings, lock_proof=proof)
+        monitor.bind(state)
         app = create_app(state)
 
         record_daemon_pid(paths.daemon_home())
@@ -1192,6 +1199,7 @@ def main(argv: list[str] | None = None) -> int:
         server.run(sockets=[sock])
         return 0 if state._shutdown_complete else 1
     finally:
+        monitor.stop()
         try:
             if observation is not None:
                 if not observation["serving"]:

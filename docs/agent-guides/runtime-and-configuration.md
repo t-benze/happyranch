@@ -4544,6 +4544,65 @@ blocks. No token/range/source/retry or founder-aborted terminality is reset.
 See the [host closure contract](../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.
 
 
+## Stability notices (THR-416)
+
+Normal daemon startup starts a process-local `runtime-health-watchdog` before
+runtime attachment. It observes cached admission facts every 0.5 seconds without
+database access, filesystem/native probes, history scans or waiting on admission
+or org-map locks. Busy observations are unknown and preserve existing notices;
+60 seconds of unavailable observation raises its own diagnostic notice.
+It does not change admission, reconcile owners or release holds.
+
+A host gate (including queued capacity/pressure waits) or org hold persisting
+for 60 seconds produces one WARNING per continuously observed blocked episode.
+The log includes the cause and an available cleanup record or queued logical ID.
+Org startup/profile holds, broken attachments and closed runner admission are
+included. When the observer sees admission open, it logs INFO `cleared` and
+removes the notice. Changing reasons within one continuous block updates the
+notice without repeating the warning. Blocks shorter than the sampling interval
+may be missed.
+
+The loop only updates a monotonic heartbeat every 0.25 seconds. The independent
+thread warns once when that heartbeat is over 2 seconds old, with up to 32 loop
+thread code locations (filename, line, function; no source text, locals or SQL).
+Recovery logs INFO and resolves the freeze notice. A separate thread avoids
+coupling detection to database-lock stack reporting. This is observational:
+GIL starvation or process suspension can delay the observer itself.
+
+Boot timing starts at daemon package entry and ends at the actual ASGI/listener
+startup endpoint. Before that endpoint, a 60-second boot raises a notice even
+if runtime construction has not returned. A known held org raises a boot notice
+immediately; host admission still closed at 60 seconds also raises one. Slow
+completed boots over 60 seconds raise a notice, then resolve on the next healthy
+sample (serving, admission open, no held orgs, loop responsive). The boot check
+retires after that healthy sample; later blocks use ordinary admission notices.
+The TASK-20300 inventory reports 24–26-second boots, a 67.6-second boot with a
+47-second host probe and degraded 65–105-second boots, motivating this budget.
+
+Notices use the existing `host_sessions.stability_notices` block on public
+`GET /api/v1/health` and authenticated metrics. Public output exposes only active
+counts by kind and observer stop status. Authenticated metrics expose at most 64
+active notice details, plus the complete count and truncation flag. One resolved
+summary per fixed notice kind remains readable after recovery (public summaries
+contain only duration and monotonic resolution time). Notices are in memory
+and reset on restart. Metrics persistence strips the entire `stability_notices`
+block before serialization and the existing 16 KiB size check, so neither active
+notices nor resolved summaries enter metrics history. Live health and authenticated
+metrics retain the block; no schema or durable inbox write is needed.
+During a loop freeze HTTP cannot respond: the independent WARNING arrives
+during the freeze, while its resolved health summary can be read once the loop runs.
+Shutdown stops observation before intentional admission closure.
+
+Focused scratch-only verification uses the existing standalone venue:
+`uv run --frozen python -B -m unittest scripts.test_database_lock_liveness.RuntimeHealthTests -v`.
+The cases synthesize a real residue gate and closed org runner, advance a fake
+monotonic clock past 60 seconds, check the public notice and single warning,
+then reconcile the exact synthetic cause and reopen the runner to check clearing.
+A separate case blocks its actual asyncio loop on a bounded threading event
+with shortened watchdog intervals; the independent thread captures the warning
+and releases the event, then the resumed heartbeat clears the notice. It uses
+no live runtime, listener, provider, retired suite, integration or E2E.
+
 ## Database lock diagnostics (#1992 / THR-129)
 
 Database still serializes its shared SQLite connection with a native reentrant
