@@ -20,9 +20,8 @@
  * renders under the background location, so it cannot see the real one).
  */
 import { createContext, useContext } from 'react';
-import { matchPath, type Location } from 'react-router-dom';
-
-export const HEALTH_PATH_PATTERN = '/orgs/:slug/health';
+import type { Location } from 'react-router-dom';
+import { healthDirectBackgroundPath, healthSlug, savedHealthBackground } from '@/lib/healthPanelLocation';
 
 /** DOM id of the top-right "System health" button (focus return target). */
 export const SYSTEM_HEALTH_BUTTON_ID = 'system-health-button';
@@ -36,32 +35,22 @@ export function healthPath(slug: string): string {
   return `/orgs/${encodeURIComponent(slug)}/health`;
 }
 
-/** The org slug of a Health URL, or null when `pathname` is not Health. */
-export function healthSlug(pathname: string): string | null {
-  return matchPath(HEALTH_PATH_PATTERN, pathname)?.params.slug ?? null;
-}
-
-function savedBackground(state: unknown): Location | null {
-  if (!state || typeof state !== 'object') return null;
-  const bg = (state as HealthPanelState).healthBackground;
-  if (!bg || typeof bg !== 'object' || typeof bg.pathname !== 'string') return null;
-  // A background is never itself Health (that would stack panels).
-  return healthSlug(bg.pathname) === null ? bg : null;
-}
-
 /**
  * The location the main routes render while the Health panel is open, or
  * null when the current URL is not Health. `direct` marks a Health URL
- * entered without a saved background (bookmark, reload, typed URL).
+ * entered without a saved background (bookmark, reload, typed URL). The same
+ * rules (`@/lib/healthPanelLocation`) tell the owner gate which page Main
+ * shows, so opening/closing the panel never counts as leaving that page.
  */
 export function resolveHealthBackground(location: Location): { background: Location; direct: boolean } | null {
   const slug = healthSlug(location.pathname);
   if (slug === null) return null;
-  const saved = savedBackground(location.state);
-  if (saved) return { background: saved, direct: false };
+  if (savedHealthBackground(location.state)) {
+    return { background: (location.state as Required<HealthPanelState>).healthBackground, direct: false };
+  }
   return {
     background: {
-      pathname: `/orgs/${encodeURIComponent(slug)}/dashboard`,
+      pathname: healthDirectBackgroundPath(slug),
       search: '',
       hash: '',
       state: null,

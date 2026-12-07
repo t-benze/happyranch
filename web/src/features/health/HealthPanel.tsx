@@ -52,6 +52,8 @@ export function HealthPanel(): JSX.Element {
     <Dialog open onOpenChange={(open) => { if (!open) close(); }}>
       <DialogContent
         data-health-panel=""
+        // Radix traps focus and hides the page but does not set this state.
+        aria-modal="true"
         closeLabel={t('health.panel.close')}
         onOpenAutoFocus={(event) => {
           // Start on the panel heading so the scope line and status read first.

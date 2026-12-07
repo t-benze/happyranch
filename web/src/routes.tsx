@@ -166,10 +166,16 @@ function AppShell(): JSX.Element {
  * THR-387 S6-W2a: remount a Main editor page when its route params (org,
  * record id) change, so a draft never carries into another org or record.
  * The owner gate asks for Discard consent before such a change.
+ *
+ * THR-408: the key ignores the `*` splat of the data router's root
+ * `path: '*'` route (App.tsx). That splat follows the REAL URL, so it changes
+ * when the Health panel opens over this page (background location) and would
+ * otherwise remount the editor and lose its draft.
  */
 function KeyedByParams({ children }: { children: ReactNode }): JSX.Element {
   const params = useParams();
-  return <Fragment key={JSON.stringify(params)}>{children}</Fragment>;
+  const key = JSON.stringify(Object.entries(params).filter(([name]) => name !== '*'));
+  return <Fragment key={key}>{children}</Fragment>;
 }
 
 export function AppRoutes(): JSX.Element {
