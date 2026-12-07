@@ -396,12 +396,14 @@ is excluded from this upgrade scenario by design and tracked separately in
 [#2062](https://github.com/t-benze/happyranch/issues/2062). The daily baseline's
 existing bootstrap is unchanged.
 
-The restarted old daemon launches a real fake-provider task and pauses that root
-through the public CLI. An exact
+The restarted old daemon launches a real fake-provider task, leaving its session
+live and unpaused until an exact
 PID/start/marker-checked crash-stop leaves the persisted task `in_progress` with
 its issued SID and no result; native owned cleanup proves the provider is gone.
-The Pause hold prevents an unrelated retry while the new code starts on the same
-runtime. There are no hand-written database rows or copied runtime data.
+New code performs its normal startup recovery on the same runtime. The scenario
+does not Pause: paused-root crash recovery is a known open product bug tracked in
+[#2064](https://github.com/t-benze/happyranch/issues/2064). There are no hand-written
+database rows or copied runtime data.
 
 New code must load **both** orgs (including a successful task read for each),
 report healthy, wired, non-shutdown admission with no blocked residue/survivors
