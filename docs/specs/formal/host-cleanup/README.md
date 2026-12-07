@@ -1,5 +1,64 @@
 # Host cleanup recovery: bounded Model F
 
+## Bind-failure retirement (#2047 / #2048)
+
+`BindingSpec` extends this module with the original-return boundary fixed in
+merged #2048. Two independent record IDs each fail bind once, capturing the
+accountant's returned generation `g` (1 or 2), rather than assuming that it equals
+the durable record generation. A clean finish represents both positive native
+quiescence and complete remembered-identity coverage. Its original `returned`
+tail pops the saved token, successfully retires the record, then compare-clears
+exactly `g` under that record's cause. The other record's cause is untouched.
+One optional newer same-cause generation `g+1` must survive. An unclean finish
+also represents a newer recovery-owned cause; the unresolved original return
+hands it to recovery. A failed retire pops the token but removes neither the
+record nor any cause.
+
+`BindingOutstandingCauses`, `BindingRetirementSound`,
+`BindingUncleanRecoveryOwned` and `BindingRetireFailurePreserves` check these
+boundaries. `BindingNewGenerationPreserved` rejects clearing `g+1`.
+`BindingAdmissionRecovery` requires eventual admission once all records have
+successfully retired and no newer cause exists. Weak fairness of admission makes
+a leaked bind cause observable as a permanent block. The two negative configs
+override only the clear behavior; they retain the same properties.
+
+This is a factored scenario, not the Cartesian product of binding and startup
+recovery. `Spec` freezes `binding` at its initial value; `BindingSpec` freezes
+the old recovery variables, whose initial values are inactive context in this
+scenario. `binding.admitted` assumes every other host obligation is absent.
+The existing `Spec` continues to check discovery, durable recovery, task/thread
+closure and FIFO. No new claim about their interleavings follows from the
+binding results. Recovery after failed retirement or an unclean return remains
+the existing Model F boundary; this scenario promises no admission for those
+paths. Store crashes, partial writes, reconstruction and Python execution still
+require separate executable evidence.
+
+2026-12-07 12:49:26 Asia/Shanghai, TASK-20781: pinned jar SHA-256 verified,
+TLC 2.19 / OpenJDK 21.0.13.1, one worker, fp 0, seed 1, 512-MiB heap and
+distinct absolute task-scratch metadirs. From this directory, run the pinned
+command below, substituting each binding config:
+
+```sh
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-bind-failure" -config bind-failure.cfg HostCleanup
+```
+
+| Config | Exit | Generated | Distinct | Result |
+| --- | ---: | ---: | ---: | --- |
+| `bind-failure.cfg` | 0 | 2,194 | 890 | All binding safety and temporal properties pass |
+| `bind-failure-bug.cfg` | 13 | 2,354 | 882 | Intended `BindingAdmissionRecovery` violation |
+| `bind-failure-noncompare.cfg` | 12 | 196 | 124 | Intended `BindingNewGenerationPreserved` violation |
+
+The no-clear trace retires both records at captured generation 2, keeps both
+causes at 2 with no bump, and stutters forever without admission. The
+non-compare trace captures 1, bumps that cause to 2, then a successful clean
+retirement incorrectly clears it to 0. Both runs finished in under one second.
+Transcripts are `dev_agent/output/TASK-20781/tlc-bind-failure.log`,
+`tlc-bind-failure-bug.log` and `tlc-bind-failure-noncompare.log` (task recall).
+These results cover the binding scenario only; historical recovery results
+below are not a rerun of this revision.
+
+## Recovery scenario
+
 Issue #1944 slices 1–4, on the retained PR1949 branch. This is a finite
 protocol model, **not a proof of Python execution, SQLite/systemd behavior,
 native containment or deployment**. TLC is review evidence; no dependency,
@@ -57,6 +116,9 @@ and the retained TLC evidence below are unchanged; TLC was not rerun for this fi
 | `AdvanceFinalRow` | New selected lifecycle row racing observation, companion publication or retirement; older evidence remains historical and loses clearance authority |
 | `RetireControl` | `ThreadMoveAdmission` retires exact live/control generation only after all uncertain attempts have companions |
 | `Retire` / `Unlink` | `HostCleanupRecovery.turn` expected-generation retirement, final-row revalidation, owned unlink and parent fsync |
+| `BindingBind` / `binding.captured` | `HostCleanupRecovery.bind` retains the generation returned by `note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)` |
+| `BindingFinish` / `BindingReturned` | `finished` proves quiescence and complete identity coverage; `returned`'s retiring branch calls `handle_successful_reprobe(cause_id=record_id, generation=bind_generation)` only after successful `store.retire` |
+| `BindingBump` / `BindingRecoveryHandoff` | A newer same-record cause survives compare-clear; an unclean original return leaves the record and cause recovery-owned |
 | `causes` / `NewCauseGeneration` | Accountant cause ownership; record captures generation 1, and a concurrent generation 2 must survive compare-clear |
 | `Discover` / `Restart` / `ExcludePriorDaemon` | Discovery latch through a complete inventory; startup due-now recovery and separate proven prior-daemon exclusion with retained original closure population |
 | `Retry` / `retry` / `Delays` | Cleanup backoff 1,2,5,10,30,60,60…; the model quotients intermediate delay indices to first (0) and capped (5), whose transition repeats and leaves observation enabled. These are cleanup intervals, not provider retry allowances |
@@ -138,6 +200,9 @@ nor a passing model.
 | `stale-row.cfg` | Using old-row evidence violates `ExactFinalRowRetirement` (exit 12) |
 | `finite-retry.cfg` | A finite retry cap strands a now-safe record and violates `Recovery` (exit 13) |
 | `drain-no-deferral.cfg` | Dropping the real deferral before ordinary reservation violates `DrainDeferral` (exit 12) |
+| `bind-failure.cfg` | Binding safety, failed-retire preservation and conditional admission recovery pass (exit 0) |
+| `bind-failure-bug.cfg` | Pre-#2048 retirement without clear violates `BindingAdmissionRecovery` (exit 13) |
+| `bind-failure-noncompare.cfg` | Unconditional clear erases a newer same-cause generation and violates `BindingNewGenerationPreserved` (exit 12) |
 
 An initial unquotiented exploratory current run exhausted the 512 MiB heap during
 liveness checking (exit 1 after 145.274s, 1,598,915 distinct states last reported).

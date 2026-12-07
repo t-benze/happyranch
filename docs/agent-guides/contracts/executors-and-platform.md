@@ -63,6 +63,10 @@ recovery service discovers every outstanding record, retries exact observations
 indefinitely with capped backoff, and retains independent cause generations.
 Failed persistence stays globally blocked; fresh proof cannot clear unrelated
 sampling or cleanup causes. The service joins original I/O before database close.
+After a failed live bind, successful original clean retirement compare-clears
+only the saved bind-failure generation; newer causes and failed retirement remain
+blocked. An unclean return stays recovery-owned. See the
+[lifecycle contract](runtime-lifecycle.md#outstanding-host-cleanup-1944-slice-2).
 The installed org publisher requires original-producer closure and an exact
 final lifecycle row, then appends cleanup evidence before retiring its matching
 record and control. Uncertain records stay publish-pending. Health exposes the

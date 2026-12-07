@@ -25,6 +25,15 @@ binding and pending child request; it never invents a provider attempt.
 Each independent cleanup/sampling cause retains its own generation. Fresh native
 proof clears only covered generations through the scoped re-probe path.
 
+If `HostCleanupRecovery.bind` fails, it retains the generation returned by
+`note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)`.
+After `finished` proves quiescence with complete remembered-identity coverage,
+the original `returned` tail first successfully retires the record, then calls
+`handle_successful_reprobe` for that record's cause and the saved bind generation.
+This compare-clear reopens admission when no other obligation or cause remains;
+a later generation of the same cause remains blocked. A retirement exception
+clears nothing. An unclean finish retains the cause under recovery ownership.
+
 Parent-resolution failure keeps the durable preparation scheduled. Only the
 original supervisor terminal tail can persist `prelaunch_closed`, after positively
 excluding launch and confirming its original abandon. Recovery retries parent
