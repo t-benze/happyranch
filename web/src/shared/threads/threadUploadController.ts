@@ -543,8 +543,6 @@ export class ThreadUploadController {
     }
     const file = row.file;
     const operationId = this.uuid();
-    const abort = new AbortController();
-    this.abort = abort;
     const { slug, targetGeneration: gen } = this.opts;
     const size = row.sizeBytes;
     // Bind the new operation ID to the row before any network effect.
@@ -553,6 +551,17 @@ export class ThreadUploadController {
         ? { ...r, operationId, state: 'uploading', pass: 1, confirmedBytes: 0, failure: null, capacityError: null }
         : r)),
     });
+    // Review F2: that bind was journaled synchronously. If the write failed,
+    // nothing has been issued: unbind the ID and leave the row not started
+    // (Retry), rather than Begin an operation a reload would lose.
+    if (custodyJournal.status() === 'unsaved') {
+      this.patchRow(rowId, operationId, {
+        operationId: null, state: 'failed', pass: null, failure: 'custodyRefused',
+      });
+      return;
+    }
+    const abort = new AbortController();
+    this.abort = abort;
     const alive = () => !abort.signal.aborted && !this.detached && !this.targetStale()
       && this.row(rowId)?.operationId === operationId && this.row(rowId)?.state === 'uploading';
     const progress = (s: ThreadFileStatus, pass: 1 | 2) => {

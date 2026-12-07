@@ -158,6 +158,10 @@ export const custodyJournal = {
     if (writeFailed || storage() === null) return 'unsaved';
     return journalRecords.size >= MAX_CUSTODY_RECORDS ? 'full' : 'ok';
   },
+  /** The last journal write threw (not merely storage being unavailable). */
+  writeFailed(): boolean {
+    return writeFailed;
+  },
   /**
    * May this controller start work that creates or extends custody (an upload
    * Begin, a file send)? Only while the journal can be saved, and, for a

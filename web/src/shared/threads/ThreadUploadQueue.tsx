@@ -422,7 +422,19 @@ export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
   useNativeAppStatus();
   const entries = scopes.flatMap((scope) => unresolvedCustody.list(identity, slug, scope))
     .filter((c) => c !== exclude);
-  if (entries.length === 0) return null;
+  // Review F3: the don't-reload warning must not depend on a live composer.
+  // A live queue already shows it; otherwise show it here while custody can't
+  // be saved: with entries listed, or after an actual failed write.
+  const unsaved = custodyJournal.status() === 'unsaved'
+    && !(exclude && !exclude.isDetached)
+    && (entries.length > 0 || custodyJournal.writeFailed());
+  if (entries.length === 0 && !unsaved) return null;
+  const warning = unsaved && (
+    <p className="text-caption text-feedback-danger font-semibold" role="status" data-testid="upload-custody-refused" data-custody="unsaved">
+      {t('threads.uploadQueue.custodyUnsaved')}
+    </p>
+  );
+  if (entries.length === 0) return <div data-testid="upload-custody-unsaved">{warning}</div>;
   return (
     <section
       className="border-border-default bg-surface-raised flex flex-col gap-2 rounded-sm border px-2.5 py-2"
@@ -430,6 +442,7 @@ export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
       aria-label={t('threads.uploadQueue.custody.title')}
     >
       <p className="text-caption text-attention-text font-semibold">{t('threads.uploadQueue.custody.title')}</p>
+      {warning}
       {entries.map((c) => (
         <div key={c.instanceId} className="flex flex-col gap-1.5" data-testid="upload-custody-entry">
           <ThreadUploadQueue controller={c} state={c.getSnapshot()} locale={locale} hideLimit />

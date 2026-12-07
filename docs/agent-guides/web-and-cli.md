@@ -386,9 +386,12 @@ Behaviour:
   bound, not a cap. At the bound a composer with no record of its own does not
   start a new upload (row: *Not started…*, with Retry, no server operation), and
   if a journal write fails (quota, storage blocked or unavailable) the previous
-  stored value is kept, new uploads and file sends are refused (a send whose ID
-  could not be saved is withdrawn before it is issued), and the queue says the
-  tab cannot save recovery details and must not be reloaded. Both states clear
+  stored value is kept, new uploads and file sends are refused (an upload or send
+  whose new ID could not be saved is withdrawn before Begin or the send is
+  issued; the upload row reads *Not started…* with Retry and no operation ID),
+  and the queue says the tab cannot save recovery details and must not be
+  reloaded. That warning also shows in the **Unresolved from an earlier draft**
+  panel when no live composer queue is showing it (review F3). Both states clear
   once earlier entries are resolved or a write succeeds. After
   a reload the entries reappear in the same **Unresolved from an earlier draft**
   panel, pinned to a generation that is never current, so every Check status /
