@@ -2254,6 +2254,37 @@ class HostSessionSupervisor:
             result["host_cause"] = "inotify_watch_pressure"
         return result
 
+    def admission_observation(self) -> dict | None:
+        """Constant-size, nonblocking cached facts for the stability observer.
+
+        Never evaluate pressure gates, probe native capabilities, copy the
+        residue census or read recovery journals. Busy means unknown.
+        """
+        admission = self._admission
+        if not admission._cv.acquire(blocking=False):
+            return None
+        try:
+            head = admission._queue[0] if admission._queue else None
+            reason = ("shutdown" if admission._shutdown else
+                      "capacity_full" if head is not None and admission._active >= admission._cap else
+                      head.stall_reason if head is not None else None)
+            record_id = head.request.logical_id if head is not None else None
+            oldest_wait = max(0.0, admission._monotonic() - head.enqueued_at) if head is not None else 0.0
+        finally:
+            admission._cv.release()
+        cause = reason
+        residue = self._residue
+        if not residue._lock.acquire(blocking=False):
+            return None
+        try:
+            if residue._gate_reason is not None:
+                reason = residue._gate_reason
+                record_id = next(iter(residue._cleanup_causes), None) or next(iter(residue._survivor_owners), None)
+                cause = residue._cleanup_causes[record_id][1] if record_id in residue._cleanup_causes else reason
+        finally:
+            residue._lock.release()
+        return {"reason": reason, "cause": cause, "record_id": record_id, "oldest_wait_seconds": oldest_wait}
+
     def health_snapshot(self) -> dict:
         """Bounded, capability-honest live view for the operator health/metrics
         surfaces (THR-207 observability slice).

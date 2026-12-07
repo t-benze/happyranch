@@ -24,12 +24,18 @@ jobs:
         run: |
           uv run --no-project --python 3.14 python scripts/check_source_boundaries.py
           uv run --no-project --python 3.14 python scripts/check_private_operator_endpoints.py
+          uv run --no-project --python 3.14 python scripts/check_admission_causes.py
+          uv run --no-project --python 3.14 python scripts/check_lock_loop.py
+          uv run --no-project --python 3.14 python scripts/check_bounded_history.py
       - name: Check shipped remote-access policy consistency
         run: uv run --no-project --python 3.14 python scripts/check_remote_access_policy.py
       - name: Validate lint CLI with isolated synthetic sources
         run: |
           uv run --no-project --python 3.14 python scripts/validate_source_boundaries.py
           uv run --no-project --python 3.14 python scripts/validate_private_operator_endpoints.py
+          uv run --no-project --python 3.14 python scripts/validate_admission_causes.py
+          uv run --no-project --python 3.14 python scripts/validate_lock_loop.py
+          uv run --no-project --python 3.14 python scripts/validate_bounded_history.py
 
   web:
     name: Web Lint (Node 24)

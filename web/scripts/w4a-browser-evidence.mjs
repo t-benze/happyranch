@@ -755,7 +755,7 @@ const VIEW_ROUTES = [
     // THR-376 r2 H1 renders the HTTP method as a badge beside the verbatim route template.
     ready: () => `${bodyHas('work_hours_scheduler_loop')} && ${bodyHas('/api/v1/orgs/{slug}/tasks')}`,
     keys: [
-      'health.title', 'health.meta', 'health.metric.uptime', 'health.metric.queue',
+      'health.title', 'health.panel.scope', 'health.metric.uptime', 'health.metric.queue',
       // THR-408 W2: this legacy fixture has raw `loops` but no `loop_health`,
       // so the late-loop block says lateness is unknown and lists the raw tick.
       'health.diagnostics.title', 'health.diag.loops.title', 'health.diag.loops.unknown', 'health.loops.column.lastDuration',

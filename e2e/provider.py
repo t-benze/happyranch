@@ -52,7 +52,8 @@ def jobs_command(instruction: dict, binding: dict) -> dict:
         fixture = Path(manifest["source"]) / "e2e/fixtures"
         args = (["kb", "add", "--from-file", str(fixture / "j1-entry.md")]
                 if action == "j1-kb-add" else
-                ["artifacts", "put", str(fixture / "j1-artifact.txt"), "--name", "j1-artifact.txt"])
+                ["artifacts", "put", str(fixture / "j1-artifact.txt"), "--name", "j1-artifact.txt",
+                 "--task", binding["task"], "--purpose", "J1 reusable artifact", "--retention", "default"])
         args += ["--org", binding["org"], "--agent", binding["agent"]]
         payload = None
     elif action in {"jobs-submit", "jobs-refuse-review", "jobs-block", "jobs-final", "j1-final", "j2-final", "j2-read-final"}:
