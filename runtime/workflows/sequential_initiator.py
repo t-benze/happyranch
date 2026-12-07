@@ -39,7 +39,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
         from runtime.workflows.sequential_source_history import session_mode
-        from runtime.workflows.sequential_source_questions import source_rows, pending_runs, member_runs, SOURCE_COLUMNS
+        from runtime.workflows.sequential_source_questions import source_rows, pending_runs, member_runs, has_unfinished, SOURCE_COLUMNS
         metadata, narrow = session_mode(conn, budget)
         owner = selected_owner(conn, task_id, org_slug, targeted=narrow)
         if owner[0] != 'seq_source_wait_set':
@@ -56,6 +56,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
             _require(len(waits) == 1 and waits[0]['source_task_id'] == task_id
                 and waits[0]['source_principal'] == task['assigned_agent']
                 and waits[0]['org_slug'] == org_slug, 'initiator_wait_set_conflict')
+            unfinished_exists = has_unfinished(conn, task_id, budget)
             runs, pending = pending_runs(conn, task_id, task['current_session_id'], owner[1], budget, metadata)
             addressed = member_runs(conn, task_id, owner[1], addressed_run_ids, budget)
         else:
@@ -131,8 +132,10 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 'AND c.notification_id=workflow_seq_inbox.notification_id)', (task_id,))
             pending = bool(inbox)
         unfinished = [run['id'] for run in runs if run['state'] != 'finished']
+        if not narrow:
+            unfinished_exists = bool(unfinished)
         final_result = None
-        if not unfinished and not ordinary and task['current_session_id']:
+        if not unfinished_exists and not ordinary and task['current_session_id']:
             from runtime.workflows.sequential_engine import _engine_rows
             results = _engine_rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
                 (task_id, task['assigned_agent'], task['current_session_id']), columns=('id', 'decision_json')) if narrow else _rows(
@@ -149,6 +152,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 if receipts and decision and native_decision(decision.encode(), budget).get('action') in ('workflow_control', 'workflow_wait'):
                     final_result = results[0]['id']
         return dict(run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
+            has_unfinished=unfinished_exists,
             ordinary_outstanding=ordinary, pending=pending or final_result is not None,
             ordinary_join_outstanding=task['active_chain'] is not None or any(
                 child['id'] in join_ids and child['status'] not in terminal for child in children),

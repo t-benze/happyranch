@@ -75,6 +75,16 @@ def member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
     return selected
 
 
+def has_unfinished(conn: sqlite3.Connection, source: str, budget: _ReadBudget) -> bool:
+    """Independent indexed fact, never inferred from a displayed header page."""
+    budget.step()
+    row = conn.execute("SELECT EXISTS(SELECT 1 FROM workflow_seq_runs "
+        "INDEXED BY workflow_seq_unfinished_source WHERE source_task_id=? "
+        "AND state IN ('running','held'))", (source,)).fetchone()
+    budget.reserve(64)
+    return bool(row[0])
+
+
 def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
                  wait_id: str, budget: _ReadBudget, metadata: dict) -> tuple[list[dict], bool]:
     """Fixed unfinished headers + page custody; run replay belongs to its writer."""

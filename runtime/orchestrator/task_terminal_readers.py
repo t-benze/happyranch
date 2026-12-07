@@ -148,7 +148,7 @@ def workflow_dependency_state(db: "Database", task_id: str) -> str:
         return 'unavailable'
     if value is None:
         return 'legacy'
-    return 'waiting' if value['unfinished_runs'] or value['ordinary_outstanding'] else 'clear'
+    return 'waiting' if value['has_unfinished'] or value['ordinary_outstanding'] else 'clear'
 
 
 def _child_landed_terminal_report(orch: "Orchestrator", child: "TaskRecord") -> "CompletionReport | None":

@@ -332,7 +332,7 @@ class WorkflowContinuation:
                 state = observe_dependencies(conn, self.db, task_id)
                 _require(state is not None, 'workflow_dependencies_unavailable')
                 if parsed.action == 'done':
-                    _require(not state['unfinished_runs'] and not state['ordinary_outstanding'],
+                    _require(not state['has_unfinished'] and not state['ordinary_outstanding'],
                              'workflow_done_outstanding')
                 else:
                     _require(not state['ordinary_join_outstanding'],
@@ -390,7 +390,7 @@ class WorkflowContinuation:
                 _require(set(parsed.run_ids) <= set(state['run_ids']), 'workflow_run_not_owned')
                 page = delivered_page(conn, task_id, agent, session_id)
                 consumed = value.get('consume_notifications', [item['notification_id'] for item in page['notifications']])
-                _require(consumed or state['unfinished_runs'] or state['ordinary_outstanding'],
+                _require(consumed or state['has_unfinished'] or state['ordinary_outstanding'],
                          'workflow_wait_without_dependency')
             elif parsed.action == 'workflow_control':
                 from runtime.workflows.sequential_control import apply_control_uncommitted

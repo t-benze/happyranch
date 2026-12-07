@@ -5454,17 +5454,27 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert feedback.output_summary.startswith('workflow_run_not_owned:')
                 assert s6queue(f) == [unowned.id]
         elif case == 'done_outstanding_refused':
-            with s6fixture() as f:
-                s6sid(f, 's6-done-refused')
-                before = s5snap(f)
-                try:
-                    s6callback(f, 's6-done-refused', dict(action='done', summary='cannot abandon B'))
-                except ValueError as exc:
-                    assert str(exc) == 'workflow_seq_workflow_done_outstanding', str(exc)
-                else:
-                    raise AssertionError('done abandoned an owned live run')
-                assert s5snap(f) == before, 'refused done committed result/effects/consumption'
-                assert f.db.get_task(f.source.id).completed_at is None
+            for empty_headers in (False, True):
+                with s6fixture() as f:
+                    s6sid(f, 's6-done-refused')
+                    from runtime.workflows import sequential_source_questions as questions
+                    from runtime.orchestrator.task_terminal_readers import workflow_dependency_state
+                    original_headers = questions.pending_runs
+                    def headers(*args, **kwargs):
+                        runs, pending = original_headers(*args, **kwargs)
+                        return ([] if empty_headers else runs), pending
+                    with patch.object(questions, 'pending_runs', headers):
+                        assert workflow_dependency_state(f.db, f.source.id) == 'waiting'
+                        before = s5snap(f)
+                    with patch.object(questions, 'pending_runs', headers):
+                        try:
+                            s6callback(f, 's6-done-refused', dict(action='done', summary='cannot abandon B'))
+                        except ValueError as exc:
+                            assert str(exc) == 'workflow_seq_workflow_done_outstanding', str(exc)
+                        else:
+                            raise AssertionError('done abandoned an owned live run')
+                        assert s5snap(f) == before, 'refused done committed result/effects/consumption'
+                    assert f.db.get_task(f.source.id).completed_at is None
             with s6fixture(hold=False) as f:
                 for ids in f.batch_ids:
                     f.ids = ids

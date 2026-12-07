@@ -3766,7 +3766,10 @@ PR2 flat source questions (D14–D17) apply only after exact pending-layout
 recognition and the unchanged engine-1/retained discriminator. Source identity
 uses fixed native columns. Unfinished runs use fixed-column headers and
 membership by key, without replaying events or acquiring Start/snapshot payloads; any explicitly named control/wait run is matched by key,
-including finished members, with the existing answer. Pending keys and the
+including finished members, with the existing answer. D35 keeps `has_unfinished`
+as a separate EXISTS on the unfinished-source partial index. Done, wait and native
+parent barriers use that fact even when the displayed headers are empty; page
+emptiness cannot authorize completion. Pending keys and the
 current immutable delivered page retain their order, 32-row page size and
 cursor. Each page notification is checked against its inbox and consumption
 rows and memberships; damage refuses, never means no outstanding work. The
