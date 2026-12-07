@@ -114,7 +114,9 @@ def validate_ownership_data(conn: sqlite3.Connection, *, org_slug: str | None,
 def install_task_ownership(db: Any, *, org_slug: str) -> None:
     """Once-only controlled org initialization, before producers attach.
 
-    Full existing readers authenticate all layouts/bindings, including draft
+    D38 recognizes already installed ownership2 without inventory or backfill.
+    Every acted-on mark retains its local check. Compatibility readers
+    authenticate all layouts/bindings, including draft
     intents and coding source/carrier/old attempts. Empty ownership is positive
     evidence from that inventory, not absence of an optional table or an audit.
     A known rollback leaves storage absent. Existing storage is validated, never
@@ -122,31 +124,38 @@ def install_task_ownership(db: Any, *, org_slug: str) -> None:
     """
     from runtime.infrastructure.workflow_schema import _read_workflow_schema
     from runtime.infrastructure.workflow_schema_load import (
-        read_workflow_schema_for_org_load, read_workflow_schema_target_for_org_load,
+        SchemaCertificate, read_workflow_schema_for_org_load, read_workflow_schema_target_for_org_load,
     )
     with db.workflow_schema_transaction() as conn:
-        layout, coding = read_workflow_schema_for_org_load(
-            conn, expected_org_slug=org_slug, writer_source=True,
+        validated = read_workflow_schema_for_org_load(
+            conn, expected_org_slug=org_slug, writer_source=True, schema_only=True,
         )
-        if not ownership_storage_present(conn):
-            conn.execute(OWNERSHIP_DDL)
-            conn.execute(binding_view_ddl(layout, coding_extension=coding is not None))
-            expected = _inventory(conn)
-            if coding is not None:
-                observed = {task: (kind, instance) for task, (kind, _, instance) in expected.items()
-                            if kind.startswith('coding_')}
-                if observed != coding.queued.owners:
-                    raise ValueError('workflow_task_ownership_coding_inventory_conflict')
-            # Every task receives an explicit record, including ordinary tasks.
-            conn.execute("INSERT INTO workflow_task_ownership "
-                         "SELECT id,?,1,'legacy',NULL FROM tasks", (org_slug,))
-            for task, (kind, owner, _) in expected.items():
-                changed = conn.execute('UPDATE workflow_task_ownership SET kind=?,owner_id=? WHERE task_id=?',
-                                       (kind, owner, task))
-                if changed.rowcount != 1:
-                    raise ValueError('workflow_task_ownership_task_missing:' + task)
-        read_workflow_schema_target_for_org_load(conn, expected_org_slug=org_slug,
-                        legacy=lambda: _read_workflow_schema(conn, expected_org_slug=org_slug))
+        if isinstance(validated, SchemaCertificate):
+            # Exact pending recognition includes installed ownership2. Never
+            # initialize or backfill from a schema-only fact.
+            if not ownership_storage_present(conn):
+                raise ValueError('workflow_task_ownership_schema_missing')
+        else:
+            layout, coding = validated
+            if not ownership_storage_present(conn):
+                conn.execute(OWNERSHIP_DDL)
+                conn.execute(binding_view_ddl(layout, coding_extension=coding is not None))
+                expected = _inventory(conn)
+                if coding is not None:
+                    observed = {task: (kind, instance) for task, (kind, _, instance) in expected.items()
+                                if kind.startswith('coding_')}
+                    if observed != coding.queued.owners:
+                        raise ValueError('workflow_task_ownership_coding_inventory_conflict')
+                # Every task receives an explicit record, including ordinary tasks.
+                conn.execute("INSERT INTO workflow_task_ownership "
+                             "SELECT id,?,1,'legacy',NULL FROM tasks", (org_slug,))
+                for task, (kind, owner, _) in expected.items():
+                    changed = conn.execute('UPDATE workflow_task_ownership SET kind=?,owner_id=? WHERE task_id=?',
+                                           (kind, owner, task))
+                    if changed.rowcount != 1:
+                        raise ValueError('workflow_task_ownership_task_missing:' + task)
+            read_workflow_schema_target_for_org_load(conn, expected_org_slug=org_slug, schema_only=True,
+                            legacy=lambda: _read_workflow_schema(conn, expected_org_slug=org_slug))
     db._task_ownership_org = org_slug
 
 

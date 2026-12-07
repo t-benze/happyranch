@@ -191,8 +191,14 @@ missing old storage or accepting a bootstrap-only EX registration fence. An
 invalid or absent required layout stays held under the ordinary per-org boundary.
 Startup creates no upgrade backup, attempt, helper or registration phase, and
 never replays prior A4 evidence. Retained files/rows are unchanged. New-org
-creation, current bundled-preset registration and complete load validation keep
-their existing owners. Dormant builtin Coding v1 seed rows remain intact.
+creation, current bundled-preset registration and complete compatibility load
+validation keep their existing owners. D38's eligible pending-layout load uses
+a distinct schema certificate after exact recognition and the same-snapshot
+indexed operational question; supported row damage defers to its act and the
+report-only audit. Team-move, ownership, naming and cutover explicitly consume
+that schema fact, while public/non-load safety readers remain complete. See
+[light attachment](reusable-workflows.md#pr3-d38-light-attachment).
+Dormant builtin Coding v1 seed rows remain intact.
 
 `startup_total`, `normal_startup` and launcher-to-serving diagnostics include the
 whole ordinary startup interval; there is no upgrade-time subtraction or

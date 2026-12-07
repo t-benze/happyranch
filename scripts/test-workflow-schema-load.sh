@@ -120,16 +120,17 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s8a='):
     s8a_case = sys.argv[1].split('=', 1)[1]
     assert s8a_case in ('all', *S8A_CASES)
     sys.argv[1:] = ['--s8a']
+from scripts.workflow_startup_light_cases import CASES as STARTUP_LIGHT_CASES
 PR3_VIEW_CASES = ('views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
     view = sys.argv[1].split('=', 1)[1]
-    assert view in ('views', *AUDIT_CASES, 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
+    assert view in ('views', *STARTUP_LIGHT_CASES, *AUDIT_CASES, 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
     if view in (*AUDIT_CASES, 'cancellation_tail', 'publication', 'source_continuation'):
         start2_case = view
         sys.argv[1:] = ['--assignments']
     else:
         sys.argv[1] = '--s7a=' + view
-S7A_CASES = (*PR3_VIEW_CASES, 'plural_links', 'held_cause', 'history_label', 'unavailable',
+S7A_CASES = (*STARTUP_LIGHT_CASES, *PR3_VIEW_CASES, 'plural_links', 'held_cause', 'history_label', 'unavailable',
     'task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
     'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
     'initiator_scope', 'dispatch_scope', 'hold_scope', 'start_callback_scope',
@@ -9900,6 +9901,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         if s7a_case not in (None, 'all', case):
             continue
         import asyncio
+        if case in STARTUP_LIGHT_CASES:
+            from scripts.workflow_startup_light_cases import startup_light_cases
+            startup_light_cases(globals(), case)
+            continue
         if case in ('setup_cost', 'settings_cost', 'setup_history_cost', 'settings_history_cost', 'settings_old_generation', 'settings_compatibility', 'pending_registration', 'pending_startup'):
             from scripts.workflow_setup_scope_cases import setup_scope_cases
             setup_scope_cases(globals(), case)
@@ -17447,8 +17452,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     raise AssertionError('replaced attachment validated old open descriptor')
             print('PASS A0b sequential attachment: replaced file refuses old descriptor')
 
-    # Installed OrgState retains nine source/target discriminators after A4's
-    # installer read retires. Each retained reader must still check whole FKs.
+    # Complete compatibility retains nine source/target discriminators. D38
+    # uses eight schema reads: installed ownership2 needs no target backfill.
     from runtime.daemon import org_state as org_state_module
     with sequential_fixture() as (db, root, sql):
         reconcile_namespace(SimpleNamespace(root=root, db=db, slug='scratch'), Namespace((), ()), install=True)
@@ -17486,7 +17491,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                 statements = []
                 with database.observe_trace(statements.append):
                     yield
-                observed_loads.append((owner.full_runs, owner.hits, statements.count('PRAGMA foreign_key_check')))
+                observed_loads.append((owner.full_runs, owner.hits, statements.count('PRAGMA foreign_key_check'), owner.light_reads))
                 assert not any('integrity_check' in sql.lower() or 'quick_check' in sql.lower() for sql in statements), 'I2-load physical SQL inside load'
         with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(root.parent.parent)}), patch.object(org_state_module, 'org_load_validation', capture_load):
             # Establish original settings/namespace once, then retain a genuine
@@ -17558,13 +17563,16 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     assert store.row_uncommitted('TASK-seq-load')['journal']['entries'] == [
                         dict(entry, phase='unknown', context={'execution_unknown': True})
                     ], phase + ' did not retain the actual Pause restoration'
-                    full, hits, physical = observed_loads[-1]
-                    assert full + hits == len(expected_fk_sites), phase + ' did not exercise all nine retained sequential discriminators: ' + str(observed_loads[-1])
-                    assert full == (2 if phase == 'first' else 1), phase + ' lost write-sensitive whole-load validation count: ' + str(observed_loads[-1])
-                    assert physical == full, phase + ' lost full FK checks on misses'
-                    print('PASS A0b actual sequential OrgState.load:', phase, 'full', full, 'hits', hits)
+                    full, hits, physical, light = observed_loads[-1]
+                    if pr2_classic:
+                        assert full + hits == len(expected_fk_sites) and light == 0, (phase, observed_loads[-1])
+                        assert full == (2 if phase == 'first' else 1), phase + ' lost write-sensitive whole-load validation count: ' + str(observed_loads[-1])
+                        assert physical == full, phase + ' lost full FK checks on misses'
+                    else:
+                        assert (full, hits, physical, light) == (0, 0, 0, 8), 'D38 light load borrowed complete inventory: ' + str(observed_loads[-1])
+                    print('PASS A0b actual sequential OrgState.load:', phase, 'full', full, 'hits', hits, 'schema', light)
 
-                assert len(whole.reads) == 3, 'I2-load FIRST/NEXT complete candidate coverage'
+                assert len(whole.reads) == (3 if pr2_classic else 0), 'D38/I2 FIRST/NEXT complete candidate coverage'
                 # A real nonempty roster exercises the current eligible-selector
                 # loop and profile coordinator after OrgState returns. No runner,
                 # listener, admission grant or selected workflow is launched.

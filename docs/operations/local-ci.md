@@ -6330,6 +6330,21 @@ and deadline refusals, plus unchanged nominal 0–4-run cancellation reservation
 These are supplemental reader observations; they do not establish baseline
 cause parity for every damaged case or full runtime admission/cancel acceptance.
 
+## PR3 D38 light startup
+
+Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`
+with `--pr3=startup_light`, `startup_corruption`, `startup_registration`,
+`startup_cost`, or `startup_compatibility_old_layout`,
+`startup_compatibility_engine1`, `startup_compatibility_retained_owner`,
+`startup_compatibility_unsupported`. These exercise real private cold loads,
+distinct schema/complete results, supported untouched owner damage (attach,
+act-local refusal and durable audit), pending registration, all four compatibility
+triggers and actual bytes/rows/work/SQL as finished/unfinished history grows.
+The unchanged complete-reader/freshness/corruption selectors remain supported;
+the actual eligible-load count assertions now require eight schema reads and
+zero full/FK reads (D38). Classic compatibility retains the nine complete seams.
+No cap/reservation change or new execution venue is introduced.
+
 ## PR3 D34 focused list/detail views
 
 Use Python3.14 in the existing private schema/ASGI venue:

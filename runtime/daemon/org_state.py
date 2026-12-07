@@ -457,9 +457,9 @@ class OrgState:
             with org_load_validation(db, org_slug=slug):
                 with _startup_span("org_workflow_schema"):
                     with db._lock:
-                        read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug)
-                # Retain the frozen org-owned compatibility layout after complete
-                # workflow validation, before roster/publication or producer attachment.
+                        read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
+                # Retain the frozen org-owned extension after D38 schema or complete
+                # compatibility validation, before producer attachment.
                 # Generic Database never installs this extension.
                 with _startup_span("org_team_move_schema", org=slug):
                     from runtime.infrastructure.team_move_store import install_team_move_schema
@@ -472,7 +472,7 @@ class OrgState:
                     db._task_pause_store = TaskPauseStore(db, slug)
                 with _startup_span("org_workflow_revalidation"):
                     with db._lock:
-                        read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug)
+                        read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
                 with _startup_span("org_task_ownership", org=slug):
                     from runtime.infrastructure.workflow_task_ownership import install_task_ownership
                     install_task_ownership(db, org_slug=slug)

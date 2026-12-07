@@ -187,6 +187,33 @@ all foreign keys valid before exact target recognition and commit. Existing
 rows, engine-1 and retained behavior remain unchanged; a rerun verifies without
 writes. No automatic upgrade or live migration is authorized.
 
+### PR3 D38 light attachment
+
+Inside the unpublished `OrgState.load` owner, each named schema consumer first
+recognizes the exact whole layout, then asks D1's indexed operational question
+in that same snapshot. Old layout, any engine-1 run (including completed runs),
+any retained-family ownership mark, or positive unsupported operational work
+retains the complete path and cap. Dormant catalog seeds are not operational work.
+The original complete reader, result/refusal categories and allowances remain
+the compatibility owner; schema recognition authenticates no data inventory.
+
+Eligible load seams explicitly request `SchemaCertificate`, a distinct frozen
+type containing only recognized layout dimensions. It has no `retained` or
+Coding/queued inventory, and is never reconstructed from complete certificate
+reuse. Schema reads are fresh; complete compatibility reuse retains its original
+snapshot/bookend fences. Team-move installation and naming admission consume
+schema success while retaining their own native/schema checks. Ownership
+installation requires already installed ownership2 and performs no initialization
+or backfill from this certificate. Cutover still validates its local marker/events
+and actual pre-enable work; its load-only readiness/drain interpretation uses
+D1's positive exclusion of retained work, without a whole-org FK/orphan scan.
+Public cutover, downgrade and all non-load safety readers remain complete.
+
+Supported @2 row damage does not stop eligible attachment. Every action still
+checks the owners it touches locally and refuses its affected operation. The
+report-only logical audit records untouched defects; its findings are never an
+attachment, admission or action gate. Existing orgs are never upgraded here.
+
 Generic install-time physical integrity primitives and daily I1b advisory checks
 remain with their current owners; inline physical checks stay removed under
 [I2](../../specs/2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).

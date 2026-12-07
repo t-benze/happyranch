@@ -413,6 +413,30 @@ depth 3, expected `SafeHumanClose` violation with retained positive evidence.
 Both used one worker, fingerprint 0, seed 1 and task-scratch state directories.
 Small logs: `dev_agent/output/TASK-19067/tlc-{current,unsafe}.log`.
 
+## D38 light startup
+
+`LightStartup.tla` models exact recognition, then the operational mode question,
+then distinct schema/complete certification and attachment. The four compatibility
+triggers are separate initial modes; supported damage may attach through the
+schema path but refuses the act that checks it, and the audit may report it.
+`SchemaIsNotInventory` forbids using a schema fact as complete inventory;
+`CompatibilityStaysComplete` preserves the old path. `ActChecksOwner` and
+`RefusedOnlyAtAct` retain the local action boundary.
+
+Mapping: Recognize/Question are `workflow_schema_load._LoadValidation.read_schema`
+inside its caller-owned `_schema_snapshot`; Certify is `SchemaCertificate` versus
+the unchanged `_complete_sequential` result; Attach is `OrgState._load_fenced`;
+Act is the unchanged selected-owner guards; Audit is the report-only logical
+worker. Team-move/ownership/naming/cutover consume the distinct type explicitly.
+No schema fact enters `sequential_saved` or authenticates `history.retained`.
+The finite model abstracts SQLite snapshot exclusion and native owners; it is
+not SQL/FS refinement, an audit coverage/liveness proof, or a CI gate.
+
+Use the existing pinned TLC2.19/Java21 recipe with module `LightStartup` and
+`light-startup.cfg`. Unsafe configs `light-startup-inventory-unsafe.cfg` and
+`light-startup-compatibility-unsafe.cfg` respectively invent complete inventory
+and let a compatibility org take the light path. Exact results are in RESULTS.md.
+
 ## Startup publication interval
 
 `StartupPublication.tla` and `startup-publication.cfg` model pre-worker closed

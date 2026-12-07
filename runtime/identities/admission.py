@@ -164,10 +164,10 @@ def validate_naming_install_admission(
         from runtime.infrastructure.team_move_store import validate_team_move_schema
         if load_source:
             from runtime.infrastructure.workflow_schema_load import read_workflow_schema_for_org_load
-            read_workflow_schema_for_org_load(conn, expected_org_slug=org_slug, writer_source=True)
+            read_workflow_schema_for_org_load(conn, expected_org_slug=org_slug, writer_source=True, schema_only=True)
         elif load_target:
             from runtime.infrastructure.workflow_schema_load import read_workflow_schema_target_for_org_load
-            read_workflow_schema_target_for_org_load(conn, expected_org_slug=org_slug,
+            read_workflow_schema_target_for_org_load(conn, expected_org_slug=org_slug, schema_only=True,
                             legacy=lambda: validate_workflow_schema(conn, expected_org_slug=org_slug))
         else:
             from runtime.infrastructure.workflow_schema_load import read_org_layout

@@ -1,3 +1,21 @@
+# D38 light startup — 2026-12-07 Asia/Shanghai (TASK-20810)
+
+TLC2.19, Java21.0.13.1, pinned jar SHA256
+`936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`.
+From this directory: `/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp JAR
+tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir TASK_SCRATCH -config CFG LightStartup`.
+Use separate task scratch for each config, outside the repository.
+
+| Config | Exit | Generated/distinct | Result |
+|---|---:|---:|---|
+|light-startup.cfg|0|56/54|Safe; depth7 |
+|light-startup-inventory-unsafe.cfg|12|39/39|SchemaIsNotInventory, eligible schema treated as complete inventory |
+|light-startup-compatibility-unsafe.cfg|12|31/31|CompatibilityStaysComplete, old layout took schema branch |
+
+Full expanded commands/exits and bounded transcripts: dev_agent
+`output/TASK-20810/tlc-{light,inventory,compatibility}.{json,log}`. An initial
+precedence parse error was corrected; it is not an unsafe witness. No new CI gate.
+
 # Revisit dedupe repair — 2026-11-21 (TASK-18273)
 
 Source base: `774c91572` (THR-386 seq21). The original pilot results below are
