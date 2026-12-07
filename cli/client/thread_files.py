@@ -108,6 +108,10 @@ def stream_refusal(response: httpx.Response) -> str:
 def precheck(paths: list[Path], *, limit: int) -> None:
     for path in paths:
         try:
+            path.name.encode("utf-8")
+        except UnicodeEncodeError:
+            raise TransferError("attachment filename must be valid UTF-8", 2) from None
+        try:
             if not path.is_file():
                 raise OSError
             size = path.stat().st_size
@@ -123,11 +127,18 @@ class ThreadFiles:
         self.headers = proof_headers(control)
         self.base = f"/api/v1/orgs/{slug}/thread-file-operations/"
         self.operations: list[str] = []
+        self.not_admitted: set[str] = set()
 
     def request(self, method: str, path: str, **kwargs: object) -> httpx.Response:
+        begin_id = path.removeprefix(self.base) if method == "PUT" and path.startswith(self.base) else None
         for attempt in range(RETRIES + 1):
             headers = {**self.headers, **({"Content-Type": "application/octet-stream"} if "content" in kwargs else {})}
+            # A new Begin attempt can be admitted even after an earlier busy reply.
+            if begin_id in self.operations:
+                self.not_admitted.discard(begin_id)
             response = self.client.request(method, path, headers=headers, timeout=TRANSFER_TIMEOUT, **kwargs)
+            if begin_id in self.operations and refusal(response) in ("HTTP 429 upload_busy", "HTTP 422 invalid_metadata"):
+                self.not_admitted.add(begin_id)
             if response.status_code != 429 or refusal(response) != "HTTP 429 upload_busy":
                 return response
             if attempt == RETRIES:
@@ -177,7 +188,7 @@ class ThreadFiles:
         raise TransferError("cancel result unknown; check original operation status", 5)
 
     def recovery_receipt(self, *, state: str = "unknown", send_id: str | None = None) -> None:
-        result = dict(version=1, state=state, operation_ids=list(self.operations))
+        result = dict(version=1, state=state, operation_ids=[op for op in self.operations if op not in self.not_admitted])
         if send_id is not None:
             result["send_id"] = send_id
             result["check_status"] = "threads message-status " + send_id
@@ -188,12 +199,14 @@ class ThreadFiles:
     def cancel_all(self) -> bool:
         results = []
         for operation_id in self.operations:
+            if operation_id in self.not_admitted:
+                continue
             try:
                 data = self.cancel(operation_id)
                 state = data.get("state")
                 confirmed = state in ("cancelled", "failed", "expired")
                 results.append(dict(operation_id=operation_id, cancel="confirmed" if confirmed else "unconfirmed", state=state))
-            except (TransferError, httpx.HTTPError, KeyboardInterrupt):
+            except (Exception, KeyboardInterrupt):
                 results.append(dict(operation_id=operation_id, cancel="unknown"))
         if results:
             print(json.dumps(dict(version=1, operations=results)))

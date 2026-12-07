@@ -60,8 +60,10 @@ def _prepare_private_files(client: OpcClient, slug: str, payload: dict, paths: l
         return True
     except KeyboardInterrupt:
         confirmed = transfer.cancel_all()
+        if not confirmed:
+            transfer.recovery_receipt()
         raise SystemExit(130 if confirmed else 5) from None
-    except (TransferError, httpx.HTTPError, OSError) as exc:
+    except Exception as exc:
         if not transfer.cancel_all():
             transfer.recovery_receipt()
             _transfer_error(TransferError("upload cleanup unconfirmed; Check status with the original operation IDs", 5))
@@ -814,8 +816,10 @@ def cmd_threads_file_operation(args: argparse.Namespace) -> None:
             result = transfer.status(args.operation_id, send=args.file_action == "send-status")
     except KeyboardInterrupt:
         confirmed = transfer.cancel_all()
+        if not confirmed:
+            transfer.recovery_receipt()
         raise SystemExit(130 if confirmed else 5) from None
-    except (TransferError, httpx.HTTPError, OSError) as exc:
+    except Exception as exc:
         if not transfer.cancel_all():
             transfer.recovery_receipt()
             _transfer_error(TransferError("upload cleanup unconfirmed; Check status with the original operation IDs", 5))
