@@ -63,6 +63,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--deb', required=True, type=Path)
     parser.add_argument('--expected-sha', required=True)
+    parser.add_argument('--expected-deb-sha256', help='Required when reusing a package built before the QA-only head')
     parser.add_argument('--evidence-dir', required=True, type=Path)
     args = parser.parse_args()
     task_tmp = Path(os.environ['TMPDIR']).resolve(strict=True)
@@ -99,13 +100,19 @@ def main() -> int:
             require(shutil.which(tool), 'missing prerequisite: ' + tool)
         with args.deb.open('rb') as package:
             result['deb_sha256'] = hashlib.file_digest(package, 'sha256').hexdigest()
+        repo = Path(__file__).resolve().parents[2]
+        result['qa_source_sha'] = run(['git', '-C', str(repo), 'rev-parse', 'HEAD']).strip()
+        require(result['qa_source_sha'] == args.expected_sha or bool(args.expected_deb_sha256),
+                'reused package requires its recorded build SHA and expected .deb digest')
+        if args.expected_deb_sha256:
+            require(result['deb_sha256'] == args.expected_deb_sha256, 'package SHA-256 mismatch')
         result['dependencies'] = run(['dpkg-deb', '-f', str(args.deb), 'Depends']).strip()
         root = venue / 'install'
         run(['dpkg-deb', '-x', str(args.deb), str(root)])
         prefix = root / 'opt/happyranch-desktop'
         info = read_json(prefix / 'build-info.json')
         require(info.get('source_sha') == args.expected_sha, 'package source SHA mismatch')
-        repo = Path(__file__).resolve().parents[2]
+        result['package_build_sha'] = info.get('source_sha')
         runpy.run_path(str(repo / 'packaging/linux/desktop/connection_contract.py'))['Assets'](
             prefix / 'web/dist')
         result['manifest'] = 'trusted source Assets reader accepted extracted web/dist'

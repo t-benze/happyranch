@@ -16,27 +16,34 @@ is involved. It is not an installed-system service/menu/polkit qualification.
 ## Prerequisites and source identity
 
 Use a guarded task worktree at the reviewed integration candidate, not a primary
-checkout. Start with a fresh disk-backed task `TMPDIR` and enough space for the
-handbook's private CPython, Go and npm builds. The build downloads its own pinned
-CPython 3.12.10, runtime wheels, npm dependencies and Go dependencies. Network
-availability and package registry health are separate prerequisites.
+checkout. Start with a fresh disk-backed task `TMPDIR` and enough space to
+extract the existing package and materialize the chosen synthetic fixtures.
+Locked Python/npm setup needs the documented dependencies or package caches.
 
-Required tools: Node **24**, npm, uv, native Linux Go/C toolchain, git, tar, gzip,
-sha256sum, readelf, dpkg-deb, `/usr/bin/python3`, broadwayd, dbus-daemon and gdbus.
+Required tools: Node **24**, npm, uv, git, gzip, sha256sum, dpkg-deb,
+`/usr/bin/python3`, broadwayd, dbus-daemon and gdbus.
 System Python **3.11 or newer** must import GTK 3, WebKit2 4.1, Secret 1 and Gst
 1.0 through GI. The helper uses stdlib `hashlib.file_digest`.
 These are system-Python dependencies; bundled CPython runs the CLI/daemon.
 The .deb Depends must include `gir1.2-gstreamer-1.0`; inspect the complete field,
 not just that one addition. This recipe installs no missing host packages.
 
-TASK-20907's first build used
-`bb09ea71148797bb703ef766f34dcd07458603ee`. The integration source was then
-re-fetched and fast-forwarded to `2d91b79a0f4c65001967139f2b3113d77e08dd4b`
-(the sibling's crash-fixture registration fix only). This recipe and its helpers
-are committed above that source. A new final candidate needs its own
-source-authenticated package; an old package is not final-head evidence.
-The builder exports **committed HEAD**, so commit all intended product inputs first.
-Record `git rev-parse HEAD` and the package's `build-info.json.source_sha`.
+B04's **two package attempts are exhausted**. Build **zero** more packages.
+Reuse this exact existing package; if it is absent, stop and report:
+
+```text
+/home/benze/.happyranch/runtime/orgs/happyranch/workspaces/dev_agent/.happyranch/task-tmp/TASK-20907/b04-final-e0t_844o/deb/happyranch_0.1.0-1_amd64.deb
+build source: d69ae9e8c8eccae5ca0798d4a6ebabc16fcb9b4c
+SHA-256: 0a284d194b9cbf32b02d2e6fc3359bbc2c303e9bf0d07b9a3d0b75ee1510ea2f
+```
+
+The recorded build commit identifies the installed product bytes. A later
+QA-only candidate identifies the harness separately; it does **not** turn this
+package into final-head product evidence. The launcher records both identities,
+checks `build-info.json.source_sha` against `--expected-sha`, and requires a
+matching `--expected-deb-sha256` whenever the QA head differs. Do not pass the new
+QA commit as the package's build SHA or rebuild to silence an identity refusal.
+Any later product change requires a separately authorized package decision.
 
 From the task worktree, these are read-only prerequisites:
 
@@ -44,8 +51,7 @@ From the task worktree, these are read-only prerequisites:
 git rev-parse HEAD
 git status --porcelain
 node --version
-go version
-command -v uv npm gcc readelf dpkg-deb broadwayd dbus-daemon gdbus
+command -v uv npm dpkg-deb broadwayd dbus-daemon gdbus
 broadwayd --help
 ```
 
@@ -54,75 +60,29 @@ fresh HOME/config/cache/data paths and sets `GSETTINGS_BACKEND=memory` before
 any native app import. No WebKit sandbox-disable flag is used. No Xvfb, Weston,
 package installation, physical display or sound device is needed for this smoke.
 
-## Build, extract and launch
+## Reuse, extract and launch
 
-The package-build allowance for this entire B04 slice is **two attempts total**,
-including failed attempts and continuations. Do not reset it on a new task.
-Keep each attempt marker and build receipt in the original task output. There
-is no automatic retry. The payload and .deb are scratch, not committed binaries.
-
-Submit the supported commands below as a durable HappyRanch job with the genuine
-current task/session, `review_required:false`, `persistent:true`, a workspace-
-relative worktree `cwd_hint`, and a bounded runtime. Before submission, write an
-attempt marker with the exact HEAD to the task output and check the remaining
-allowance. In a noninteractive turn report the real job in flight; inspect its
-authenticated terminal receipt in the continuation before claiming success.
-
-Inside the job, use a fresh task-owned build HOME and an allowlisted child
-environment (`PATH`, task `TMPDIR`/`TMP`/`TEMP`, `LANG=C.UTF-8` and that HOME).
-Do not inherit runtime session settings, org secrets, Python/uv overrides or the
-founder's XDG/DBus/display settings. Do not change the parent shell's HOME.
-
-Set `QA_EVIDENCE` to a fresh absolute directory under
-`output/<actual-task-id>/`. After checking/writing the attempt marker, these are
-the exact Bash commands inside that durable job (the child gets a fresh HOME):
+Run the finite installed smoke inside a HappyRanch job with the genuine current
+task/session and a workspace-relative guarded-worktree `cwd_hint`. Keep normal
+hooks and the jobs skill's wait/report-completion boundary. The exact commands
+inside that job are:
 
 ```sh
-QA_BUILD=$(mktemp -d "$TMPDIR/b04-build.XXXXXX")
-mkdir -m 700 "$QA_BUILD/home"
-env -i PATH="$PATH" HOME="$QA_BUILD/home" TMPDIR="$TMPDIR" \
-  TMP="$TMPDIR" TEMP="$TMPDIR" LANG=C.UTF-8 \
-  bash -eu -s -- "$QA_BUILD" "$QA_EVIDENCE" <<'B04'
-QA_BUILD=$1
-QA_EVIDENCE=$2
-QA_SOURCE=$(git rev-parse HEAD)
-git diff --exit-code
-git diff --cached --exit-code
-bash packaging/linux/build-payload.sh --dist-dir "$QA_BUILD/payload"
-payloads=("$QA_BUILD"/payload/*.tar.gz)
-test "${#payloads[@]}" -eq 1 && test -f "${payloads[0]}"
-bash packaging/linux/build-deb.sh "${payloads[0]}" --dist-dir "$QA_BUILD/deb"
-packages=("$QA_BUILD"/deb/*.deb)
-test "${#packages[@]}" -eq 1 && test -f "${packages[0]}"
-sha256sum "${packages[0]}"
-dpkg-deb -f "${packages[0]}" Depends
+QA_DEB=/home/benze/.happyranch/runtime/orgs/happyranch/workspaces/dev_agent/.happyranch/task-tmp/TASK-20907/b04-final-e0t_844o/deb/happyranch_0.1.0-1_amd64.deb
+test -f "$QA_DEB"
 /usr/bin/python3 -I scripts/qa/linux_deb_venue.py \
-  --deb "${packages[0]}" --expected-sha "$QA_SOURCE" \
+  --deb "$QA_DEB" \
+  --expected-sha d69ae9e8c8eccae5ca0798d4a6ebabc16fcb9b4c \
+  --expected-deb-sha256 0a284d194b9cbf32b02d2e6fc3359bbc2c303e9bf0d07b9a3d0b75ee1510ea2f \
   --evidence-dir "$QA_EVIDENCE"
-test "$(git rev-parse HEAD)" = "$QA_SOURCE"
-git diff --exit-code
-git diff --cached --exit-code
-B04
 ```
 
-Select the **single** resulting `.deb` (fail if zero or multiple), retain its
-SHA-256 and `dpkg-deb -f PACKAGE Depends`, and launch it using:
-
-```sh
-/usr/bin/python3 -I scripts/qa/linux_deb_venue.py --deb "$QA_DEB" --expected-sha "$(git rev-parse HEAD)" --evidence-dir "$QA_EVIDENCE"
-```
-
-`QA_DEB` is the absolute path of that single package. The launcher runs
-`dpkg-deb -x` into fresh task scratch, validates the source SHA and the main
-resource manifest with the source packager's trusted `Assets` reader, then runs
-the extracted prefix's real launcher. Do not execute its extracted `/usr/bin`
-wrapper: that wrapper intentionally points to the system-wide `/opt` install.
-
-The reproducible job submission payload for the current task is retained as
-`output/TASK-20907/venue-job.json`; its script records exact argv, tool versions,
-source SHA, build attempt, package SHA-256 and per-command exit codes. Use the
-current session proof when deliberately submitting a continuation; never replay
-an uncertain submission or substitute a predecessor session.
+`QA_EVIDENCE` is a fresh absolute path under `output/<actual-task>/`. The helper
+runs `dpkg-deb -x` into fresh task scratch, checks the digest, recorded build SHA,
+and resource manifest with the source packager's trusted `Assets` reader, then
+runs the extracted prefix's real launcher. Do not execute its extracted
+`/usr/bin` wrapper: that wrapper intentionally points to the system `/opt` install.
+No payload/package build, apt/dpkg install or maintainer script is run.
 
 ## Smoke evidence and expected output
 
@@ -151,56 +111,155 @@ defect, without repairing product code in this slice. A missing capability is
 NOT RUN, never PASS. No historical native test or Broadway HTTP-only preflight
 substitutes for this installed-app smoke.
 
-TASK-20907's first build/launch job `JOB-11308` completed with exit **0**; payload,
-Debian packaging and installed-launch commands each exited **0**. Build count
-was **1/2** at that checkpoint. The package's SHA-256 was
-`1cd5b06616c6ca50958254e1aeb9ab4c49c903e435e4d3ba25b8805d33d64fd6`.
-The captured native surface was visible, 1152×849, with one paint buffer
-(11,421 compressed bytes); the GTK bus owner was the exact app child. No daemon
-marker was created. This receipt belongs to the earlier `bb09ea71` source;
-the task completion must name the second build's actual source/digest and job
-receipt before treating the refreshed candidate as launched.
+TASK-20907's second and final package/launch job `JOB-11311` exited **0** at
+build commit `d69ae9e8c8eccae5ca0798d4a6ebabc16fcb9b4c`. Its launch captured a
+visible 1152×849 native surface, one paint buffer (11,421 compressed bytes), an
+exact installed-child GTK owner, and no daemon markers. Evidence remains in
+`dev_agent/output/TASK-20907/installed-smoke-final/{smoke,display-state}.json`
+and `final-build-ci-receipt.json`. Earlier `JOB-11308` is historical only.
 
-Evidence: `output/TASK-20907/build-smoke-receipt.json`,
-`installed-smoke/smoke.json`, `installed-smoke/display-state.json` and
-`installed-smoke/gtk-actions.txt` in the task workspace. Full package/install
-paths are in those receipts, under task TMPDIR. App logs contained GLib
-deprecation warnings and a Broadway hardware-acceleration warning. The app did
-not exit within the helper's ten-second TERM grace and required KILL; Broadway
-exited -6 during teardown. All four owned process groups had no remaining
-non-zombie members, and the private socket directory was removed. These are
-launch/cleanup observations, not successful product Quit or drain evidence.
+**Product observation, not repaired here:** the installed app required SIGKILL
+after the helper's ten-second TERM grace; Broadway exited -6. The recorded owned
+groups were quiet and the private socket directory was removed. This is not
+successful product Quit/drain evidence. The retry does not spend another package
+or Mac run to reproduce an already recorded observation.
 
-## Later campaign readiness and limits
+## Mixed-load H/C campaign
 
-The combined plan explicitly requires these additional campaigns. **None is run
-by this smoke, and this launch helper is not their scenario driver.**
+The manager narrowed B04 to the following producer for Q25's H/C legs and Q24's
+OS-signal observation. `scripts/qa/mixed_load_campaign.py` calls the merged
+[B03 synthetic venue CLI](isolated-runtime-copy.md) for init, launch, exercise,
+census, stop and teardown; it does not import/modify B03 or add a product hook.
+It operates on **one fresh synthetic alpha runtime**. It never adopts a live or
+caller-supplied runtime and enables uploads only through B03's synthetic config.
 
-| Plan cells | Required later producer/observer |
-| --- | --- |
-| Q25 | Two real upload clients, legacy five-file multipart, four slow downloads and send scan concurrently, both disposable orgs, native video and connector; size sweep 1 B/10 MiB/100 MB/1 GB; 100 ms whole-tree RSS/PSS plus application live-byte/queue counters and explained overhead. |
-| Q28 | 30 play/seek/open/close cycles plus 30 interrupted cycles, locale/reduced motion, focus/caret, real retained requests/URLs/workers/handles and interaction timing. Repeated app launches do not exercise these cycles. |
-| Q08/Q10/Q15/Q17/Q20/Q21/Q24/Q30 | Named source mutation, stream/identity/COMMIT/response-loss, cancel/revoke and fault producers; actual OS SIGINT during CLI check/store/finalize and send uncertainty, retaining original IDs and DB/custody census. Raising KeyboardInterrupt is not OS-signal proof. |
-| Q12/Q17/Q26 | Mixed-writer/accounting races, client 50-record journal bound, hostile/oversized preview fixtures and independent consumed-byte/node/pixel counters. |
+Use the locked project Python, Linux `/proc`, disk-backed task TMPDIR, more than
+the synthetic 10 GB free-disk floor, and enough scratch/RAM for the selected file
+size. No provider credentials, real org secrets or ambient HOME/XDG/bearer are
+inherited. The fixed B03 local executor can run; it contacts no model/provider.
+Prepare the supported environment once, in the task worktree:
 
-The plan's existing owner scripts are separate finite checks; running them in
-parallel against independent runtimes does not create the Q25 shared-load venue.
-Native source test passes likewise do not qualify installed composers, player,
-Save/dialog ownership, target switching or connector behavior. A campaign driver
-still needs supported shared disposable-org/auth fixtures, native interaction
-and fault producers, and the corresponding counters. Those producer bindings
-are not supplied by this launch-only recipe. Hand that gap back explicitly;
-do not invent expected results or turn a command scheduler into product coverage.
+```sh
+UV_PROJECT_ENVIRONMENT="$TMPDIR/b04-env" uv sync --frozen --no-dev --python 3.13
+```
+
+The small launch qualification is this **job script**, not a product oracle:
+
+```sh
+set -eu
+"$TMPDIR/b04-env/bin/python" --version
+"$TMPDIR/b04-env/bin/python" scripts/qa/mixed_load_campaign.py \
+  --evidence-dir "$QA_EVIDENCE" --bytes 10485760 --legacy-bytes 1048576 \
+  --cycles 1 --cadence-ms 100 --upload-rate 10485760 \
+  --download-rate 10485760 --signal SIGINT
+```
+
+Submit using `happyranch jobs submit --org happyranch --from-file ABSOLUTE_JSON`
+with the actual task/session, `interpreter: "bash"`, the worktree `cwd_hint`,
+`review_required:false` and a bounded runtime. For a longer campaign, use
+`persistent:true` and the durable blocked-job boundary. A short false-mode smoke
+may use `happyranch jobs wait JOB-NNN --org happyranch --timeout-seconds 30` as
+allowed by the jobs skill. Inspect the actual terminal receipt and exit code;
+admission alone is not smoke evidence. Expected finite output includes
+`LOAD_WINDOW_OPEN`, `LOAD_WINDOW_CLOSED`, and `CAMPAIGN_RECORDED .../receipt.json.gz`.
+Exit 0 means the harness recorded its run and B03 shut down/teardown succeeded,
+never that a product oracle passed. Any refused load/CLI exit remains in the raw
+receipt and must be assessed independently by QA.
+
+For a later authorized long observation, change the same driver arguments to,
+for example, `--bytes 10485760 --legacy-bytes 1048576 --cycles 30
+--upload-rate 2097152 --download-rate 1048576 --signal SIGTERM`. These are
+producers, not instructions to execute a full acceptance campaign in this task.
+`--signal none` leaves both upload clients uninterrupted. N cycles repeat H/C
+load; they do not exercise Q28's UI play/seek/open/close cycles. Both SIGINT and
+SIGTERM are supported as separate invocations, never simulated exceptions.
+Select a 1 GB size sweep separately with a fitting cycle count. Bound seed/scan
+files remain charged between cycles: B03 has a 20 GB total storage limit. The
+driver never raises that limit or deletes committed attachments to hide capacity
+refusals; a refused setup stops the campaign with its partial receipt.
+
+Each cycle prepares a Ready operation for a send scan, starts **two actual CLI
+upload subprocesses**, and waits for overlapping paced chunk requests. Then it
+runs the legacy **five-file multipart compose**, **four slow authenticated
+private downloads**, and a JSON file-commit **send scan** concurrently against
+that same daemon. Fixtures are physically written and hashed, not sparse-size
+claims. The seed file is sent through the real CLI before measurement load so
+all four downloads read a real bound private attachment. The scan uses its own
+Ready operation and original send ID, not a replay of the seed.
+
+A bounded loopback proxy forwards the upload clients' bearer/proof unchanged to
+the B03 daemon and paces each 64 KiB body segment. Only its private client daemon
+locator points at the proxy; B03's actual daemon markers stay unchanged. The
+proxy adds no server buffer/counter hook. The signal leg observes a partially
+forwarded request belonging to the second client's unique draft, then signals
+that retained `Popen` PID. The receipt records timestamp, phase/path, forwarded
+versus declared bytes, actual CLI exit, original IDs, census and cancel results.
+If no partial request exists at that moment, the leg is explicitly NOT RUN. This
+qualifies neither every Q24 phase nor successful SIGTERM cancellation semantics.
+
+`window.json` is an atomically updated open/closed locator, with runtime path,
+loopback URL and UTC/monotonic open time. Watch it from the QA task; while open,
+manually run the existing browser harness and installed-.deb native legs using
+their supported connection/auth steps for **this synthetic runtime**. Bind those
+separate receipts to this window/cycle and their actual source/package IDs. Do
+not print/copy the private token into output, command lines or a thread. Adjust
+rates/size to provide enough real overlap; the window closes when loads retire,
+with no idle tail presented as load. There is no scripted native interaction or
+new browser runner here, and the offline installed-launch smoke alone does not
+connect the app or qualify attachment UI.
+
+`receipt.json.gz` is a streamed JSON document containing **raw_samples** and
+**campaign** metadata; `summary.json` is the small terminal index. The sampler
+uses a fixed target cadence (100 ms by default), with actual and scheduled
+monotonic times so overruns remain visible. It records the driver's full Linux
+process tree, PID/PPID/start ticks, RSS, available PSS/fds, the real daemon PID
+through B03's events, and client PIDs. The sum includes harness/proxy/client
+memory: QA must distinguish that from the daemon subtree and explain allocator,
+framework/socket and page-cache overhead. Slow readers hash/count/discard bytes;
+they never buffer a complete download in the harness.
+
+The receipt links `proxy-requests.jsonl.gz`, which streams each paced request's
+timestamps, forwarded bytes, HTTP status/state/code and transport-error class,
+without headers or bodies. Per-cycle before/after censuses stream to `cycle-N-census.json.gz` to avoid accumulating them in RAM.
+This distinguishes server refusals from proxy/client closure observations.
+
+Server-exposed `/health` host-session admission and operation status/check/store/
+capacity values are sampled. **Capacity/reservation is not live memory.** No
+public attachment live-byte/slot counter was found; `attachment_live_bytes` is
+explicitly null and the missing measurement remains unqualified. There is no
+invented value or new product export. B03 census before/after original-ID cleanup
+and after graceful stop records custody/file observations. Samples may race
+process exit or status transitions; missing counters/errors remain explicit.
+
+## Unqualified producers and acceptance
+
+Installed-native scripted interaction, power loss, 100k inventory, maximal
+secret sets and uncertain COMMIT/CAS producers are **OUT OF SCOPE / NOT RUN**
+where no supported producer exists, following plan row 6 and the manager's
+narrowing. Q28's 30 play/seek/open/close plus 30 interrupted UI cycles, browser/
+native retained URLs/workers/handles/focus/locale measurements, second-org mixed
+load, connector/video load, scale sweeps, inactivity and every phase-specific
+signal/fault oracle remain separate QA work. This driver is launch qualification
+for the narrowed H/C producer, not a complete Q24/Q25/Q28 or budget verdict.
 
 No Mac build/run is used; both reserved final Mac runs remain untouched. Safari,
 screen-reader speech, physical sound/HiDPI/pointer, live tailnet and reference
-4-core/8-GB timing remain unavailable or separately unqualified. A headless
-Broadway state probe cannot close those cells. Large admission remains off in
-every live org.
+4-core/8-GB timing remain unavailable or separately unqualified. Large admission
+remains off in every live org. Product defects observed during qualification are
+reported with their evidence, never repaired in this slice.
 
 ## Teardown
 
-The finite helper gives only its own fresh process groups TERM, waits up to ten
+The campaign owns all client `Popen` handles, waits for workers, stops/joins its
+pacing proxy and sampler, and asks B03's retained supervisor to stop normally.
+It records the supervisor exit and final census, then uses B03's guarded teardown
+CLI and removes its own short socket directory. Only after successful teardown
+and observed client retirement does it remove its fresh campaign scratch.
+A nonzero/unknown stop preserves scratch and records the uncertainty; job Stop
+or timeout is never graceful shutdown evidence. Inspect `summary.json` and the
+compressed receipt before proceeding. No live PID or lifetime lock is modified.
+
+The installed-launch helper gives only its own fresh process groups TERM, waits up to ten
 seconds per group and records any KILL fallback. It reaps the direct children and
 checks `/proc` for remaining non-zombie members with both the owned PGID and SID.
 This is harness cleanup, not a product Quit/drain/OS-signal acceptance assertion.
