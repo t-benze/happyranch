@@ -56,7 +56,7 @@ Use the official v1.7.4 jar pinned in
 From this directory, with task scratch outside the repo:
 
 ```sh
-java -XX:+UseParallelGC -Xmx512m -cp /absolute/tla2tools.jar tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir /absolute/task-scratch/current -config current.cfg ProfileRebind
+java -XX:+UseParallelGC -Xmx512m -cp /absolute/tla2tools.jar tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir /absolute/task-scratch/current -config current.cfg StartupIsolation
 ```
 
 Run `negative-owner.cfg` and `negative-closure.cfg` with distinct state folders
@@ -76,3 +76,40 @@ Actual TLC2.19 / OpenJDK21.0.13.1 results, 2026-11-27, workers1/fp0/seed1:
 | negative-startup.cfg | 12 expected | StartupIsolation counterexample at Classify, depth2; 14 generated/distinct. |
 
 These are bounded review evidence, outside required CI.
+
+
+## Missing initial orgs (Goal B / issue #2027 part 2)
+
+`StartupIsolation` extends the original model and checks its invariants in the
+same finite product. `missing` abstracts the coordinator-owned exact slug/root
+map: repair/removal leaves it unchanged. Local sync/serving excludes missing,
+held-group and unclassified components. Global writes, adoption and operation
+group recovery require an empty map. Both runtime replacement targets
+(`same-root`, `different-root`) require the retained map to be empty; replacement
+cannot reset its lifetime. Shutdown remains enabled even with missing orgs.
+Reload after shutdown abstracts a separately constructed process: failed reload
+retains the missing set, repaired/removed sources reconstruct it empty.
+
+`MissingVeto`, `LocalIsolation`, `ShutdownAvailable` and `IsolationTypeOK` extend
+the original ownership/closure/startup invariants. The model abstracts sorted
+org-root discovery, file identity, flock exclusion, SQLite transactions and
+publication bookends; the standalone Python/shell cases exercise those actual
+boundaries. No fairness or hard startup/listener timing claim is made. The two
+orgs abstract a missing member and a coherent peer; `groupHeld` models connected
+unfinished components, independently of malformed global inventory evidence.
+
+Run `current.cfg` and `negative-swap.cfg` against **StartupIsolation**. Keep the
+three existing negative configs against **ProfileRebind**. Each uses a distinct
+scratch state directory. The swap negative changes only `BrokenSwap` and must
+violate `MissingVeto` at replacement; it does not disable any other guard.
+
+Actual TLC2.19 / OpenJDK21.0.13.1 results, 2026-12-07, workers1/fp0/seed1, same
+pinned v1.7.4 jar above (SHA-256 verified):
+
+| Config/module | Exit | Result |
+| --- | --- | --- |
+| current.cfg / StartupIsolation | 0 | No error; 842,964 generated / 130,284 distinct, queue0, depth18; all original and four added invariants. |
+| negative-swap.cfg / StartupIsolation | 12 expected | MissingVeto at same-root replacement, depth2; 302 generated / 286 distinct. |
+| negative-owner.cfg / ProfileRebind | 12 expected | OriginalOwner at Adopt, depth3; 25 generated/distinct. |
+| negative-closure.cfg / ProfileRebind | 12 expected | ClosureFence after one Move and Publish, depth5; 51 generated / 37 distinct. |
+| negative-startup.cfg / ProfileRebind | 12 expected | StartupIsolation at Classify, depth2; 14 generated/distinct. |

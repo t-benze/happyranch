@@ -5306,6 +5306,21 @@ This is outside retired Python units, skipped general integration, Product E2E
 and required CI. The [bounded TLA+ companion](../specs/formal/profile-rebind/README.md)
 is review evidence only.
 
+Goal B focused additions use `WORKFLOW_SCHEMA_PYTHON=3.14 bash
+scripts/test-workflow-schema-load.sh --startup-isolation` (or
+`--startup-isolation=database`, `=history`, `=runtime_swap`). They exercise real
+failed loads, healthy routes/custom-profile admission, both runtime endpoints
+against same/different roots and an absent registration target, registry/original
+attachment preservation, and shutdown with a retained missing-org map.
+`uv run --frozen pytest scripts/test_profile_rebind.py -q --tb=short -k unloaded`
+selects wildcard register/rebind/remove (ordinary/Direct Connect, known/future/empty
+names), consumer/dynamic refusal after private directory removal, held pending
+groups versus malformed-members global holds, both real flock contention orders,
+discovery/effective-input movement, and repair/retry versus fresh construction.
+Use focused `-k` selections for these contracts; this does not run a workflow,
+listener, provider, retired unit or general integration suite. The full workflow
+schema suite remains the manager's once-at-goal-end merged-main check.
+
 ## History
 
 Citations removed from the body, with the section they supported:
