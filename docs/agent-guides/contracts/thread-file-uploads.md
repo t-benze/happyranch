@@ -677,7 +677,7 @@ Startup order:
    supplies the installed P5 owner's both-table checks at construction. P5 also
    owns installation of its tables.
 5. Recover in <=100-operation, one-second cooperative slices until pending is
-   zero, then run the expiry/refresh tick. Refresh enabled usage in <=256-entry
+   zero, then run the expiry/refresh tick. Refresh configured usage in <=256-entry
    slices until complete. Hash/disk/SQLite work runs on workers; each pass holds
    org reader custody until native return.
 6. Expire once a minute after recovery completes, including between long refresh

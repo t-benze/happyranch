@@ -84,6 +84,8 @@ export interface CustodyRecord {
 
 const journalRecords = new Map<string, string>();
 let journalLoaded = false;
+/** A failed initial read may hide prior custody; keep admission closed for this page. */
+let readFailed = false;
 /** The last journal write threw (quota/blocked): in-memory custody is not saved. */
 let writeFailed = false;
 
@@ -124,7 +126,11 @@ export function validCustodyRecord(r: unknown): r is CustodyRecord {
 function loadJournal(): void {
   if (journalLoaded) return;
   journalLoaded = true;
-  const raw = storage()?.getItem(CUSTODY_STORAGE_KEY);
+  let raw: string | null | undefined;
+  try { raw = storage()?.getItem(CUSTODY_STORAGE_KEY); } catch {
+    readFailed = true;
+    return;
+  }
   if (!raw) return;
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return; }
@@ -155,7 +161,7 @@ export type CustodyJournalStatus = 'ok' | 'full' | 'unsaved';
 export const custodyJournal = {
   status(): CustodyJournalStatus {
     loadJournal();
-    if (writeFailed || storage() === null) return 'unsaved';
+    if (readFailed || writeFailed || storage() === null) return 'unsaved';
     return journalRecords.size >= MAX_CUSTODY_RECORDS ? 'full' : 'ok';
   },
   /** The last journal write threw (not merely storage being unavailable). */
