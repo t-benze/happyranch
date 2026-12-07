@@ -621,8 +621,9 @@ production changes, before running the same deterministic fixture. Retain both
 source SHAs and export hashes. Never infer raw equivalence by reserialization.
 `WORKFLOW_SETUP_BROWSER_FIXTURE` continues exporting the real first_save response,
 now with the actual second generic definition registered. An export is not a
-browser run. Coding-only filters/frontend/state custody are source-unchanged;
-no Draft selector or locale/layout matrix is introduced.
+browser run. PR 4 adds the Draft → Review selector: the browser fixture keys
+settings by org and workflow, reruns A00.2/W01–W05 for Draft as `DR-…`, and adds
+D01–D06 (see the workflow-setup browser runner notes below).
 
 Required ordinary delivery remains clean committed-head `bash scripts/local_ci.sh all`,
 OpenAPI snapshot `--check`, normal hooks and hosted Source Boundary Lint + Web
@@ -2109,7 +2110,13 @@ with W01–W05 admission custody and W06 retained assignments. Merge the JSON fr
 `WORKFLOW_SETUP_HISTORY_FIXTURE` (`pinned_assignment_history`) into the `history`
 member of `WORKFLOW_SETUP_BROWSER_FIXTURE` (`first_save`), and add the
 `WORKFLOW_SETUP_ADMISSION_FIXTURE` (`first_admission`) response as `first_admission`
-before passing PATH.
+before passing PATH. Draft → Review reruns use `--workflow-case DR-A00.2,DR-W01,…,DR-W05`
+(Draft settings re-pin the exported generic view to the exported Draft v1 pin and limits);
+D01–D06 cover Draft definition limits/first Allow, a Coding unknown result or conflict
+seen from Draft as a lock only, workflow/locale switches with no write, Draft not
+installed, and a Draft result filed under Draft. W01-legacy is Coding-only (Draft has
+one released version). Under a long `$TMPDIR`, run the runner with a short private
+`TMPDIR` (Chrome's singleton socket path limit).
 W05/W06 capture en/zh-CN at 390×844 and 1440×900; exports are controlled stimuli,
 not browser PASS evidence. No live settings write or new live run is needed.
 The full schema script is reserved once for goal-end merged main (THR-336 msg484);

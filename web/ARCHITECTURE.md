@@ -30,12 +30,15 @@ original admitted definition is unavailable. No run control is mounted.
 U8b adds `features/workflows/SequentialSetup` (Setup tab): it edits only the current
 repo-free default agents through the U7b `useSequentialSettingsActions` /
 `useSequentialSettingsFence` provider custody, keeps drafts and lookup outcomes in a
-per-QueryClient per-org memory (never persisted). R2 unit (a) adds separate
+per-QueryClient memory per org and workflow (never persisted). Setup offers a
+Coding | Draft → Review choice (`?workflow=draft-review`, absent = Coding) and picks the
+latest version of that workflow; the provider keeps one send fence per org, so the other
+workflow shows a lock notice with an Open button, and a result is filed under the sent
+command's identity. R2 unit (a) adds separate
 Founder-authenticated Allow new runs / Disable new runs controls for fresh admission.
 Save never starts work and preserves current admission (first Save initializes Disabled);
 Disable affects only fresh admission and preserves already-admitted runs' immutable pins.
-No repository or run control is mounted; public Start@2 and Draft→Review remain
-unavailable. See the
+No repository, start or run control is mounted. See the
 [R2 setup/admission contract](../docs/agent-guides/contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
 The shared sequential read treats the settings read's 404
 `sequential_settings_not_found` as "nothing saved yet" (no org fence); the original-save

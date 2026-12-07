@@ -98,7 +98,8 @@ QA and genuine live Final duties remain agent-owned. @1 bytes remain frozen.
 
 ## R2 unit (a): saved defaults and new-run admission
 
-Workflows → Setup provides only Coding v3 Allow/Disable, with no role pickers or
+Workflows → Setup provides Allow/Disable for the latest Coding (v3) and Draft → Review
+(v1) versions (`?workflow=draft-review`; absent = Coding), with no role pickers or
 Save prerequisite. First admission uses definition ceilings; later admission
 preserves org caps. Optional role-free API Save sets caps and preserves admission.
 Disable affects only new starts. Pending/uncertain operations retain original
