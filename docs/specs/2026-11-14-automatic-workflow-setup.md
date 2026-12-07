@@ -384,7 +384,18 @@ operating qualification follows private-copy evidence.
 
 OrgState takes SH before naming preflight and Database construction and keeps it until its original local connection closes. Fresh creation/reclaim, source preflight/backup, direct producer fallback and disk-sweep/daily reader/audit intervals are enclosed by their actual owners. Workflow migration/install entrypoints are retired; retained general migrations keep their own gates; sequential Coding/venue setup takes EX after its original human/disposable-host exclusions. EX never replaces existing offline confirmation, registry/lifecycle, backup, integrity, full logical or custody requirements. No workflow-aware generic Database hook or constructor during fence discovery is introduced. Machine-global audit/metrics/direct-connect stores, immutable references, read-only diagnostics and private probes retain their census exclusions.
 
-Profile writers acquire captured org SH gates sorted by stable fence key, rediscover exact dependency attachment membership, then acquire their existing profile flocks/publication/DB locks. Startup cache population first uses `state.py`'s metadata-only runtime org-root provider; it acquires those same gates before profile/cache effects. Normal profile writes refuse discovered but unloaded dependencies. During original dynamic attachment, only that loaded, unpublished candidate joins the exact discovered membership and sorted org-fence set; unrelated unloaded orgs still refuse publication. They cannot pass an org held EX. No setup path borrows a later profile lease.
+Profile writers acquire captured org SH gates sorted by stable fence key, rediscover exact dependency attachment membership, then acquire their existing profile flocks/publication/DB locks. Startup cache population first uses `state.py`'s metadata-only runtime org-root provider; it acquires those same gates before profile/cache effects. Normal profile writes refuse discovered but unloaded dependencies. During original dynamic attachment, only that loaded, unpublished candidate joins the exact discovered membership and sorted org-fence set; unrelated unloaded orgs still refuse publication. They cannot pass an org held EX. Initial failed loads absent from usable custody
+are retained as exact slug/root pairs for the coordinator's lifetime. Only
+startup local mirror/publication synchronization may include precisely those
+unloaded roots, with exact discovery checked before and after sorted org fences,
+then profile flocks and publisher/DB gates. Coherent healthy orgs may serve/admit;
+unknown evidence and returned-held attachments keep their conservative holds.
+Global profile changes, consumer writers, dynamic attachment and all operation
+group recovery stay refused. Runtime register/use cannot replace this coordinator,
+including the same root after repair/removal: the final state-owned swap preflight
+refuses before registry/directory/close effects. Shutdown remains enabled; only a
+separate process startup reconstructs the map. No setup path borrows a later
+profile lease.
 
 The original native JOB owner is **`runtime/daemon/jobs_runner.py`**: `create_subprocess_exec` inherits the original fence description via pass_fds and its parent duplicate is retained through the existing positive `confirm_job_processes_empty` path. Registration, producer commitment, Process/output attribution, terminal persistence and the documented process-group/session closure scope are unchanged; process return alone does not release this holder. `routes/jobs.py` does not need an edit.
 

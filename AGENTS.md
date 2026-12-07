@@ -22,6 +22,7 @@ current-source and status conventions live in `docs/agent-guides/contracts/READM
 | End-user commands and configuration reference | `docs/manual/pages/04-reference/00-reference-index.md` |
 | Project shape, architecture, runtime container paths | `docs/agent-guides/project-layout.md` |
 | Settings, daemon startup, test modes, runtime config | `docs/agent-guides/runtime-and-configuration.md` |
+| Admission, host supervision/reaping, cleanup recovery, startup/boot or DB locking | [Protected core and restart QA](docs/agent-guides/protected-core.md) |
 | Executor behavior, workspace bootstrap, allow rules | `docs/agent-guides/agent-executors-and-permissions.md` |
 | Orchestrator decisions, task state, agent files, teams, chains, failure-recovery, task/subtask terminology | `docs/agent-guides/orchestrator-contracts.md` |
 | Web app, OpenAPI pinning, CLI behavior, agent callbacks | `docs/agent-guides/web-and-cli.md` |
@@ -191,6 +192,18 @@ Details: [CI and testing contracts](docs/agent-guides/contracts/ci-and-testing.m
   adversarial evidence checklists. A third fix-forward round requires a
   manager/reviewer structural-diagnosis checkpoint, while actual authority
   boundaries remain controlling.
+
+### Protected core restart QA (THR-416)
+
+The protected core covers admission, host supervision/reaping, cleanup recovery,
+startup/boot and DB locking; see [protected paths and QA evidence](docs/agent-guides/protected-core.md).
+For any PR touching a listed path, QA starts the PR head on a copy of the founder's live runtime with one unfinished session, records boot time, confirms all orgs load (none held), admission opens <= 60 s, no event-loop freeze > 2 s, one thread reply and one task launch succeed.
+Use an isolated copy on the founder's machine; never operate on the live runtime.
+Runtime copies never leave that machine: no GitHub, CI, artifacts or external uploads.
+Record sanitized results in the QA task's `output/<task_id>/` evidence.
+This is a QA step, not a required CI check; THR-291 stays lint/static only.
+Making it a required check is founder decision D3, not approved.
+Adding, moving or renaming a protected-core file updates the page in the same PR.
 
 ## Code Conventions
 

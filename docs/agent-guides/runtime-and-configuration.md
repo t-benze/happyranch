@@ -1090,6 +1090,17 @@ runnable attachments. Profile readers, identity/drain preflights and shutdown
 include both inventories. Dynamic add refuses a retained held slug and never
 constructs a replacement to clear it. An idle local DB close does not settle an
 external ordinary writer or its durable UNKNOWN evidence.
+Initial failed loads absent from usable custody are kept in a separate monotonic
+slug/root map. Coherent healthy orgs can serve and admit while startup alone
+synchronizes their local mirrors under exact org fences/profile flocks. Unknown
+loaded evidence and returned-held attachments retain conservative holds; no
+profile operation group recovers while an initial load is missing. The map
+refuses global profile changes, consumer writers and dynamic attachment, including
+future names and empty spans. Both runtime POST endpoints refuse same/different
+roots with `profile_consumer_unloaded` before registry, directory or close effects.
+Repair/removal/retry cannot discard the active coordinator's map; clearance needs
+a separate process startup. Ordinary shutdown remains available.
+
 Startup holds an org when its native writer history has any non-`settled` record
 or an ordinary publication journal is active, subject to two bounded exceptions.
 The THR320seq477 historical sweep record (`historical_disk_sweep`) is exempt when
