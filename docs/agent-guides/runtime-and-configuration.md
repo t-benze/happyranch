@@ -2982,7 +2982,9 @@ the founder approved the low-disk behavior without choosing a number. It is a
 starting safety margin, **not a provisioned storage guarantee**. Reserve it
 once per filesystem (the maximum applicable floor), not once per org.
 `available - outstanding_unmaterialized - new_disk_reservation >= floor`
-admits at equality; one byte below refuses new large files. The disk
+admits at equality; one byte below refuses every configured writer, including
+legacy/guest files at or below 10 MiB. The small-file exception applies only
+to the org total, never to the free-disk floor or inode headroom. The disk
 reservation includes the rounded copy and bounded journal/block/inode
 overhead. External writers can still exhaust the filesystem.
 
