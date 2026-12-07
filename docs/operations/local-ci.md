@@ -6152,6 +6152,13 @@ sibling. `allowance-prepared` keeps a real private native preparation outstandin
 and refuses both a second queue owner and a false pristine hold. No backend
 probe or launch occurs. These extend the same private schema venue.
 
+The `--pr2-run=choice` compatibility table also drives the actual queue boundary:
+classic layout and engine-1/retained-disqualified pending layouts still render
+and reach preparation when only a sibling event digest is damaged. The queue
+qualifies layout and operational mode in its owned transaction before the new
+allowance preflight; compatibility paths do not acquire fallback history there.
+The keeper stops at preparation without a native probe or launch.
+
 PR2 outcome evidence adds `--pr2-run=allowance-race` (two synchronized workers,
 twice), `allowance-states` (Held immediate cancellation, Running fence and finish,
 exact prior dependency retention plus bounded delta, later source redelivery and

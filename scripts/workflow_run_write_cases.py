@@ -371,6 +371,71 @@ def _damage_core(ns: dict[str, Any]) -> None:
                 assert tuple(f.conn.iterdump()) == original_dump
 
 
+def _compatibility_queue_cases(ns: dict[str, Any]) -> None:
+    from runtime.infrastructure import workflow_sequential_schema
+    from runtime.orchestrator.task_pause import TaskInvocation
+    from runtime.workflows.sequential_history import read_sequential_layout
+    from scripts.workflow_history_allowance_cases import _queue_loop
+    from scripts.workflow_run_baseline import _batch
+
+    class PreparationReached(Exception):
+        pass
+
+    pending_supported = hasattr(workflow_sequential_schema, 'SEQUENTIAL_PENDING_OBJECTS')
+    if pending_supported:
+        from scripts.workflow_pending_layout_cases import _classic_fixture
+    refusals = []
+    for kind in ('classic', 'engine1', 'retained'):
+        creation = patch.dict(ns, initialize_fresh_org_database=_classic_fixture) if kind == 'classic' and pending_supported else nullcontext()
+        with creation, ns['s5fixture'](admitted=False, recoveries=2) as f:
+            _batch(ns, f, 'compatibility-launch', count=2)
+            ns['s5release'](f)
+            if kind == 'engine1':
+                ns['s7legacy'](f)
+                assert f.conn.execute('SELECT 1 FROM workflow_seq_runs WHERE engine_version=1').fetchone()
+            elif kind == 'retained':
+                f.conn.execute('INSERT INTO workflow_coding_mappings VALUES (?,?,?,?,?,?,?,?,?,?)',
+                    ('retained-launch', 'scratch', 'release/happyranch/coding', 1, 'founder',
+                     'retained-op', 'a' * 64, b'{}', 'b' * 64, '2026-12-03T00:00:00+00:00'))
+                f.conn.commit()
+            assert getattr(read_sequential_layout(f.conn), 'pending', False) == (pending_supported and kind != 'classic')
+            target, sibling = f.batch_ids
+            _damage(f.conn, 'workflow_seq_events',
+                'UPDATE workflow_seq_events SET event_digest=? WHERE id=?', ('0' * 64, sibling.event_id))
+            before = tuple(f.conn.iterdump())
+            reached = []
+            with _queue_loop(f):
+                assert f.dispatcher.queue_admission_allowed(target.visit_task_id)
+                sid = 'compatibility-prospective-session'
+                instruction = f.dispatcher._render_node_instruction(
+                    target.visit_task_id, f.db.get_task(target.visit_task_id).assigned_agent, sid)
+                assert instruction
+
+                def stop_at_preparation(invocation: Any) -> None:
+                    assert invocation.task.id == target.visit_task_id
+                    assert invocation.sequential_instruction == instruction
+                    reached.append(invocation.task.id)
+                    # Observe the actual queue boundary without entering native
+                    # preparation, probing a backend or launching a provider.
+                    raise PreparationReached()
+
+                with patch.object(f.org.orchestrator, '_build_session_id', return_value=sid), \
+                        patch.object(TaskInvocation, 'prepare', stop_at_preparation):
+                    try:
+                        f.dispatcher.queue_started(target.visit_task_id)
+                    except PreparationReached:
+                        assert reached == [target.visit_task_id]
+                        print('PASS PR2 queue compatibility', kind, 'rendered instruction reaches preparation', flush=True)
+                    except ValueError as error:
+                        refusals.append((kind, str(error)))
+                        print('REFUSED PR2 queue compatibility', kind, str(error), flush=True)
+                    else:
+                        raise AssertionError('queue did not reach the original preparation boundary')
+            assert tuple(f.conn.iterdump()) == before, (kind, 'compatibility queue changed storage')
+            assert not f.dispatcher._queue_live and not f.db._task_pause_store._live
+    assert not refusals, ('compatibility queued launch gained a sibling-history veto', refusals)
+
+
 def _choice_cases(ns: dict[str, Any]) -> None:
     from scripts.workflow_pending_layout_cases import _classic_fixture
     from scripts.workflow_run_baseline import observe_meters, _totals
@@ -378,6 +443,8 @@ def _choice_cases(ns: dict[str, Any]) -> None:
     from runtime.workflows.sequential_run_read_set import use_run_read_set
     from runtime.workflows.sequential_task_history import read_write_history
     from runtime.workflows.sequential_history import _ReadBudget
+
+    _compatibility_queue_cases(ns)
 
     def questions(statements: list[str]) -> tuple[int, int]:
         return (sum(sql.startswith('SELECT source_result_id FROM workflow_seq_runs WHERE engine_version=1 LIMIT 1')

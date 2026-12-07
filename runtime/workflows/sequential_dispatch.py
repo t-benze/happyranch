@@ -990,6 +990,8 @@ class SequentialDispatcher:
         )
         from runtime.workflows.sequential_task_history import read_write_history
         from runtime.workflows.sequential_initiator import hold_and_wake_uncommitted
+        from runtime.workflows.sequential_history import read_sequential_layout
+        from runtime.workflows.sequential_run_read_set import use_run_read_set
         capture = self._capture_authority(task_id)
         async def check() -> bool:
             async with self.org.workflow_authority._async_writer_lock, self.org.teams_lock, self.org.db_lock:
@@ -1001,8 +1003,14 @@ class SequentialDispatcher:
                     with self.org.db._lock:
                         _check(not self._queue_live.get(task_id), 'sequential_queue_unavailable')
                         _check(not self.org.db._task_pause_store.live_for_task(task_id), 'sequential_queue_unavailable')
+                    deadline = time.monotonic() + 5
+                    layout = read_sequential_layout(conn, deadline=deadline)
+                    mode = _ReadBudget(deadline=deadline)
+                    with _sql_budget(conn, mode):
+                        if not use_run_read_set(conn, layout.pending, mode):
+                            return False
                     selected = read_write_history(conn, expected_org_slug=self.org.slug,
-                        deadline=time.monotonic() + 5, run_ids=frozenset((run['id'],)), run_write=True)
+                        deadline=deadline, run_ids=frozenset((run['id'],)), run_write=True)
                     if not selected.run_owned:
                         return False
                     try:
