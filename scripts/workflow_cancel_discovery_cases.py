@@ -10,13 +10,13 @@ from runtime.workflows import sequential_cancel_selection as selection
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
 
 
-def _select(f, target, cascade):
+def _select(f, target, cascade, *, selector=None):
     before = f.conn.serialize()
     f.conn.execute('BEGIN IMMEDIATE')
     budget = _ReadBudget()
     try:
         with _sql_budget(f.conn, budget), selection.planning_scope(f.conn, budget):
-            value = selection.select_cancel(f.conn, org_slug='scratch', task_id=target,
+            value = (selector or selection.select_cancel)(f.conn, org_slug='scratch', task_id=target,
                 cascade=cascade, budget=budget)
         return value
     finally:
@@ -194,3 +194,92 @@ def cost_cases(ns, *, unfinished_counts=(1, 2)):
         rows = [r for r in records if r['operation'] == operation]
         assert all(row['totals'] == rows[0]['totals'] for row in rows), (operation, rows)
     print('PASS D41 exact point/member/single-run costs; source expansion flat, total source cost grows with native subtree', flush=True)
+
+
+def old_layout_cases(ns):
+    """D42: real old-layout cancels and optional archived-base selection parity."""
+    from dataclasses import asdict
+    import hashlib
+    import importlib.util
+    import os
+    from pathlib import Path
+    import sys
+    from runtime.daemon.routes.tasks import cancel_task, CancelBody
+    from runtime.workflows.sequential_cancel_owners import CancelOwners, capture_member_cancel
+    from runtime.workflows.sequential_history import _bytes, read_sequential_layout
+
+    baseline = None
+    if path := os.environ.get('WORKFLOW_CANCEL_BASE'):
+        spec = importlib.util.spec_from_file_location('cancel_selection_archived_base', Path(path))
+        baseline = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = baseline
+        spec.loader.exec_module(baseline)
+
+    def observed(f, target, cascade, selector=None):
+        try:
+            value = _select(f, target, cascade, selector=selector)
+            return json.dumps(dict(selected=asdict(value)), sort_keys=True,
+                separators=(',', ':'), default=lambda item: dict(blob_hex=item.hex())).encode('utf8')
+        except ValueError as exc:
+            return _bytes(dict(refusal=str(exc)))
+
+    for operation in ('cascade', 'point', 'member', 'source_point', 'displaced_finished'):
+        with ns['s6fixture'](layout='F') as f:
+            assert not read_sequential_layout(f.conn).pending
+            assert f.conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_unfinished_source'").fetchone() is None
+            target = f.batch_ids[1]
+            if operation == 'displaced_finished':
+                reply = asyncio.run(cancel_task(target.carrier_task_id, CancelBody(cascade=True), f.org))
+                assert reply['ok']
+                assert f.conn.execute('SELECT state FROM workflow_seq_runs WHERE id=?', (target.run_id,)).fetchone()[0] == 'finished'
+                f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', ('s5-parent', target.carrier_task_id))
+                f.conn.commit()
+            key = f.source.id if operation in ('cascade', 'source_point', 'displaced_finished') else target.visit_task_id
+            cascade = operation in ('cascade', 'displaced_finished')
+            actual = observed(f, key, cascade)
+            decoded = json.loads(actual)
+            if operation == 'displaced_finished':
+                assert decoded == dict(refusal='workflow_seq_ownership_native_conflict'), (operation, decoded)
+            else:
+                expected = ({f.source.id} | {key for ids in f.batch_ids for key in
+                    (ids.carrier_task_id, ids.visit_task_id)}) if key == f.source.id else {target.carrier_task_id, target.visit_task_id}
+                assert set(decoded['selected']['tasks']) == expected, (operation, decoded)
+                assert set(decoded['selected']['runs']) == ({ids.run_id for ids in f.batch_ids} if key == f.source.id else {target.run_id})
+            if baseline:
+                original = observed(f, key, cascade, baseline.select_cancel)
+                assert actual == original, (operation, 'D42 base selection/refusal bytes differ')
+                print('BASE_PARITY D42', operation, len(actual), hashlib.sha256(actual).hexdigest(), flush=True)
+            if operation == 'member':
+                before = f.conn.serialize()
+                capture = f.org.workflow_authority.capture_admission()
+                with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures, \
+                        patch.object(CancelOwners, 'capture', wraps=CancelOwners.capture) as captured:
+                    capture_member_cancel(f.org, conn, target.run_id, captures)
+                    assert set(captured.call_args.args[2]) == {target.carrier_task_id, target.visit_task_id}
+                assert f.conn.serialize() == before
+                key, cascade = target.carrier_task_id, True
+            before = f.conn.serialize()
+            if operation == 'displaced_finished':
+                from fastapi import HTTPException
+                try:
+                    asyncio.run(cancel_task(key, CancelBody(cascade=cascade), f.org))
+                except HTTPException as exc:
+                    assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required', (operation, exc.detail)
+                    refused = _bytes(dict(status=exc.status_code, detail=exc.detail))
+                else:
+                    raise AssertionError('D42 compatibility refusal lost: ' + operation)
+                assert f.conn.serialize() == before
+                if baseline:
+                    with patch.object(selection, 'select_cancel', baseline.select_cancel):
+                        try:
+                            asyncio.run(cancel_task(key, CancelBody(cascade=cascade), f.org))
+                        except HTTPException as exc:
+                            assert refused == _bytes(dict(status=exc.status_code, detail=exc.detail))
+                        else:
+                            raise AssertionError('archived base lost compatibility refusal')
+                    assert f.conn.serialize() == before
+            else:
+                reply = asyncio.run(cancel_task(key, CancelBody(cascade=cascade), f.org))
+                assert reply['ok'] and f.db.get_task(key).status == 'cancelled'
+                assert f.conn.execute('SELECT state FROM workflow_seq_runs WHERE id=?', (target.run_id,)).fetchone()[0] == 'finished'
+            print('PASS D42 old-layout', operation, 'literal selection/refusal and real public cancel', flush=True)

@@ -220,6 +220,16 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
             return None
         for source in sources:
             expanded.add(source)
+            if not layout.pending:
+                # D42: old layouts retain the original all-source expansion and
+                # its refusals; the unfinished index belongs to the suffix.
+                for run in _engine_rows(conn, 'workflow_seq_runs', budget, 'source_task_id=?', (source,)):
+                    members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run['id'],))
+                    _check(len(members) == 1 and members[0]['wait_set_id'] == bindings[source][1]
+                        and (members[0]['source_task_id'], members[0]['source_result_id'], members[0]['start_operation_key'])
+                        == (source, run['source_result_id'], run['start_operation_key']))
+                    discover(run['carrier_task_id'])
+                continue
             # Native descendants already discover finished families. Keep the
             # unfinished check even for a carrier displaced outside this subtree.
             after = 0

@@ -155,7 +155,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_retry', 'selection_batches', 'selection_descendant',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
-    'targeted_discovery_parity', 'targeted_discovery_mislinked', 'targeted_discovery_cost',
+    'targeted_old_layout', 'targeted_discovery_parity', 'targeted_discovery_mislinked', 'targeted_discovery_cost',
     'targeted_discovery_cost_one', 'targeted_discovery_cost_two',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic',
     'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger')
@@ -6309,7 +6309,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
-        if case.startswith('targeted_discovery_'):
+        if case == 'targeted_old_layout':
+            from scripts.workflow_cancel_discovery_cases import old_layout_cases
+            old_layout_cases(globals())
+        elif case.startswith('targeted_discovery_'):
             from scripts.workflow_cancel_discovery_cases import parity_cases, mislinked_cases, cost_cases
             if case in ('targeted_discovery_cost_one', 'targeted_discovery_cost_two'):
                 cost_cases(globals(), unfinished_counts=(1 if case.endswith('_one') else 2,))

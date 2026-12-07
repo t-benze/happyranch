@@ -6461,3 +6461,15 @@ real validated retained returns with namespaced inputs in the existing fixture,
 keeps the first leaf refusal, observes both selected validations plus the native
 parent seam, and requires the later parent wake without workflow DML. No retired
 suite, new test venue, admission-cap patch or per-PR QA is introduced.
+
+D42 old-layout cancellation uses the existing private S6b venue:
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=targeted_old_layout`.
+It admits real source-wait-set runs on F storage without the pending suffix,
+checks point, member, source point and source-root cascade cancellation, and
+retains the finished-displaced-carrier refusal. Optional `WORKFLOW_CANCEL_BASE`
+points to an archived PR-base `sequential_cancel_selection.py` under task TMPDIR;
+the same fixture then compares canonical selection/refusal bytes with that
+production selector and the public refusal body. Export the archived file with
+`git show 992d5623:runtime/workflows/sequential_cancel_selection.py > "$TMPDIR/cancel_selection_base.py"`
+and set `WORKFLOW_CANCEL_BASE="$TMPDIR/cancel_selection_base.py"` for the selector.
+No migration or installed-org DDL is used.
