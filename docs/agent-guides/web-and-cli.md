@@ -778,7 +778,11 @@ is current that is the System health panel's background page
 (`lib/healthPanelLocation.ts`, THR-408), so opening or closing the panel over
 an editor (button, Esc/close/overlay, Back/Forward) and Health-only `?evidence=`
 replacements affect no owner and never prompt or hold, while a link out of the
-panel or Back/Forward to a different page still asks the gate.
+panel or Back/Forward to a different page still asks the gate. The editors'
+own leave guards (`useOwnNavigationBlocker`: Capacity, the team escalation
+policy page) use the same comparison (`mainPageChanged` in
+`lib/owners/ownerTransitions.ts`), so their private dialog never opens for
+the panel either; every router blocker goes through it.
 Opening a dialog over a Main editor is not consent: while an owner is not
 clean, desktop Main navigation to a Settings route opens the dialog in place
 instead of unmounting Main's page. Outcomes: nothing affected → the
