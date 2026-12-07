@@ -59,7 +59,7 @@ import {
   type OwnerRecord,
   type OwnerRegistry,
 } from '@/lib/owners/ownerRegistry';
-import { navigationTransition, type OwnerGateEffect } from '@/lib/owners/ownerTransitions';
+import { mainPageChanged, navigationTransition, type OwnerGateEffect } from '@/lib/owners/ownerTransitions';
 import { NativeOwnersBridge } from './NativeOwnersBridge';
 import { ownerContextParams } from './ownerCopy';
 
@@ -240,6 +240,22 @@ function OwnerRouterGuard({
     mounted.current = key;
   });
   return key === null ? null : <OwnerRouterBlocker key={key} interceptor={interceptor} />;
+}
+
+/**
+ * The router blocker of an editor with its own leave dialog
+ * (`ownNavigationGuard`: Capacity, the team escalation policy page). It
+ * blocks only while `dirty` and only when the navigation changes the page
+ * Main shows (`mainPageChanged`), the same classification as the shared
+ * blocker: opening or closing the Health panel over the editor never prompts.
+ */
+export function useOwnNavigationBlocker(dirty: boolean): ReturnType<typeof useBlocker> {
+  const shouldBlock = useCallback(
+    ({ currentLocation, nextLocation }: { currentLocation: Location; nextLocation: Location }) =>
+      dirty && mainPageChanged(currentLocation, nextLocation),
+    [dirty],
+  );
+  return useBlocker(shouldBlock);
 }
 
 function OwnerRouterBlocker({ interceptor }: { interceptor: { current: NavigationInterceptor | null } }): null {

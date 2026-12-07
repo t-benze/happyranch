@@ -16,8 +16,8 @@
  * request; the following manual save does.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useBlocker, useParams } from 'react-router-dom';
-import { ownerContextParams, useConfigOwner } from '@/shared/owners';
+import { useParams } from 'react-router-dom';
+import { ownerContextParams, useConfigOwner, useOwnNavigationBlocker } from '@/shared/owners';
 import { RotateCcw } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import {
@@ -550,7 +550,7 @@ export function DaemonCapacitySection(): JSX.Element {
   // explicit reconciliation clears it, no PUT is issued under any circumstance.
   const writeLocked = unresolved;
 
-  const blocker = useBlocker(dirty);
+  const blocker = useOwnNavigationBlocker(dirty);
 
   // THR-387 S6-W2a: config owner `settings.capacity`. Its documented leave
   // dialog stays the router guard only while Capacity is the only unsaved

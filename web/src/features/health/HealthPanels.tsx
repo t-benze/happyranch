@@ -319,8 +319,13 @@ export function ContextBand({ live, history, windowLabel, clock, windowControl, 
 /*  Warnings — partial/unknown/stale before content                    */
 /* ------------------------------------------------------------------ */
 
-export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<MetricsSnapshot>; history: MetricsQuery<BucketedMetricsHistory>; clock: LiveClock }): JSX.Element | null {
-  const { t } = useTranslation();
+/**
+ * Warnings derived from the live snapshot alone (transport, legacy shape,
+ * stale/unavailable sources, collector, unknown jobs). Shared by the panel's
+ * warnings list and the top-right System health attention dot, so both use
+ * one definition of "stale or needs attention".
+ */
+export function liveWarnings(live: MetricsQuery<MetricsSnapshot>, clock: LiveClock, t: Translate): string[] {
   const snapshot = live.data;
   const items: string[] = [];
   if (live.isError) items.push(t('health.warn.transport'));
@@ -338,6 +343,12 @@ export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<Me
       items.push(t('health.warn.jobs', { unknown: fmtInt(jl.counts.unknown), total: fmtInt(jl.population) }));
     }
   }
+  return items;
+}
+
+export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<MetricsSnapshot>; history: MetricsQuery<BucketedMetricsHistory>; clock: LiveClock }): JSX.Element | null {
+  const { t } = useTranslation();
+  const items = liveWarnings(live, clock, t);
   if (history.data?.coverage.status === 'partial') items.push(t('health.warn.historyPartial'));
   if (history.isError) items.push(t('health.warn.history'));
   if (items.length === 0) return null;
