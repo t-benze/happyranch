@@ -93,7 +93,10 @@ async def test_refusal_preserves_admission_block(tmp_path: Path, case: str) -> N
             start(c)
         else:
             raw = {"bad_type": b"{}", "bad_size": " " * 16385, "bad_shape": "[]",
-                   "duplicate_key": '{"kind":"started","kind":"started"}'}[case]
+                   "duplicate_key": json.dumps({"kind": "started", "logical_owner": "e" * 64,
+                       "attempt_id": "d" * 32, "invocation_id": "c" * 32,
+                       "session_id": "synthetic-session", "count": 0}).replace(
+                           '{"kind":', '{"kind":"started","kind":', 1)}[case]
             c.db._conn.execute("UPDATE audit_log SET payload=? WHERE action=?", (raw, BOUNDARY))
             c.db._conn.commit()
         if case != "after_cutoff":
