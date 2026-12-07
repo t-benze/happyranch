@@ -2,6 +2,7 @@
  * Pure transition rules for the contextual owner gate (THR-387 S6-W2a).
  * No React/DOM: checked by `web/scripts/owner-registry.test.mjs`.
  */
+import { mainPageLocation } from '../healthPanelLocation.ts';
 import type { OwnerRecord } from './ownerRegistry';
 
 /**
@@ -24,6 +25,8 @@ export type OwnerGateEffect =
 interface PathLike {
   pathname: string;
   search: string;
+  /** `history.state`; carries the Health panel's background page. */
+  state?: unknown;
 }
 
 const ORG_PATH = /^\/orgs\/([^/]+)(?:\/|$)/;
@@ -34,16 +37,39 @@ export function orgOfPath(pathname: string): string | null {
 }
 
 /**
+ * Whether a navigation changes the page Main actually shows (path or query),
+ * comparing Health URLs by their background page (../healthPanelLocation.ts).
+ * Opening or closing the Health panel, Back/Forward over the same background
+ * and Health-only query replacements return false. Every router blocker uses
+ * this: the shared one below and the editors' own leave guards
+ * (`useOwnNavigationBlocker`), so neither prompts for the panel.
+ */
+export function mainPageChanged(currentLocation: PathLike, nextLocation: PathLike): boolean {
+  const current = mainPageLocation(currentLocation);
+  const next = mainPageLocation(nextLocation);
+  return current.pathname !== next.pathname || current.search !== next.search;
+}
+
+/**
  * Owners a Main navigation affects: Main owners when the page (path or query)
  * changes; Settings owners only when the org changes (the Settings dialog
  * follows Main's org).
+ *
+ * Both sides compare the page Main actually shows: while a Health URL is
+ * current that is the panel's background page (../healthPanelLocation.ts).
+ * Opening or closing the Health panel over a page (button, Esc/close/overlay,
+ * Back/Forward) and Health-only query replacements therefore leave every
+ * owner alone; navigation that swaps the page under Main (a link out of the
+ * panel, or Back/Forward to a different page) still affects them.
  */
 export function navigationTransition(
-  current: PathLike,
-  next: PathLike,
+  currentLocation: PathLike,
+  nextLocation: PathLike,
 ): { effect: OwnerGateEffect; affects: (owner: OwnerRecord) => boolean } {
+  const current = mainPageLocation(currentLocation);
+  const next = mainPageLocation(nextLocation);
   const orgChange = orgOfPath(current.pathname) !== orgOfPath(next.pathname);
-  const pageChange = current.pathname !== next.pathname || current.search !== next.search;
+  const pageChange = mainPageChanged(currentLocation, nextLocation);
   return {
     effect: orgChange ? 'changeOrg' : 'leave',
     affects: (owner) => (owner.scope === 'main' ? pageChange : orgChange),

@@ -721,7 +721,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'shell.nav.audit': '审计',
   'shell.nav.dreams': '梦境',
   'shell.nav.usage': '用量',
-  'shell.nav.health': '运行状况',
+  'shell.systemHealth.label': '系统运行状况',
+  'shell.systemHealth.labelAttention': '系统运行状况 — 需要关注',
   'shell.nav.settings': '设置',
 
   'shell.nav.primary': '主导航',
@@ -2345,7 +2346,8 @@ export const zhCN: Record<MessageKey, MessageValue> = {
 
   // --- W4a-1: Runtime Health route ------------------------------------------
   'health.title': '运行时健康',
-  'health.meta': '实时守护进程指标 · 所有组织',
+  'health.panel.scope': '本守护进程上的所有组织共享',
+  'health.panel.close': '关闭系统运行状况',
   'health.window.group': '历史窗口',
   'health.window.1h': '1 小时',
   'health.window.24h': '24 小时',

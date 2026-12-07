@@ -773,6 +773,16 @@ page change (owners of the page being left), and every in-app navigation
 through a router blocker that is mounted only while some owner is not clean
 (Main owners when the path or query changes; Settings owners too when the org
 changes, so an org switch gathers Main AND Settings owners into one prompt).
+Path, query and org compare the page Main actually shows: while a Health URL
+is current that is the System health panel's background page
+(`lib/healthPanelLocation.ts`, THR-408), so opening or closing the panel over
+an editor (button, Esc/close/overlay, Back/Forward) and Health-only `?evidence=`
+replacements affect no owner and never prompt or hold, while a link out of the
+panel or Back/Forward to a different page still asks the gate. The editors'
+own leave guards (`useOwnNavigationBlocker`: Capacity, the team escalation
+policy page) use the same comparison (`mainPageChanged` in
+`lib/owners/ownerTransitions.ts`), so their private dialog never opens for
+the panel either; every router blocker goes through it.
 Opening a dialog over a Main editor is not consent: while an owner is not
 clean, desktop Main navigation to a Settings route opens the dialog in place
 instead of unmounting Main's page. Outcomes: nothing affected → the
@@ -790,7 +800,9 @@ old-org draft is never shown or saved under another org, which each editor
 proves individually rather than by assuming an unmount: the desktop Settings
 dialog panes and the browser Settings page panels (Capacity, Organization,
 Executors) are keyed by org; the Main custom-skill create/detail routes remount
-on an org/skill change (`KeyedByParams` in `routes.tsx`); the team escalation
+on an org/skill change (`KeyedByParams` in `routes.tsx`, keyed on the route's own
+params, not the root router's real-URL splat, so the Health panel opening over
+them does not remount them); the team escalation
 policy card is keyed by org/agent; and every draft-holding owner resets its
 draft on Discard (`onDiscard`: Organization, Executors binary path, Capacity,
 custom-skill create/metadata/version/eligibility, agent detail including the
@@ -6537,6 +6549,35 @@ its optional SID is for discovery and introduces no new create authority.
 The reusable creation adapter is `runtime/task_attribute_admission.py`; its
 caller-owned writer contract is recorded in the PR3 spec. Internal knowledge
 distillation retains its prior binding transaction and legacy provenance.
+
+## Health entry point — System health panel (THR-408 seq65/seq68)
+
+Health is daemon-wide, so it is not an org sidebar item. The AppShell passes a
+global "System health" / "系统运行状况" button into the AppBar
+(`globalControls`, before language and theme; prototypes and stories render
+the AppBar without it). It opens `features/health/HealthPanel.tsx`, a
+near-full-screen Radix dialog (inset 24px from `md`, full screen below) whose
+header holds the title, the scope line "Shared across organisations on this
+daemon" / "本守护进程上的所有组织共享", the live chip and the close control;
+the Health view scrolls below it inside its own localized error boundary.
+
+Routing uses the react-router background-location pattern
+(`features/health/healthPanelRoute.ts`): the button pushes `/orgs/:slug/health`
+with `history.state.healthBackground`; `AppRoutes` renders the main tree at
+that background (the page underneath stays mounted with its scroll and drafts)
+and a second tree renders the panel. Back, Esc, the close control or an overlay
+click close it and return focus to the button. A direct load has no saved
+background and shows the panel over the org Home; closing replaces the Health
+entry with Home. Health's own `?evidence=` replace-navigation carries
+`location.state` so the background survives. The contextual owner gate
+classifies these transitions by that background page (see the owner gate
+section), so a dirty or pending editor underneath stays mounted with its draft
+and no Unsaved changes prompt appears. The dialog sets `aria-modal="true"`. The button's attention dot uses
+`liveWarnings` (the panel's snapshot-derived warnings) from the existing
+`useMetrics` read: its observer polls at 15s only while the panel is closed
+(`useMetrics({ poll: false })` while open), so a tab keeps one 15s `/metrics`
+poll. The dot is never colour alone: the accessible name becomes
+"System health — needs attention" / "系统运行状况 — 需要关注".
 
 ## Health cleanup notice (#1944 C12)
 
