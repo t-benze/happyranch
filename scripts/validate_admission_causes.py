@@ -55,6 +55,10 @@ def main() -> None:
         expect(root, "module constant reason", 0)
         producer("REASON = 'new_cause'\ndef run(accountant):\n    accountant.note_measurement_failure(REASON)\n")
         expect(root, "module constant missing registration", 1, "new_cause")
+        producer("REASON = 'known'\ndef run(accountant, REASON):\n    accountant.note_measurement_failure(REASON)\n")
+        expect(root, "parameter shadows module constant", 1, "unresolved cause")
+        producer("REASON = 'known'\ndef run(accountant, reasons):\n    for REASON in reasons:\n        accountant.note_measurement_failure(REASON)\n")
+        expect(root, "loop binding shadows module constant", 1, "unresolved cause")
         producer("def run(accountant, reason):\n    accountant.note_measurement_failure(reason)\n")
         expect(root, "unresolved variable", 1, "unresolved cause")
         key = "runtime/orchestrator/probe.py:run:reason"

@@ -53,7 +53,15 @@ def strings(node: ast.AST, scope: ast.AST, seen: frozenset[str] = frozenset(),
                   if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.value is not None
                   and any(isinstance(t, ast.Name) and t.id == node.id
                           for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))]
-        if not values and module is not None and module is not scope:
+        local = body_nodes(scope)
+        parameters = scope.args if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef)) else None
+        bound = {n.id for n in local if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        bound.update(n.name for n in local if isinstance(n, ast.ExceptHandler) and n.name)
+        bound.update(n.asname or n.name.split(".")[0] for n in local if isinstance(n, ast.alias))
+        if parameters is not None:
+            bound.update(a.arg for a in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs))
+            bound.update(a.arg for a in (parameters.vararg, parameters.kwarg) if a is not None)
+        if not values and node.id not in bound and module is not None and module is not scope:
             return strings(node, module, seen, module)
         resolved = [strings(value, scope, seen | {node.id}, module) for value in values]
         if resolved and all(value is not None for value in resolved):
