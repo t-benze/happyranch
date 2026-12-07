@@ -37,7 +37,11 @@ TASK-20804 adds `audit_receipts` and `audit_receipts_resume`; individual
 and `orphan`. These check exact native decisions, original receipt/page identity,
 complete consumed sets both ways, healthy multi-page restart equivalence and
 additive checkpoint initialization with zero inherited coverage.
-Settings and remaining logical domains are explicitly unfinished;
+The `audit_settings`/`audit_settings_resume` groups add four healthy historical
+generations, exact operations both ways and restart equivalence; individual
+`audit_settings_` cases: `gap`, `operation_missing`, `operation_orphan`, `request`,
+`receipt`, `definition`, `org`. Rehashed historical receipts/requests still fail.
+Ownership/foreign/source and unreadable-key/retry-growth domains remain unfinished;
 these selectors do not claim a complete audit certificate.
 
 ## PR3 focused Setup/settings/registration (TASK-20788)

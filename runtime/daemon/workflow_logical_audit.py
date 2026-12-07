@@ -66,7 +66,7 @@ def _load(parent: int) -> dict:
     except FileNotFoundError:
         return _initial()
     # Additive domains inherit no coverage; preserve all original cursor/retry custody.
-    added = {'consumption_receipts', 'consumed_notifications'}
+    added = {'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations'}
     if (value['format'] != FORMAT or not set(DOMAINS) - added <= set(value['positions']) <= set(DOMAINS)
             or type(value['next_domain']) is not int or not 0 <= value['next_domain'] < len(DOMAINS)
             or type(value['retries']) is not list

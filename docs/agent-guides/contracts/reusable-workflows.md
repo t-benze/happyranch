@@ -3714,8 +3714,11 @@ sweeps authenticate the exact native decision, original receipt identity and
 immutable SID page with the shared session validator, then compare the complete
 receipt-owned consumed tuple set in both directions (including extra keys outside
 the delivered page). Additive checkpoint domains begin with zero coverage while
-retaining original cursor/retry custody. It explicitly reports unfinished
-settings continuity, ownership/native references, hidden
+retaining original cursor/retry custody. Settings and operation sweeps authenticate
+every historical snapshot and exact original request/receipt in both directions.
+Each generation above1 must have its immediate predecessor under the same
+(org, definition identity) unique key; this proves finite-chain continuity without
+loading the whole chain. It explicitly reports unfinished ownership/native references, hidden
 families and source memberships/deliveries. Coverage counters identify visited
 domains/rows; the cycle always says incomplete while these domains remain.
 The checkpoint persists that incomplete outcome and the named remaining domains;

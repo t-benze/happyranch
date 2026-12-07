@@ -19,7 +19,7 @@ from scripts.workflow_run_baseline import _batch, _finish
 from scripts.workflow_run_write_cases import _control, _damage
 
 CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence',
-         'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume')
+         'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume', 'settings', 'settings_resume')
 
 
 def _root(f: object) -> Path:
@@ -353,17 +353,82 @@ def _receipts_resume(ns: dict) -> None:
             parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 old = worker._initial()
-                for domain in ('consumption_receipts', 'consumed_notifications'):
+                for domain in ('consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations'):
                     del old['positions'][domain]
                     del old['coverage'][domain]
                 worker._save(parent, old)
                 loaded = worker._load(parent)
-                for domain in ('consumption_receipts', 'consumed_notifications'):
+                for domain in ('consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations'):
                     assert loaded['positions'][domain] == pages.initial_position(domain) and loaded['coverage'][domain] == 0
                 assert loaded['positions']['events'] == old['positions']['events']
             finally:
                 os.close(parent)
         print('PASS audit receipts multi-page restart equality, read-only and additive checkpoint', flush=True)
+
+
+SETTINGS = ('gap', 'operation_missing', 'operation_orphan', 'request', 'receipt', 'definition', 'org')
+
+
+async def _settings_seed(f: object) -> None:
+    from runtime.workflows.sequential_settings import GenericSettingsCommand, settings_operation
+    for generation in range(1, 4):
+        key = 'audit-setting-%d' % generation
+        command = GenericSettingsCommand(format='workflow-sequential-settings-put@2', operation_key=key,
+            expected_generation=generation, definition=f.compiled.pin, limits=f.compiled.definition.limits)
+        await settings_operation(f.org, key=key, command=command, revalidate=lambda: None, kind=command.format)
+
+
+async def _settings(ns: dict, only: str | None = None) -> None:
+    for damage in ((only,) if only else SETTINGS):
+        with ns['s5fixture'](admitted=False) as f:
+            await _settings_seed(f)
+            assert _page(f, 'settings')[2] == 4 and _page(f, 'settings_operations')[2] == 4
+            setting = f.conn.execute('SELECT id FROM workflow_seq_settings WHERE generation=2').fetchone()[0]
+            operation = f.conn.execute('SELECT id FROM workflow_seq_settings_operations WHERE settings_id=?', (setting,)).fetchone()[0]
+            domain = 'settings'
+            if damage == 'gap':
+                # Remove both old rows: exact pin checks alone cannot see the gap.
+                f.conn.execute('PRAGMA foreign_keys=OFF')
+                try:
+                    _damage(f.conn, 'workflow_seq_settings_operations', 'DELETE FROM workflow_seq_settings_operations WHERE id=?', (operation,))
+                    _damage(f.conn, 'workflow_seq_settings', 'DELETE FROM workflow_seq_settings WHERE id=?', (setting,))
+                finally:
+                    f.conn.execute('PRAGMA foreign_keys=ON')
+            elif damage == 'operation_missing':
+                _damage(f.conn, 'workflow_seq_settings_operations', 'DELETE FROM workflow_seq_settings_operations WHERE id=?', (operation,))
+            elif damage == 'operation_orphan':
+                domain = 'settings_operations'
+                f.conn.execute('PRAGMA foreign_keys=OFF')
+                try:
+                    _damage(f.conn, 'workflow_seq_settings', 'DELETE FROM workflow_seq_settings WHERE id=?', (setting,))
+                finally:
+                    f.conn.execute('PRAGMA foreign_keys=ON')
+            elif damage in ('request', 'receipt'):
+                # Preserve hash/canonical encoding so semantic exactness owns it.
+                col = damage + '_bytes'
+                body = json.loads(f.conn.execute('SELECT '+col+' FROM workflow_seq_settings_operations WHERE id=?', (operation,)).fetchone()[0])
+                body['expected_generation' if damage == 'request' else 'generation'] += 1
+                raw = ns['s4bytes'](body)
+                _damage(f.conn, 'workflow_seq_settings_operations', 'UPDATE workflow_seq_settings_operations SET '+col+'=?,'+damage+'_digest=? WHERE id=?',
+                    (raw, hashlib.sha256(raw).hexdigest(), operation))
+            else:
+                _damage(f.conn, 'workflow_seq_settings', 'UPDATE workflow_seq_settings SET '+('definition_identity' if damage == 'definition' else 'org_slug')+'=? WHERE id=?',
+                    ('foreign', setting))
+            _fails(f, domain)
+            print('PASS audit settings historical damage', damage, domain, flush=True)
+
+
+async def _settings_resume(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f:
+        await _settings_seed(f)
+        before = _table_digest(f.conn)
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            for domain in ('settings', 'settings_operations'):
+                scratch = _scan_rows(f, domain, restart=False)
+                resumed = _scan_rows(f, domain, restart=True)
+                assert resumed == scratch and len(resumed) == 4, (domain, resumed)
+        assert before == _table_digest(f.conn)
+        print('PASS audit settings four unpinned generations both ways, restart equality, read-only', flush=True)
 
 
 def _pending(ns: dict) -> None:
@@ -616,23 +681,35 @@ def _unavailable(ns: dict) -> None:
                 result = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
             except (ValueError, sqlite3.Error):
                 raise AssertionError('unlocated bad range disabled later audit domains') from None
-            assert result['outcome'] == 'incomplete' and 'runs' in result['visited'], result
+            assert result['outcome'] == 'incomplete' and result['attempted_pages'] <= worker.PAGE_BUDGET, result
+            assert state['coverage']['settings'] == 1, 'unlocated range starved the next healthy settings page'
             assert state['positions']['pending'] == before, 'invented cursor past unreadable key'
             assert state['retries'] and state['retries'][0]['job']['unlocated']
             assert state['findings'] == 1
+            # With additive domains the unchanged eight-attempt allowance ends
+            # before runs. Resume the real checkpoint: the old retry must rotate
+            # and the healthy run must be reached in the next bounded cycle.
+            resumed = worker._load(parent)
+            next_result = worker._cycle(_root(f), 'scratch', parent, resumed, time.monotonic() + 20)
+            assert 'runs' in next_result['visited'] and resumed['coverage']['runs'] == 1, next_result
+            assert next_result['attempted_pages'] <= worker.PAGE_BUDGET
+            assert resumed['positions']['pending'] == before and resumed['retries']
             print('PASS audit oversized unlocated key retained, finding committed, healthy domains continue', flush=True)
         finally:
             os.close(parent)
 
 
 async def audit_cases(ns: dict, case: str) -> None:
+    if case.startswith('audit_settings_') and case[len('audit_settings_'):] in SETTINGS:
+        await _settings(ns, case[len('audit_settings_'):])
+        return
     for prefix, names, check in (('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary), ('audit_receipts_', RECEIPTS, _receipts)):
         if case.startswith(prefix) and case[len(prefix):] in names:
             check(ns, case[len(prefix):])
             return
     selected = CASES if case == 'audit' else (case.removeprefix('audit_'),)
     for name in selected:
-        if name == 'cadence':
-            await _cadence(ns)
+        if name in ('cadence', 'settings', 'settings_resume'):
+            await globals()['_' + name](ns)
         else:
             globals()['_' + name](ns)

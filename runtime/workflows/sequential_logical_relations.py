@@ -41,3 +41,25 @@ def receipt_row(conn: sqlite3.Connection, metadata: dict, org: str, domain: str,
     if domain == 'consumed_notifications':
         _require(tuple(row[key] for key in ('initiator_task_id', 'notification_id', 'session_id', 'receipt_id'))
                  in expected, 'audit_consumed_extra')
+
+
+def settings_row(conn: sqlite3.Connection, metadata: dict, org: str, domain: str,
+                 row: dict, budget: _ReadBudget) -> None:
+    """Keyed predecessor closure plus exact original operations, both ways."""
+    from runtime.workflows.sequential_run_validation import _original_pins
+    settings = ([row] if domain == 'settings' else _read_selected(conn, metadata,
+        'workflow_seq_settings', budget, 'id=?', (row['settings_id'],)))
+    _require(len(settings) == 1, 'audit_settings_missing')
+    setting = settings[0]
+    _original_pins(conn, metadata, org_slug=org, definition_id=setting['definition_id'],
+                   settings_id=setting['id'], budget=budget)
+    generation = setting['generation']
+    _require(type(generation) is int and generation >= 1, 'audit_settings_generation')
+    if generation > 1:
+        # The unique (org, definition identity, generation) key makes every
+        # predecessor probe bounded. No lifetime receipt/settings acquisition.
+        budget.step()
+        _require(conn.execute('SELECT 1 FROM workflow_seq_settings WHERE org_slug=? '
+            'AND definition_identity=? AND generation=?',
+            (org, setting['definition_identity'], generation - 1)).fetchone() is not None,
+            'audit_settings_generation_gap')

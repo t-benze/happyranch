@@ -19,9 +19,9 @@ PAGE_ROWS = 16
 RUN_SLOTS = 4
 ROW_DOMAINS = ('runs', 'visits', 'evidence', 'outputs', 'outbox',
                'assignments', 'controls', 'node_counters', 'inbox', 'pending',
-               'consumption_receipts', 'consumed_notifications')
+               'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations')
 DOMAINS = ('events', *ROW_DOMAINS)
-REMAINING = ('settings_continuity', 'ownership_native', 'foreign_families',
+REMAINING = ('ownership_native', 'foreign_families',
              'source_memberships_deliveries')
 
 
@@ -246,6 +246,9 @@ def check_page(conn: sqlite3.Connection, org: str, domain: str, position: dict,
                 if domain in ('consumption_receipts', 'consumed_notifications'):
                     from runtime.workflows.sequential_logical_relations import receipt_row
                     receipt_row(conn, metadata, org, domain, row, budget)
+                elif domain in ('settings', 'settings_operations'):
+                    from runtime.workflows.sequential_logical_relations import settings_row
+                    settings_row(conn, metadata, org, domain, row, budget)
             next_position = (initial_position(domain) if job['end'] == job['high'] else
                              dict(after=job['end'], high=job['high']))
             return job, next_position, len(rows)
