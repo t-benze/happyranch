@@ -58,7 +58,8 @@ batch. Eligible per-meter journal data is shared by exact stored text inside
 one connection/transaction, with native control-row writer invalidation and
 fresh per-reference closure/identity checks. Unelected/compatibility readers
 remain independent; large-journal refusal and sticky unknown custody remain.
-Source questions, history allowance and cap removal remain later work. The migration defaults to a write-free check;
+Source questions and the history allowance ship in PR 2; cap removal remains
+PR 3. The migration defaults to a write-free check;
 startup never invokes it. This text grants no live operator action.
 
 Startup diagnostics measure the full ordinary interval without upgrade-time
