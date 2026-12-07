@@ -51,12 +51,14 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/daemon/org_state.py` | Loads each org's database and runtime owners, including startup recovery and held-org state. |
 | `runtime/daemon/lifetime_lock.py` | Holds daemon-home exclusion through process exit and supplies conservative previous-boot proof. |
 | `runtime/daemon/__main__.py` | Acquires the lifetime lock, builds state, runs startup sweeps and publishes serving/startup completion. |
+| `runtime/workflows/sequential_settlement.py` | Owns startup and periodic DB discovery, closed-visit settlement, publication and offloading; runs before workers and on every reaper sweep, where regressions can cause startup stalls or DB-lock freezes. |
 | `scripts/daemon.sh` | Starts and stops the daemon and confirms lifetime-lock release without unlinking the lock. |
 
 ### DB locking
 
 | Path | Why protected |
 | --- | --- |
+| `runtime/infrastructure/org_access_fence.py` | Owns nonblocking shared/exclusive flock admission before org DB opening, database/inode identity checks and retained uncertain custody. |
 | `runtime/infrastructure/database.py` | Owns shared SQLite connection construction, coordination and the database facade used by startup and runtime callers. |
 | `runtime/infrastructure/db/_shared.py` | Serializes shared database calls through the RLock and defines lock ordering and timing. |
 | `runtime/infrastructure/db/lock_diagnostics.py` | Wraps the native RLock and diagnoses holders/waiters without introducing another blocking lock cycle. |
