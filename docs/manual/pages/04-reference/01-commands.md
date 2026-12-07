@@ -250,6 +250,10 @@ happyranch threads attest-abort-predecessor --org <slug> --thread-id THR-001 --i
 ```
 
 `compose`, `send` and `reply` accept repeated `--attach /absolute/file`.
+The large-file behavior below is merged on `task/TASK-20531-integration`, not
+main or a release; large uploads remain off by default. Mac P3 is not yet
+delivered (PR #2023 remains open/unmerged); Safari and combined product
+qualification remain later evidence.
 When capabilities report large uploads enabled and capacity configured, private
 files use two streaming passes (`checking`, then `storing`), in 2,097,152-byte
 chunks. Each file may be **exactly 1,000,000,000 bytes**, with at most five total
@@ -300,6 +304,12 @@ must still be inspected), **2** local input/unsupported daemon/size error,
 **3** confirmed server refusal, **4** transient I/O/integrity failure safe for
 explicit retry, **5** uncertain/held result requiring status reconciliation,
 **130** confirmed user cancellation. Legacy command exits remain unchanged.
+Invalid UTF-8 filenames are refused locally before upload with exit 2.
+If any original upload custody remains unresolved after ordinary or nested
+exceptions, exit 5 takes precedence and prints the original IDs plus Check status.
+Direct Begin `upload_busy` / `invalid_metadata` refusals keep exit 4 / 3 only
+when no other custody is unresolved. A 404 after lost transport is not proof
+that the operation never started.
 SIGINT during upload
 attempts cancel and reports confirmed versus unknown; during send it checks the
 original result first, and attempts cancel if the send is unconfirmed. A confirmed

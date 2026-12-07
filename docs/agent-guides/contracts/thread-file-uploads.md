@@ -6,8 +6,9 @@ send publication and P5-B legacy/guest publication**. B3 connector remains
 a separate slice.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. B2 supplies daemon routes and generated wire types; B3
-owns connector admission. A2 remains the synchronous domain service. Existing 10 MiB writers retain their behavior. Large uploads
-remain off; no capacity, warning, floor or retention value is provisioned.
+owns connector admission. A2 remains the synchronous domain service. Unconfigured existing
+10 MiB writers retain their behavior. Large uploads remain off by default; P10 seeds fresh-org
+capacity policy as described in [B1](#b1-daemon-lifecycle-and-file-only-settings).
 
 ## Implemented owner and callable components
 
@@ -447,9 +448,11 @@ capacity settings enforce both policies for **every** private writer even when
 large uploads are off. Missing/invalid settings refuse protocol Begin first as
 `capacity_unconfigured`; valid settings with the switch off give
 `large_uploads_disabled`. Legacy callers construct settings with `legacy=True`;
-unconfigured `reserve` returns `enforced=False` with an explicit `custody` handle,
-without changing their current file/seat/guest limits or requiring capacity
-storage availability. They still perform today's writes and checks.
+unconfigured `reserve` returns `enforced=False` with an explicit `custody` handle
+only for files up to 10,485,760 bytes (10 MiB); larger requests refuse with
+`capacity_unconfigured`. Within that bound it does not change current
+file/seat/guest limits or require capacity storage availability. These callers
+still perform today's writes and checks.
 
 **P5 unenforced order:** reserve, retain `result.custody`, perform the existing
 write and publication (or drain/finish rollback), then `custody.close()` in a
@@ -469,7 +472,8 @@ finishes during traversal still changes that sequence and invalidates the scan.
 Every cached-epoch use checks both exclusion and that sequence; missing tables
 or the filesystem fence do not defeat this independent custody mechanism.
 
-**P5/P10 unavailable-custody rule:** legacy admission always succeeds, including
+**P5/P10 unavailable-custody rule:** unconfigured legacy admission within the
+10,485,760-byte bound always succeeds, including
 when the custody file cannot be opened/locked/updated/fsynced; the handle then
 has `recorded=False`. Such a result supplies no trustworthy invalidation proof.
 P5 must hold its own org-wide configured-admission/activation barrier before
@@ -606,10 +610,16 @@ No capacity value, retention policy or activation choice follows.
 
 ## B1: daemon lifecycle and file-only settings
 
-**Do not set these keys on a real org before P5 instruments every old private
-writer and P10 activates the policy.** B1 provisions no value and activates no
-org. There is no settings page, API field, environment override or seed into
-`org_settings` for these names.
+P10 seeds fresh org skeletons with the approved capacity policy: limit
+50,000,000,000 bytes, warning 40,000,000,000 bytes, free-disk floor
+10,000,000,000 bytes and `refuse_files_over_10_mib` (10,485,760 bytes).
+`large_thread_uploads_enabled` remains false. Examples with any explicit upload
+key preserve their entire block, including partial/invalid policy; existing orgs
+are never silently seeded. See [capacity policy](../runtime-and-configuration.md#thread-upload-file-settings-p4-b1-p10)
+and [operations](../runtime-and-configuration.md#private-thread-storage-operations)
+for existing-org installation and the unavailable-custody drain/fresh-scan barrier.
+There is no settings page, API field, environment override or seed into
+`org_settings` for these names. No live activation follows from source delivery.
 
 On each org load, `thread_file_lifecycle.read_configuration(path: Path) ->
 UploadConfiguration` projects exactly three existing top-level keys from
@@ -623,10 +633,12 @@ quiet. Complete valid settings with the switch off retain the disabled gate.
 Changes take effect only when the org is next loaded. Existing settings saves
 preserve these file keys; they neither seed nor rewrite them into the DB.
 
-The unconfigured/off lifecycle performs no inventory walk and introduces no
-refusal to existing private writers. Construction reads installed operation rows
-so old custody stays counted. Proven recovery may inspect those specific old
-journals; it never inventories historical files. The first enabled usage refresh
+Only the unconfigured lifecycle skips the inventory walk and retains the legacy
+fallback through 10,485,760 bytes. Configured orgs inventory for small-file
+accounting even while large uploads are off; their legacy/guest writers enforce
+the configured total policy, disk floor and inode gates. Construction reads
+installed operation rows so old custody stays counted. Proven recovery may inspect those specific old
+journals. The first configured usage refresh
 starts immediately after recovery, beginning a fresh epoch rather than trusting
 a complete epoch from an earlier attachment. Each minute starts another fresh
 bounded epoch, covering cancellation/release and invalidated observations.

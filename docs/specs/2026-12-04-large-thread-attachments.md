@@ -1,18 +1,31 @@
 # Large private thread attachments
 
-Status: **proposed design, no implementation or release claim**. Owner: Engineering, THR-413,
-root TASK-20531; design TASK-20532, corrections TASK-20535/TASK-20538. Source baseline:
+Status: **implementation merged on `task/TASK-20531-integration` through `511febdf0`,
+not merged to main or released; large admission default-off**. Mac P3 is not yet delivered.
+Owner: Engineering, THR-413, current root TASK-20814 (original TASK-20531);
+design TASK-20532, corrections TASK-20535/TASK-20538. Design source baseline:
 `6e0829fffaae666207b141729745e36d7f379c8f` (fresh `origin/main`, 2026-12-04).
 
-## Remaining founder question: private capacity
+## Approved private capacity
 
-THR-413 seq43 is unanswered: select the private total, warning threshold, free-disk floor,
-over-limit semantics and retention policy. Proposed values are 50,000,000,000 bytes/org, warning
-at 40,000,000,000 and a 10,000,000,000-byte filesystem floor; no automatic deletion. Refusing
-only new files over 10 MiB above the total preserves small correspondence but does **not** bound
-total growth. A hard total stops all new files at the ceiling. These are alternatives for the
-founder, not installed defaults. Keep configuration explicit and large admission off until
-answered. No backup/durability promise follows from a quota.
+THR-413 seq45 approved 50,000,000,000 bytes/org, warning at 40,000,000,000,
+`refuse_files_over_10_mib` and no automatic deletion. P10 merged fresh-org seeding
+with that policy, the spec-recommended 10,000,000,000-byte filesystem floor and
+`large_thread_uploads_enabled=false`. The founder approved the low-disk behavior without
+selecting a floor number. The total's 10,485,760-byte small-file exception does **not** bound
+total growth and does not bypass the disk floor or inode gates. Existing orgs are not silently
+seeded; explicit example policy is preserved. See [capacity policy and operations](../agent-guides/runtime-and-configuration.md#thread-upload-file-settings-p4-b1-p10).
+Large admission stays off; live enablement, deployment and restart are not authorized by this
+delivery. No backup/durability promise follows from a quota.
+
+| Surface | Merged integration behavior / remaining support evidence |
+| --- | --- |
+| Daemon / capacity | P1/P1R/P4/P5/P10 merged; fresh-org policy seeded, configured-off small writers accounted, large admission default-off. |
+| CLI (P6, #2046) | Two-pass private upload, streaming fetch and original-ID reconciliation merged; exit details below and in the [command manual](../manual/pages/04-reference/01-commands.md). |
+| Web (P7/P8/P9/P11a, #2054) | Queue/viewer and per-tab recovery journal merged; 50-record admission bound without eviction, unsaved-custody refusal and no reissue of restored sends, as detailed below. |
+| Linux shell (P2) | Transport/Save source merged; combined native/product qualification remains later evidence. |
+| Mac shell (P3) | **NOT yet delivered**: [PR #2023](https://github.com/t-benze/happyranch/pull/2023) is open and unmerged. No Mac large-file support claim. |
+| Safari / combined product | Qualification remains later evidence; source merges and scoped CLI/Chrome/Firefox receipts do not certify T01–T28. |
 
 ## Selected design and release boundary
 
@@ -40,7 +53,7 @@ authority. Ship P1's reader floor first; rollback uses that floor or the off swi
 arbitrary old binary. Browser/native probes below qualify mechanisms only; product acceptance
 remains required before activation.
 
-## Sources and verified current behavior
+## Sources and historical baseline behavior
 
 Sources under product_lead's runtime `output/`: `TASK-20041/attachment-viewer-prd-v1.0.md`
 (R1–R6/A01–A17), `TASK-20202/attachment-design-review-v1.0.md`,
@@ -52,8 +65,9 @@ was inspected without executing its JS; TASK-20532 records its hash/inventory.
 Current contracts: [content admission](../agent-guides/org-secrets.md#content-admission),
 [Shared Artifacts](../agent-guides/contracts/shared-artifacts.md), [web/CLI and native
 transport](../agent-guides/web-and-cli.md), [test
-policy](../agent-guides/contracts/ci-and-testing.md). All behavior described after this
-inventory is **required future behavior**.
+policy](../agent-guides/contracts/ci-and-testing.md). The inventory below records the pinned
+design baseline, not the merged integration behavior. Later sections retain required contracts;
+the status/support table above distinguishes merged delivery from remaining qualification.
 
 | Consumer / source at the pinned base | Current observation and consequence |
 | --- | --- |
@@ -457,15 +471,16 @@ uncertain periods and restart where uncertainty cannot be durably remembered;
 no timeout or old complete epoch proves a drain. Exact signatures and transaction
 order are in [the capacity contract](../agent-guides/contracts/thread-file-uploads.md#capacity-owner-exact-a2--p5-interface).
 
-Configuration is explicit org policy (proposed names, not installed settings):
+Configuration is explicit org policy in `org/config.yaml`:
 `private_thread_storage={limit_bytes,warning_bytes,over_limit_policy}` and filesystem
 `private_thread_free_disk_floor_bytes`. `limit_bytes`/floor must be positive integers,
 `0<=warning_bytes<=limit_bytes`; policy is exactly `refuse_all_new_files` or
 `refuse_files_over_10_mib`. Missing/invalid values leave large admission off
-(`capacity_unconfigured`). Recommend a **10,000,000,000-byte floor** as a starting
-operator/founder decision, not a provisioned guarantee; reserve the floor once per filesystem,
-not once per org. Existing ≤10 MiB paths keep pre-feature behavior until the approved policy is
-explicitly activated; capacity code can ship dormant before that answer.
+(`capacity_unconfigured`). Fresh orgs are seeded with the approved policy and a
+**10,000,000,000-byte floor**, not a provisioned guarantee; reserve the floor once per filesystem,
+not once per org. Configured legacy/guest writers enforce capacity even with large uploads off;
+only unconfigured paths retain the ≤10 MiB fallback. The [runtime guide](../agent-guides/runtime-and-configuration.md#private-thread-storage-operations)
+owns installation, drain and fresh-inventory precautions for existing orgs.
 
 For a hard total, require `used+reserved+incoming<=limit`. For the recommended small-file
 exception, apply that inequality to files >10 MiB; smaller ones may cross it but still require
@@ -697,13 +712,20 @@ Sending/Sent separately; JSON result/IDs go to stdout only. Never print
 invocation/session/bearer proof. “100%” is transfer completion, not message Sent.
 
 New subcommands' exit contract: 0 confirmed Ready/Saved/committed send; 2 local
-usage/unsupported daemon/size validation; 3 confirmed server refusal (including
+usage/unsupported daemon/size validation (including locally refused invalid UTF-8 filenames);
+3 confirmed server refusal (including
 content/size/quota/permission); 4 confirmed transient failure with safe explicit retry; 5
 uncertain/held result (print IDs and Check status command); 130 confirmed user cancellation. An
 uncertain Ctrl-C exits 5, not a misleading 130. Existing legacy commands retain their old exit
 behavior unless they opt into the new file_commit path; audit `_ok`/exception mapping before
 changing it. New CLI large fetch is bounded; **old CLI fetching an accepted large file still
 buffers**, so help/capability warnings must require the upgraded CLI for large downloads.
+
+Unresolved custody after ordinary or nested exceptions takes precedence: exit 5 with the
+original IDs and Check status, even if another file's Begin was directly refused. Direct Begin
+`upload_busy` / `invalid_metadata` keeps exit 4 / 3 only when no other custody is unresolved.
+A 404 after lost transport is not proof of absence. SIGINT confirmed cancellation exits 130;
+an unconfirmed send or cancellation remains 5.
 
 ## Web state mapping and ownership
 
@@ -715,6 +737,17 @@ a new UI instance without erasing original-operation custody; a separate unresol
 row keeps Check status available. Never clear/close a replacement draft from an old callback.
 Locale changes only render copy; they do not restart uploads, playback, requests or snapshots,
 and preserve focus/caret/selection.
+
+P11a journals minimum unresolved IDs, destination and file metadata in **per-tab
+`sessionStorage`**; no file bytes, message text or proofs are stored and there is no multi-tab
+sharing. The 50-record limit is an admission bound: new controllers cannot start uploads at
+the bound, existing records can still be updated, and no unresolved record is evicted.
+Storage unavailable/write failure is `unsaved`: refuse new uploads/file sends, withdraw a new
+ID before Begin/send if it cannot be saved, and warn against reloading. Restored sends cannot
+**Send again** because their text was not persisted; `not_started` releases their files by
+cancelling the original operation IDs, retaining uncertainty until cancellation is confirmed.
+See the [web custody contract](../agent-guides/web-and-cli.md#composer-upload-queue-thr-413-p8)
+for original-dialog versus detached settlement and recovery details.
 
 | Design state | Protocol/UI meaning and permitted action |
 | --- | --- |
@@ -810,6 +843,8 @@ codecs or 1 GB product acceptance. Keep T01–T28 NOT RUN for the product.
 
 ## Sequenced delivery PRs
 
+Original sequencing plan; the status/support table above records merged delivery.
+
 Scores use KB `task-score-guide` (2026-11-28): effort is expected **agent-hours including
 review/QA/rework**, not elapsed human days; E4=0.5–1h, E5=1–2h, E6=2–4h. Complexity sums
 breadth/invariant risk/ambiguity/coordination/novelty (0–2 each, min 1). These are suggested
@@ -850,7 +885,8 @@ bounded TLA+/TLC evidence under `docs/specs/formal/thread-files/`, without a new
 
 ## Finite acceptance cases
 
-All rows are **NOT RUN** for the proposed product. Levels: D=private real-domain fixture, H=real
+Combined product acceptance remains **NOT VERIFIED**; scoped component receipts do not certify
+this matrix. Levels: D=private real-domain fixture, H=real
 HTTP against a disposable dev daemon, B=real browser, N=actual native app, C=real CLI, M=bounded
 model/TLC. Existing static lanes prove source properties only. New private fixtures/commands
 must first be documented by their implementation PR; this table does not invent a currently
@@ -891,11 +927,14 @@ resource peaks. Rejected secret evidence includes **no content or secret detail*
 
 ## Review handoff and remaining evidence
 
-Docs-only correction; review original-snapshot admission, historical receipt-only proofs, frozen
-shared selection, every private writer's reservation seam and native fallback qualification. P1
-remains first; capacity is the only remaining founder question. Source merge does not activate
-uploads or certify product acceptance. Scratch receipts above are mechanism observations only.
+Implementation status above reflects the integration branch through P11a. Review
+original-snapshot admission, historical receipt-only proofs, frozen shared selection, every
+private writer's reservation seam and native fallback qualification. Capacity is approved and
+seeded for fresh orgs; Mac P3 remains open. Source merge does not activate uploads or certify
+product acceptance. Scratch receipts above are mechanism observations only.
 
-NOT VERIFIED: actual 1 GB HTTP upload/Download, concurrent product daemon RSS, worst-case
-matcher CPU, crash/ENOSPC/schema rollback, installed/native/remote delivery, Mac/Safari, non-WAV
-codecs, screen readers, deployment or backup. None of T01–T28 is a product PASS.
+Scoped actual 1 GB CLI and browser upload/Download receipts exist in the P6/P8 handoffs;
+combined T01–T28 product acceptance remains NOT VERIFIED. Remaining evidence includes concurrent
+product daemon RSS, worst-case matcher CPU, combined crash/ENOSPC/schema rollback,
+installed/native/remote delivery, Mac/Safari, non-WAV codecs, screen readers, deployment and
+backup. None of T01–T28 is certified by this docs update.
