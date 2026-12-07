@@ -262,15 +262,17 @@ RecoveryNext == TaskLaterAttempt \/ TaskClose \/ TaskFail \/ DrainClose \/ Drain
 
 Next == RecoveryNext /\ UNCHANGED binding
 
+\* Recovery subactions constrain only recoveryVars. Their ENABLED fairness
+\* checks must use that tuple; Next separately freezes the binding scenario.
 Spec == Init /\ [][Next]_vars
-    /\ SF_vars(TaskClose) /\ WF_vars(TaskFail)
-    /\ WF_vars(DrainClose) /\ WF_vars(DrainDefer) /\ WF_vars(DrainReserve)
-    /\ WF_vars(Discover) /\ WF_vars(ExcludePriorDaemon)
-    /\ WF_vars(Admit) /\ WF_vars(Release) /\ WF_vars(RetireControl)
+    /\ SF_recoveryVars(TaskClose) /\ WF_recoveryVars(TaskFail)
+    /\ WF_recoveryVars(DrainClose) /\ WF_recoveryVars(DrainDefer) /\ WF_recoveryVars(DrainReserve)
+    /\ WF_recoveryVars(Discover) /\ WF_recoveryVars(ExcludePriorDaemon)
+    /\ WF_recoveryVars(Admit) /\ WF_recoveryVars(Release) /\ WF_recoveryVars(RetireControl)
     /\ \A r \in Records:
-        /\ SF_vars(Observe(r, r))
-        /\ WF_vars(Retry(r)) /\ WF_vars(Publish(r))
-        /\ WF_vars(Retire(r)) /\ WF_vars(Unlink(r))
+        /\ SF_recoveryVars(Observe(r, r))
+        /\ WF_recoveryVars(Retry(r)) /\ WF_recoveryVars(Publish(r))
+        /\ WF_recoveryVars(Retire(r)) /\ WF_recoveryVars(Unlink(r))
 
 TypeOK ==
     /\ taskState \in {"stranded", "later_live", "terminal"} /\ taskClosure \in BOOLEAN

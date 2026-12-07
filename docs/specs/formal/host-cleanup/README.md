@@ -25,7 +25,9 @@ override only the clear behavior; they retain the same properties.
 This is a factored scenario, not the Cartesian product of binding and startup
 recovery. `Spec` freezes `binding` at its initial value; `BindingSpec` freezes
 the old recovery variables, whose initial values are inactive context in this
-scenario. `binding.admitted` assumes every other host obligation is absent.
+scenario. Recovery fairness uses the original `recoveryVars` tuple because its
+subactions do not assign `binding`; `Next` separately keeps that state frozen.
+`binding.admitted` assumes every other host obligation is absent.
 The existing `Spec` continues to check discovery, durable recovery, task/thread
 closure and FIFO. No new claim about their interleavings follows from the
 binding results. Recovery after failed retirement or an unclean return remains
@@ -56,6 +58,14 @@ Transcripts are `dev_agent/output/TASK-20781/tlc-bind-failure.log`,
 `tlc-bind-failure-bug.log` and `tlc-bind-failure-noncompare.log` (task recall).
 These results cover the binding scenario only; historical recovery results
 below are not a rerun of this revision.
+
+The first combined verification (JOB-11197, 2026-12-07 13:06 Asia/Shanghai)
+reproduced the five existing safety counterexamples, but `current.cfg` and
+`finite-retry.cfg` exited 255 with an undefined `binding` during fairness
+evaluation (11 generated / 10 distinct each). Those are tool/model errors,
+not passes or intended violations. Recovery fairness now uses `recoveryVars`
+as described above; the all-config rerun and its bounded transcripts are
+recorded in TASK-20781's verification output and follow-up PR.
 
 ## Recovery scenario
 
