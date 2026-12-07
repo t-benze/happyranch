@@ -124,7 +124,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
     view = sys.argv[1].split('=', 1)[1]
     assert view in ('views', *PR3_VIEW_CASES)
     sys.argv[1] = '--s7a=' + view
-S7A_CASES = (*PR3_VIEW_CASES, 'views', 'plural_links', 'held_cause', 'history_label', 'unavailable',
+S7A_CASES = (*PR3_VIEW_CASES, 'plural_links', 'held_cause', 'history_label', 'unavailable',
     'task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
     'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
     'initiator_scope', 'dispatch_scope', 'hold_scope', 'start_callback_scope',
@@ -141,7 +141,7 @@ S7A_CASES = (*PR3_VIEW_CASES, 'views', 'plural_links', 'held_cause', 'history_la
 s7a_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s7a='):
     s7a_case = sys.argv[1].split('=', 1)[1]
-    assert s7a_case in ('all', *S7A_CASES)
+    assert s7a_case in ('all', 'views', *S7A_CASES)
     sys.argv[1:] = ['--assignments']
 S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'initiator_unavailable', 'pause_resume', 'unknown_effect_kept',
@@ -9829,7 +9829,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             print('TRANSCRIPT unit-a Save -> Allow -> readback -> Save-while-Allowed -> replay -> stale -> Disable',
                 json.dumps(dict(save=saved,allow=allowed,save_allowed=kept,disable=disabled)),flush=True)
 
-    for case in (S7A_CASES if s7a_case or not sys.argv[1:] else ()):
+    # The explicit views aggregate is an alias, not an additional all-case:
+    # default/all already selects each of its four cases exactly once.
+    selected_s7a = ('views',) if s7a_case == 'views' else S7A_CASES
+    for case in (selected_s7a if s7a_case or not sys.argv[1:] else ()):
         if s7a_case not in (None, 'all', case):
             continue
         import asyncio
