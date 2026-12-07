@@ -95,8 +95,8 @@ def main() -> int:
         commands.append(command)
         subprocess.run(command, check=True, timeout=120)
 
-    # Encode two seconds once, then remux repeated packets. Files contain real
-    # seekable media data, not sparse padding. This keeps generation inexpensive.
+    # MP4/MP3 reuse encoded packets. WebM must encode continuously: looping a
+    # finalized Opus stream repeats end-discard padding inside the long stream.
     with tempfile.TemporaryDirectory(prefix="attachment-media-", dir=output) as scratch:
         seed = pathlib.Path(scratch)
         video = "testsrc2=size=320x240:rate=25,noise=alls=60:allf=t:all_seed=413"
@@ -110,12 +110,11 @@ def main() -> int:
             "-c", "copy", "-map_metadata", "-1", str(output / "tail.mp4"))
         run("-i", str(output / "tail.mp4"), "-c", "copy", "-map_metadata", "-1",
             "-movflags", "+faststart", str(output / "fast.mp4"))
-        run("-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio, "-t", "2",
+        run("-f", "lavfi", "-i", video, "-f", "lavfi", "-i", audio, "-t", "1200",
             "-c:v", "libvpx", "-b:v", "2M", "-minrate", "2M", "-maxrate", "2M",
             "-bufsize", "2M", "-g", "25", "-threads", "1", "-deadline", "realtime",
-            "-cpu-used", "8", "-c:a", "libopus", "-b:a", "96k", str(seed / "av.webm"))
-        run("-stream_loop", "-1", "-i", str(seed / "av.webm"), "-t", "1200",
-            "-c", "copy", "-map_metadata", "-1", str(output / "clip.webm"))
+            "-cpu-used", "8", "-c:a", "libopus", "-b:a", "96k",
+            "-map_metadata", "-1", str(output / "clip.webm"))
         for name, quality in (("tone", ["-b:a", "320k"]), ("tone-vbr", ["-q:a", "0"])):
             run("-f", "lavfi", "-i", "anoisesrc=color=pink:sample_rate=48000:seed=413",
                 "-t", "2", "-c:a", "libmp3lame", "-threads", "1", *quality, str(seed / f"{name}.mp3"))
@@ -138,7 +137,9 @@ def main() -> int:
         "wheel": None if args.ffmpeg else {"url": WHEEL_URL, "sha256": WHEEL_SHA256},
         "commands": commands, "files": files,
         "wav": "Venue generates long.wav itself: 5200 s, PCM s16le, stereo, 48 kHz",
-        "limits": "Synthetic repeated media; generation/label smoke is not browser codec, seek or product acceptance",
+        "encoding": {"clip": "continuous 1200 s VP8/Opus encode; no stream-copy loop",
+                     "fast/tail/tone/tone-vbr": "stream-copy loops of 2 s synthetic sources"},
+        "limits": "Synthetic media; generation/label smoke is not browser playback, seek or product acceptance",
     }
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print("media fixtures ready: " + ", ".join(files))

@@ -20,7 +20,7 @@
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -191,9 +191,9 @@ mkdirSync(downloads);
 mkdirSync(out, { recursive: true });
 const children = [];
 let chromeSocketTmp;
-const run = (command, args, socketTmp = tmp) => {
+const run = (command, args, socketTmp = tmp, extraEnv = {}) => {
   const child = spawn(command, args, { env: { ...process.env, HOME: browserHome, TMPDIR: socketTmp, TMP: socketTmp, TEMP: socketTmp,
-    XDG_CONFIG_HOME: join(browserHome, '.config'), XDG_CACHE_HOME: join(browserHome, '.cache'), XDG_DATA_HOME: join(browserHome, '.local/share') }, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+    XDG_CONFIG_HOME: join(browserHome, '.config'), XDG_CACHE_HOME: join(browserHome, '.cache'), XDG_DATA_HOME: join(browserHome, '.local/share'), ...extraEnv }, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   child.on('error', (error) => { child.launchError = error.message; });
   child.stderr.on('data', (data) => { child.log = ((child.log ?? '') + data).slice(-4000); });
   children.push(child);
@@ -281,8 +281,15 @@ async function chrome() {
 }
 
 async function firefox() {
+  // Direct execution bypasses snap.yaml's LD_LIBRARY_PATH. Use the installed
+  // Snap's FFmpeg and its Mesa dependencies, without installing host packages.
+  const snap = realpathSync('/snap/firefox/current');
+  const binary = join(snap, 'usr/lib/firefox/firefox');
+  const driver = join(snap, 'usr/lib/firefox/geckodriver');
+  const libraryPath = [join(snap, 'usr/lib/x86_64-linux-gnu'),
+    '/snap/mesa-2404/current/usr/lib/x86_64-linux-gnu', process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const child = run('/snap/firefox/current/usr/lib/firefox/geckodriver', ['--port', String(port), '--allow-system-access', '--profile-root', profile]);
+  const child = run(driver, ['--port', String(port), '--allow-system-access', '--profile-root', profile], tmp, { LD_LIBRARY_PATH: libraryPath });
   const http = async (method, path, body) => {
     const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, body: body ? JSON.stringify(body) : undefined, headers: { 'Content-Type': 'application/json' } });
     const { value } = await r.json();
@@ -294,7 +301,7 @@ async function firefox() {
     await sleep(100);
   }
   const session = await http('POST', '/session', { capabilities: { alwaysMatch: { 'moz:firefoxOptions': {
-    binary: '/snap/firefox/current/usr/lib/firefox/firefox', args: ['-headless'],
+    binary, args: ['-headless'],
     prefs: {
       'browser.download.folderList': 2, 'browser.download.dir': downloads, 'browser.download.useDownloadDir': true,
       'browser.helperApps.neverAsk.saveToDisk': 'application/octet-stream,text/plain,text/html',
@@ -359,6 +366,7 @@ async function firefox() {
   };
   return {
     version: `Firefox ${session.capabilities.browserVersion}`, pid: child.pid, open, system,
+    mediaEnvironment: { binary, driver, libraryPath },
     downloadStates: () => system(`${LIST} return all.map((d) => ({ name: PathUtils.filename(d.target.path), state: d.succeeded ? 'completed' : d.stopped ? 'failed' : 'open' }));`),
     downloadDiagnostics: () => system(`${LIST} return { directory: Services.prefs.getStringPref('browser.download.dir'), folderList: Services.prefs.getIntPref('browser.download.folderList'), useDownloadDir: Services.prefs.getBoolPref('browser.download.useDownloadDir'), neverAsk: Services.prefs.getStringPref('browser.helperApps.neverAsk.saveToDisk'), downloads: all.slice(-20).map((d) => ({ path: d.target.path, succeeded: d.succeeded, stopped: d.stopped, canceled: d.canceled, currentBytes: d.currentBytes, totalBytes: d.totalBytes, contentType: d.contentType, launchWhenSucceeded: d.launchWhenSucceeded, error: d.error ? { result: d.error.result, becauseSourceFailed: d.error.becauseSourceFailed, becauseTargetFailed: d.error.becauseTargetFailed } : null })) };`),
     cancelDownload: () => system(`${LIST} await all.at(-1).cancel();`),
@@ -1356,6 +1364,22 @@ for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(s
 try {
   app = browserName === 'chrome' ? await chrome() : await firefox();
   receipt.browser = app.version;
+  if (browserName === 'firefox') {
+    const probe = await app.open('about:blank');
+    try {
+      const types = await probe.run(() => Object.fromEntries([
+        'video/mp4; codecs="avc1.42c014, mp4a.40.2"',
+        'audio/mp4; codecs="mp4a.40.2"',
+        'video/webm; codecs="vp8, opus"',
+      ].map((type) => [type, { canPlayType: document.createElement('video').canPlayType(type), mediaSource: MediaSource.isTypeSupported(type) }])));
+      const codecSupportInfo = await app.system("const { Troubleshoot } = ChromeUtils.importESModule('resource://gre/modules/Troubleshoot.sys.mjs'); return (await Troubleshoot.snapshot()).media.codecSupportInfo;");
+      receipt.codecPreflight = { ...app.mediaEnvironment, types, codecSupportInfo };
+      must(Object.values(types).every((value) => value.canPlayType && value.mediaSource), `Firefox decoder preflight failed: ${JSON.stringify(receipt.codecPreflight)}; H.264/AAC and VP8/Opus are required. Check the installed Snap FFmpeg/Mesa libraries.`);
+      console.log('firefox decoder preflight: PASS H.264/AAC, VP8/Opus');
+    } finally {
+      await probe.close();
+    }
+  }
   if (smoke) {
     const required = { fast: 'fast.mp4', tail: 'tail.mp4', clip: 'clip.webm', tone: 'tone.mp3', wav: 'long.wav' };
     for (const [label, name] of Object.entries(required)) must(fileOf(label)?.name === name && fileOf(label).size > 50_000_010, `missing or undersized MEDIA_DIR label: ${label} (${name})`);
