@@ -327,7 +327,9 @@ J1 extended the product suite to **63 variants per Python lane**, before J2: the
 - `J1.cross-org-isolation`
 
 After E07, a genuine alpha task provider runs the real `kb add --from-file` and
-`artifacts put` CLI commands, then its original-session final callback. Exact
+`artifacts put` CLI commands, then its original-session final callback. The upload
+supplies that task's real ID, a purpose and default retention; its generation and
+expiry output must match the public artifact metadata. Exact
 argv/source/parent-PID witnesses and successful HTTP writes are required. API
 reads compare KB slug/title/body and artifact name/size/exact UTF8 bytes against
 independent literals. The browser opens the real KB drawer and checks its full
@@ -2506,6 +2508,9 @@ C/N/D settle at bootB20/21/24; archived bootA12 stays separate, cumulative36.
 Final alpha20tasks29results/beta1task1result, seven prior jobs/seven scripts,
 B18task+6thread summaries and four settled delivery pairs are separate oracles.
 These counts are source expectations, not observations.
+
+E05's exact dispatched/completed system descriptions include their accessible
+`system event:` prefix as well as the linked task ID and full completion summary.
 
 | Case / variant | Contract and literal oracle | Credible regression (unexecuted) | Nearest coverage and distinct gap | Production-only seam |
 | --- | --- | --- | --- | --- |

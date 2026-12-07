@@ -1760,9 +1760,9 @@ class Browser:
             self.controller.remaining()
             expect(main.get_by_text("completed", exact=False).first).to_be_visible(timeout=self.controller.remaining(5)*1000)
             self.controller.remaining()
-            expect(main.get_by_text(f"dispatched {task}", exact=True)).to_be_visible(timeout=self.controller.remaining(5)*1000)
+            expect(main.get_by_text(f"system event: dispatched {task}", exact=True)).to_be_visible(timeout=self.controller.remaining(5)*1000)
             self.controller.remaining()
-            expect(main.get_by_text(f"task {task} completed · E05 task complete", exact=True)).to_be_visible(timeout=self.controller.remaining(5)*1000)
+            expect(main.get_by_text(f"system event: task {task} completed · E05 task complete", exact=True)).to_be_visible(timeout=self.controller.remaining(5)*1000)
             self.controller.remaining()
         name = f"e05-{label}.png"
         page.screenshot(path=str(self.controller.root / "raw" / name), full_page=True, timeout=self.controller.remaining(10)*1000)

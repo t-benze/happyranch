@@ -3185,7 +3185,8 @@ def validate_j1(observations: dict, prefix: dict, source: Path, variant: str) ->
     manifest = next(d["executable_manifest"] for d in observations["durable"] if "executable_manifest" in d)
     expected_argv = [
         [manifest["callback"], "kb", "add", "--from-file", str(source / "e2e/fixtures/j1-entry.md"), "--org", "alpha", "--agent", "case_manager"],
-        [manifest["callback"], "artifacts", "put", str(source / "e2e/fixtures/j1-artifact.txt"), "--name", "j1-artifact.txt", "--org", "alpha", "--agent", "case_manager"],
+        [manifest["callback"], "artifacts", "put", str(source / "e2e/fixtures/j1-artifact.txt"), "--name", "j1-artifact.txt",
+         "--task", start["task"], "--purpose", "J1 reusable artifact", "--retention", "default", "--org", "alpha", "--agent", "case_manager"],
     ]
     raw = observations["witness_data"].encode()
     old_raw = prefix["witness_data"].encode()
@@ -3226,8 +3227,10 @@ def validate_j1(observations: dict, prefix: dict, source: Path, variant: str) ->
     slug, name = "j1-agent-knowledge", "j1-artifact.txt"
     content = "J1 artifact from the real agent CLI.\nExact bytes: alpha → founder; 中文 café.\n".encode()
     if variant == "J1.agent-cli-publish":
+        info, = [a for a in case["api"]["artifacts"]["artifacts"] if a["name"] == name]
         check(commands[0]["stdout"] == "ok: added j1-agent-knowledge\n"
-              and commands[1]["stdout"] == f"uploaded {name} ({len(content)}B)\n", "actual write CLI outputs")
+              and info["generation"] == 1 and info["expires_at"]
+              and commands[1]["stdout"] == f"uploaded {name} ({len(content)}B) generation=1 expires={info['expires_at']}\n", "actual write CLI outputs")
         for command, path in zip(commands[:2], ("/kb", "/artifacts")):
             wire = [r for r in command["wire"] if r["method"] == "POST" and r["path"].split("?", 1)[0] == "/api/v1/orgs/alpha" + path]
             check(len(wire) == 1 and wire[0]["status"] == 200 and wire[0]["dropped"] is False, "real successful write HTTP")
@@ -3238,6 +3241,10 @@ def validate_j1(observations: dict, prefix: dict, source: Path, variant: str) ->
             body="J1 knowledge from the real agent CLI.\n\nExact content: alpha → founder; 中文 café.\n"), "exact public KB identity/content")
         info, = [a for a in api["artifacts"]["artifacts"] if a["name"] == name]
         check(info["size_bytes"] == len(content) and bool(info["modified_at"])
+              and info["generation"] == 1 and info["owner"] == info["owner_agent_id"] == "case_manager"
+              and info["origin_task_id"] == start["task"] and info["origin_thread_id"] is None
+              and info["purpose"] == "J1 reusable artifact" and info["retention_class"] == "default"
+              and info["expires_at"] and info["state"] == "active"
               and api["artifact"]["status"] == 200 and api["artifact"]["bytes"] == len(content)
               and bytes.fromhex(api["artifact"]["body_hex"]) == content, "exact public artifact metadata/bytes")
     elif variant == "J1.browser-kb":
