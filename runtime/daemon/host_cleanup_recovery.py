@@ -53,6 +53,10 @@ class HostCleanupRecovery:
         self._pending: dict[str, HostCleanupRecord] = {}
         self._unpublished: dict[str, tuple[HostCleanupRecord, HostCleanupRecord | None]] = {}
         self._prelaunch_returns: dict[str, HostCleanupRecord] = {}
+        # Exact cause generation latched by a failed bind, owned by the same
+        # record lifecycle so a proven-quiescent retirement can compare-clear it
+        # (#2047). A later bump of that cause refuses the clear (fail closed).
+        self._bind_failures: dict[str, int] = {}
         self._prefer_pending = True
         self._closed = False
         self._task = None
@@ -345,7 +349,10 @@ class HostCleanupRecovery:
                     self._live[record.record_id] = bound
                 return bound
             except BaseException:
-                self.accountant.note_measurement_failure("cleanup_binding_unavailable", cause_id=record.record_id)
+                generation = self.accountant.note_measurement_failure(
+                    "cleanup_binding_unavailable", cause_id=record.record_id)
+                with self._lock:
+                    self._bind_failures[record.record_id] = generation
                 raise
 
     def finished(self, record: HostCleanupRecord, receipt: Any, *, failed: bool = False) -> None:
@@ -387,6 +394,7 @@ class HostCleanupRecovery:
         with self._io:
             with self._lock:
                 current = self._live.get(record.record_id)
+                bind_generation = self._bind_failures.pop(record.record_id, None)
             if current is None:
                 return
             if current.phase in ("preparing", "armed") and no_launch:
@@ -407,7 +415,15 @@ class HostCleanupRecovery:
                     current = closed
             if current.phase == "retiring":
                 self.store.retire(current)
+                if bind_generation is not None:
+                    # finished() proved this attempt quiescent with complete
+                    # identity coverage and the record is now retired; no
+                    # recovery owner remains for the bind cause. Compare-clear
+                    # only the exact generation bind latched (#2047).
+                    self.accountant.handle_successful_reprobe(
+                        cause_id=current.record_id, generation=bind_generation)
             else:
+                # Recovery now owns this record's cause at a later generation.
                 self.accountant.note_measurement_failure("cleanup_pending", cause_id=current.record_id,
                                                          generation=current.generation)
                 with self._lock:

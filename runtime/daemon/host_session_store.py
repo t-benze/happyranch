@@ -277,6 +277,10 @@ def compose_host_sessions_block(state: "DaemonState", *, public: bool = False) -
             "receipts": receipts_block,
         }
 
+    monitor = getattr(state, "runtime_health", None)
+    if monitor is not None:
+        block["stability_notices"] = monitor.snapshot(public=public)
+
     if public:
         # Non-sensitive public surface: counts and aggregates yes; per-receipt
         # detail, survivor identities, and backend probe evidence (raw

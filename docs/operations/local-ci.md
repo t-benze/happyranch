@@ -1493,6 +1493,9 @@ its operational reader. The separate `workflow_task_results` metadata scan is
 also observed by its exact table and connection. `--sequential-freshness` selects
 the retained freshness, cumulative-counter, refusal and transaction-custody table
 plus these load cases, without the separate fault/corruption matrices.
+After external ownership/schema repair, its complete-outcome comparison uses
+the explicit startup reader, including the retained ledger, while still requiring
+changed data_version, unchanged total_changes and fresh validation without a hit.
 For short focused runs, `--retained-corruption-phase=first`, `=local`, `=external`
 and `=uncommitted` partition the same retained corruption table into its four
 original phases; running all four covers the unchanged full table.
@@ -1517,6 +1520,12 @@ and pinned-snapshot races, native writer fencing and borrowed/changed-target
 deadline expiry. It compares actual complete-reader
 outcomes, forbids uncertified hits and preserves caller transactions. Named
 assertion failures accumulate and fail the selection; no failed case is skipped.
+Complete-outcome equality includes the retained inventory ledger: metadata
+denial, restored/changed native configuration, autocommit True and additional
+attachment reads compare the explicit startup mode introduced by #2028. Valid
+borrowed writer-fence/pinned-snapshot hits compare their primed startup inventory;
+autocommit False keeps the ordinary caller-transaction fallback. Runtime readers
+remain cumulative; no ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
 twelve cases from the same fault keeper: each original A/B/C2M and L32M native
@@ -1591,6 +1600,12 @@ schema entry before reading. In all four phases the explicit I1 full checker
 refuses both with failed/full_integrity_not_ok, while logical wrapper and public
 complete readers agree on the retained result and preserve native transaction
 custody. This records I2's loss of load-time physical-only defect detection.
+The retained inventory includes its accounting ledger. Following PR #2028's
+startup settlement contract, the direct-reader oracle uses startup accounting
+for the first, between-local and between-external phases; the caller-owned
+uncommitted transaction keeps cumulative accounting through the ordinary fallback.
+The complete inventory equality, both physical refusals and transaction checks
+remain required in every phase.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.
@@ -2335,9 +2350,57 @@ consistency check, private operator endpoint lint, and bounded standalone synthe
 validation; `all` runs the same lane before Web and propagates its nonzero exit. Local lint requires Python
 3.12+ on PATH and only stdlib; it needs
 no dependency installation. The unconditional `Source Boundary Lint` hosted job
-in `ci.yml` runs these scripts via `uv run --no-project --python 3.14 python ...`
+in `ci.yml` runs its source-only scripts via `uv run --no-project --python 3.14 python ...`
 on every PR and push to main, without project dependency sync. `Web Lint (Node 24)` is the other unconditional required check. Retained
 canonical/callback sources are not automated merge requirements.
+
+The hosted job also runs these stdlib-only stability guards and their isolated
+synthetic CLI companions (THR-416). Run them locally in addition to `boundary-lint`;
+the local wrapper retains its existing command set:
+
+```bash
+uv run --no-project --python 3.14 python scripts/check_admission_causes.py
+uv run --no-project --python 3.14 python scripts/validate_admission_causes.py
+uv run --no-project --python 3.14 python scripts/check_lock_loop.py
+uv run --no-project --python 3.14 python scripts/validate_lock_loop.py
+uv run --no-project --python 3.14 python scripts/check_bounded_history.py
+uv run --no-project --python 3.14 python scripts/validate_bounded_history.py
+```
+
+All three accept `--root` for repository-shaped synthetic/historical sources;
+lock/loop and history also accept `--allowlist` for a separate JSON exception
+file. They return 0 for clean sources, 1 for violations and 2 for incomplete
+scans. No product source is imported or executed. The admission registry in
+`runtime/daemon/admission_causes.py` is declarative only: each cause has a clearing
+owner, clear-call contract and documented conditional duration. Unknown native
+identity has no safe wall-clock expiry. Clearer existence/call shape does not
+prove reachability or eventual recovery.
+
+The lock/loop rule scopes top-level daemon/orchestrator modules and DB lock
+owners, expands one level of local/self helpers, and explicitly recognizes the
+DB-held TaskQueue publication boundary from #2033. It catches synchronous SQLite
+execute/connect and bounded-page helpers directly in async owners, synchronous
+DB locks on the loop, and future result waits under DB ownership. Arbitrary
+implicit DB methods, routes/subpackages and dynamic callbacks remain outside
+this bounded rule (#2042). Existing bounded publication waits remain explicitly
+allowlisted; their timeout safety is not inferred from a `.result()` call.
+
+The history script enumerates startup/recovery/cleanup/admission modules and
+history tables, reconstructs literal SQL, requires LIMIT plus a filter on a
+schema CREATE INDEX leading column or declared primary key, and flags unbounded
+paging across loops/turns even with per-page LIMIT. It does not run EXPLAIN,
+resolve dynamic table names or certify runtime budgets. A full-page predicate
+such as `while len(rows) == 1024` (or `>= 1024`) is not a total page bound.
+Finite loop shapes are an unshadowed `range` call with 1–3 integer literal
+arguments and nonzero step, or a local `while counter < N` / `<= N` with an
+immediately preceding nonnegative integer literal initializer and an unconditional
+final `counter += K` (`N` and `K` positive integer literals). Other counter writes,
+shared counters and `continue` prevent that exemption; other iteration shapes
+are conservatively reported. A nested unbounded loop still fails. Function-key JSON
+allowlists document existing debt, including #2034's history cursor and #2027's
+retained Coding discriminators; removing an entry exposes that debt. Their
+companions exercise the actual CLI with good/bad sources and schema changes;
+they are static lint validation, not Product E2E or runtime liveness evidence.
 
 The policy check reads `runtime/remote_access/route_policy.json` without product
 imports. It checks forbidden-class IDs against the runtime's independent lock,
@@ -4980,6 +5043,21 @@ This is outside retired Python units, skipped general integration, Product E2E
 and required CI. The [bounded TLA+ companion](../specs/formal/profile-rebind/README.md)
 is review evidence only.
 
+Goal B focused additions use `WORKFLOW_SCHEMA_PYTHON=3.14 bash
+scripts/test-workflow-schema-load.sh --startup-isolation` (or
+`--startup-isolation=database`, `=history`, `=runtime_swap`). They exercise real
+failed loads, healthy routes/custom-profile admission, both runtime endpoints
+against same/different roots and an absent registration target, registry/original
+attachment preservation, and shutdown with a retained missing-org map.
+`uv run --frozen pytest scripts/test_profile_rebind.py -q --tb=short -k unloaded`
+selects wildcard register/rebind/remove (ordinary/Direct Connect, known/future/empty
+names), consumer/dynamic refusal after private directory removal, held pending
+groups versus malformed-members global holds, both real flock contention orders,
+discovery/effective-input movement, and repair/retry versus fresh construction.
+Use focused `-k` selections for these contracts; this does not run a workflow,
+listener, provider, retired unit or general integration suite. The full workflow
+schema suite remains the manager's once-at-goal-end merged-main check.
+
 ## History
 
 Citations removed from the body, with the section they supported:
@@ -5862,6 +5940,18 @@ smaller than a real 74-row/5499-step multi-visit run; report that limitation.
 exports the synthetic database only to a new file under task TMPDIR using the
 SQLite backup API. No listener, provider or live home is used. Long selections
 use the jobs boundary; no full schema matrix or live workflow start is implied.
+
+An unselected full run (`bash scripts/test-workflow-schema-load.sh` with no
+arguments) self-provisions the fixture when `WORKFLOW_HISTORY_DAMAGE` is unset:
+`history_accounting` generates 100 finished runs and exports a fresh synthetic
+database inside the runner's private temporary directory under TMPDIR. It then
+sets `WORKFLOW_HISTORY_DAMAGE` for the later `history_damage` and `history_limits`
+cases. The temporary directory is cleaned up when the runner exits. The automatic
+provisioning temporarily overrides `WORKFLOW_HISTORY_STARTS` and
+`WORKFLOW_HISTORY_EXPORT` for that accounting case; its `CASE_SECONDS` output
+includes generation and export time. Explicit selectors (including `--s6b=all`)
+keep their existing fixture requirements, and a caller-supplied
+`WORKFLOW_HISTORY_DAMAGE` is used unchanged.
 
 To append the generated history to an existing read-only-backup copy, supply
 `WORKFLOW_HISTORY_ORG=happyranch` and `WORKFLOW_HISTORY_OVERLAY=/absolute/task/tmp/copy.db`.

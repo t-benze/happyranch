@@ -425,7 +425,14 @@ two-second deadline. The supervisor uses that backend-issued descriptor,
 proves the exact reserved unit/path absent, and durably arms before launch. It
 persists the verified live InvocationID/cgroup binding before entering the body;
 failed arming refuses launch and failed binding finishes containment. Normal
-quiescent receipts retire their record after the supervisor's terminal tail.
+quiescent receipts retire their record in the supervisor's original `returned`
+terminal tail. A failed live bind retains its `cleanup_binding_unavailable`
+generation. After `finished` proves quiescence with complete remembered-identity
+coverage, the original `returned` tail first successfully retires the record,
+then compare-clears only that saved generation for the record's cause. Admission
+reopens when no other obligation or cause remains; newer generations stay
+blocked. A raising `retire()` clears nothing and stays blocked; an unclean finish
+stays recovery-owned.
 Unknown owners or descriptors fail closed; no historical custody is invented.
 
 The accountant tracks independent cause generations and survivor ownership.

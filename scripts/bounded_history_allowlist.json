@@ -1,0 +1,7 @@
+{
+  "runtime/daemon/task_cleanup_recovery.py:_CleanupUnknownOwner.current_entries": "Exact audit_log INTEGER PRIMARY KEY id lookup returns at most one row; missing explicit LIMIT is legacy shape only.",
+  "runtime/daemon/task_cleanup_recovery.py:TaskCleanupPublisher.capture_boundary": "MAX(id) captures a scalar startup cutoff through SQLite's primary-key aggregate optimization; no payload history is materialized.",
+  "runtime/daemon/task_cleanup_recovery.py:TaskCleanupPublisher._previous": "#2034: existing all-launch-history cursor across recovery turns; sibling D owns the bounded exact-owner repair. Per-page LIMIT/deadline does not bound total recovery.",
+  "runtime/infrastructure/workflow_coding_schema.py:_read_retained_coding": "#2027: retained Coding startup audit discriminator still scans complete selected history; PR2049 owns history work/accounting changes, outside this static-only PR.",
+  "runtime/workflows/sequential_retained_absence.py:read_absent_retained_inventory": "#2027: retained-absence startup discriminator intentionally covers all selected history; PR2049 owns budget/accounting follow-up, not a boundedness claim."
+}
