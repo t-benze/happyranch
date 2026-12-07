@@ -17,6 +17,17 @@ acquisition. `--s6b=history_limits` retains every raw compatibility/sticky-ledge
 check and adds real eligible OWN application. With no supplied history fixture,
 that focused selector backs up its private admission fixture; caller-supplied
 `WORKFLOW_HISTORY_DAMAGE` files are still used unchanged.
+D33 also adds `--pr3=no-count`: the existing distinct-pin keeper is reused
+at width8 for one batch and successive admissions, each member independently
+cancelled. The 200-run candidate/cascade extension is still pending the next
+bounded cap-removal session; this selector currently claims only its eight-run
+cases. `--s6b=targeted_size600` / `targeted_size5000` retain their cost oracles
+with four genuinely admitted runs on eligible layouts (classic fixtures retained).
+`--s7a=source_outer_capacity` admits four real eligible runs without a reserve
+patch, then exhausts the actual remaining validation meter AFTER original proofs;
+its typed refusal preserves those proofs and every business/native/queue row.
+`--draft-review=C34` retains complete-reader before/Finished-zero observations
+and additionally forbids eligible close mutation from selecting org H.
 
 ## PR3 logical audit (TASK-20800, D37 staged)
 
@@ -283,12 +294,12 @@ or a claim of flat cost. They reuse the private schema fixture and synthetic
 native closure inputs; no provider or host launch is involved.
 
 The same venue supports `--pr2-run=acceptance-unfinished`: all six operations
-at1/2/3 unfinished org runs, with independent sources. It forwards every original
+at1/2/3/8 eligible unfinished org runs (classic1/2/3), with independent sources. It forwards every original
 cancellation-headroom acquisition and reservation, reporting those costs and
 the remaining counters separately. Fresh SQLite connections disable prepared
 statement caching, as in the paired compatibility measurement, so seed cache
-warmth cannot masquerade as SQL growth. Only the original org-wide reservation
-and its inputs grow. `--pr2-run=acceptance-ordinary` varies unrelated ordinary
+warmth cannot masquerade as SQL growth. Eligible TOTAL counters remain flat
+with zero org-H acquisitions; compatibility retains its H-growth oracle. `--pr2-run=acceptance-ordinary` varies unrelated ordinary
 tasks, results and audits independently at0/50/500 using the same six-operation
 flat-cost keeper.
 
@@ -5427,8 +5438,10 @@ The 1–8 bound is syntax/composition only. Compatibility retains summed
 cancellation reservations; `capacity` keeps its four/eight-member zero-write
 refusals there. Eligible `capacity` now admits atomic batches of four and eight
 under independent OWN reserves, with unchanged genuine finite bounds.
-`admission` observes 2+2 refusal, 2+1 success and new capacity after a member
-finishes. Public recovery cases drive genuine result/receipt/native writers and
+`admission` keeps the downstream three-member fixture and observes genuine
+pre-result call-budget exhaustion with zero writes on eligible layouts; classic
+retains its 2+2 count refusal. Eligible 2+2 success is owned by `capacity`.
+`related_sources` admits both independent callbacks; classic retains one winner. Public recovery cases drive genuine result/receipt/native writers and
 synthetic positive native closure through source done; they prove no provider
 containment, live deployment or genuine pilot.
 Retired Python units and Web Vitest NOT RUN; general integration SKIPPED under
@@ -5669,9 +5682,9 @@ THR-404 group 2 extends the same table with `--s7a=start_admission`,
 real direct @1/@2 admission/replay and the real continuation preflight method:
 persisted graph, different-source corruption isolation, affected earlier
 hash/pin refusal with allocation rollback, original key/body/INTEGER
-result/principal/SID and one-run-per-source refusals, and three unfinished runs
-including hypothetical batch members versus four-run capacity refusal, including
-an unfinished member on a different source. The
+result/principal/SID and one-run-per-source refusals. D33 keeps classic
+three/four-run capacity refusal and checks eight independent prospective members
+on eligible layouts, excluding unfinished members on other sources. The
 existing `task_unrelated` case now expects scoped admission success while
 the complete default/full views still refuse the same damage (group 4 adds cancel
 success). Original S5
@@ -5704,7 +5717,8 @@ THR-404 Group A adds `--s7a=source_outer_positive`, `source_outer_negative`,
 `--s7a=` prefix), on Python3.12/3.14. They drive the original @2 source outer
 writer, persisted proof polarity/identity and first-visit queue eligibility;
 same-source earlier-SID/batch/receipt refusal, unrelated-run isolation,
-all-unfinished H exhaustion, byte-exact replay and post-proof validation rollback
+compatibility all-unfinished H exhaustion, eligible actual remaining-call exhaustion,
+byte-exact replay and post-proof validation rollback
 before publication. Refusal keeps exactly the original result's source-outer rows
 (original bytes, digest, key, identity and polarity); every prior row, every other
 snapshot table and the queue remain unchanged. The injected later-validation
@@ -6287,7 +6301,8 @@ with WORKFLOW_SCHEMA_PYTHON=3.14. The layout case takes PR2_OLD_READER_ROOT
 pointing at an unchanged main archive to compare classic charging. It proves
 missing/wrong/extra layout refusal and genuine finite reference exhaustion.
 The small-meter cases change only test-side fresh allowance capacity, leaving
-caller meters, native constants and the org-wide reservation unchanged.
+caller meters and native constants unchanged; D33 changes eligible application
+to per-addressed reservation, with compatibility summed H retained.
 Boundary, native exhaustion and maximum callback/identity room cases use real
 product constants. Full schema, retired units and Product E2E are excluded.
 

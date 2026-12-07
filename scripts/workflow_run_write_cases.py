@@ -756,7 +756,7 @@ def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, 
                     print('PASS PR2 other batch pin isolated clause c', table, flush=True)
 
 
-def _admission_bounds(ns: dict[str, Any], mode: str) -> None:
+def _admission_bounds(ns: dict[str, Any], mode: str, *, widths: tuple[int, ...] = tuple(range(1, 9))) -> None:
     """D11: enumerate admitted widths; cancel each member from the same state."""
     from runtime.infrastructure.db.tasks import RetryClaim
     from runtime.workflows.sequential_definition import compile_generic_definition
@@ -767,7 +767,7 @@ def _admission_bounds(ns: dict[str, Any], mode: str) -> None:
     distinct = 'distinct' in mode
     successive = mode.endswith('successive')
     admitted_widths = []
-    for width in range(1, 9):
+    for width in widths:
         with ns['s5fixture'](admitted=False, recoveries=2) as f:
             commands, _ = _pin_commands(ns, f, width, distinct=distinct)
             f.conn.commit()
@@ -840,7 +840,7 @@ def _admission_bounds(ns: dict[str, Any], mode: str) -> None:
                     assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0] == prior_inbox + 1
             print('PR2_ADMISSION_BOUND', mode, width, 'admitted; every member cancelled independently', flush=True)
     # D33 cap removal: compatibility keeps its negative; eligible widths1..8 admit.
-    assert admitted_widths == ([1, 2, 3] if ns['pr2_classic'] else list(range(1, 9))), (mode, admitted_widths)
+    assert admitted_widths == ([width for width in widths if width <= 3] if ns['pr2_classic'] else list(widths)), (mode, admitted_widths)
     print('PASS D11 D33 cap removal', mode, admitted_widths, 'every admitted member cancels independently', flush=True)
 
 

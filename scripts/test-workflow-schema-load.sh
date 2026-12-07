@@ -95,7 +95,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
     sys.argv[1:] = ['--assignments']
 AUDIT_CASES = ('audit', 'audit_attach', 'audit_partition', 'audit_partition_notification', 'audit_partition_rescan', 'audit_partition_sink', 'audit_retry_bound', 'audit_sources', 'audit_deliveries', 'audit_sources_resume', 'audit_sources_singleton', 'audit_ownership', 'audit_ownership_resume', 'audit_foreign', 'audit_compatibility', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_unavailable', 'audit_cadence', 'audit_semantic', 'audit_semantic_resume', 'audit_auxiliary', 'audit_receipts', 'audit_receipts_resume', 'audit_settings', 'audit_settings_resume') + tuple('audit_sources_' + name for name in ('member_missing', 'member_orphan', 'wait_empty', 'wait_missing', 'wait_principal', 'batch_missing', 'batch_extra', 'native_decision')) + tuple('audit_deliveries_' + name for name in ('wake', 'orphan', 'membership', 'principal')) + tuple('audit_compatibility_' + name for name in ('engine1', 'retained_owner', 'workflow_coding_mappings', 'old_layout')) + tuple('audit_ownership_' + name for name in ('mark_missing', 'native_missing', 'org', 'owner', 'parent', 'principal', 'sid', 'hidden_binding')) + tuple('audit_settings_' + name for name in ('gap', 'operation_missing', 'operation_orphan', 'request', 'receipt', 'definition', 'org')) + tuple('audit_receipts_' + name for name in ('missing', 'extra', 'outside_page', 'substitution', 'identity', 'native', 'page', 'orphan')) + tuple('audit_semantic_' + name for name in ('projection', 'transition', 'hold', 'control', 'assignment', 'counter', 'output')) + tuple('audit_auxiliary_' + name for name in ('wake_missing', 'wake_extra', 'visit_notification_missing', 'visit_notification_extra', 'output_native', 'control_receipt'))
-START2_CASES = ('audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
+START2_CASES = ('no-count', 'audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
 start2_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
@@ -124,8 +124,8 @@ from scripts.workflow_startup_light_cases import CASES as STARTUP_LIGHT_CASES
 PR3_VIEW_CASES = ('views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
     view = sys.argv[1].split('=', 1)[1]
-    assert view in ('views', *STARTUP_LIGHT_CASES, *AUDIT_CASES, 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
-    if view in (*AUDIT_CASES, 'cancellation_tail', 'publication', 'source_continuation'):
+    assert view in ('views', *STARTUP_LIGHT_CASES, *AUDIT_CASES, 'no-count', 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
+    if view in (*AUDIT_CASES, 'no-count', 'cancellation_tail', 'publication', 'source_continuation'):
         start2_case = view
         sys.argv[1:] = ['--assignments']
     else:
@@ -6532,6 +6532,12 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 samples = []
                 for siblings in (0, size):
                     with s6fixture() as f:
+                        if not pr2_classic:
+                            try:
+                                s6badditional(f, count=2)
+                            except ValueError as exc:
+                                raise AssertionError('D33 cap removal: targeted four-run admission refused') from exc
+                            assert len(f.batch_ids) == 4, 'D33 cap removal: targeted fixture not admitted'
                         for index in range(siblings):
                             s6ordinary(f, task_id='finished-sibling-' + str(index), status='completed', sid=None)
                         measurements = []
@@ -6555,16 +6561,16 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             with s6fixture() as f:
                 for index in range(size):
                     s6ordinary(f, task_id='finished-sibling-' + str(index), status='completed', sid=None)
-                # Genuine Start@2 writer, cap still admits a third unfinished run.
+                # D33 cap removal: real writer admits beyond three, unchanged siblings.
                 try:
-                    s6badditional(f)
+                    s6badditional(f, count=1 if pr2_classic else 2)
                 except ValueError as exc:
                     import traceback
                     frames = traceback.extract_tb(exc.__traceback__)
                     print('TARGETED_START_REFUSED ' + json.dumps(dict(size=size, exception=type(exc).__name__,
                         code=str(exc), reader=[dict(file=frame.filename, function=frame.name, line=frame.lineno) for frame in frames[-5:]])), flush=True)
                     raise
-                assert len(f.batch_ids) == 3
+                assert len(f.batch_ids) == (3 if pr2_classic else 4)
                 print('PASS genuine Start@2 inside ' + str(size) + ' finished siblings', flush=True)
         elif case == 'targeted_damage':
             from fastapi import HTTPException
@@ -7923,8 +7929,35 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 before=inventory();await post(later,code=409);assert inventory()==before
                                 for command in later['workflows']: command['settings']=current_pin
                             before=inventory()
-                            response,_=await post(later,code=409)
-                            assert 'workflow_seq_read_bytes_exhausted' in response.text and inventory()==before
+                            if pr2_classic:
+                                response,_=await post(later,code=409)
+                            else:
+                                # D33 cap removal: preserve this negative and the
+                                # downstream three-member fixture with a genuine
+                                # exhausted call meter, never pretend count room.
+                                from runtime.workflows import sequential_history as history_owner
+                                original_budget = history_owner._ReadBudget
+                                original_preflight = f.db._workflow_continuation.preflight_start_uncommitted
+                                exhausted_meters = []
+                                class Exhausted(original_budget):
+                                    def __init__(self, **kwargs):
+                                        super().__init__(**kwargs)
+                                        self.reserve(self.remaining_bytes)
+                                        exhausted_meters.append(self)
+                                def exhausted_preflight(task_id):
+                                    with patch.object(history_owner, '_ReadBudget', Exhausted):
+                                        try:
+                                            return original_preflight(task_id)
+                                        except ValueError as error:
+                                            from runtime.workflows._read_exhaustion import exhausted
+                                            assert exhausted(error), ('D33 cap removal: wrong refusal owner', type(error).__name__)
+                                            raise
+                                with patch.object(f.db._workflow_continuation, 'preflight_start_uncommitted', exhausted_preflight):
+                                    response,_=await post(later,code=409)
+                            expected_code = 'workflow_seq_read_bytes_exhausted' if pr2_classic else 'coding_authority_history_invalid'
+                            assert response.json()['detail']['code'] == expected_code and inventory()==before, (response.text, inventory()==before)
+                            if not pr2_classic:
+                                assert exhausted_meters and exhausted_meters[0].consumed >= 67108864
                             later['workflows']=later['workflows'][:1]
                             if case=='settings_race': await settings_race(later)
                             if case=='rollback':
@@ -7954,13 +7987,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 bad=deepcopy(later);bad['workflows'][0]['lower_limits']['max_visits']=65
                                 before=inventory();await post(bad,code=422);assert inventory()==before
                                 # Required native ancestry must remain positively readable.
-                                from runtime.workflows import sequential_start_discovery as source_reader
-                                original_rows=source_reader._engine_rows
-                                def missing_parent(conn,table,budget,where,args,**kw):
-                                    if table=='tasks' and args==('s5-parent',): return []
-                                    return original_rows(conn,table,budget,where,args,**kw)
+                                from runtime.workflows import sequential_source_questions as source_reader
+                                original_rows=source_reader.source_rows
+                                def missing_parent(conn,key,budget):
+                                    if key=='s5-parent': return []
+                                    return original_rows(conn,key,budget)
                                 before=inventory()
-                                with patch.object(source_reader,'_engine_rows',missing_parent):
+                                with patch.object(source_reader,'source_rows',missing_parent):
                                     refused,_=await post(later,code=409)
                                 assert 'sequential_task_session_required' in refused.text and inventory()==before
                                 # Exhaust actual existing ledgers on the native preflight seam.
@@ -8024,10 +8057,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 prior_results=f.conn.execute('SELECT count(*) FROM task_results').fetchone()[0]
                                 with patch.object(f.db._workflow_continuation,'callback_admission',rendezvous):
                                     replies=await asyncio.gather(current(),related())
-                                assert sorted(r.status_code for r in replies)==[200,409], [r.text for r in replies]
-                                assert 'workflow_seq_read_bytes_exhausted' in next(r.text for r in replies if r.status_code==409)
-                                assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0]==3
-                                assert f.conn.execute('SELECT count(*) FROM task_results').fetchone()[0]==prior_results+1
+                                # D33 cap removal: both independent callbacks fit;
+                                # compatibility retains its original one-winner cap.
+                                assert sorted(r.status_code for r in replies)==([200,409] if pr2_classic else [200,200]), [r.text for r in replies]
+                                if pr2_classic:
+                                    assert 'workflow_seq_read_bytes_exhausted' in next(r.text for r in replies if r.status_code==409)
+                                assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0]==(3 if pr2_classic else 4)
+                                assert f.conn.execute('SELECT count(*) FROM task_results').fetchone()[0]==prior_results+(1 if pr2_classic else 2)
                                 assert len(arrived)==2 and f.db.get_task(f.source.id).orchestration_step_count==9000
                             else:
                                 await post(later)
@@ -8204,6 +8240,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         if case in AUDIT_CASES:
             from scripts.workflow_logical_audit_cases import audit_cases
             await audit_cases(globals(), case)
+            return
+        if case == 'no-count':
+            from scripts.workflow_run_write_cases import _admission_bounds
+            for mode in ('admission-distinct-batch', 'admission-distinct-successive'):
+                _admission_bounds(globals(), mode, widths=(8,))
             return
         if case == 'cancellation_tail':
             from scripts.workflow_cancellation_page_cases import cancellation_page_cases
@@ -10040,13 +10081,18 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         f.actor = RetryClaim.from_task(f.source, result_row_id=result)
                         f.remaining = GenericLimits(max_visits=24, max_events=64, max_recoveries=0, node_revisions={})
                         f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
-                        if case == 'source_outer_capacity':
-                            # Construct four unfinished runs in private storage;
-                            # restore reservation before the observed settlement.
+                        if case == 'source_outer_capacity' and pr2_classic:
+                            # Retained compatibility count-refusal fixture only.
                             with patch.object(sequential_history, '_reserve_generic_cancellation'):
                                 later = f.batch()
                         else:
-                            later = f.batch()
+                            # D33 cap removal: all four eligible runs really admit.
+                            try:
+                                later = f.batch()
+                            except ValueError as exc:
+                                if case == 'source_outer_capacity' and not pr2_classic:
+                                    raise AssertionError('D33 cap removal: source outer four-run admission refused') from exc
+                                raise
                         f.batch_ids = (*f.batch_ids, *later)
                         if case == 'source_outer_earlier':
                             damage(f, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=? WHERE run_id=?',
@@ -10078,7 +10124,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     # Clauses c/d: older batches/receipts and source H are
                     # outside this publication's current-result read set.
                     scoped_outer = not pr2_classic and case in (
-                        'source_outer_earlier', 'source_outer_receipt', 'source_outer_capacity')
+                        'source_outer_earlier', 'source_outer_receipt')
                     if scoped_outer or (case == 'source_outer_sibling' and not pr2_classic):
                         expected.pop(case)
                     real_validate = sequential_initiator._validate_write
@@ -10086,6 +10132,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert f.conn.execute("SELECT count(*) FROM workflow_seq_evidence WHERE visit_id IS NULL AND kind='outer'").fetchone()[0] == 2
                         real_validate(*args, **kwargs)
                         raise RuntimeError('group-a-after-proof-fault')
+                    exhausted_meters = []
+                    def bounded_source(conn, org_slug, budget, **kwargs):
+                        # D33 cap removal: actual remaining call capacity is
+                        # exhausted after original proofs; no exception is injected.
+                        budget.reserve(budget.remaining_bytes)
+                        exhausted_meters.append(budget)
+                        return real_validate(conn, org_slug, budget, **kwargs)
                     error, refusal_reports = None, []
                     try:
                         with ExitStack() as stack:
@@ -10094,6 +10147,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 'warning', side_effect=lambda message, *args: refusal_reports.append(message % args)))
                             if case == 'source_outer_rollback':
                                 stack.enter_context(patch.object(sequential_initiator, '_validate_write', after_proof))
+                            if case == 'source_outer_capacity' and not pr2_classic:
+                                stack.enter_context(patch.object(sequential_initiator, '_validate_write', bounded_source))
                             s5release(f, failed=failed)
                     except (ValueError, RuntimeError) as exc:
                         error = exc
@@ -10107,6 +10162,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                             cause = 'call_budget_exhausted' if case == 'source_outer_capacity' else 'history_invalid'
                             assert len(refusal_reports) == 1 and refusal_reports[0].startswith(
                                 'proof_seam_refused cause=' + cause + ' journal_bytes='), ('Group A wrong typed cause', case, refusal_reports)
+                        if case == 'source_outer_capacity' and not pr2_classic:
+                            assert len(f.batch_ids) == 3 and f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 4
+                            assert exhausted_meters and exhausted_meters[0].consumed >= 67108864, 'D33 cap removal: refusal was not actual call exhaustion'
                         # Independent byte/key oracle for only this original
                         # result's rows. Earlier batches remain byte-identical.
                         kept = []

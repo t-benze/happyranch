@@ -1098,6 +1098,14 @@ Focused keepers retain compatibility raw H and index/cursor behavior, while
 eligible write checks forbid org-H acquisition and assert a distinct meter per
 addressed run. Acceptance cost compares the TOTAL of all nested meters as
 unrelated unfinished runs grow; no H subtraction hides growth.
+Source-outer capacity coverage uses four real admitted runs and actual remaining
+call-meter exhaustion after proof storage, preserving proof custody without a
+count-based setup bypass. Eligible concurrent starts can both admit when their
+individual reads fit. Targeted cancellation's existing600/5000 finished-sibling
+oracles now retain four admitted unfinished runs; native subtree costs and all
+finite whole-request refusals remain. Eight distinct commands fit one atomic
+batch or successive starts and each cancels independently. The bounded200-run
+candidate/cascade evidence remains pending; this is not merge-ready acceptance.
 Every registered definition row is charged on each complete read: parsing
 reserves 48 times its byte size plus 512 bytes, then charges the decoded copy.
 The staged S8a Coding v3 row therefore reduces remaining history capacity by

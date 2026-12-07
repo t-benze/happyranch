@@ -203,8 +203,12 @@ async def run_cases(fixture: Callable[..., Any], start: Callable[..., Any], inve
                     await post(status=503, code='control_unavailable')
 
                 event_count = f.conn.execute('SELECT count(*) FROM workflow_seq_events').fetchone()[0]
-                responses = await asyncio.gather(f.client.post(PATH, json=command, headers=f.auth),
-                    f.client.post(PATH, json=command, headers=f.auth))
+                from runtime.workflows import sequential_task_history as selected_owner
+                # D33 cap removal: the real eligible finish mutation never needs H.
+                with patch.object(selected_owner, 'read_cancellation_headroom',
+                        side_effect=AssertionError('D33 cap removal: eligible close selected org H')):
+                    responses = await asyncio.gather(f.client.post(PATH, json=command, headers=f.auth),
+                        f.client.post(PATH, json=command, headers=f.auth))
                 assert all(r.status_code == 200 for r in responses), [r.text for r in responses]
                 receipt = responses[0].json()
                 assert responses[1].json() == receipt
