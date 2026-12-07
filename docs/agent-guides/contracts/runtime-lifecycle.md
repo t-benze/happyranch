@@ -203,6 +203,29 @@ unexpected classification failure marks the whole unknown scope held and
 returns without aborting the listener. Process cancellation, KeyboardInterrupt
 and SystemExit still propagate through the original cleanup boundary.
 
+
+Initial failed loads with no usable returned attachment are recorded separately
+as exact slug/root pairs in the active coordinator's monotonic
+`_startup_missing_orgs` map before the first reconciliation. Those known absences
+alone do not hold coherent healthy orgs: both startup passes may synchronize
+only their local dependency mirrors/publication, acquiring the exact discovered
+org fences in sorted order, then profile flocks, then publisher/DB gates. Root
+membership and effective inputs are revalidated before effects. Returned-held
+attachments, malformed/unrecognized group membership and incomplete inventory
+still retain the conservative unknown hold. Every unfinished operation group
+stays held while any initial org is missing; no missing member supplies consent.
+
+A nonempty map refuses every global register/rebind/remove (including future
+names, empty spans and Direct Connect), consumer writer and dynamic attachment
+before writer reservation. Healthy serving and admission remain available.
+Repair, removal and repeated reads cannot clear this process-lifetime veto.
+Both runtime POST endpoints, including same-root registration/use, refuse with
+409 `profile_consumer_unloaded` at `_begin_attachment_swap`, before the pending
+barrier, registry/activation/directory or attachment-close effects. The active
+coordinator and original healthy attachments remain in custody. Only a separate
+process startup after repair can reconstruct an empty map. Ordinary shutdown and
+`close_all` remain enabled; shared load-idle and admission guards carry no veto.
+
 All initial org release populations are captured first under the proven lifetime
 lock, before any contained per-org startup tail runs.
 
@@ -240,6 +263,10 @@ profile errors and failure to acquire the profile inventory itself. A4-C4's
 `main_success` and `main_restore` rows extend the same table through the actual
 entry tail. They observe native SQLite denial, original handle/error retention, later real tails,
 zero startup busy waiting, serving-time restoration and process cancellation.
+Goal B adds real corrupt-DB and retained-history refusal with healthy authenticated
+org serving/custom-profile admission; same/different-root runtime register/use
+refusal before effects (including an absent target), retained registry/attachment
+identity and veto, and original-connection shutdown exactly once.
 Unknown classification never retries that failed reader. Cold/listener timing
 remains unverified by these cases. The following A4 checkpoint descriptions are
 historical; P02 removes their startup caller and private daemon helper entry.
