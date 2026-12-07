@@ -8,6 +8,20 @@ BrokenDrain == TRUE
 CorrectDrain == FALSE
 TaskWithoutClosure == FALSE
 BrokenTaskClosure == TRUE
+\* #2034: task-local selection is complete only inside both row bounds.
+\* Overrides are confined to the companion factored lookup scenario.
+LookupIgnoreAmbiguity == FALSE
+LookupLongPending == FALSE
+BrokenLookup == TRUE
+BoundedLaunchProof(candidates, rows, matches, beforeCutoff, latest) ==
+    /\ (LookupIgnoreAmbiguity \/ (candidates = 1 /\ matches = 1))
+    /\ rows <= 128 /\ beforeCutoff /\ latest
+LookupResult(cutoffCaptured, candidates, rows, matches, beforeCutoff, latest) ==
+    IF ~cutoffCaptured THEN "pending"
+    ELSE IF BoundedLaunchProof(candidates, rows, matches, beforeCutoff, latest)
+         THEN "proven" ELSE "refused"
+EvidenceRetry(quiescent, result) ==
+    IF quiescent /\ result = "pending" /\ ~LookupLongPending THEN 1 ELSE 60
 Records == {1, 2, 3}
 ThreadRecords == {1, 2}
 Cap == 5

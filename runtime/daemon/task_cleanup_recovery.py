@@ -5,7 +5,6 @@ can supply that ID; unit names, native telemetry and absent PIDs cannot.
 """
 from __future__ import annotations
 
-from collections import OrderedDict
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
@@ -13,7 +12,6 @@ from datetime import datetime
 import hashlib
 import json
 from pathlib import Path
-import time
 from typing import Annotated, Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -215,11 +213,6 @@ class TaskCleanupPublisher:
     def __init__(self, org: Any, runtime: str, exclusion: PreviousDaemonProof | None) -> None:
         self.org, self.db, self.runtime, self.exclusion = org, org.db, runtime, exclusion
         self.database = str(Path(org.db.db_path).resolve(strict=True))
-        self.previous: OrderedDict[tuple[str, str, str, str], tuple[int, str, StartedBoundary, str] | None] = OrderedDict()
-        self._scanning: tuple[str, str, str, str] | None = None
-        self._after = 0
-        self._match: tuple[int, str, StartedBoundary, str] | None = None
-        self._ambiguous = False
         self._cutoff: int | None = 0 if exclusion is None else None
 
     def capture_boundary(self) -> None:
@@ -233,54 +226,40 @@ class TaskCleanupPublisher:
     def _previous(self, owner: CleanupOwner) -> tuple[int, str, StartedBoundary, str] | None:
         if self._cutoff is None:
             return None
-        key = (owner.agent_id, owner.session_id, owner.preparation_id, owner.attempt_id)
-        if key in self.previous:
-            self.previous.move_to_end(key)
-            return self.previous[key]
-        # Keep one in-progress owner even with >64 outstanding records. Evicting
-        # its cursor on rotation would restart large scans forever.
-        if self._scanning is None:
-            self._scanning, self._after, self._match, self._ambiguous = key, 0, None, False
-        if self._scanning != key:
-            return None
-        deadline, size, count = time.monotonic() + 0.1, 0, 0
+        key = (owner.session_id, owner.preparation_id, owner.attempt_id)
+        # Legacy spool owners have no task ID. Session custody narrows the
+        # lookup before decoding any launch payload; more than one task refuses.
         with self.db._lock:
+            tasks = self.db._conn.execute("SELECT id FROM tasks WHERE assigned_agent=? "
+                "AND current_session_id=? LIMIT 2", (owner.agent_id, owner.session_id)).fetchall()
+            if len(tasks) != 1:
+                return None
             rows = self.db._conn.execute("SELECT id,agent,task_id,CASE WHEN typeof(payload)='text' "
                 "AND length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
-                "INDEXED BY idx_audit_log_action WHERE action=? AND id>? AND id<=? ORDER BY id LIMIT 1024",
-                (BOUNDARY, self._after, self._cutoff))
-            try:
-                for row in rows:
-                    if time.monotonic() >= deadline:
-                        return None
-                    raw = row["payload"]
-                    if type(raw) is not str:
-                        raise ValueError("task launch page bytes")
-                    size += len(raw.encode())
-                    if size > 2 * 1024 * 1024:
-                        return None
-                    if row["agent"] == owner.agent_id:
-                        value = json.loads(raw)
-                        if type(value) is not dict:
-                            raise ValueError("task launch page shape")
-                        if value.get("kind") == "started":
-                            boundary = _decode(raw, StartedBoundary)
-                            if (boundary.session_id, boundary.invocation_id, boundary.attempt_id) == key[1:]:
-                                if self._match is not None:
-                                    self._ambiguous = True
-                                self._match = (row["id"], row["task_id"], boundary, _digest(raw))
-                    self._after = row["id"]
-                    count += 1
-            finally:
-                rows.close()
-        if count == 1024 and self._after < self._cutoff:
-            return None
-        result = None if self._ambiguous else self._match
-        self.previous[key] = result
-        if len(self.previous) > 64:
-            self.previous.popitem(last=False)
-        self._scanning = None
-        return result
+                "INDEXED BY idx_audit_log_task_id WHERE task_id=? AND action=? AND id<=? "
+                "ORDER BY id DESC LIMIT 129", (tasks[0]["id"], BOUNDARY, self._cutoff)).fetchall()
+            if len(rows) > 128:
+                return None  # Never infer uniqueness from a truncated history.
+            match, size = None, 0
+            for row in rows:
+                raw = row["payload"]
+                if type(raw) is not str:
+                    raise ValueError("task launch page bytes")
+                size += len(raw.encode())
+                if size > 2 * 1024 * 1024:
+                    raise ValueError("task launch history bytes")
+                if row["agent"] != owner.agent_id:
+                    continue
+                value = json.loads(raw)
+                if type(value) is not dict:
+                    raise ValueError("task launch page shape")
+                if value.get("kind") == "started":
+                    boundary = _decode(raw, StartedBoundary)
+                    if (boundary.session_id, boundary.invocation_id, boundary.attempt_id) == key:
+                        if match is not None:
+                            return None  # Duplicate exact owners are ambiguous.
+                        match = (row["id"], row["task_id"], boundary, _digest(raw))
+            return match
 
     def _facts(self, task_id: str) -> list[TaskProducerClosure]:
         result, size = [], 0
@@ -308,7 +287,7 @@ class TaskCleanupPublisher:
                 or task.cancelled_at is not None and task.status not in TERMINAL):
             return None
         row = self.db._conn.execute("SELECT id,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=16384 "
-            "THEN payload END AS payload FROM audit_log WHERE task_id=? AND action=? "
+            "THEN payload END AS payload FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND action=? "
             "ORDER BY id DESC LIMIT 1", (task_id, BOUNDARY)).fetchone()
         if row is None or type(row["payload"]) is not str or row["id"] != boundary_id or _digest(row["payload"]) != digest:
             return None  # A later attempt, even within the same SID, cannot be presumed dead.
@@ -341,10 +320,12 @@ class TaskCleanupPublisher:
                 return None
         return task
 
-    def publish(self, record: HostCleanupRecord, observation: CleanupObservation) -> bool:
+    def publish(self, record: HostCleanupRecord, observation: CleanupObservation) -> bool | None:
         o = record.owner
         if self.exclusion is None or record.target is None:
             return False
+        if self._cutoff is None:
+            return None  # Evidence pending; False remains a definitive refusal.
         captured = self._previous(o)
         if captured is None:
             return False
