@@ -358,6 +358,9 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.disk_sweeper import disk_sweeper_loop
         from runtime.daemon.org_integrity_monitor import OrgIntegrityMonitor
         integrity_monitor = OrgIntegrityMonitor(state)
+        state._workflow_integrity_monitor = integrity_monitor
+        for org in state.orgs_snapshot().values():
+            integrity_monitor.launch_light_attach(org)
         disk_sweeper_task = asyncio.create_task(disk_sweeper_loop(state, integrity_monitor))
         from runtime.daemon.exchange_reaper import exchange_reaper_loop
         exchange_reaper_task = asyncio.create_task(exchange_reaper_loop(state))
@@ -456,6 +459,7 @@ async def _lifespan(app: FastAPI):
             if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
                 logger.error("Native runner shutdown failed: %r", outcome)
         disk_sweeper_task.cancel()
+        state._workflow_integrity_monitor = None
         await integrity_monitor.close()
         await asyncio.gather(disk_sweeper_task, return_exceptions=True)
         direct_connect_projection_sweep_task.cancel()

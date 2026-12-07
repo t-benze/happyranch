@@ -200,6 +200,13 @@ that schema fact, while public/non-load safety readers remain complete. See
 [light attachment](reusable-workflows.md#pr3-d38-light-attachment).
 Dormant builtin Coding v1 seed rows remain intact.
 
+D37's existing report-only integrity monitor starts one bounded logical cycle
+after an eligible light attachment, asynchronously and without consuming its
+daily date. The app lifespan hands off initial successful attachments; dynamic
+attachment hands off after native/queue publication has finished. Findings and
+worker availability never gate attachment or acting, and normal monitor close
+retains the existing task/subprocess cleanup custody.
+
 `startup_total`, `normal_startup` and launcher-to-serving diagnostics include the
 whole ordinary startup interval; there is no upgrade-time subtraction or
 `workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded

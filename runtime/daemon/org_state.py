@@ -113,6 +113,7 @@ class OrgState:
     _runner_admission_closed: bool = field(init=False, default=False, repr=False)
     _startup_authority_error: BaseException | None = field(init=False, default=None, repr=False)
     _startup_publication_held: bool = field(init=False, default=False, repr=False)
+    _workflow_light_audit_pending: bool = field(init=False, default=False, repr=False)
     _local_close_complete: bool = field(init=False, default=False, repr=False)
     _local_close_error: BaseException | None = field(init=False, default=None, repr=False)
     _runner_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
@@ -454,7 +455,7 @@ class OrgState:
         if attachment_owner is not None:
             attachment_owner["load_db"] = db
         try:
-            with org_load_validation(db, org_slug=slug):
+            with org_load_validation(db, org_slug=slug) as validation:
                 with _startup_span("org_workflow_schema"):
                     with db._lock:
                         read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
@@ -598,6 +599,7 @@ class OrgState:
                 with _startup_span("org_sequential_builtin", org=slug):
                     from runtime.workflows.sequential_builtin import SequentialBuiltinStore
                     SequentialBuiltinStore(state).ensure_registered()
+                state._workflow_light_audit_pending = bool(getattr(validation, 'light_reads', 0))
                 return state
         except BaseException as primary:
             if attachment_owner is not None:

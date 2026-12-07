@@ -8,12 +8,14 @@ Use separate task scratch for each config, outside the repository.
 
 | Config | Exit | Generated/distinct | Result |
 |---|---:|---:|---|
-|light-startup.cfg|0|56/54|Safe; depth7 |
+|light-startup.cfg|0|59/56|Safe; depth7; bounded post-attach audit and fair eventual attempt |
 |light-startup-inventory-unsafe.cfg|12|39/39|SchemaIsNotInventory, eligible schema treated as complete inventory |
 |light-startup-compatibility-unsafe.cfg|12|31/31|CompatibilityStaysComplete, old layout took schema branch |
 
 Full expanded commands/exits and bounded transcripts: dev_agent
-`output/TASK-20810/tlc-{light,inventory,compatibility}.{json,log}`. An initial
+`output/TASK-20810/tlc-attach-{safe,inventory,compatibility}.{json,log}`.
+The initial load-only model at96abc168b passed56/54; its original transcripts
+remain `tlc-{light,inventory,compatibility}.{json,log}`. An initial
 precedence parse error was corrected; it is not an unsafe witness. No new CI gate.
 
 # Revisit dedupe repair — 2026-11-21 (TASK-18273)

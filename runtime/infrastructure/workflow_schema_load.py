@@ -435,7 +435,7 @@ class _LoadValidation:
 
 
 @contextmanager
-def org_load_validation(database: Any, *, org_slug: str) -> Iterator[None]:
+def org_load_validation(database: Any, *, org_slug: str) -> Iterator[_LoadValidation]:
     """Own one composed trace registration for this unpublished load only."""
     owner = _LoadValidation(database, org_slug)
     token = _current.set(owner)
@@ -447,7 +447,7 @@ def org_load_validation(database: Any, *, org_slug: str) -> Iterator[None]:
                 except Exception:
                     # An unsupported/failed installation can only run full reads.
                     owner.observer_failed = True
-                yield
+                yield owner
             finally:
                 # Disable before unregistering, including every BaseException.
                 owner.active = False

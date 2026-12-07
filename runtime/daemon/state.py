@@ -92,6 +92,7 @@ class DaemonState:
     profile_coordinator: ProfileCoordinator | None = None
     _runner_shutdown: bool = field(init=False, default=False, repr=False)
     _shutdown_complete: bool = field(init=False, default=False, repr=False)
+    _workflow_integrity_monitor: Any = field(init=False, default=None, repr=False)
 
     _cleanup_diagnostics: _CleanupDiagnostics | None = field(init=False, default=None, repr=False)
 
@@ -706,6 +707,8 @@ class DaemonState:
             # completed successfully. A failed/cancelled attachment never starts
             # a refresh; the shielded attachment still owns caller disconnects.
             org.start_dashboard_projection()
+            if self._workflow_integrity_monitor is not None:
+                self._workflow_integrity_monitor.launch_light_attach(org)
             return org
 
     def _load_attachment(self, owner: dict) -> None:

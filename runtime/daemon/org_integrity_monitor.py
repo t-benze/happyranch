@@ -375,6 +375,27 @@ class OrgIntegrityMonitor:
         self.tasks.add(task)
         task.add_done_callback(self._finished)
 
+    def launch_light_attach(self, org: Any) -> None:
+        """One report-only attempt after a successfully attached light load.
+
+        Scheduling never awaits the worker or consumes the daily date. The
+        original helper/checkpoint lock and finite page budget retain custody.
+        """
+        if self.closed or self.state.runtime is None or not getattr(org, '_workflow_light_audit_pending', False):
+            return
+        task = asyncio.create_task(self._light_attach(org.slug, org.root))
+        org._workflow_light_audit_pending = False
+        self.tasks.add(task)
+        task.add_done_callback(self._finished)
+
+    async def _light_attach(self, slug: str, root: Path) -> None:
+        from runtime.runtime import daemon_home
+        result = await self.invoke('logical', dict(home=str(daemon_home()),
+            runtime_root=str(self.state.runtime.root), root=str(root), org=slug),
+            time.monotonic() + READ_SECONDS)
+        if result is None or result.get('outcome') == 'incomplete':
+            LOG.info('workflow_logical_audit_attach_incomplete org=%s', slug)
+
     def _finished(self, task: asyncio.Task) -> None:
         self.tasks.discard(task)
         if not task.cancelled() and task.exception() is not None:

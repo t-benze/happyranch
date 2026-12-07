@@ -422,6 +422,9 @@ schema path but refuses the act that checks it, and the audit may report it.
 `SchemaIsNotInventory` forbids using a schema fact as complete inventory;
 `CompatibilityStaysComplete` preserves the old path. `ActChecksOwner` and
 `RefusedOnlyAtAct` retain the local action boundary.
+Attach queues one report-only cycle for schema mode. `BoundedAttachAudit` limits
+it to one attempt; `PostAttachAudit` checks eventual execution under weak fairness
+of the existing worker. Act never depends on audit completion or findings.
 
 Mapping: Recognize/Question are `workflow_schema_load._LoadValidation.read_schema`
 inside its caller-owned `_schema_snapshot`; Certify is `SchemaCertificate` versus
@@ -430,7 +433,9 @@ Act is the unchanged selected-owner guards; Audit is the report-only logical
 worker. Team-move/ownership/naming/cutover consume the distinct type explicitly.
 No schema fact enters `sequential_saved` or authenticates `history.retained`.
 The finite model abstracts SQLite snapshot exclusion and native owners; it is
-not SQL/FS refinement, an audit coverage/liveness proof, or a CI gate.
+not SQL/FS refinement, an audit coverage proof or hard wall-clock guarantee, or
+a CI gate. AuditCycle maps the app/dynamic handoff to
+`OrgIntegrityMonitor.launch_light_attach` and its original logical helper.
 
 Use the existing pinned TLC2.19/Java21 recipe with module `LightStartup` and
 `light-startup.cfg`. Unsafe configs `light-startup-inventory-unsafe.cfg` and

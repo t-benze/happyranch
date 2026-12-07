@@ -6344,6 +6344,11 @@ The unchanged complete-reader/freshness/corruption selectors remain supported;
 the actual eligible-load count assertions now require eight schema reads and
 zero full/FK reads (D38). Classic compatibility retains the nine complete seams.
 No cap/reservation change or new execution venue is introduced.
+`--pr3=audit_attach` checks one asynchronous bounded report-only handoff per
+real light load, duplicate suppression, daily-date independence and failure
+containment. Its direct callers retain `--pr3=audit_cadence`, `--daily-integrity`
+and startup-isolation post_load/main_restore. Audit predicates/checkpoint format
+are unchanged by this scheduling hook.
 
 ## PR3 D34 focused list/detail views
 

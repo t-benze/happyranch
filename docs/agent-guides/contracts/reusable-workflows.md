@@ -214,6 +214,15 @@ checks the owners it touches locally and refuses its affected operation. The
 report-only logical audit records untouched defects; its findings are never an
 attachment, admission or action gate. Existing orgs are never upgraded here.
 
+After successful attachment, the existing integrity monitor schedules exactly
+one asynchronous bounded logical cycle for a load that used a schema certificate.
+Initial attached orgs are handed to it when the app lifespan starts; dynamic
+attachment hands off only after its native intervals and queue publication finish.
+The unscheduled request does not consume the daily date. Repeated handoff of the
+same attachment is inert; worker failure stays a report, never an attach gate.
+Original helper/process custody, checkpoint lock and page budget remain unchanged.
+There is no new scheduler/config key or workflow write.
+
 Generic install-time physical integrity primitives and daily I1b advisory checks
 remain with their current owners; inline physical checks stay removed under
 [I2](../../specs/2026-11-14-automatic-workflow-setup.md#i2-load-and-revalidation-policy).

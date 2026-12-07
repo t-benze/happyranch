@@ -33,7 +33,7 @@ def _owners():
         with original(*args, **kwargs):
             owner = load._current.get()
             observed.append(owner)
-            yield
+            yield owner
 
     with patch.object(org_state, 'org_load_validation', watch):
         yield observed
@@ -66,6 +66,7 @@ def _light(ns):
         loaded, owner = _reload(f)
         try:
             assert owner.light_reads >= 6 and owner.full_runs == 0, (owner.light_reads, owner.full_runs)
+            assert loaded._workflow_light_audit_pending, 'light attachment lost audit obligation'
             assert loaded.db.get_task(f.source.id) is not None
         finally:
             loaded.close()

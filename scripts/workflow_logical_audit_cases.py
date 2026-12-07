@@ -1,6 +1,7 @@
 """D37 observations through real private SQLite, checkpoint and audit writers."""
 from __future__ import annotations
 
+import asyncio
 from copy import deepcopy
 from contextlib import nullcontext
 from datetime import datetime, timezone
@@ -19,7 +20,7 @@ from runtime.workflows import sequential_logical_audit as pages
 from scripts.workflow_run_baseline import _batch, _finish
 from scripts.workflow_run_write_cases import _control, _damage
 
-CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence',
+CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence', 'attach',
          'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume', 'settings', 'settings_resume',
          'ownership', 'ownership_resume', 'foreign', 'compatibility', 'sources', 'deliveries', 'sources_resume', 'sources_singleton', 'partition', 'partition_notification', 'partition_rescan', 'partition_sink', 'retry_bound')
 
@@ -922,6 +923,35 @@ async def _cadence(ns: dict) -> None:
         print('PASS audit daily cadence, repeated date, supervised helper, physical independent of logical failure', flush=True)
 
 
+async def _attach(ns: dict) -> None:
+    from runtime.daemon.org_integrity_monitor import OrgIntegrityMonitor
+    from runtime.runtime import RuntimeDir
+    with ns['s5fixture'](admitted=False) as f:
+        assert f.org._workflow_light_audit_pending, 'real eligible load did not request audit'
+        owner = OrgIntegrityMonitor(SimpleNamespace(runtime=RuntimeDir(f.root.parent.parent)))
+        calls = []
+
+        async def unavailable(kind, request, deadline):
+            calls.append((kind, request))
+            return dict(outcome='incomplete', reason='logical_audit_unavailable')
+
+        with patch.object(owner, 'invoke', side_effect=unavailable):
+            owner.launch_light_attach(f.org)
+            owner.launch_light_attach(f.org)
+            assert not calls, 'attach synchronously awaited audit'
+            await asyncio.gather(*tuple(owner.tasks))
+            owner.launch_light_attach(f.org)
+            owner.launch_light_attach(SimpleNamespace(_workflow_light_audit_pending=False))
+        assert len(calls) == 1 and calls[0][0] == 'logical', 'attach audit not scheduled exactly once'
+        request = calls[0][1]
+        assert request['root'] == str(f.root) and request['org'] == 'scratch'
+        assert 'scheduled_date' not in request and not owner.attempted, 'attach consumed daily cadence'
+        assert f.org.db.get_task(f.source.id) is not None and not f.org._workflow_light_audit_pending
+        assert not owner.closed, 'unavailable report disabled monitor'
+        await owner.close()
+        print('PASS audit one asynchronous report-only light-attach cycle; duplicate suppressed; daily untouched; failure contained', flush=True)
+
+
 def _unavailable(ns: dict) -> None:
     with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-unavailable-') as scratch:
         _batch(ns, f, 'audit-unavailable')
@@ -1143,7 +1173,7 @@ async def audit_cases(ns: dict, case: str) -> None:
             return
     selected = CASES if case == 'audit' else (case.removeprefix('audit_'),)
     for name in selected:
-        if name in ('cadence', 'settings', 'settings_resume'):
+        if name in ('cadence', 'attach', 'settings', 'settings_resume'):
             await globals()['_' + name](ns)
         else:
             globals()['_' + name](ns)
