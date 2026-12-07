@@ -227,9 +227,10 @@ def _unavailable(org: OrgDep, code: str, status: int = 409) -> HTTPException:
 
 
 async def _read_v2(request: Request, response: Response, org: OrgDep, kind: str,
-                   selected: str | None = None) -> object:
+                   selected: str | None = None, cursor: str | None = None) -> object:
     response.headers['Cache-Control'] = 'no-store'
-    if request.query_params:
+    expected = [] if cursor is None else [('cursor', cursor)]
+    if list(request.query_params.multi_items()) != expected:
         raise HTTPException(422, detail={'code': 'sequential_read_invalid'})
     async for chunk in request.stream():
         if chunk:
@@ -237,10 +238,10 @@ async def _read_v2(request: Request, response: Response, org: OrgDep, kind: str,
     if kind == 'task' and org.db.get_task(selected) is None:
         raise HTTPException(404, detail={'code': 'task_not_found'})
     try:
-        return await read_projection_v2(org, kind=kind, selected=selected)
+        return await read_projection_v2(org, kind=kind, selected=selected, cursor=cursor)
     except ProjectionRefusal as exc:
-        if exc.status == 404:
-            raise HTTPException(404, detail={'code': exc.code}) from None
+        if exc.status in (404, 422):
+            raise HTTPException(exc.status, detail={'code': exc.code}, headers={'Cache-Control': 'no-store'}) from None
         raise _unavailable(org, 'authority_denied' if exc.status == 403 else 'history_unverified', exc.status) from None
     except TimeoutError:
         raise _unavailable(org, 'read_budget_exhausted') from None
@@ -258,8 +259,9 @@ async def _read_v2(request: Request, response: Response, org: OrgDep, kind: str,
 
 
 @router.get('/workflows/sequential/views/v2/runs', response_model=ProjectionRuns, responses=_V2_RESPONSES)
-async def runs_v2(request: Request, response: Response, org: OrgDep) -> object:
-    return await _read_v2(request, response, org, 'runs')
+async def runs_v2(request: Request, response: Response, org: OrgDep,
+                  cursor: Annotated[str | None, Query(max_length=2048)] = None) -> object:
+    return await _read_v2(request, response, org, 'runs', cursor=cursor)
 
 
 @router.get('/workflows/sequential/views/v2/runs/{run_id}',
@@ -269,8 +271,9 @@ async def run_v2(request: Request, response: Response, org: OrgDep, run_id: Iden
 
 
 @router.get('/tasks/{task_id}/sequential-workflows', response_model=TaskRunsView, responses=_V2_RESPONSES)
-async def task_workflows(request: Request, response: Response, org: OrgDep, task_id: Identifier) -> object:
-    return await _read_v2(request, response, org, 'task', task_id)
+async def task_workflows(request: Request, response: Response, org: OrgDep, task_id: Identifier,
+                         cursor: Annotated[str | None, Query(max_length=2048)] = None) -> object:
+    return await _read_v2(request, response, org, 'task', task_id, cursor=cursor)
 
 
 # Deliberately no agent/callback/engine-control caller for this operation.

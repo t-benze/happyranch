@@ -4465,6 +4465,10 @@
             "header"
           ],
           [
+            "cursor",
+            "query"
+          ],
+          [
             "slug",
             "path"
           ],
@@ -6068,6 +6072,10 @@
           [
             "authorization",
             "header"
+          ],
+          [
+            "cursor",
+            "query"
           ],
           [
             "slug",

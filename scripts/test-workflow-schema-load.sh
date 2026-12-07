@@ -119,7 +119,12 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s8a='):
     s8a_case = sys.argv[1].split('=', 1)[1]
     assert s8a_case in ('all', *S8A_CASES)
     sys.argv[1:] = ['--s8a']
-S7A_CASES = ('plural_links', 'held_cause', 'history_label', 'unavailable',
+PR3_VIEW_CASES = ('views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
+    view = sys.argv[1].split('=', 1)[1]
+    assert view in ('views', *PR3_VIEW_CASES)
+    sys.argv[1] = '--s7a=' + view
+S7A_CASES = (*PR3_VIEW_CASES, 'views', 'plural_links', 'held_cause', 'history_label', 'unavailable',
     'task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
     'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
     'initiator_scope', 'dispatch_scope', 'hold_scope', 'start_callback_scope',
@@ -9832,6 +9837,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             from scripts.workflow_setup_scope_cases import setup_scope_cases
             setup_scope_cases(globals(), case)
             continue
+        if case in (*PR3_VIEW_CASES, 'views'):
+            from scripts.workflow_view_cases import view_cases
+            for view_case in PR3_VIEW_CASES if case == 'views' else (case,):
+                view_cases(globals(), view_case)
+            continue
         path = '/workflows/sequential/views/v2/runs'
         if case.startswith('source_outer_') or case in ('task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
                     'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
@@ -10988,8 +10998,16 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         else:
                             damage(f, 'workflow_task_ownership', 'UPDATE workflow_task_ownership SET owner_id=? WHERE task_id=?',
                                 ('missing-owner', f.ids.visit_task_id))
-                        body = asyncio.run(s7read(f, '/tasks/' + f.ids.visit_task_id + '/sequential-workflows', expected=409))
-                        assert body['detail']['code'] == 'history_unverified' and 'runs' not in body['detail'], defect
+                        # D38/Rule2: a foreign task's reverse claim is outside
+                        # the selected run's task keys; complete scoped reader
+                        # below remains its integrity keeper (later audit too).
+                        if defect == 'reverse_ownership' and not pr2_classic:
+                            body = asyncio.run(s7read(f, '/tasks/' + f.ids.visit_task_id + '/sequential-workflows'))
+                            assert [run['id'] for run in body['runs']] == [f.ids.run_id]
+                            asyncio.run(s7read(f, '/tasks/reverse-extra/sequential-workflows', expected=409))
+                        else:
+                            body = asyncio.run(s7read(f, '/tasks/' + f.ids.visit_task_id + '/sequential-workflows', expected=409))
+                            assert body['detail']['code'] == 'history_unverified' and 'runs' not in body['detail'], defect
                         scoped_refuses(f, dict(hash='digest', orphan_visit='foreign_key', pin='foreign_key',
                             ownership='ownership', reverse_ownership='ownership', native_metadata='coding',
                             pending_callback='coding')[defect], run_ids=frozenset((f.ids.run_id,)))
@@ -11406,6 +11424,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 for kind, name in f.conn.execute("SELECT type,name FROM sqlite_schema WHERE name GLOB 'workflow_seq_*' AND type IN ('view','trigger')").fetchall():
                     f.conn.execute('DROP ' + kind + ' "' + name + '"')
                 f.conn.execute('PRAGMA foreign_keys=OFF')
+                # D38 genuine old-layout absence: pending indexes also live on
+                # native tables. Remove those fixture-owned objects, otherwise
+                # this is a damaged pending layout, correctly refused by base.
+                for name, in f.conn.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'workflow_seq_*' AND type='index' AND tbl_name NOT GLOB 'workflow_seq_*'").fetchall():
+                    f.conn.execute('DROP INDEX "' + name + '"')
                 for name, in f.conn.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'workflow_seq_*' AND type='table'").fetchall():
                     f.conn.execute('DROP TABLE "' + name + '"')
                 f.conn.execute('DROP TABLE workflow_task_ownership')

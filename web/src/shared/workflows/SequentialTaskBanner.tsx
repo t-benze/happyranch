@@ -147,6 +147,10 @@ export function SequentialTaskBanner({ slug, taskId }: { slug: string; taskId: s
       ? <div key={`${i}:${entry.run.id}`}><div className="mt-3 -mb-2"><HistoricalLabel /></div>
         <LinkedRun key={JSON.stringify([slug, taskId, entry.run.id])} slug={slug} taskId={taskId} runId={entry.run.id} linkStale={false} refreshLink={link.refetch} /></div>
       : <GenericLinkedRun key={`${i}:${entry.id}`} run={entry} taskId={taskId} base={base} relationships={relationships[i]?.relationships ?? []} />)}
+    <div className="mt-3 flex flex-wrap gap-2">
+      <Button size="sm" variant="outline" onClick={() => void link.refetch()}>{t('seqwf.page.refresh')}</Button>
+      {data.next_cursor && <Button size="sm" disabled={link.isFetching} onClick={link.nextPage}>{t('seqwf.page.next')}</Button>}
+    </div>
   </div>;
 }
 

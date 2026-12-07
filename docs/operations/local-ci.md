@@ -6254,3 +6254,32 @@ and deadline refusals, plus unchanged nominal 0–4-run cancellation reservation
 `--s6b=history_ledger` is the short sticky-exhaustion/settlement selector.
 These are supplemental reader observations; they do not establish baseline
 cause parity for every damaged case or full runtime admission/cancel acceptance.
+
+## PR3 D34 focused list/detail views
+
+Use Python3.14 in the existing private schema/ASGI venue:
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=views`.
+For short focused runs select `--pr3=views_cursor`, `views_boundary`,
+`views_cost`, or `views_compatibility` individually. The boundary uses 33 real
+finished admissions, checks 32/33, cursor replay, fresh inserts and act-local damage.
+Cost observes all existing meters on nonempty org/task pages and detail as
+same-source finished/unfinished history grows; no EXPLAIN-only cost claim.
+Compatibility also runs with `--pr2-classic --pr3=views_compatibility`.
+Direct callers retain `--s7a=plural_links`, `task_scoped_data`, `task_empty`,
+`task_absent`, `task_corruption`, `task_unrelated`, `history_label`, `unavailable`.
+D38 renews only the reverse-ownership route assertion: an unrelated task's claim
+is audit/complete-reader work; the selected corrupt task and complete scoped
+reader still refuse. No test is retired or skipped by this change.
+
+Browser paging uses the existing ordinary-build runner, not retired Vitest:
+export the optional absolute `WORKFLOW_VIEW_BROWSER_FIXTURE` on `views_boundary`,
+and `WORKFLOW_SETUP_BROWSER_FIXTURE` on `--setup-admission=first_save`; combine
+the former under the latter's `paging` member. After `npm ci`,
+`npm run build:local -- --outDir ABS_DIST` in web, run
+`node scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture ABS_JSON --workflow-case W08-en-390 --dist ABS_DIST --out ABS_OUTPUT --head SHA`.
+Substitute `W08-en-1440`, `W08-zh-CN-390`, `W08-zh-CN-1440`; each covers both
+Runs and task-banner first/last/denied states, restart, reachable controls and
+late prior-org response rejection. API fixtures are synthetic; schema cases own
+authentication/persistence. No live daemon/org, new test venue, dependency or CI
+trigger. Founder msg598/msg605: changed-area selectors/direct callers and both
+hosted lints only; no accumulated/full-schema/100k/per-PR QA campaign.

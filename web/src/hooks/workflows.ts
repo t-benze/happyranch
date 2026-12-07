@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { getSequentialRunV2, getTaskSequentialWorkflows, listSequentialRunsV2 } from '@/lib/api/workflowSequential';
@@ -55,9 +55,28 @@ function useSequentialProjection<T extends { org_slug: string }>(kind: string, i
     refreshFailed: retained, refreshError: retained ? query.error : null };
 }
 
-export const useSequentialRunsV2 = () => useSequentialProjection('runs', 'all', listSequentialRunsV2);
+function useSequentialPage<T extends { org_slug: string; next_cursor: string | null }>(kind: string, id: string,
+  load: (slug: string, signal: AbortSignal, cursor?: string) => Promise<T | import('@/lib/api/types').SequentialProjectionUnavailable>) {
+  const { slug = '' } = useParams();
+  const scope = JSON.stringify([slug, kind, id]);
+  const [page, setPage] = useState<{ scope: string; cursor?: string }>({ scope });
+  const cursor = page.scope === scope ? page.cursor : undefined;
+  useEffect(() => { setPage({ scope }); }, [scope]);
+  const query = useSequentialProjection(kind, JSON.stringify([id, cursor]), (org, signal) => load(org, signal, cursor));
+  const data = query.data;
+  const nextCursor = data && 'next_cursor' in data ? data.next_cursor : null;
+  return { ...query,
+    nextPage: () => { if (nextCursor && !query.isFetching) setPage({ scope, cursor: nextCursor }); },
+    refetch: async () => {
+      if (cursor !== undefined) { setPage({ scope }); return; }
+      return query.refetch();
+    },
+  };
+}
+
+export const useSequentialRunsV2 = () => useSequentialPage('runs', 'all', listSequentialRunsV2);
 export const useSequentialRunV2 = (id: string) => useSequentialProjection('run', id, (slug, signal) => getSequentialRunV2(slug, id, signal));
-export const useTaskSequentialWorkflows = (id: string) => useSequentialProjection('task', id, (slug, signal) => getTaskSequentialWorkflows(slug, id, signal));
+export const useTaskSequentialWorkflows = (id: string) => useSequentialPage('task', id, (slug, signal, cursor) => getTaskSequentialWorkflows(slug, id, signal, cursor));
 
 export const useSequentialSetupDefinitions: ReturnType<typeof useData>['workflows']['useSequentialSetupDefinitions'] = () => useData().workflows.useSequentialSetupDefinitions();
 export const useSequentialSetupSettings: ReturnType<typeof useData>['workflows']['useSequentialSetupSettings'] = (id) => useData().workflows.useSequentialSetupSettings(id);

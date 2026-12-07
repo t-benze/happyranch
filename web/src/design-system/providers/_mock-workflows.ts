@@ -160,12 +160,12 @@ const unavailable = (code: SequentialProjectionUnavailable['code']): SequentialP
 /** Every named S7b case as the daemon would serve it (HTTP 200 bodies, or the 409 unavailable body). */
 export const sequentialV2MockStates = {
   org: MOCK_ORG,
-  runs: { format: 'workflow-sequential-runs-view@2', org_slug: MOCK_ORG, storage: 'readable', runs: ALL_RUNS } satisfies Seq.SequentialRunsV2,
-  runsAbsent: { format: 'workflow-sequential-runs-view@2', org_slug: MOCK_ORG, storage: 'absent', runs: [] } satisfies Seq.SequentialRunsV2,
-  runsForeignOrg: { format: 'workflow-sequential-runs-view@2', org_slug: 'other-org', storage: 'readable', runs: [RUN_COMPLETED] } satisfies Seq.SequentialRunsV2,
+  runs: { format: 'workflow-sequential-runs-view@2', org_slug: MOCK_ORG, storage: 'readable', next_cursor: null, runs: ALL_RUNS } satisfies Seq.SequentialRunsV2,
+  runsAbsent: { format: 'workflow-sequential-runs-view@2', org_slug: MOCK_ORG, storage: 'absent', next_cursor: null, runs: [] } satisfies Seq.SequentialRunsV2,
+  runsForeignOrg: { format: 'workflow-sequential-runs-view@2', org_slug: 'other-org', storage: 'readable', next_cursor: null, runs: [RUN_COMPLETED] } satisfies Seq.SequentialRunsV2,
   details: { 'RUN-0002': HELD_DETAIL, 'RUN-0008': CANCELLED_DETAIL, 'RUN-H001': HISTORICAL_DETAIL } satisfies Record<string, Seq.SequentialRunDetailV2>,
   /** TASK-1100 initiated several runs; it is linked to each of them plus one @1 run. */
-  taskRuns: { format: 'workflow-sequential-task-runs@2', org_slug: MOCK_ORG, task_id: 'TASK-1100', storage: 'readable',
+  taskRuns: { format: 'workflow-sequential-task-runs@2', org_slug: MOCK_ORG, task_id: 'TASK-1100', storage: 'readable', next_cursor: null,
     runs: [RUN_RUNNING, RUN_HELD, RUN_CANCELLING, RUN_COMPLETED, RUN_CANCELLED, { ...HISTORICAL, run: { ...HISTORICAL_RUN, tasks: [...HISTORICAL_RUN.tasks, source('TASK-1100')] } }] } satisfies Seq.SequentialTaskRuns,
   unavailable: {
     history_unverified: unavailable('history_unverified'), read_budget_exhausted: unavailable('read_budget_exhausted'),

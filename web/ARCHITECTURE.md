@@ -631,3 +631,12 @@ history; the separate history endpoint is not used.
   Rubric version, optional Note), the admission ("Before first dispatch")
   table and Original/Current pairs. Who uses `identity(actor_id, kind)` with
   the kind and the "(Founder)" suffix taken only from `actor_kind`.
+
+### Sequential run list pages (D34)
+
+`hooks/workflows.ts` keeps one current 32-run page for Runs/task banners, with
+opaque cursor in the query selection. Next replaces the page; Refresh resets to
+page1; org/task changes reset navigation and abort/evict old queries. Every page
+uses the existing sequential admission/refusal generation and late-org guards.
+There is no total count or historical snapshot; the banner count names this page.
+Settings and original-operation receipt parsers keep their exact-key contracts.

@@ -562,8 +562,37 @@ GETs under `/api/v1/orgs/{slug}`:
 | `/workflows/sequential/views/v2/runs/{run_id}` | `workflow-sequential-run-view@2` or historical wrapper |
 | `/tasks/{task_id}/sequential-workflows` | `workflow-sequential-task-runs@2` |
 
-Lists preserve every source/initiator, carrier or visit run link in stable run-ID
-order. An initiator owning several runs receives several entries. Generic entries
+D34: both @2 list envelopes add nullable `next_cursor`. Each request returns at
+most 32 runs in ascending run-ID order, using a 33rd key as lookahead, without
+OFFSET or a total count. Follow `?cursor=NEXT_CURSOR` until null for every run.
+Old @2 clients get page 1 only: **parse-compatible, not complete-list compatible**.
+The opaque, canonical unpadded base64url JSON cursor contains `{v,kind,org,task?,after}`;
+version 1, exact fields, kind/org/task scope and Token-shaped after are strictly
+checked. Malformed, duplicate/noncanonical or foreign cursors refuse 422, never
+widening a read. A cursor is never authority: org access, authority capture and
+revalidation execute on every page. Each page is a fresh snapshot; inserts before
+a cursor appear when refreshing from page 1, with no historical-snapshot promise.
+
+Eligible pages select run keys from the run PK, source links from the
+`(wait_set_id,run_id)` membership PK, and carrier/visit links from exact ownership.
+Only displayed runs replay their own history, native evidence and original batch
+pins. The lookahead is a key only. Detail reads its own run and existing displayed
+pins/evidence, without source/family/org replay. A fresh unchanged finite replay
+ledger per displayed run shares the original request deadline; schema is checked
+once per page snapshot and the response keeps its original allowance (D31).
+No cap, reservation or existing constant changes here. Selected damage refuses at
+the act; foreign reverse ownership claims outside selected task keys remain for
+complete readers and audit (D38/Rule2).
+
+Compatibility is positively selected by recognized layout and the existing indexed
+operational question: old layout, any engine-1, retained/unsupported operational
+inputs keep the original complete org/detail or source-closure task reader.
+Ordinary/pre-wait-set sources identified as legacy by the existing indexed task
+ownership reader also keep that source reader. Pages slice the same authenticated
+complete result/order there; compatibility is never chosen after a caught error.
+@1 shapes/content and historical wrappers stay unchanged. Lists preserve every
+source/initiator, carrier or visit run link across pages. An initiator owning
+several runs receives several entries. Generic entries
 carry `abi=@2`, `history_label=current_v2`, the immutable definition/settings pins,
 initiator IDs and recorded `running | held | finished` state. `terminal_outcome`
 is `completed | failed | cancelled` only for Finished; `progress` separately

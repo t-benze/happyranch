@@ -5984,6 +5984,21 @@ original Pause/receipt uncertainty/cancellation and historical families remain.
 
 ## S7a generic read API (UI adoption belongs to S7b)
 
+D34 lists return 32 runs plus nullable `next_cursor`; clients needing all runs
+must follow `?cursor=...` until null. Old @2 clients get page1 only
+(parse-compatible, not complete-list compatible). Cursors are opaque scoped
+selectors, never access authority; malformed/foreign cursors refuse 422.
+Every page is a new snapshot, ordered by ascending run ID, without OFFSET/total.
+Runs and the task banner show the current page with **Next 32 runs** and
+**Refresh from first page** (en/zh-CN); navigation discards prior page content,
+org/task changes reset to page1, and late/denied reads keep shared access fences.
+A transport refresh failure may retain only this page with the existing stale
+notice. Setup/Coding flows and settings receipt exact-key checks are unchanged.
+There is no packaged CLI listing @2 runs; existing Start@2 compose remains strict
+and unchanged. HTTP clients explicitly follow the list cursor. No route or
+route-classification change is needed; task-linked reads retain their existing
+Founder audience (D35 session3 must assess its existing source-session access).
+
 Three additive existing-Founder-bearer GETs under `/api/v1/orgs/{slug}` expose
 `/workflows/sequential/views/v2/runs`, its `/{run_id}` detail, and
 `/tasks/{task_id}/sequential-workflows`. The plural response preserves every

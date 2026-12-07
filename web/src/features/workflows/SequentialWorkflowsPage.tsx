@@ -5,6 +5,7 @@
  * (current default agents and separate new-run admission; never repositories).
  */
 import type { ReactNode } from 'react';
+import { Button } from '@/design-system/primitives/Button';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
@@ -91,9 +92,13 @@ function RunsList({ slug }: { slug: string }): JSX.Element {
   return <V2ReadState q={q}>{data => {
     if (data.storage === 'absent') return <p className="text-text-muted">{t('seqwf.v2.storageAbsent')}</p>;
     if (!data.runs.length) return <p className="text-text-muted">{t('seqwf.runsEmpty')}</p>;
-    return <ul className="flex flex-col gap-3" aria-label={t('seqwf.tab.runs')}>{data.runs.map((link, i) => link.abi === '@1'
+    return <><ul className="flex flex-col gap-3" aria-label={t('seqwf.tab.runs')}>{data.runs.map((link, i) => link.abi === '@1'
       ? <HistoricalRunItem key={`${i}:${link.run.id}`} r={link.run} base={base} />
-      : <GenericRunItem key={`${i}:${link.id}`} r={link} base={base} />)}</ul>;
+      : <GenericRunItem key={`${i}:${link.id}`} r={link} base={base} />)}</ul>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={() => void q.refetch()}>{t('seqwf.page.refresh')}</Button>
+        {data.next_cursor && <Button size="sm" disabled={q.isFetching} onClick={q.nextPage}>{t('seqwf.page.next')}</Button>}
+      </div></>;
   }}</V2ReadState>;
 }
 
