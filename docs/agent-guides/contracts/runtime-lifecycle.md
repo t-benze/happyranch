@@ -352,8 +352,9 @@ native producer/thread/Pause/repository idle requirements. After P02 disconnecte
 automatic upgrades, P06 retires the remaining upgrade-only source census and
 A4-N owners table; the writer's repeated pre-COMMIT gate was retired in P04.
 These installation checks are no longer a startup prerequisite. Complete
-schema/Pause validation and typed inventory remain under their existing owners;
-shared native replay readers retain their current semantics, original custody
+compatibility schema/Pause validation and typed inventory remain under their
+existing owners; D38 eligible startup uses the distinct schema certificate while
+retaining local native/Pause checks. Shared native replay readers retain their current semantics, original custody
 and uncertainty. Retirement grants no native settlement, retry or transfer.
 
 > Moved verbatim from the repository-root `AGENTS.md` on 2026-10-30. Sections keep

@@ -8,7 +8,9 @@
 > fresh org creation uses exact structure, bounded positive empty owned data and
 > original native/version/cutover seed, identity, FK and physical checks, retaining
 > O_EXCL/inode proof. Existing DBs never use this fresh path. Global installation,
-> load, bootstrap and Founder cutover retain COMPLETE validation under STOP-1.
+> compatibility load, bootstrap and public Founder cutover retain COMPLETE
+> validation under STOP-1. D38 eligible startup uses the distinct
+> [schema certificate](../agent-guides/contracts/reusable-workflows.md#pr3-d38-light-attachment).
 > Original CAS/pins, native reservation/safety, authority, locks and budgets stay.
 > [Current reader contract](2026-11-09-sequential-history-reader-d2.md#settings-builtin-registration-and-fresh-creation--thr-404-group-6).
 
@@ -445,7 +447,8 @@ inserted. Target verification checks exact immutable row bytes, the precise
 write count, definition FK state and original authority/native ownership before
 COMMIT. This append-only operation does not rescan the entire unchanged retained
 history on a replenished ledger. Full selected-chain replay and every existing
-COMPLETE global load/install/bootstrap/cutover check remain; L32M, separate
+COMPLETE global install/bootstrap/public-cutover and compatibility-load checks
+remain; D38 eligible light attachment is the explicit exception. L32M, separate
 A/B/C2M, logical charges, the original five-second reader deadline, I1a/I1b physical checks and the <=10s all-org startup limit do
 not change. Whole production startup qualification remains A4's acceptance.
 
@@ -553,8 +556,8 @@ attempt namespace without reading or adopting a predecessor; old evidence never
 authorizes another attempt. Existing records, backups and dormant Coding v1
 seeds remain untouched.
 
-Current readiness uses the ordinary layout/status reader. Complete load
-validation, A1 original shared-fence custody and A2/direct-v2 creation retain
+Current readiness uses the ordinary layout/status reader. Complete compatibility
+load validation, D38 eligible schema-only attachment, A1 original shared-fence custody and A2/direct-v2 creation retain
 their existing owners and budgets. Historical routing and closed-reason tests
 do not claim coverage of current startup or grant repair/retry authority.
 

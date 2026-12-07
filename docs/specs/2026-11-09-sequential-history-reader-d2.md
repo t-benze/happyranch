@@ -116,7 +116,9 @@ bounded. Whole-org certification remains complete-history validation outside
 the runtime-write ~100ms target: `inspect_sequential_install` (both reads),
 `workflow_schema_load._complete_sequential`, bootstrap `_default_target`, and
 Founder cutover request enable/disable with `_advance`/`_read` and
-`recover_authorized` (EM STOP-1 ruling). `returned_run_ids` retains all-sequential
+`recover_authorized` (EM STOP-1 ruling). D38 now gives eligible unpublished load
+its distinct schema certificate; compatibility and public cutover remain complete.
+`returned_run_ids` retains all-sequential
 run replay and mixed cancellation retains its ten-core-table equality inventory.
 `WorkflowContinuation.tla` Active/Admit/CapacitySafe semantics are unchanged;
 no model update or capacity increase follows from this staged primitive.
@@ -206,7 +208,8 @@ native fence's enclosing mixed owner and legacy/tail retained-family readers sta
 on the ABSENCE-OR-COMPLETE certificate in group 7b;
 `drain_source_cancellations` reaches the scoped finish
 through its unchanged wrapper. Group A scopes original @2 source outer
-settlement below; STOP-1 global certification remains complete. No lock set/order, transaction, audit shape,
+settlement below; STOP-1 global certification remains complete outside D38
+eligible light attachment. No lock set/order, transaction, audit shape,
 budget, deadline or represented NeverLaunchedCancelClose/SequentialSettlement
 transition changes; no TLA+ edit or TLC execution follows from this wiring.
 
@@ -264,8 +267,10 @@ Only `initialize_fresh_org_database` replaces its final whole-history read with
 exact structure, bounded positive emptiness of each owned data table and exact
 version/cutover seeds plus their original validator. Native pristine-seed/identity,
 full FK and physical installation checks remain. O_EXCL and inode identity are
-required; existing DBs cannot enter this path. Global install/load/bootstrap and
-Founder cutover keep COMPLETE certification under STOP-1. No budget, deadline,
+required; existing DBs cannot enter this path. Global install/bootstrap, complete
+compatibility load and public Founder cutover keep COMPLETE certification under
+STOP-1. PR3 D38 explicitly permits schema-only eligible load, as defined in the
+[light-attachment contract](../agent-guides/contracts/reusable-workflows.md#pr3-d38-light-attachment). No budget, deadline,
 transaction, lock set/order or transition changes; no TLA+ change follows.
 
 

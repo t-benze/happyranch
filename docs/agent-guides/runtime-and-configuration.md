@@ -89,8 +89,9 @@ evaluate each singleton's whole-row shape/size once; sequential ownership uses
 equivalent specialized type gates before its exceptional-text scan in the same
 snapshot. Original payload withholding, logical charges, full FK/domain validation,
 32M ordinary SQL, separate A/B/C 2M and 5s deadline remain. These SQL reductions
-add no setup caller. Complete acceptance and sizing remain required for the load
-owner. See [the shared contract](contracts/reusable-workflows.md).
+add no setup caller. Complete acceptance and sizing remain required for the
+compatibility load owner; D38 eligible startup uses the
+[distinct schema certificate](contracts/reusable-workflows.md#pr3-d38-light-attachment). See [the shared contract](contracts/reusable-workflows.md).
 
 Ordinary Pause-unknown crash recovery (THR-350) is automatic only through the
 existing startup sweep or periodic reaper: positive dead-PID or exact
@@ -262,8 +263,8 @@ and the fresh-only callback retain complete target validation. Founder
 THR308seq348/353/354 permits explicit source reads later in the SAME unpublished
 `OrgState.load` to reuse a complete result only with unchanged coherent SQLite
 bookends: local `total_changes`, main AND TEMP schema cookies, `data_version`,
-connection/database and configuration identity. Every load's first validation
-is complete for parts 2–7, including the full `foreign_key_check`.
+connection/database and configuration identity. Every complete compatibility
+load's first validation is complete for parts 2–7, including the full `foreign_key_check`.
 Known settings seed/backfill, actual Pause journal UPDATEs and naming reservation
 audit writes invalidate reuse. Pause restore, including the sweep's repeated
 restore, keeps its existing transaction/recovery decisions but skips UPDATE when

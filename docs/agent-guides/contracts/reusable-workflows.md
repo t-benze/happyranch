@@ -1380,7 +1380,9 @@ order and budgets. Fresh creation checks the exact combined structure, bounded
 positive emptiness of every owned data table and exact version/cutover seeds,
 then retains native identity/FK and full physical installation checks. This path
 requires the original O_EXCL/inode proof; existing DBs never use it. Global
-load/install/bootstrap and Founder cutover retain COMPLETE certification (STOP-1).
+install/bootstrap, complete compatibility load and public Founder cutover retain
+COMPLETE certification (STOP-1). D38 explicitly permits schema-only eligible
+startup as described in [light attachment](#pr3-d38-light-attachment).
 See the [A2 contract](../../specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
 Existing-org storage bootstrap remains A4; source delivery grants no live setup.
 
