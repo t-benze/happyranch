@@ -12,6 +12,9 @@ and quoted values cannot supply keywords. Unbounded while paging and persistent
 self cursor advancement are flagged even when each page has LIMIT (#2034).
 A per-turn deadline does not bound the number of turns. Existing full-history
 validators are explicit debt, not proof of bounded startup (#2027).
+Loop bounds are conservative: literal range arguments, or a local while counter
+initialized immediately before the loop and advanced unconditionally at its end.
+Page-size/data predicates are not total bounds. Other loop shapes need review.
 """
 
 from __future__ import annotations
@@ -79,6 +82,67 @@ def indexes(root: Path) -> dict[str, set[str]]:
     return result
 
 
+def finite_loop(node: ast.AST, owner: ast.AST, module: ast.AST) -> bool:
+    """Recognize finite iteration shapes, never a positive number alone."""
+    if isinstance(node, ast.For):
+        call = node.iter
+        shadowed = any(
+            (isinstance(child, ast.Name) and child.id == "range" and isinstance(child.ctx, ast.Store))
+            or (isinstance(child, ast.arg) and child.arg == "range")
+            or (isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and child.name == "range")
+            or (isinstance(child, ast.alias) and (child.asname or child.name.split(".")[0]) in {"range", "*"})
+            or (isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and child.name == "range")
+            or (isinstance(child, ast.MatchMapping) and child.rest == "range")
+            for child in ast.walk(module))
+        return (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+                and call.func.id == "range" and not shadowed and not call.keywords
+                and 1 <= len(call.args) <= 3
+                and all(isinstance(arg, ast.Constant) and type(arg.value) is int for arg in call.args)
+                and (len(call.args) < 3 or call.args[2].value != 0))
+    if not isinstance(node, ast.While):
+        return False
+    test = node.test
+    if not (isinstance(test, ast.Compare) and isinstance(test.left, ast.Name)
+            and len(test.ops) == len(test.comparators) == 1
+            and isinstance(test.ops[0], (ast.Lt, ast.LtE))
+            and isinstance(test.comparators[0], ast.Constant)
+            and type(test.comparators[0].value) is int and test.comparators[0].value > 0):
+        return False
+    counter = test.left.id
+    if any(isinstance(child, (ast.Global, ast.Nonlocal)) and counter in child.names
+           for child in ast.walk(owner)):
+        return False
+    step = node.body[-1]
+    if not (isinstance(step, ast.AugAssign) and isinstance(step.target, ast.Name)
+            and step.target.id == counter and isinstance(step.op, ast.Add)
+            and isinstance(step.value, ast.Constant) and type(step.value.value) is int
+            and step.value.value > 0):
+        return False
+    # A continue can bypass the final increment; any other write can reset it.
+    if any(isinstance(child, ast.Continue) or (
+            isinstance(child, ast.Name) and child.id == counter
+            and isinstance(child.ctx, (ast.Store, ast.Del)) and child is not step.target)
+           or (isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and child.name == counter)
+           or (isinstance(child, ast.alias) and (child.asname or child.name.split(".")[0]) == counter)
+           or (isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and child.name == counter)
+           or (isinstance(child, ast.MatchMapping) and child.rest == counter)
+           for child in ast.walk(node)):
+        return False
+    # Only an immediate sibling initializer establishes the counter's starting
+    # value. Conditional/remote initializers and data-derived values are unknown.
+    for parent in ast.walk(owner):
+        for _, block in ast.iter_fields(parent):
+            if not isinstance(block, list):
+                continue
+            for previous, current in zip(block, block[1:]):
+                if current is node and isinstance(previous, ast.Assign):
+                    return (len(previous.targets) == 1 and isinstance(previous.targets[0], ast.Name)
+                            and previous.targets[0].id == counter
+                            and isinstance(previous.value, ast.Constant)
+                            and type(previous.value.value) is int and previous.value.value >= 0)
+    return False
+
+
 def check(root: Path, allowlist: dict[str, str]) -> list[str]:
     indexed = indexes(root)
     paths = sorted({p for pattern in SCOPES for p in root.glob(pattern)})
@@ -137,9 +201,8 @@ def check(root: Path, allowlist: dict[str, str]) -> list[str]:
                     and t.attr.endswith(("after", "cursor", "offset"))
                     for t in (n.targets if isinstance(n, ast.Assign) else [n.target]))
                     for n in ast.walk(self.owner))
-                unbounded_loop = any(isinstance(n, ast.While) and not (isinstance(n.test, ast.Compare) and any(
-                                         isinstance(v, ast.Constant) and type(v.value) is int and v.value > 0
-                                         for v in n.test.comparators))
+                unbounded_loop = any(isinstance(n, (ast.For, ast.AsyncFor, ast.While))
+                                     and not finite_loop(n, self.owner, tree)
                                      and any(child is node for child in ast.walk(n)) for n in ast.walk(self.owner))
                 if paging and (persistent or unbounded_loop):
                     emit("HISTORY003", "history paging has no total population bound; per-page LIMIT/deadline is insufficient")

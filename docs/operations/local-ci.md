@@ -2342,7 +2342,14 @@ The history script enumerates startup/recovery/cleanup/admission modules and
 history tables, reconstructs literal SQL, requires LIMIT plus a filter on a
 schema CREATE INDEX leading column or declared primary key, and flags unbounded
 paging across loops/turns even with per-page LIMIT. It does not run EXPLAIN,
-resolve dynamic table names or certify runtime budgets. Function-key JSON
+resolve dynamic table names or certify runtime budgets. A full-page predicate
+such as `while len(rows) == 1024` (or `>= 1024`) is not a total page bound.
+Finite loop shapes are an unshadowed `range` call with 1–3 integer literal
+arguments and nonzero step, or a local `while counter < N` / `<= N` with an
+immediately preceding nonnegative integer literal initializer and an unconditional
+final `counter += K` (`N` and `K` positive integer literals). Other counter writes,
+shared counters and `continue` prevent that exemption; other iteration shapes
+are conservatively reported. A nested unbounded loop still fails. Function-key JSON
 allowlists document existing debt, including #2034's history cursor and #2027's
 retained Coding discriminators; removing an entry exposes that debt. Their
 companions exercise the actual CLI with good/bad sources and schema changes;

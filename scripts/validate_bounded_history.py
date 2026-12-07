@@ -35,6 +35,49 @@ def main() -> None:
                   'CREATE INDEX idx_composite ON task_results(task_id,id);')
         write(root, "runtime/infrastructure/db/schema.py", "raise RuntimeError('schema must not execute')\nSCHEMA = " + repr(schema))
 
+        # TASK-20855 F1: each full page advances a local keyset cursor, but the
+        # page length says nothing about the total number of matching pages.
+        paging = ('def recover(conn):\n'
+                  '    after = 0\n'
+                  '    rows = [None] * 1024\n'
+                  '    while len(rows) == 1024:\n'
+                  '        rows = conn.execute("SELECT id FROM audit_log WHERE action=? AND id>? ORDER BY id LIMIT 1024", ("task_native_launch_boundary", after)).fetchall()\n'
+                  '        if rows:\n'
+                  '            after = rows[-1][0]\n')
+        write(root, path, paging)
+        expect(root, "page-size comparison (review F1)", 1, "probe_recovery.py:5", "HISTORY003")
+        for condition in ("len(rows) >= 1024", "len(rows) > 0", "len(rows) != 1", "rows", "remaining < 10"):
+            write(root, path, paging.replace("len(rows) == 1024", condition))
+            expect(root, f"data-dependent paging: {condition}", 1, "HISTORY003")
+        write(root, path, paging.replace("while len(rows) == 1024:", "for page in range(10):"))
+        expect(root, "finite page loop (review control)", 0)
+        write(root, path, paging.replace("while len(rows) == 1024:", "for page in rows:"))
+        expect(root, "data-dependent page iterator", 1, "HISTORY003")
+        write(root, path, paging.replace("def recover(conn):", "def recover(conn, range):")
+              .replace("while len(rows) == 1024:", "for page in range(10):"))
+        expect(root, "shadowed range is not a bound", 1, "HISTORY003")
+        counter = paging.replace("    while len(rows) == 1024:", "    pages = 0\n    while pages < 10:") + "        pages += 1\n"
+        write(root, path, counter)
+        expect(root, "finite explicit page counter", 0)
+        write(root, path, counter.replace("pages < 10", "pages <= 10"))
+        expect(root, "finite inclusive page counter", 0)
+        write(root, path, "def recover(conn):\n    while True:\n" +
+              "".join("    " + line + "\n" for line in counter.splitlines()[1:]))
+        expect(root, "finite counter inside unbounded outer loop", 1, "HISTORY003")
+        for label, source in (
+            ("counter without initialization", counter.replace("    pages = 0\n", "")),
+            ("data-derived counter", counter.replace("pages = 0", "pages = len(rows)")),
+            ("counter without increment", counter.replace("        pages += 1\n", "")),
+            ("nonprogressing counter", counter.replace("pages += 1", "pages += 0")),
+            ("reset counter", counter.replace("        pages += 1", "        pages = 0\n        pages += 1")),
+            ("pattern resets counter", counter.replace("        pages += 1", "        match rows:\n            case [pages]:\n                pass\n        pages += 1")),
+            ("continue bypasses increment", counter.replace("        pages += 1", "        if rows:\n            continue\n        pages += 1")),
+            ("conditional increment", counter.replace("        pages += 1", "        if rows:\n            pages += 1")),
+            ("shared counter", counter.replace("    after = 0", "    global pages\n    after = 0")),
+        ):
+            write(root, path, source)
+            expect(root, label, 1, "HISTORY003")
+
         def query(sql: str) -> None:
             write(root, path, "raise RuntimeError('source must not execute')\ndef recover(conn):\n    return conn.execute(" + repr(sql) + ")\n")
 
@@ -68,8 +111,6 @@ def main() -> None:
         expect(root, "unbounded paging loop", 1, "HISTORY003")
         write(root, path, "def recover(conn):\n    offset = 0\n    while rows:\n        rows = conn.execute('SELECT id FROM audit_log WHERE action=? LIMIT 10 OFFSET ?')\n        offset += 10\n")
         expect(root, "unbounded OFFSET paging", 1, "HISTORY003")
-        write(root, path, "def recover(conn):\n    after = 0\n    for page in range(10):\n        rows = conn.execute('SELECT id FROM audit_log WHERE action=? AND id>? LIMIT 10')\n        after = rows[-1][0]\n")
-        expect(root, "finite page loop", 0)
         query("SELECT payload FROM audit_log WHERE action=? LIMIT 100")
         write(root, "runtime/infrastructure/db/schema.py", "SCHEMA = 'CREATE TABLE audit_log (id INTEGER PRIMARY KEY, action TEXT);'")
         expect(root, "removed index is detected", 1, "HISTORY002")
