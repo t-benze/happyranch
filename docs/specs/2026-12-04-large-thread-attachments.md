@@ -430,8 +430,10 @@ being deleted. A2 drains the writer and references, unlinks every owned name,
 releases the old allocation, then publishes a replacement allocation; an
 unreleased inode collision refuses materialization even after unlink.
 
-Unconfigured legacy `reserve(..., protocol=False)` still never refuses or waits
-for a scan, DB or filesystem fence. Its `CapacityResult.custody` is an explicit
+Unconfigured legacy `reserve(..., protocol=False)` applies only to files up to
+10,485,760 bytes (10 MiB); larger requests refuse with `capacity_unconfigured`.
+Within that bound it still never refuses or waits for a scan, DB or filesystem
+fence. Its `CapacityResult.custody` is an explicit
 `LegacyWriterCustody` with `recorded: bool` and `close() -> None`. P5 must retain
 it across the existing write and publication, drain any cancelled worker, then
 close in finally. A nonblocking shared kernel lock on the persistent per-org

@@ -548,6 +548,50 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                                         service.configuration, protocol=False)
         self.assertTrue(result.enforced)
 
+    async def test_configured_off_legacy_http_and_periodic_accounting(self) -> None:
+        from base64 import urlsafe_b64encode
+        from runtime.models import ThreadRecord
+
+        v = self.venue
+        off = {**CONFIG, "large_thread_uploads_enabled": False}
+        OrgPaths(v.runtime.orgs_dir / "alpha").org_config_path.write_text(yaml.safe_dump(off))
+        seed(v.runtime, "beta", off)
+        await v.start()
+        alpha, beta = await v.idle(), await v.idle("beta")
+        for org in (alpha, beta):
+            org.db.insert_thread(ThreadRecord(id="THR-1", subject="Synthetic off-switch upload"))
+        for slug, data in (("alpha", b"synthetic-small"), ("beta", b"other!!")):
+            response = await v.client.post(f"/api/v1/orgs/{slug}/threads/THR-1/attachments?agent=founder",
+                files={"file": ("small.txt", data, "text/plain")})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["size_bytes"], len(data))
+        service = alpha.thread_file_uploads
+        self.assertEqual(service.capacity.usage(service.configuration).used_bytes, 15)
+        other = beta.thread_file_uploads
+        self.assertEqual(other.capacity.usage(other.configuration).used_bytes, 7)
+
+        # A later pass must census new on-disk bytes even with Begin disabled.
+        # Drive the existing timer callback, never prime the capacity fixture.
+        (alpha.root / "threads" / "later-accounted.txt").write_bytes(b"xx")
+        life = alpha._thread_file_lifecycle
+        life.timer.cancel()
+        life._due()
+        await v.idle()
+        self.assertEqual(service.capacity.usage(service.configuration).used_bytes, 17)
+        self.assertEqual(other.capacity.usage(other.configuration).used_bytes, 7)
+        self.assertIsNotNone(life.timer)
+        self.assertFalse(service.configuration.large_thread_uploads_enabled)
+
+        proof = {"version": 1, "proof": {"kind": "founder"}}
+        encoded = urlsafe_b64encode(json.dumps(proof).encode()).decode().rstrip("=")
+        response = await v.client.put(f"/api/v1/orgs/alpha/thread-file-operations/{uuid4()}",
+            headers={"X-HappyRanch-File-Proof": encoded}, json={**proof,
+                "destination": {"kind": "thread", "draft_id": str(uuid4()), "thread_id": "THR-1"},
+                "display_name": "large.bin", "content_type": None, "size_bytes": 10_485_761})
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "large_uploads_disabled")
+        self.assertEqual(alpha.db.execute("SELECT count(*) FROM thread_file_operations_v1").fetchone()[0], 0)
+
     async def test_unreadable_upload_config_keeps_existing_org_loadable(self) -> None:
         v = self.venue
         await v.start()
