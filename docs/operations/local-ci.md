@@ -1,3 +1,5 @@
+# Local CI
+
 D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
 `--s7a=start_preflight` (eight independent prospective meters and exact replay),
 `--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`
@@ -6,9 +8,15 @@ selectors (eligible widths1..8, every member cancelled independently), and
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`.
 `--pr2-classic` retains compatibility negatives in the same keepers. All original
 per-run/payload/native-journal bounds and constants remain; these are focused
-selectors, not an added per-PR suite.
-
-# Local CI
+selectors, not an added per-PR suite. `--s7a=write_headroom` checks four actual
+admitted OWN meters; `--pr2-baseline=cap` keeps the classic fourth-run refusal
+and now continues eligible admission; `--pr2-run=acceptance-unfinished` asserts
+flat TOTAL cost (all nested meters) at1/2/3/8 unfinished.
+`--pr2-layout=plans` retains headroom index/cursor proof and forbids eligible H
+acquisition. `--s6b=history_limits` retains every raw compatibility/sticky-ledger
+check and adds real eligible OWN application. With no supplied history fixture,
+that focused selector backs up its private admission fixture; caller-supplied
+`WORKFLOW_HISTORY_DAMAGE` files are still used unchanged.
 
 ## PR3 logical audit (TASK-20800, D37 staged)
 

@@ -6450,7 +6450,29 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             ledger_cases()
         elif case == 'history_limits':
             from scripts.workflow_history_growth_cases import caller_limit_cases
-            caller_limit_cases()
+            if 'WORKFLOW_HISTORY_DAMAGE' in os.environ:
+                caller_limit_cases()  # Keep caller-supplied historical fixtures unchanged.
+            else:
+                # D33 cap removal: this focused keeper can use a real private
+                # admission backup; it needs no historical-volume generator.
+                with s5fixture() as f:
+                    export = Path(_schema_home.name) / 'd33-history-limits.db'
+                    with sqlite3.connect(export) as dest:
+                        f.conn.backup(dest)
+                    with patch.dict(os.environ, WORKFLOW_HISTORY_DAMAGE=str(export)):
+                        caller_limit_cases()
+            if not pr2_classic:
+                from runtime.workflows.sequential_control import validate_control_write
+                from runtime.workflows import sequential_task_history as selected_owner
+                with s5fixture() as f:
+                    s5release(f)
+                    s6badditional(f, count=2)
+                    with s5reopen(f) as conn, patch.object(selected_owner, 'read_cancellation_headroom',
+                            side_effect=AssertionError('D33 cap removal: eligible history limit selected org H')):
+                        validate_control_write(conn, org_slug='scratch', deadline=time.monotonic()+5,
+                            reserve_cancellation=True, run_ids=frozenset(ids.run_id for ids in f.batch_ids))
+                    assert len(f.batch_ids) == 4
+                    print('PASS D33 cap removal history_limits four real admitted OWN reservations', flush=True)
         elif case == 'history_damage':
             from scripts.workflow_history_growth_cases import damage_cases
             damage_cases()
@@ -11310,8 +11332,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         consumed_before = selected.budget.consumed
                         _reserve_generic_cancellation(scalar, selected.budget)
                         assert selected.budget.consumed > consumed_before + 48*1048576, 'H replaced charged C ledger'
-                        # Hypothetical additions use the original reservation
-                        # seam, exactly as continuation preflight does today.
+                        # Compatibility primitive: summed H and long-identity
+                        # refusals remain unchanged under D33 cap removal.
                         for count, consumed, long_identity, refuses in (
                                 (3,0,False,False), (4,0,False,True),
                                 (3,16*1048576,False,True), (3,0,True,True)):
@@ -11329,6 +11351,34 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 assert not refuses, ('H accepted exhausted headroom', count, consumed, long_identity)
                                 assert ledger.accepted_rows == 32*count and ledger.sql_steps == 65536*count
                             print('PASS S7a write_headroom boundary', count, consumed, long_identity, flush=True)
+                if not pr2_classic:
+                    with s5fixture() as f:
+                        s5release(f)
+                        s6badditional(f, count=2)
+                        assert len(f.batch_ids) == 4
+                        from runtime.workflows import sequential_task_history as selected_owner
+                        from runtime.workflows.sequential_control import validate_control_write
+                        calls = []
+                        reserve = _reserve_generic_cancellation
+                        def single_reserve(data, ledger):
+                            calls.append((tuple(row['id'] for row in data['workflow_seq_runs']), ledger))
+                            return reserve(data, ledger)
+                        with s5reopen(f) as conn, patch.object(selected_owner, 'read_cancellation_headroom',
+                                side_effect=AssertionError('D33 cap removal: eligible org H selected')), patch.object(
+                                sequential_history, '_reserve_generic_cancellation', single_reserve):
+                            validate_control_write(conn, org_slug='scratch', deadline=time.monotonic()+5,
+                                reserve_cancellation=True, run_ids=frozenset(ids.run_id for ids in f.batch_ids))
+                        assert {ids for ids, _ in calls} == {(ids.run_id,) for ids in f.batch_ids}, 'D33 cap removal: unrelated/missing reserve'
+                        assert len({id(ledger) for _, ledger in calls}) == 4, 'D33 cap removal: meters combined'
+                        calls.clear()
+                        addressed = frozenset(ids.run_id for ids in f.batch_ids[::2])
+                        with s5reopen(f) as conn, patch.object(selected_owner, 'read_cancellation_headroom',
+                                side_effect=AssertionError('D33 cap removal: unrelated org H selected')), patch.object(
+                                sequential_history, '_reserve_generic_cancellation', single_reserve):
+                            validate_control_write(conn, org_slug='scratch', deadline=time.monotonic()+5,
+                                reserve_cancellation=True, run_ids=addressed)
+                        assert {ids for ids, _ in calls} == {(key,) for key in addressed}, 'D33 cap removal: unrelated run reserved'
+                        assert len({id(ledger) for _, ledger in calls}) == len(addressed)
                 # Real cancellation fence remains in the scalar domain. Its
                 # original result actor stays live in the single-run fixture.
                 with s4fixture() as f:
@@ -11344,6 +11394,17 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         before = ledger.consumed
                         _reserve_generic_cancellation(scalar, ledger)
                         assert ledger.consumed > before + 16*1048576
+                    if not pr2_classic:
+                        # D33 cap removal: cancelling OWN is still authenticated,
+                        # but proof/finish work must never request growth room.
+                        from runtime.workflows import sequential_task_history as selected_owner
+                        from runtime.workflows.sequential_control import validate_control_write
+                        with s5reopen(f) as conn, patch.object(selected_owner, 'read_cancellation_headroom',
+                                side_effect=AssertionError('D33 cap removal: cancelling org H selected')), patch.object(
+                                sequential_history, '_reserve_generic_cancellation',
+                                side_effect=AssertionError('D33 cap removal: cancelling growth reserve')):
+                            validate_control_write(conn, org_slug='scratch', deadline=time.monotonic()+5,
+                                reserve_cancellation=True, run_ids=frozenset((f.ids.run_id,)))
                     damage(f, 'workflow_seq_visits', 'UPDATE workflow_seq_visits SET selected=0 WHERE id=?', (f.ids.visit_id,))
                     with s5reopen(f) as conn:
                         ledger = _ReadBudget(deadline=time.monotonic()+5)

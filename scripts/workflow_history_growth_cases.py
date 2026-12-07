@@ -363,8 +363,8 @@ def caller_limit_cases():
         except ValueError as exc: assert dimension(exc) == 'sql'
         else: raise AssertionError('SQL-exhausted ledger became reusable')
         print('PASS unchanged SQL cap and sticky interrupted ledger', flush=True)
-    # Runtime admission still admits at most the original nominal three, and
-    # each unfinished run retains its original cancellation reservation.
+    # Compatibility summed-H primitive retains all four original ledgers.
+    # D33 cap removal applies these same unchanged constants per eligible OWN read.
     for count in range(5):
         budget = _ReadBudget()
         runs = [dict(engine_version=2, state='running', id='run-' + str(n), source_task_id='source-' + str(n),

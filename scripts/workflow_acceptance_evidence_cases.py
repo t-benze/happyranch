@@ -37,10 +37,13 @@ def _headroom_cost() -> Iterator[dict[str, int]]:
     from runtime.workflows import sequential_history as history
     from runtime.workflows import sequential_task_history as selected
     totals = dict.fromkeys(_COUNTERS, 0)
+    totals['org_acquisitions'] = 0
 
     def observed(function: Any, *args: Any, **kwargs: Any) -> Any:
         budget = kwargs['budget'] if 'budget' in kwargs else args[1]
         before = {key: getattr(budget, key) for key in _COUNTERS}
+        if function is acquire:
+            totals['org_acquisitions'] += 1
         try:
             return function(*args, **kwargs)
         finally:
@@ -58,7 +61,7 @@ def _unfinished(ns: dict[str, Any]) -> None:
     from scripts.workflow_run_baseline import _batch, _measure, _operations, _source
     records = []
     for operation in _OPERATIONS:
-        for width in (1, 2, 3):
+        for width in ((1, 2, 3) if ns['pr2_classic'] else (1, 2, 3, 8)):
             with ns['s5fixture'](admitted=False, recoveries=2) as f:
                 _anchor(f)
                 target = f.source.id
@@ -66,7 +69,7 @@ def _unfinished(ns: dict[str, Any]) -> None:
                     _source(f, 'acceptance-foreign-source-%02d' % index)
                     _batch(ns, f, 'foreign-%02d' % index)
                 _source(f, target)
-                # A Start's resulting width is1/2/3, not an unadmitted fourth.
+                # D33 cap removal: eligible samples include eight admitted runs.
                 if operation != 'start':
                     _batch(ns, f, 'target-000')
                 name, prepare, call = next(row for row in _operations(ns, f) if row[0] == operation)
@@ -74,18 +77,25 @@ def _unfinished(ns: dict[str, Any]) -> None:
                 with _headroom_cost() as headroom:
                     record = _measure('unfinished_org_runs', width, name, call)
                 assert record['status'] == 'returned', record
+                if not ns['pr2_classic']:
+                    assert headroom['org_acquisitions'] == 0, 'D33 cap removal: eligible operation acquired org H'
                 remainder = {key: record['totals'][key] - headroom[key] for key in _COUNTERS}
                 assert all(value >= 0 for value in remainder.values()), (record, headroom)
                 record.update(headroom=dict(headroom), non_headroom=remainder)
                 records.append(record)
                 print('UNFINISHED_COST', json.dumps(dict(width=width, operation=name,
                     totals=record['totals'], headroom=headroom, non_headroom=remainder), sort_keys=True), flush=True)
-    _flat(records, field='non_headroom')
-    for operation in _OPERATIONS:
-        group = [row for row in records if row['operation'] == operation]
-        h = [row['headroom']['consumed'] for row in group]
-        assert h == [0, 0, 0] or h[0] < h[1] < h[2], (operation, h)
-    print('PASS acceptance1 six operations at1/2/3 unfinished; only unchanged H grows', flush=True)
+    if ns['pr2_classic']:
+        _flat(records, field='non_headroom')
+        for operation in _OPERATIONS:
+            group = [row for row in records if row['operation'] == operation]
+            h = [row['headroom']['consumed'] for row in group]
+            assert h == [0, 0, 0] or h[0] < h[1] < h[2], (operation, h)
+    else:
+        # D33 cap removal: TOTAL cost, including every nested meter/reserve.
+        _flat(records)
+        assert all(row['headroom']['org_acquisitions'] == 0 for row in records), 'D33 cap removal: eligible org H acquired'
+    print('PASS acceptance1 D33 cap removal; total eligible cost flat, compatibility H grows', flush=True)
 
 
 def _ordinary(ns: dict[str, Any]) -> None:

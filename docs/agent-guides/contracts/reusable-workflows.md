@@ -1094,6 +1094,10 @@ operational families) keeps the unchanged summed H path and cap. Its scalar read
 still includes cancelling identities and validates their active selected visit.
 `workflow_seq_headroom_runs` remains installed; eligible writers never select org H.
 No meter, parser, run, reservation or read_cancellation_headroom constant changes.
+Focused keepers retain compatibility raw H and index/cursor behavior, while
+eligible write checks forbid org-H acquisition and assert a distinct meter per
+addressed run. Acceptance cost compares the TOTAL of all nested meters as
+unrelated unfinished runs grow; no H subtraction hides growth.
 Every registered definition row is charged on each complete read: parsing
 reserves 48 times its byte size plus 512 bytes, then charges the decoded copy.
 The staged S8a Coding v3 row therefore reduces remaining history capacity by
