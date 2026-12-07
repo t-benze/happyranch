@@ -2173,7 +2173,7 @@ class Browser:
         return self._native(read, end)
 
     def knowledge_artifact(self, name: str, thread: str) -> dict:
-        """Download a shared artifact from its shipping thread attachment control."""
+        """Open a shared artifact's viewer and explicitly download its bytes."""
         from playwright.async_api import Page as AsyncPage
         c = self.controller
         end = min(c.effective_end(), time.monotonic() + self.page_timeout)
@@ -2194,8 +2194,12 @@ class Browser:
             size = await attachment.locator("span").nth(1).inner_text()
             await page.screenshot(path=str(c.root / "raw/j1-thread-artifact.png"), full_page=True,
                                   timeout=c.remaining(5)*1000)
+            await attachment.click(timeout=c.remaining(5)*1000)
+            viewer = page.get_by_role("dialog", name=f"Attachment preview: {name}", exact=True)
+            await viewer.wait_for(state="visible", timeout=c.remaining(5)*1000)
+            require(await viewer.count() == 1, "J1 one exact attachment viewer")
             async with page.expect_download(timeout=c.remaining(10)*1000) as event:
-                await attachment.click(timeout=c.remaining(5)*1000)
+                await viewer.get_by_role("button", name="Download", exact=True).click(timeout=c.remaining(5)*1000)
             download = await event.value
             target = c.root / "raw/j1-download.txt"
             await download.save_as(target)

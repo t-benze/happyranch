@@ -2176,7 +2176,7 @@ def validate_e05(row: dict, observations: dict, directory: Path) -> None:
         expected_bubbles = [m for m in body['messages'] if m['kind'] == 'message']
         check(len(view['rendered_messages']) == len(expected_bubbles), 'R2 exact rendered message bubble count')
         for rendered, message in zip(view['rendered_messages'], expected_bubbles):
-            check(rendered['visible'] is True and f"#{message['seq']} · " in rendered['header']
+            check(rendered['visible'] is True and f"#{message['seq']}" in rendered['header'].split()
                   and message['speaker'] in rendered['header']
                   and ' '.join(rendered['body'].split()) == ' '.join(message['body_markdown'].split()),
                   'R2 each literal reply/opening belongs to its own rendered sequence bubble')

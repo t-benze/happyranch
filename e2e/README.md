@@ -336,9 +336,11 @@ independent literals. The browser opens the real KB drawer and checks its full
 paragraphs. The retired `/orgs/alpha/artifacts` URL must redirect to Threads,
 with no Artifacts sidebar link. A founder-only synthetic thread references the
 uploaded shared artifact through the public compose API without waking an agent.
-Its rendered attachment button must show the exact name and size, and emit a
-Playwright download with the exact filename and byte-identical content while
-retaining the thread URL. The public message attachment is independently checked;
+Its rendered attachment button must show the exact name and size, and open the
+uniquely named attachment viewer. The viewer's explicit Download button must emit
+a Playwright download with the exact filename and byte-identical content while
+retaining the thread URL, within the original operation deadline. The public
+message attachment is independently checked;
 API modification metadata remains covered by `J1.api-content`. The browser saves
 `raw/j1-thread-artifact.png` showing the nav and attachment. Metadata alone is
 insufficient. THR-392 removes only the standalone browsing page; the seven J1
@@ -2511,6 +2513,8 @@ These counts are source expectations, not observations.
 
 E05's exact dispatched/completed system descriptions include their accessible
 `system event:` prefix as well as the linked task ID and full completion summary.
+Each ordinary message bubble must contain its exact `#seq` token, speaker and
+literal body; the sequence label does not require punctuation between flex items.
 
 | Case / variant | Contract and literal oracle | Credible regression (unexecuted) | Nearest coverage and distinct gap | Production-only seam |
 | --- | --- | --- | --- | --- |
