@@ -793,6 +793,80 @@ class RuntimeHealthTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any('cleared episode=host_admission:' in r.getMessage() for r in logs.records))
             self.assertTrue(any('cleared episode=org_admission:' in r.getMessage() for r in logs.records))
 
+    async def test_live_notices_excluded_from_metrics_persistence(self) -> None:
+        import json
+        from datetime import datetime, timezone
+        import httpx
+        from fastapi import FastAPI
+        from runtime.daemon import metrics_history, metrics_store, runtime_health as health
+        from runtime.daemon.routes.health import router as health_router
+        from runtime.daemon.routes.metrics import router as metrics_router
+
+        state = self.state()
+        cause = 'synthetic-held-cause-' + 'x' * 179  # Exactly 200 characters.
+        state.broken_orgs = {f'org-{i:036d}': cause for i in range(64)}
+        clock = [0.0]
+        monitor = health.RuntimeHealthMonitor(boot_origin=0)
+        monitor.bind(state)
+        with patch.object(health, 'time', SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(health.logger, 'warning'):
+            monitor.sample()
+            clock[0] = 60.1
+            monitor.serving()
+            monitor.sample()
+
+        app = FastAPI()
+        app.state.daemon = state
+        app.include_router(health_router, prefix='/api/v1')
+        app.include_router(metrics_router, prefix='/api/v1')
+        with patch('runtime.daemon.paths.read_token', return_value='synthetic-health-token'):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                        base_url='http://synthetic') as client:
+                response = await client.get('/api/v1/health')
+                self.assertEqual(response.status_code, 200)
+                public = response.json()['host_sessions']['stability_notices']
+                self.assertEqual(public['by_kind']['org_admission'], 64)
+                self.assertNotIn(cause, response.text)
+                self.assertNotIn('notices', public)
+                self.assertEqual((await client.get('/api/v1/metrics')).status_code, 401)
+                response = await client.get('/api/v1/metrics',
+                    headers={'Authorization': 'Bearer synthetic-health-token'})
+                self.assertEqual(response.status_code, 200)
+                live = response.json()['host_sessions']['stability_notices']
+                self.assertEqual(live['by_kind']['org_admission'], 64)
+                self.assertEqual(live['active_count'], public['active_count'])
+                self.assertEqual(len(live['notices']), 64)
+                self.assertTrue(any(n.get('cause') == cause for n in live['notices']))
+
+        # Exercise the actual scheduler/startup writer and its real SQLite store.
+        state._metrics_serving = True
+        state._last_metrics_snapshot_at = float('-inf')
+        now = datetime.now(timezone.utc)
+        with patch.object(state.metrics_store, 'append_snapshot',
+                          wraps=state.metrics_store.append_snapshot) as append:
+            metrics_store.maybe_persist_metrics_snapshot(state, now)
+        self.assertFalse(state.metrics_registry.persist_failed)
+        self.assertEqual(state.metrics_store.row_count(), 1)
+        original = append.call_args.args[1]
+        self.assertEqual(original['host_sessions']['stability_notices']['by_kind']['org_admission'], 64)
+        live_bytes = len(json.dumps(original, separators=(',', ':')).encode())
+        self.assertGreater(live_bytes, metrics_history.MAX_SNAPSHOT_BYTES)
+        saved = state.metrics_store.query(limit=1)[0]['snapshot_json']
+        self.assertNotIn('stability_notices', json.loads(saved)['host_sessions'])
+        self.assertNotIn('stability_notices', saved)
+        self.assertNotIn(cause, saved)
+        self.assertLessEqual(len(saved.encode()), 16384)
+        # Removing only the new live field must yield byte-identical history.
+        baseline = dict(original, host_sessions=dict(original['host_sessions']))
+        baseline['host_sessions'].pop('stability_notices')
+        state.metrics_store.append_snapshot(now.isoformat(), baseline)
+        rows = state.metrics_store.query(limit=2)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['snapshot_json'] == saved for row in rows))
+        self.assertEqual(monitor.snapshot()['by_kind']['org_admission'], 64)
+        print(f'64 held orgs: live={live_bytes} bytes, persisted={len(saved.encode())} bytes; '
+              'notice-free baseline byte-identical')
+
     async def test_boot_notice_conditions_and_healthy_resolution(self) -> None:
         from runtime.daemon import runtime_health as health
         for condition in ('held', 'attachment', 'host', 'incomplete', 'slow', 'healthy'):

@@ -4585,7 +4585,10 @@ counts by kind and observer stop status. Authenticated metrics expose at most 64
 active notice details, plus the complete count and truncation flag. One resolved
 summary per fixed notice kind remains readable after recovery (public summaries
 contain only duration and monotonic resolution time). Notices are in memory
-and reset on restart; no schema or durable inbox write is needed.
+and reset on restart. Metrics persistence strips the entire `stability_notices`
+block before serialization and the existing 16 KiB size check, so neither active
+notices nor resolved summaries enter metrics history. Live health and authenticated
+metrics retain the block; no schema or durable inbox write is needed.
 During a loop freeze HTTP cannot respond: the independent WARNING arrives
 during the freeze, while its resolved health summary can be read once the loop runs.
 Shutdown stops observation before intentional admission closure.
