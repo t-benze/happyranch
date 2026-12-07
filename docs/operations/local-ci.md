@@ -6283,3 +6283,15 @@ late prior-org response rejection. API fixtures are synthetic; schema cases own
 authentication/persistence. No live daemon/org, new test venue, dependency or CI
 trigger. Founder msg598/msg605: changed-area selectors/direct callers and both
 hosted lints only; no accumulated/full-schema/100k/per-PR QA campaign.
+
+PR3 D35 continuation uses the existing private schema/ASGI venue:
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=source_continuation`.
+It covers current SID/CLI audience, unchanged Founder-only task list, no-write
+traces, empty-page unfinished truth, addressed membership damage and the actual
+packaged CLI transport's bounded strict response parsing. Existing
+`--pr2-run=source-pages` keeps its notification/delivery/consumption assertions
+and adds all delivered members plus the 32/33 background-header boundary. The
+33-header input changes only displayed projections of real finished rows in a
+private backed-up fixture; it does not claim 33 starts passed the retained cap.
+`--pr2-run=source-unfinished` measures actual ledgers for the independent indexed
+fact at 1/2/3 admitted live and 1/2/40 finished runs.

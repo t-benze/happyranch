@@ -100,6 +100,13 @@ def register(sub: argparse._SubParsersAction) -> None:
     compose.add_argument('--from-file', required=True)
     compose.add_argument('--json', action='store_true', required=True)
     compose.set_defaults(func=cmd_workflow_sequential_start_compose)
+    from cli.commands.workflow_sequential_source import cmd_source_runs
+    source = sequential_sub.add_parser('source-runs', help='Read one page of your current source unfinished-run headers')
+    source.add_argument('--org', required=True)
+    source.add_argument('--session-id', required=True)
+    source.add_argument('--cursor')
+    source.add_argument('--json', action='store_true', required=True)
+    source.set_defaults(func=cmd_source_runs)
     cutover = workflow_sub.add_parser("cutover", help="Request and inspect workflow cutover")
     cutover_sub = cutover.add_subparsers(dest="cutover_command", required=True)
     for form in ("show", "request", "downgrade-preflight"):

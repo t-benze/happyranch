@@ -6681,3 +6681,15 @@ or broken drawer; obsolete org/scope parameters are discarded. Health keeps
 its selected history window. Bilingual/accessibility, source identity and
 investigation-link requirements still apply to every link that remains
 (Product Lead THR-408 seq62).
+
+D35 adds the read-only `happyranch workflows sequential source-runs --org ORG
+--session-id SID [--cursor CURSOR] --json` beside start-compose. Its closed
+`workflow-sequential-source-runs@2` response contains source identity, independent
+`has_unfinished`, up to 32 unfinished-run headers and nullable `next_cursor`.
+Each continuation revalidates exactly start-context/v2's current own ordinary
+executable team-manager SID/CLI audience, native ancestry/Pause, binding lease
+and current authority. It accepts no bearer/browser/recovery/foreign audience
+and writes nothing. The CLI performs one bounded GET without Founder
+credentials and strictly parses the separate response. StartContextV2 and the
+composer parser are untouched. Cursors bind org/source/version/kind; an empty
+page with `has_unfinished=true` never authorizes done.

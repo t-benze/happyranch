@@ -3778,7 +3778,14 @@ current-result receipt retains its exact page/consumed-set proof.
 Clause(c), explicitly changed text: consumed finished source runs are no longer
 replayed or listed by readiness, prompt, done/control/wait. They belong to the
 audit. The prompt still names every run whose notification it delivers, even
-if that run has finished; it lists unfinished runs too. Historical source
+if that run has finished. D35 adds at most one page of 32 unfinished-run headers
+in immutable insertion order (source partial-index rowid order), with a 33rd-key
+lookahead. Background members carry headers; delivered members retain counters,
+limits and advisory controls on independent finite read ledgers sharing the
+original prompt deadline. Delivery/consumption order, cursor and redelivery are
+unchanged. A truthful `more unfinished runs exist` marker supplies an own-source
+continuation when a 33rd header exists. Every explicitly addressed run is
+authenticated by key even outside the displayed page. Historical source
 session receipts outside the addressed page/result are no longer a source
 question's veto (clause(b)); current-page/current-result custody remains strict.
 Classic, engine-1 and retained paths keep complete source validation.
@@ -3813,8 +3820,9 @@ D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
 done, control/wait observation or original source-outer publication. The run's
 own next write still replays it and refuses; the control writer replays once
 before commit and rolls the entire transaction back on refusal. Source identity,
-wait set, membership and page custody still refuse damage. The prompt names each unfinished run as one small row; cost is linear
-in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
+wait set, membership and page custody still refuse damage. D35 bounds the
+background prompt list to one page, plus every delivered member, including
+Finished members. A page is never a completion certificate. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
 source-outer publication now validates only its original proof and membership.
 
@@ -3873,3 +3881,24 @@ owner. The three-genuine-receipt rendering hold is unchanged. Saved pristine
 holds replay through the same native-absence check and can cancel immediately.
 API/OpenAPI GenericHoldView, CLI's machine cause, Web type and bilingual banner
 all carry the same cause.
+
+### Own-current-source header continuation (D35)
+
+The Founder-only D34 task-linked route cannot be read with an agent SID. The
+separate `GET /workflows/sequential/source-runs?session_id=SID[&cursor=CURSOR]`
+therefore uses exactly start-context/v2's own current ordinary executable
+team-manager SID/CLI audience, binding lease, native ancestry/Pause checks and
+current authority revalidation, including a final recheck. Bearer, browser,
+foreign, ended and recovery sessions have no audience. It performs no writes.
+`StartContextV2` and its strict composer parser are unchanged.
+
+`happyranch workflows sequential source-runs --org ORG --session-id SID --json`
+reads page 1; pass the returned `--cursor CURSOR` for the next page. The closed
+`workflow-sequential-source-runs@2` response contains org/source identity,
+`has_unfinished`, at most 32 headers and nullable `next_cursor`. The opaque
+canonical base64url cursor is version 1, kind `source`, bound to org and source,
+with a positive insertion-rowid continuation. It is only a selector, never
+authority. Each page is a fresh snapshot; refresh starts from page 1. An empty
+last page can still have `has_unfinished=true`, so done remains blocked.
+Compatibility selects its original complete source validation before slicing
+headers; it retains its old history cost and prompt behavior.

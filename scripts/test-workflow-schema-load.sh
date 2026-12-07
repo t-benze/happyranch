@@ -94,7 +94,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
     assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
     sys.argv[1:] = ['--assignments']
-START2_CASES = ('staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
+START2_CASES = ('source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
 start2_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
@@ -122,8 +122,12 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s8a='):
 PR3_VIEW_CASES = ('views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
     view = sys.argv[1].split('=', 1)[1]
-    assert view in ('views', *PR3_VIEW_CASES)
-    sys.argv[1] = '--s7a=' + view
+    assert view in ('views', 'source_continuation', *PR3_VIEW_CASES)
+    if view == 'source_continuation':
+        start2_case = view
+        sys.argv[1:] = ['--assignments']
+    else:
+        sys.argv[1] = '--s7a=' + view
 S7A_CASES = (*PR3_VIEW_CASES, 'plural_links', 'held_cause', 'history_label', 'unavailable',
     'task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
     'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
@@ -5461,8 +5465,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     from runtime.orchestrator.task_terminal_readers import workflow_dependency_state
                     original_headers = questions.pending_runs
                     def headers(*args, **kwargs):
-                        runs, pending = original_headers(*args, **kwargs)
-                        return ([] if empty_headers else runs), pending
+                        observed = original_headers(*args, **kwargs)
+                        return ([], *observed[1:]) if empty_headers else observed
                     with patch.object(questions, 'pending_runs', headers):
                         assert workflow_dependency_state(f.db, f.source.id) == 'waiting'
                         before = s5snap(f)
@@ -8129,6 +8133,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         state.metrics_store.close();state.direct_connect_authority_store.close()
 
     async def start2_cases(case):
+        if case == 'source_continuation':
+            from scripts.workflow_source_page_cases import source_page_cases
+            await source_page_cases(globals())
+            return
         if case == 'ordinary_pause_history':
             from runtime.infrastructure.task_pause_controls import decode_journal
             async with dr_fixture() as f:

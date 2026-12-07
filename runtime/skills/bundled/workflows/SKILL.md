@@ -182,6 +182,22 @@ initiator prompt: run IDs, state, CAS, Held event, counters, limits and offered
 controls. A run return **never completes the source task or releases its ordinary
 parent**. Decide the next action for the original goal.
 
+The stored notification page, its ordering, 32-notification consumption cursor
+and redelivery stay unchanged. Every delivered member is named. On the eligible
+layout the background context includes at most 32 unfinished-run headers. If
+`more unfinished runs exist` appears, follow its supplied read-only continuation:
+
+```bash
+happyranch workflows sequential source-runs --org ORG --session-id SID --cursor CURSOR --json
+```
+
+Omit `--cursor` to refresh from page 1. Follow `next_cursor` until null; each page
+is a fresh snapshot of your own current source and gives `has_unfinished`
+independently of the displayed page. An empty page does not permit done while
+that fact is true. This uses the same own-current-task SID/CLI audience as
+start-context, with no Founder bearer or new grant. Compatibility retains its
+complete source validation and previous prompt behavior.
+
 Use a closed `workflow_control` decision, not a separate control CLI or invented
 POST. Example for an actually Held, positively settled stopped step (replace
 synthetic values with the observed context):

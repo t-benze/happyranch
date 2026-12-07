@@ -850,6 +850,7 @@ def _source_pages(ns: dict[str, Any]) -> None:
         for count in range(32):
             _batch(ns, f, 'page-history-%04d' % count)
             _finish(ns, f)
+        live = _batch(ns, f, 'page-live-extra')
         sid = 'source-page-32'
         ns['s5newsession'](f, sid)
         page = ns['s5page'](f, sid, write=True)
@@ -857,6 +858,8 @@ def _source_pages(ns: dict[str, Any]) -> None:
         assert keys == sorted(keys) and len(keys) == 32
         assert len({row['run_id'] for row in page['notifications']}) == 32
         assert page['cursor'] == keys[-1]
+        from scripts.workflow_source_page_cases import header_boundary
+        header_boundary(ns, f, page, live)
         with sqlite3.connect(':memory:') as saved:
             f.conn.backup(saved)
             last = page['notifications'][-1]

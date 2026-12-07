@@ -22,7 +22,8 @@ TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
 
 
 def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
-                         addressed_run_ids: tuple[str, ...] = ()) -> dict | None:
+                         addressed_run_ids: tuple[str, ...] = (),
+                         unfinished_after: int = 0) -> dict | None:
     """Read dependencies in the caller's snapshot, without installing storage.
 
     Selected qualification retains its existing budgets; indexed observations
@@ -57,7 +58,8 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 and waits[0]['source_principal'] == task['assigned_agent']
                 and waits[0]['org_slug'] == org_slug, 'initiator_wait_set_conflict')
             unfinished_exists = has_unfinished(conn, task_id, budget)
-            runs, pending = pending_runs(conn, task_id, task['current_session_id'], owner[1], budget, metadata)
+            runs, pending, next_after = pending_runs(conn, task_id, task['current_session_id'], owner[1], budget, metadata,
+                after=unfinished_after)
             addressed = member_runs(conn, task_id, owner[1], addressed_run_ids, budget)
         else:
             members = _rows(conn, 'workflow_seq_source_memberships', budget, 'wait_set_id=?', (owner[1],))
@@ -134,6 +136,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
         unfinished = [run['id'] for run in runs if run['state'] != 'finished']
         if not narrow:
             unfinished_exists = bool(unfinished)
+            next_after = None
         final_result = None
         if not unfinished_exists and not ordinary and task['current_session_id']:
             from runtime.workflows.sequential_engine import _engine_rows
@@ -152,7 +155,7 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
                 if receipts and decision and native_decision(decision.encode(), budget).get('action') in ('workflow_control', 'workflow_wait'):
                     final_result = results[0]['id']
         return dict(run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
-            has_unfinished=unfinished_exists,
+            has_unfinished=unfinished_exists, next_unfinished_after=next_after, source_paged=narrow,
             ordinary_outstanding=ordinary, pending=pending or final_result is not None,
             ordinary_join_outstanding=task['active_chain'] is not None or any(
                 child['id'] in join_ids and child['status'] not in terminal for child in children),
