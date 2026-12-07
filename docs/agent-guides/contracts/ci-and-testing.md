@@ -2,7 +2,7 @@
 
 Founder THR-291 seq659 slice 3 uses standard per-case JUnit and explicit
 failure-only trace/screenshot/log artifacts with GitHub default retention.
-The Python3.14 baseline lane must report the exact69 once. Both launcher
+The Python3.14 baseline lane must report the exact70 once. Both launcher
 diagnostics and all setup/cleanup checks must pass. Health checks reports and identity only; former
 aggregate product predicates run privately in-lane before data deletion.
 Controller SQL/state JSON and completed-case publication are removed. Product
@@ -125,7 +125,7 @@ behavioral regressions can be detected only later when their coverage executes.
 
 J1 adds seven KB/artifact variants after the preserved56 prefix: 63 cases per lane before J2. It covers real agent CLI writes, exact API and KB browser content, a thread artifact attachment and its byte-identical browser Download, bearer denials and beta-org isolation. The browser also checks that the retired Artifacts URL redirects to Threads and that the Artifacts navigation entry is absent (THR-392). Shared storage, daemon API, CLI put/list/get and thread links remain. See [the J1 contract](../../../e2e/README.md#j1-agent-kb-and-shared-artifacts-thr-343). Historical56-case run/source records below remain attributed to their original heads.
 
-J2 appends six custom-skill cases: **69 product cases on Python3.14**. It covers genuine session CLI creation, default-hidden visibility, refused nonfounder eligibility writes, founder If-Match eligibility, exact next-session materialized marker reads and the founder Skills card. See the J2 section in the same E2E contract.
+J2 appends six custom-skill cases after the original63. It covers genuine session CLI creation, default-hidden visibility, refused nonfounder eligibility writes, founder If-Match eligibility, exact next-session materialized marker reads and the founder Skills card. See the J2 section in the same E2E contract. Upgrade-restart appends `Upgrade.restart` for **70 product cases on Python3.14**: old-code unfinished session, same-runtime new-code all-org admission within60s, one completed task and one persisted thread reply. See the upgrade-restart section there for ref selection, locked-build reuse and local-evidence limits.
 
 Fresh Product E2E keeps the daily `0 19 * * *` schedule (19:00 UTC /
 03:00 Asia/Shanghai) on immutable default-branch `github.sha`. Founder
@@ -135,7 +135,7 @@ on demand after concrete reviewed corrections, without per-run approval or a
 nightly wait. Reconcile active owners/runs first; no blind same-source retry loop.
 Manual admission requires actual `refs/heads/main`, default branch `main`, and
 matching repository/workflow/run/source identity. Historical seq247's ONE-run
-allocation to TASK-11897 and its receipts remain history. Baseline69 variants
+allocation to TASK-11897 and its receipts remain history. Baseline70 variants
 on Python3.14 plus TERM3.14/INT3.14 retain
 exactly three execution artifacts (`e2e-3.14`, `e2e-cancel-TERM`,
 `e2e-cancel-INT`) and the original bounds. Product Python support is unchanged.
