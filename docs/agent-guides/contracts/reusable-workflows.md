@@ -399,8 +399,9 @@ pilot and then/fanout retirement remain outside this delivery. See the
 ## R2 unit (a): saved defaults and new-run admission
 
 THR-336 msg472: settings contain no role bindings. The Setup catalog now includes
-installed Coding v2/v3 and Draft v1. The current browser selector remains
-Coding-only until PR4 and provides Allow/Disable; every Start@2 initiator supplies all eligible role agents.
+installed Coding v2/v3 and Draft v1. The browser selector offers Coding and
+Draft → Review with Allow/Disable and read-only limits; every Start@2 initiator
+supplies all eligible role agents.
 Optional Founder API Save@2 sets scalar/node ceilings within definition maxima;
 first Save is Disabled and later Save preserves admission. Generations are
 identity-wide across versions. A saved different definition pin requires an
