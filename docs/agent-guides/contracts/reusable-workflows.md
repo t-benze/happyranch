@@ -3718,8 +3718,26 @@ retaining original cursor/retry custody. Settings and operation sweeps authentic
 every historical snapshot and exact original request/receipt in both directions.
 Each generation above1 must have its immediate predecessor under the same
 (org, definition identity) unique key; this proves finite-chain continuity without
-loading the whole chain. It explicitly reports unfinished ownership/native references, hidden
-families and source memberships/deliveries. Coverage counters identify visited
+loading the whole chain. Global ownership and native task sweeps probe both
+directions, including explicit ordinary marks, missing marks and dangling owners.
+They preflight bounded native/binding scalars before sharing the original selected
+owner validator; supported parent/principal/team/SID closure remains authenticated
+by semantic replay. The independent inventory also sweeps every retained document
+and coding operational table by rowid. Any positive foreign row, including an
+orphan without a run or native owner, is a report-only finding. Inventory cursors
+start below the signed SQLite rowid range, so nonpositive native/ownership keys
+are included. These domains run even when runtime readers choose compatibility.
+
+D40 keeps `_eligible`, `check_page`, and complete reader contracts unchanged.
+Compatibility orgs do not receive clean semantic coverage: normal audit ranges
+are listed under `not_audited_compatibility`, with a count, closed causes and run
+keys where applicable. Durable integrity events retain each excluded range; the
+checkpoint/report retains the latest excluded range per domain, not a unique
+lifetime total. Causes distinguish old layout, engine1, retained owners, coding
+settings and positive retained operational tables. Excluded ranges remain in
+durable incomplete/retry coverage. Global findings never become startup, load,
+act or admission gates. Source memberships/deliveries remain unfinished.
+Coverage counters identify visited
 domains/rows; the cycle always says incomplete while these domains remain.
 The checkpoint persists that incomplete outcome and the named remaining domains;
 the monitor logs the cycle's coverage without copying any workflow output.

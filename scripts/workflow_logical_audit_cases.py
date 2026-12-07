@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -19,7 +20,8 @@ from scripts.workflow_run_baseline import _batch, _finish
 from scripts.workflow_run_write_cases import _control, _damage
 
 CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence',
-         'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume', 'settings', 'settings_resume')
+         'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume', 'settings', 'settings_resume',
+         'ownership', 'ownership_resume', 'foreign', 'compatibility')
 
 
 def _root(f: object) -> Path:
@@ -450,6 +452,118 @@ async def _settings_resume(ns: dict) -> None:
         print('PASS audit settings four unpinned generations both ways, restart equality, read-only', flush=True)
 
 
+OWNERSHIP = ('mark_missing', 'native_missing', 'org', 'owner', 'parent', 'principal', 'sid', 'hidden_binding')
+
+
+def _ownership(ns: dict, only: str | None = None) -> None:
+    for damage in ((only,) if only else OWNERSHIP):
+        with ns['s5fixture'](admitted=False) as f:
+            _batch(ns, f, 'audit-owner')
+            assert _page(f, 'ownership')[2] > 0 and _page(f, 'native')[2] > 0
+            carrier = f.conn.execute('SELECT carrier_task_id FROM workflow_seq_runs').fetchone()[0]
+            task = f.ids.task_id if hasattr(f.ids, 'task_id') else f.conn.execute('SELECT task_id FROM workflow_seq_visits').fetchone()[0]
+            domain = 'ownership'
+            f.conn.execute('PRAGMA foreign_keys=OFF')
+            try:
+                if damage == 'mark_missing':
+                    domain = 'native'
+                    _damage(f.conn, 'tasks', 'UPDATE tasks SET rowid=-9223372036854775808 WHERE id=?', (task,))
+                    _damage(f.conn, 'workflow_task_ownership', 'DELETE FROM workflow_task_ownership WHERE task_id=?', (task,))
+                elif damage == 'native_missing':
+                    _damage(f.conn, 'tasks', 'DELETE FROM tasks WHERE id=?', (task,))
+                elif damage in ('org', 'owner'):
+                    column = 'org_slug' if damage == 'org' else 'owner_id'
+                    _damage(f.conn, 'workflow_task_ownership', 'UPDATE workflow_task_ownership SET '+column+'=? WHERE task_id=?', ('foreign', task))
+                elif damage == 'hidden_binding':
+                    # A foreign relation on an ordinary ancestor lies outside
+                    # every selected run closure. No corresponding owner exists.
+                    _damage(f.conn, 'workflow_instance_tasks', 'INSERT INTO workflow_instance_tasks VALUES (?,?,?,?,?,?)',
+                        ('hidden-instance', f.source.parent_task_id, 'hidden-sid', 'author', 1, 'queued'))
+                else:
+                    column, value, victim = (('parent_task_id', f.source.id, task) if damage == 'parent' else
+                        ('assigned_agent', 's3_alt', task) if damage == 'principal' else
+                        ('current_session_id', 'forbidden-carrier-sid', carrier))
+                    _damage(f.conn, 'tasks', 'UPDATE tasks SET '+column+'=? WHERE id=?', (value, victim))
+            finally:
+                f.conn.execute('PRAGMA foreign_keys=ON')
+            _fails(f, domain)
+            print('PASS audit ownership/native damage', damage, domain, flush=True)
+
+
+def _ownership_resume(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f:
+        _batch(ns, f, 'audit-owner-resume')
+        _finish(ns, f)
+        before = _table_digest(f.conn)
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            for domain, table in (('ownership', 'workflow_task_ownership'), ('native', 'tasks')):
+                expected = f.conn.execute('SELECT count(*) FROM '+table).fetchone()[0]
+                scratch = _scan_rows(f, domain, restart=False)
+                resumed = _scan_rows(f, domain, restart=True)
+                assert resumed == scratch and len(resumed) == expected and expected > 1
+                assert all(job['count'] == 1 for job in resumed)
+        assert before == _table_digest(f.conn)
+        print('PASS audit ownership/native healthy multi-page restart equals scratch, read-only', flush=True)
+
+
+def _foreign(ns: dict) -> None:
+    from runtime.workflows.sequential_logical_inventory import INVENTORY_TABLES
+    with ns['s5fixture'](admitted=False) as f:
+        _batch(ns, f, 'audit-foreign')
+        for domain in INVENTORY_TABLES:
+            if domain.startswith('foreign_'):
+                assert _page(f, domain)[2] == 0, domain
+        f.conn.execute('PRAGMA foreign_keys=OFF')
+        try:
+            _damage(f.conn, 'workflow_events', 'INSERT INTO workflow_events VALUES (?,?,?,?,?,?,?)',
+                ('hidden-event', 'no-instance', 1, 'submitted', b'{}', '0'*64, '2031-01-01'))
+        finally:
+            f.conn.execute('PRAGMA foreign_keys=ON')
+        _fails(f, 'foreign_workflow_events')
+        assert not worker._eligible(_root(f), time.monotonic()+5), 'positive foreign row must keep compatibility'
+        assert _page(f, 'native')[2] > 0, 'foreign inventory must not disable native inventory'
+        print('PASS audit hidden foreign orphan reported outside run closure, compatibility unchanged', flush=True)
+
+
+def _compatibility(ns: dict) -> None:
+    for cause in ('engine1', 'retained_owner', 'workflow_coding_mappings', 'old_layout'):
+        _compatibility_case(ns, cause)
+
+
+def _compatibility_case(ns: dict, cause: str) -> None:
+    from scripts.workflow_pending_layout_cases import _classic_fixture
+    creation = patch.dict(ns, initialize_fresh_org_database=_classic_fixture) if cause == 'old_layout' else nullcontext()
+    with creation, ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-compatible-') as scratch:
+        _batch(ns, f, 'audit-compatible')
+        if cause == 'engine1':
+            ns['s7legacy'](f)
+        elif cause == 'retained_owner':
+            _damage(f.conn, 'workflow_task_ownership', "UPDATE workflow_task_ownership SET kind='document',owner_id='hidden-instance' WHERE task_id=?", (f.source.parent_task_id,))
+        elif cause == 'workflow_coding_mappings':
+            f.conn.execute('INSERT INTO workflow_coding_mappings VALUES (?,?,?,?,?,?,?,?,?,?)',
+                ('hidden-mapping', 'scratch', 'release/happyranch/coding', 1, 'founder',
+                 'hidden-op', 'a'*64, b'{}', 'b'*64, '2031-01-01'))
+            f.conn.commit()
+        expected = [row[0] for row in f.conn.execute('SELECT id FROM workflow_seq_runs ORDER BY rowid')]
+        assert not worker._eligible(_root(f), time.monotonic()+5)
+        before = _table_digest(f.conn)
+        request = dict(home=scratch, runtime_root=str(_root(f)), root=str(_root(f)), org='scratch')
+        result = worker.run_cycle(request, time.monotonic()+20)
+        assert result['outcome'] == 'incomplete', result
+        category = result.get('not_audited_compatibility', {}).get('events')
+        assert category is not None, ('missing not-audited category', cause, result)
+        assert category['count'] == len(expected) and category['keys'] == expected and category['causes'] == [cause], result
+        entries = [json.loads(row[0]) for row in f.conn.execute('SELECT payload FROM audit_log WHERE action=?', (worker.FINDING_ACTION,))]
+        assert entries and entries[0]['outcome'] == 'not_audited_compatibility'
+        assert entries[0]['range']['keys'] == expected and entries[0]['range']['causes'] == [cause]
+        path = Path(scratch, 'workflow-integrity', worker.runtime_key(_root(f)), 'scratch', 'logical-checkpoint.json')
+        saved = json.loads(path.read_bytes())
+        assert saved['not_audited_compatibility']['events'] == category and saved['outcome'] == 'incomplete'
+        assert saved['coverage']['events'] == 0 and saved['retries'], saved
+        assert before == _table_digest(f.conn)
+        print('PASS audit not audited compatibility counted/listed', cause, 'durable incomplete, no workflow writes', flush=True)
+
+
 def _pending(ns: dict) -> None:
     with ns['s5fixture'](admitted=False) as f:
         _batch(ns, f, 'audit-pending')
@@ -709,9 +823,12 @@ def _unavailable(ns: dict) -> None:
             # before runs. Resume the real checkpoint: the old retry must rotate
             # and the healthy run must be reached in the next bounded cycle.
             resumed = worker._load(parent)
-            next_result = worker._cycle(_root(f), 'scratch', parent, resumed, time.monotonic() + 20)
+            for _ in range(len(pages.DOMAINS)):
+                next_result = worker._cycle(_root(f), 'scratch', parent, resumed, time.monotonic() + 20)
+                assert next_result['attempted_pages'] <= worker.PAGE_BUDGET
+                if 'runs' in next_result['visited']:
+                    break
             assert 'runs' in next_result['visited'] and resumed['coverage']['runs'] == 1, next_result
-            assert next_result['attempted_pages'] <= worker.PAGE_BUDGET
             assert resumed['positions']['pending'] == before and resumed['retries']
             print('PASS audit oversized unlocated key retained, finding committed, healthy domains continue', flush=True)
         finally:
@@ -719,10 +836,13 @@ def _unavailable(ns: dict) -> None:
 
 
 async def audit_cases(ns: dict, case: str) -> None:
+    if case.startswith('audit_compatibility_') and case.removeprefix('audit_compatibility_') in ('engine1', 'retained_owner', 'workflow_coding_mappings', 'old_layout'):
+        _compatibility_case(ns, case.removeprefix('audit_compatibility_'))
+        return
     if case.startswith('audit_settings_') and case[len('audit_settings_'):] in SETTINGS:
         await _settings(ns, case[len('audit_settings_'):])
         return
-    for prefix, names, check in (('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary), ('audit_receipts_', RECEIPTS, _receipts)):
+    for prefix, names, check in (('audit_ownership_', OWNERSHIP, _ownership), ('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary), ('audit_receipts_', RECEIPTS, _receipts)):
         if case.startswith(prefix) and case[len(prefix):] in names:
             check(ns, case[len(prefix):])
             return

@@ -2,6 +2,15 @@
 
 ## PR3 logical audit (TASK-20800, D37 staged)
 
+TASK-20808 adds `audit_ownership`, `audit_ownership_resume`, `audit_foreign`,
+and `audit_compatibility`. Individual `audit_ownership_` cases are `mark_missing`,
+`native_missing`, `org`, `owner`, `parent`, `principal`, `sid`, `hidden_binding`.
+They cover global native/owner references both ways (including a missing owner
+at the minimum signed rowid), hidden foreign bindings/orphans, healthy paged
+restart equality, and durable not-audited compatibility counts/keys/causes for
+engine1, retained owners, positive retained operations and old layout. These
+report-only inventories leave all complete readers and runtime eligibility alone.
+
 Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=audit`.
 Short selectors: `audit_pending`, `audit_rows`, `audit_cas`, `audit_checkpoint`,
 `audit_retry`, `audit_read_only`, `audit_unavailable`, `audit_cadence` in the same `--pr3=` namespace.

@@ -24,6 +24,9 @@ from runtime.daemon.org_integrity_monitor import (
 from runtime.workflows.sequential_logical_audit import (
     DOMAINS, REMAINING, PageFailure, check_page, initial_position, skipped_position,
 )
+from runtime.workflows.sequential_logical_inventory import (
+    INVENTORY_TABLES, compatibility_page, inventory_page,
+)
 
 FORMAT = 'workflow-logical-audit@1'
 FINDING_ACTION = 'workflow_logical_integrity_finding'
@@ -66,7 +69,7 @@ def _load(parent: int) -> dict:
     except FileNotFoundError:
         return _initial()
     # Additive domains inherit no coverage; preserve all original cursor/retry custody.
-    added = {'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations'}
+    added = {'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations', *INVENTORY_TABLES}
     if (value['format'] != FORMAT or not set(DOMAINS) - added <= set(value['positions']) <= set(DOMAINS)
             or type(value['next_domain']) is not int or not 0 <= value['next_domain'] < len(DOMAINS)
             or type(value['retries']) is not list
@@ -98,8 +101,15 @@ def _save(parent: int, value: dict) -> None:
 
 
 def _page(root: Path, org: str, domain: str, position: dict,
-          job: dict | None, deadline: float, expected: str | None = None) -> tuple[dict, dict, int]:
+          job: dict | None, deadline: float, expected: str | None = None, *,
+          compatibility: bool = False) -> tuple[dict, dict, int]:
     with _snapshot(root, deadline, expected) as conn:
+        if domain in INVENTORY_TABLES:
+            return inventory_page(conn, org, domain, position, job)
+        if compatibility:
+            return compatibility_page(conn, org, domain, position, job)
+        if job is not None and 'causes' in job and domain == 'events':
+            job = None  # an exclusion range is never a semantic replay mark
         return check_page(conn, org, domain, position, job)
 
 
@@ -116,7 +126,10 @@ def _eligible(root: Path, deadline: float) -> bool:
 
 def _finding(root: Path, org: str, domain: str, job: dict, reason: str, deadline: float) -> None:
     digest = hashlib.sha256(_json(job, CHECKPOINT_LIMIT)).hexdigest()
-    if job.get('unlocated'):
+    if reason == 'not_audited_compatibility':
+        selected_range = dict(after_key=job['after'], through_key=job['end'],
+                              count=job['count'], keys=job.get('keys', []), causes=job['causes'])
+    elif job.get('unlocated'):
         selected_range = dict(unlocated=True)
     elif domain == 'events':
         selected_range = dict(run_rowid=job['mark']['run'], after_sequence=job['mark']['sequence'],
@@ -126,11 +139,12 @@ def _finding(root: Path, org: str, domain: str, job: dict, reason: str, deadline
     # Empty native task_id semantics remain owned by the existing audit writer.
     _audit(root, dict(format=FORMAT, org=org, domain=domain, range_digest=digest,
         reason=reason, range=selected_range,
-        outcome='incomplete' if reason.startswith('incomplete') else 'finding',
+        outcome=('not_audited_compatibility' if reason == 'not_audited_compatibility' else
+                 'incomplete' if reason.startswith('incomplete') else 'finding'),
         snapshot_identity=None), deadline, action=FINDING_ACTION)
 
 
-def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> dict:
+def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float, *, compatibility: bool = False) -> dict:
     state.update(outcome='incomplete', remaining=list(REMAINING))
     current = hashlib.sha256(_json(_db_identity(root, deadline))).hexdigest()
     if state['database_identity'] is None:
@@ -155,8 +169,9 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> d
             attempts += 1
             try:
                 selected_job = None if job is not None and job.get('unlocated') else job
+                options = dict(compatibility=True) if compatibility else {}
                 job, following, rows = _page(root, org, domain, position, selected_job, deadline,
-                                             state['database_identity'])
+                                             state['database_identity'], **options)
                 failure = None
                 break
             except PageFailure as exc:
@@ -166,6 +181,10 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> d
                 # be captured. Retain the domain, never fabricate a skip key.
                 job, failure = dict(kind=domain, unlocated=True), 'incomplete_page_unavailable'
         if failure is not None:
+            if failure == 'not_audited_compatibility':
+                state.setdefault('not_audited_compatibility', {})[domain] = dict(
+                    count=job['count'], after=job['after'], end=job['end'],
+                    keys=job.get('keys', []), causes=job['causes'])
             # This durable write must precede cursor movement and checkpoint.
             # A failed sink leaves THIS cursor intact, but other domains still
             # get their turns. The queue explicitly retains unrecorded ranges.
@@ -212,8 +231,7 @@ def run_cycle(request: dict, deadline: float) -> dict:
     """Fixed helper entry and future light-attach hook; never admission logic."""
     root, home, org = Path(request['root']), Path(request['home']), request['org']
     try:
-        if not _eligible(root, deadline):
-            return dict(outcome='not_eligible')
+        compatibility = not _eligible(root, deadline)
         path = _report_dir(home, runtime_key(Path(request['runtime_root'])), org, deadline)
         with directory(path, deadline) as parent:
             fd = os.open('logical.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
@@ -228,7 +246,8 @@ def run_cycle(request: dict, deadline: float) -> dict:
                 date = request.get('scheduled_date')
                 if date is not None and state['scheduled_date'] is not None and state['scheduled_date'] >= date:
                     return dict(outcome='already_attempted')
-                result = _cycle(root, org, parent, state, deadline)
+                result = _cycle(root, org, parent, state, deadline, compatibility=compatibility)
+                result['not_audited_compatibility'] = state.get('not_audited_compatibility', {})
                 if date is not None:
                     state['scheduled_date'] = date
                 _save(parent, state)

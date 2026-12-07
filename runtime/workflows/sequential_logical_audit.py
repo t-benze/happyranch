@@ -14,15 +14,15 @@ from runtime.workflows.sequential_history import (
 )
 from runtime.workflows.sequential_run_read_set import use_run_read_set
 from runtime.workflows.sequential_run_validation import _selected_layout, _selected_rows
+from runtime.workflows.sequential_logical_inventory import INVENTORY_TABLES
 
 PAGE_ROWS = 16
 RUN_SLOTS = 4
 ROW_DOMAINS = ('runs', 'visits', 'evidence', 'outputs', 'outbox',
                'assignments', 'controls', 'node_counters', 'inbox', 'pending',
                'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations')
-DOMAINS = ('events', *ROW_DOMAINS)
-REMAINING = ('ownership_native', 'foreign_families',
-             'source_memberships_deliveries')
+DOMAINS = ('events', *ROW_DOMAINS, *INVENTORY_TABLES)
+REMAINING = ('source_memberships_deliveries',)
 
 
 class PageFailure(ValueError):
@@ -34,7 +34,8 @@ class PageFailure(ValueError):
 
 def initial_position(domain: str) -> dict:
     return (dict(after=0, high=None, marks=[]) if domain == 'events' else
-            dict(after=['', ''], high=None) if domain == 'pending' else dict(after=0, high=None))
+            dict(after=['', ''], high=None) if domain == 'pending' else
+            dict(after=-1e19, high=None) if domain in INVENTORY_TABLES else dict(after=0, high=None))
 
 
 def _range(conn: sqlite3.Connection, table: str, position: dict, budget: _ReadBudget) -> dict:
