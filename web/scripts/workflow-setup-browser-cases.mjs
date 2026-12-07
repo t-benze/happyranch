@@ -233,6 +233,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       && !(options.definitions === 'no-draft' && workflow.identity === DRAFT);
     await waitTrue(page, hasForm ? `Boolean(${section('admission')})` : `Boolean(document.querySelector('main'))`, 'setup mounted');
     if (hasForm) await waitTrue(page, `!(${text(tr(locale,'seqwf.loading'))})`, 'settings settled');
+    // PR 4: every form case first proves which workflow's definition is on screen.
+    if (hasForm && !['legacy'].includes(options.state)) check('workflow under test is shown', await evaluate(page, `${section('current')}.textContent.includes(${quote(workflow.identity)})`), true);
     return page;
   }
   async function fire(page, key, locale = 'en') {
