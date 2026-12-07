@@ -7497,7 +7497,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout',
         'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources')
 
-    async def start2_public(case, *, b_first=True, scope_case=None):
+    async def start2_public(case, *, b_first=True, scope_case=None, capacity_width=8):
         import httpx
         from runtime.daemon.app import create_app
         from runtime.daemon.state import DaemonState
@@ -7786,8 +7786,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 id='run',source_task_id=f.source.id,source_principal='s3_manager',source_session_id='public-first',
                                 carrier_task_id='carrier',active_visit_id=None)],workflow_seq_visits=[]),probe)
                             fitting=67108864//probe.consumed
-                            assert fitting==3
-                            for count in (4,8):
+                            assert fitting==3  # Compatibility primitive is unchanged.
+                            for count in ((4,8) if pr2_classic else ()):
                                 candidate=dict(value,workflows=[dict(value['workflows'][0],operation_key='capacity-'+str(i)) for i in range(count)])
                                 before=inventory()
                                 traced=[]
@@ -7799,6 +7799,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                 # transient lease; no result/attempt/claim/member/queue write is allowed.
                                 assert 'workflow_seq_read_bytes_exhausted' in response.text
                                 assert inventory()==before and not f.db._v2_live_attempt_owners and not s6queue(f)
+                            # D33 cap removal: eligible HTTP batch admits 4 and 8 atomically.
+                            fitting = fitting if pr2_classic else capacity_width
                             value['workflows']=[dict(value['workflows'][0],operation_key='capacity-'+str(i)) for i in range(fitting)]
                         if case=='settings_race': await settings_race(value)
                         if case in ('rollback','accounting'):
@@ -8322,6 +8324,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             return
         if case in START2_PUBLIC_CASES:
             await start2_public(case)
+            if case == 'capacity' and not pr2_classic:
+                await start2_public(case, capacity_width=4)
             if case.startswith('recovery_'):
                 await start2_public(case,b_first=False)
             return
@@ -8845,6 +8849,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         assert 'for **every** declared role at launch' in skill
                         assert 'Never fill a missing role from a bundle, org setting or a previous run.' in skill
                         for text in (text, skill):
+                            # D33 cap removal: source instructions state the real limits.
+                            assert 'no run-count admission limit' in text
+                            assert 'compatibility' in text.lower() and 'journal' in text
+                            assert 'atomic' in text and '1–8' in text
+                            assert 'three unfinished' not in text
                             assert 'role_overrides' in text
                             assert 'sequential_assignment_role_required' in text and 'eligible_agent_ids' in text
                         from runtime.orchestrator.capabilities import build_capabilities_prompt
@@ -10968,7 +10977,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         old = s7legacy(f) if defect == 'unrelated' else None
                         if defect == 'other_source':
                             # A third unfinished @2 run on a DIFFERENT source
-                            # must still count before this source's new member.
+                            # is excluded from eligible D33 cap removal preflight.
                             other = TaskRecord(id='g2-other-source', assigned_agent='s3_manager', team='engineering',
                                 task_type='task', status='in_progress', current_session_id='g2-other-sid', brief='Other source')
                             f.db.insert_task(other)
@@ -10989,7 +10998,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         s6sid(f, 'g2-next-source-sid')
                         f.source = f.db.get_task(f.source.id)
                         commands = [dict(f.command, operation_key='g2-next-'+str(i))
-                            for i in range(2 if defect == 'capacity' else 1)]
+                            for i in range((2 if pr2_classic else 8) if defect == 'capacity' else 1)]
                         f.value = dict(action='workflow_start', workflows=commands)
                         f.decision = s4bytes(f.value)
                         f.actor = RetryClaim.from_task(f.source)
@@ -11000,7 +11009,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         elif defect == 'affected_pin':
                             damage(f, 'workflow_seq_runs', 'UPDATE workflow_seq_runs SET settings_id=? WHERE id=?',
                                 ('missing-settings', f.batch_ids[0].run_id))
-                        calls = []
+                        calls, sql = [], []
                         reserve = owner._reserve_generic_cancellation
                         def observed(data, ledger):
                             calls.append((len(data['workflow_seq_runs']), ledger))
@@ -11008,21 +11017,26 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         before = s5snap(f)
                         token = _start_capture.set((f.captures, 0))
                         try:
-                            with f.org.workflow_authority.admission_writer(f.captures[0].authority):
+                            with f.db.observe_trace(sql.append), f.org.workflow_authority.admission_writer(f.captures[0].authority):
                                 with patch.object(owner, '_reserve_generic_cancellation', observed):
                                     f.db._workflow_continuation.preflight_start_uncommitted(f.source.id)
                         except ValueError as exc:
                             expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert pr2_classic, ('D33 cap removal: eligible refusal', defect, str(exc))
                             assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new run read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), (defect, str(exc))
                         else:
                             # Clause (c): new admission does not replay older runs.
-                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin')), 'preflight accepted ' + defect
+                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin', 'capacity', 'other_source')), 'preflight accepted ' + defect
                         finally:
                             _start_capture.reset(token)
                         assert s5snap(f) == before, 'preflight changed native/workflow rows'
                         if defect in ('valid', 'unrelated', 'capacity', 'other_source'):
-                            assert len(calls) == 1 and calls[0][0] == (4 if defect in ('capacity', 'other_source') else 3), 'preflight H lost existing/hypothetical runs'
+                            if pr2_classic or defect == 'unrelated':
+                                assert len(calls) == 1 and calls[0][0] == (4 if defect in ('capacity', 'other_source') else 3), 'compatibility preflight H lost existing/hypothetical runs'
+                            else:
+                                assert len(calls) == len(commands) and all(count == 1 for count, _ in calls), 'D33 cap removal: prospective reserves combined'
+                                assert len({id(ledger) for _, ledger in calls}) == len(commands), 'D33 cap removal: prospective meters reused'
                         result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) VALUES (?,?,?,?,?,?)',
                             (f.source.id, f.source.assigned_agent, f.source.current_session_id, 'completed', f.decision.decode(),
                              '2026-11-20T00:00:00+00:00')).lastrowid
@@ -11030,19 +11044,23 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         f.actor = RetryClaim.from_task(f.source, result_row_id=result)
                         before = s5snap(f)
                         try:
-                            ids = f.batch()
+                            with f.db.observe_trace(sql.append):
+                                ids = f.batch(remaining=tuple(f.remaining for _ in commands))
                         except ValueError as exc:
                             expected = dict(affected_hash='digest', affected_pin='foreign_key', capacity='read_bytes_exhausted', other_source='read_bytes_exhausted')
+                            assert pr2_classic, ('D33 cap removal: eligible refusal', defect, str(exc))
                             assert pr2_classic or defect not in ('affected_hash', 'affected_pin'), ('new batch read earlier batch', defect, str(exc))
                             assert defect in expected and expected[defect] in str(exc), ('batch', defect, str(exc))
                             assert s5snap(f) == before, 'affected/capacity batch refusal leaked allocations'
                         else:
-                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin')), 'batch admitted ' + defect
-                            assert len(ids) == 1 and len(f.conn.execute('SELECT 1 FROM workflow_seq_source_memberships WHERE source_task_id=?',
-                                (f.source.id,)).fetchall()) == 3, 'three-run admission lost source memberships'
+                            assert defect in ('valid', 'unrelated') or (not pr2_classic and defect in ('affected_hash', 'affected_pin', 'capacity', 'other_source')), 'batch admitted ' + defect
+                            assert len(ids) == len(commands) and len(f.conn.execute('SELECT 1 FROM workflow_seq_source_memberships WHERE source_task_id=?',
+                                (f.source.id,)).fetchall()) == 2 + len(commands), 'D33 cap removal: admission lost source memberships'
                             assert s4row(f, 'workflow_seq_runs', ids[0].run_id)['source_result_id'] == result
                             before = s5snap(f)
-                            assert f.batch() == ids and s5snap(f) == before, 'three-run exact batch replay mutated IDs/rows'
+                            assert f.batch(remaining=tuple(f.remaining for _ in commands)) == ids and s5snap(f) == before, 'three-run exact batch replay mutated IDs/rows'
+                        if not pr2_classic and defect != 'unrelated':
+                            assert not any("engine_version=2 AND state IN ('running','held')" in query for query in sql), 'D33 cap removal: eligible SQL selected org H'
                         print('PASS S7a start_preflight', defect, 'real preflight and direct batch writer; initiator tail group3', flush=True)
             if case == 'task_corruption':
                 for defect in ('hash', 'orphan_visit', 'pin', 'ownership', 'reverse_ownership', 'native_metadata', 'pending_callback'):

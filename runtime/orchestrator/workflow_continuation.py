@@ -293,10 +293,19 @@ class WorkflowContinuation:
             selected = read_write_history(conn, expected_org_slug=self.org.slug, deadline=budget.deadline,
                 source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions), settings_ids=frozenset(settings),
                 run_write=True)
-            headroom = read_cancellation_headroom(conn, expected_org_slug=self.org.slug,
-                metadata=selected.metadata, budget=budget)
-            runs, visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
+            if selected.run_owned:
+                runs, visits = [], []
+            else:
+                headroom = read_cancellation_headroom(conn, expected_org_slug=self.org.slug,
+                    metadata=selected.metadata, budget=budget)
+                runs, visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
             for capture, command, compiled in members:
+                if selected.run_owned:
+                    # All original batch pins, one prospective OWN read/meter.
+                    selected = read_write_history(conn, expected_org_slug=self.org.slug, deadline=budget.deadline,
+                        source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions),
+                        settings_ids=frozenset(settings), run_write=True)
+                    runs, visits = [], []
                 run_id = _identity('run', self.org.slug, task.assigned_agent, task_id, command.operation_key)
                 # Every fresh member starts with the definition's entry assignment.
                 resolved = json.loads(capture.snapshot_bytes)
@@ -307,7 +316,10 @@ class WorkflowContinuation:
                     carrier_task_id='TASK-SEQ-' + _identity('carrier', run_id), active_visit_id=visit_id))
                 visits.append(dict(id=visit_id, task_id='TASK-SEQ-' + _identity('first-task', run_id),
                     principal=principal, session_id=None))
-            _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), budget)
+                if selected.run_owned:
+                    _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), selected.budget)
+            if not selected.run_owned:
+                _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), budget)
 
     def callback_uncommitted(self, *, task_id: str, agent: str, session_id: str,
                              result_id: int) -> bool:

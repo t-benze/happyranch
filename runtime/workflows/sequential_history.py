@@ -959,7 +959,7 @@ def _legacy_history(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget
 
 
 def _reserve_generic_cancellation(data: dict[str, list[dict]], budget: _ReadBudget) -> None:
-    """Non-cancel commit headroom, charged AFTER the entire combined read.
+    """Non-cancel commit headroom, charged AFTER the authenticated read.
 
     Per unfinished @2 run, 16 MiB covers the max 1414488-byte native carrier
     (5*n+512 digest charge), two 16 KiB original proofs including their two
@@ -968,8 +968,8 @@ def _reserve_generic_cancellation(data: dict[str, list[dict]], budget: _ReadBudg
     source/visit identity bytes additionally cover repeated native ownership
     checks, without assuming small externally assigned task/principal/SIDs.
     History payloads have already been charged in full: their sizes/counts do
-    not enter this future delta. All unfinished runs reserve, so another run's
-    non-cancel write cannot spend this run's cancellation space.
+    not enter this future delta. Eligible callers pass one addressed run on its
+    fresh OWN meter. Compatibility callers retain the all-unfinished sum.
     """
     visits = {row['id']: row for row in data['workflow_seq_visits']}
     for run in data['workflow_seq_runs']:

@@ -822,23 +822,35 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
             _check(all(total[key] <= getattr(remaining, key) for key in total), 'workflow_seq_batch_allowance_exhausted')
         # Authenticate prospective pins before allocation; eligible run writes
         # validate their own original batch after insertion, not older batches.
-        # H includes every unfinished run and the prospective batch, charged on
-        # this original ledger once; unrelated payloads are not H inputs.
+        # D33: eligible prospective members each read all original batch pins
+        # and reserve alone; compatibility retains its original summed H.
         from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
         selected = read_write_history(conn, expected_org_slug=org_slug, deadline=budget.deadline,
             source_ids=frozenset((source.task_id,)),
             definition_ids=frozenset(item['setting']['definition_id'] for item in prepared),
             settings_ids=frozenset(item['setting']['id'] for item in prepared), run_write=True)
-        headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
-            metadata=selected.metadata, budget=budget)
-        all_runs, all_visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
+        if selected.run_owned:
+            all_runs, all_visits = [], []
+        else:
+            headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
+                metadata=selected.metadata, budget=budget)
+            all_runs, all_visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
         for item in prepared:
+            if selected.run_owned:
+                selected = read_write_history(conn, expected_org_slug=org_slug, deadline=budget.deadline,
+                    source_ids=frozenset((source.task_id,)),
+                    definition_ids=frozenset(entry['setting']['definition_id'] for entry in prepared),
+                    settings_ids=frozenset(entry['setting']['id'] for entry in prepared), run_write=True)
+                all_runs, all_visits = [], []
             all_runs.append(dict(engine_version=2, state='running', id=item['run_id'], source_task_id=source.task_id,
                 source_principal=source.assigned_agent, source_session_id=source.current_session_id,
                 carrier_task_id=item['carrier_task'].id, active_visit_id=item['ids'].visit_id))
             all_visits.append(dict(id=item['ids'].visit_id, task_id=item['visit_task'].id,
                 principal=item['visit_task'].assigned_agent, session_id=None))
-        _reserve_generic_cancellation(dict(workflow_seq_runs=all_runs, workflow_seq_visits=all_visits), budget)
+            if selected.run_owned:
+                _reserve_generic_cancellation(dict(workflow_seq_runs=all_runs, workflow_seq_visits=all_visits), selected.budget)
+        if not selected.run_owned:
+            _reserve_generic_cancellation(dict(workflow_seq_runs=all_runs, workflow_seq_visits=all_visits), budget)
         if owner[0] == 'legacy':
             conn.execute('INSERT INTO workflow_seq_source_wait_sets VALUES (?,?,?,?)',
                 (wait_id, org_slug, source.task_id, source.assigned_agent))

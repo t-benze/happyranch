@@ -334,7 +334,7 @@ def build_capabilities_prompt(
             "Saved bindings and bundled defaults never fill a missing role; empty/partial/absent role arrays refuse sequential_assignment_role_required (409), with zero batch allocation.",
             "Preserve discovered settings/pins, stable member keys, explicit lower allocations and omitted/value/null step overrides.",
             "Copy its plural GenericStartCommand decision unchanged into your own genuine FINAL completion; composition starts nothing.",
-            "Concurrent capacity is bounded by existing cancellation reservations (currently three unfinished runs); larger batches refuse finitely, all-or-none.",
+            "Eligible orgs have no run-count admission limit; compatibility orgs retain summed cancellation reservations and their cap. The atomic 1–8 batch syntax and unchanged per-run, payload and native-journal bounds still apply.",
             "Discovery reserves nothing. Per-run limits stay pinned; no total-step cap or cross-run numeric pool applies.",
             "Held and returned runs wake only their initiator; a run return never completes the source task.",
             "Use workflow_control with workflow-sequential-control@2: run_id, operation_key, expected_cas, expected_held_event_id, action.",

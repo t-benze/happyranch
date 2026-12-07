@@ -1,3 +1,13 @@
+D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
+`--s7a=start_preflight` (eight independent prospective meters and exact replay),
+`--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`
+selectors (eligible widths1..8, every member cancelled independently), and
+`--start2=prompt`. Run with the supported prefix
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`.
+`--pr2-classic` retains compatibility negatives in the same keepers. All original
+per-run/payload/native-journal bounds and constants remain; these are focused
+selectors, not an added per-PR suite.
+
 # Local CI
 
 ## PR3 logical audit (TASK-20800, D37 staged)
@@ -5405,10 +5415,10 @@ counts; read requests also reject traced DML/DDL/COMMIT. Eight-member compositio
 uses explicit partitions, including 131072 request bytes; exact262144/+1 CLI
 response bytes,32/33 notification IDs and deadline/row/work/byte/SQL exhaustion uses test-side bounded controls on existing ledgers. Catalog reuse is
 private reviewed-resource isolation, not Draft→Review registration or AC1 proof.
-The 1–8 bound is syntax/composition only. Concurrent capacity is bounded by
-existing cancellation reservations (currently three unfinished runs); a larger
-batch refuses atomically with the existing finite cause. `capacity` derives the
-fitting cardinality and observes fresh four/eight-member zero-write refusals.
+The 1–8 bound is syntax/composition only. Compatibility retains summed
+cancellation reservations; `capacity` keeps its four/eight-member zero-write
+refusals there. Eligible `capacity` now admits atomic batches of four and eight
+under independent OWN reserves, with unchanged genuine finite bounds.
 `admission` observes 2+2 refusal, 2+1 success and new capacity after a member
 finishes. Public recovery cases drive genuine result/receipt/native writers and
 synthetic positive native closure through source done; they prove no provider

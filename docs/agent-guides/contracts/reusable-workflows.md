@@ -178,8 +178,9 @@ preserves type/length gates for every native control cell. A large journal can
 still refuse a cancel whole, with proofs and all rows preserved; only original
 clean closure can make that retry fit, and unknown entries may prevent it forever.
 Flat source questions and the per-run history allowance are delivered on the
-eligible pending layout. Cap removal remains PR3. No budget or reservation
-constant changes; run-owned writers retain the org-wide reservation until PR3.
+eligible pending layout. Eligible run-owned writers now use independent OWN
+reads and unchanged reserves; no run-count admission limit applies. Compatibility
+keeps summed H and its cap. No budget or reservation constant changes.
 The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
 checks without writing by default. Apply creates only the literal suffix and
 backfills its keys in one transaction, proving both key differences empty and
@@ -352,9 +353,10 @@ and take precedence over completeness. Composer omission is invalid input.
 Omission/value/null and omitted/empty
 consumption remain distinct. The
 [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md#discover-and-compose-a-start)
-owns the compose-file and final-completion procedure. Concurrent capacity is bounded
-by existing cancellation reservations (currently three unfinished runs); larger
-batches refuse finitely, all-or-none. No client actor/root/remaining
+owns the compose-file and final-completion procedure. Eligible orgs have no
+run-count admission limit. Compatibility orgs retain summed cancellation
+reservations and their cap. Atomic 1–8 batches retain unchanged per-run, payload
+and native-journal bounds; genuine exhaustion refuses all-or-none. No client actor/root/remaining
 field grants authority. The input rejects singular/plural mixtures, duplicate
 keys, fallback files and automatic re-pins. Browser, foreign, recovery, worker, carrier, visit and
 direct thread/wake/dream sessions receive no ordinary-task start authority.
@@ -810,10 +812,10 @@ one to eight Start@2 commands, without a public parser, route or run_step mount.
 Discovery resolves all executor/assignment pairs outside SQL ownership. The
 single authority writer validates every member and the genuine source
 principal/SID/INTEGER result, aggregate wider-goal remaining limits and existing
-shared cancellation reservations before allocation. Any refusal or allocation
+per-addressed cancellation reservations before allocation (summed H in compatibility). Any refusal or allocation
 failure rolls back the whole batch. The caller supplies the original remaining
-allowance; a new batch/key/session grants no allowance. The existing finite
-combined-history budget can refuse a syntactically valid eight-member batch.
+allowance; a new batch/key/session grants no allowance. The unchanged finite per-call, per-run, payload and native-journal bounds can
+still refuse a syntactically valid batch; no eligible run-count limit applies.
 
 A stable normalized `workflow_seq_source_wait_sets` identity owns the source's
 version3 `seq_source_wait_set` mark. Membership retains source task, run, source
@@ -1078,24 +1080,20 @@ the unchanged 64MiB allowance, plus 32 row acquisitions, 4096 traversal steps
 and 65536 SQL steps inside the original finite ledgers. This covers worst-case fence, finish, bounded
 original proofs and a maximum 1MiB document callback (including its base64 carrier),
 independently of prior document sizes and committed visit/recovery counts.
-THR-404 group 1 adds the shared narrow H selector; group 2 wires admission and
-continuation preflight, group 3 wires initiator writes and non-cancel
-generic dispatch/hold, and group 4 wires replacement controls to it.
-It reads scalar identities for every unfinished @2 run, including Held and
-cancelling, and validates the active visit's run/selected relation. It acquires
-no unrelated history payloads and reserves nothing itself: callers
-combine prospective additions and apply the unchanged reservation once on the
-original charged C ledger. The per-value, byte, row, work, SQL and absolute
-deadline caps stay unchanged. Excluding disconnected payloads from a group-2
-through group-4 scoped write's ledger changes whole-org capacity coupling; it grants
-neither a fourth unfinished run nor a guaranteed fit for three with long identities or
-prior ledger consumption. Later writer groups still validate combined history.
-A candidate that cannot preserve that headroom refuses with
-`read_bytes_exhausted`, rolling back all allocations, rows, counters and CAS;
-cancellation stays available. Fence/finish consume the reservation without
-business-content acceptance. A cancelling run keeps its reservation against
-other runs' non-cancel writes. The rule can refuse a hold/retry before the
-ordinary reader itself exhausts; it is not a callback-size or event-cap increase.
+D33 renews these reservation seams. On an eligible org, each addressed run gets
+one OWN read and the unchanged reserve on its own fresh finite meter, never summed
+with another run. The original absolute call deadline and shared parsing/preparation
+bounds remain. Start preflight and the direct batch writer check every prospective
+member with ALL original batch pins before result/allocation, then the real
+admission validates each resulting OWN read. The batch commits all or none;
+exact-key replay follows the same independent rule. Source-session writers reserve
+nothing. Proofs, cancel and finish never require growth room, and Finished runs
+reserve zero. Per-run allowance and genuine payload/native-journal refusals remain.
+Compatibility (old layout, any engine-1 including Finished, retained/unsupported
+operational families) keeps the unchanged summed H path and cap. Its scalar reader
+still includes cancelling identities and validates their active selected visit.
+`workflow_seq_headroom_runs` remains installed; eligible writers never select org H.
+No meter, parser, run, reservation or read_cancellation_headroom constant changes.
 Every registered definition row is charged on each complete read: parsing
 reserves 48 times its byte size plus 512 bytes, then charges the decoded copy.
 The staged S8a Coding v3 row therefore reduces remaining history capacity by
@@ -1170,9 +1168,9 @@ run/source. Complete readers retain sibling members and settings chains;
 eligible run-owned writers retain their own proofs, original batch and pins.
 Exact original control replay now authenticates affected history before returning
 its original receipt; actor/result/key/body and CAS/Held-event checks remain.
-Replacement controls retain all-unfinished H; cancellation and inert receipt
+Compatibility replacement controls retain all-unfinished H; eligible controls reserve each addressed OWN read; cancellation and inert receipt
 replay omit future headroom. Group A scopes original @2 source outer settlement
-as described above, retaining its all-unfinished H reservation.
+as described above, retaining all-unfinished H only in compatibility.
 Group 7b wires the mixed cancellation/legacy tail to ABSENCE-OR-COMPLETE below.
 Group 5 scopes selected return/source authorization and notification to full
 addressed source closure. All-run return rediscovery retains complete validation,
@@ -1415,7 +1413,8 @@ charge their actual retained work to that same budget. Explicit startup reads
 settle transient record/run bytes and work, retaining acquired rows, sources,
 compiled pins, callback caches and queued audit keys. Certificates import those
 settled totals once; preexisting caller credit is never reset. Runtime readers
-keep cumulative charging and the unchanged three-run cancellation headroom.
+keep cumulative charging; compatibility keeps summed cancellation headroom,
+while eligible writers use per-addressed fresh OWN meters.
 Exhausted startup ledgers remain unusable and retain the original typed cause.
 No limit is raised; all associations end with the unpublished load, including BaseException exits.
 Full FK and parts 2–7 checks and original L/A/B/C and logical limits remain unchanged.
@@ -3187,7 +3186,7 @@ five-second deadline for a family request. Unrelated damage is no longer found
 by that cancel, and a multi-run request can hold the writer longer than five
 seconds. Eligible run fences now replay the addressed run and its own batch;
 source-session page/receipt writers and current-result publication are bounded.
-Eligible source questions use indexed membership/page custody; journal data is acquired once per stored version per call. The unfinished-run cap, native journal bounds and compatibility
+Eligible source questions use indexed membership/page custody; journal data is acquired once per stored version per call. The compatibility unfinished-run cap, native journal bounds and compatibility
 readers remain unchanged. Member-only capture uses the same selected-task owner
 lookup for exactly its carrier and visits, excluding the source, siblings and
 ordinary descendants from its captured native set.
@@ -3989,8 +3988,8 @@ foreign-key, row, or history check and follow the same offline installation rule
 The pending-only `workflow_seq_headroom_runs(engine_version)` partial index
 for Running and Held rows supports the headroom reader's actual rowid keyset
 order, including the empty terminal page after the last unfinished run. Finished
-history is excluded by the index; the existing org-wide reservation and every
-selected-row validation remain unchanged. It follows the same installation rule.
+history is excluded by the index. The index and selected-row checks remain;
+eligible writers never acquire org H, while compatibility keeps its summed reservation. It follows the same installation rule.
 Task-leading indexes on controls, outbox, evidence, outputs and consumption
 receipts also bound SQLite's implicit reverse foreign-key checks when admission
 inserts a native task with deferred foreign keys. They preserve every foreign
@@ -4031,7 +4030,8 @@ Running growth leaves room for one hold and one covered cancel; a hold leaves
 cancel room. Proof ingress and cancel never check the allowance. Source delivery,
 consumption and receipts are outside it. Shared root-journal charges are excluded
 from all four own-history counters, with their existing refusal behavior kept.
-The org-wide cancellation sum is unchanged and remains PR3 work.
+The cancellation constants are unchanged. D33 uses each eligible run’s fresh
+OWN meter; compatibility retains the org-wide sum.
 
 The unchanged cancel room is 16 MiB + 128 identity copies, 4097 work (including
 the reservation step), 32 rows and 65536 SQL steps. Separate hold room is

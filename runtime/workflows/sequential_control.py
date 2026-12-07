@@ -397,25 +397,34 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
                                 reserve_cancellation=reserve_cancellation)
         return
     from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
+    # D33: never combine addressed runs on an eligible reservation ledger.
+    # The first OWN read also selects compatibility in this same snapshot.
+    first = frozenset((min(run_ids),)) if run_ids else run_ids
     selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
-        run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
+        run_ids=first, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
         run_write=bool(run_ids))
-    if reserve_cancellation:
+    if selected.run_owned:
         from runtime.workflows.sequential_history_allowance import fresh_capacity, own_counters, require_room
-        own = own_counters(selected.budget)
-        capacity = fresh_capacity()
+        for key in sorted(run_ids):
+            single = selected if key in first else read_write_history(conn,
+                expected_org_slug=org_slug, deadline=deadline, run_ids=frozenset((key,)),
+                source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids, run_write=True)
+            if reserve_cancellation:
+                own = own_counters(single.budget)
+                run = single.data['workflow_seq_runs'][0]
+                if run['state'] != 'finished' and run['progress'] != 'cancelling':
+                    _reserve_generic_cancellation(single.data, single.budget)
+                require_room(single.data, own, fresh_capacity(),
+                    native=getattr(single.budget, '_native_usage', None))
+        return
+    if first != run_ids:
+        selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
+            run_ids=run_ids, source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids,
+            run_write=True)
+    if reserve_cancellation:
         headroom = read_cancellation_headroom(conn, expected_org_slug=org_slug,
             metadata=selected.metadata, budget=selected.budget)
         _reserve_generic_cancellation(headroom, selected.budget)
-        # Keep org H unchanged; only allowance arithmetic can choose Held.
-        if selected.run_owned and len(run_ids) == 1:
-            require_room(selected.data, own, capacity, native=getattr(selected.budget, '_native_usage', None))
-        elif selected.run_owned:
-            for key in run_ids:
-                single = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
-                    run_ids=frozenset((key,)), run_write=True)
-                require_room(single.data, own_counters(single.budget), fresh_capacity(),
-                    native=getattr(single.budget, '_native_usage', None))
 
 
 def native_cancel_fence_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str,

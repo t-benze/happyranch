@@ -79,10 +79,11 @@ happyranch workflows sequential start-compose --org ORG --session-id SID --from-
 ```
 
 The file accepts **1–8** members with distinct stable operation keys. This is a
-batch-size bound, not eight available concurrent slots. Cancellation reservations
-currently permit at most three unfinished @2 runs in the org; history, identities
-and other finite budgets can reduce available capacity further. Oversized
-admission refuses all-or-none. Do not split a refused batch to evade a limit.
+batch-size bound. Eligible orgs have no run-count admission limit. Compatibility
+orgs (old layout, any engine-1 or retained/unsupported operational family) retain
+summed cancellation reservations and their cap. The atomic 1–8 batch syntax and
+unchanged per-run, payload and native-journal bounds still apply; a genuine bound
+refuses the whole batch. Do not split a refused batch to evade a bound.
 
 Missing/empty/partial role lists refuse the whole fresh batch with
 `sequential_assignment_role_required` (HTTP 409 at callback), allocating no
@@ -300,7 +301,8 @@ run's fence uses the per-run core on the exact pending layout only after indexed
 checks exclude engine-1 and retained/unsupported work. It replays that run in
 full, validates its original batch and every command's definition/settings/receipt pins, and point-checks
 its own inbox pending facts. Other runs' events are outside this write's scope.
-The run cap and native journal limits stay. Retained/engine-1/old-layout families
+Eligible admission has no run-count limit; compatibility keeps its cap. Native
+journal and per-run/payload bounds stay. Retained/engine-1/old-layout families
 select their unchanged compatibility path before mutation; refusal never causes
 fallback. Member-only capture uses the same lookup for exactly its own carrier
 and visits; source, siblings and ordinary descendants stay outside its set.
@@ -314,8 +316,10 @@ readers, settings Save and registration retain their previous reads. Source
 delivery validates its complete page (at most 32), and consumption/receipt
 replay validate that entire page and exact consumed set across runs. These
 source-session writes have no cancellation reservation; original source-outer
-publication validates only its current-result batch. The run cap, run-writer
-org-wide reservation and all budgets stay.
+publication validates only its current-result batch. Eligible run writers each
+read OWN and apply the unchanged cancellation reserve on that run’s fresh meter,
+never summed with another run. Compatibility keeps summed headroom and its cap;
+all budgets stay.
 The explicit offline operator script defaults to a write-free check and requires
 `--apply --confirm-cooperative-offline` to install/backfill in one transaction;
 see docs/operations/workflow-pending-layout.md. Existing rows are preserved,
@@ -327,7 +331,7 @@ checks its own current native identity, ancestry, receipts and closure; callers
 without an elected meter keep independent reads. Large journals can refuse a
 cancel whole and unknown entries may keep it refused; original proofs survive.
 Flat source questions and the per-run history allowance are delivered on the
-eligible pending layout. Cap removal remains PR3 work. No live migration, deployment
+eligible pending layout, with per-addressed reservation and no run-count cap. No live migration, deployment
 or restart authority follows from this source delivery.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.

@@ -665,7 +665,7 @@ def _mixed_pins(ns: dict[str, Any], *, lifecycle: bool = False, width: int = 2, 
             from scripts.workflow_run_baseline import _measure
             admitted = []
             result = _measure('distinct_batch_pins', width, 'start', lambda: admitted.append(admit()))
-            if width == 8:
+            if width == 8 and ns['pr2_classic']:
                 assert result['code'] == 'workflow_seq_read_bytes_exhausted', result
                 assert not admitted and tuple(f.conn.iterdump()) == before
                 return
@@ -795,6 +795,7 @@ def _admission_bounds(ns: dict[str, Any], mode: str) -> None:
                             remaining=tuple(f.remaining for _ in group)))
                 measured = _measure(mode, width, 'start-%d' % ordinal, start)
                 if measured['status'] != 'returned':
+                    assert ns['pr2_classic'], ('D33 cap removal: eligible admission refused', mode, width, measured)
                     assert measured['status'] == 'refused' and measured['code'] == 'workflow_seq_read_bytes_exhausted', measured
                     assert not created and tuple(f.conn.iterdump()) == before, 'refused width leaked allocations'
                     refused = True
@@ -838,8 +839,9 @@ def _admission_bounds(ns: dict[str, Any], mode: str) -> None:
                     assert {row['id']: dict(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id!=?', (ids.run_id,))} == others
                     assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox WHERE run_id=?', (ids.run_id,)).fetchone()[0] == prior_inbox + 1
             print('PR2_ADMISSION_BOUND', mode, width, 'admitted; every member cancelled independently', flush=True)
-    assert admitted_widths == [1, 2, 3], (mode, admitted_widths)
-    print('PASS D11', mode, 'maximum=3; widths4..8 refuse atomically; every admitted member cancels', flush=True)
+    # D33 cap removal: compatibility keeps its negative; eligible widths1..8 admit.
+    assert admitted_widths == ([1, 2, 3] if ns['pr2_classic'] else list(range(1, 9))), (mode, admitted_widths)
+    print('PASS D11 D33 cap removal', mode, admitted_widths, 'every admitted member cancels independently', flush=True)
 
 
 def _source_pages(ns: dict[str, Any]) -> None:
