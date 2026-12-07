@@ -338,7 +338,9 @@ def crash_checks() -> None:
             stack.callback(os.close, lock.fd)
             service = open_service(root, stack)
             stack.callback(service.close)
+            install_send_schema(service.db)
             owner = ThreadMessageOperations(service.db)
+            service.db._thread_message_operations = owner
             stack.callback(owner.close)
             service.reference_check = owner.referenced
             for _ in range(100):
