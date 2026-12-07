@@ -56,12 +56,19 @@ export interface MetricsQuery<T> {
   errorUpdatedAt: number;
 }
 
-/** Live daemon snapshot. 15s poll plus an immediate read on tab return. */
-export function useMetrics(): MetricsQuery<MetricsSnapshot> {
+/**
+ * Live daemon snapshot. 15s poll plus an immediate read on tab return.
+ *
+ * `poll: false` makes this observer a passive reader of the same cache entry
+ * (no timer of its own). TanStack schedules one interval per observer, so the
+ * top-right System health button polls only while the Health panel (which
+ * owns its own 15s poll) is closed: one 15s /metrics poll per tab either way.
+ */
+export function useMetrics({ poll = true }: { poll?: boolean } = {}): MetricsQuery<MetricsSnapshot> {
   return useQuery({
     queryKey: ['metrics', 'live'],
     queryFn: () => metricsApi.getMetrics(),
-    refetchInterval: CURRENT_REFRESH_MS,
+    refetchInterval: poll ? CURRENT_REFRESH_MS : false,
     refetchOnWindowFocus: 'always',
     staleTime: 0,
   });

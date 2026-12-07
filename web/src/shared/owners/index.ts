@@ -5,6 +5,7 @@ export {
   useOwnerRecords,
   useOwnerSnapshotReader,
   navigationTransition,
+  useOwnNavigationBlocker,
   orgOfPath,
   type OwnerGateEffect,
   type OwnerTransition,
