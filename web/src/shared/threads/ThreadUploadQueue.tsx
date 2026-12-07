@@ -19,7 +19,21 @@ import {
   type UploadControllerState,
   type UploadRow,
 } from './threadUploadController';
-import { unresolvedCustody, useUnresolvedCustodyVersion } from './unresolvedUploadCustody';
+import { MAX_CUSTODY_RECORDS, custodyJournal, unresolvedCustody, useUnresolvedCustodyVersion } from './unresolvedUploadCustody';
+
+/**
+ * T17: once per page load, rebuild the custody entries journaled before a
+ * reload (IDs only). They join the same unresolved-operations panel and Send
+ * block as entries detached in this page; nothing is sent or checked until
+ * the user asks.
+ */
+let custodyRestored = false;
+export function restoreJournaledCustody(): void {
+  if (custodyRestored) return;
+  custodyRestored = true;
+  for (const record of custodyJournal.records()) unresolvedCustody.add(ThreadUploadController.restore(record));
+}
+restoreJournaledCustody();
 
 /**
  * Capability gate. `true` only when the server answers Capabilities with
@@ -129,6 +143,9 @@ function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'i
         case 'quota': return { key: 'threads.uploadQueue.state.quota', tone: 'bad', bar: null };
         case 'disk': return { key: 'threads.uploadQueue.state.disk', tone: 'bad', bar: null };
         case 'unavailable': return { key: 'threads.uploadQueue.state.unavailable', tone: 'bad', bar: null };
+        case 'busy': return { key: 'threads.uploadQueue.state.busy', tone: 'bad', bar: null };
+        case 'usageRefresh': return { key: 'threads.uploadQueue.state.usageRefresh', tone: 'bad', bar: null };
+        case 'custodyRefused': return { key: 'threads.uploadQueue.state.custodyRefused', tone: 'bad', bar: null };
         case 'secret': return { key: 'threads.uploadQueue.state.secret', tone: 'bad', bar: null };
         case 'expired': return { key: 'threads.uploadQueue.state.expired', tone: 'bad', bar: null };
         case 'disabled': return { key: 'threads.uploadQueue.state.disabled', tone: 'bad', bar: null };
@@ -173,6 +190,10 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
   const fmt = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const detached = controller.isDetached;
   const locked = !detached && controller.mutationsLocked();
+  // Review F1: re-render when the journal's admission/save status changes.
+  useUnresolvedCustodyVersion();
+  const custodyStatus = custodyJournal.status();
+  const custodyRefused = !detached && !custodyJournal.admits(controller.instanceId);
   // R2-F4: by-ID recovery needs the original generation or a verified repin.
   const noRecovery = controller.recoveryGeneration() === null;
   const rows = state.rows;
@@ -305,6 +326,13 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
           })}
         </p>
       )}
+      {custodyRefused && (
+        <p className="text-caption text-feedback-danger font-semibold" role="status" data-testid="upload-custody-refused" data-custody={custodyStatus}>
+          {custodyStatus === 'unsaved'
+            ? t('threads.uploadQueue.custodyUnsaved')
+            : t('threads.uploadQueue.custodyFull', { max: MAX_CUSTODY_RECORDS })}
+        </p>
+      )}
       {accepted.length > 0 && (
         <ul className="flex flex-col gap-1.5" aria-label={t('threads.uploadQueue.listAria')}>
           {accepted.map(renderRow)}
@@ -348,6 +376,7 @@ function SendStatus({ controller, state, preparing, allReady }: {
     case 'checking': key = 'threads.uploadQueue.send.checking'; tone = 'busy'; break;
     case 'notStarted': key = 'threads.uploadQueue.send.notStarted'; tone = 'warn'; break;
     case 'committed': key = 'threads.uploadQueue.send.sent'; tone = 'ok'; break;
+    case 'released': key = 'threads.uploadQueue.send.released'; tone = 'warn'; break;
     default:
       if (controller.isDetached) break;
       if (preparing) key = 'threads.uploadQueue.preparing';
@@ -393,7 +422,19 @@ export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
   useNativeAppStatus();
   const entries = scopes.flatMap((scope) => unresolvedCustody.list(identity, slug, scope))
     .filter((c) => c !== exclude);
-  if (entries.length === 0) return null;
+  // Review F3: the don't-reload warning must not depend on a live composer.
+  // A live queue already shows it; otherwise show it here while custody can't
+  // be saved: with entries listed, or after an actual failed write.
+  const unsaved = custodyJournal.status() === 'unsaved'
+    && !(exclude && !exclude.isDetached)
+    && (entries.length > 0 || custodyJournal.writeFailed());
+  if (entries.length === 0 && !unsaved) return null;
+  const warning = unsaved && (
+    <p className="text-caption text-feedback-danger font-semibold" role="status" data-testid="upload-custody-refused" data-custody="unsaved">
+      {t('threads.uploadQueue.custodyUnsaved')}
+    </p>
+  );
+  if (entries.length === 0) return <div data-testid="upload-custody-unsaved">{warning}</div>;
   return (
     <section
       className="border-border-default bg-surface-raised flex flex-col gap-2 rounded-sm border px-2.5 py-2"
@@ -401,6 +442,7 @@ export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
       aria-label={t('threads.uploadQueue.custody.title')}
     >
       <p className="text-caption text-attention-text font-semibold">{t('threads.uploadQueue.custody.title')}</p>
+      {warning}
       {entries.map((c) => (
         <div key={c.instanceId} className="flex flex-col gap-1.5" data-testid="upload-custody-entry">
           <ThreadUploadQueue controller={c} state={c.getSnapshot()} locale={locale} hideLimit />

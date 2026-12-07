@@ -285,6 +285,13 @@ Behaviour:
   server-confirmed `check_bytes + store_bytes` over 2 × size, labelled Pass 1/2;
   finalize shows indeterminate *Checking file*. Only a `ready` Status enables Send.
 - `upload_busy` 429 is resent after 1 s (positive non-admission), up to 30 times.
+  The busy budget is not raised: the actor's five live operations include Ready
+  files held by other drafts and unresolved entries, which waiting cannot free.
+  Exhaustion shows *Too many uploads are open at once…* (send or remove prepared
+  files, or resolve earlier uploads, then Retry). A Begin refused with 503
+  `usage_unavailable` (usage being reconciled, e.g. after a cancellation, until the
+  per-org minute refresh) shows *Storage usage is being rechecked. Wait about a
+  minute, then retry*; neither is retried automatically.
   A definite refusal of Begin means nothing was admitted. A definite refusal of a
   later chunk, `checked` or `finalize` (including exhausted 429 and closed 503
   codes) is **not** terminal for the operation: the row reads Status on the
@@ -324,8 +331,12 @@ Behaviour:
   `send_id` with the same operation IDs (no re-upload). A lost response shows
   *Check message status* on the original `send_id`. A `committed` answer, direct or
   recovered, runs the same success path: the reply draft is cleared only if it
-  still equals the submitted text (in the mounted composer and the stored draft),
-  and the New thread dialog navigates to the thread and closes. `not_started`
+  still equals the submitted text (in the mounted composer and the stored draft).
+  New thread navigation to the thread and close apply only to the original
+  dialog that sent it, while it is still open and still owns the send; a closed
+  dialog's send is recovered detached, through the draft settlement below and the
+  unresolved-operations row (*Message sent*), and never navigates, closes or
+  clears a reopened replacement dialog. `not_started`
   keeps every control locked and offers **Send again**, which resends the
   identical frozen payload under the **same** `send_id`; edited content is never
   sent under that ID. Draft clearing on `committed` goes through a settlement
@@ -363,6 +374,37 @@ Behaviour:
   `not_started` by the original `send_id` that way. Nothing is resent
   automatically and no chunk is re-uploaded under a new generation. Entries for a
   Host that is not current are retained (IDs only) until it is current again.
+- Reload (T17): every controller that still owns unresolved work (a live
+  composer or a detached entry) mirrors the minimum needed to re-query status to
+  `sessionStorage` key `happyranch.threadUploadCustody.v1`: org slug, scope,
+  stable target identity, original upload operation IDs with file name, size,
+  last state and immutable destination, and an unresolved send's `send_id` with
+  its operation IDs. No file bytes, message text, subject, proof or token is
+  stored; the record is deleted as soon as nothing is unresolved. `sessionStorage`
+  survives a reload of the same tab only and is not shared with another tab.
+  Unresolved records are never evicted (review F1): 50 records is an admission
+  bound, not a cap. At the bound a composer with no record of its own does not
+  start a new upload (row: *Not started…*, with Retry, no server operation), and
+  if a journal write fails (quota, storage blocked or unavailable) the previous
+  stored value is kept, new uploads and file sends are refused (an upload or send
+  whose new ID could not be saved is withdrawn before Begin or the send is
+  issued; the upload row reads *Not started…* with Retry and no operation ID),
+  and the queue says the tab cannot save recovery details and must not be
+  reloaded. That warning also shows in the **Unresolved from an earlier draft**
+  panel when no live composer queue is showing it (review F3). Both states clear
+  once earlier entries are resolved or a write succeeds. After
+  a reload the entries reappear in the same **Unresolved from an earlier draft**
+  panel, pinned to a generation that is never current, so every Check status /
+  Cancel upload / Check message status runs on the original target identity
+  through the verified repin above; nothing is checked or sent on its own, and the
+  restored entry blocks Send in its scope while its send is unresolved. Rows read
+  as unknown (a Ready file in the unresolved send stays Ready). Because no text was
+  kept, a restored send cannot be reissued: if it reads `not_started`, its files
+  are cancelled on their original IDs so a delayed original request cannot commit,
+  and only when every cancel is confirmed terminal does the row read *This message
+  wasn't sent… its files were released* (Dismiss); a `bound` answer or an
+  unconfirmed cancel keeps the send unknown. A restored send that reads
+  `committed` shows *Message sent* but clears no draft (no text to compare).
   The panel and the Send block are rendered independently of the capability read
   (loading, failed or off) and of whether a queue exists, and the reply and New
   thread submit handlers refuse while a detached send in that scope is unresolved
@@ -403,6 +445,17 @@ Fix round (review TASK-20742 F1–F8), evidence in TASK-20743 output (Chrome unl
 | Text-only send uses the legacy path (F7) | `onSendFollowUp` | `chrome/shots/F7-text-only-legacy.png` (request has no `file_commit`) |
 | Capacity warning en/zh-CN (F8) | `ThreadUploadQueue` | `chrome/shots/F8-capacity-warning-*.png` |
 | Firefox five files | controller pump | `firefox/shots/FF-5-files*.png` (0 Begin 429) |
+
+P11a (THR-413 TASK-20826): unresolved-operations row across New thread close and
+page reload (T17), A2 busy/usage copy. Evidence in TASK-20826 output.
+
+| State | Where | Evidence (TASK-20826 output) |
+| --- | --- | --- |
+| Unknown send/upload → close New thread → reopen → row → Check → resolved | `dispose`, `UnresolvedUploadsPanel` | `chrome/`, `firefox/` screenshots listed in `handoff.md` |
+| Same after page reload | `custodyJournal`, `ThreadUploadController.restore` | `chrome/`, `firefox/` reload screenshots |
+| Late result never clears a replacement draft | `commit` settlement guard | replacement-draft screenshots |
+| Busy exhausted / usage being rechecked | `failureKindOf` `busy`, `usageRefresh` | A2 screenshots |
+| Journal at its bound / cannot be saved: no eviction, new custody refused | `custodyJournal.admits`, `custodyRefused` | `TASK-20875` output (probe + screenshot) |
 
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 
