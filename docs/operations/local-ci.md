@@ -6305,3 +6305,15 @@ with a nonempty fixed page as real same-source finished0/4/12 and additional
 unfinished0/1/2 runs grow before its cursor. Source prompts/facts retain their
 focused selectors; full-stack/100k evidence remains final QA. The formal model
 and pinned TLC recipe are in `docs/specs/formal/task-lifecycle/README.md`.
+
+D39's `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=cancellation_tail`
+uses32 projection-only non-candidates and two real admitted/fenced runs with
+original private closure proofs. It checks the32/33 page, positive @2 absence of
+retained returns, independent first finish, later digest-refusal rollback/proof
+custody and eventual retry. The existing retained selectors
+`--returned-storage=marker_read_unavailable`, `selected_scope`, `discovery_budget`
+keep their assertions. New `--returned-storage=two_return_isolation` builds two
+real validated retained returns with namespaced inputs in the existing fixture,
+keeps the first leaf refusal, observes both selected validations plus the native
+parent seam, and requires the later parent wake without workflow DML. No retired
+suite, new test venue, admission-cap patch or per-PR QA is introduced.

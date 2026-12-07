@@ -6,8 +6,10 @@ from runtime.workflows import sequential_history as seq_history
 from runtime.workflows.sequential_history import read_sequential_history
 
 
-def populate_sequential(db, *, settled=False, org_slug="scratch"):
+def populate_sequential(db, *, settled=False, org_slug="scratch", prefix="", reuse_catalog=False):
     import hashlib
+    key = lambda value: prefix + value
+    prior_runs = {row[0] for row in db._conn.execute("SELECT id FROM workflow_seq_runs")}
     from runtime.workflows.sequential_definition import compile_definition, parse_start, parse_result
     encode = seq_history._bytes
     digest = lambda raw: hashlib.sha256(raw).hexdigest()
@@ -34,69 +36,73 @@ def populate_sequential(db, *, settled=False, org_slug="scratch"):
         expected_generation=0, snapshot_digest=digest(snapshot)))
     receipt = encode(dict(format='workflow-sequential-settings-receipt-storage@1',
         operation_id='settings-op', settings_id='settings', generation=1, snapshot_digest=digest(snapshot)))
-    start = encode(dict(format='workflow-sequential-start@1', operation_key='synthetic-start',
+    start = encode(dict(format='workflow-sequential-start@1', operation_key=key('synthetic-start'),
         definition=pin.model_dump(), settings=dict(generation=1, snapshot_digest=digest(snapshot)),
         request='Synthetic stored request', inputs=[], bindings=bindings, lower_limits=limits))
     parse_start(start)
-    for task, parent, agent in (('source', None, 'synthetic-manager'),
-                                ('carrier', 'source', 'synthetic-manager'),
-                                ('visit-task', 'carrier', 'synthetic-author')):
+    for task, parent, agent in ((key('source'), None, 'synthetic-manager'),
+                                (key('carrier'), key('source'), 'synthetic-manager'),
+                                (key('visit-task'), key('carrier'), 'synthetic-author')):
         db.insert_task(TaskRecord(id=task, parent_task_id=parent, assigned_agent=agent,
                                   brief='synthetic storage fixture'))
     conn = db._conn
     source_result, visit_result = [conn.execute(
         'INSERT INTO task_results(task_id,agent,session_id,created_at) VALUES (?,?,?,?)',
         (task, agent, session, '2026-11-14T00:00:00+00:00')).lastrowid
-        for task, agent, session in (('source', 'synthetic-manager', 'source-session'),
-                                     ('visit-task', 'synthetic-author', 'visit-session'))]
+        for task, agent, session in ((key('source'), 'synthetic-manager', key('source-session')),
+                                     (key('visit-task'), 'synthetic-author', key('visit-session')))]
     selection = encode(dict(outputs=[]))
     content = b'Synthetic immutable document'
     output = dict(slot='document', contract='immutable-document@1', epoch=1,
-        producer_visit='visit', task_id='visit-task', session_id='visit-session',
+        producer_visit=key('visit'), task_id=key('visit-task'), session_id=key('visit-session'),
         result_id=visit_result, digest=digest(content))
-    envelope = encode(dict(format='workflow-sequential-result@1', run_id='run', visit_id='visit',
+    envelope = encode(dict(format='workflow-sequential-result@1', run_id=key('run'), visit_id=key('visit'),
         definition_digest=pin.definition_digest, input_selection_digest=digest(selection),
         outcome='produced', outputs=[output], findings=[], capability_receipts=(
             [dict(check='immutable-document@1', evidence_digest=digest(content))] if settled else [])))
     parse_result(envelope)
     event = encode(dict(format='workflow-sequential-storage-event@1', kind='admitted',
-        run_id='run', sequence=1, operation_key='synthetic-start', prior_digest='0' * 64))
+        run_id=key('run'), sequence=1, operation_key=key('synthetic-start'), prior_digest='0' * 64))
     notification = encode(dict(format='workflow-sequential-notification-storage@1',
-        notification_id='outbox', event_id='event', run_id='run', visit_id='visit',
-        task_id='visit-task', kind='visit_queued'))
+        notification_id=key('outbox'), event_id=key('event'), run_id=key('run'), visit_id=key('visit'),
+        task_id=key('visit-task'), kind='visit_queued'))
     conn.execute('PRAGMA defer_foreign_keys=ON')
-    conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
-        ('definition', pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
-         pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
-    conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
-        ('settings', org_slug, 'definition', pin.identity, 1, snapshot, digest(snapshot)))
-    conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
-        ('settings-op', org_slug, 'synthetic-manager', 'synthetic-settings', request,
-         digest(request), 'settings', receipt, digest(receipt)))
+    if reuse_catalog:
+        assert conn.execute("SELECT definition_bytes FROM workflow_seq_definitions WHERE id='definition'").fetchone()[0] == raw
+        assert conn.execute("SELECT snapshot_bytes FROM workflow_seq_settings WHERE id='settings'").fetchone()[0] == snapshot
+    else:
+        conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+            ('definition', pin.identity, pin.version, raw, pin.definition_digest, pin.source_digest,
+             pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+        conn.execute('INSERT INTO workflow_seq_settings VALUES (?,?,?,?,?,?,?)',
+            ('settings', org_slug, 'definition', pin.identity, 1, snapshot, digest(snapshot)))
+        conn.execute('INSERT INTO workflow_seq_settings_operations VALUES (?,?,?,?,?,?,?,?,?)',
+            ('settings-op', org_slug, 'synthetic-manager', 'synthetic-settings', request,
+             digest(request), 'settings', receipt, digest(receipt)))
     conn.execute('INSERT INTO workflow_seq_runs (id,org_slug,definition_id,settings_id,source_task_id,source_principal,source_session_id,source_result_id,carrier_task_id,start_operation_key,start_bytes,start_digest,original_limits_bytes,active_visit_id,state,epoch,content_returns,visit_count,event_count,cas,last_event_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        ('run', org_slug, 'definition', 'settings', 'source', 'synthetic-manager', 'source-session',
-         source_result, 'carrier', 'synthetic-start', start, digest(start), encode(limits),
-         'visit', 'active', 1, 0, 1, 1, 0, 'event'))
+        (key('run'), org_slug, 'definition', 'settings', key('source'), 'synthetic-manager', key('source-session'),
+         source_result, key('carrier'), key('synthetic-start'), start, digest(start), encode(limits),
+         key('visit'), 'active', 1, 0, 1, 1, 0, key('event')))
     conn.execute('INSERT INTO workflow_seq_visits (id,run_id,node_id,ordinal,epoch,predecessor_event_id,task_id,principal,session_id,result_id,result_bytes,result_digest,verified_checks_bytes,input_selection_bytes,input_selection_digest,state,selected) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
-        ('visit', 'run', 'author', 1, 1, None, 'visit-task', 'synthetic-author', 'visit-session',
+        (key('visit'), key('run'), 'author', 1, 1, None, key('visit-task'), 'synthetic-author', key('visit-session'),
          visit_result, envelope, digest(envelope), encode(dict(checks=['immutable-document@1'] + (['native-success-and-positive-outer-settlement@1'] if settled else []))),
          selection, digest(selection), 'waiting', 1))
     conn.execute('INSERT INTO workflow_seq_events (id,run_id,sequence,operation_key,kind,prior_digest,event_bytes,event_digest,source_visit_id,source_result_id) VALUES (?,?,?,?,?,?,?,?,?,?)',
-        ('event', 'run', 1, 'synthetic-start', 'admitted', '0' * 64, event, digest(event), None, None))
+        (key('event'), key('run'), 1, key('synthetic-start'), 'admitted', '0' * 64, event, digest(event), None, None))
     conn.execute('INSERT INTO workflow_seq_outputs (id,run_id,visit_id,slot,epoch,contract,task_id,session_id,result_id,content_bytes,content_digest,recipients_bytes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-        ('output', 'run', 'visit', 'document', 1, 'immutable-document@1', 'visit-task',
-         'visit-session', visit_result, content, digest(content), encode(dict(roles=['author']))))
+        (key('output'), key('run'), key('visit'), 'document', 1, 'immutable-document@1', key('visit-task'),
+         key('visit-session'), visit_result, content, digest(content), encode(dict(roles=['author']))))
     conn.execute('INSERT INTO workflow_seq_evidence VALUES (?,?,?,?,?,?,?,?,?,?)',
-        ('evidence', 'run', 'visit', 'review', b'{}', digest(b'{}'),
-         'visit-task', 'synthetic-author', 'visit-session', visit_result))
+        (key('evidence'), key('run'), key('visit'), 'review', b'{}', digest(b'{}'),
+         key('visit-task'), 'synthetic-author', key('visit-session'), visit_result))
     conn.execute('INSERT INTO workflow_seq_outbox VALUES (?,?,?,?,?,?,?,?)',
-        ('outbox', 'run', 'event', 'visit_queued', 'visit', 'visit-task', notification, digest(notification)))
-    for task, kind, owner in (('source', 'seq_source_waiting', 'run'),
-                              ('carrier', 'seq_carrier', 'run'), ('visit-task', 'seq_visit', 'visit')):
+        (key('outbox'), key('run'), key('event'), 'visit_queued', key('visit'), key('visit-task'), notification, digest(notification)))
+    for task, kind, owner in ((key('source'), 'seq_source_waiting', key('run')),
+                              (key('carrier'), 'seq_carrier', key('run')), (key('visit-task'), 'seq_visit', key('visit'))):
         conn.execute('UPDATE workflow_task_ownership SET version=2,kind=?,owner_id=? WHERE task_id=?',
                      (kind, owner, task))
     conn.commit()
     history = read_sequential_history(conn, expected_org_slug=org_slug)
-    assert history.status == 'storage readable' and history.run_ids == ('run',)
+    assert history.status == 'storage readable' and history.run_ids == tuple(sorted(prior_runs | {key('run')}))
     for table in seq_history.SEQUENTIAL_TABLES:
         assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] > 0, table + ' fixture is empty'

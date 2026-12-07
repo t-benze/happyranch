@@ -76,5 +76,13 @@ def rediscover_returned(sequential: Any, *, queue: Any = None) -> None:
     if not isinstance(sequential, SequentialDispatcher):
         raise ValueError('sequential_return_owner_required')
     from runtime.workflows.sequential_return import notify_returned, returned_run_ids
+    import logging
     for run_id in returned_run_ids(sequential):
-        notify_returned(sequential, run_id, queue=queue)
+        try:
+            notify_returned(sequential, run_id, queue=queue)
+        except Exception as exc:
+            # The leaf still refuses and validates its own entire return. A
+            # failing thread tail must not prevent another committed return.
+            logging.getLogger('happyranch.workflows.sequential_settlement').warning(
+                'return_publication_failed org=%s run=%s reason=%s',
+                sequential.org.slug, run_id, type(exc).__name__)

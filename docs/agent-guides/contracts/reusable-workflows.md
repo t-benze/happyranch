@@ -3922,3 +3922,27 @@ not read a candidate's potentially damaged ID just to advance progress. Each
 candidate then authenticates its own org and bounded ID independently. Keep this
 index when session6 removes the org-wide headroom reader; no schema/index or
 reservation constant changes here.
+
+### Paged cancellation tail and isolated retained returns (D39)
+
+Eligible cancellation-tail discovery reads one32-member unfinished-source
+candidate page (33rd lookahead) before testing cancelling state. Its in-memory
+insertion-rowid cursor advances past non-candidates and wraps; restart starts
+again. Only sources with a partial page retain a cursor. Each finish still owns
+its original writer transaction and independent finite ledgers/deadline after
+its locks are held. A later refusal rolls back only that finish; earlier committed
+finishes and the refused run's original fence/proofs remain. There is no new
+stamp, owner capture, proof writer or custody release. A single requested subtree
+still selects all tasks required by Rule1 and may refuse whole; finished members
+that belong to that selection are not discarded to reduce discovery work.
+
+Pure eligible @2 has no retained returned-run obligations (its returns wake via
+the inbox), so a positive exact-layout/operational qualification returns the same
+empty retained selection without an all-org history replay. Compatibility keeps
+its original complete retained discovery and every selected-return validation.
+The recovery coordinator isolates each notify_returned failure, logs its finite
+identity/type and proceeds to later returns. The leaf still raises its refusal;
+no acknowledgement or workflow DML is added. The retained thread tail still
+walks up to200 retry links and all system messages in its original thread: that
+cost is unbounded in thread lifetime and can refuse on its existing finite
+allowance. It is compatibility debt, not a new flat-cost claim.

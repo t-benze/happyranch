@@ -11,6 +11,17 @@ from scripts.workflow_run_write_cases import _damage
 
 
 def publication_cases(ns: dict) -> None:
+    if ns.get('pr2_classic'):
+        with ns['s5fixture']() as f:
+            ns['s5release'](f)
+            f.queue = ns['TaskQueue']()
+            f.org.orchestrator._queue = f.queue
+            bridge = WorkflowContinuation(f.org)
+            bridge.rediscover(diagnostics=False)
+            assert f.ids.visit_task_id in ns['s6queue'](f)
+            assert not hasattr(bridge, '_publication_cursor'), 'classic changed discovery mode'
+        print('PASS PR3 publication classic original pending publication', flush=True)
+        return
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
         for index in range(32):
             _batch(ns, f, 'publication-history-%04d' % index)

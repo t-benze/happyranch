@@ -94,7 +94,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
     assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
     sys.argv[1:] = ['--assignments']
-START2_CASES = ('publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
+START2_CASES = ('cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
 start2_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
@@ -122,8 +122,8 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s8a='):
 PR3_VIEW_CASES = ('views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
     view = sys.argv[1].split('=', 1)[1]
-    assert view in ('views', 'publication', 'source_continuation', *PR3_VIEW_CASES)
-    if view in ('publication', 'source_continuation'):
+    assert view in ('views', 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
+    if view in ('cancellation_tail', 'publication', 'source_continuation'):
         start2_case = view
         sys.argv[1:] = ['--assignments']
     else:
@@ -804,47 +804,49 @@ def returned_storage_absence():
         finally:
             db.close()
 
-def populate_returned(db):
+def populate_returned(db, *, prefix="", reuse_catalog=False):
     """Valid private archival history, serialized with the real reducer/writers."""
     from runtime.workflows import sequential_engine as engine
     from runtime.workflows.sequential_definition import compile_definition, parse_start, parse_result
     from runtime.workflows.sequential_reducer import ActiveVisit, AuthenticatedResult, RunState, reduce_result
     from runtime.workflows.sequential_contracts import Counters, Limits
-    populate_sequential(db, settled=True)
+    key = lambda value: prefix + value
+    populate_sequential(db, settled=True, prefix=prefix, reuse_catalog=reuse_catalog)
     conn = db._conn
-    one = lambda table: dict(conn.execute('SELECT * FROM ' + table).fetchone())
-    run, visit = (one(table) for table in ('workflow_seq_runs', 'workflow_seq_visits'))
+    run = dict(conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (key('run'),)).fetchone())
+    visit = dict(conn.execute('SELECT * FROM workflow_seq_visits WHERE id=?', (key('visit'),)).fetchone())
     definition = dict(conn.execute('SELECT * FROM workflow_seq_definitions WHERE id=?', (run['definition_id'],)).fetchone())
     compiled = compile_definition(definition['definition_bytes'], source_digest=definition['source_digest'])
     start = parse_start(run['start_bytes'])
     envelope = parse_result(visit['result_bytes'])
     checks = ['immutable-document@1', 'native-success-and-positive-outer-settlement@1']
-    decision = reduce_result(compiled, RunState(run_id='run', definition_digest=compiled.pin.definition_digest,
+    decision = reduce_result(compiled, RunState(run_id=key('run'), definition_digest=compiled.pin.definition_digest,
         original_limits=Limits.model_validate_json(run['original_limits_bytes']), lower_limits=start.lower_limits,
         counters=Counters(epoch=1, content_returns=0, visits=1, events=0),
-        active_visit=ActiveVisit(node='author', visit_id='visit', task_id='visit-task', session_id='visit-session',
+        active_visit=ActiveVisit(node='author', visit_id=key('visit'), task_id=key('visit-task'), session_id=key('visit-session'),
             epoch=1, input_selection_digest=visit['input_selection_digest']),
-        selections=[], findings=[], receipts=[]), AuthenticatedResult(task_id='visit-task',
-            session_id='visit-session', result_id=visit['result_id'], envelope=envelope, verified_checks=checks))
-    prior = one('workflow_seq_events')['event_digest']
-    raw = seq_history._bytes(dict(format='workflow-sequential-transition@1', run_id='run',
-        definition_digest=compiled.pin.definition_digest, source_visit='visit', source_result=visit['result_id'],
+        selections=[], findings=[], receipts=[]), AuthenticatedResult(task_id=key('visit-task'),
+            session_id=key('visit-session'), result_id=visit['result_id'], envelope=envelope, verified_checks=checks))
+    prior = conn.execute('SELECT event_digest FROM workflow_seq_events WHERE id=?', (key('event'),)).fetchone()[0]
+    raw = seq_history._bytes(dict(format='workflow-sequential-transition@1', run_id=key('run'),
+        definition_digest=compiled.pin.definition_digest, source_visit=key('visit'), source_result=visit['result_id'],
         result_digest=decision.result_digest, output_digest=envelope.outputs[0].digest, node='author',
         outcome='produced', prior_cas=0, prior_event_digest=prior, before=decision.before.model_dump(),
         after=decision.after.model_dump(), invalidated=[], edge=decision.edge.model_dump(), successor=None))
-    conn.execute("UPDATE workflow_seq_visits SET state='completed',selected=0")
+    conn.execute("UPDATE workflow_seq_visits SET state='completed',selected=0 WHERE id=?", (key('visit'),))
     event = engine._event(conn, run, 'synthetic-transition', 'transition', prior, raw=raw,
-                          source_visit='visit', source_result=visit['result_id'])
+                          source_visit=key('visit'), source_result=visit['result_id'])
     engine._move_run(conn, run, event, state='completed', active_visit_id=None, epoch=1, content_returns=0, visits=1)
-    run = one('workflow_seq_runs')
+    run = dict(conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (key('run'),)).fetchone())
     prior = hashlib.sha256(raw).hexdigest()
     event = engine._event(conn, run, 'synthetic-return', 'returned', prior)
     engine._move_run(conn, run, event, state='completed', active_visit_id=None, epoch=1, content_returns=0, visits=1)
-    engine._outbox(conn, run, event, 'run_return', None, 'source')
-    conn.execute("UPDATE tasks SET status='completed',completed_at=? WHERE id IN ('source','carrier','visit-task')",
-                 ('2026-11-14T01:00:00+00:00',))
+    engine._outbox(conn, run, event, 'run_return', None, key('source'))
+    conn.execute("UPDATE tasks SET status='completed',completed_at=? WHERE id IN (?,?,?)",
+                 ('2026-11-14T01:00:00+00:00', key('source'), key('carrier'), key('visit-task')))
     conn.commit()
-    assert read_sequential_history(conn, expected_org_slug='scratch').run_ids == ('run',)
+    actual = read_sequential_history(conn, expected_org_slug='scratch').run_ids
+    assert actual == ('run',) if not prefix else set(actual) == {'run', key('run')}
 
 
 def returned_tail_cases(selected):
@@ -859,7 +861,7 @@ def returned_tail_cases(selected):
     from runtime.daemon.sessions import SessionTracker
 
     scoped_cases = ('selected_scope', 'selected_unrelated', 'selected_corruption',
-                    'selected_nonreturn', 'discovery_corruption', 'discovery_budget')
+                    'selected_nonreturn', 'discovery_corruption', 'discovery_budget', 'two_return_isolation')
     cases = ('thread_source', 'thread_ancestor', 'thread_root_return', 'thread_ancestor_nonroot_return',
         'parked_no_tail', 'duplicate_return', 'concurrent_return', 'restart_before_tail', 'restart_marker_only',
         'restart_pending_or_settled_tail', 'composed_archive_recheck', 'marker_read_unavailable', *scoped_cases)
@@ -929,6 +931,37 @@ def returned_tail_cases(selected):
                     assert conn.total_changes == before and not histories and not wakes
                     assert not conn.in_transaction
                     return failure
+                if case == 'two_return_isolation':
+                    populate_returned(db, prefix='second-', reuse_catalog=True)
+                    conn.execute("UPDATE tasks SET parent_task_id='parent' WHERE id='second-source'")
+                    conn.commit()
+                    assert discover() == ('run', 'second-run')
+                    def one_history_refuses(task):
+                        histories.append(task)
+                        if task == 'carrier':
+                            raise ValueError('private original tail refusal')
+                    original_reader = sequential_return.read_write_history
+                    validated = []
+                    def observed_reader(*args, **kwargs):
+                        validated.append(kwargs['run_ids'])
+                        return original_reader(*args, **kwargs)
+                    before = storage_snapshot(conn)
+                    with patch.object(orch, '_update_task_history', side_effect=one_history_refuses):
+                        try:
+                            notify()
+                        except ValueError as exc:
+                            assert str(exc) == 'private original tail refusal'
+                        else:
+                            raise AssertionError('leaf return stopped refusing')
+                        histories.clear()
+                        with patch.object(sequential_return, 'read_write_history', side_effect=observed_reader):
+                            rediscover_returned(dispatcher, queue=queue)
+                    assert validated == [frozenset(('run',)), frozenset(('second-run',)),
+                        frozenset(('second-run',))], validated  # own return, then the unchanged parent seam
+                    assert histories == ['carrier', 'second-carrier', 'second-source'] and wakes == ['parent']
+                    assert storage_snapshot(conn) == before, 'recovery isolation wrote a workflow acknowledgement'
+                    print('PASS D39 two_return_isolation real retained returns, leaf refusal, both validations and later wake', flush=True)
+                    continue
                 if case == 'selected_unrelated':
                     if variant == 'native':
                         db.insert_task(TaskRecord(id='unrelated', assigned_agent='historical', brief='Unrelated native row'))
@@ -8133,6 +8166,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         state.metrics_store.close();state.direct_connect_authority_store.close()
 
     async def start2_cases(case):
+        if case == 'cancellation_tail':
+            from scripts.workflow_cancellation_page_cases import cancellation_page_cases
+            cancellation_page_cases(globals())
+            return
         if case == 'publication':
             from scripts.workflow_publication_cases import publication_cases
             publication_cases(globals())
