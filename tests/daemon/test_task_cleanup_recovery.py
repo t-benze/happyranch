@@ -13,6 +13,8 @@ from scripts import test_thread_startup_release as support
 from runtime.daemon.lifetime_lock import LockProof
 from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
 from runtime.models import TaskRecord, TaskStatus
+from runtime.orchestrator.launch_refusals import record_started
+from runtime.orchestrator.task_pause import TaskInvocation
 
 
 PROOF = LockProof(True, False, "earlier_lock_holders_gone", None)
@@ -41,10 +43,10 @@ async def test_large_history_clears_in_one_turn(tmp_path: Path) -> None:
         for query, args, index in (
             ("SELECT id FROM tasks WHERE assigned_agent=? AND current_session_id=? LIMIT 2",
              ("worker", "synthetic-session"), "idx_cleanup_tasks_agent_created_id"),
-            ("SELECT id,agent,task_id,CASE WHEN typeof(payload)='text' "
+            ("SELECT id,agent,action,CASE WHEN action=? AND typeof(payload)='text' "
              "AND length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload "
-             "FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND action=? AND id<=? ORDER BY id DESC LIMIT 129",
-             ("TASK-stranded", BOUNDARY, 999999999), "idx_audit_log_task_id"),
+             "FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? AND id<=? ORDER BY id DESC LIMIT 128",
+             (BOUNDARY, "TASK-stranded", 999999999), "idx_audit_log_task_id"),
         ):
             plan = [row[3] for row in c.db._conn.execute("EXPLAIN QUERY PLAN " + query, args)]
             print("QUERY PLAN", json.dumps(plan))
@@ -73,11 +75,53 @@ async def test_large_history_clears_in_one_turn(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("boundaries,duplicate", [(129, False), (257, False), (257, True)])
+async def test_same_task_lifetime_history(tmp_path: Path, boundaries: int, duplicate: bool) -> None:
+    helper = support.TaskCleanupRecoveryTests()
+    async with helper.scenario(tmp_path, boundary=False) as c:
+        # Ordinary continuations have no lifetime start limit. Use their real
+        # writer/current-custody checks rather than inventing historical rows.
+        for ordinal in range(boundaries):
+            task = c.db.get_task("TASK-stranded")
+            matching = ordinal == boundaries - 1 or duplicate and ordinal == 0
+            sid = "synthetic-session" if matching else f"session-history-{ordinal}"
+            identity = {"identity": "c" * 32, "refusal_attempt_id": "d" * 32} if matching else {}
+            invocation = TaskInvocation(c.org.orchestrator, task, "worker", sid, **identity)
+            c.db.update_task(task.id, current_session_id=sid,
+                orchestration_step_count=task.orchestration_step_count + 1)
+            invocation.admitted = True
+            record_started(invocation)
+        assert c.db._conn.execute("SELECT COUNT(*) FROM audit_log WHERE task_id=? AND action=?",
+            ("TASK-stranded", BOUNDARY)).fetchone()[0] == boundaries
+        c.recovery.bind_orgs(c.state, PROOF)
+        # Finding a match on page one is insufficient; native proof stays
+        # blocked while duplicate exclusion progresses on later turns.
+        c.recovery.turn()
+        assert c.path.exists()
+        assert not helper.facts(c)
+        assert not c.supervisor._residue.evaluate().admit
+        pending_delay = c.recovery._due[c.record.record_id] - c.native.clock[0]
+        helper.drive(c)
+        if duplicate:
+            assert c.path.exists(), "an older duplicate outside the first page must refuse"
+            assert not helper.facts(c)
+            assert c.db.get_task("TASK-stranded").status == TaskStatus.IN_PROGRESS
+            assert not c.supervisor._residue.evaluate().admit
+        else:
+            assert not c.path.exists(), "valid lifetime history must eventually retire the dead owner"
+            assert len(helper.facts(c)) == 1
+            assert c.db.get_task("TASK-stranded").status == TaskStatus.FAILED
+            assert c.supervisor._residue.evaluate().admit
+        assert c.db.get_task("TASK-stranded").orchestration_step_count == 3 + boundaries
+        assert pending_delay <= 1.0 + 1e-9
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["later_attempt", "duplicate", "two_tasks", "after_cutoff",
-                                    "row_bound", "bad_type", "bad_size", "bad_shape", "duplicate_key"])
+                                    "bad_type", "bad_size", "bad_shape", "duplicate_key"])
 async def test_refusal_preserves_admission_block(tmp_path: Path, case: str) -> None:
     helper = support.TaskCleanupRecoveryTests()
-    async with helper.scenario(tmp_path, boundary=case not in ("after_cutoff", "row_bound")) as c:
+    async with helper.scenario(tmp_path, boundary=case != "after_cutoff") as c:
         if case == "later_attempt":
             start(c, attempt="f" * 32)
         elif case == "duplicate" or case == "after_cutoff":
@@ -86,11 +130,6 @@ async def test_refusal_preserves_admission_block(tmp_path: Path, case: str) -> N
             c.db.insert_task(TaskRecord(id="TASK-other", assigned_agent="worker", team="retiring",
                 brief="Ambiguous synthetic session", status=TaskStatus.IN_PROGRESS,
                 current_session_id="synthetic-session"))
-        elif case == "row_bound":
-            for _ in range(128):
-                c.db.insert_audit_log_uncommitted("TASK-stranded", "worker", BOUNDARY, {"kind": "refused"})
-            c.db._conn.commit()
-            start(c)
         else:
             raw = {"bad_type": b"{}", "bad_size": " " * 16385, "bad_shape": "[]",
                    "duplicate_key": json.dumps({"kind": "started", "logical_owner": "e" * 64,

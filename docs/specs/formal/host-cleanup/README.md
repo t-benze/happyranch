@@ -5,30 +5,40 @@
 `HostCleanup.tla` defines `LookupResult`, `BoundedLaunchProof` and
 `EvidenceRetry`; `BoundedLookup.tla` checks this factored boundary while freezing
 Model F's existing native/store context. It models zero/one/at-least-two
-candidate tasks, 128 versus 129 boundary rows, zero/one/duplicate matches,
-startup cutoff eligibility, latest-boundary equality, quiescence, cutoff capture,
-evidence publication and retry scheduling. A missing cutoff yields pending;
-ambiguity, exhaustion, a post-cutoff row or a later boundary refuses. Only
-quiescent pending evidence gets the one-second retry. Host waits and definitive
-refusals retain the saturated 60-second delay. Capture, evaluation and publication
-have weak fairness; an otherwise eligible pending owner eventually closes.
+candidate tasks, 1/128/129/257 audit rows, zero/one/duplicate matches, startup
+cutoff eligibility, latest-boundary equality, quiescence, cutoff capture,
+evidence publication and retry scheduling. `Page` advances at most 128 rows;
+proof remains pending until the entire frozen candidate history is scanned.
+The `matches` value abstracts the eventual full-history result, not an early
+page's observed count. A missing cutoff also yields pending. Ambiguity,
+a post-cutoff row or a later boundary refuses. Only quiescent pending evidence
+gets the one-second retry. Host waits and definitive refusals retain the
+saturated 60-second delay. Capture, paging, evaluation and publication have weak
+fairness; eligible finite history eventually closes, including more than 128 rows.
+`LookupRecovery` has no lifetime row-count eligibility restriction.
 
-Production resolves `tasks(assigned_agent,current_session_id) LIMIT 2` using
+Production rechecks `tasks(assigned_agent,current_session_id) LIMIT 2` using
 `idx_cleanup_tasks_agent_created_id`, then explicitly selects
-`idx_audit_log_task_id` for that task's pre-cutoff boundary rows, descending with
-`LIMIT 129`. More than 128 rows refuses, as in existing per-task preparation
-history. Payload text/byte guards, strict started-boundary decoding, exact tuple
-uniqueness and `_current`'s latest id+digest fence remain mandatory. The former
-64-entry cache and incremental cursor are removed; both publication and retirement
-revalidation perform fresh bounded selection. No index or schema is added.
+`idx_audit_log_task_id` for that task's pre-cutoff audit rows, descending with
+`LIMIT 128`. Filtering action after acquisition bounds traversal even with sparse
+launch boundaries. Each call processes at most 128 rows / 2 MiB of launch
+payloads, with a 16-KiB per-payload guard and a 100-ms yield between rows. Later
+turns resume the one active cursor; 64 completed task/owner results are cached
+against immutable frozen history. Cache eviction never restarts an active scan.
+Payload guards, strict started-boundary decoding, complete task-local tuple
+uniqueness and `_current`'s fresh latest id+digest fence remain mandatory.
+No index or schema is added. This is bounded progress through same-task history,
+not constant total work for arbitrarily large same-task history. The task lookup
+index narrows by agent and still filters session; SQL plans alone do not prove
+mathematical constant-time acquisition.
 
 The publisher returns `True` only after the existing proof chain, `False` for
-refusal, and `None` only for a not-yet-captured cutoff. The coordinator caps that
-record's retry at one second only after a fresh quiescent observation with
-complete remembered identities. This applies at both evidence-publication calls.
-Exceptions, definitive refusals, discovery waits and unquiescent/unknown native
-observations retain ordinary backoff. No process observation or signalling
-policy changes.
+refusal, and `None` for an uncaptured cutoff or unfinished history scan (including
+waiting for the active scan). The coordinator caps that record's retry at one
+second only after a fresh quiescent observation with complete remembered
+identities, at both evidence-publication calls. Exceptions, definitive refusals,
+discovery waits and unquiescent/unknown native observations retain ordinary
+backoff. No process observation or signalling policy changes.
 
 The old global scan also rejected a same-key boundary on a different task. The
 new lookup rejects multiple tasks currently claiming the owner's agent/session
@@ -39,29 +49,32 @@ copies that tuple to another task. An arbitrarily injected historical duplicate
 on a different task that no longer claims the session is outside this lookup's
 population. This is an explicit limit, not global historical uniqueness proof.
 The model abstracts task-local proof eligibility; it does not establish UUID
-uniqueness, database integrity or cross-task historical uniqueness.
+uniqueness, database integrity, cross-task historical uniqueness, cache fairness
+across multiple owners, SQL/byte/time bounds, or Python execution correctness.
 
-Focused TLC results, TASK-20842, 2026-12-07: pinned jar SHA-256 from the recipe
+Focused TLC results, TASK-20857, 2026-12-07: pinned jar SHA-256 from the recipe
 below verified, TLC 2.19 / OpenJDK 21.0.13.1, one worker, fp 0, seed 1 and
 512-MiB heap. Each run completed in under one second.
 
 | Config | Exit | Generated | Distinct | Result |
 | --- | ---: | ---: | ---: | --- |
-| `bounded-lookup.cfg` | 0 | 3,460 | 2,164 | Safety, short pending retry, unchanged host wait and conditional recovery pass |
-| `bounded-lookup-ambiguity.cfg` | 12 | 2,385 | 1,737 | Intended `LookupSafety` violation |
-| `bounded-lookup-pending.cfg` | 12 | 869 | 867 | Intended `PendingRetryShort` violation |
+| `bounded-lookup.cfg` | 0 | 5,792 | 3,560 | Safety, short pending retry, unchanged host wait and conditional recovery pass |
+| `bounded-lookup-ambiguity.cfg` | 12 | 4,715 | 3,265 | Intended `LookupSafety` violation |
+| `bounded-lookup-pending.cfg` | 12 | 1,157 | 1,155 | Intended `PendingRetryShort` violation |
+| `bounded-lookup-ceiling.cfg` | 13 | 5,788 | 3,556 | Intended `LookupRecovery` temporal violation after restoring the lifetime ceiling |
 
 ```sh
 /usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/states-bounded" -config bounded-lookup.cfg BoundedLookup
 ```
 
 Repeat with each negative config and a distinct absolute scratch metadir.
-Transcripts: `dev_agent/output/TASK-20842/tlc-bounded.log`,
-`tlc-bounded-ambiguity.log` and `tlc-bounded-pending.log` (task recall).
-These are focused lookup results; earlier Model F and binding results below
-remain historical, not reruns. SQL plans, payload guards, byte limits, process
-identity and complete Python proof/retirement behavior require executable tests
-and independent QA. The task-specific selection is
+Transcripts: `dev_agent/output/TASK-20857/tlc-bounded-lookup.log`,
+`tlc-bounded-lookup-ambiguity.log`, `tlc-bounded-lookup-pending.log` and
+`tlc-bounded-lookup-ceiling.log` (task recall). These supersede the focused
+TASK-20842 lookup results; earlier Model F and binding results below remain
+historical, not reruns. SQL plans, payload guards, byte limits, process identity
+and complete proof/retirement behavior require executable tests and independent
+QA. The task-specific selection is
 `uv run --frozen pytest tests/daemon/test_task_cleanup_recovery.py -q -s --tb=short`
 with an explicit `--basetemp` under `$TMPDIR`; this one named file is admitted in
 `tests/conftest.py`. Broad collection stays retired; required CI stays lint/static.

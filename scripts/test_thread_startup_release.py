@@ -3620,7 +3620,7 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
                     def __getattr__(self, name: str) -> Any:
                         return getattr(connection,name)
                     def execute(self, sql: str, parameters: Any = ()) -> Any:
-                        if "INDEXED BY idx_audit_log_task_id" in sql and parameters[1] == "task_native_launch_boundary" and not failed:
+                        if "INDEXED BY idx_audit_log_task_id" in sql and parameters[0] == "task_native_launch_boundary" and not failed:
                             failed.append(True)
                             raise OSError("synthetic launch lookup unavailable")
                         return connection.execute(sql,parameters)

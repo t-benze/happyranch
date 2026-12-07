@@ -48,7 +48,11 @@ to retiring. Fresh native absence is still required before retirement; failed
 abandon or a missing acknowledgement stays blocked.
 
 Outstanding records are all due immediately on construction/startup, and retry
-forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 entries,
+forever with 1,2,5,10,30,60,60… second backoff. Only a fresh, complete quiescent
+native observation with DB evidence still pending (cutoff capture or a task-history
+page) caps that record's next retry at one second, including retirement revalidation.
+Definitive refusals and live/unknown/incomplete native observations retain ordinary
+backoff. Discovery advances beyond 64 entries,
 retaining global uncertainty until a complete stable inventory; corrupt entries
 do not hide later valid records. Live/unreadable/changed-generation targets retain
 the daemon-wide block. Exact observation grants no authority to signal a replacement.
@@ -119,15 +123,25 @@ attempt tuple in a strict `task_native_launch_boundary` started row supplies the
 task audit scope. Unit names and retained historical Health launch observations (with separate
 UUIDs; recorder removed under THR-408 seq58 on 2026-12-03) supply none.
 
-For each outstanding task owner, lookup scans the indexed launch stream only to
-that frozen ID, retaining one in-progress cursor and at most 64 completed owner
-results. Each call consumes at most 1024 rows/2 MiB and yields between rows after
-100 ms. There is no lifetime-history ceiling: later turns resume at the last
-validated row, and no match grants authority until the entire frozen history has
-excluded duplicate exact owners. A failed page retains its cursor and the global
-block for retry. Missing/ambiguous/corrupt history and unproven boots gain no
-closure authority. The completed cache may evict results, but never the active
-cursor; rotating more than 64 records cannot restart an unfinished scan.
+Lookup first rechecks current agent/session custody with `tasks LIMIT 2` through
+the existing `idx_cleanup_tasks_agent_created_id`; exactly one candidate is
+required. It then pages only that task's audit rows at or before the frozen ID,
+descending through the existing `idx_audit_log_task_id`. Each call consumes at
+most 128 rows and 2 MiB of launch payloads, with a 16-KiB per-payload guard and a
+100-ms yield between rows. Paging all task audit rows bounds traversal even when
+launch rows are sparse. One active cursor retains progress across turns; at most
+64 completed task/owner results are cached against the immutable pre-cutoff rows.
+There is no lifetime launch-history ceiling: a match grants no authority until
+all frozen candidate-task rows exclude duplicate exact owners. Failed queries
+retain the cursor and global block for retry; absent/ambiguous/corrupt evidence
+refuses. Cache eviction never evicts the active cursor. The exact latest boundary
+ID and digest are freshly rechecked before publication and retirement, so later
+attempts and post-cutoff launches still refuse. No index or schema is added.
+
+The normal launch writer binds fresh session/preparation/attempt identities to
+the current task. The lookup excludes multiple current task claimants and
+duplicates within the candidate task; an arbitrarily injected historical same-key
+row under another task that no longer claims the session is outside this proof.
 
 `task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
 to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,
