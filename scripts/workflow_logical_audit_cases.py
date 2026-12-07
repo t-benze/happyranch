@@ -1,0 +1,256 @@
+"""D37 observations through real private SQLite, checkpoint and audit writers."""
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from runtime.daemon import workflow_logical_audit as worker
+from runtime.workflows import sequential_logical_audit as pages
+from scripts.workflow_run_baseline import _batch, _finish
+from scripts.workflow_run_write_cases import _damage
+
+CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'cadence')
+
+
+def _root(f: object) -> Path:
+    return Path(f.conn.execute('PRAGMA database_list').fetchone()[2]).parent
+
+
+def _page(f: object, domain: str, position: dict | None = None, job: dict | None = None) -> tuple:
+    return worker._page(_root(f), 'scratch', domain,
+                        position or pages.initial_position(domain), job, time.monotonic() + 5)
+
+
+def _fails(f: object, domain: str) -> None:
+    try:
+        _page(f, domain)
+    except pages.PageFailure as exc:
+        assert exc.job['kind'] == domain
+    else:
+        raise AssertionError('damaged ' + domain + ' page accepted')
+
+
+def _table_digest(conn: sqlite3.Connection) -> str:
+    tables = sorted(row[0] for row in conn.execute(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'workflow_*'"))
+    body = [(table, sorted(repr(tuple(row)) for row in conn.execute('SELECT * FROM ' + table))) for table in tables]
+    return hashlib.sha256(repr(body).encode()).hexdigest()
+
+
+def _pending(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f:
+        _batch(ns, f, 'audit-pending')
+        _finish(ns, f)
+        key = tuple(f.conn.execute('SELECT initiator_task_id,notification_id FROM workflow_seq_pending LIMIT 1').fetchone())
+        assert key
+        assert _page(f, 'inbox')[2] > 0 and _page(f, 'pending')[2] > 0
+        f.conn.execute('DELETE FROM workflow_seq_pending WHERE initiator_task_id=? AND notification_id=?', key)
+        f.conn.commit()
+        _fails(f, 'inbox')
+        f.conn.execute('INSERT INTO workflow_seq_pending VALUES (?,?)', key)
+        f.conn.commit()
+        ns['s5newsession'](f, 'audit-consume')
+        ns['s5page'](f, 'audit-consume', write=True)
+        ns['s5consume'](f, 'audit-consume', dict(action='workflow_wait'), lambda: dict(wait=True))
+        assert not f.conn.execute('SELECT 1 FROM workflow_seq_pending').fetchone()
+        f.conn.execute('INSERT INTO workflow_seq_pending VALUES (?,?)', key)
+        f.conn.commit()
+        _fails(f, 'pending')
+        print('PASS audit missing and extra pending keys', flush=True)
+
+
+def _rows(ns: dict) -> None:
+    for domain, table, sql, args in (
+        ('events', 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_digest=?', ('0' * 64,)),
+        ('visits', 'workflow_seq_visits', 'UPDATE workflow_seq_visits SET input_selection_digest=?', ('0' * 64,)),
+        ('events', 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_bytes=?', (b'x' * 1048577,)),
+    ):
+        with ns['s5fixture'](admitted=False) as f:
+            _batch(ns, f, 'audit-row')
+            _finish(ns, f)
+            assert _page(f, domain)[2] > 0
+            _damage(f.conn, table, sql, args)
+            _fails(f, domain)
+            print('PASS audit row damage', domain, 'oversized' if len(args[0]) > 64 else 'digest', flush=True)
+
+
+def _cas(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f:
+        _batch(ns, f, 'audit-cas')
+        # A genuine run has two events after finish; PAGE_ROWS=1 is test-side
+        # scheduling only, leaving every production read allowance unchanged.
+        _finish(ns, f)
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            _, position, count = _page(f, 'events')
+            assert count == 1 and position['marks'][0]['sequence'] == 1
+            _damage(f.conn, 'workflow_seq_runs', 'UPDATE workflow_seq_runs SET cas=cas+1', ())
+            try:
+                _page(f, 'events', position)
+            except pages.PageFailure as exc:
+                assert exc.reason == 'incomplete_run_changed'
+            else:
+                raise AssertionError('changed CAS received clean observation')
+        print('PASS audit changed CAS incomplete retry', flush=True)
+
+
+def _checkpoint(ns: dict) -> None:
+    with tempfile.TemporaryDirectory(prefix='audit-checkpoint-') as scratch:
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            state = worker._initial()
+            state['positions']['runs'] = dict(after=16, high=40)
+            worker._save(parent, state)
+            old = Path(scratch, 'logical-checkpoint.json').read_bytes()
+            changed = deepcopy(state)
+            changed['positions']['runs']['after'] = 32
+            with patch.object(worker.os, 'replace', side_effect=OSError('synthetic interruption')):
+                try:
+                    worker._save(parent, changed)
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError('write interruption did not execute')
+            assert Path(scratch, 'logical-checkpoint.json').read_bytes() == old
+            assert worker._load(parent) == state
+            worker._save(parent, changed)
+            assert worker._load(parent) == changed
+            assert Path(scratch, 'logical-checkpoint.json').stat().st_mode & 0o777 == 0o600
+            print('PASS audit interrupted checkpoint, exact old bytes, restart resumes cursor', flush=True)
+        finally:
+            os.close(parent)
+    # Real sequence continuation must not replay an already checked prefix.
+    with ns['s5fixture'](admitted=False) as f:
+        _batch(ns, f, 'audit-resume')
+        _finish(ns, f)
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            _, position, _ = _page(f, 'events')
+            _damage(f.conn, 'workflow_seq_events',
+                    'UPDATE workflow_seq_events SET event_digest=? WHERE sequence=1', ('0' * 64,))
+            _, following, count = _page(f, 'events', json.loads(json.dumps(position)))
+            assert count == 1 and not following['marks'], 'continuation replayed checked prefix'
+        print('PASS audit incremental sequence restart skips checked prefix', flush=True)
+
+
+def _retry(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-retry-') as scratch:
+        _batch(ns, f, 'audit-bad')
+        _finish(ns, f)
+        _batch(ns, f, 'audit-healthy')
+        _finish(ns, f)
+        bad = f.conn.execute('SELECT rowid FROM workflow_seq_runs ORDER BY rowid LIMIT 1').fetchone()[0]
+        _damage(f.conn, 'workflow_seq_runs', 'UPDATE workflow_seq_runs SET start_digest=? WHERE rowid=?', ('0' * 64, bad))
+        state = worker._initial()
+        state['next_domain'] = pages.DOMAINS.index('runs')
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        calls = []
+        original = worker._page
+        def observed(*args: object, **kwargs: object) -> tuple:
+            calls.append(args[2])
+            return original(*args, **kwargs)
+        try:
+            with patch.object(pages, 'PAGE_ROWS', 1), patch.object(worker, '_page', side_effect=observed):
+                result = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
+            assert calls.count('runs') == 2, calls
+            entries = list(f.conn.execute('SELECT task_id,payload FROM audit_log WHERE action=?', (worker.FINDING_ACTION,)))
+            assert len(entries) == 1 and entries[0][0] == '', 'failed range advanced before durable finding'
+            assert json.loads(entries[0][1])['domain'] == 'runs'
+            saved = worker._load(parent)
+            assert saved['retries'] and saved['positions']['runs']['after'] == bad
+            assert 'visits' in result['visited'], 'one bad range starved later healthy domain'
+            # Resume ordinary scanning at the healthy run, while keeping retry.
+            saved['next_domain'] = pages.DOMAINS.index('runs')
+            with patch.object(pages, 'PAGE_ROWS', 1):
+                resumed = worker._cycle(_root(f), 'scratch', parent, saved, time.monotonic() + 20)
+            assert saved['coverage']['runs'] == 1, 'later healthy range never visited'
+            assert saved['retries'] and resumed['outcome'] == 'incomplete'
+            # A writer failure cannot advance this range; other domains continue.
+            refused = worker._initial()
+            refused['next_domain'] = pages.DOMAINS.index('runs')
+            before = deepcopy(refused['positions'])
+            with patch.object(pages, 'PAGE_ROWS', 1), patch.object(worker, '_finding', side_effect=OSError('sink unavailable')):
+                unavailable = worker._cycle(_root(f), 'scratch', parent, refused, time.monotonic() + 20)
+            assert refused['positions']['runs'] == before['runs'], 'unrecorded range was skipped'
+            assert unavailable['unrecorded_ranges'] == 1 and 'visits' in unavailable['visited']
+            print('PASS audit retry once, durable empty-task finding, skip, later healthy range, sink ordering', flush=True)
+        finally:
+            os.close(parent)
+
+
+def _read_only(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-read-only-') as scratch:
+        _batch(ns, f, 'audit-read-only')
+        _finish(ns, f)
+        before = _table_digest(f.conn)
+        db_bytes = (_root(f) / 'happyranch.db').read_bytes()
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            state = worker._initial()
+            for _ in range(3):
+                report = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
+            assert before == _table_digest(f.conn), 'logical cycle wrote workflow rows'
+            assert db_bytes == (_root(f) / 'happyranch.db').read_bytes(), 'healthy logical cycle wrote DB bytes'
+            assert state['findings'] == 0, state
+            assert set(report['coverage']) == set(pages.DOMAINS) and report['remaining']
+            assert report['outcome'] == 'incomplete', 'partial domains reported PASS'
+            print('PASS audit cycle workflow rows and DB bytes unchanged, explicit incomplete coverage', flush=True)
+        finally:
+            os.close(parent)
+
+
+async def _cadence(ns: dict) -> None:
+    from runtime.daemon import org_integrity_monitor as monitor
+    from runtime.runtime import RuntimeDir
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-cadence-') as scratch:
+        _batch(ns, f, 'audit-cadence')
+        _finish(ns, f)
+        request = dict(home=scratch, runtime_root=str(_root(f)), root=str(_root(f)),
+                       org='scratch', scheduled_date='2031-02-03')
+        result = worker.run_cycle(request, time.monotonic() + 20)
+        assert result['outcome'] == 'incomplete' and result['attempted_pages'] <= worker.PAGE_BUDGET, result
+        checkpoint = Path(scratch, 'workflow-integrity', monitor.runtime_key(_root(f)), 'scratch', 'logical-checkpoint.json')
+        old = checkpoint.read_bytes()
+        assert worker.run_cycle(request, time.monotonic() + 20)['outcome'] == 'already_attempted'
+        assert checkpoint.read_bytes() == old
+        assert worker.run_cycle(dict(request, scheduled_date='2031-02-04'), time.monotonic() + 20)['outcome'] == 'incomplete'
+        assert json.loads(checkpoint.read_bytes())['pages'] > json.loads(old)['pages']
+        owner = monitor.OrgIntegrityMonitor(SimpleNamespace())
+        try:
+            actual = await owner.invoke('logical', request, time.monotonic() + 10)
+            assert actual == dict(outcome='already_attempted'), actual
+        finally:
+            await owner.close()
+        state = SimpleNamespace(runtime=RuntimeDir(Path(scratch)), broken_orgs={}, orgs_snapshot=lambda: {'scratch': None})
+        owner = monitor.OrgIntegrityMonitor(state)
+        calls = []
+        async def invoke(kind: str, body: dict, deadline: float) -> dict:
+            calls.append(kind)
+            if kind == 'inventory':
+                return dict(orgs=['scratch'])
+            if kind == 'logical':
+                return dict(outcome='incomplete', reason='logical_audit_unavailable')
+            return dict(reserved=False)
+        with patch.object(owner, 'invoke', side_effect=invoke):
+            due = datetime(2031, 2, 3, tzinfo=timezone.utc)
+            await owner.run_pass(due)
+            await owner.run_pass(due)
+        assert calls == ['inventory', 'logical', 'storage', 'inventory'], calls
+        await owner.close()
+        print('PASS audit daily cadence, repeated date, supervised helper, physical independent of logical failure', flush=True)
+
+
+async def audit_cases(ns: dict, case: str) -> None:
+    selected = CASES if case == 'audit' else (case.removeprefix('audit_'),)
+    for name in selected:
+        if name == 'cadence':
+            await _cadence(ns)
+        else:
+            globals()['_' + name](ns)

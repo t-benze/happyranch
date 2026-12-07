@@ -94,12 +94,13 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
     assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
     sys.argv[1:] = ['--assignments']
-START2_CASES = ('cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
+AUDIT_CASES = ('audit', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_cadence')
+START2_CASES = ('audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
 start2_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
     start2_case = sys.argv[1].split('=', 1)[1]
-    assert start2_case in ('all', *START2_CASES)
+    assert start2_case in ('all', *START2_CASES, *AUDIT_CASES)
     sys.argv[1:] = ['--assignments']
 SETUP_ADMISSION_CASES = ('first_admission', 'first_save', 'validation', 'replay', 'race', 'pins', 'rollback', 'history', 'pinned_assignment_history', 'legacy_golden')
 setup_admission_case = None
@@ -122,8 +123,8 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s8a='):
 PR3_VIEW_CASES = ('views_cursor', 'views_boundary', 'views_cost', 'views_compatibility')
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr3='):
     view = sys.argv[1].split('=', 1)[1]
-    assert view in ('views', 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
-    if view in ('cancellation_tail', 'publication', 'source_continuation'):
+    assert view in ('views', *AUDIT_CASES, 'cancellation_tail', 'publication', 'source_continuation', *PR3_VIEW_CASES)
+    if view in (*AUDIT_CASES, 'cancellation_tail', 'publication', 'source_continuation'):
         start2_case = view
         sys.argv[1:] = ['--assignments']
     else:
@@ -8166,6 +8167,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         state.metrics_store.close();state.direct_connect_authority_store.close()
 
     async def start2_cases(case):
+        if case in AUDIT_CASES:
+            from scripts.workflow_logical_audit_cases import audit_cases
+            await audit_cases(globals(), case)
+            return
         if case == 'cancellation_tail':
             from scripts.workflow_cancellation_page_cases import cancellation_page_cases
             cancellation_page_cases(globals())
@@ -13195,7 +13200,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             print('PASS render_tuples: queued/null accepted; nine invalid tuples refused; bound rendering retained', flush=True)
 
     if start2_case:
-        for case in START2_CASES:
+        for case in (START2_CASES if start2_case == 'all' else (start2_case,)):
             if case == 'legacy_bytes' and start2_case == 'all':
                 continue  # Explicit pinned-base raw stream export is a separate invocation.
             if start2_case in ('all',case):

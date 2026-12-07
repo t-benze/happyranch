@@ -1,5 +1,17 @@
 # Runtime lifecycle, launch and preparation contracts
 
+### D37 daily logical workflow audit
+
+The existing integrity-monitor tick also invokes one bounded, supervised
+report-only logical cycle for eligible @2 orgs. Its separate owner-only JSON
+checkpoint resumes domain/run pages and retains unresolved ranges; a finding
+commits through the existing audit writer before a bad range is skipped. Logical
+failure never vetoes the physical monitor, workflow actions or org attachment.
+There is no new configuration key. The future light-attach hook is
+`workflow_logical_audit.run_cycle`; session5 installs that caller. See the
+[staged audit contract](reusable-workflows.md#d37-logical-audit-pr3-staged-delivery)
+for scheduling allowance, incomplete domains and checkpoint semantics.
+
 ### Outstanding host cleanup (#1944, slice 2)
 
 `DaemonState.from_runtime` constructs one daemon-wide cleanup recovery owner and

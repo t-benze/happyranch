@@ -1,0 +1,215 @@
+"""Report-only logical audit custody and durable continuation, separate from I1b.
+
+The daily helper owns one bounded cycle. A future eligible-light-attach caller
+can use this same helper; no startup caller is installed here.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from copy import deepcopy
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import time
+import uuid
+from collections.abc import Iterator
+
+from runtime.daemon._disk_sweep_fs import directory
+from runtime.daemon.org_integrity_monitor import (
+    _audit, _db_identity, _json, _report_dir, _safe_read, runtime_key,
+)
+from runtime.workflows.sequential_logical_audit import (
+    DOMAINS, REMAINING, PageFailure, check_page, initial_position, skipped_position,
+)
+
+FORMAT = 'workflow-logical-audit@1'
+FINDING_ACTION = 'workflow_logical_integrity_finding'
+# New worker scheduling allowance, not a change to any existing read budget.
+# Includes retries and the eligibility snapshot; never more than eight pages.
+PAGE_BUDGET = 8
+CHECKPOINT_LIMIT = 1048576
+
+
+@contextmanager
+def _snapshot(root: Path, deadline: float, expected: str | None = None) -> Iterator[sqlite3.Connection]:
+    from runtime.infrastructure.org_access_fence import org_access
+    with org_access(root, deadline=min(deadline, time.monotonic() + .5)):
+        before = _db_identity(root, deadline)
+        if expected is not None and hashlib.sha256(_json(before)).hexdigest() != expected:
+            raise ValueError('audit_identity_changed')
+        conn = sqlite3.connect((root / 'happyranch.db').as_uri() + '?mode=ro',
+                              uri=True, timeout=max(0, min(.5, deadline - time.monotonic())))
+        try:
+            conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1048576)
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('BEGIN')
+            yield conn
+            if _db_identity(root, deadline) != before:
+                raise ValueError('audit_identity_changed')
+        finally:
+            conn.close()
+
+
+def _initial() -> dict:
+    return dict(format=FORMAT, next_domain=0, positions={key: initial_position(key) for key in DOMAINS},
+                retries=[], pages=0, rows=0, findings=0, scheduled_date=None,
+                database_identity=None, coverage={key: 0 for key in DOMAINS})
+
+
+def _load(parent: int) -> dict:
+    try:
+        value = _safe_read(parent, 'logical-checkpoint.json', CHECKPOINT_LIMIT)
+    except FileNotFoundError:
+        return _initial()
+    if (value['format'] != FORMAT or set(value['positions']) != set(DOMAINS)
+            or type(value['next_domain']) is not int or not 0 <= value['next_domain'] < len(DOMAINS)
+            or type(value['retries']) is not list
+            or any(type(value[key]) is not int or value[key] < 0 for key in ('pages', 'rows', 'findings'))):
+        raise ValueError('invalid_logical_checkpoint')
+    return value
+
+
+def _save(parent: int, value: dict) -> None:
+    # Unique exclusive residue is never reused after interruption. Old committed
+    # checkpoint survives any failure before replace; after replace it is whole.
+    body = _json(value, CHECKPOINT_LIMIT)
+    pending = 'logical-' + uuid.uuid4().hex + '.pending'
+    # _exclusive's original small pipe cap does not apply to this distinct file.
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(body)
+        stream.flush()
+        os.fsync(stream.fileno())
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+            raise ValueError('unsafe_logical_checkpoint')
+    os.replace(pending, 'logical-checkpoint.json', src_dir_fd=parent, dst_dir_fd=parent)
+    os.fsync(parent)
+
+
+def _page(root: Path, org: str, domain: str, position: dict,
+          job: dict | None, deadline: float, expected: str | None = None) -> tuple[dict, dict, int]:
+    with _snapshot(root, deadline, expected) as conn:
+        return check_page(conn, org, domain, position, job)
+
+
+def _eligible(root: Path, deadline: float) -> bool:
+    from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+    from runtime.workflows.sequential_run_read_set import use_run_read_set
+    from runtime.workflows.sequential_run_validation import _selected_layout
+    with _snapshot(root, deadline) as conn:
+        budget = _ReadBudget(deadline=min(deadline, time.monotonic() + 5))
+        with _sql_budget(conn, budget):
+            metadata = _selected_layout(conn, budget)
+            return use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget)
+
+
+def _finding(root: Path, org: str, domain: str, job: dict, reason: str, deadline: float) -> None:
+    digest = hashlib.sha256(_json(job, CHECKPOINT_LIMIT)).hexdigest()
+    # Empty native task_id semantics remain owned by the existing audit writer.
+    _audit(root, dict(format=FORMAT, org=org, domain=domain, range_digest=digest,
+        reason=reason, outcome='incomplete' if reason.startswith('incomplete') else 'finding',
+        snapshot_identity=None), deadline, action=FINDING_ACTION)
+
+
+def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> dict:
+    current = hashlib.sha256(_json(_db_identity(root, deadline))).hexdigest()
+    if state['database_identity'] is None:
+        state['database_identity'] = current
+    elif state['database_identity'] != current:
+        raise ValueError('audit_identity_changed')
+    attempts, visited = 1, []  # eligibility is itself one fresh metered snapshot
+    # Only one old failed range per cycle. Remaining turns always visit domains.
+    old_retry = deepcopy(state['retries'][0]) if state['retries'] else None
+    while attempts + 2 <= PAGE_BUDGET and time.monotonic() < deadline:
+        retrying = old_retry is not None
+        domain = old_retry['domain'] if retrying else DOMAINS[state['next_domain']]
+        position = deepcopy(state['positions'][domain])
+        job = deepcopy(old_retry['job']) if retrying else None
+        # Retry stale run observations from a new captured high-water.
+        if retrying and domain == 'events' and old_retry.get('reason') == 'incomplete_run_changed':
+            job['mark'].update(sequence=0, digest='0' * 64, cas=None)
+        failure = None
+        for _ in range(2):
+            attempts += 1
+            try:
+                job, following, rows = _page(root, org, domain, position, job, deadline,
+                                             state['database_identity'])
+                failure = None
+                break
+            except PageFailure as exc:
+                job, failure = exc.job, exc.reason
+        if failure is not None:
+            # This durable write must precede cursor movement and checkpoint.
+            # A failed sink leaves THIS cursor intact, but other domains still
+            # get their turns. The queue explicitly retains unrecorded ranges.
+            recorded = False
+            try:
+                _finding(root, org, domain, job, failure, deadline)
+                recorded = True
+                state['findings'] += 1
+            except Exception:
+                pass
+            entry = dict(domain=domain, job=job, reason=failure, recorded=recorded)
+            if not retrying and entry not in state['retries']:
+                state['retries'].append(entry)
+            elif retrying:
+                state['retries'].remove(old_retry)
+                state['retries'].append(dict(old_retry, reason=failure, recorded=recorded))
+            following, rows = skipped_position(domain, job) if recorded else position, 0
+        elif retrying:
+            state['retries'].remove(old_retry)
+            # A repaired long run keeps its own continuation in the retry ring;
+            # never displace the ordinary run slots or replay its prefix.
+            if domain == 'events':
+                for mark in following['marks']:
+                    if mark['run'] == job['mark']['run']:
+                        state['retries'].append(dict(domain=domain,
+                            job=dict(job, mark=mark), reason=None, recorded=True))
+        if not retrying:
+            state['positions'][domain] = following
+            state['next_domain'] = (state['next_domain'] + 1) % len(DOMAINS)
+        state['pages'] += 1
+        state['rows'] += rows
+        state['coverage'][domain] += rows
+        _save(parent, state)
+        visited.append(domain)
+        old_retry = None
+    return dict(outcome='incomplete', attempted_pages=attempts, visited=visited,
+                retry_ranges=len(state['retries']),
+                unrecorded_ranges=sum(not entry.get('recorded', True) for entry in state['retries']),
+                coverage=state['coverage'], remaining=list(REMAINING))
+
+
+def run_cycle(request: dict, deadline: float) -> dict:
+    """Fixed helper entry and future light-attach hook; never admission logic."""
+    root, home, org = Path(request['root']), Path(request['home']), request['org']
+    try:
+        if not _eligible(root, deadline):
+            return dict(outcome='not_eligible')
+        path = _report_dir(home, runtime_key(Path(request['runtime_root'])), org, deadline)
+        with directory(path, deadline) as parent:
+            fd = os.open('logical.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o600, dir_fd=parent)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != os.getuid()):
+                    raise ValueError('unsafe_logical_lock')
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                state = _load(parent)
+                date = request.get('scheduled_date')
+                if date is not None and state['scheduled_date'] is not None and state['scheduled_date'] >= date:
+                    return dict(outcome='already_attempted')
+                result = _cycle(root, org, parent, state, deadline)
+                state['scheduled_date'] = date
+                _save(parent, state)
+                return result
+            finally:
+                os.close(fd)
+    except Exception:
+        # No raw DB/JSON/output text and no exception diagnostics escape.
+        return dict(outcome='incomplete', reason='logical_audit_unavailable')

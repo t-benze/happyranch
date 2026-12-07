@@ -3651,6 +3651,49 @@ daily advisory report is I1b, and automatic A4 bootstrap is retired. See the
 
 ## I1b daily advisory physical report
 
+### D37 logical audit (PR3 staged delivery)
+
+Each existing daily integrity tick also invokes a separate report-only logical
+worker for the exact eligible @2 layout/mode. The physical check keeps its own
+outcome, storage and subprocess custody. No new configuration or schedule exists.
+`workflow_logical_audit.run_cycle` is the hook for session5's eligible light
+attach; this stage installs no attach trigger. Audit availability and findings
+never gate acting, admission or load, and cause no holds or repairs.
+
+The logical worker spends at most eight page attempts per cycle, including its
+eligibility snapshot and retries. A page has at most16 rows and its own unchanged
+finite read meter, fresh RO/query-only snapshot and exact schema recognition.
+Events use sequence ranges to a captured run CAS/event high-water, retaining
+only sequence/digest/key marks. Four run slots rotate within the event domain;
+domains rotate after each range. Changed CAS is `incomplete_run_changed`, never
+a clean observation. A bad range gets one fresh-snapshot retry; a durable
+`workflow_logical_integrity_finding` through the existing audit writer (empty
+native task_id) must commit before persisting an advanced range cursor. It remains in the retry ring;
+only one old retry gets a turn per cycle, leaving turns for healthy ranges.
+An unavailable finding sink leaves that range cursor unchanged, retains an
+explicitly unrecorded retry, and still gives other domains their turns.
+
+The owner-only `logical-checkpoint.json` under the existing
+`workflow-integrity/<runtime-key>/<org>/` directory uses unique exclusive pending
+files, fsync and atomic replace, with a nonblocking single-worker lock. Crash
+before replace preserves the previous cursor; crash after finding commit may
+repeat that finding with the same range digest. Checkpoints hold domain cursors,
+run high-water/continuation marks, retry keys/digests/counters and coverage, never
+copied output text and never workflow-table state. Unreadable/malformed storage
+reports incomplete and preserves the old checkpoint. A one MiB checkpoint
+storage ceiling can itself make the audit incomplete; it is not admission policy.
+The checkpoint's database identity digest must match every resumed snapshot;
+replacement is reported incomplete and never inherits another DB's coverage.
+
+This staged worker checks run/visit shape and pinned digests, event sequence/hash
+chains, auxiliary row digests/FKs and pending=inbox-minus-consumption in both
+directions. It explicitly reports unfinished semantic projection replay,
+receipt-consumed sets, settings continuity, ownership/native references, hidden
+families and source memberships/deliveries. Coverage counters identify visited
+domains/rows; the cycle always says incomplete while these domains remain.
+Event-chain validation alone is not semantic transition replay or a complete
+integrity certificate. Existing complete readers and all writer checks remain.
+
 The existing future-local 03:00 sweep wake independently starts a serial
 known-org read-only pass. It reserves each org/date before checking, including
 broken/unattached roots; missed wakes have no catch-up. The I1a native full

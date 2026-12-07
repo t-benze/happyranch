@@ -1,5 +1,21 @@
 # Local CI
 
+## PR3 logical audit (TASK-20800, D37 staged)
+
+Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=audit`.
+Short selectors: `audit_pending`, `audit_rows`, `audit_cas`, `audit_checkpoint`,
+`audit_retry`, `audit_read_only`, `audit_cadence` in the same `--pr3=` namespace.
+These use the existing private real SQLite fixture, genuine admitted/finished
+runs, receipt delivery/consumption, report files and the existing audit writer.
+They cover missing/extra pending, event/visit digest damage, oversized events,
+changed CAS incomplete, atomic write interruption, persisted sequence resume,
+one retry before durable finding/skip, later healthy range progress, no healthy
+cycle workflow-row/DB-byte writes, bounded daily cadence and actual supervised
+helper dispatch. `--daily-integrity` owns the physical monitor's direct caller
+regression. No live org/provider/service, full schema suite or Product E2E runs.
+Semantic projection replay and remaining logical domains are explicitly
+unfinished; these selectors do not claim a complete audit certificate.
+
 ## PR3 focused Setup/settings/registration (TASK-20788)
 
 Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`
