@@ -191,6 +191,12 @@ scans return 0. No product imports occur. `boundary-lint` and `all` run
 (`scripts/validate_source_boundaries.py` and `scripts/validate_private_operator_endpoints.py`);
 unconditional PR/push-main hosted
 `Source Boundary Lint` uses Python 3.14 without project dependency installation.
+The hosted job also runs `check_admission_causes.py`, `check_lock_loop.py` and
+`check_bounded_history.py`, each with its isolated `validate_*` companion. These
+are source-only guards, with no runtime registry consumer or product test/build.
+The local wrapper retains its existing commands; run the six additions separately
+as documented in [Local CI](../../operations/local-ci.md#source-boundary-lint),
+including scopes, declarative clearing owners, function-key exceptions and limits.
 See the project-layout boundary section and [Local CI](../../operations/local-ci.md).
 
 PR1022's TASK10553 continuation retains all 224 C4 parameters and the finite
