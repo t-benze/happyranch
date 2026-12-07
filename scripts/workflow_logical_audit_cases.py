@@ -21,7 +21,7 @@ from scripts.workflow_run_write_cases import _control, _damage
 
 CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence',
          'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume', 'settings', 'settings_resume',
-         'ownership', 'ownership_resume', 'foreign', 'compatibility', 'sources', 'deliveries', 'sources_resume', 'sources_singleton')
+         'ownership', 'ownership_resume', 'foreign', 'compatibility', 'sources', 'deliveries', 'sources_resume', 'sources_singleton', 'partition', 'partition_notification', 'partition_rescan', 'partition_sink', 'retry_bound')
 
 
 def _root(f: object) -> Path:
@@ -868,7 +868,7 @@ def _read_only(ns: dict) -> None:
             assert before == _table_digest(f.conn), 'logical cycle wrote workflow rows'
             assert db_bytes == (_root(f) / 'happyranch.db').read_bytes(), 'healthy logical cycle wrote DB bytes'
             assert state['findings'] == 0, state
-            assert set(report['coverage']) == set(pages.DOMAINS) and report['remaining']
+            assert set(report['coverage']) == set(pages.DOMAINS) and report['remaining'] == []
             assert report['outcome'] == 'incomplete', 'partial domains reported PASS'
             saved = worker._load(parent)
             assert saved['outcome'] == 'incomplete' and saved['remaining'] == report['remaining']
@@ -926,8 +926,8 @@ def _unavailable(ns: dict) -> None:
     with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-unavailable-') as scratch:
         _batch(ns, f, 'audit-unavailable')
         _finish(ns, f)
-        # A corrupt WITHOUT ROWID key has no trustworthy continuation key.
-        # The audit may not invent a cursor past it, or starve healthy domains.
+        # An unreadable WITHOUT ROWID key has no stored skip key. Partition
+        # bounds must retain its whole obligation while healthy domains continue.
         f.conn.execute('PRAGMA foreign_keys=OFF')
         try:
             f.conn.execute('INSERT INTO workflow_seq_pending VALUES (?,?)', ('z' * 1048577, 'damaged-key'))
@@ -946,7 +946,7 @@ def _unavailable(ns: dict) -> None:
             assert result['outcome'] == 'incomplete' and result['attempted_pages'] <= worker.PAGE_BUDGET, result
             assert state['coverage']['settings'] == 1, 'unlocated range starved the next healthy settings page'
             assert state['positions']['pending'] == before, 'invented cursor past unreadable key'
-            assert state['retries'] and state['retries'][0]['job']['unlocated']
+            assert state['retries'] and all(entry['job'].get('partition') for entry in state['retries'])
             assert state['findings'] == 1
             # With additive domains the unchanged eight-attempt allowance ends
             # before runs. Resume the real checkpoint: the old retry must rotate
@@ -960,6 +960,172 @@ def _unavailable(ns: dict) -> None:
             assert 'runs' in next_result['visited'] and resumed['coverage']['runs'] == 1, next_result
             assert resumed['positions']['pending'] == before and resumed['retries']
             print('PASS audit oversized unlocated key retained, finding committed, healthy domains continue', flush=True)
+        finally:
+            os.close(parent)
+
+
+def _bad_pending(f: object, *, notification: bool = False) -> tuple[str, str]:
+    key = (f.source.id, 'A' * 1048577) if notification else ('A' * 1048577, 'unreadable')
+    f.conn.execute('PRAGMA foreign_keys=OFF')
+    try:
+        f.conn.execute('INSERT INTO workflow_seq_pending VALUES (?,?)', key)
+        f.conn.commit()
+    finally:
+        f.conn.execute('PRAGMA foreign_keys=ON')
+    return key
+
+
+def _contains(job: dict, key: tuple[str, str]) -> bool:
+    return tuple(job['after']) < key and (job['end'] is None or key <= tuple(job['end']))
+
+
+def _partition(ns: dict, *, notification: bool = False) -> None:
+    with ns['s5fixture'](admitted=False) as f:
+        for index in range(2):
+            _batch(ns, f, 'audit-partition-' + str(index))
+            _finish(ns, f)
+        healthy = {tuple(row) for row in f.conn.execute('SELECT initiator_task_id,notification_id FROM workflow_seq_pending')}
+        bad = _bad_pending(f, notification=notification)
+        assert healthy and all(bad < key for key in healthy), 'fixture did not put healthy keys behind damage'
+        finals = []
+        for restart in (False, True):
+            with tempfile.TemporaryDirectory(prefix='audit-partition-') as scratch:
+                parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+                seen = set()
+                original = pages._row
+                def observe(conn: object, domain: str, row: dict, budget: object) -> None:
+                    original(conn, domain, row, budget)
+                    if domain == 'pending':
+                        seen.add((row['initiator_task_id'], row['notification_id']))
+                try:
+                    with patch.object(worker, 'DOMAINS', ('pending',)), patch.object(pages, 'PAGE_ROWS', 1), patch.object(pages, '_row', side_effect=observe):
+                        state = worker._initial()
+                        for _ in range(256):
+                            report = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
+                            assert report['outcome'] == 'incomplete' and report['attempted_pages'] <= worker.PAGE_BUDGET
+                            assert sum(_contains(entry['job'], bad) for entry in state['retries']) == 1, 'lost or duplicated unreadable retry key'
+                            for key in healthy - seen:
+                                assert sum(_contains(entry['job'], key) for entry in state['retries']) == 1, 'lost unvisited healthy interval'
+                            assert Path(scratch, 'logical-checkpoint.json').stat().st_size <= 1048576
+                            if restart:
+                                state = worker._load(parent)
+                            if seen == healthy:
+                                break
+                        assert seen == healthy, 'healthy keys behind bad range never visited'
+                        assert state['findings'] > 0, 'partition cursor moved without durable finding'
+                        finals.append(state)
+                finally:
+                    os.close(parent)
+        assert finals[0] == finals[1], 'checkpoint restart differs from scratch'
+        findings = [json.loads(row[0]) for row in f.conn.execute('SELECT payload FROM audit_log WHERE action=?', (worker.FINDING_ACTION,))]
+        assert findings and all(row['domain'] == 'pending' for row in findings)
+        print('PASS audit partition real healthy keys behind unreadable range, exact interval custody and restart equals scratch', 'notification' if notification else 'source', flush=True)
+
+
+def _partition_notification(ns: dict) -> None:
+    _partition(ns, notification=True)
+
+
+def _partition_rescan(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-partition-rescan-') as scratch:
+        for index in range(3):
+            _batch(ns, f, 'audit-rescan-' + str(index))
+            _finish(ns, f)
+        keys = sorted(tuple(row) for row in f.conn.execute('SELECT initiator_task_id,notification_id FROM workflow_seq_pending'))
+        withheld = keys[0]
+        f.conn.execute('DELETE FROM workflow_seq_pending WHERE initiator_task_id=? AND notification_id=?', withheld)
+        f.conn.commit()
+        bad = _bad_pending(f)
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        seen = set()
+        original = pages._row
+        def observe(conn: object, domain: str, row: dict, budget: object) -> None:
+            original(conn, domain, row, budget)
+            if domain == 'pending':
+                seen.add((row['initiator_task_id'], row['notification_id']))
+        try:
+            with patch.object(worker, 'DOMAINS', ('pending',)), patch.object(pages, 'PAGE_ROWS', 1), patch.object(pages, '_row', side_effect=observe):
+                state = worker._initial()
+                for _ in range(128):
+                    worker._cycle(_root(f), 'scratch', parent, state, time.monotonic()+20)
+                    state = worker._load(parent)
+                    if seen == set(keys[1:]):
+                        break
+                assert seen == set(keys[1:]), 'initial healthy interval never completed'
+                assert all(not _contains(entry['job'], withheld) for entry in state['retries']), 'late key was still inside unfinished retry fixture'
+                f.conn.execute('INSERT INTO workflow_seq_pending VALUES (?,?)', withheld)
+                f.conn.commit()
+                for _ in range(128):
+                    worker._cycle(_root(f), 'scratch', parent, state, time.monotonic()+20)
+                    state = worker._load(parent)
+                    if withheld in seen:
+                        break
+                assert withheld in seen, 'permanent bad interval starved a late healthy key behind completed cursor'
+                assert sum(_contains(entry['job'], bad) for entry in state['retries']) == 1
+                print('PASS audit partition resweeps completed healthy ranges for late keys while bad retry remains', flush=True)
+        finally:
+            os.close(parent)
+
+
+def _partition_sink(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-partition-sink-') as scratch:
+        _batch(ns, f, 'audit-partition-sink')
+        _finish(ns, f)
+        bad = _bad_pending(f)
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(worker, 'DOMAINS', ('pending',)):
+                state = worker._initial()
+                before = deepcopy(state['positions'])
+                with patch.object(worker, '_finding', side_effect=OSError('synthetic sink interruption')):
+                    for _ in range(2):
+                        result = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
+                        state = worker._load(parent)
+                        assert result['unrecorded_ranges'] == 1, 'partition skipped before durable finding'
+                        assert len(state['retries']) == 1 and state['retries'][0]['job']['after'] == ['', ''] and state['retries'][0]['job']['end'] is None, 'partition skipped before durable finding'
+                        assert state['positions'] == before and state['coverage']['pending'] == 0
+                worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
+                assert f.conn.execute('SELECT count(*) FROM audit_log WHERE action=?', (worker.FINDING_ACTION,)).fetchone()[0] == 1
+                retries = state['retries']
+                assert len(retries) == 2 and all(entry['recorded'] for entry in retries)
+                assert retries[0]['job']['end'] == retries[1]['job']['after'], 'partition left a gap'
+                assert retries[0]['job']['after'] == ['', ''] and retries[1]['job']['end'] is None
+                assert sum(_contains(entry['job'], bad) for entry in retries) == 1
+                print('PASS audit partition sink interruption retains whole retry; durable finding precedes disjoint subdivision', flush=True)
+        finally:
+            os.close(parent)
+
+
+def _retry_bound(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-retry-bound-') as scratch:
+        _batch(ns, f, 'audit-retry-bound')
+        _finish(ns, f)
+        bad = _bad_pending(f)
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with patch.object(worker, 'DOMAINS', ('pending',)):
+                state = worker._initial()
+                state['database_identity'] = hashlib.sha256(worker._json(worker._db_identity(_root(f), time.monotonic()+5))).hexdigest()
+                root = dict(kind='pending', partition=True, after=['', ''], end=['M', ''], high=['M', ''])
+                state['retries'] = [dict(domain='pending', job=root, reason='incomplete_pending_interval', recorded=True)]
+                # An existing population of distinct key obligations, close to the
+                # real file ceiling. No production limits or page owner mocked.
+                for index in range(1000):
+                    job = dict(kind='pending', partition=True, after=['z' + str(index), ''],
+                               end=['z' + str(index), 'z'], high=['z' + str(index), 'z'])
+                    state['retries'].append(dict(domain='pending', job=job, reason=None, recorded=True))
+                free = 1048576 - len(worker._json(state, 1048576)) - 16
+                state['retries'][-1]['job']['after'][1] += 'k' * free
+                worker._save(parent, state)
+                before = Path(scratch, 'logical-checkpoint.json').read_bytes()
+                expected = deepcopy(state)
+                result = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic()+20)
+                assert result['outcome'] == 'incomplete' and result['reason'] == 'incomplete_retry_metadata_exhausted', 'metadata exhaustion was hidden'
+                assert state == expected and worker._load(parent) == expected, 'metadata exhaustion dropped a retry key/cursor'
+                assert Path(scratch, 'logical-checkpoint.json').read_bytes() == before and len(before) <= 1048576
+                assert _contains(state['retries'][0]['job'], bad)
+                assert f.conn.execute('SELECT count(*) FROM audit_log WHERE action=?', (worker.FINDING_ACTION,)).fetchone()[0] == 1
+                print('PASS audit retry population 1001 fits 1MiB; unrepresentable split preserves exact saved obligations and reports incomplete', flush=True)
         finally:
             os.close(parent)
 

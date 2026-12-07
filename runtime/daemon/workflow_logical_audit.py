@@ -22,8 +22,9 @@ from runtime.daemon.org_integrity_monitor import (
     _audit, _db_identity, _json, _report_dir, _safe_read, runtime_key,
 )
 from runtime.workflows.sequential_logical_audit import (
-    DOMAINS, REMAINING, SOURCE_DOMAINS, PageFailure, check_page, initial_position, skipped_position,
+    DOMAINS, REMAINING, SOURCE_DOMAINS, PageFailure, check_page, initial_position, pending_partition_page, skipped_position,
 )
+from runtime.workflows.sequential_logical_partition import pending_gap, split_pending
 from runtime.workflows.sequential_logical_inventory import (
     INVENTORY_TABLES, compatibility_page, inventory_page,
 )
@@ -102,12 +103,15 @@ def _save(parent: int, value: dict) -> None:
 
 def _page(root: Path, org: str, domain: str, position: dict,
           job: dict | None, deadline: float, expected: str | None = None, *,
-          compatibility: bool = False) -> tuple[dict, dict, int]:
+          compatibility: bool = False) -> tuple[dict, dict | None, int]:
     with _snapshot(root, deadline, expected) as conn:
         if domain in INVENTORY_TABLES:
             return inventory_page(conn, org, domain, position, job)
         if compatibility:
-            return compatibility_page(conn, org, domain, position, job)
+            return compatibility_page(conn, org, domain, position,
+                                      None if job is not None and job.get('partition') else job)
+        if domain == 'pending' and job is not None and job.get('partition'):
+            return pending_partition_page(conn, job)
         if job is not None and 'causes' in job and domain == 'events':
             job = None  # an exclusion range is never a semantic replay mark
         return check_page(conn, org, domain, position, job)
@@ -152,13 +156,33 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float, *, c
     elif state['database_identity'] != current:
         raise ValueError('audit_identity_changed')
     attempts, visited = 1, []  # eligibility is itself one fresh metered snapshot
+    exhausted = False
     # Only one old failed range per cycle. Remaining turns always visit domains.
     old_retry = deepcopy(state['retries'][0]) if state['retries'] else None
     while attempts + 2 <= PAGE_BUDGET and time.monotonic() < deadline:
+        previous = deepcopy(state)
         retrying = old_retry is not None
         domain = old_retry['domain'] if retrying else DOMAINS[state['next_domain']]
         position = deepcopy(state['positions'][domain])
         job = deepcopy(old_retry['job']) if retrying else None
+        if not retrying and not compatibility and domain == 'pending' and any(
+                entry['domain'] == 'pending' and entry['job'].get('partition') for entry in state['retries']):
+            job, following = pending_gap(position, state['retries'])
+            if job is None:
+                # This skip is authorized only by an already durable finding.
+                # Unrecorded bounds keep the cursor, even while other domains run.
+                attempts += 1
+                state['positions'][domain] = following
+                state['next_domain'] = (state['next_domain'] + 1) % len(DOMAINS)
+                try:
+                    _json(state, CHECKPOINT_LIMIT)
+                except ValueError:
+                    state.clear()
+                    state.update(previous)
+                    exhausted = True
+                    break
+                _save(parent, state)
+                continue
         # Retry stale run observations from a new captured high-water.
         if retrying and domain == 'events' and old_retry.get('reason') == 'incomplete_run_changed':
             job['mark'].update(sequence=0, digest='0' * 64, cas=None)
@@ -179,8 +203,38 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float, *, c
             except (ValueError, sqlite3.Error, KeyError, TypeError):
                 # A damaged key/layout/open may fail before a safe range can
                 # be captured. Retain the domain, never fabricate a skip key.
-                job, failure = dict(kind=domain, unlocated=True), 'incomplete_page_unavailable'
-        if failure is not None:
+                if domain == 'pending' and not compatibility:
+                    job = (job if job is not None and job.get('partition') else
+                           dict(kind=domain, partition=True, after=position['after'],
+                                end=position['high'], high=position['high']))
+                else:
+                    job = dict(kind=domain, unlocated=True)
+                failure = 'incomplete_page_unavailable'
+        if job is not None and job.get('partition') and job.get('gap') and failure is None:
+            following = (dict(after=following['after'], high=None) if following is not None else
+                         dict(after=job['end'] or ['', ''], high=None))
+        elif job is not None and job.get('partition'):
+            job.pop('gap', None)
+            if retrying:
+                state['retries'].remove(old_retry)
+            if failure is not None:
+                recorded = False
+                try:
+                    _finding(root, org, domain, job, failure, deadline)
+                    recorded = True
+                    state['findings'] += 1
+                except Exception:
+                    pass
+                children = split_pending(job) if recorded else [job]
+                state['retries'].extend(dict(domain=domain, job=child, reason=failure, recorded=recorded)
+                                        for child in children)
+                rows = 0
+            elif following is not None:
+                state['retries'].append(dict(domain=domain, job=following, reason=None, recorded=True))
+            # Intervals own the failed range. Ordinary sweeps visit their
+            # complement, including newly arrived keys behind completed pages.
+            following = position
+        elif failure is not None:
             if failure == 'not_audited_compatibility':
                 state.setdefault('not_audited_compatibility', {})[domain] = dict(
                     count=job['count'], after=job['after'], end=job['end'],
@@ -218,10 +272,20 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float, *, c
         state['pages'] += 1
         state['rows'] += rows
         state['coverage'][domain] += rows
+        try:
+            _json(state, CHECKPOINT_LIMIT)
+        except ValueError:
+            # Keep the last representable cursor AND every existing retry. The
+            # unsaved range is still owned by its old cursor/parent interval.
+            state.clear()
+            state.update(previous)
+            exhausted = True
+            break
         _save(parent, state)
         visited.append(domain)
         old_retry = None
-    return dict(outcome='incomplete', attempted_pages=attempts, visited=visited,
+    return dict(outcome='incomplete', reason=('incomplete_retry_metadata_exhausted' if exhausted else None),
+                attempted_pages=attempts, visited=visited,
                 retry_ranges=len(state['retries']),
                 unrecorded_ranges=sum(not entry.get('recorded', True) for entry in state['retries']),
                 coverage=state['coverage'], remaining=list(REMAINING))
@@ -250,6 +314,10 @@ def run_cycle(request: dict, deadline: float) -> dict:
                 result['not_audited_compatibility'] = state.get('not_audited_compatibility', {})
                 if date is not None:
                     state['scheduled_date'] = date
+                try:
+                    _json(state, CHECKPOINT_LIMIT)
+                except ValueError:
+                    return dict(result, reason='incomplete_retry_metadata_exhausted')
                 _save(parent, state)
                 return result
             finally:

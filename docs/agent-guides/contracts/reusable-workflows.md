@@ -3673,9 +3673,22 @@ native task_id) must commit before persisting an advanced range cursor. It remai
 only one old retry gets a turn per cycle, leaving turns for healthy ranges.
 An unavailable finding sink leaves that range cursor unchanged, retains an
 explicitly unrecorded retry, and still gives other domains their turns.
-If failure occurs before a trustworthy range key is available, the worker records
-an incomplete unlocated-domain finding, retains its unchanged cursor and rotates
-to healthy domains; it never fabricates a key past corrupt WITHOUT ROWID data.
+If failure occurs before a trustworthy range key is available, the worker retains
+its unchanged cursor and rotates to healthy domains. For pending WITHOUT ROWID
+keys it captures the remaining `(after,end]` interval, with an open upper endpoint
+when no maximum can be read. After a durable finding it replaces that interval
+with two disjoint children whose union is exactly the parent. Lexical separators
+are range bounds, never claimed stored keys. Each child uses bounded primary-key
+acquisition; successful pages retain their unvisited suffix, and failed children
+rotate and subdivide. Adjacent/unrepresentable bounds retain the parent. A failed
+finding sink keeps the whole unrecorded interval; no subdivision or skip occurs.
+The failed ordinary cursor stays intact until intervals own the remaining work.
+Later ordinary turns resweep the complement of queued intervals, skipping an
+interval only on its recorded durable finding. Unrecorded intervals retain that
+cursor. This revisits completed healthy ranges for late arrivals while a bad
+range remains in retry; the interval ring independently rotates/subdivides. This
+allows healthy keys behind a damaged range to be visited when SQLite can seek
+around it; damage preventing even bounded seeks remains explicitly incomplete.
 
 The owner-only `logical-checkpoint.json` under the existing
 `workflow-integrity/<runtime-key>/<org>/` directory uses unique exclusive pending
@@ -3686,6 +3699,13 @@ run high-water/continuation marks, retry keys/digests/counters and coverage, nev
 copied output text and never workflow-table state. Unreadable/malformed storage
 reports incomplete and preserves the old checkpoint. A one MiB checkpoint
 storage ceiling can itself make the audit incomplete; it is not admission policy.
+Every candidate cursor/retry update is serialized against that ceiling before
+replacement. If it cannot fit, the worker restores the prior cursor and complete
+retry population and reports `incomplete_retry_metadata_exhausted`; the old
+checkpoint bytes survive. The unsaved obligation remains represented by its old
+cursor or parent interval. No retry is truncated, evicted or dropped for capacity.
+A growing population can therefore exhaust representation and prevent further
+progress; this is incomplete coverage, never clean and never admission policy.
 The checkpoint's database identity digest must match every resumed snapshot;
 replacement is reported incomplete and never inherits another DB's coverage.
 Unscheduled hook calls preserve the daily date marker, so they cannot erase a
@@ -3756,11 +3776,11 @@ three domains append after the existing inventory domains, with fresh zero
 coverage and no inherited positions. Large dependency closures may still
 exhaust their finite meter and remain incomplete.
 
-Unreadable WITHOUT ROWID range partitioning and retry-metadata population bounds
-remain unfinished; conservative unlocated cursor custody and the one MiB
-checkpoint ceiling continue to report incomplete. Coverage counters identify visited
-domains/rows; the cycle always says incomplete while these domains remain.
-The checkpoint persists that incomplete outcome and the named remaining domains;
+Pending interval partitioning and candidate-size preflight now represent these
+last named audit obligations. Coverage counters identify visited domains/rows;
+a finite cycle still reports incomplete, including unresolved retry intervals,
+compatibility exclusions, meter exhaustion and unrepresentable metadata.
+The checkpoint persists the incomplete outcome;
 the monitor logs the cycle's coverage without copying any workflow output.
 Event-chain validation alone is not semantic transition replay or a complete
 integrity certificate. Existing complete readers and all writer checks remain.

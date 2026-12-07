@@ -24,7 +24,7 @@ BASE_ROW_DOMAINS = ('runs', 'visits', 'evidence', 'outputs', 'outbox',
 SOURCE_DOMAINS = ('source_wait_sets', 'source_memberships', 'inbox_deliveries')
 ROW_DOMAINS = (*BASE_ROW_DOMAINS, *SOURCE_DOMAINS)
 DOMAINS = ('events', *BASE_ROW_DOMAINS, *INVENTORY_TABLES, *SOURCE_DOMAINS)
-REMAINING = ('unreadable_key_partitioning', 'retry_metadata_population_bound')
+REMAINING = ()
 
 
 class PageFailure(ValueError):
@@ -221,6 +221,40 @@ def _events(conn: sqlite3.Connection, metadata: dict, position: dict,
         raise
     except (ValueError, sqlite3.Error, KeyError, TypeError):
         raise PageFailure(job, 'logical_page_invalid') from None
+
+
+def _pending_partition_rows(conn: sqlite3.Connection, job: dict, budget: _ReadBudget) -> tuple[dict, dict | None, int]:
+    # Acquisition is bounded by keys, not by a maximum key read from damaged data.
+    where = '(initiator_task_id,notification_id)>(?,?)'
+    args = tuple(job['after'])
+    if job['end'] is not None:
+        where += ' AND (initiator_task_id,notification_id)<=(?,?)'
+        args += tuple(job['end'])
+    selected = _pending_rows(conn, budget, where=where, args=args)
+    try:
+        rows = list(islice(selected, PAGE_ROWS))
+    finally:
+        selected.close()
+    for row in rows:
+        _row(conn, 'pending', row, budget)
+    following = (dict(job, after=[rows[-1]['initiator_task_id'], rows[-1]['notification_id']])
+                 if rows else None)
+    return job, following, len(rows)
+
+
+def pending_partition_page(conn: sqlite3.Connection, job: dict) -> tuple[dict, dict | None, int]:
+    """Same eligibility/RO boundary as check_page; only eligible pending intervals."""
+    _require(conn.in_transaction and conn.execute('PRAGMA query_only').fetchone() == (1,),
+             'audit_requires_read_only_snapshot')
+    budget = _ReadBudget()
+    with _sql_budget(conn, budget):
+        metadata = _selected_layout(conn, budget)
+        if not use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget):
+            raise ValueError('audit_compatibility')
+        try:
+            return _pending_partition_rows(conn, job, budget)
+        except (ValueError, sqlite3.Error, KeyError, TypeError):
+            raise PageFailure(job, 'incomplete_pending_interval') from None
 
 
 def check_page(conn: sqlite3.Connection, org: str, domain: str, position: dict,

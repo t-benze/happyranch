@@ -2,6 +2,15 @@
 
 ## PR3 logical audit (TASK-20800, D37 staged)
 
+TASK-20809 adds `--pr3=audit_partition`, `--pr3=audit_partition_notification`, `--pr3=audit_partition_rescan`, `--pr3=audit_partition_sink`, and
+`--pr3=audit_retry_bound` to the same aggregate. They exercise real oversized
+WITHOUT ROWID keys followed by healthy keys, disjoint interval custody across
+actual checkpoint restart, late arrivals behind completed cursors while bad ranges
+remain, finding-sink interruption, and a 1001-entry retry
+population near the existing 1MiB ceiling. A non-fitting split preserves the
+exact old checkpoint and reports incomplete metadata exhaustion. No allowance
+is raised. The audit remains report-only and never issues a clean certificate.
+
 TASK-20808 adds `audit_ownership`, `audit_ownership_resume`, `audit_foreign`,
 and `audit_compatibility`. Individual `audit_ownership_` cases are `mark_missing`,
 `native_missing`, `org`, `owner`, `parent`, `principal`, `sid`, `hidden_binding`.
@@ -40,8 +49,8 @@ one retry before durable finding/skip, later healthy range progress, no healthy
 cycle workflow-row/DB-byte writes, bounded daily cadence and actual supervised
 helper dispatch. `--daily-integrity` owns the physical monitor's direct caller
 regression. No live org/provider/service, full schema suite or Product E2E runs.
-The unavailable case uses a genuine oversized WITHOUT ROWID key: its cursor is
-retained with an incomplete finding while healthy domains continue. Restart
+The unavailable case uses a genuine oversized WITHOUT ROWID key: its ordinary
+cursor stays intact while recorded retry intervals subdivide and healthy domains continue. Restart
 loads actual persisted sequence marks; retry failures rotate across domains.
 Semantic replay recomputes transitions/controls with the existing reducers,
 authenticates holds and native closure, then checks the complete captured
@@ -63,8 +72,8 @@ The `audit_settings`/`audit_settings_resume` groups add four healthy historical
 generations, exact operations both ways and restart equivalence; individual
 `audit_settings_` cases: `gap`, `operation_missing`, `operation_orphan`, `request`,
 `receipt`, `definition`, `org`. Rehashed historical receipts/requests still fail.
-Ownership/foreign/source and unreadable-key/retry-growth domains remain unfinished;
-these selectors do not claim a complete audit certificate.
+The named audit predicates now have observations; finite page/dependency/storage
+exhaustion still reports incomplete, never a complete audit certificate.
 
 ## PR3 focused Setup/settings/registration (TASK-20788)
 

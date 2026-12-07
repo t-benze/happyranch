@@ -25,3 +25,21 @@ Use the pinned Java/TLC recipe in
 current.cfg or unsafe.cfg and separate task-scratch state directories. Execution
 results are recorded in TASK-20800 and TASK-20803's handoffs. This is review
 evidence, no CI gate. Safe current.cfg and both unsafe configurations are retained.
+
+TASK-20809 adds the pending interval partition. Abstract key1 is unreadable and
+key2 healthy behind it. PartitionRecord is the durable finding; PartitionStep
+replaces one parent with both disjoint children. PartitionHealthy removes only
+checked keys; PartitionSave and PartitionCrash keep the whole obligation set
+and cursor continuation together. RetryCustody requires every original key to
+remain either queued or checked in volatile and durable state. PartitionAfterRecord
+forbids subdivision before its finding. `unsafe-partition.cfg` enables that
+ordering error; `unsafe-retry.cfg` drops the bad-key child. Both must fail.
+The checkpoint byte preflight stutters on an unrepresentable update, retaining
+the previous saved parent/cursor and retries; this is not a proof of unbounded
+representability, SQL traversal through physical corruption, or liveness.
+
+The ordinary pending cursor resweeps gaps outside queued intervals. Its skip over
+a retry interval requires that interval's recorded durable finding: this is also
+the original Record/Advance/Save ordering and RecordedBeforeSkip invariant. A
+failed sink preserves that cursor. The late-key execution case owns resweep
+behavior; this finite model claims no arrival or fairness/liveness proof.
