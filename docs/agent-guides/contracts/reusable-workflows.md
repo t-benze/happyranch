@@ -1104,8 +1104,13 @@ count-based setup bypass. Eligible concurrent starts can both admit when their
 individual reads fit. Targeted cancellation's existing600/5000 finished-sibling
 oracles now retain four admitted unfinished runs; native subtree costs and all
 finite whole-request refusals remain. Eight distinct commands fit one atomic
-batch or successive starts and each cancels independently. The bounded200-run
-candidate/cascade evidence remains pending; this is not merge-ready acceptance.
+batch or successive starts and each cancels independently. The focused200-run
+keeper admits real unfinished runs through25 original eight-member batches,
+measures a new Start against200 background runs and queue admission on the
+restored200-run snapshot, then measures one401-task source-root cascade.
+It reports all charged nested meters and any genuine whole-call bound with
+byte-identical rollback. This permits a measured atomic refusal; it does not
+claim successful large cancellation, genuine restart or final-stack acceptance.
 Every registered definition row is charged on each complete read: parsing
 reserves 48 times its byte size plus 512 bytes, then charges the decoded copy.
 The staged S8a Coding v3 row therefore reduces remaining history capacity by

@@ -19,9 +19,17 @@ that focused selector backs up its private admission fixture; caller-supplied
 `WORKFLOW_HISTORY_DAMAGE` files are still used unchanged.
 D33 also adds `--pr3=no-count`: the existing distinct-pin keeper is reused
 at width8 for one batch and successive admissions, each member independently
-cancelled. The 200-run candidate/cascade extension is still pending the next
-bounded cap-removal session; this selector currently claims only its eight-run
-cases. `--s6b=targeted_size600` / `targeted_size5000` retain their cost oracles
+cancelled. It also admits200 real unfinished runs in25 original eight-member
+batches, measures a new Start with that background (201 total), restores the
+200-run snapshot, admits a real queue candidate, and measures source-root
+cascade cancellation of401 native tasks. `--pr3=no-count-200` selects only that
+case for a focused owner regression proof. `NO_COUNT_200_SUBTREE` reports all
+nested charged meters and the completed selection, if any. A genuine finite
+whole-call refusal must carry its typed bound and leave database bytes unchanged;
+`NO_COUNT_200_BOUND` reports its dimension/request/remaining credit. Such a result
+proves atomic refusal, not successful200-run cancellation or live restart.
+No product cap or allowance is patched to seed the population.
+`--s6b=targeted_size600` / `targeted_size5000` retain their cost oracles
 with four genuinely admitted runs on eligible layouts (classic fixtures retained).
 `--s7a=source_outer_capacity` admits four real eligible runs without a reserve
 patch, then exhausts the actual remaining validation meter AFTER original proofs;

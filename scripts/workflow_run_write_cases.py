@@ -1041,3 +1041,109 @@ def run_write_cases(ns: dict[str, Any], selected: str) -> None:
         _mixed_pins(ns, lifecycle=selected == 'mixed-lifecycle')
     else:
         raise AssertionError(selected)
+
+
+def no_count_200(ns: dict[str, Any]) -> None:
+    """D33: genuine unfinished population; candidate and one atomic subtree."""
+    import asyncio
+    import json
+    from scripts.workflow_run_baseline import _batch, _measure
+    from runtime.orchestrator.run_step import _RootWorktreeTransitions
+    from runtime.workflows import sequential_cancel_selection as selection
+    from runtime.workflows._read_exhaustion import ReadExhaustion
+    from runtime.workflows.sequential_mixed_cancel import cancel_mixed
+    from runtime.workflows.sequential_refusals import diagnostic
+
+    with ns['s5fixture'](admitted=False, recoveries=2) as f:
+        # Retain the existing per-member allowance; change only its batch shape.
+        remaining = f.remaining
+        admitted = []
+        for ordinal in range(25):
+            f.remaining = tuple(remaining for _ in range(8))
+            try:
+                _batch(ns, f, 'no-count-200-%03d' % ordinal, count=8)
+            except ValueError as exc:
+                raise AssertionError('200-run real admission refused after %d runs: %s' % (len(admitted), exc)) from exc
+            admitted.extend(f.batch_ids)
+            ns['s5release'](f)
+        f.remaining = remaining
+        assert len(admitted) == 200 and len({ids.run_id for ids in admitted}) == 200
+        assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0] == 200
+        assert f.conn.execute('SELECT count(*) FROM workflow_seq_source_memberships WHERE source_task_id=?', (f.source.id,)).fetchone()[0] == 200
+        print('NO_COUNT_200_SEEDED 200 real unfinished runs / 25 original batches; source closure observations synthetic', flush=True)
+        original = f.ids, f.source, f.actor, f.batch_ids, f.decision
+        with sqlite3.connect(':memory:') as saved:
+            f.conn.backup(saved)
+            candidate = _measure('no-count-200', 200, 'candidate_start',
+                lambda: _batch(ns, f, 'no-count-candidate'))
+            assert candidate['status'] == 'returned', candidate
+            assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0] == 201
+            saved.backup(f.conn)
+            f.ids, f.source, f.actor, f.batch_ids, f.decision = original
+            f.queue = ns['TaskQueue']()
+            f.org.orchestrator._queue = f.queue
+            candidate = _measure('no-count-200', 200, 'candidate_publication',
+                lambda: f.dispatcher.notify_queued(f.ids.visit_task_id, f.queue))
+            assert candidate['status'] == 'returned', candidate
+            assert ns['s6queue'](f) == [f.ids.visit_task_id], 'real candidate admission did not enqueue exactly its visit'
+            saved.backup(f.conn)
+            f.queue = ns['TaskQueue']()
+            f.org.orchestrator._queue = f.queue
+            before = f.conn.serialize()
+            subtree = f.conn.execute('WITH RECURSIVE selected(id) AS (SELECT ? UNION ALL '
+                'SELECT t.id FROM tasks t JOIN selected s ON t.parent_task_id=s.id) '
+                'SELECT count(*) FROM selected', (f.source.id,)).fetchone()[0]
+            assert subtree == 401, subtree
+            selected, errors = [], []
+            select = selection.select_cancel
+            def observed_selection(*args, **kwargs):
+                value = select(*args, **kwargs)
+                assert value is not None
+                selected.append(dict(tasks=len(value.tasks), runs=len(value.runs)))
+                return value
+            def cascade():
+                try:
+                    result = asyncio.run(cancel_mixed(f.org, f.source.id, cascade=True,
+                        actor='founder', rationale='Private 200-run source cascade', transitions=_RootWorktreeTransitions()))
+                    assert set(result['tasks']) == {f.source.id} | {key for ids in admitted for key in (ids.carrier_task_id, ids.visit_task_id)}
+                    result['owners'].seal(failed=False)
+                except (ValueError, RuntimeError, sqlite3.Error) as exc:
+                    errors.append(exc)
+                    raise
+            with patch.object(selection, 'select_cancel', observed_selection):
+                measured = _measure('no-count-200', 200, 'source_root_cascade', cascade)
+            print('NO_COUNT_200_SUBTREE', json.dumps(dict(native_tasks=subtree, admitted_runs=200,
+                completed_selection=selected, seconds=measured['seconds'], totals=measured['totals']), sort_keys=True), flush=True)
+            if measured['status'] == 'refused':
+                assert f.conn.serialize() == before, 'whole-call refusal changed database bytes'
+                pending, seen, bounds = list(errors), set(), []
+                while pending:
+                    error = pending.pop()
+                    if id(error) in seen:
+                        continue
+                    seen.add(id(error))
+                    if isinstance(error, ReadExhaustion):
+                        bounds.append(dict(dimension=error.dimension, requested=error.requested,
+                            remaining=error.remaining, journal_charge=error.journal_charge, journal_bytes=error.journal_bytes))
+                    if error.__cause__ is not None:
+                        pending.append(error.__cause__)
+                assert bounds, 'whole-call refusal lacks attributable finite-bound evidence'
+                if measured['cause'] not in ('call_budget_exhausted', 'call_deadline_exceeded', 'root_journal_exhausted'):
+                    # The original schema owner preserves a plain ValueError;
+                    # its causal ReadExhaustion still identifies the exact cap.
+                    assert measured['code'] == 'workflow_owner_budget_exhausted', measured
+                    assert any(row['dimension'] == 'rows' and row['requested'] == 1
+                        and row['remaining'] == 0 for row in bounds), bounds
+                detail = diagnostic(errors[-1])
+                print('NO_COUNT_200_BOUND', json.dumps(dict(code=measured['code'], cause=measured['cause'],
+                    journal_bytes=detail.journal_bytes if detail else None, bounds=bounds, database_unchanged=True), sort_keys=True), flush=True)
+                print('PASS D33 no-count200 candidate admissions; cascade refused atomically at the reported genuine bound (not a count cap)', flush=True)
+                return
+            assert measured['status'] == 'returned', measured
+            assert selected == [dict(tasks=401, runs=200)], selected
+            assert f.db.get_task(f.source.id).status == 'cancelled'
+            for ids in admitted:
+                run = ns['s4row'](f, 'workflow_seq_runs', ids.run_id)
+                assert run['state'] == 'finished' or run['progress'] == 'cancelling'
+                assert not f.dispatcher.queue_admission_allowed(ids.visit_task_id)
+            print('PASS D33 no-count200 candidate admissions and atomic source-root cascade; every fence excludes publication', flush=True)
