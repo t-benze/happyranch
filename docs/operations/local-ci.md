@@ -32,7 +32,12 @@ cancellation, cancellation finish and native-origin cancellation, and restarts
 a 4a chain-only checkpoint without inheriting semantic coverage.
 Wake/event equality and visit/outbox completeness are checked in both directions,
 with output/native/recipient, assignment, counter and control-receipt damage.
-Receipt/settings and remaining logical domains are explicitly unfinished;
+TASK-20804 adds `audit_receipts` and `audit_receipts_resume`; individual
+`audit_receipts_` cases are `missing`, `extra`, `substitution`, `native`, `page`,
+and `orphan`. These check exact native decisions, original receipt/page identity,
+complete consumed sets both ways, healthy multi-page restart equivalence and
+additive checkpoint initialization with zero inherited coverage.
+Settings and remaining logical domains are explicitly unfinished;
 these selectors do not claim a complete audit certificate.
 
 ## PR3 focused Setup/settings/registration (TASK-20788)

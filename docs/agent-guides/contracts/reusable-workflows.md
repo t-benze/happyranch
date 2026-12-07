@@ -3709,8 +3709,13 @@ This staged worker checks run/visit shape and pinned digests, event sequence/has
 chains and semantic projections, auxiliary row digests/FKs, event/wake and
 visit/notification completeness in both directions, output/native/recipient
 identity, controls/receipts and assignments/counters against replay, plus
-pending=inbox-minus-consumption in both directions. It explicitly reports unfinished
-receipt-consumed sets, settings continuity, ownership/native references, hidden
+pending=inbox-minus-consumption in both directions. Receipt and consumed-row
+sweeps authenticate the exact native decision, original receipt identity and
+immutable SID page with the shared session validator, then compare the complete
+receipt-owned consumed tuple set in both directions (including extra keys outside
+the delivered page). Additive checkpoint domains begin with zero coverage while
+retaining original cursor/retry custody. It explicitly reports unfinished
+settings continuity, ownership/native references, hidden
 families and source memberships/deliveries. Coverage counters identify visited
 domains/rows; the cycle always says incomplete while these domains remain.
 The checkpoint persists that incomplete outcome and the named remaining domains;

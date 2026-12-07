@@ -65,11 +65,17 @@ def _load(parent: int) -> dict:
         value = _safe_read(parent, 'logical-checkpoint.json', CHECKPOINT_LIMIT)
     except FileNotFoundError:
         return _initial()
-    if (value['format'] != FORMAT or set(value['positions']) != set(DOMAINS)
+    # Additive domains inherit no coverage; preserve all original cursor/retry custody.
+    added = {'consumption_receipts', 'consumed_notifications'}
+    if (value['format'] != FORMAT or not set(DOMAINS) - added <= set(value['positions']) <= set(DOMAINS)
             or type(value['next_domain']) is not int or not 0 <= value['next_domain'] < len(DOMAINS)
             or type(value['retries']) is not list
             or any(type(value[key]) is not int or value[key] < 0 for key in ('pages', 'rows', 'findings'))):
         raise ValueError('invalid_logical_checkpoint')
+    for domain in DOMAINS:
+        if domain not in value['positions']:
+            value['positions'][domain] = initial_position(domain)
+            value['coverage'][domain] = 0
     return value
 
 

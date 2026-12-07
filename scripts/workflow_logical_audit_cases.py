@@ -19,7 +19,7 @@ from scripts.workflow_run_baseline import _batch, _finish
 from scripts.workflow_run_write_cases import _control, _damage
 
 CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence',
-         'semantic', 'semantic_resume', 'auxiliary')
+         'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume')
 
 
 def _root(f: object) -> Path:
@@ -259,6 +259,111 @@ def _auxiliary(ns: dict, only: str | None = None) -> None:
             else:
                 raise AssertionError('auxiliary ' + damage + ' damage was accepted')
             print('PASS audit auxiliary', damage, 'healthy keeper + rejection', flush=True)
+
+
+RECEIPTS = ('missing', 'extra', 'substitution', 'native', 'page', 'orphan')
+
+
+def _receipts(ns: dict, only: str | None = None) -> None:
+    for damage in ((only,) if only else RECEIPTS):
+        with ns['s5fixture'](admitted=False) as f:
+            _batch(ns, f, 'audit-receipts')
+            _finish(ns, f)
+            _batch(ns, f, 'audit-receipts-second')
+            _finish(ns, f)
+            sid = 'audit-receipt-session'
+            ns['s5newsession'](f, sid)
+            page = ns['s5page'](f, sid, write=True)
+            keys = [row['notification_id'] for row in page['notifications']]
+            assert len(keys) == 2
+            result, _ = ns['s5consume'](f, sid, dict(action='workflow_wait', consume_notifications=keys[:1]), lambda: dict(wait=True))
+            assert _page(f, 'consumption_receipts')[2] == 1
+            assert _page(f, 'consumed_notifications')[2] == 1
+            receipt = f.conn.execute('SELECT id FROM workflow_seq_consumption_receipts').fetchone()[0]
+            domain = 'consumption_receipts'
+            if damage == 'missing':
+                _damage(f.conn, 'workflow_seq_consumed_notifications', 'DELETE FROM workflow_seq_consumed_notifications', ())
+            elif damage == 'extra':
+                _damage(f.conn, 'workflow_seq_consumed_notifications', 'INSERT INTO workflow_seq_consumed_notifications VALUES (?,?,?,?)',
+                    (f.source.id, keys[1], sid, receipt))
+            elif damage == 'substitution':
+                _damage(f.conn, 'workflow_seq_consumed_notifications', 'UPDATE workflow_seq_consumed_notifications SET notification_id=?', (keys[1],))
+            elif damage == 'native':
+                _damage(f.conn, 'task_results', 'UPDATE task_results SET decision_json=? WHERE id=?',
+                    (ns['s4bytes'](dict(action='workflow_wait', consume_notifications=[])).decode(), result))
+            elif damage == 'page':
+                f.conn.execute('PRAGMA foreign_keys=OFF')
+                try:
+                    _damage(f.conn, 'workflow_seq_inbox_deliveries', 'DELETE FROM workflow_seq_inbox_deliveries WHERE notification_id=?', (keys[0],))
+                finally:
+                    f.conn.execute('PRAGMA foreign_keys=ON')
+            else:
+                domain = 'consumed_notifications'
+                f.conn.execute('PRAGMA foreign_keys=OFF')
+                try:
+                    _damage(f.conn, 'workflow_seq_consumption_receipts', 'DELETE FROM workflow_seq_consumption_receipts', ())
+                finally:
+                    f.conn.execute('PRAGMA foreign_keys=ON')
+            _fails(f, domain)
+            print('PASS audit receipt complete-set damage', damage, domain, flush=True)
+
+
+def _scan_rows(f: object, domain: str, *, restart: bool) -> list[dict]:
+    position = pages.initial_position(domain)
+    observed = []
+    with tempfile.TemporaryDirectory(prefix='audit-relations-restart-') as scratch:
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for _ in range(128):
+                job, position, _ = _page(f, domain, position)
+                observed.append(job)
+                if restart:
+                    state = worker._initial()
+                    state['positions'][domain] = position
+                    worker._save(parent, state)
+                    position = worker._load(parent)['positions'][domain]
+                if position == pages.initial_position(domain):
+                    return observed
+            raise AssertionError('finite relation sweep did not finish')
+        finally:
+            os.close(parent)
+
+
+def _receipts_resume(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f:
+        _batch(ns, f, 'audit-receipt-resume')
+        _finish(ns, f)
+        _batch(ns, f, 'audit-receipt-resume-second')
+        _finish(ns, f)
+        for index in range(3):
+            sid = 'audit-receipt-%d' % index
+            ns['s5newsession'](f, sid)
+            ns['s5page'](f, sid, write=True)
+            ns['s5consume'](f, sid, dict(action='workflow_wait', **(dict(consume_notifications=[]) if index < 2 else {})), lambda: dict(wait=True))
+        before = _table_digest(f.conn)
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            for domain in ('consumption_receipts', 'consumed_notifications'):
+                scratch = _scan_rows(f, domain, restart=False)
+                resumed = _scan_rows(f, domain, restart=True)
+                assert resumed == scratch and len(resumed) > 1, (domain, resumed)
+        assert before == _table_digest(f.conn)
+        # A pre-extension checkpoint resumes its original positions and gives
+        # new domains fresh positions and zero historical coverage.
+        with tempfile.TemporaryDirectory(prefix='audit-additive-domains-') as scratch:
+            parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                old = worker._initial()
+                for domain in ('consumption_receipts', 'consumed_notifications'):
+                    del old['positions'][domain]
+                    del old['coverage'][domain]
+                worker._save(parent, old)
+                loaded = worker._load(parent)
+                for domain in ('consumption_receipts', 'consumed_notifications'):
+                    assert loaded['positions'][domain] == pages.initial_position(domain) and loaded['coverage'][domain] == 0
+                assert loaded['positions']['events'] == old['positions']['events']
+            finally:
+                os.close(parent)
+        print('PASS audit receipts multi-page restart equality, read-only and additive checkpoint', flush=True)
 
 
 def _pending(ns: dict) -> None:
@@ -521,7 +626,7 @@ def _unavailable(ns: dict) -> None:
 
 
 async def audit_cases(ns: dict, case: str) -> None:
-    for prefix, names, check in (('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary)):
+    for prefix, names, check in (('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary), ('audit_receipts_', RECEIPTS, _receipts)):
         if case.startswith(prefix) and case[len(prefix):] in names:
             check(ns, case[len(prefix):])
             return
