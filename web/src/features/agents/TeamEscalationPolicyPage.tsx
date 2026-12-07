@@ -1,6 +1,6 @@
 import { IdentityName } from '@/shared/identities/IdentityName';
 import { useState } from 'react';
-import { Link, useBlocker, useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/design-system/primitives/Dialog';
 import { useAgentsList, useAgentsRoutes } from '@/hooks/agents';
@@ -8,7 +8,7 @@ import { isEligiblePolicyManager } from '@/hooks/authorityPolicy';
 import { useTeamsList } from '@/hooks/teams';
 import { TeamEscalationPolicyCard } from './TeamEscalationPolicyCard';
 import { useTranslation } from '@/hooks/i18n';
-import { useConfigOwner } from '@/shared/owners';
+import { useConfigOwner, useOwnNavigationBlocker } from '@/shared/owners';
 
 export function TeamEscalationPolicyPage(): JSX.Element {
   const { agent_name: agentName, slug } = useParams<{ agent_name: string; slug: string }>();
@@ -17,7 +17,7 @@ export function TeamEscalationPolicyPage(): JSX.Element {
   const { t, render } = useTranslation();
   const teams = useTeamsList();
   const [dirty, setDirty] = useState(false);
-  const blocker = useBlocker(dirty);
+  const blocker = useOwnNavigationBlocker(dirty);
   // THR-387 S6-W2a: the policy draft is a Main config owner. Its own leave
   // dialog stays the router guard while it is the only unsaved owner; when
   // another owner is unsaved too the shared gate (registered last) names it

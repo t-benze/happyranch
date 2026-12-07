@@ -9,6 +9,37 @@
 | Commitment Boundary | analysis-only — this document proposes scope and acceptance; it authorizes no implementation, deployment, schema/data change, restart, maintenance, timeline or follow-on task |
 | Founder Decisions | Ruled: PRD first (seq13); D1 required counts-first scope, no launch-failure percentage and more-results-available pagination (seq28); D2 attempt recording rather than failure-only (seq32). Required: D3 budgets, design6–8 and final PRD/build approval. Design5 follows no-rate decision. D4 maintenance and any schema migration remain separately reserved. Engineering support at seq35 is not Founder approval. |
 
+## 2026-12-07 entry-point amendment — THR-408 seq65 / seq68
+
+Founder-approved ("a large panel is ok"): Health is daemon-wide, so it is no
+longer an item in the org left sidebar. A global "System health" button at the
+top right of the app bar (every page and org, beside language and theme) opens
+Health as a near-full-screen, scrollable panel over the current page: inset
+24px on desktop, full screen on phone widths. The panel title is Runtime
+Health with the scope line "Shared across organisations on this daemon"
+(zh-CN "本守护进程上的所有组织共享"), the live polling chip and a close control.
+
+- Health keeps its URL, `/orgs/:slug/health`. Opening pushes it with the
+  current page saved as the background; browser Back, Esc, the close control
+  or an overlay click closes it and returns focus to the button. The page
+  underneath stays mounted, so its scroll position and unsent drafts survive.
+  A direct load or bookmark opens the panel over that org's Home; closing then
+  goes to Home. Links out of the panel navigate normally and the panel closes.
+- The button shows a small dot only when the live snapshot is stale or needs
+  attention: exactly the snapshot-derived warnings the panel lists
+  (transport error, older daemon shape, stale/unavailable source, collector not
+  fresh, unknown jobs). History-only warnings show inside the panel only. The
+  accessible name and tooltip say "System health — needs attention"; the dot
+  is never colour alone.
+- Request cost: no new endpoint or field. While the panel is closed the button
+  reads `GET /api/v1/metrics` at the existing 15s cadence (paused while the
+  tab is hidden, plus the existing immediate read on tab return); while it is
+  open the panel's own 15s/60s reads apply and the button stops its own timer,
+  so a tab makes one 15s `/metrics` poll either way. History is read only while
+  the panel is open.
+- Refresh, freshness, D3 targets, launch-metric removal and all other
+  requirements below are unchanged.
+
 ## 2026-12-03 decision amendment — THR-408 seq58 / seq62
 
 Founder seq58: “i do not want the launch related health metrics, we can remove

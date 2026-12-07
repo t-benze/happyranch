@@ -731,7 +731,8 @@ export const en = {
   'shell.nav.audit': 'Audit',
   'shell.nav.dreams': 'Dreams',
   'shell.nav.usage': 'Usage',
-  'shell.nav.health': 'Health',
+  'shell.systemHealth.label': 'System health',
+  'shell.systemHealth.labelAttention': 'System health — needs attention',
   'shell.nav.settings': 'Settings',
 
   'shell.nav.primary': 'Primary navigation',
@@ -2437,7 +2438,8 @@ export const en = {
 
   // --- W4a-1: Runtime Health route ------------------------------------------
   'health.title': 'Runtime Health',
-  'health.meta': 'Live daemon metrics · all orgs',
+  'health.panel.scope': 'Shared across organisations on this daemon',
+  'health.panel.close': 'Close System health',
   'health.window.group': 'History window',
   'health.window.1h': '1h',
   'health.window.24h': '24h',
