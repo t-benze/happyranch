@@ -6295,3 +6295,13 @@ and adds all delivered members plus the 32/33 background-header boundary. The
 private backed-up fixture; it does not claim 33 starts passed the retained cap.
 `--pr2-run=source-unfinished` measures actual ledgers for the independent indexed
 fact at 1/2/3 admitted live and 1/2/40 finished runs.
+
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=publication`
+checks32 Held/executing non-candidates before two real pending candidates,
+restart/wrap, one candidate refusal and a native task change before the original
+exact enqueue gate. The32 non-candidates are projection-only private fixtures,
+not34 admitted live runs. Actual publication-page ledger totals are measured
+with a nonempty fixed page as real same-source finished0/4/12 and additional
+unfinished0/1/2 runs grow before its cursor. Source prompts/facts retain their
+focused selectors; full-stack/100k evidence remains final QA. The formal model
+and pinned TLC recipe are in `docs/specs/formal/task-lifecycle/README.md`.

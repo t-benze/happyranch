@@ -467,3 +467,31 @@ violates `SettlementIndependent` (exit 12, 25 distinct states); its log is
 now includes the source batch, contained refusal and later retry. These capture
 results describe the earlier observation-model revision; they do not replace
 the outstanding native acceptance cases.
+
+## Candidate-first publication (PR3 D35)
+
+`FairPublication.tla` abstracts the32-candidate runtime page as width2 with two
+non-candidates before candidate3. `Scan` maps to `publication_page` and advances
+regardless of pending eligibility; `Publish` maps to the original exact
+`notify_queued` recheck; `TaskChange` is a native change after discovery; `Crash`
+loses the in-memory cursor once. Weak fairness requires continuing periodic
+cycles, and liveness applies only to a candidate that stays pending. Infinite
+restarts and authority that never becomes available provide no liveness claim.
+The model abstracts candidate failures as non-publishable members; the real
+schema case separately checks that a raised candidate exception cannot stop a
+later candidate. It proves this finite ordering model, not Python execution or
+native process custody; unchanged fence/proof ordering remains covered by
+`SequentialProof.tla` and its prior evidence.
+
+Pinned TLC2.19 / Java21.0.13.1, 2026-12-07 Asia/Shanghai, using the existing recipe
+with module `FairPublication` and distinct task-scratch metadirs:
+
+| Config | Exit | Generated / distinct | Result |
+|---|---:|---:|---|
+| fair-publication.cfg |0|95 /52|TypeOK, Safe and CandidateEventuallyOffered pass |
+| unfair-publication.cfg |13|31 /16|Expected liveness counterexample: empty publishable page never advances past two non-candidates |
+| stale-publication.cfg |12|36 /25|Expected Safe counterexample: observed pending, native task changes, stale enqueue |
+
+Logs: dev_agent/output/TASK-20796/tlc-fair.log, tlc-unfair.log and tlc-stale.log.
+The jar SHA256 is the pinned936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88.
+These model runs are review evidence, never a new CI gate.

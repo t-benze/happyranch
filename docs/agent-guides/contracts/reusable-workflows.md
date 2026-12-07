@@ -3902,3 +3902,23 @@ authority. Each page is a fresh snapshot; refresh starts from page 1. An empty
 last page can still have `has_unfinished=true`, so done remains blocked.
 Compatibility selects its original complete source validation before slicing
 headers; it retains its old history cost and prompt behavior.
+
+### Candidate-first publication (D35)
+
+Eligible @2 rediscovery selects at most32 unfinished run candidates through the
+existing unfinished engine/rowid partial index, with a33rd-key lookahead, before reading each candidate's org, bounded identity,
+active visit and native task. Held/executing candidates still advance the run
+cursor when no visit can be published. End-of-page wraps to the first key;
+restart starts there too. One candidate refusal is logged and does not stop
+other candidates or source wakes. The original `notify_queued` exact admission
+recheck remains the only enqueue gate: a changed task, run fence or source proof
+cannot gain authority from stale discovery. Compatibility keeps the original
+outbox discovery. Cursors are in-memory progress, never durable authority;
+fairness assumes periodic cycles eventually run between restarts. Each selected
+candidate has its own finite inspection ledger; the discovery page is finite.
+The publication cursor uses native insertion rowids on the existing
+`workflow_seq_headroom_runs(engine_version)` unfinished partial index. It does
+not read a candidate's potentially damaged ID just to advance progress. Each
+candidate then authenticates its own org and bounded ID independently. Keep this
+index when session6 removes the org-wide headroom reader; no schema/index or
+reservation constant changes here.
