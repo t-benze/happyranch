@@ -10,16 +10,17 @@
  * cannot produce. It never records headers other than Range and Content-Range.
  *
  *   node web/scripts/attachment-transport-browser-cases.mjs --venue SCRATCH/venue.json \
- *     --browser chrome|firefox --out DIR --tmp /tmp/hr-<task>-<n> \
- *     [--cases a,b | --group main|memory|slow] [--mutate NAME]
+ *     --browser chrome|firefox --out DIR --tmp "$TMPDIR/browser-profile" \
+ *     [--smoke | --cases a,b | --group main|memory|slow] [--mutate NAME]
  *
  * --tmp must not exist: it holds the profile and downloads and is removed.
+ * --smoke checks the required media labels, then runs only download_names in main.
  * --mutate serves a deliberately broken worker, to prove that a case can fail.
  * Join names with a comma to remove two protections that cover for each other.
  */
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
 import { dirname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -36,6 +37,8 @@ const browserName = arg('browser');
 const out = resolve(arg('out'));
 const tmp = resolve(arg('tmp'));
 const mutation = arg('mutate');
+const smoke = argv.includes('--smoke');
+if (smoke && (arg('cases') || arg('group', 'main') !== 'main' || mutation)) throw new Error('--smoke runs only the unmutated main download_names case');
 const { build } = await import(join(WEB, 'node_modules/esbuild/lib/main.js'));
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const MIB = 1024 * 1024;
@@ -181,24 +184,40 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 mkdirSync(tmp, { mode: 0o700 }); // Throws when it exists: a profile is never reused.
 const profile = join(tmp, 'p');
 const downloads = join(tmp, 'd');
+const browserHome = join(tmp, 'home');
+mkdirSync(browserHome, { mode: 0o700 });
 mkdirSync(profile);
 mkdirSync(downloads);
 mkdirSync(out, { recursive: true });
 const children = [];
-const run = (command, args) => {
-  const child = spawn(command, args, { env: { ...process.env, TMPDIR: tmp, XDG_CONFIG_HOME: tmp }, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+let chromeSocketTmp;
+const run = (command, args, socketTmp = tmp) => {
+  const child = spawn(command, args, { env: { ...process.env, HOME: browserHome, TMPDIR: socketTmp, TMP: socketTmp, TEMP: socketTmp,
+    XDG_CONFIG_HOME: join(browserHome, '.config'), XDG_CACHE_HOME: join(browserHome, '.cache'), XDG_DATA_HOME: join(browserHome, '.local/share') }, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+  child.on('error', (error) => { child.launchError = error.message; });
   child.stderr.on('data', (data) => { child.log = ((child.log ?? '') + data).slice(-4000); });
   children.push(child);
   return child;
 };
 
 async function chrome() {
+  // Chromium puts SingletonSocket beneath TMPDIR, even with a separate profile.
+  // Long task paths exceed sockaddr_un's limit. mkdtemp is exclusive and 0700.
+  const task = /TASK-\d+/.exec(tmp)?.[0] ?? 'qa';
+  chromeSocketTmp = mkdtempSync(`/tmp/hr-${task}-c.`);
   const child = run('google-chrome', [`--user-data-dir=${profile}`, '--headless=new', '--remote-debugging-port=0', '--no-first-run',
-    '--no-default-browser-check', '--mute-audio', '--disable-background-networking', '--host-resolver-rules=MAP insecure.test 127.0.0.1', 'about:blank']);
+    '--no-default-browser-check', '--mute-audio', '--disable-background-networking', '--host-resolver-rules=MAP insecure.test 127.0.0.1', 'about:blank'], chromeSocketTmp);
   const portFile = join(profile, 'DevToolsActivePort');
-  for (let i = 0; i < 100 && !existsSync(portFile); i += 1) await sleep(100);
+  for (let i = 0; i < 100 && !existsSync(portFile) && !child.launchError && child.exitCode === null && child.signalCode === null; i += 1) await sleep(100);
   await sleep(200);
-  const [port, path] = readFileSync(portFile, 'utf8').trim().split('\n');
+  let address;
+  try {
+    address = readFileSync(portFile, 'utf8').trim().split('\n');
+    if (!/^\d+$/.test(address[0]) || !address[1]?.startsWith('/devtools/browser/')) throw new Error('invalid DevToolsActivePort contents');
+  } catch (error) {
+    throw new Error(`Chrome startup failed (${child.launchError ?? child.signalCode ?? child.exitCode ?? '10s timeout'}): ${error.message}\nChrome stderr tail:\n${child.log ?? '(empty)'}`);
+  }
+  const [port, path] = address;
   const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
   await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = no; });
   let id = 0;
@@ -278,7 +297,8 @@ async function firefox() {
     binary: '/snap/firefox/current/usr/lib/firefox/firefox', args: ['-headless'],
     prefs: {
       'browser.download.folderList': 2, 'browser.download.dir': downloads, 'browser.download.useDownloadDir': true,
-      'browser.helperApps.neverAsk.saveToDisk': 'application/octet-stream', 'browser.download.alwaysOpenPanel': false,
+      'browser.helperApps.neverAsk.saveToDisk': 'application/octet-stream,text/plain,text/html',
+      'browser.download.always_ask_before_handling_new_types': false, 'browser.download.alwaysOpenPanel': false,
       'browser.download.start_downloads_in_tmp_dir': false, 'media.autoplay.default': 0, 'media.volume_scale': '0.0', 'network.dns.localDomains': 'insecure.test',
     },
   } } } });
@@ -340,6 +360,7 @@ async function firefox() {
   return {
     version: `Firefox ${session.capabilities.browserVersion}`, pid: child.pid, open, system,
     downloadStates: () => system(`${LIST} return all.map((d) => ({ name: PathUtils.filename(d.target.path), state: d.succeeded ? 'completed' : d.stopped ? 'failed' : 'open' }));`),
+    downloadDiagnostics: () => system(`${LIST} return { directory: Services.prefs.getStringPref('browser.download.dir'), folderList: Services.prefs.getIntPref('browser.download.folderList'), useDownloadDir: Services.prefs.getBoolPref('browser.download.useDownloadDir'), neverAsk: Services.prefs.getStringPref('browser.helperApps.neverAsk.saveToDisk'), downloads: all.slice(-20).map((d) => ({ path: d.target.path, succeeded: d.succeeded, stopped: d.stopped, canceled: d.canceled, currentBytes: d.currentBytes, totalBytes: d.totalBytes, contentType: d.contentType, launchWhenSucceeded: d.launchWhenSucceeded, error: d.error ? { result: d.error.result, becauseSourceFailed: d.error.becauseSourceFailed, becauseTargetFailed: d.error.becauseTargetFailed } : null })) };`),
     cancelDownload: () => system(`${LIST} await all.at(-1).cancel();`),
     close: () => http('DELETE', base).catch(() => undefined),
   };
@@ -440,8 +461,35 @@ const started = (page, name = 'dl', bytes = 0) => until('download started', asyn
 const diskNames = () => readdirSync(downloads);
 async function savedFile(label) {
   const expected = fileOf(label);
-  const path = await until('file on disk', () => diskNames().filter((n) => !/\.(crdownload|part)$/.test(n))
-    .map((n) => join(downloads, n)).find((p) => statSync(p).size === expected.size), 30_000);
+  const waiting = Date.now();
+  let path;
+  try {
+    path = await until('file on disk', async () => {
+      // Firefox creates a zero-byte placeholder before completion. The previous
+      // download's completed state must not qualify this file for removal.
+      const latest = (await app.downloadStates()).at(-1);
+      if (latest?.state !== 'completed') return null;
+      for (const name of diskNames().filter((n) => !/\.(crdownload|part)$/.test(n))) {
+        if (name !== latest.name) continue;
+        const candidate = join(downloads, name);
+        try {
+          if (statSync(candidate).size === expected.size) return candidate;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error; // Browser rename between readdir and stat.
+        }
+      }
+      return null;
+    }, 30_000);
+  } catch (error) {
+    receipt.downloadWait = { label, expectedSize: expected.size, directory: downloads, seconds: (Date.now() - waiting) / 1000,
+      files: diskNames().slice(0, 20).map((name) => {
+        try { return { name, size: statSync(join(downloads, name)).size }; }
+        catch (e) { return { name, error: e.code }; }
+      }),
+      browser: await (app.downloadDiagnostics?.() ?? app.downloadStates()).catch((e) => ({ error: String(e) })) };
+    throw error;
+  }
+  (receipt.downloadWaits ??= []).push({ label, expectedSize: expected.size, seconds: (Date.now() - waiting) / 1000 });
   await until('browser reports it completed', async () => (await app.downloadStates()).at(-1)?.state === 'completed');
   const result = { name: path.slice(downloads.length + 1), size: statSync(path).size, sha256: await sha256(path) };
   must(result.sha256 === expected.sha256, 'checksum differs');
@@ -1281,12 +1329,39 @@ const groups = {
 // ---------------------------------------------------------------- run
 
 const group = groups[arg('group', 'main')];
-const names = arg('cases')?.split(',') ?? Object.keys(group);
-const receipt = { browser: null, mutation, started: new Date().toISOString(), worker: createHash('sha256').update(mutated(workerSource)).digest('hex'), page: createHash('sha256').update(bundle).digest('hex'), cases: {} };
+const names = smoke ? ['download_names'] : arg('cases')?.split(',') ?? Object.keys(group);
+const receipt = { browser: null, mutation, smoke, started: new Date().toISOString(), worker: createHash('sha256').update(mutated(workerSource)).digest('hex'), page: createHash('sha256').update(bundle).digest('hex'), cases: {} };
 let failed = 0;
+let finalizing;
+const finalize = () => finalizing ??= (async () => {
+  receipt.browserHome = browserHome;
+  receipt.downloadDirectory = downloads;
+  receipt.chromeSocketTmp = chromeSocketTmp ?? null;
+  receipt.chromeSocketMode = chromeSocketTmp ? statSync(chromeSocketTmp).mode & 0o777 : null;
+  writeFileSync(join(out, `${browserName}-${arg('group', 'main')}${mutation ? `-mutant-${mutation.replace(/[:,]/g, '-')}` : ''}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
+  await Promise.race([app?.close(), sleep(5000)]);
+  for (const child of children) {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already gone. */ }
+  }
+  proxy.closeAllConnections();
+  proxy.close();
+  await sleep(500);
+  if (chromeSocketTmp) rmSync(chromeSocketTmp, { recursive: true, force: true });
+  rmSync(tmp, { recursive: true, force: true });
+})();
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) process.once(signal, () => {
+  receipt.signal = signal;
+  void finalize().then(() => process.exit(code));
+});
 try {
   app = browserName === 'chrome' ? await chrome() : await firefox();
   receipt.browser = app.version;
+  if (smoke) {
+    const required = { fast: 'fast.mp4', tail: 'tail.mp4', clip: 'clip.webm', tone: 'tone.mp3', wav: 'long.wav' };
+    for (const [label, name] of Object.entries(required)) must(fileOf(label)?.name === name && fileOf(label).size > 50_000_010, `missing or undersized MEDIA_DIR label: ${label} (${name})`);
+    receipt.mediaLabels = Object.keys(required);
+    console.log(`${browserName} main media labels: ${receipt.mediaLabels.join(',')}`);
+  }
   for (const name of names) {
     state.rules = [];
     state.worker = null;
@@ -1303,15 +1378,10 @@ try {
     receipt.cases[name].seconds ??= (Date.now() - t0) / 1000;
     console.log(`${browserName} ${name}: ${receipt.cases[name].result} ${receipt.cases[name].error ?? ''}`);
   }
+} catch (error) {
+  receipt.launchError = String(error.message);
+  throw error;
 } finally {
-  writeFileSync(join(out, `${browserName}-${arg('group', 'main')}${mutation ? `-mutant-${mutation.replace(/[:,]/g, '-')}` : ''}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
-  await Promise.race([app?.close(), sleep(5000)]);
-  for (const child of children) {
-    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* Already gone. */ }
-  }
-  proxy.closeAllConnections();
-  proxy.close();
-  await sleep(500);
-  rmSync(tmp, { recursive: true, force: true });
+  await finalize();
 }
 process.exit(failed ? 1 : 0);
