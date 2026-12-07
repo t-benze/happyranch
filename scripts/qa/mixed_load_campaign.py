@@ -18,6 +18,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -152,7 +153,13 @@ class ProxyHandler(BaseHTTPRequestHandler):
             upstream.endheaders()
             left, started = length, time.monotonic()
             begin_body = bytearray()
+            response = None
             while left:
+                # Admission can refuse before consuming a body. Preserve that
+                # real response instead of manufacturing a BrokenPipe failure.
+                if upstream.sock and select.select([upstream.sock], [], [], 0)[0]:
+                    response = upstream.getresponse()
+                    break
                 block = self.rfile.read(min(65536, left))
                 if not block:
                     raise ConnectionError('client body closed')
@@ -169,7 +176,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
                 if isinstance(draft, str):
                     with self.server.lock:
                         self.server.operation_drafts[operation[1]] = draft
-            response = upstream.getresponse()
+            if response is None:
+                response = upstream.getresponse()
             body = response.read(1_048_577)
             if len(body) > 1_048_576:
                 raise ValueError('control response capture bound')
