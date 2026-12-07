@@ -87,4 +87,6 @@ StartupIsolation == /\ (startupChecked /\ ~startupHeld => startupEvidence = "mat
                     /\ (held => startupChecked /\ ~startupHeld)
 EligibleStartup == startupChecked /\ startupEvidence = "matching" /\ (Forward \/ Finalized) => ~startupHeld
 UnknownPreserved == startupEvidence # "active" => nativeState = "unknown"
+(* Original startup actions that neither adopt nor recover a profile group. *)
+StartupQuiescentNext == Classify \/ Crash \/ Release
 =============================================================================

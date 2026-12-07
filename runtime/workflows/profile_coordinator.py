@@ -310,6 +310,7 @@ class ProfileCoordinator:
         self._startup_holds: dict[str, str] = {}
         self._startup_hold_profiles: set[str] = set()
         self._startup_unknown = False
+        self._startup_missing_orgs: dict[str, Path] = {}
 
     @contextmanager
     def _capture_orgs(self) -> Iterator[dict[str, OrgState]]:
@@ -386,9 +387,14 @@ class ProfileCoordinator:
             if fd is not None:
                 os.close(fd)
 
+    def _assert_consumers_loaded(self) -> None:
+        if self._startup_missing_orgs:
+            raise ProfileCoordinatorError("profile_consumer_unloaded")
+
     @contextmanager
     def _org_fences(self, *, allow_unloaded: bool = False,
-                    attaching_org: OrgState | None = None) -> Iterator[None]:
+                    attaching_org: OrgState | None = None,
+                    startup_local_sync: bool = False) -> Iterator[None]:
         from runtime.infrastructure.org_access_fence import OrgAccessFence, org_access_key
         with self._capture_orgs() as current:
             captured = dict(current)
@@ -401,6 +407,13 @@ class ProfileCoordinator:
             roots[attaching_org.slug] = attaching_org.root
         if self._org_roots is not None:
             discovered = dict(self._org_roots())  # metadata only, never Database
+            if startup_local_sync:
+                # Only startup mirror/publication sync may include these exact
+                # absent roots. Re-discovery below pins the sorted fence set.
+                for slug, root in self._startup_missing_orgs.items():
+                    if slug in captured or discovered.get(slug) != root:
+                        raise ProfileCoordinatorError('profile_consumer_changed')
+                roots.update(self._startup_missing_orgs)
             if (any(discovered.get(slug) != root for slug, root in roots.items())
                     or not allow_unloaded and discovered.keys() != roots.keys()):
                 raise ProfileCoordinatorError('profile_consumer_unloaded')
@@ -423,9 +436,12 @@ class ProfileCoordinator:
         *,
         wait: bool,
         attaching_org: OrgState | None = None,
+        startup_local_sync: bool = False,
     ) -> Iterator[tuple[str, ...]]:
+        if not startup_local_sync:
+            self._assert_consumers_loaded()
         names = tuple(sorted({name.strip().lower() for name in profile_names if name.strip()}))
-        with self._org_fences(attaching_org=attaching_org), ExitStack() as stack:
+        with self._org_fences(attaching_org=attaching_org, startup_local_sync=startup_local_sync), ExitStack() as stack:
             for name in names:
                 stack.enter_context(self._profile_lease(name, wait=wait))
             yield names
@@ -470,6 +486,7 @@ class ProfileCoordinator:
         leases before the org publisher gate. Publication/compensation capture
         runs only after that segment has released all profile leases.
         """
+        self._assert_consumers_loaded()
         with native_writer(org.db, publisher=publisher, agents=(consumer,), teams=teams) as disposition:
             org.workflow_authority._profile_coordinator = self
             async with org.workflow_authority._async_writer_lock:
@@ -509,7 +526,7 @@ class ProfileCoordinator:
         This is read-only. Ineligible candidates fall through to the existing
         operation guard, including startup holds and mixed-profile invocations.
         """
-        if len(names) != 1 or self._startup_unknown:
+        if len(names) != 1 or self._startup_unknown or self._startup_missing_orgs:
             return None
         name = names[0]
         if name in self._startup_hold_profiles:
@@ -1233,6 +1250,7 @@ class ProfileCoordinator:
                         publisher: str, terminal_check: Callable[[], bool] | None = None) -> Iterator[bool]:
         if operation_kind not in {"register", "rebind", "remove"}:
             raise ProfileCoordinatorError("profile_operation_kind_invalid")
+        self._assert_consumers_loaded()
         names = tuple(sorted({name.strip().lower() for name in profile_names if name.strip()}))
         # A terminal projection loser must not discover/adopt or claim a writer.
         if terminal_check is not None:
@@ -1562,9 +1580,9 @@ class ProfileCoordinator:
                     return self._synchronize_captured([(slug, org, capture)], publish=True)
             raise ProfileCoordinatorError("profile_dependency_incoherent")
 
-    def _synchronize_captured(self, captured, *, publish):
+    def _synchronize_captured(self, captured, *, publish, startup_local_sync: bool = False):
         profile_names = sorted({name for _, _, capture in captured for name in capture.profile_names})
-        with self._profile_leases(profile_names, wait=True) as names:
+        with self._profile_leases(profile_names, wait=True, startup_local_sync=startup_local_sync) as names:
             for _, _, capture in captured:
                 self._validate_effective_inputs(capture.effective_identity)
             for name in names or (None,):
@@ -1611,6 +1629,7 @@ class ProfileCoordinator:
     @contextmanager
     def dynamic_org_attachment(self, org: OrgState) -> Iterator[None]:
         """Synchronize and attach one org without escaping profile capture."""
+        self._assert_consumers_loaded()
         capture = self._capture_org_dependencies(org, attachment=True)
         desired, revision, snapshot = capture.desired, capture.revision, capture.snapshot
         with self._profile_leases(capture.profile_names, wait=True, attaching_org=org) as names:
@@ -2049,7 +2068,8 @@ class ProfileCoordinator:
                             edges[slug].update(names)
                     # Preserve known captured-only members even if a missing or
                     # invalid mirror later makes the complete group ineligible.
-                    for capture in captures.values():
+                    missing_member = False
+                    for captured_slug, capture in captures.items():
                         for row in capture.revision[5]:
                             if row[7] != invocation:
                                 continue
@@ -2057,16 +2077,28 @@ class ProfileCoordinator:
                                 members = json.loads(row[3])
                             except (TypeError, ValueError):
                                 members = None
-                            if not isinstance(members, list) or any(not isinstance(m, str) or m not in orgs for m in members):
+                            if (not isinstance(members, list) or not members
+                                    or any(not isinstance(m, str) or not m
+                                           or m not in orgs and m not in self._startup_missing_orgs for m in members)
+                                    or captured_slug not in members
+                                    or len(set(members)) != len(members)):
                                 unknown = True
                             else:
-                                for member in members:
+                                missing_member = missing_member or bool(set(members) & self._startup_missing_orgs.keys())
+                                for member in set(members) & orgs.keys():
                                     edges[member].update(names)
+                    if missing_member:
+                        refused(tuple(slug for slug in edges if edges[slug] & names),
+                                ProfileCoordinatorError("profile_consumer_unloaded"))
+                        continue  # An unavailable original member supplies no consent.
                     try:
                         operations[invocation] = self._load_group_operations(invocation, sorted(names))
                         for op in operations[invocation]:
                             for slug in op.members:
                                 edges[slug].update(names)
+                        if self._startup_missing_orgs:
+                            refused(tuple(slug for slug in edges if edges[slug] & names),
+                                    ProfileCoordinatorError("profile_consumer_unloaded"))
                     except ProfileCoordinatorError as exc:
                         affected = tuple(slug for slug in edges if edges[slug] & names)
                         refused(affected, exc, uncertain=exc.code == "profile_operation_members_unknown")
@@ -2096,7 +2128,7 @@ class ProfileCoordinator:
                     refused((slug,), exc, uncertain=True)
             closure()
             for invocation, names in sorted(groups.items()):
-                if invocation not in operations:
+                if self._startup_missing_orgs or invocation not in operations:
                     continue
                 members = {slug for op in operations[invocation] for slug in op.members}
                 if members & reasons.keys():
@@ -2141,7 +2173,8 @@ class ProfileCoordinator:
                        for name in deferred_removes & names):
                     continue
                 try:
-                    self._synchronize_captured([(slug, orgs[slug], captures[slug]) for slug in sorted(component)], publish=True)
+                    self._synchronize_captured([(slug, orgs[slug], captures[slug]) for slug in sorted(component)],
+                                               publish=True, startup_local_sync=True)
                 except (ProfileCoordinatorError, WorkflowAuthorityError, sqlite3.DatabaseError,
                         ValueError, OSError, OrgConsistencyError) as exc:
                     # These are fresh reads/validation after classification;

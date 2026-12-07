@@ -264,6 +264,8 @@ class DaemonState:
         # Prevent a new native reader from opening the close race afterward.
         with self._org_map_lock:
             self._assert_attachment_readers_idle(tuple(self._all_orgs_snapshot().values()))
+            if self.profile_coordinator is not None and self.profile_coordinator._startup_missing_orgs:
+                raise _OrgBusyError("profile_consumer_unloaded")
             self._attachment_swap_pending = True
 
     def _finish_attachment_swap(self) -> None:
@@ -514,8 +516,14 @@ class DaemonState:
                 # writers reach their daemon-owned machine coordinator through
                 # the already-injected OrgState.
                 org._profile_coordinator = state.profile_coordinator
-            if state.broken_orgs:
-                # An unloaded root cannot certify its absent profile membership.
+            custody = state._all_orgs_snapshot()
+            # Known failed initial loads cannot certify ANY profile dependency.
+            # Retain their exact identity for this coordinator's whole lifetime;
+            # returned-held objects still require the conservative unknown hold.
+            state.profile_coordinator._startup_missing_orgs.update(
+                (slug, root) for slug, root in roots if slug in state.broken_orgs and slug not in custody
+            )
+            if state.broken_orgs.keys() & custody.keys():
                 state.profile_coordinator._startup_unknown = True
             # Classify/recover and synchronize the complete dependency closure
             # BEFORE a bound selector writer captures its profile projection.

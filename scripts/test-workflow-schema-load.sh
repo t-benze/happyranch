@@ -282,7 +282,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--fresh-catalog='):
 startup_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--startup-isolation='):
     startup_case = sys.argv[1].split('=', 1)[1]
-    assert startup_case in ('constructor', 'database', 'post_load', 'selector', 'profile',
+    assert startup_case in ('constructor', 'database', 'history', 'runtime_swap', 'post_load', 'selector', 'profile',
                             'profile_database', 'profile_filesystem', 'profile_capture',
                             'main_owner', 'main_selector', 'main_sweep', 'main_unexpected', 'main_cancel', 'main_success', 'main_restore')
     sys.argv[1:] = ['--startup-isolation']
@@ -13237,7 +13237,7 @@ if sys.argv[1:] in ([], ['--startup-isolation']):
             db.close()
         return root
 
-    for failure in (case for case in ('database', 'post_load', 'selector', 'profile',
+    for failure in (case for case in ('database', 'history', 'runtime_swap', 'post_load', 'selector', 'profile',
                                     'profile_database', 'profile_filesystem', 'profile_capture',
                                     'main_owner', 'main_selector', 'main_sweep', 'main_unexpected', 'main_cancel', 'main_success', 'main_restore')
                     if startup_case is None or case == startup_case):
@@ -13282,14 +13282,49 @@ if sys.argv[1:] in ([], ['--startup-isolation']):
                         raise OSError('PRIVATE post-load diagnostic')
                     org.orchestrator.attach_queue = refuse_queue
                 return org
-            if failure == 'database':
+            if failure == 'history':
+                # Valid retained graph with one damaged digest, not a loader mock.
+                (first_root / 'happyranch.db').unlink()
+                db = initialize_fresh_org_database(first_root / 'happyranch.db', expected_org_slug='alpha')
+                populate_sequential(db, org_slug='alpha')
+                schema_sql = 'SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name,tbl_name'
+                schema = tuple(map(tuple, db._conn.execute(schema_sql)))
+                trigger = db._conn.execute("SELECT sql FROM sqlite_schema WHERE name='workflow_seq_definitions_no_update'").fetchone()[0]
+                db._conn.execute('DROP TRIGGER workflow_seq_definitions_no_update')
+                db._conn.execute("UPDATE workflow_seq_definitions SET source_digest='damaged'")
+                db._conn.execute(trigger)
+                assert tuple(map(tuple, db._conn.execute(schema_sql))) == schema, 'GoalB history fixture changed schema'
+                db._conn.commit()
+                db.close()
+            if failure in ('database', 'runtime_swap'):
                 (first_root / 'happyranch.db').write_bytes(b'not a SQLite database')
+            refused_bytes = (first_root / 'happyranch.db').read_bytes()
             try:
                 with ExitStack() as stack:
                     stack.enter_context(patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}))
                     stack.enter_context(patch('runtime.platform.backend_factory.select_session_backend',
                                               return_value=PassthroughBackend()))
                     stack.enter_context(patch.object(OrgState, 'load', side_effect=observed_load))
+                    if failure in ('history', 'runtime_swap'):
+                        from runtime.daemon.direct_connect_binding import bind_direct_connect_adapter
+                        from runtime.orchestrator.adapter_store import AdapterEntry
+                        from runtime.orchestrator import executor_registry
+                        stack.enter_context(patch.object(executor_registry, '_registry', executor_registry.ExecutorRegistry()))
+                        executable = home / 'synthetic-adapter'
+                        executable.write_text('#!/bin/sh\nexit 0\n'); executable.chmod(0o700)
+                        bind_direct_connect_adapter(AdapterEntry(id='private-dsh', name='dsh', executable=str(executable),
+                            executable_hash=hashlib.sha256(executable.read_bytes()).hexdigest(), version='1.0.0',
+                            workspace_adapter='claude', intended_profile_name='dsh', status='approved',
+                            registered_by='synthetic', dependency_manifest_version=1), operation_id='seed', via='direct_connect')
+                        definition = AgentDef(name='worker', team='default', role='worker', executor='dsh',
+                            allow_rules=('happyranch',), repos={}, enrolled_by=None, enrolled_at_task=None,
+                            enrolled_at=None, system_prompt='Synthetic healthy consumer.')
+                        (second_root / 'org/agents/worker.md').write_text(render_agent_text(definition))
+                        import yaml
+                        team_path = second_root / 'org/teams.yaml'
+                        teams = yaml.safe_load(team_path.read_text())
+                        teams['teams']['default']['workers'] = ['worker']
+                        team_path.write_text(yaml.safe_dump(teams))
                     if failure == 'selector':
                         stack.enter_context(patch.object(WorkflowAuthorityCoordinator, 'ensure_authority_selector', observed_selector))
                     if failure in ('profile_database', 'profile_filesystem'):
@@ -13403,7 +13438,7 @@ if sys.argv[1:] in ([], ['--startup-isolation']):
                         print('PASS A4-C4 actual entry tail/original handles/later tail or process cancellation:', failure, flush=True)
                     all_orgs = state._all_orgs_snapshot()
                     assert 'beta' in reached and 'beta' in all_orgs, ('A4-C3 later org not attached', failure, reached)
-                    if failure in ('database', 'post_load', 'selector'):
+                    if failure in ('database', 'history', 'runtime_swap', 'post_load', 'selector'):
                         assert 'alpha' in state.broken_orgs and 'alpha' not in state.orgs
                         assert 'PRIVATE' not in state.broken_orgs['alpha'], 'A4-C3 raw diagnostic escaped'
                     if failure == 'selector':
@@ -13420,13 +13455,88 @@ if sys.argv[1:] in ([], ['--startup-isolation']):
                         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://private') as client:
                             response = await client.get('/api/v1/health')
                             assert response.status_code == 200, ('A4-C3 independent health failed', failure, response.status_code)
+                            if failure in ('database', 'history', 'runtime_swap'):
+                                from runtime.daemon import paths, runtimes
+                                from runtime.workflows.profile_coordinator import ProfileCoordinatorError
+                                paths.token_file().write_text('private-founder-token')
+                                client.headers['Authorization'] = 'Bearer private-founder-token'
+                                beta = state.orgs.get('beta')
+                                assert beta is all_orgs['beta'], 'GoalB healthy beta held by missing alpha'
+                                coordinator, connection = state.profile_coordinator, beta.db._conn
+                                missing = dict(coordinator._startup_missing_orgs)
+                                assert (first_root / 'happyranch.db').read_bytes() == refused_bytes
+                                assert missing == {'alpha': first_root} and not coordinator._startup_unknown
+                                async def serving():
+                                    response = await client.get('/api/v1/orgs')
+                                    assert response.status_code == 200 and 'beta' in response.text, response.text
+                                    capture = beta.workflow_authority.capture_admission()
+                                    with beta.workflow_authority.admission_writer(capture) as conn:
+                                        assert conn.execute('SELECT 1').fetchone()[0] == 1
+                                await serving()
+                                if failure == 'runtime_swap':
+                                    target = RuntimeDir.init(home / 'other-runtime')
+                                    seed_isolation_org(target, 'gamma')
+                                    runtimes.register(target.root); runtimes.register(runtime.root)
+                                    registry = paths.runtimes_file().read_bytes()
+                                    healthy_rows = tuple(connection.iterdump())
+                                    profiles = (home / 'executor_profiles.yaml').read_bytes()
+                                    cached_profiles = dict(executor_registry.get_registry()._profiles)
+                                    absent = home / 'must-not-be-created'
+                                    # Same-root removal/repair cannot discharge the original veto.
+                                    import shutil
+                                    shutil.rmtree(first_root)
+                                    for path in (target.root, runtime.root, absent):
+                                        for endpoint in ('/api/v1/runtime', '/api/v1/runtime/use'):
+                                            if path == absent and endpoint.endswith('/use'):
+                                                continue
+                                            response = await client.post(endpoint, json={'path': str(path)})
+                                            assert response.status_code == 409 and response.json()['detail']['code'] == 'profile_consumer_unloaded', response.text
+                                            assert paths.runtimes_file().read_bytes() == registry
+                                            assert runtimes.load().active == runtime.root
+                                            assert state.runtime is runtime and state.profile_coordinator is coordinator
+                                            assert state.orgs['beta'] is beta and beta.db._conn is connection
+                                            assert coordinator._startup_missing_orgs == missing and not state._attachment_swap_pending
+                                            assert not absent.exists()
+                                            assert tuple(connection.iterdump()) == healthy_rows
+                                            assert (home / 'executor_profiles.yaml').read_bytes() == profiles
+                                            assert executor_registry.get_registry()._profiles == cached_profiles
+                                            await serving()
+                                    seed_isolation_org(runtime, 'alpha')
+                                    for endpoint in ('/api/v1/runtime', '/api/v1/runtime/use'):
+                                        response = await client.post(endpoint, json={'path': str(runtime.root)})
+                                        assert response.status_code == 409 and response.json()['detail']['code'] == 'profile_consumer_unloaded', response.text
+                                    try:
+                                        with coordinator.operation(['future-profile'], operation_kind='register', publisher='must-refuse'):
+                                            raise AssertionError('GoalB runtime request lost profile veto')
+                                    except ProfileCoordinatorError as exc:
+                                        assert exc.code == 'profile_consumer_unloaded'
+                                    assert paths.runtimes_file().read_bytes() == registry
+                                    assert tuple(connection.iterdump()) == healthy_rows
+                                    assert (home / 'executor_profiles.yaml').read_bytes() == profiles
+                                    assert executor_registry.get_registry()._profiles == cached_profiles
+                                    assert state.orgs['beta'] is beta and beta.db._conn is connection
+                                    await serving()
+                                print('PASS GoalB healthy route/admission; retained runtime/profile veto:', failure, flush=True)
                     asyncio.run(independent_app_read())
                     assert all(owner.get('slug') != 'alpha' or not owner.get('load_db_closed')
                                for owner in state._attachment_owners.values()), 'A4-C3 closed handle retained as unknown'
                 print('PASS A4-C3 per-org startup containment, later actual org, independent ASGI health:', failure, flush=True)
             finally:
                 if state is not None:
-                    asyncio.run(state.close_all())
+                    beta = state.orgs.get('beta')
+                    connection = beta.db._conn if beta is not None else None
+                    with (patch.object(beta, 'close', wraps=beta.close) if beta is not None else ExitStack()) as closed_beta:
+                        asyncio.run(state.close_all())
+                    if failure in ('database', 'history', 'runtime_swap') and connection is not None:
+                        assert closed_beta.call_count == 1
+                        assert state.profile_coordinator._startup_missing_orgs == {'alpha': first_root}
+                        try:
+                            connection.execute('SELECT 1')
+                        except sqlite3.ProgrammingError:
+                            pass
+                        else:
+                            raise AssertionError('GoalB shutdown left original connection open')
+                        print('PASS GoalB missing-org shutdown drains original beta:', failure, flush=True)
 
     if sys.argv[1:] == ['--startup-isolation']:
         raise SystemExit(0)
