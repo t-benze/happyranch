@@ -19,7 +19,21 @@ import {
   type UploadControllerState,
   type UploadRow,
 } from './threadUploadController';
-import { unresolvedCustody, useUnresolvedCustodyVersion } from './unresolvedUploadCustody';
+import { custodyJournal, unresolvedCustody, useUnresolvedCustodyVersion } from './unresolvedUploadCustody';
+
+/**
+ * T17: once per page load, rebuild the custody entries journaled before a
+ * reload (IDs only). They join the same unresolved-operations panel and Send
+ * block as entries detached in this page; nothing is sent or checked until
+ * the user asks.
+ */
+let custodyRestored = false;
+export function restoreJournaledCustody(): void {
+  if (custodyRestored) return;
+  custodyRestored = true;
+  for (const record of custodyJournal.records()) unresolvedCustody.add(ThreadUploadController.restore(record));
+}
+restoreJournaledCustody();
 
 /**
  * Capability gate. `true` only when the server answers Capabilities with
@@ -129,6 +143,8 @@ function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'i
         case 'quota': return { key: 'threads.uploadQueue.state.quota', tone: 'bad', bar: null };
         case 'disk': return { key: 'threads.uploadQueue.state.disk', tone: 'bad', bar: null };
         case 'unavailable': return { key: 'threads.uploadQueue.state.unavailable', tone: 'bad', bar: null };
+        case 'busy': return { key: 'threads.uploadQueue.state.busy', tone: 'bad', bar: null };
+        case 'usageRefresh': return { key: 'threads.uploadQueue.state.usageRefresh', tone: 'bad', bar: null };
         case 'secret': return { key: 'threads.uploadQueue.state.secret', tone: 'bad', bar: null };
         case 'expired': return { key: 'threads.uploadQueue.state.expired', tone: 'bad', bar: null };
         case 'disabled': return { key: 'threads.uploadQueue.state.disabled', tone: 'bad', bar: null };
@@ -348,6 +364,7 @@ function SendStatus({ controller, state, preparing, allReady }: {
     case 'checking': key = 'threads.uploadQueue.send.checking'; tone = 'busy'; break;
     case 'notStarted': key = 'threads.uploadQueue.send.notStarted'; tone = 'warn'; break;
     case 'committed': key = 'threads.uploadQueue.send.sent'; tone = 'ok'; break;
+    case 'released': key = 'threads.uploadQueue.send.released'; tone = 'warn'; break;
     default:
       if (controller.isDetached) break;
       if (preparing) key = 'threads.uploadQueue.preparing';
