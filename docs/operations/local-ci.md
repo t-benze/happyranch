@@ -6103,8 +6103,8 @@ all six operations.
 
 D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
 done, control/wait observation or original source-outer publication. The run's
-own next write still replays it and refuses; the control writer does so before
-mutation. Source identity, wait set, membership and page custody still refuse
+own next write still replays it and refuses; the control writer follows the
+D25 ordering below. Source identity, wait set, membership and page custody still refuse
 damage. The prompt names each unfinished run as one small row; cost is linear
 in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
@@ -6113,7 +6113,9 @@ source-outer publication now validates only its original proof and membership.
 D25 adds `--pr2-run=control-damage` in the same private schema venue: retry,
 rebrief, reassign and cancel each refuse damage to events, visits, evidence,
 controls, counters, inbox and the run row, with the full database unchanged.
-Running cancellation also pins progress and unbound visit state before overwrite.
+Controls perform narrow pre-overwrite checks, including Running cancellation's
+progress and unbound visit state, then fully replay the affected run before
+COMMIT. Any refusal rolls back the whole transaction.
 D26 updates only the source sibling-event assertions under clause(c); each
 now checks that the sibling's own next cancel still refuses unchanged. Classic
 layout keeps the former source refusal. No capacity selector changes.

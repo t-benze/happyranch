@@ -723,4 +723,4 @@ and the native cancellation source-status proof projects only its used cell.
 Native decision claims still compare all existing claim fields; legacy @1
 fingerprint/ownership checks retain the brief/note values they actually use.
 
-D17 clause(c): unfinished event damage belongs to the run writer and PR3 audit, not source questions. Controls replay the addressed run before mutation. Source-outer publication validates its keyed original proof and membership; source identity, wait set and notification custody remain strict. The prompt names one small row per unfinished run; PR3 owns paging that list.
+D17 clause(c): unfinished event damage belongs to the run writer and PR3 audit, not source questions. D25 controls perform narrow pre-overwrite checks, then fully replay the affected run before COMMIT; any refusal rolls back the whole transaction. Source-outer publication validates its keyed original proof and membership; source identity, wait set and notification custody remain strict. The prompt names one small row per unfinished run; PR3 owns paging that list.
