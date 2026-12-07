@@ -413,3 +413,7 @@ all carry the same cause.
 The pending-only last-event and visit-predecessor indexes bound SQLite's implicit
 reverse foreign-key lookups during event insertion in both ordinary and deferred
 foreign-key modes; the FKs and all row validation stay unchanged.
+Task-leading indexes on controls, outbox, evidence, outputs and consumption
+receipts likewise bound native task INSERTs under admission's deferred FKs.
+These indexes belong to the complete fresh/offline pending layout only; existing
+orgs retain their exact installed shape until a separately authorized migration.

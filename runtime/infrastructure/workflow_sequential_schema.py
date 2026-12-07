@@ -384,6 +384,8 @@ SEQUENTIAL_PENDING_OBJECTS = frozenset((
     'workflow_seq_outputs_run', 'workflow_seq_outbox_run', 'workflow_seq_inbox_run',
     'workflow_seq_retained_owners', 'workflow_seq_live_children', 'workflow_seq_source_session_results',
     'workflow_seq_runs_last_event', 'workflow_seq_visits_predecessor', 'workflow_seq_headroom_runs',
+    'workflow_seq_controls_actor_task', 'workflow_seq_outbox_task', 'workflow_seq_evidence_task',
+    'workflow_seq_outputs_task', 'workflow_seq_receipts_initiator',
 ))
 
 CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL = """\
@@ -415,6 +417,11 @@ CREATE INDEX workflow_seq_source_session_results ON task_results(task_id,agent,s
 CREATE INDEX workflow_seq_runs_last_event ON workflow_seq_runs(last_event_id);
 CREATE INDEX workflow_seq_visits_predecessor ON workflow_seq_visits(predecessor_event_id);
 CREATE INDEX workflow_seq_headroom_runs ON workflow_seq_runs(engine_version) WHERE state IN ('running','held');
+CREATE INDEX workflow_seq_controls_actor_task ON workflow_seq_controls(actor_task_id);
+CREATE INDEX workflow_seq_outbox_task ON workflow_seq_outbox(task_id);
+CREATE INDEX workflow_seq_evidence_task ON workflow_seq_evidence(task_id);
+CREATE INDEX workflow_seq_outputs_task ON workflow_seq_outputs(task_id);
+CREATE INDEX workflow_seq_receipts_initiator ON workflow_seq_consumption_receipts(initiator_task_id);
 """
 
 

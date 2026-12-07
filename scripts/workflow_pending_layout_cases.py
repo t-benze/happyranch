@@ -336,7 +336,8 @@ def _plans(ns: dict[str, Any], f: Any) -> None:
     try:
         for deferred in (0, 1):
             f.conn.execute('PRAGMA defer_foreign_keys=' + str(deferred))
-            program = [tuple(row) for row in f.conn.execute('EXPLAIN ' + event_sql,
+            explain = 'EXPLAIN /* deferred=' + str(deferred) + ' */ '
+            program = [tuple(row) for row in f.conn.execute(explain + event_sql,
                 ('plan-event', f.ids.run_id, 'plan-operation', '0' * 64, b'{}', '0' * 64))]
             cursors = {}
             opened, scans, run_scans = set(), [], []
@@ -355,6 +356,33 @@ def _plans(ns: dict[str, Any], f: Any) -> None:
                 assert 'workflow_seq_visits_predecessor' in opened, ('event INSERT missing predecessor index', opened)
             print('PR2_EVENT_INSERT_PLAN ' + json.dumps(dict(deferred_foreign_keys=deferred,
                 run_table_scans=run_scans, history_scans=scans, program=program)), flush=True)
+            # Admission inserts native tasks while FKs are deferred. Those
+            # parent insertions must resolve every task-reference by key too;
+            # otherwise SQLite scans earlier finished histories implicitly.
+            task_sql = ('INSERT INTO tasks(id,status,assigned_agent,team,brief,created_at,updated_at) '
+                        'VALUES (?,?,?,?,?,?,?)')
+            # Finishing EXPLAIN in autocommit can reset this transaction flag.
+            f.conn.execute('PRAGMA defer_foreign_keys=' + str(deferred))
+            task_program = [tuple(row) for row in f.conn.execute(explain + task_sql,
+                ('plan-task', 'pending', 's3_author', 'engineering', 'Plan only',
+                 '2026-12-07T00:00:00+00:00', '2026-12-07T00:00:00+00:00'))]
+            cursors, task_opened, task_scans = {}, set(), []
+            for row in task_program:
+                if row[1] in ('OpenRead', 'OpenWrite'):
+                    cursors[row[2]] = roots.get(row[3])
+                    task_opened.add(cursors[row[2]])
+                elif row[1] == 'Rewind' and cursors.get(row[2]) is not None:
+                    task_scans.append((cursors[row[2]], row))
+            assert not task_scans, ('task INSERT scans persistent history for deferred FK',
+                                   deferred, task_scans)
+            if deferred:
+                required = {'workflow_seq_controls_actor_task', 'workflow_seq_outbox_task',
+                            'workflow_seq_evidence_task', 'workflow_seq_outputs_task',
+                            'workflow_seq_receipts_initiator'}
+                assert required <= task_opened, ('task INSERT missing deferred-FK indexes',
+                                                required - task_opened)
+            print('PR2_TASK_INSERT_PLAN ' + json.dumps(dict(deferred_foreign_keys=deferred,
+                history_scans=task_scans, program=task_program)), flush=True)
     finally:
         f.conn.execute('PRAGMA defer_foreign_keys=' + str(original_deferred))
     from scripts.workflow_run_baseline import _finish

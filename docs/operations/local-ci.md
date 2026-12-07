@@ -134,6 +134,10 @@ It measures identical query answers and VM/byte counts across 100, 1,000 and
 run-to-last-event and visit-to-predecessor-event foreign keys must use their
 new-layout indexes without scanning earlier runs or visits. The case compiles
 both ordinary and deferred-foreign-key modes, matching the real admission writer.
+It also compiles native task INSERT in each mode and requires keyed lookups of
+controls, outbox, evidence, outputs and consumption receipts, with no persistent
+history scan. Each mode is compiled separately and its transaction flag is
+reapplied before compilation, because completing EXPLAIN in autocommit can reset it.
 The complete real-writer notification selector below checks the operations at scale; the plan alone is not that acceptance result.
 
 The same venue supports `--pr2-run=allowance-interrupt`: it interrupts the real

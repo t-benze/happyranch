@@ -3736,6 +3736,11 @@ for Running and Held rows supports the headroom reader's actual rowid keyset
 order, including the empty terminal page after the last unfinished run. Finished
 history is excluded by the index; the existing org-wide reservation and every
 selected-row validation remain unchanged. It follows the same installation rule.
+Task-leading indexes on controls, outbox, evidence, outputs and consumption
+receipts also bound SQLite's implicit reverse foreign-key checks when admission
+inserts a native task with deferred foreign keys. They preserve every foreign
+key and row check and use the same fresh-only or explicitly authorized offline
+installation; existing orgs never receive these indexes automatically.
 Native decision claims still compare all existing claim fields; legacy @1
 fingerprint/ownership checks retain the brief/note values they actually use.
 
