@@ -261,7 +261,7 @@ def _auxiliary(ns: dict, only: str | None = None) -> None:
             print('PASS audit auxiliary', damage, 'healthy keeper + rejection', flush=True)
 
 
-RECEIPTS = ('missing', 'extra', 'substitution', 'native', 'page', 'orphan')
+RECEIPTS = ('missing', 'extra', 'outside_page', 'substitution', 'identity', 'native', 'page', 'orphan')
 
 
 def _receipts(ns: dict, only: str | None = None) -> None:
@@ -286,6 +286,23 @@ def _receipts(ns: dict, only: str | None = None) -> None:
             elif damage == 'extra':
                 _damage(f.conn, 'workflow_seq_consumed_notifications', 'INSERT INTO workflow_seq_consumed_notifications VALUES (?,?,?,?)',
                     (f.source.id, keys[1], sid, receipt))
+            elif damage == 'outside_page':
+                # A later genuine wake never appeared in this immutable SID page.
+                _batch(ns, f, 'audit-receipt-undelivered')
+                _finish(ns, f)
+                extra = f.conn.execute('SELECT notification_id FROM workflow_seq_inbox WHERE notification_id NOT IN (?,?)', tuple(keys)).fetchone()[0]
+                f.conn.execute('PRAGMA foreign_keys=OFF')
+                try:
+                    _damage(f.conn, 'workflow_seq_consumed_notifications', 'INSERT INTO workflow_seq_consumed_notifications VALUES (?,?,?,?)',
+                        (f.source.id, extra, sid, receipt))
+                finally:
+                    f.conn.execute('PRAGMA foreign_keys=ON')
+            elif damage == 'identity':
+                body = json.loads(f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts').fetchone()[0])
+                body['result_id'] += 1
+                raw = ns['s4bytes'](body)
+                _damage(f.conn, 'workflow_seq_consumption_receipts', 'UPDATE workflow_seq_consumption_receipts SET receipt_bytes=?,receipt_digest=?',
+                    (raw, hashlib.sha256(raw).hexdigest()))
             elif damage == 'substitution':
                 _damage(f.conn, 'workflow_seq_consumed_notifications', 'UPDATE workflow_seq_consumed_notifications SET notification_id=?', (keys[1],))
             elif damage == 'native':
@@ -345,7 +362,9 @@ def _receipts_resume(ns: dict) -> None:
             for domain in ('consumption_receipts', 'consumed_notifications'):
                 scratch = _scan_rows(f, domain, restart=False)
                 resumed = _scan_rows(f, domain, restart=True)
-                assert resumed == scratch and len(resumed) > 1, (domain, resumed)
+                expected = 3 if domain == 'consumption_receipts' else 2
+                assert resumed == scratch and len(resumed) == expected, (domain, resumed)
+                assert all(job['count'] == 1 for job in resumed)
         assert before == _table_digest(f.conn)
         # A pre-extension checkpoint resumes its original positions and gives
         # new domains fresh positions and zero historical coverage.

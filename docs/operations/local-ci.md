@@ -33,7 +33,8 @@ a 4a chain-only checkpoint without inheriting semantic coverage.
 Wake/event equality and visit/outbox completeness are checked in both directions,
 with output/native/recipient, assignment, counter and control-receipt damage.
 TASK-20804 adds `audit_receipts` and `audit_receipts_resume`; individual
-`audit_receipts_` cases are `missing`, `extra`, `substitution`, `native`, `page`,
+`audit_receipts_` cases are `missing`, `extra`, `outside_page`, `substitution`,
+`identity`, `native`, `page`,
 and `orphan`. These check exact native decisions, original receipt/page identity,
 complete consumed sets both ways, healthy multi-page restart equivalence and
 additive checkpoint initialization with zero inherited coverage.
