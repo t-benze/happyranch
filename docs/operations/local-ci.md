@@ -10,6 +10,18 @@ at the minimum signed rowid), hidden foreign bindings/orphans, healthy paged
 restart equality, and durable not-audited compatibility counts/keys/causes for
 engine1, retained owners, positive retained operations and old layout. These
 report-only inventories leave all complete readers and runtime eligibility alone.
+The `audit_compatibility_` prefix also selects `engine1`, `retained_owner`,
+`workflow_coding_mappings`, or `old_layout` separately.
+
+The same task adds `audit_sources`, `audit_deliveries`, `audit_sources_resume`,
+and `audit_sources_singleton` (the original explicit legacy/unmounted boundary).
+Individual `audit_sources_` cases: `member_missing`, `member_orphan`, `wait_empty`,
+`wait_missing`, `wait_principal`, `batch_missing`, `batch_extra`, `native_decision`.
+Individual `audit_deliveries_` cases: `wake`, `orphan`, `membership`, `principal`.
+Real two-command native batches exercise exact membership/run closure both ways;
+two sources and six delivered SID pages without receipts exercise multi-page
+checkpoint/scratch equality and unchanged workflow rows. The existing changed-CAS
+and retry/cadence cases remain in the focused audit aggregate.
 
 Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=audit`.
 Short selectors: `audit_pending`, `audit_rows`, `audit_cas`, `audit_checkpoint`,

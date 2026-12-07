@@ -63,3 +63,67 @@ def settings_row(conn: sqlite3.Connection, metadata: dict, org: str, domain: str
             'AND definition_identity=? AND generation=?',
             (org, setting['definition_identity'], generation - 1)).fetchone() is not None,
             'audit_settings_generation_gap')
+
+
+def source_row(conn: sqlite3.Connection, metadata: dict, org: str, domain: str,
+               row: dict, budget: _ReadBudget) -> None:
+    """Wait/member/run directions meet at one complete original native batch."""
+    from runtime.infrastructure.workflow_task_ownership import selected_owner
+    from runtime.workflows.sequential_initiator import validate_batch_history
+    from runtime.workflows.sequential_history import _result
+    from runtime.workflows.sequential_run_validation import _original_pins
+    from runtime.workflows.sequential_task_history import _data_types
+
+    def read(table: str, where: str, args: tuple) -> list[dict]:
+        return _read_selected(conn, metadata, table, budget, where, args)
+
+    if domain == 'source_wait_sets':
+        # A lifetime-sized wait set is NOT acquired. One member witnesses its
+        # nonemptiness; the membership domain separately checks every member.
+        members = read('workflow_seq_source_memberships',
+            'rowid IN (SELECT rowid FROM workflow_seq_source_memberships WHERE wait_set_id=? LIMIT 1)', (row['id'],))
+        _require(len(members) == 1, 'audit_wait_empty')
+        selected = read('workflow_seq_runs', 'id=?', (members[0]['run_id'],))
+    elif domain == 'source_memberships':
+        selected = read('workflow_seq_runs', 'id=?', (row['run_id'],))
+    else:
+        selected = [row]
+    _require(len(selected) == 1 and selected[0]['engine_version'] == 2, 'audit_source_run_missing')
+    run = selected[0]
+    waits = read('workflow_seq_source_wait_sets', 'source_task_id=?', (run['source_task_id'],))
+    members = read('workflow_seq_source_memberships', 'run_id=?', (run['id'],))
+    if not waits and not members and domain == 'runs':
+        # Same explicit legacy singleton boundary as source_owner/complete replay.
+        _require(selected_owner(conn, run['source_task_id'], org, targeted=True) == ('legacy', None, None),
+                 'audit_source_membership_missing')
+        return
+    _require(len(waits) == len(members) == 1, 'audit_source_membership_missing')
+    if domain == 'source_wait_sets':
+        _require(waits == [row], 'audit_wait_conflict')
+    headers = read('workflow_seq_runs', 'source_task_id=? AND source_result_id=?',
+                   (run['source_task_id'], run['source_result_id']))
+    _require(1 <= len(headers) <= 8, 'audit_batch_bounds')
+    keys = tuple(header['id'] for header in headers)
+    # Both lookup directions, including a corrupt extra member under the native
+    # batch identity or a run member carrying a foreign source/result identity.
+    members = read('workflow_seq_source_memberships',
+        '(source_task_id=? AND source_result_id=?) OR run_id IN (' + ','.join('?' for _ in keys) + ')',
+        (run['source_task_id'], run['source_result_id'], *keys))
+    _require({member['run_id'] for member in members} == set(keys), 'audit_batch_membership_set')
+    if domain == 'source_memberships':
+        _require(row in members, 'audit_member_conflict')
+    data = dict(workflow_seq_source_wait_sets=waits, workflow_seq_source_memberships=members)
+    _data_types(dict(data, workflow_seq_runs=headers), budget)
+    for header in headers:
+        _result(conn, header['source_result_id'], header['source_task_id'],
+                header['source_principal'], header['source_session_id'], budget)
+        _original_pins(conn, metadata, org_slug=org, definition_id=header['definition_id'],
+                       settings_id=header['settings_id'], budget=budget)
+    validate_batch_history(conn, data, {header['id']: header for header in headers}, budget, org, targeted=True)
+
+
+def delivery_row(conn: sqlite3.Connection, metadata: dict, org: str,
+                 row: dict, budget: _ReadBudget) -> None:
+    """Every retained SID page, including those never consumed by a result."""
+    from runtime.workflows.sequential_source_history import validate_session
+    validate_session(conn, metadata, org, row['initiator_task_id'], row['session_id'], budget)

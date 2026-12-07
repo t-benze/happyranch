@@ -3736,8 +3736,29 @@ checkpoint/report retains the latest excluded range per domain, not a unique
 lifetime total. Causes distinguish old layout, engine1, retained owners, coding
 settings and positive retained operational tables. Excluded ranges remain in
 durable incomplete/retry coverage. Global findings never become startup, load,
-act or admission gates. Source memberships/deliveries remain unfinished.
-Coverage counters identify visited
+act or admission gates.
+
+Source wait-set and membership sweeps plus forward run checks authenticate both
+directions and a complete original native batch, using the shared
+`validate_batch_history` predicates. Each run's original source/result selects
+all batch headers and both membership lookup directions; exact run/member key
+sets and the original native command bytes must agree. Original result identity
+and immutable definition/settings receipts are checked on that same page meter.
+A wait-set page uses one member as its nonempty witness, with the independent
+membership sweep checking every member, rather than acquiring source lifetime
+history. Explicit legacy unmounted singleton histories retain the complete
+reader's original boundary. As with the complete reader, a wholly erased batch
+with no retained run/member witness leaves no independent inventory anchor.
+Lifetime delivery sweeps authenticate each retained SID's entire delivered page
+with the shared session validator, even without a consumption receipt. Orphan
+delivery rows and damaged wake/source/member identities are findings. These
+three domains append after the existing inventory domains, with fresh zero
+coverage and no inherited positions. Large dependency closures may still
+exhaust their finite meter and remain incomplete.
+
+Unreadable WITHOUT ROWID range partitioning and retry-metadata population bounds
+remain unfinished; conservative unlocated cursor custody and the one MiB
+checkpoint ceiling continue to report incomplete. Coverage counters identify visited
 domains/rows; the cycle always says incomplete while these domains remain.
 The checkpoint persists that incomplete outcome and the named remaining domains;
 the monitor logs the cycle's coverage without copying any workflow output.

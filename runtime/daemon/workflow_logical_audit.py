@@ -22,7 +22,7 @@ from runtime.daemon.org_integrity_monitor import (
     _audit, _db_identity, _json, _report_dir, _safe_read, runtime_key,
 )
 from runtime.workflows.sequential_logical_audit import (
-    DOMAINS, REMAINING, PageFailure, check_page, initial_position, skipped_position,
+    DOMAINS, REMAINING, SOURCE_DOMAINS, PageFailure, check_page, initial_position, skipped_position,
 )
 from runtime.workflows.sequential_logical_inventory import (
     INVENTORY_TABLES, compatibility_page, inventory_page,
@@ -69,7 +69,7 @@ def _load(parent: int) -> dict:
     except FileNotFoundError:
         return _initial()
     # Additive domains inherit no coverage; preserve all original cursor/retry custody.
-    added = {'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations', *INVENTORY_TABLES}
+    added = {'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations', *INVENTORY_TABLES, *SOURCE_DOMAINS}
     if (value['format'] != FORMAT or not set(DOMAINS) - added <= set(value['positions']) <= set(DOMAINS)
             or type(value['next_domain']) is not int or not 0 <= value['next_domain'] < len(DOMAINS)
             or type(value['retries']) is not list

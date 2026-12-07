@@ -21,7 +21,7 @@ from scripts.workflow_run_write_cases import _control, _damage
 
 CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence',
          'semantic', 'semantic_resume', 'auxiliary', 'receipts', 'receipts_resume', 'settings', 'settings_resume',
-         'ownership', 'ownership_resume', 'foreign', 'compatibility')
+         'ownership', 'ownership_resume', 'foreign', 'compatibility', 'sources', 'deliveries', 'sources_resume', 'sources_singleton')
 
 
 def _root(f: object) -> Path:
@@ -564,6 +564,135 @@ def _compatibility_case(ns: dict, cause: str) -> None:
         print('PASS audit not audited compatibility counted/listed', cause, 'durable incomplete, no workflow writes', flush=True)
 
 
+SOURCES = ('member_missing', 'member_orphan', 'wait_empty', 'wait_missing', 'wait_principal',
+           'batch_missing', 'batch_extra', 'native_decision')
+DELIVERIES = ('wake', 'orphan', 'membership', 'principal')
+
+
+def _sources(ns: dict, only: str | None = None) -> None:
+    for damage in ((only,) if only else SOURCES):
+        with ns['s5fixture'](admitted=False) as f:
+            _batch(ns, f, 'audit-source', count=2)
+            assert _page(f, 'runs')[2] == 2 and _page(f, 'source_wait_sets')[2] == 1
+            assert _page(f, 'source_memberships')[2] == 2
+            runs = [row[0] for row in f.conn.execute('SELECT id FROM workflow_seq_runs ORDER BY rowid')]
+            domain = 'runs'
+            f.conn.execute('PRAGMA foreign_keys=OFF')
+            try:
+                if damage == 'member_missing':
+                    _damage(f.conn, 'workflow_seq_source_memberships', 'DELETE FROM workflow_seq_source_memberships WHERE run_id=?', (runs[1],))
+                elif damage == 'member_orphan':
+                    domain = 'source_memberships'
+                    _damage(f.conn, 'workflow_seq_source_memberships', 'UPDATE workflow_seq_source_memberships SET run_id=? WHERE run_id=?', ('no-run', runs[1]))
+                elif damage == 'wait_empty':
+                    domain = 'source_wait_sets'
+                    _damage(f.conn, 'workflow_seq_source_memberships', 'DELETE FROM workflow_seq_source_memberships', ())
+                elif damage == 'wait_missing':
+                    domain = 'source_memberships'
+                    _damage(f.conn, 'workflow_seq_source_wait_sets', 'DELETE FROM workflow_seq_source_wait_sets', ())
+                elif damage == 'wait_principal':
+                    domain = 'source_wait_sets'
+                    _damage(f.conn, 'workflow_seq_source_wait_sets', 'UPDATE workflow_seq_source_wait_sets SET source_principal=?', ('s3_alt',))
+                elif damage == 'batch_missing':
+                    _damage(f.conn, 'workflow_seq_source_memberships', 'DELETE FROM workflow_seq_source_memberships WHERE run_id=?', (runs[1],))
+                    _damage(f.conn, 'workflow_seq_runs', 'DELETE FROM workflow_seq_runs WHERE id=?', (runs[1],))
+                elif damage == 'batch_extra':
+                    member = tuple(f.conn.execute('SELECT * FROM workflow_seq_source_memberships LIMIT 1').fetchone())
+                    _damage(f.conn, 'workflow_seq_source_memberships', 'INSERT INTO workflow_seq_source_memberships VALUES (?,?,?,?,?)',
+                        (*member[:2], 'extra-run', member[3], 'extra-operation'))
+                else:
+                    result = f.conn.execute('SELECT source_result_id FROM workflow_seq_runs LIMIT 1').fetchone()[0]
+                    body = json.loads(f.conn.execute('SELECT decision_json FROM task_results WHERE id=?', (result,)).fetchone()[0])
+                    body['workflows'][0]['operation_key'] = 'different-original-command'
+                    _damage(f.conn, 'task_results', 'UPDATE task_results SET decision_json=? WHERE id=?', (ns['s4bytes'](body).decode(), result))
+            finally:
+                f.conn.execute('PRAGMA foreign_keys=ON')
+            _fails(f, domain)
+            print('PASS audit complete original source/batch damage', damage, domain, flush=True)
+
+
+def _deliveries(ns: dict, only: str | None = None) -> None:
+    for damage in ((only,) if only else DELIVERIES):
+        with ns['s5fixture'](admitted=False) as f:
+            _batch(ns, f, 'audit-delivery')
+            _finish(ns, f)
+            for index in range(3):
+                sid = 'unconsumed-sid-%d' % index
+                ns['s5newsession'](f, sid)
+                ns['s5page'](f, sid, write=True)
+            assert not f.conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts').fetchone()
+            assert _page(f, 'inbox_deliveries')[2] == 3
+            f.conn.execute('PRAGMA foreign_keys=OFF')
+            try:
+                if damage == 'wake':
+                    body = json.loads(f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox').fetchone()[0])
+                    body['kind'] = 'failed'
+                    raw = ns['s4bytes'](body)
+                    _damage(f.conn, 'workflow_seq_inbox', 'UPDATE workflow_seq_inbox SET notification_bytes=?,notification_digest=?',
+                            (raw, hashlib.sha256(raw).hexdigest()))
+                elif damage == 'orphan':
+                    _damage(f.conn, 'workflow_seq_inbox', 'DELETE FROM workflow_seq_inbox', ())
+                elif damage == 'membership':
+                    _damage(f.conn, 'workflow_seq_source_memberships', 'DELETE FROM workflow_seq_source_memberships', ())
+                else:
+                    _damage(f.conn, 'workflow_seq_inbox', 'UPDATE workflow_seq_inbox SET initiator_principal=?', ('s3_alt',))
+            finally:
+                f.conn.execute('PRAGMA foreign_keys=ON')
+            _fails(f, 'inbox_deliveries')
+            print('PASS audit lifetime SID delivery without receipt', damage, flush=True)
+
+
+def _sources_resume(ns: dict) -> None:
+    from scripts.workflow_run_baseline import _source
+    with ns['s5fixture'](admitted=False) as f:
+        for source in range(2):
+            if source:
+                _source(f, 'audit-other-source')
+            _batch(ns, f, 'audit-source-resume-%d' % source)
+            _finish(ns, f)
+            for index in range(3):
+                sid = 'audit-source-%d-sid-%d' % (source, index)
+                ns['s5newsession'](f, sid)
+                ns['s5page'](f, sid, write=True)
+        before = _table_digest(f.conn)
+        assert not f.conn.execute('SELECT 1 FROM workflow_seq_consumption_receipts').fetchone()
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            for domain, expected in (('source_wait_sets', 2), ('source_memberships', 2), ('inbox_deliveries', 6)):
+                scratch = _scan_rows(f, domain, restart=False)
+                resumed = _scan_rows(f, domain, restart=True)
+                assert scratch == resumed and len(resumed) == expected, (domain, resumed)
+                assert all(job['count'] == 1 for job in resumed)
+        assert before == _table_digest(f.conn)
+        previous_domains = tuple(domain for domain in pages.DOMAINS if domain not in pages.SOURCE_DOMAINS)
+        assert pages.DOMAINS[:len(previous_domains)] == previous_domains, 'new domains shifted persisted indexes'
+        with tempfile.TemporaryDirectory(prefix='audit-source-additive-') as scratch:
+            parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                old = worker._initial()
+                old['next_domain'] = previous_domains.index('native')
+                old['positions']['native'] = dict(after=2, high=7)
+                for domain in pages.SOURCE_DOMAINS:
+                    del old['positions'][domain]
+                    del old['coverage'][domain]
+                worker._save(parent, old)
+                resumed = worker._load(parent)
+                assert resumed['next_domain'] == old['next_domain'] and resumed['positions']['native'] == old['positions']['native']
+                for domain in pages.SOURCE_DOMAINS:
+                    assert resumed['positions'][domain] == pages.initial_position(domain) and resumed['coverage'][domain] == 0
+            finally:
+                os.close(parent)
+        print('PASS audit sources/memberships/unconsumed deliveries multi-page restart equality, read-only', flush=True)
+
+
+def _sources_singleton(ns: dict) -> None:
+    with ns['s4fixture'](recovery=True) as f:
+        assert not f.conn.execute('SELECT 1 FROM workflow_seq_source_wait_sets').fetchone()
+        assert not f.conn.execute('SELECT 1 FROM workflow_seq_source_memberships').fetchone()
+        assert _page(f, 'runs')[2] == 1
+        _replay_all(f)
+        print('PASS audit explicit legacy unmounted singleton retains complete-reader boundary', flush=True)
+
+
 def _pending(ns: dict) -> None:
     with ns['s5fixture'](admitted=False) as f:
         _batch(ns, f, 'audit-pending')
@@ -842,7 +971,7 @@ async def audit_cases(ns: dict, case: str) -> None:
     if case.startswith('audit_settings_') and case[len('audit_settings_'):] in SETTINGS:
         await _settings(ns, case[len('audit_settings_'):])
         return
-    for prefix, names, check in (('audit_ownership_', OWNERSHIP, _ownership), ('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary), ('audit_receipts_', RECEIPTS, _receipts)):
+    for prefix, names, check in (('audit_sources_', SOURCES, _sources), ('audit_deliveries_', DELIVERIES, _deliveries), ('audit_ownership_', OWNERSHIP, _ownership), ('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary), ('audit_receipts_', RECEIPTS, _receipts)):
         if case.startswith(prefix) and case[len(prefix):] in names:
             check(ns, case[len(prefix):])
             return

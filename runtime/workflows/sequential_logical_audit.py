@@ -18,11 +18,13 @@ from runtime.workflows.sequential_logical_inventory import INVENTORY_TABLES
 
 PAGE_ROWS = 16
 RUN_SLOTS = 4
-ROW_DOMAINS = ('runs', 'visits', 'evidence', 'outputs', 'outbox',
+BASE_ROW_DOMAINS = ('runs', 'visits', 'evidence', 'outputs', 'outbox',
                'assignments', 'controls', 'node_counters', 'inbox', 'pending',
                'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations')
-DOMAINS = ('events', *ROW_DOMAINS, *INVENTORY_TABLES)
-REMAINING = ('source_memberships_deliveries',)
+SOURCE_DOMAINS = ('source_wait_sets', 'source_memberships', 'inbox_deliveries')
+ROW_DOMAINS = (*BASE_ROW_DOMAINS, *SOURCE_DOMAINS)
+DOMAINS = ('events', *BASE_ROW_DOMAINS, *INVENTORY_TABLES, *SOURCE_DOMAINS)
+REMAINING = ('unreadable_key_partitioning', 'retry_metadata_population_bound')
 
 
 class PageFailure(ValueError):
@@ -35,7 +37,7 @@ class PageFailure(ValueError):
 def initial_position(domain: str) -> dict:
     return (dict(after=0, high=None, marks=[]) if domain == 'events' else
             dict(after=['', ''], high=None) if domain == 'pending' else
-            dict(after=-1e19, high=None) if domain in INVENTORY_TABLES else dict(after=0, high=None))
+            dict(after=-1e19, high=None) if domain in (*INVENTORY_TABLES, *SOURCE_DOMAINS) else dict(after=0, high=None))
 
 
 def _range(conn: sqlite3.Connection, table: str, position: dict, budget: _ReadBudget) -> dict:
@@ -250,6 +252,12 @@ def check_page(conn: sqlite3.Connection, org: str, domain: str, position: dict,
                 elif domain in ('settings', 'settings_operations'):
                     from runtime.workflows.sequential_logical_relations import settings_row
                     settings_row(conn, metadata, org, domain, row, budget)
+                elif domain in ('runs', 'source_wait_sets', 'source_memberships'):
+                    from runtime.workflows.sequential_logical_relations import source_row
+                    source_row(conn, metadata, org, domain, row, budget)
+                elif domain == 'inbox_deliveries':
+                    from runtime.workflows.sequential_logical_relations import delivery_row
+                    delivery_row(conn, metadata, org, row, budget)
             next_position = (initial_position(domain) if job['end'] == job['high'] else
                              dict(after=job['end'], high=job['high']))
             return job, next_position, len(rows)
