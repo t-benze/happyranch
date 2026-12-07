@@ -1,5 +1,39 @@
 # Local CI
 
+## PR3 focused Setup/settings/registration (TASK-20788)
+
+Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`
+with one focused selector at a time:
+
+- `--s7a=setup_cost`: measured total GET bytes/work/rows/SQL as generations,
+  unrelated finished/unfinished runs and ordinary history grow.
+- `--s7a=setup_history_cost` and `--s7a=settings_history_cost` cover finished
+  runs (0/1/3), unrelated unfinished runs (0/1/3) and ordinary history (0/50/500).
+- `--s7a=settings_cost`: the same total counters for Save, admission, exact replay
+  and original-operation recovery, with 10/30/60 generations and fixed-width
+  owned generation inputs. `setup_cost` uses the same generation sizes.
+- `--s7a=settings_old_generation`: untouched bad old generation remains outside
+  current/replay/Save; an act touching its own bad pin refuses.
+- `--s7a=settings_compatibility`: old layout, engine-1 and retained operational
+  rows select original complete readers and preserve refusals.
+- `--s7a=pending_startup`: genuine private `OrgState.load` registers a pending
+  release definition and preserves saved settings/receipts, with no workflow runs.
+- `--s7a=pending_registration`: real pending catalog registration with growing
+  settings generations; native-writer census separately measured and retained.
+
+Direct keepers: `--s7a=settings_scope`, `settings_corruption`, `builtin_scope`,
+`write_settings_chain`; `--setup-admission=replay`, `race`, `pins`;
+`--draft-review=C25`. `--pr2-classic --s7a=settings_corruption` retains old-layout
+full-chain damage refusal. Cost counters include actual meter SQL progress in
+1,000-step ticks. The existing acceptance venue isolation disables prepared-
+statement caching so every measured counter, including SQL, must be exactly
+flat for fixed-width owned input. Native census costs are
+reported separately and are not claimed flat. These selectors are manual-only,
+not new CI triggers. Per Founder msg598/msg605, building this stack runs changed
+area/direct-caller selectors plus both hosted lints, without accumulated suites,
+full schema/100k evidence jobs or per-PR QA. The cap stays until session 6.
+
+
 THR-336 cleanup B removes the legacy Coding setup/preflight and manual v1
 reader campaign. Current schema-load selections, source-boundary checks and
 standalone sequential helpers remain supported. The campaign's old manifest,

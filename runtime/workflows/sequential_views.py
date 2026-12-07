@@ -343,7 +343,7 @@ def _run(conn: sqlite3.Connection, row: dict, capture: Any, budget: _ReadBudget
 
 
 def _project(conn: sqlite3.Connection, org: Any, kind: str, selected: str | None,
-             capture: Any, budget: _ReadBudget, history: Any) -> Closed:
+             capture: Any, budget: _ReadBudget, history: Any, setup_data: dict | None = None) -> Closed:
     setup = kind.startswith('setup-')
     if setup:
         kind = kind.removeprefix('setup-')
@@ -362,9 +362,18 @@ def _project(conn: sqlite3.Connection, org: Any, kind: str, selected: str | None
             return RunList(storage=history.status, runs=())
         raise ProjectionRefusal('sequential_storage_unavailable')
     if kind in ('definitions', 'definition'):
-        rows = _engine_rows(conn, 'workflow_seq_definitions', budget,
-            'identity=?' if kind == 'definitions' else 'id=?',
-            ('release/happyranch/coding' if kind == 'definitions' else selected,))
+        if setup and kind == 'definitions':
+            from runtime.workflows.sequential_release import MANIFEST, STAGED_GENERIC
+            catalog = {**MANIFEST, **STAGED_GENERIC}
+            rows = (setup_data['workflow_seq_definitions'] if setup_data is not None else
+                [row for identity, version in catalog for row in _engine_rows(conn,
+                    'workflow_seq_definitions', budget, 'identity=? AND version=?', (identity, version))])
+        elif setup_data is not None:
+            rows = [row for row in setup_data['workflow_seq_definitions'] if row['id'] == selected]
+        else:
+            rows = _engine_rows(conn, 'workflow_seq_definitions', budget,
+                'identity=?' if kind == 'definitions' else 'id=?',
+                ('release/happyranch/coding' if kind == 'definitions' else selected,))
         views = []
         for row in rows:
             if row['compiler_pin'] == 'workflow-sequential-compiler@1':
@@ -375,14 +384,18 @@ def _project(conn: sqlite3.Connection, org: Any, kind: str, selected: str | None
                                   source_digest=row['source_digest'])
                 views.append(GenericDefinitionView(id=row['id'], pin=compiled.pin,
                     definition_json=row['definition_bytes'].decode('utf8')))
+        if setup and kind == 'definitions':
+            if any(view.pin != catalog[(view.pin.identity, view.pin.version)].pin for view in views):
+                raise ProjectionRefusal('sequential_definition_conflict')
         if kind == 'definition':
             if not views:
                 raise ProjectionRefusal('sequential_definition_not_found', 404)
             return views[0]
         return definition_list(storage=history.status, definitions=tuple(views))
     if kind == 'settings':
-        rows = _engine_rows(conn, 'workflow_seq_settings', budget, 'org_slug=? AND definition_identity=?',
-                            (org.slug, selected))
+        rows = (setup_data['workflow_seq_settings'] if setup_data is not None else
+            _engine_rows(conn, 'workflow_seq_settings', budget, 'org_slug=? AND definition_identity=?',
+                         (org.slug, selected)))
         if not setup:
             rows = [row for row in rows if _decode(row['snapshot_bytes'], budget)['format'] == 'workflow-sequential-settings-storage@1']
         if not rows:
@@ -478,10 +491,19 @@ async def read_projection(org: Any, *, kind: str, selected: str | None = None) -
                     raise ProjectionRefusal('task_not_found', 404)
                 with _sql_budget(conn, budget):
                     _current_authority(conn, authority, capture, budget)
-                history = read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline)
-                # Complete reader owns/clears its hook; restore the projection hook.
+                setup_history = None
+                if kind.startswith('setup-'):
+                    from runtime.workflows.sequential_setup_history import read_setup_history
+                    setup_history = read_setup_history(conn, expected_org_slug=org.slug, deadline=deadline,
+                        catalog=kind == 'setup-definitions', include_current=kind == 'setup-settings',
+                        definition_identity=selected if kind == 'setup-settings' else None,
+                        definition_id=selected if kind == 'setup-definition' else None)
+                history = (setup_history.history if setup_history is not None else
+                    read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline))
+                # The selected/complete reader clears its hook; restore ours.
                 with _sql_budget(conn, budget):
-                    value = _project(conn, org, kind, selected, capture, budget, history)
+                    value = _project(conn, org, kind, selected, capture, budget, history,
+                        setup_history.data if setup_history is not None else None)
                     budget.reserve(96 * len(_bytes(value.model_dump(mode='json'))) + 4096)
                     _current_authority(conn, authority, capture, budget)
                     return value

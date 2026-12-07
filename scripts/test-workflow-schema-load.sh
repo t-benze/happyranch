@@ -129,6 +129,7 @@ S7A_CASES = ('plural_links', 'held_cause', 'history_label', 'unavailable',
     'source_outer_capacity', 'source_outer_replay', 'source_outer_rollback',
     'control_scope', 'cancel_fence_scope', 'cancel_finish_scope',
     'settings_scope', 'settings_corruption', 'builtin_scope',
+    'setup_cost', 'settings_cost', 'setup_history_cost', 'settings_history_cost', 'settings_old_generation', 'settings_compatibility', 'pending_registration', 'pending_startup',
     'mixed_empty', 'mixed_corruption', 'mixed_unrelated', 'mixed_fallback', 'mixed_budget', 'mixed_default', 'mixed_native',
     'mixed_candidates', 'mixed_candidate_fallback', 'mixed_native_candidates', 'mixed_native_fallback',
     'mixed_escaped_candidates', 'mixed_escaped_fallback')
@@ -9508,7 +9509,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 0
                 before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
                 for path, versions in (('/workflows/sequential/definitions', {2}),
-                        ('/workflows/sequential/views/v2/definitions', {2, 3})):
+                        ('/workflows/sequential/views/v2/definitions', {1, 2, 3})):
                     initial = (await setup_request(f, 'GET', path)).json()
                     assert initial['storage'] == 'storage readable', (path, initial)
                     assert {d['pin']['version'] for d in initial['definitions']} == versions
@@ -9526,7 +9527,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             definitions = definitions_response.json()
             if os.environ.get('WORKFLOW_SETUP_LIST_OUTPUT'):
                 Path(os.environ['WORKFLOW_SETUP_LIST_OUTPUT']).write_bytes(definitions_response.content)
-            assert {d['pin']['version'] for d in definitions['definitions']} == {2,3}, 'A00 generic setup discovery dropped a registered ABI'
+            assert {d['pin']['version'] for d in definitions['definitions']} == {1,2,3}, 'D36 Setup catalog dropped a registered release'
             assert (await setup_request(f, 'GET', current_path)).json() == saved['original']
             assert json.loads(f.conn.execute('SELECT snapshot_bytes FROM workflow_seq_settings WHERE id=?', (saved['original']['id'],)).fetchone()[0]) == saved['original']['snapshot']
             if case == 'first_save':
@@ -9755,7 +9756,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 # Real owner transaction cut: fault its existing post-insert
                 # scoped reader, never a new production injection hook.
                 from runtime.workflows import sequential_settings as owner
-                original=owner.read_write_history
+                original=owner.read_setup_history
                 def after_insert(conn,**kwargs):
                     if conn.execute('SELECT 1 FROM workflow_seq_settings_operations WHERE operation_key=?',('unit-a-rollback',)).fetchone():
                         raise ValueError('private precommit fault')
@@ -9765,7 +9766,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     return {table:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+table+
                         (' ORDER BY initiator_task_id,notification_id' if table == 'workflow_seq_pending' else ' ORDER BY rowid'))) for table in tables}
                 before=business()
-                with patch.object(owner,'read_write_history',after_insert):
+                with patch.object(owner,'read_setup_history',after_insert):
                     await setup_put(f,setup_admission(first,'unit-a-rollback',5),expected=409,code='sequential_history_unverified')
                 assert business()==before and not f.conn.in_transaction, 'A09 partial business append or retained transaction'
             # Original Save/admission are independent of newer opposite-kind work.
@@ -9827,6 +9828,10 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         if s7a_case not in (None, 'all', case):
             continue
         import asyncio
+        if case in ('setup_cost', 'settings_cost', 'setup_history_cost', 'settings_history_cost', 'settings_old_generation', 'settings_compatibility', 'pending_registration', 'pending_startup'):
+            from scripts.workflow_setup_scope_cases import setup_scope_cases
+            setup_scope_cases(globals(), case)
+            continue
         path = '/workflows/sequential/views/v2/runs'
         if case.startswith('source_outer_') or case in ('task_scoped_data', 'task_empty', 'task_corruption', 'task_unrelated', 'task_absent',
                     'write_settings_chain', 'write_headroom', 'start_admission', 'start_preflight', 'start_legacy',
@@ -11052,10 +11057,20 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                                     ('0'*64, saved['original']['id'] if defect == 'current' else 's3-settings'))
                             before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
                             scoped_refuses(f, token, definition_ids=frozenset(('s3-definition',)))
-                            asyncio.run(setup_put(f, setting_command(f, 'refuse-'+defect, 2), expected=409, code='sequential_history_unverified'))
-                            asyncio.run(setup_request(f, 'GET', '/workflows/sequential/settings/v2/operations?operation_key=chain-save',
-                                expected=409, code='sequential_history_unverified'))
-                            assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
+                            if not pr2_classic and defect in ('earlier', 'operation', 'receipt'):
+                                # D38: untouched old generations belong to audit;
+                                # the current setting and this original remain sound.
+                                assert asyncio.run(setup_request(f, 'GET', '/workflows/sequential/settings/v2/operations?operation_key=chain-save')).json() == saved
+                                assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
+                                asyncio.run(setup_put(f, setting_command(f, 'after-'+defect, 2)))
+                                asyncio.run(setup_request(f, 'GET', '/workflows/sequential/settings/v2/operations?operation_key=s3-save',
+                                    expected=404 if defect == 'operation' else 409,
+                                    code='sequential_settings_operation_not_found' if defect == 'operation' else 'sequential_history_unverified'))
+                            else:
+                                asyncio.run(setup_put(f, setting_command(f, 'refuse-'+defect, 2), expected=409, code='sequential_history_unverified'))
+                                asyncio.run(setup_request(f, 'GET', '/workflows/sequential/settings/v2/operations?operation_key=chain-save',
+                                    expected=409, code='sequential_history_unverified'))
+                                assert tuple(f.conn.iterdump()) == before and f.conn.total_changes == changes
                             print('PASS S7a settings_corruption', defect, flush=True)
             if case == 'builtin_scope':
                 from runtime.workflows.sequential_builtin import SequentialBuiltinStore
@@ -12315,7 +12330,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 coding_current=(await setup_put(f,setup_admission(coding,'list-coding-allow',1))).json()['original']
                 before=[(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')]
                 definitions=json.loads(before[0])['definitions']
-                assert sorted((d['pin']['identity'],d['pin']['version']) for d in definitions)==[('release/happyranch/coding',2),('release/happyranch/coding',3)],definitions
+                assert sorted((d['pin']['identity'],d['pin']['version']) for d in definitions)==[('release/happyranch/coding',2),('release/happyranch/coding',3),('release/happyranch/draft-review',1)],definitions
                 for d in definitions:
                     stored=dict(f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE id=?',(d['id'],)).fetchone())
                     assert stored['definition_digest']==d['pin']['definition_digest'],(stored,d)

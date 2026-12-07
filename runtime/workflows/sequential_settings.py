@@ -22,6 +22,7 @@ from runtime.workflows.sequential_history import (
     _ReadBudget, _bytes, _decode, _parse, _sql_budget, read_sequential_history,
 )
 from runtime.workflows.sequential_task_history import read_write_history
+from runtime.workflows.sequential_setup_history import current_settings, read_setup_history
 from runtime.workflows.sequential_coding_evidence import _current_authority
 from runtime.workflows.sequential_views import ProjectionRefusal, SettingsView, GenericSettingsView
 
@@ -130,7 +131,7 @@ def _original(conn: sqlite3.Connection, org: Any, key: str, budget: _ReadBudget)
 
 
 def _selection(conn: sqlite3.Connection, org: Any, command: SetupCommand, capture: Any,
-               budget: _ReadBudget) -> tuple[dict, Snapshot, int]:
+               budget: _ReadBudget, *, scoped: bool = False) -> tuple[dict, Snapshot, int]:
     definitions = _engine_rows(conn, 'workflow_seq_definitions', budget,
         'identity=? AND version=?', (command.definition.identity, command.definition.version))
     if not definitions:
@@ -142,8 +143,9 @@ def _selection(conn: sqlite3.Connection, org: Any, command: SetupCommand, captur
                       source_digest=definition['source_digest'])
     if command.definition != compiled.pin:
         raise ProjectionRefusal('sequential_definition_conflict')
-    rows = _engine_rows(conn, 'workflow_seq_settings', budget,
-        'org_slug=? AND definition_identity=?', (org.slug, command.definition.identity))
+    rows = (current_settings(conn, org.slug, command.definition.identity, budget) if scoped else
+        _engine_rows(conn, 'workflow_seq_settings', budget,
+            'org_slug=? AND definition_identity=?', (org.slug, command.definition.identity)))
     current = max(rows, key=lambda row: row['generation']) if rows else None
     generation = 0 if current is None else current['generation']
     if command.expected_generation != generation:
@@ -174,7 +176,7 @@ def _selection(conn: sqlite3.Connection, org: Any, command: SetupCommand, captur
 
 
 def _inspect(conn: sqlite3.Connection, org: Any, capture: Any, budget: _ReadBudget,
-             deadline: float, key: str, command: SetupCommand | None, kind: str) -> SetupReceipt | None:
+             deadline: float, key: str, command: SetupCommand | None, kind: str) -> tuple[SetupReceipt | None, bool]:
     with _sql_budget(conn, budget):
         _current_authority(conn, org.workflow_authority, capture, budget)
         available = sequential_storage_present(conn, budget=budget)
@@ -193,8 +195,12 @@ def _inspect(conn: sqlite3.Connection, org: Any, capture: Any, budget: _ReadBudg
         if command is not None and not operations:
             definitions = frozenset(row['id'] for row in _engine_rows(conn, 'workflow_seq_definitions', budget,
                 'identity=? AND version=?', (command.definition.identity, command.definition.version)))
-    selected = read_write_history(conn, expected_org_slug=org.slug, deadline=deadline,
+    selected = read_setup_history(conn, expected_org_slug=org.slug, deadline=deadline,
         definition_ids=definitions, settings_ids=settings)
+    scoped = selected is not None
+    if selected is None:
+        selected = read_write_history(conn, expected_org_slug=org.slug, deadline=deadline,
+            definition_ids=definitions, settings_ids=settings)
     if not selected.history.layout.sequential:
         raise ProjectionRefusal('sequential_storage_unavailable')
     # Scoped reader clears its SQL hook; caller restores its original hook.
@@ -208,9 +214,9 @@ def _inspect(conn: sqlite3.Connection, org: Any, capture: Any, budget: _ReadBudg
         elif command is None:
             raise ProjectionRefusal('sequential_settings_operation_not_found', 404)
         else:
-            _selection(conn, org, command, capture, budget)
+            _selection(conn, org, command, capture, budget, scoped=scoped)
         _current_authority(conn, org.workflow_authority, capture, budget)
-        return receipt
+        return receipt, scoped
 
 
 async def settings_operation(org: Any, *, key: str, command: SetupCommand | None,
@@ -246,7 +252,7 @@ async def settings_operation(org: Any, *, key: str, command: SetupCommand | None
                         (org.slug, PRINCIPAL, key)).fetchone() is None:
                     raise ProjectionRefusal('sequential_settings_operation_not_found', 404)
                 with _sql_budget(conn, budget):
-                    receipt = _inspect(conn, org, capture, budget, deadline, key, command, kind)
+                    receipt, scoped = _inspect(conn, org, capture, budget, deadline, key, command, kind)
                     if receipt is not None:
                         budget.reserve(96 * len(_bytes(receipt.model_dump(mode='json'))) + 4096)
                     revalidate()
@@ -262,10 +268,10 @@ async def settings_operation(org: Any, *, key: str, command: SetupCommand | None
                 with authority.admission_writer(capture) as conn:
                     revalidate()
                     with _sql_budget(conn, budget):
-                        receipt = _inspect(conn, org, capture, budget, deadline, key, command, kind)
+                        receipt, scoped = _inspect(conn, org, capture, budget, deadline, key, command, kind)
                     with _sql_budget(conn, budget):
                         if receipt is None:
-                            definition, snapshot, generation = _selection(conn, org, command, capture, budget)
+                            definition, snapshot, generation = _selection(conn, org, command, capture, budget, scoped=scoped)
                             raw = _bytes(snapshot.model_dump(mode='json'))
                             digest = hashlib.sha256(raw).hexdigest()
                             setting_id = _identity('settings', org.slug, PRINCIPAL, key)
@@ -286,8 +292,11 @@ async def settings_operation(org: Any, *, key: str, command: SetupCommand | None
                                 'VALUES (?,?,?,?,?,?,?,?,?)', (operation_id, org.slug, PRINCIPAL, key, request,
                                     hashlib.sha256(request).hexdigest(), setting_id, stored_receipt,
                                     hashlib.sha256(stored_receipt).hexdigest()))
-                            read_write_history(conn, expected_org_slug=org.slug, deadline=deadline,
+                            checked = read_setup_history(conn, expected_org_slug=org.slug, deadline=deadline,
                                 settings_ids=frozenset((setting_id,)))
+                            if checked is None:
+                                read_write_history(conn, expected_org_slug=org.slug, deadline=deadline,
+                                    settings_ids=frozenset((setting_id,)))
                             with _sql_budget(conn, budget):
                                 receipt = _original(conn, org, key, budget)
                     with _sql_budget(conn, budget):

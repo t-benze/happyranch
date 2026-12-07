@@ -75,9 +75,10 @@ private executable venue or explicit isolation recipe below. See
 for database data, browser profiles and the short Unix-socket fallback.
 
 THR-336 cleanup removes the old v1 built-in registration call/writer. Current
-sequential registration still selects definitions and their settings chains
-through `read_write_history`, including orphan-sensitive settings, with empty
-run/source roots. Its native census, reservation and target/delta checks remain.
+sequential registration selects catalog definitions and indexed current settings
+on eligible orgs; compatibility keeps `read_write_history` and its full selected
+settings chains, including orphan-sensitive settings, with empty run/source roots.
+Its native census, reservation and target/delta checks remain.
 
 The mounted load and cutover readers no longer reconstruct the retired
 initial-draft, submission, author-handoff, revision or review dispatch graphs.
@@ -155,8 +156,10 @@ lose. Immutable history remains visible to that final replay.
 Each own inbox row has point consumption/pending equivalence checks; source
 delivery, consumption and receipt history is outside run replay. Other runs'
 events and old settings generations no longer veto that run's write. Complete
-org/task/mixed readers and settings SAVE/registration retain their existing
-validators. Eligible source delivery validates its complete page of at most 32
+org/task/mixed readers retain their existing validators.
+PR3 narrows eligible Setup/settings/registration as described below; compatibility
+keeps the original complete readers. Eligible source delivery validates its
+complete page of at most 32
 notifications; consumption and receipt replay validate the complete delivered
 page and consumed set by exact keys, across runs. They have no cancellation
 reservation. Pending keys are checked against inbox and consumption before
@@ -357,8 +360,9 @@ pilot and then/fanout retirement remain outside this delivery. See the
 
 ## R2 unit (a): saved defaults and new-run admission
 
-THR-336 msg472: settings contain no role bindings. Setup is Coding-only and
-provides Allow/Disable; every Start@2 initiator supplies all eligible role agents.
+THR-336 msg472: settings contain no role bindings. The Setup catalog now includes
+installed Coding v2/v3 and Draft v1. The current browser selector remains
+Coding-only until PR4 and provides Allow/Disable; every Start@2 initiator supplies all eligible role agents.
 Optional Founder API Save@2 sets scalar/node ceilings within definition maxima;
 first Save is Disabled and later Save preserves admission. Generations are
 identity-wide across versions. A saved different definition pin requires an
@@ -482,6 +486,35 @@ completion are supported by R2 unit (b) above; Coding defaults remain Disabled/u
 setup and Allow. Source
 completion does not retire then/fanout or authorize the founder-reserved pilot,
 setup/Allow, deployment/restart, live DB changes or thread notifications.
+
+## PR3 Setup/settings/registration scope (THR-336 D36/D38)
+
+On the recognized pending layout, the existing indexed operational question
+selects the eligible path only when no engine-1 run (finished included), retained
+owner or unsupported operational rows exist. A failed question refuses; it never
+selects another reader. Old layouts and positive compatibility orgs retain the
+original complete Setup reader and selected full-chain settings/registration
+readers. Current authority, native ABI/layout checks, publication locks and
+native writer safety remain unchanged.
+
+Eligible Setup GETs read only the requested definition, or the installed release
+catalog definitions, or the indexed current setting and its own receipt/definition.
+The separate unpaged Setup list contains Coding v2/v3 and Draft v1, excluding
+arbitrary synthetic registrations; historical `/definitions` stays Coding on ABI@1.
+`SettingsView`, `GenericSettingsView`, receipt `original`, pins, limits and 404
+`sequential_settings_not_found` keep their existing closed shapes.
+
+Eligible Save, Allow/Disable and operation recovery authenticate the original
+operation's pinned setting/receipt (if present) plus the current generation by
+index. Fresh writes use generation CAS and append current + 1 with exactly their
+own immutable receipt; replay returns the original bytes rather than current
+settings. A damaged selected/current pin or receipt refuses. Untouched historical
+generations are left to the later logical audit; no chain completeness is claimed.
+Pending built-in registration authenticates catalog pins and current settings,
+without collecting all generations. The independent native-writer audit census
+remains bounded by its original allowance and proportional to native audit history;
+this session does not narrow or waive it. No reservation, run-count cap, parser
+limit or budget constant changes here.
 
 ## S8b registration and transport boundary (THR-336)
 

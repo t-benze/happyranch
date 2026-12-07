@@ -6081,6 +6081,15 @@ U8b (below) adds Setup/Save custody and the Settings → Coding pointer (removed
 
 ## U8b Workflows Setup and Settings → Coding redirect (TASK-15605)
 
+PR3 D36: `views/v2/definitions` lists installed release catalog identities Coding
+v2/v3 and Draft v1, separately from current settings, with no paging or new response
+fields. Synthetic registered definitions are excluded. Historical `/definitions`
+retains Coding ABI@1 content. PR4 owns the browser workflow selector. Setup's closed
+settings/receipt shapes, pins, limits and exact 404 `sequential_settings_not_found`
+remain unchanged. On eligible pending-layout orgs, GET validates only the shown
+catalog/definition or current setting/receipt; Save/recovery validates original
+pins plus current generation. Compatibility retains complete validation.
+
 Current THR-336 msg472 precedence: Coding Setup has Allow/Disable only, with no
 role editor, agent-list fetch, Save/Discard or Save prerequisite. Each launch
 supplies all eligible role agents. Optional API Save@2 sets role-free org caps;

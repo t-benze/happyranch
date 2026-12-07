@@ -29,7 +29,10 @@ and non-frozen; this move grants no PR action or merge authority.
 Org load no longer calls the old Coding v1 built-in registration writer, and
 that writer is removed. Current sequential catalog registration keeps its
 existing native census instance, reservations, target/delta checks and
-selected definition/settings-chain replay with no run roots. The v1 resource capability reader retires with its final old library consumers.
+selected definition/current-setting/own-receipt validation with no run roots on
+the eligible pending layout (PR3 D36/D38). Compatibility retains selected full
+settings-chain replay. The native-writer audit census remains unchanged. The v1
+resource capability reader retires with its final old library consumers.
 The current native census instance remains available to sequential registration.
 Dormant stored seed rows are untouched. The retained inventory uses `None` for its three retired-model annotations;
 runtime values, frozen shape, field order and certificate custody stay unchanged.
