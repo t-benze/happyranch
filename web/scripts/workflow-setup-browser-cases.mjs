@@ -163,6 +163,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
           const mode = mutationMode;
           const finish = () => {
             if (mode === 'stale' || mode === 'key') return fail(res, 409, mode === 'stale' ? 'sequential_settings_generation_stale' : 'sequential_settings_operation_conflict');
+            if (mode === 'refused') return fail(res, 422, 'sequential_definition_conflict');
             // Controlled response data only. No validity/CAS/fence decision is
             // made here; commands are asserted independently in the case below.
             const admission = command.format === 'workflow-sequential-admission@1';
@@ -295,7 +296,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       let from = ledger.length;
       await evaluate(page, `${button('allow')}.click(); ${button('disable')}.click()`); await pause(150);
       check('Draft sends nothing while Coding unresolved', puts(from).length, 0);
-      await shot(page, 'draft-review-locked-by-coding-en-1440', { locale: 'en', viewport: '1440x900', state: 'locked by Coding' });
+      await shot(page, 'draft-review-locked-by-coding-check-en-1440', { locale: 'en', viewport: '1440x900', state: 'locked by Coding' });
       await clickSrc(page, BUTTON(tr('en','seqwf.setup.otherOpen',{workflow:label('workflowCoding')})));
       await waitTrue(page, `!new URLSearchParams(location.search).has('workflow')`, 'Open Coding');
       check('Coding still holds its original', await waitTrue(page, text(original.body.operation_key), 'Coding original'), true);
@@ -348,6 +349,32 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       await shot(page, 'draft-review-not-installed-check-en-1440', { locale: 'en', viewport: '1440x900', state: 'not installed' });
       await chooseWorkflow(page, 'workflowCoding');
       check('Coding still offers admission', await evaluate(page, `Boolean(${button('allow')})`), true);
+      await closePage(page); endCase();
+    }
+    if (want('D07')) for (const [locale, width] of [['en',1440],['en',390],['zh-CN',1440]]) {
+      const viewport = `${width}x${width === 390 ? 844 : 900}`;
+      beginCase(`D07-refused-${locale}-${width}`, 'Draft definite refusal is shown on Draft and releases the controls');
+      let page = await open({ state: 'Disabled' }, { locale, width, workflow: draftWf }); f.setMutation('refused');
+      await mutation(page, 'allow', locale);
+      check('refusal shown', await waitTrue(page, text(tr(locale,'seqwf.setup.refused',{status:422})), 'refused'), true);
+      check('controls released', await evaluate(page, `!(${locked('allow', locale)})`), true);
+      await evaluate(page, `document.querySelector('[role="alert"]')?.scrollIntoView({block:'center'})`);
+      await shot(page, `draft-review-refused-${locale}-${width}`, { locale, viewport, state: 'refused' });
+      await closePage(page); endCase();
+      beginCase(`D07-locked-${locale}-${width}`, 'Draft locked by an unresolved Coding operation');
+      page = await open({ state: 'Disabled' }, { locale, width, workflow: codingWf }); f.setMutation('lost');
+      await mutation(page, 'allow', locale);
+      await waitTrue(page, `Boolean(document.getElementById('seqwf-setup-uncertain'))`, 'Coding uncertain');
+      await chooseWorkflow(page, 'workflowDraftReview', locale);
+      check('lock notice', await waitTrue(page, text(tr(locale,'seqwf.setup.otherLocked',{action:label('allow',locale),workflow:label('workflowCoding',locale)})), 'lock'), true);
+      check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+      await shot(page, `draft-review-locked-by-coding-${locale}-${width}`, { locale, viewport, state: 'locked by Coding' });
+      await closePage(page); endCase();
+      beginCase(`D07-not-installed-${locale}-${width}`, 'Draft not installed');
+      page = await open({ definitions: 'no-draft' }, { locale, width, workflow: draftWf });
+      check('not installed', await waitTrue(page, text(tr(locale,'seqwf.setup.notInstalled',{workflow:label('workflowDraftReview',locale)})), 'not installed'), true);
+      check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+      await shot(page, `draft-review-not-installed-${locale}-${width}`, { locale, viewport, state: 'not installed' });
       await closePage(page); endCase();
     }
     if (want('D06')) {
