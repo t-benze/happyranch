@@ -142,6 +142,8 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> d
         # Retry stale run observations from a new captured high-water.
         if retrying and domain == 'events' and old_retry.get('reason') == 'incomplete_run_changed':
             job['mark'].update(sequence=0, digest='0' * 64, cas=None)
+            job['mark'].pop('replay', None)
+            job['mark'].pop('closure', None)
         failure = None
         for _ in range(2):
             attempts += 1

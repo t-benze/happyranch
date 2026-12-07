@@ -5,6 +5,12 @@
 Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=audit`.
 Short selectors: `audit_pending`, `audit_rows`, `audit_cas`, `audit_checkpoint`,
 `audit_retry`, `audit_read_only`, `audit_unavailable`, `audit_cadence` in the same `--pr3=` namespace.
+TASK-20803 adds `audit_semantic`, `audit_semantic_resume`, `audit_auxiliary`.
+The semantic table can select `audit_semantic_` plus `projection`, `transition`,
+`hold`, `control`, `assignment`, `counter`, or `output`. The auxiliary table can
+select `audit_auxiliary_` plus `wake_missing`, `wake_extra`,
+`visit_notification_missing`, `visit_notification_extra`, `output_native`, or
+`control_receipt`. These are focused cases of the same aggregate, not new venues.
 These use the existing private real SQLite fixture, genuine admitted/finished
 runs, receipt delivery/consumption, report files and the existing audit writer.
 They cover missing/extra pending, event/visit digest damage, oversized events,
@@ -16,8 +22,15 @@ regression. No live org/provider/service, full schema suite or Product E2E runs.
 The unavailable case uses a genuine oversized WITHOUT ROWID key: its cursor is
 retained with an incomplete finding while healthy domains continue. Restart
 loads actual persisted sequence marks; retry failures rotate across domains.
-Semantic projection replay and remaining logical domains are explicitly
-unfinished; these selectors do not claim a complete audit certificate.
+Semantic replay recomputes transitions/controls with the existing reducers,
+authenticates holds and native closure, then checks the complete captured
+projection only on the final page. Healthy histories with revisions, findings
+and replacement controls replay identically at page widths16/1/2 across actual
+checkpoint saves/loads. Dependency changes without a new CAS are also incomplete.
+Wake/event equality and visit/outbox completeness are checked in both directions,
+with output/native/recipient, assignment, counter and control-receipt damage.
+Receipt/settings and remaining logical domains are explicitly unfinished;
+these selectors do not claim a complete audit certificate.
 
 ## PR3 focused Setup/settings/registration (TASK-20788)
 

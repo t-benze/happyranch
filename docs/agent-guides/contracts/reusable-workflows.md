@@ -3662,7 +3662,10 @@ The logical worker spends at most eight page attempts per cycle, including its
 eligibility snapshot and retries. A page has at most16 rows and its own unchanged
 finite read meter, fresh RO/query-only snapshot and exact schema recognition.
 Events use sequence ranges to a captured run CAS/event high-water, retaining
-only sequence/digest/key marks. Four run slots rotate within the event domain;
+sequence/digest/key marks and text-free reducer continuation. The addressed
+run's finite non-event closure is reacquired on each page's unchanged meter;
+the page length bounds event rows, not those dependency rows. Closure exhaustion
+is a report-only incomplete finding. Four run slots rotate within the event domain;
 domains rotate after each range. Changed CAS is `incomplete_run_changed`, never
 a clean observation. A bad range gets one fresh-snapshot retry; a durable
 `workflow_logical_integrity_finding` through the existing audit writer (empty
@@ -3688,9 +3691,25 @@ replacement is reported incomplete and never inherits another DB's coverage.
 Unscheduled hook calls preserve the daily date marker, so they cannot erase a
 recorded daily attempt.
 
+The semantic loop is shared with `_generic_control_history`, including original
+admission pins, the existing result/control reducers, holds, cancellation,
+original native closure and final mutable projections. Each event is reduced
+once per captured pass. Final predicates run only when the cursor reaches the
+captured high-water. Dependency/native projection digests supplement CAS: a
+changed captured closure is incomplete, never spliced into a clean result.
+The cursor and reducer continuation share the same atomic replacement. Stored
+state contains projection reference keys/counters and closed enum tags, seen
+visit/event/control keys and digests, revision counters, closed-visit keys and
+a reducer-state digest. Findings/selections are rehydrated from one digest-pinned
+previous transition, hold cause from a digest-pinned hold; neither text is copied
+into the checkpoint. A 4a chain-only mark restarts at sequence1 because it has
+no semantic coverage to inherit. Complete readers do not construct checkpoints.
+
 This staged worker checks run/visit shape and pinned digests, event sequence/hash
-chains, auxiliary row digests/FKs and pending=inbox-minus-consumption in both
-directions. It explicitly reports unfinished semantic projection replay,
+chains and semantic projections, auxiliary row digests/FKs, event/wake and
+visit/notification completeness in both directions, output/native/recipient
+identity, controls/receipts and assignments/counters against replay, plus
+pending=inbox-minus-consumption in both directions. It explicitly reports unfinished
 receipt-consumed sets, settings continuity, ownership/native references, hidden
 families and source memberships/deliveries. Coverage counters identify visited
 domains/rows; the cycle always says incomplete while these domains remain.

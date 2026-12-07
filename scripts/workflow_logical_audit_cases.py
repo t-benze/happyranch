@@ -16,9 +16,10 @@ from unittest.mock import patch
 from runtime.daemon import workflow_logical_audit as worker
 from runtime.workflows import sequential_logical_audit as pages
 from scripts.workflow_run_baseline import _batch, _finish
-from scripts.workflow_run_write_cases import _damage
+from scripts.workflow_run_write_cases import _control, _damage
 
-CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence')
+CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence',
+         'semantic', 'semantic_resume', 'auxiliary')
 
 
 def _root(f: object) -> Path:
@@ -44,6 +45,173 @@ def _table_digest(conn: sqlite3.Connection) -> str:
         "SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'workflow_*'"))
     body = [(table, sorted(repr(tuple(row)) for row in conn.execute('SELECT * FROM ' + table))) for table in tables]
     return hashlib.sha256(repr(body).encode()).hexdigest()
+
+
+def _replay_all(f: object, *, restart: bool = False) -> list[dict]:
+    position = pages.initial_position('events')
+    marks = []
+    with tempfile.TemporaryDirectory(prefix='audit-semantic-restart-') as scratch:
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            for _ in range(128):
+                _, position, _ = _page(f, 'events', position)
+                marks.extend(deepcopy(position['marks']))
+                if restart:
+                    state = worker._initial()
+                    state['positions']['events'] = position
+                    worker._save(parent, state)
+                    position = worker._load(parent)['positions']['events']
+                    raw = Path(scratch, 'logical-checkpoint.json').read_bytes()
+                    assert b'private' not in raw and b'output_summary' not in raw and b'findings' not in json.dumps(position).encode()
+                if position == pages.initial_position('events'):
+                    return marks
+            raise AssertionError('semantic replay failed to finish finite captured history')
+        finally:
+            os.close(parent)
+
+
+SEMANTIC = ('projection', 'transition', 'hold', 'control', 'assignment', 'counter', 'output')
+AUXILIARY = ('wake_missing', 'wake_extra', 'visit_notification_missing', 'visit_notification_extra', 'output_native', 'control_receipt')
+
+
+def _semantic(ns: dict, only: str | None = None) -> None:
+    for damage in ((only,) if only else SEMANTIC):
+        with ns['s5fixture'](admitted=False, recoveries=2) as f:
+            _batch(ns, f, 'audit-semantic-' + damage)
+            if damage in ('hold', 'control'):
+                ns['s5release'](f)
+                ns['s5hold'](f)
+                if damage == 'control':
+                    _control(ns, f, 'retry')
+            else:
+                _finish(ns, f)
+            with patch.object(pages, 'PAGE_ROWS', 1):
+                assert _replay_all(f, restart=True), 'healthy multi-page run was not replayed'
+            if damage == 'projection':
+                _damage(f.conn, 'workflow_seq_runs', 'UPDATE workflow_seq_runs SET recovery_count=recovery_count+1', ())
+            elif damage in ('transition', 'hold', 'control'):
+                event = f.conn.execute('SELECT id,event_bytes FROM workflow_seq_events ORDER BY sequence DESC LIMIT 1').fetchone()
+                body = json.loads(event[1])
+                if damage == 'transition':
+                    body['decision']['reason'] = 'undeclared_outcome'
+                elif damage == 'hold':
+                    body['cause'] = 'assignee_unavailable'
+                else:
+                    body['before_counters']['events'] += 1
+                raw = ns['s4bytes'](body)
+                _damage(f.conn, 'workflow_seq_events', 'UPDATE workflow_seq_events SET event_bytes=?,event_digest=? WHERE id=?',
+                    (raw, hashlib.sha256(raw).hexdigest(), event[0]))
+            elif damage == 'assignment':
+                _damage(f.conn, 'workflow_seq_assignments', 'UPDATE workflow_seq_assignments SET principal=? WHERE node_id=?',
+                        ('s3_alt', 'develop'))
+            elif damage == 'counter':
+                _damage(f.conn, 'workflow_seq_node_counters', 'DELETE FROM workflow_seq_node_counters WHERE node_id=?', ('develop',))
+            else:
+                _damage(f.conn, 'workflow_seq_outputs', 'UPDATE workflow_seq_outputs SET recipients_bytes=?', (ns['s4bytes'](dict(roles=['manager'])),))
+            try:
+                with patch.object(pages, 'PAGE_ROWS', 1):
+                    _replay_all(f, restart=True)
+            except pages.PageFailure:
+                pass
+            else:
+                raise AssertionError('semantic ' + damage + ' damage was accepted')
+            print('PASS audit semantic damage', damage, 'healthy keeper + multi-page rejection', flush=True)
+
+
+def _semantic_resume(ns: dict) -> None:
+    from runtime.workflows import sequential_logical_replay as replay
+    with ns['s4fixture'](events=16, recovery=True) as f:
+        # Six genuine transitions, including a revision and a held replacement.
+        for index, outcome in enumerate(('ready', 'revise', 'pause')):
+            visit = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
+            summary = json.loads(ns['s4bsummary'](outcome))
+            if index == 0:
+                summary['findings'] = ['private checkpoint finding']
+            ns['s4closed'](f, visit, summary=ns['s4bytes'](summary).decode(), terminal='success')
+            ns['s4baccept'](f, visit)
+        ns['s4apply'](f, ns['s4command'](f))
+        for _ in range(3):
+            visit = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
+            ns['s4closed'](f, visit, summary=ns['s4bsummary'](), terminal='success')
+            ns['s4baccept'](f, visit)
+        expected = f.conn.execute('SELECT event_count FROM workflow_seq_runs').fetchone()[0]
+        results = []
+        original = replay._generic_control_replay
+        for width, restart in ((16, False), (1, True), (2, True)):
+            calls = []
+            def observed(*args: object, **kwargs: object) -> dict:
+                result = original(*args, **kwargs)
+                calls.append((kwargs['complete'], len(kwargs['data']['workflow_seq_events']), result))
+                return result
+            with patch.object(pages, 'PAGE_ROWS', width), patch.object(replay, '_generic_control_replay', side_effect=observed):
+                try:
+                    _replay_all(f, restart=restart)
+                except pages.PageFailure as exc:
+                    raise AssertionError('healthy semantic replay failed width=' + str(width)) from exc
+            assert sum(size for _, size, _ in calls) == expected, 'replayed prefix or omitted page'
+            assert sum(complete for complete, _, _ in calls) == 1, 'partial page finalized'
+            assert calls[-1][0], 'last page never checked projections'
+            results.append(calls[-1][2])
+        assert results[0] == results[1] == results[2], 'restarted reducer differs from scratch'
+        # A changed dependency without a new event must also remain incomplete.
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            _, position, _ = _page(f, 'events')
+            _damage(f.conn, 'workflow_seq_visits', 'UPDATE workflow_seq_visits SET input_selection_digest=? WHERE ordinal=1', ('0' * 64,))
+            try:
+                _page(f, 'events', position)
+            except pages.PageFailure as exc:
+                assert exc.reason == 'incomplete_run_changed'
+            else:
+                raise AssertionError('changed closure was spliced into semantic replay')
+        print('PASS audit semantic restart equals scratch, exactly-once event reduction, final-only projection, closure change incomplete', flush=True)
+
+
+def _auxiliary(ns: dict, only: str | None = None) -> None:
+    for damage in ((only,) if only else AUXILIARY):
+        with ns['s5fixture'](admitted=False, recoveries=1) as f:
+            _batch(ns, f, 'audit-aux-' + damage)
+            if damage == 'control_receipt':
+                ns['s5release'](f)
+                ns['s5hold'](f)
+                _control(ns, f, 'retry')
+            else:
+                _finish(ns, f)
+            _replay_all(f)
+            if damage == 'wake_missing':
+                f.conn.execute('PRAGMA foreign_keys=OFF')
+                try:
+                    _damage(f.conn, 'workflow_seq_inbox', 'DELETE FROM workflow_seq_inbox', ())
+                finally:
+                    f.conn.execute('PRAGMA foreign_keys=ON')
+            elif damage == 'wake_extra':
+                row = f.conn.execute('SELECT * FROM workflow_seq_inbox').fetchone()
+                admitted = f.conn.execute("SELECT id FROM workflow_seq_events WHERE kind='admitted'").fetchone()[0]
+                f.conn.execute('INSERT INTO workflow_seq_inbox VALUES (?,?,?,?,?,?,?)',
+                    (row[0], 'extra-wake', row[2], row[3], admitted, row[5], row[6]))
+                f.conn.commit()
+            elif damage == 'visit_notification_missing':
+                _damage(f.conn, 'workflow_seq_outbox', "DELETE FROM workflow_seq_outbox WHERE kind='visit_queued'", ())
+            elif damage == 'visit_notification_extra':
+                row = f.conn.execute('SELECT * FROM workflow_seq_outbox').fetchone()
+                raw = ns['s4bytes'](dict(format='workflow-sequential-notification-storage@1', notification_id='extra-return',
+                    event_id=row[2], run_id=row[1], visit_id=None, task_id=f.source.id, kind='run_return'))
+                f.conn.execute('INSERT INTO workflow_seq_outbox VALUES (?,?,?,?,?,?,?,?)',
+                    ('extra-return', row[1], row[2], 'run_return', None, f.source.id, raw, hashlib.sha256(raw).hexdigest()))
+                f.conn.commit()
+            elif damage == 'output_native':
+                _damage(f.conn, 'workflow_seq_outputs', 'UPDATE workflow_seq_outputs SET task_id=?', (f.source.id,))
+            else:
+                raw = ns['s4bytes'](dict(format='workflow-sequential-control-receipt@2', run_id=f.ids.run_id,
+                    event_id='foreign', new_visit_id=None, new_task_id=None))
+                _damage(f.conn, 'workflow_seq_controls', 'UPDATE workflow_seq_controls SET receipt_bytes=?,receipt_digest=?',
+                        (raw, hashlib.sha256(raw).hexdigest()))
+            try:
+                _replay_all(f)
+            except pages.PageFailure:
+                pass
+            else:
+                raise AssertionError('auxiliary ' + damage + ' damage was accepted')
+            print('PASS audit auxiliary', damage, 'healthy keeper + rejection', flush=True)
 
 
 def _pending(ns: dict) -> None:
@@ -306,6 +474,10 @@ def _unavailable(ns: dict) -> None:
 
 
 async def audit_cases(ns: dict, case: str) -> None:
+    for prefix, names, check in (('audit_semantic_', SEMANTIC, _semantic), ('audit_auxiliary_', AUXILIARY, _auxiliary)):
+        if case.startswith(prefix) and case[len(prefix):] in names:
+            check(ns, case[len(prefix):])
+            return
     selected = CASES if case == 'audit' else (case.removeprefix('audit_'),)
     for name in selected:
         if name == 'cadence':

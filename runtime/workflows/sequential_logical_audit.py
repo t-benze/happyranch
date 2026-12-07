@@ -1,8 +1,7 @@
 """Bounded, read-only logical observations. No certificate or write authority.
 
-Positions contain only keys, digests and counters. Event-chain continuation is
-incremental; it never invokes the complete replay against a partial history.
-Semantic transition replay is a separately reported, unfinished audit domain.
+Positions contain only keys, digests, counters and closed enum tags. Semantic
+replay shares the complete reader's reducer and final projection predicates.
 """
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ RUN_SLOTS = 4
 ROW_DOMAINS = ('runs', 'visits', 'evidence', 'outputs', 'outbox',
                'assignments', 'controls', 'node_counters', 'inbox', 'pending')
 DOMAINS = ('events', *ROW_DOMAINS)
-REMAINING = ('semantic_projection_replay', 'receipt_consumed_sets',
+REMAINING = ('receipt_consumed_sets',
              'settings_continuity', 'ownership_native', 'foreign_families',
              'source_memberships_deliveries')
 
@@ -170,6 +169,10 @@ def _events(conn: sqlite3.Connection, metadata: dict, position: dict,
     else:
         position = deepcopy(job['position'])
         mark = deepcopy(job['mark'])
+    if mark['sequence'] and 'replay' not in mark:
+        # A 4a chain-only checkpoint has no semantic coverage to inherit.
+        mark.update(sequence=0, digest='0' * 64)
+        job['mark'] = deepcopy(mark)
     try:
         run_rows = list(_selected_rows(conn, 'workflow_seq_runs', metadata['workflow_seq_runs'],
             budget, columns=tuple(row[1] for row in metadata['workflow_seq_runs']),
@@ -200,7 +203,13 @@ def _events(conn: sqlite3.Connection, metadata: dict, position: dict,
         if mark['sequence'] == mark['high']:
             _require(rows and rows[-1]['id'] == run['last_event_id']
                 and run['cas'] == mark['high'] - 1, 'audit_event_projection')
-        else:
+        from runtime.workflows.sequential_logical_replay import replay_page
+        try:
+            mark = replay_page(conn, metadata, run, rows, mark, budget,
+                               complete=mark['sequence'] == mark['high'])
+        except PageFailure as exc:
+            raise PageFailure(job, exc.reason) from None
+        if mark['sequence'] != mark['high']:
             position['marks'].append(mark)
         if position['after'] == position['high'] and not position['marks']:
             position = initial_position('events')
