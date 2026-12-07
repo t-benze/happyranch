@@ -199,6 +199,8 @@ def compact_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     result['http_route_label_count'] = snapshot.get('http_route_label_count', len(http) - int('__all__' in http))
     result['http'] = {'__all__': http['__all__']} if '__all__' in http else {}
     host = result['host_sessions'] = dict(snapshot.get('host_sessions', {}))
+    # Stability notices are process-local live diagnostics, never history.
+    host.pop('stability_notices', None)
     for name, omitted in (('receipts', ('recent', 'next_cursor')),
                           ('residue', ('survivors',)), ('backend', ('evidence',))):
         host[name] = {key: value for key, value in host.get(name, {}).items() if key not in omitted}

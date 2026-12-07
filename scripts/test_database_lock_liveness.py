@@ -707,6 +707,267 @@ class PublicationDeadlockTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(queue._queue.get_nowait(), ('synthetic', 'TASK-2033', None))
 
 
+class RuntimeHealthTests(unittest.IsolatedAsyncioTestCase):
+    """Observable notices/logs through real cached admission owners; no daemon."""
+
+    def state(self) -> Any:
+        from runtime.config import Settings
+        from runtime.daemon.state import DaemonState
+        from runtime.orchestrator.host_supervisor import build_default_host_supervisor
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        from runtime.runtime import RuntimeDir
+        scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = DaemonState(runtime=RuntimeDir.init(scratch / 'runtime'), settings=Settings())
+        self.addCleanup(state.metrics_store.close)
+        self.addCleanup(state.direct_connect_authority_store.close)
+        state.host_supervisor = build_default_host_supervisor(backend=PassthroughBackend())
+        return state
+
+    async def test_admission_episode_notice_warning_clear_and_no_database(self) -> None:
+        from runtime.daemon import runtime_health as health
+        from runtime.daemon.host_session_store import compose_host_sessions_block
+        class ForbiddenDatabase:
+            def __getattribute__(self, name: str) -> Any:
+                raise AssertionError('alert accessed database: ' + name)
+        state = self.state()
+        state.orgs['synthetic'] = SimpleNamespace(_runner_admission_closed=True, db=ForbiddenDatabase())
+        residue = state.host_supervisor._residue
+        generation = residue.note_measurement_failure('synthetic_block', cause_id='record-synthetic')
+        secondary = residue.note_measurement_failure('synthetic_secondary', cause_id='record-secondary')
+        clock = [0.0]
+        with patch.object(health, 'time', SimpleNamespace(monotonic=lambda: clock[0])), \
+                self.assertLogs(health.logger, level='INFO') as logs:
+            monitor = health.RuntimeHealthMonitor()
+            monitor.bind(state)
+            monitor.sample()
+            clock[0] = 59.9
+            monitor.sample()
+            self.assertNotIn('host_admission', monitor.snapshot()['by_kind'])
+            clock[0] = 60.1
+            monitor.sample()
+            monitor.sample()
+            view = monitor.snapshot()
+            self.assertEqual(view['by_kind'].get('host_admission', 0), 1)
+            self.assertEqual(view['by_kind'].get('org_admission', 0), 1)
+            host = next(n for n in view['notices'] if n['kind'] == 'host_admission')
+            self.assertEqual(host['record_id'], 'record-synthetic')
+            self.assertEqual(host['cause'], 'synthetic_block')
+            self.assertEqual(host['reason'], 'synthetic_secondary')
+            # Existing public surface carries no org/record/reason or stacks.
+            public = compose_host_sessions_block(state, public=True)['stability_notices']
+            self.assertEqual(public['by_kind']['host_admission'], 1)
+            self.assertNotIn('record-synthetic', str(public))
+            # A busy observation is UNKNOWN; never a false recovery.
+            held, release = threading.Event(), threading.Event()
+            def busy() -> None:
+                with residue._lock:
+                    held.set()
+                    release.wait(2)
+            worker = threading.Thread(target=busy)
+            worker.start()
+            try:
+                self.assertTrue(held.wait(1))
+                monitor.sample()
+                self.assertEqual(monitor.snapshot()['by_kind']['host_admission'], 1)
+                clock[0] += 60.1
+                monitor.sample()
+                self.assertEqual(monitor.snapshot()['by_kind']['observation_unavailable'], 1)
+            finally:
+                release.set()
+                worker.join(1)
+            residue.handle_successful_reprobe(cause_id='record-synthetic', generation=generation)
+            residue.handle_successful_reprobe(cause_id='record-secondary', generation=secondary)
+            state.orgs['synthetic']._runner_admission_closed = False
+            monitor.serving()
+            monitor.sample()
+            monitor.sample()
+            self.assertEqual(monitor.snapshot()['active_count'], 0)
+            # A later episode warns again, without repeats within either one.
+            residue.note_measurement_failure('synthetic_again', cause_id='record-next')
+            monitor.sample()
+            clock[0] += 60.1
+            monitor.sample()
+            warnings = [r for r in logs.records if r.levelno == logging.WARNING]
+            self.assertEqual(sum('episode=host_admission:' in r.getMessage() for r in warnings), 2)
+            self.assertEqual(sum('episode=org_admission:' in r.getMessage() for r in warnings), 1)
+            self.assertTrue(any('cleared episode=host_admission:' in r.getMessage() for r in logs.records))
+            self.assertTrue(any('cleared episode=org_admission:' in r.getMessage() for r in logs.records))
+
+    async def test_live_notices_excluded_from_metrics_persistence(self) -> None:
+        import json
+        from datetime import datetime, timezone
+        import httpx
+        from fastapi import FastAPI
+        from runtime.daemon import metrics_history, metrics_store, runtime_health as health
+        from runtime.daemon.routes.health import router as health_router
+        from runtime.daemon.routes.metrics import router as metrics_router
+
+        state = self.state()
+        cause = 'synthetic-held-cause-' + 'x' * 179  # Exactly 200 characters.
+        state.broken_orgs = {f'org-{i:036d}': cause for i in range(64)}
+        clock = [0.0]
+        monitor = health.RuntimeHealthMonitor(boot_origin=0)
+        monitor.bind(state)
+        with patch.object(health, 'time', SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(health.logger, 'warning'):
+            monitor.sample()
+            clock[0] = 60.1
+            monitor.serving()
+            monitor.sample()
+
+        app = FastAPI()
+        app.state.daemon = state
+        app.include_router(health_router, prefix='/api/v1')
+        app.include_router(metrics_router, prefix='/api/v1')
+        with patch('runtime.daemon.paths.read_token', return_value='synthetic-health-token'):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                        base_url='http://synthetic') as client:
+                response = await client.get('/api/v1/health')
+                self.assertEqual(response.status_code, 200)
+                public = response.json()['host_sessions']['stability_notices']
+                self.assertEqual(public['by_kind']['org_admission'], 64)
+                self.assertNotIn(cause, response.text)
+                self.assertNotIn('notices', public)
+                self.assertEqual((await client.get('/api/v1/metrics')).status_code, 401)
+                response = await client.get('/api/v1/metrics',
+                    headers={'Authorization': 'Bearer synthetic-health-token'})
+                self.assertEqual(response.status_code, 200)
+                live = response.json()['host_sessions']['stability_notices']
+                self.assertEqual(live['by_kind']['org_admission'], 64)
+                self.assertEqual(live['active_count'], public['active_count'])
+                self.assertEqual(len(live['notices']), 64)
+                self.assertTrue(any(n.get('cause') == cause for n in live['notices']))
+
+        # Exercise the actual scheduler/startup writer and its real SQLite store.
+        state._metrics_serving = True
+        state._last_metrics_snapshot_at = float('-inf')
+        now = datetime.now(timezone.utc)
+        with patch.object(state.metrics_store, 'append_snapshot',
+                          wraps=state.metrics_store.append_snapshot) as append:
+            metrics_store.maybe_persist_metrics_snapshot(state, now)
+        self.assertFalse(state.metrics_registry.persist_failed)
+        self.assertEqual(state.metrics_store.row_count(), 1)
+        original = append.call_args.args[1]
+        self.assertEqual(original['host_sessions']['stability_notices']['by_kind']['org_admission'], 64)
+        live_bytes = len(json.dumps(original, separators=(',', ':')).encode())
+        self.assertGreater(live_bytes, metrics_history.MAX_SNAPSHOT_BYTES)
+        saved = state.metrics_store.query(limit=1)[0]['snapshot_json']
+        self.assertNotIn('stability_notices', json.loads(saved)['host_sessions'])
+        self.assertNotIn('stability_notices', saved)
+        self.assertNotIn(cause, saved)
+        self.assertLessEqual(len(saved.encode()), 16384)
+        # Removing only the new live field must yield byte-identical history.
+        baseline = dict(original, host_sessions=dict(original['host_sessions']))
+        baseline['host_sessions'].pop('stability_notices')
+        state.metrics_store.append_snapshot(now.isoformat(), baseline)
+        rows = state.metrics_store.query(limit=2)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row['snapshot_json'] == saved for row in rows))
+        self.assertEqual(monitor.snapshot()['by_kind']['org_admission'], 64)
+        print(f'64 held orgs: live={live_bytes} bytes, persisted={len(saved.encode())} bytes; '
+              'notice-free baseline byte-identical')
+
+    async def test_boot_notice_conditions_and_healthy_resolution(self) -> None:
+        from runtime.daemon import runtime_health as health
+        for condition in ('held', 'attachment', 'host', 'incomplete', 'slow', 'healthy'):
+            with self.subTest(condition=condition):
+                clock = [0.0]
+                state = self.state()
+                with patch.object(health, 'time', SimpleNamespace(monotonic=lambda: clock[0])), \
+                        patch.object(health.logger, 'warning') as warning, \
+                        patch.object(health.logger, 'info') as info:
+                    monitor = health.RuntimeHealthMonitor()
+                    if condition != 'incomplete':
+                        monitor.bind(state)
+                    if condition == 'held':
+                        state.broken_orgs['synthetic'] = 'org_database_busy'
+                        monitor.serving()
+                    elif condition == 'attachment':
+                        state._attachment_swap_failed = True
+                        monitor.serving()
+                    elif condition == 'host':
+                        generation = state.host_supervisor._residue.note_measurement_failure('synthetic_block')
+                        monitor.serving()
+                    elif condition == 'healthy':
+                        monitor.serving()
+                    monitor.sample()
+                    self.assertEqual('boot' in monitor.snapshot()['by_kind'], condition in ('held', 'attachment'))
+                    clock[0] = 60.1
+                    if condition == 'slow':
+                        monitor.serving()
+                    monitor.sample()
+                    monitor.sample()
+                    if condition == 'healthy':
+                        warning.assert_not_called()
+                    else:
+                        self.assertTrue(any('episode=%s' in str(c.args[0]) and c.args[1] == 'boot'
+                                            for c in warning.call_args_list))
+                    state.broken_orgs.clear()
+                    state._attachment_swap_failed = False
+                    if condition == 'host':
+                        state.host_supervisor._residue.handle_successful_reprobe(cause_id='legacy', generation=generation)
+                    if condition == 'incomplete':
+                        monitor.bind(state)
+                        monitor.serving()
+                    monitor.sample()
+                    monitor.sample()
+                    self.assertNotIn('boot', monitor.snapshot()['by_kind'])
+                    if condition != 'healthy':
+                        self.assertTrue(any(c.args[1] == 'boot' for c in info.call_args_list))
+                        self.assertIn('boot', monitor.snapshot(public=True)['last_resolved'])
+
+    async def test_watchdog_detects_real_loop_freeze_without_database_lock(self) -> None:
+        from runtime.daemon import runtime_health as health
+        state = self.state()
+        monitor = health.RuntimeHealthMonitor()
+        monitor.bind(state)
+        alert, release = threading.Event(), threading.Event()
+        records, notices, threads = [], [], []
+        class Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if 'episode=loop_freeze' in record.getMessage():
+                    records.append(record)
+                    notices.append(monitor.snapshot(public=True))
+                    threads.append(threading.current_thread().name)
+                    if record.levelno == logging.WARNING:
+                        alert.set()
+                        release.set()
+        handler = Capture()
+        health.logger.addHandler(handler)
+        old_level = health.logger.level
+        health.logger.setLevel(logging.INFO)
+        try:
+            with patch.object(health, 'FREEZE_SECONDS', .04), \
+                    patch.object(health, 'HEARTBEAT_SECONDS', .005), \
+                    patch.object(health, 'POLL_SECONDS', .005):
+                monitor.watch_loop(asyncio.get_running_loop())
+                monitor.serving()
+                monitor.start()
+                def synthetic_loop_freeze() -> str:
+                    private_local = 'synthetic-private-local-SQL-parameter'
+                    release.wait(2)  # Real blocked loop, independent watchdog.
+                    return private_local
+                synthetic_loop_freeze()
+                self.assertTrue(alert.is_set(), 'watchdog waited for frozen loop to resume')
+                self.assertEqual(notices[0]['by_kind'].get('loop_freeze', 0), 1)
+                deadline = asyncio.get_running_loop().time() + 1
+                while len(records) < 2 and asyncio.get_running_loop().time() < deadline:
+                    await asyncio.sleep(.005)
+                self.assertEqual([r.levelno for r in records], [logging.WARNING, logging.INFO])
+                self.assertNotIn('loop_freeze', monitor.snapshot()['by_kind'])
+                self.assertIn('loop_freeze', monitor.snapshot(public=True)['last_resolved'])
+                self.assertIn('synthetic_loop_freeze', records[0].getMessage())
+                self.assertNotIn('synthetic-private-local', records[0].getMessage())
+                self.assertEqual(threads, ['runtime-health-watchdog'] * 2)
+        finally:
+            monitor.stop()
+            if monitor._thread is not None:
+                monitor._thread.join(1)
+                self.assertFalse(monitor._thread.is_alive())
+            health.logger.removeHandler(handler)
+            health.logger.setLevel(old_level)
+
+
 class LockDiagnosticsTests(unittest.TestCase):
     def test_watchdog_reports_holder_and_waiter_during_hold(self) -> None:
         for context in ('raw', 'read', 'schema', 'synchronized'):
