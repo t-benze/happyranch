@@ -196,6 +196,8 @@ def main() -> int:
     parser.add_argument("--python", required=True, help="absolute supported interpreter")
     parser.add_argument("--artifacts", type=Path, required=True)
     parser.add_argument("--exercise", choices=["baseline", "cancellation"], default="baseline")
+    parser.add_argument("--upgrade-ref", default=os.environ.get("E2E_UPGRADE_REF"),
+                        help="older upgrade source commit/tag; default reachable release or main at least 24h older")
     parser.add_argument("--handoff", type=Path, help="private launcher diagnostic handoff")
     args = parser.parse_args()
     source = Path(__file__).resolve().parents[1]
@@ -315,6 +317,9 @@ def main() -> int:
         if download_store is not None:
             copy_npm_downloads(npm_cache / "_cacache", download_store, action_end)
         command("web-build", [npm, "run", "build"], env, source / "web")
+        if args.exercise == "baseline":
+            from upgrade import prepare
+            row["upgrade"] = prepare(source, root, args.python, env, command, args.upgrade_ref)
         setup_done = True
         command("scenarios", [python, "-I", str(source / "e2e/controller.py"), "--root", str(root), "--source", str(source), "--sha", row["source_sha"], "--exercise", args.exercise], env)
     except BaseException as exc:  # noqa: BLE001 - finalize reports and owned cleanup on interruption
