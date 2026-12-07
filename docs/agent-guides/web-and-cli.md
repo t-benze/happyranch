@@ -6514,6 +6514,32 @@ The reusable creation adapter is `runtime/task_attribute_admission.py`; its
 caller-owned writer contract is recorded in the PR3 spec. Internal knowledge
 distillation retains its prior binding transaction and legacy provenance.
 
+## Health entry point — System health panel (THR-408 seq65/seq68)
+
+Health is daemon-wide, so it is not an org sidebar item. The AppShell passes a
+global "System health" / "系统运行状况" button into the AppBar
+(`globalControls`, before language and theme; prototypes and stories render
+the AppBar without it). It opens `features/health/HealthPanel.tsx`, a
+near-full-screen Radix dialog (inset 24px from `md`, full screen below) whose
+header holds the title, the scope line "Shared across organisations on this
+daemon" / "本守护进程上的所有组织共享", the live chip and the close control;
+the Health view scrolls below it inside its own localized error boundary.
+
+Routing uses the react-router background-location pattern
+(`features/health/healthPanelRoute.ts`): the button pushes `/orgs/:slug/health`
+with `history.state.healthBackground`; `AppRoutes` renders the main tree at
+that background (the page underneath stays mounted with its scroll and drafts)
+and a second tree renders the panel. Back, Esc, the close control or an overlay
+click close it and return focus to the button. A direct load has no saved
+background and shows the panel over the org Home; closing replaces the Health
+entry with Home. Health's own `?evidence=` replace-navigation carries
+`location.state` so the background survives. The button's attention dot uses
+`liveWarnings` (the panel's snapshot-derived warnings) from the existing
+`useMetrics` read: its observer polls at 15s only while the panel is closed
+(`useMetrics({ poll: false })` while open), so a tab keeps one 15s `/metrics`
+poll. The dot is never colour alone: the accessible name becomes
+"System health — needs attention" / "系统运行状况 — 需要关注".
+
 ## Health cleanup notice (#1944 C12)
 
 The Health page consumes optional `host_sessions.residue.cleanup_recovery` from

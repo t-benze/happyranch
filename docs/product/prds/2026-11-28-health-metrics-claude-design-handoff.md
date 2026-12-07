@@ -8,6 +8,14 @@
 > seq62, investigation-link requirements apply to links that remain. See the
 > [PRD amendment](2026-11-28-health-metrics-reliability-prd.md#2026-12-03-decision-amendment--thr-408-seq58--seq62).
 
+> **Entry point, 2026-12-07 (Founder THR-408 seq65/seq68):** Health is no
+> longer an org sidebar item. A global top-right "System health" button opens
+> it as a near-full-screen panel over the current page (full screen on phones)
+> while keeping the `/orgs/:slug/health` URL; Back/Esc/close return to the page
+> underneath. The panel header carries the scope line "Shared across
+> organisations on this daemon". See the
+> [PRD entry-point amendment](2026-11-28-health-metrics-reliability-prd.md#2026-12-07-entry-point-amendment--thr-408-seq65--seq68).
+
 | Field | Value |
 | --- | --- |
 | Status | draft, synchronized to PRD v1.1; final Founder sign-off/build approval pending |

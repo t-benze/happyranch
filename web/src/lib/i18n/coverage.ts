@@ -244,7 +244,7 @@ export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
     namespace: 'health',
     routeTokens: ['health'],
     status: 'translated',
-    surfaces: ['HealthPage'],
+    surfaces: ['HealthPage', 'HealthPanel', 'SystemHealthButton'],
   },
   {
     namespace: 'usage',

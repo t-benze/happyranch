@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useMemo, type ReactNode } from 'react';
 import {
   Navigate,
   Outlet,
@@ -36,7 +36,9 @@ import { KbPage } from '@/features/kb/KbPage';
 import { TasksPage } from '@/features/tasks/TasksPage';
 import { TaskDetailPage } from '@/features/tasks/TaskDetailPage';
 import { UsagePage } from '@/features/usage/UsagePage';
-import { HealthPage } from '@/features/health/HealthPage';
+import { HealthPanel } from '@/features/health/HealthPanel';
+import { SystemHealthButton } from '@/features/health/SystemHealthButton';
+import { HealthPanelContext, resolveHealthBackground } from '@/features/health/healthPanelRoute';
 import { OnboardingPage } from '@/features/onboarding/OnboardingPage';
 import { DreamsPage } from '@/features/dreams/DreamsPage';
 import { OverviewPage as WorkHoursOverviewPage } from '@/features/work-hours-config/OverviewPage';
@@ -141,7 +143,7 @@ function AppShell(): JSX.Element {
           into the AppBar through TopbarStatus / TopbarActions. */}
       <TopbarSlotsProvider>
         <div className="flex min-w-0 flex-1 flex-col">
-          <AppBar />
+          <AppBar globalControls={<SystemHealthButton />} />
           {/* THR-387 S5-W1: non-blocking busy/throttled/not-sent/unknown notice. */}
           <NativeNotice />
           <main id={MAIN_CONTENT_ID} tabIndex={-1} className="flex-1 overflow-hidden focus:outline-none">
@@ -171,6 +173,15 @@ function KeyedByParams({ children }: { children: ReactNode }): JSX.Element {
 }
 
 export function AppRoutes(): JSX.Element {
+  // THR-408 seq65/seq68: Health is a panel over the current page with its own
+  // URL ("background location"; see features/health/healthPanelRoute.ts). On
+  // a Health URL the main tree keeps rendering the page underneath (so it
+  // stays mounted with its scroll and drafts) and a second tree renders the
+  // panel. A direct load puts the panel over the org Home.
+  const location = useLocation();
+  const health = resolveHealthBackground(location);
+  const healthOpen = health !== null;
+  const healthPanel = useMemo(() => ({ open: healthOpen }), [healthOpen]);
   // THR-387 S6-W1: in the desktop app, Main Settings routes open the one
   // Settings dialog at that page; browser mode keeps the full-page routes.
   const desktop = isDesktopShell();
@@ -183,7 +194,8 @@ export function AppRoutes(): JSX.Element {
       renderSettingsBody={(slot) => <SettingsDialogBody {...slot} />}
       renderConnectionBody={(slot) => <ConnectionDialogBody {...slot} />}
     >
-      <Routes>
+      <HealthPanelContext.Provider value={healthPanel}>
+      <Routes location={health?.background ?? location}>
         {/* Prototype routes mount OUTSIDE AppShell so the shell primitives inside
             `PrototypesLayout` run under `<PrototypeProvider>`'s QueryClient
             and OrgSlugContext — keeping mock-only behaviour fully isolated
@@ -227,7 +239,6 @@ export function AppRoutes(): JSX.Element {
             <Route path="agents/:agent_name/team-escalation-policy" element={<TeamEscalationPolicyPage />} />
             <Route path="jobs" element={<JobsPage />} />
             <Route path="jobs/:job_id" element={<JobDetailPage />} />
-            <Route path="health" element={<HealthPage />} />
             <Route path="usage" element={<UsagePage />} />
             {/* THR-061 seq79: Spend renamed to Usage. Keep the old /spend
                 bookmark (and the dashboard deep-link) working via redirect. */}
@@ -258,6 +269,14 @@ export function AppRoutes(): JSX.Element {
           <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
+      {health && (
+        <Routes>
+          <Route path="/orgs/:slug" element={<OrgLayout />}>
+            <Route path="health" element={<HealthPanel />} />
+          </Route>
+        </Routes>
+      )}
+      </HealthPanelContext.Provider>
     </DesktopDialogsProvider>
     </OwnerGateProvider>
   );

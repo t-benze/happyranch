@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import {
-  Activity,
   Book,
   Check,
   ChartLine,
@@ -46,8 +45,10 @@ import { features } from '@/config/features';
  *  - Top: context header (wordmark + org context line + caret) doubling as the
  *    org switcher — restyled from the native footer `<select>` (BUG-01/08).
  *  - Primary navigation: one flat, usage-ordered list of Home, Threads, Tasks,
- *    Jobs, Todos, Agents, Work Hours, Skills, Knowledge, Audit,
- *    Dreams, Usage, and Health.
+ *    Workflows, Jobs, Todos, Agents, Work Hours, Skills, Knowledge, Audit,
+ *    Dreams, and Usage. Health is daemon-wide, so it is not an org item: it
+ *    opens from the AppBar's global "System health" button as a panel
+ *    (THR-408 seq65/seq68).
  *  - Footer: Settings is permanently pinned above the static avatar + identity
  *    account row (BUG-07), separated from the primary list by the footer divider.
  *
@@ -238,9 +239,6 @@ export function Sidebar(): JSX.Element {
         </SidebarNavItem>
         <SidebarNavItem {...sidebarLink('usage', true)} icon={ChartLine}>
           {t('shell.nav.usage')}
-        </SidebarNavItem>
-        <SidebarNavItem {...sidebarLink('health', true)} icon={Activity}>
-          {t('shell.nav.health')}
         </SidebarNavItem>
       </nav>
 
