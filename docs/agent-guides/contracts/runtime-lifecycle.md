@@ -1757,7 +1757,10 @@ check and carrier discovery. Unfinished displaced carriers still refuse; finishe
 families come only from the native descendant walk, and finished displaced
 carriers remain logical-audit findings. Source-root cascade and terminal-source
 fence cost grows with their selected native subtree, including finished families;
-the source expansion itself does not read finished history. The original-batch
+on the recognized pending layout the source expansion itself does not read
+finished history. Layouts without that suffix retain the original all-source
+expansion and its refusals, including a finished displaced carrier; exact
+whole-layout recognition selects the path without installing or repairing storage. The original-batch
 callback validator, fence-before-stamp order and owner custody are unchanged.
 Every original identity, terminal status, cancellation stamp,
 journal, fingerprint, receipt, close and release predicate still applies.

@@ -288,7 +288,11 @@ per run; a later refusal does not undo an earlier committed finish.
 Pure engine-2 family cancellation selects downward paths and the complete run
 families they reach. Selecting a visit includes its carrier and all its visits,
 but leaves the shared source and sibling runs unstamped. Selecting the wait-set
-source includes all its original batches. Point-stop and terminal-path refusals
+source includes all its original batches. Its extra source discovery uses only
+unfinished runs on the recognized pending layout. Without that suffix, the
+original all-source expansion and its refusals remain, including a finished
+carrier displaced outside its source subtree. The choice uses exact layout
+recognition and never installs or repairs storage. Point-stop and terminal-path refusals
 are retained. Selected full native rows and indexed original-owner lookups feed
 capture; native callback metadata on selected tasks still validates, including
 older source results. These selected tasks use
