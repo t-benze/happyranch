@@ -414,6 +414,9 @@ and closes after that single reply; the existing E05 turn sequences are retained
 The reply is checked through both the public API and an independent read-only
 SQL query. Cleanup failure fails the case. Existing action/scenario/hard clocks
 remain unchanged; this addition does not claim budget fit until executed.
+The controller launches the upgrade script with Python's `-I` isolation; the
+script explicitly adds its own directory for sibling harness imports, as the
+controller does.
 
 The TASK-20850 local driver follows TASK-14936's uncommitted isolated-setup
 precedent above, with `local-evidence` / `local` / attempt1 metadata. It never
