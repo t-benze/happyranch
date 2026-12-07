@@ -155,6 +155,8 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_retry', 'selection_batches', 'selection_descendant',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
+    'targeted_discovery_parity', 'targeted_discovery_mislinked', 'targeted_discovery_cost',
+    'targeted_discovery_cost_one', 'targeted_discovery_cost_two',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic',
     'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger')
 s6b_case = None
@@ -6307,7 +6309,14 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
     for case in (S6B_CASES if s6b_case or not sys.argv[1:] else ()):
         if s6b_case not in (None, 'all', case):
             continue
-        if case == 'targeted_restart':
+        if case.startswith('targeted_discovery_'):
+            from scripts.workflow_cancel_discovery_cases import parity_cases, mislinked_cases, cost_cases
+            if case in ('targeted_discovery_cost_one', 'targeted_discovery_cost_two'):
+                cost_cases(globals(), unfinished_counts=(1 if case.endswith('_one') else 2,))
+            else:
+                {'parity': parity_cases, 'mislinked': mislinked_cases, 'cost': cost_cases}[
+                    case.removeprefix('targeted_discovery_')](globals())
+        elif case == 'targeted_restart':
             from runtime.workflows.sequential_settlement import settle_closed_visits
             with s6fixture() as f:
                 s6badditional(f)

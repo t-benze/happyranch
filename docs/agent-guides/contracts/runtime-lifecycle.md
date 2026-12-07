@@ -1751,7 +1751,15 @@ run, visit or source binding, and real ancestry to the root. Cycle, missing-pare
 and cross-root checks remain, with no 512-task family or ancestry limit on this
 path. The shared selection helpers run on the caller's original meter and
 deadline under the pinned savepoint, query-only, total-change and schema-cookie
-protections. Every original identity, terminal status, cancellation stamp,
+protections. Expanded wait-set sources reuse the indexed 32-key unfinished page
+(with a 33rd lookahead) on that same meter and keep their membership identity
+check and carrier discovery. Unfinished displaced carriers still refuse; finished
+families come only from the native descendant walk, and finished displaced
+carriers remain logical-audit findings. Source-root cascade and terminal-source
+fence cost grows with their selected native subtree, including finished families;
+the source expansion itself does not read finished history. The original-batch
+callback validator, fence-before-stamp order and owner custody are unchanged.
+Every original identity, terminal status, cancellation stamp,
 journal, fingerprint, receipt, close and release predicate still applies.
 The captured request retains its compatibility choice through owner observation:
 an engine-1 or retained member that selected the complete reader keeps that

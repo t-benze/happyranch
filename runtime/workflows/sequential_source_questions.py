@@ -91,8 +91,8 @@ def has_unfinished(conn: sqlite3.Connection, source: str, budget: _ReadBudget) -
     return bool(row[0])
 
 
-def unfinished_page(conn: sqlite3.Connection, source: str, wait_id: str,
-                    budget: _ReadBudget, *, after: int = 0) -> tuple[list[dict], int | None]:
+def unfinished_keys(conn: sqlite3.Connection, source: str, budget: _ReadBudget, *,
+                    after: int = 0) -> tuple[tuple[str, ...], int | None]:
     """Page before membership authentication, on the source index's rowid tail.
 
     Rowid is the immutable insertion order, not run-id order. The existing
@@ -111,9 +111,16 @@ def unfinished_page(conn: sqlite3.Connection, source: str, wait_id: str,
         budget.reserve(512 + 4 * len(row[1].encode('utf8')))
         keys.append(tuple(row))
     ids = tuple(key for _, key in keys[:32])
+    return ids, keys[31][0] if len(keys) > 32 else None
+
+
+def unfinished_page(conn: sqlite3.Connection, source: str, wait_id: str,
+                    budget: _ReadBudget, *, after: int = 0) -> tuple[list[dict], int | None]:
+    """Authenticate one existing unfinished-key page for source delivery."""
+    ids, continuation = unfinished_keys(conn, source, budget, after=after)
     selected = member_runs(conn, source, wait_id, ids, budget)
     _require(ids == tuple(run['id'] for run in selected), 'initiator_membership_conflict')
-    return selected, keys[31][0] if len(keys) > 32 else None
+    return selected, continuation
 
 
 def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,

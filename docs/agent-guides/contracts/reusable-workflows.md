@@ -3153,9 +3153,18 @@ and compatibility users of the mixed writer certificate retain their existing
 
 Pure engine-2 family cancellation now selects downward paths, expands each
 reached run to its carrier and every visit, and continues below those members.
-A selected wait-set source includes every original batch; a source read only
-for a selected visit's identity does not join the stamp set or select its sibling
-runs. Point-stop and terminal-path refusals are unchanged. Selected full native
+A selected wait-set source includes native descendant families across original
+batches. Its extra source expansion pages only running/held runs through
+`workflow_seq_unfinished_source`, on the same planning meter, and retains the
+membership identity and carrier discovery checks. An unfinished run whose carrier
+is displaced outside the source subtree still refuses with native ownership
+conflict. Finished families are reached only through native descendants: a
+finished displaced carrier is outside this cancel and remains a report-only
+logical-audit finding. Source-root cascade and terminal-source fencing cost the
+selected subtree, including its finished families; only the extra source
+expansion stays flat as finished history grows. A source read only for a selected
+visit's identity does not join the stamp set or select its sibling runs.
+Point-stop and terminal-path refusals are unchanged. Selected full native
 rows are compared, and each stamp checks the status read and affected row count.
 An immediate fence's existing carrier stamp is authenticated before the request
 stamp. Planning pins a savepoint, query_only, total_changes and both schema

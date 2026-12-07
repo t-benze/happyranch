@@ -1,0 +1,196 @@
+"""D41 cancellation cases in the existing private S6b schema venue."""
+from __future__ import annotations
+
+import asyncio
+from contextlib import ExitStack
+import json
+from unittest.mock import patch
+
+from runtime.workflows import sequential_cancel_selection as selection
+from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+
+
+def _select(f, target, cascade):
+    before = f.conn.serialize()
+    f.conn.execute('BEGIN IMMEDIATE')
+    budget = _ReadBudget()
+    try:
+        with _sql_budget(f.conn, budget), selection.planning_scope(f.conn, budget):
+            value = selection.select_cancel(f.conn, org_slug='scratch', task_id=target,
+                cascade=cascade, budget=budget)
+        return value
+    finally:
+        f.conn.rollback()
+        assert f.conn.serialize() == before, 'selection changed database bytes'
+
+
+def parity_cases(ns):
+    """Literal selected families/exclusions, including source terminal paths."""
+    from runtime.workflows.sequential_cancel_owners import CancelOwners, capture_member_cancel
+    for operation in ('point', 'cascade', 'source_fence', 'member'):
+        with ns['s6fixture']() as f:
+            ns['s6ordinary'](f, task_id='discovery-outside', status='completed', sid=None)
+            if operation == 'source_fence':
+                f.conn.execute("UPDATE tasks SET status='failed',block_kind=NULL WHERE id=?", (f.source.id,))
+                f.conn.commit()
+            target = f.batch_ids[1]
+            if operation == 'member':
+                before = f.conn.serialize()
+                capture = f.org.workflow_authority.capture_admission()
+                with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures, \
+                        patch.object(CancelOwners, 'capture', wraps=CancelOwners.capture) as captured:
+                    capture_member_cancel(f.org, conn, target.run_id, captures)
+                    assert set(captured.call_args.args[2]) == {target.carrier_task_id, target.visit_task_id}
+                assert f.conn.serialize() == before, 'member capture changed database bytes'
+            else:
+                source = operation != 'point'
+                value = _select(f, f.source.id if source else target.visit_task_id, source)
+                expected = ({f.source.id} | {key for ids in f.batch_ids for key in
+                    (ids.carrier_task_id, ids.visit_task_id)}) if source else {target.carrier_task_id, target.visit_task_id}
+                assert set(value.tasks) == expected, (operation, set(value.tasks), expected)
+                assert set(value.runs) == ({ids.run_id for ids in f.batch_ids} if source else {target.run_id})
+                assert 'discovery-outside' not in value.tasks and 's5-parent' not in value.tasks
+            print('PASS D41 parity ' + operation + ' literal selected families/exclusions and byte-identical planning', flush=True)
+
+
+def mislinked_cases(ns):
+    """Unfinished displaced carrier refuses; finished displaced carrier excluded."""
+    from fastapi import HTTPException
+    from runtime.daemon.routes.tasks import cancel_task, CancelBody
+    for finished in (False, True):
+        with ns['s6fixture']() as f:
+            displaced = f.batch_ids[0]
+            if finished:
+                reply = asyncio.run(cancel_task(displaced.carrier_task_id, CancelBody(cascade=True), f.org))
+                assert reply['ok']
+            state = f.conn.execute('SELECT state FROM workflow_seq_runs WHERE id=?', (displaced.run_id,)).fetchone()[0]
+            assert state == ('finished' if finished else 'held')
+            f.conn.execute('UPDATE tasks SET parent_task_id=? WHERE id=?', ('s5-parent', displaced.carrier_task_id))
+            f.conn.commit()
+            before = f.conn.serialize()
+            try:
+                value = _select(f, f.source.id, True)
+            except ValueError as exc:
+                assert not finished and str(exc) == 'workflow_seq_ownership_native_conflict', (finished, str(exc))
+            else:
+                assert finished, 'unfinished displaced carrier silently omitted'
+                assert set(value.runs) == {f.batch_ids[1].run_id}
+                assert set(value.tasks) == {f.source.id, f.batch_ids[1].carrier_task_id, f.batch_ids[1].visit_task_id}
+            assert f.conn.serialize() == before
+            displaced_rows = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (displaced.run_id,)))
+            try:
+                reply = asyncio.run(cancel_task(f.source.id, CancelBody(cascade=True), f.org))
+            except HTTPException as exc:
+                assert not finished and exc.status_code == 409
+                assert exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                assert f.conn.serialize() == before, 'refused public cancel changed database bytes'
+            else:
+                assert finished and reply['ok'], 'D41 finished displaced carrier still blocks public cancel'
+                assert f.db.get_task(f.source.id).status == 'cancelled'
+                assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (displaced.run_id,))) == displaced_rows
+            print('PASS D41 displaced ' + state + ' ' + ('excluded; public cancel succeeds' if finished else 'native conflict; byte-identical refusal'), flush=True)
+
+
+def cost_cases(ns, *, unfinished_counts=(1, 2)):
+    """Real writers seed history; observe real cancel ledgers and expansion rows."""
+    from runtime.workflows.sequential_cancel_owners import CancelOwners, capture_member_cancel
+    from runtime.workflows.sequential_mixed_cancel import cancel_mixed, fence_terminal_source
+    from runtime.orchestrator.run_step import _RootWorktreeTransitions
+    from scripts.workflow_run_baseline import _batch, _finish, _measure
+    records = []
+    for finished in (0, 4, 12):
+        for unfinished in unfinished_counts:
+            with ns['s5fixture'](admitted=False, recoveries=2) as f:
+                # This unadmitted fixture has an unused draft Start callback.
+                # It is not an admitted batch; keep it ordinary before seeding.
+                f.conn.execute('UPDATE task_results SET decision_json=? WHERE task_id=?',
+                    ('{"action":"done"}', f.source.id))
+                # Keep result identity width fixed across genuine earlier batches.
+                f.conn.execute("UPDATE sqlite_sequence SET seq=1000000 WHERE name='task_results'")
+                f.conn.commit()
+                for index in range(finished):
+                    _batch(ns, f, 'discovery-history-%04d' % index)
+                    _finish(ns, f)
+                    sid = 'discovery-consume-%04d' % index
+                    ns['s5newsession'](f, sid)
+                    page = ns['s5page'](f, sid, write=True)
+                    ns['s5consume'](f, sid, dict(action='workflow_wait',
+                        consume_notifications=[row['notification_id'] for row in page['notifications']]),
+                        lambda: dict(wait=True))
+                _batch(ns, f, 'discovery-live-0000')
+                ns['s5release'](f)
+                target = f.ids
+                if unfinished == 2:
+                    _batch(ns, f, 'discovery-live-0001')
+                    ns['s5release'](f)
+                assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state='finished'").fetchone()[0] == finished
+                assert f.conn.execute("SELECT count(*) FROM workflow_seq_runs WHERE state IN ('running','held')").fetchone()[0] == unfinished
+                for operation in ('point', 'member', 'single_run', 'cascade', 'source_fence'):
+                    expansion = {'workflow_seq_runs': 0, 'workflow_seq_source_memberships': 0}
+                    original = selection._engine_rows
+                    original_keys = getattr(selection, 'unfinished_keys', None)
+                    def acquired_keys(*args, **kwargs):
+                        keys, continuation = original_keys(*args, **kwargs)
+                        expansion['workflow_seq_runs'] += len(keys) + int(continuation is not None)
+                        return keys, continuation
+                    def acquired(conn, table, budget, where, args, **kwargs):
+                        # Attribute only the source expansion's acquisitions,
+                        # excluding native walk, callback validator and fences.
+                        import sys
+                        frame = sys._getframe(1)
+                        is_expansion = (frame.f_code.co_name == 'select_cancel'
+                            and 'source' in frame.f_locals and 'children' not in frame.f_locals)
+                        value = original(conn, table, budget, where, args, **kwargs)
+                        if is_expansion and table in expansion:
+                            expansion[table] += len(value)
+                        return value
+                    def call():
+                        if operation == 'member':
+                            before = f.conn.serialize()
+                            capture = f.org.workflow_authority.capture_admission()
+                            with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures, \
+                                    patch.object(CancelOwners, 'capture', wraps=CancelOwners.capture) as captured:
+                                capture_member_cancel(f.org, conn, target.run_id, captures)
+                                assert set(captured.call_args.args[2]) == {target.carrier_task_id, target.visit_task_id}
+                            assert f.conn.serialize() == before
+                        elif operation == 'source_fence':
+                            assert fence_terminal_source(f.org, f.source.id)
+                        else:
+                            key = f.source.id if operation == 'cascade' else target.carrier_task_id if operation == 'single_run' else target.visit_task_id
+                            value = asyncio.run(cancel_mixed(f.org, key, cascade=operation != 'point',
+                                actor='founder', rationale='D41 measured stop', transitions=_RootWorktreeTransitions()))
+                            expected = {target.carrier_task_id, target.visit_task_id}
+                            if operation != 'cascade':
+                                assert set(value['tasks']) == expected
+                            value['owners'].seal(failed=False)
+                    # Existing reopen venue resets SQLite progress tick phase.
+                    # Roll back the private saved copy after each public write.
+                    import sqlite3
+                    with sqlite3.connect(':memory:') as saved:
+                        f.conn.backup(saved)
+                        if operation == 'source_fence':
+                            f.db.update_task(f.source.id, status='failed', block_kind=None)
+                        with ns['s5reopen'](f) as fresh, patch.object(f.db, '_conn', fresh), \
+                                patch.object(selection, '_engine_rows', acquired), ExitStack() as observers:
+                            if original_keys is not None:
+                                observers.enter_context(patch.object(selection, 'unfinished_keys', acquired_keys))
+                            # Public writers acquire their own transactions.
+                            fresh.rollback()
+                            row = _measure('same_source_finished', finished, operation, call, provenance=
+                                'real cancellation transaction/owner; separate original batches; consumed finished history; excludes route parent wake/thread followup')
+                        saved.backup(f.conn)
+                    assert row['status'] == 'returned', row
+                    record = dict(finished=finished, unfinished=unfinished, operation=operation,
+                        totals=row['totals'], expansion=expansion)
+                    records.append(record)
+                    print('D41_COST ' + json.dumps(record, sort_keys=True), flush=True)
+    for unfinished in unfinished_counts:
+        for operation in ('cascade', 'source_fence'):
+            rows = [r for r in records if r['operation'] == operation and r['unfinished'] == unfinished]
+            assert all(row['expansion'] == rows[0]['expansion'] for row in rows), (operation, rows)
+            assert rows[0]['expansion'] == dict(workflow_seq_runs=2 * unfinished, workflow_seq_source_memberships=unfinished), rows
+    print('PASS D41 source expansion keys/full-runs/memberships flat at fixed unfinished count', flush=True)
+    for operation in ('point', 'member', 'single_run'):
+        rows = [r for r in records if r['operation'] == operation]
+        assert all(row['totals'] == rows[0]['totals'] for row in rows), (operation, rows)
+    print('PASS D41 exact point/member/single-run costs; source expansion flat, total source cost grows with native subtree', flush=True)

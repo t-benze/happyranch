@@ -14,6 +14,7 @@ from runtime.workflows.sequential_cancel import _check, _closure, _KINDS, _TERMI
 from runtime.workflows.sequential_engine import _engine_rows
 from runtime.workflows.sequential_history import _ReadBudget, read_sequential_layout
 from runtime.workflows.sequential_mixed_history import MixedTaskHistory, _rows
+from runtime.workflows.sequential_source_questions import unfinished_keys
 
 
 @contextmanager
@@ -219,12 +220,23 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
             return None
         for source in sources:
             expanded.add(source)
-            for run in _engine_rows(conn, 'workflow_seq_runs', budget, 'source_task_id=?', (source,)):
-                members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run['id'],))
-                _check(len(members) == 1 and members[0]['wait_set_id'] == bindings[source][1]
-                    and (members[0]['source_task_id'], members[0]['source_result_id'], members[0]['start_operation_key'])
-                    == (source, run['source_result_id'], run['start_operation_key']))
-                discover(run['carrier_task_id'])
+            # Native descendants already discover finished families. Keep the
+            # unfinished check even for a carrier displaced outside this subtree.
+            after = 0
+            while True:
+                keys, continuation = unfinished_keys(conn, source, budget, after=after)
+                for run_id in keys:
+                    found = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
+                    _check(len(found) == 1)
+                    run = found[0]
+                    members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run['id'],))
+                    _check(len(members) == 1 and members[0]['wait_set_id'] == bindings[source][1]
+                        and (members[0]['source_task_id'], members[0]['source_result_id'], members[0]['start_operation_key'])
+                        == (source, run['source_result_id'], run['start_operation_key']))
+                    discover(run['carrier_task_id'])
+                if continuation is None:
+                    break
+                after = continuation
         for run_id in pending:
             expanded.add(run_id)
             run = runs[run_id]

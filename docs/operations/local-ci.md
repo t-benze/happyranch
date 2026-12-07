@@ -5843,6 +5843,22 @@ for locks, then four seconds per independent fence), `targeted_status` (a
 competing status change between read and stamp), `targeted_atomic` (last fence
 exhaustion and owner attachment failure), `targeted_size600`,
 `targeted_size5000` and `targeted_damage`. Use the `--s6b=` prefix and Python3.14.
+`targeted_discovery_parity`, `targeted_discovery_mislinked` and
+`targeted_discovery_cost` reuse this same S6b venue for unfinished-only source
+expansion (D41). Literal point/cascade/source-fence/member selections and
+exclusions remain unchanged. A displaced unfinished carrier retains its native
+conflict and byte-identical refusal; a displaced finished carrier is excluded and
+public cancellation succeeds (the sole D41 refusal change). Real writers seed
+0/4/12 finished and 1/2 unfinished same-source runs. Point/member/single-run
+SQL/rows/bytes/work are compared exactly across all six matrix cells, and source
+expansion run/membership rows must remain constant as finished history grows.
+`targeted_discovery_cost_one` and `targeted_discovery_cost_two` run the same
+cases separately at each fixed unfinished count for bounded diagnosis; the
+combined selector also requires equality between those counts. Each original
+source invocation is released through its real fixture owner, and finished inbox
+notifications are consumed, so source-proof presence and pending work stay fixed. Total source-root cascade/fence cost grows
+with the selected native subtree. Original-batch callback validation and the
+source-page caller's existing authentication remain intact.
 The size cases seed finished ordinary siblings through the native writer,
 exercise point stop, cascade and genuine Start@2, and compare task-walk bytes,
 rows, traversal and SQL steps with the same selected subtree and no siblings.
