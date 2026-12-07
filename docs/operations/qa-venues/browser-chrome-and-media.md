@@ -30,6 +30,21 @@ exit/signal/spawn error, rather than a bare filesystem ENOENT. Normal completion
 exceptions and handled INT/TERM clean the owned browser processes/profile/socket
 directory. SIGKILL/host loss cannot guarantee cleanup; preserve exact-path evidence.
 
+Each browser also gets a new HOME and XDG config/cache/data paths beneath its
+task profile directory. Firefox explicitly saves octet-stream, plain-text and
+HTML downloads without a native file-handling prompt. These are venue settings;
+the synthetic daemon retains its separate HOME.
+
+The on-disk wait keeps its 30 s deadline and exact-size/checksum checks. It
+requires the latest browser download to be completed with the same filename as
+the file on disk: Firefox's zero-byte placeholder must not be paired with the
+previous download's completion. A rename between directory listing and stat is
+retried within that deadline. No case assertions are changed. Receipts record
+per-file wait times and the browser HOME/download paths. On a disk-wait failure,
+`downloadWait` records the label, expected size, bounded directory listing and
+Firefox's effective download preferences/target paths/states/errors. Preserve
+that failure; a later successful run does not establish its cause or erase it.
+
 ## Media labels
 
 `attachment-transport-venue.py` imports `.mp4`, `.webm`, `.mp3` files using their
@@ -77,7 +92,8 @@ does not establish provenance for a caller-supplied executable.
 
 ## Exact smoke commands
 
-These directories must not exist. The finite supervisor owns the otherwise
+Each invocation creates a new private run directory under the task's TMPDIR;
+the directories inside it must not exist. The finite supervisor owns the otherwise
 nonterminating seed venue, waits at most 60 s for readiness, runs each browser
 with `--group main --smoke`, then sends INT to **its own** venue group and waits
 for shutdown. It never reads live runtime PID files. Each browser smoke has a
@@ -88,6 +104,8 @@ Run the following script as a durable `happyranch` job, not a foreground shell:
 
 ```bash
 set -euo pipefail
+run_tmp="$(mktemp -d "$TMPDIR/b06-run.XXXXXX")"
+export TMPDIR="$run_tmp"
 uv sync --frozen
 ./web/scripts/setup-worktree.sh
 (cd web && npm run build)
@@ -95,7 +113,8 @@ python3 scripts/qa/make-attachment-media-fixtures.py "$TMPDIR/media" --tools-dir
 python3 scripts/qa/smoke-attachment-browser-venue.py --scratch "$TMPDIR/b06-smoke" --media "$TMPDIR/media"
 ```
 
-For example, export `QA_SESSION_ID` to the **current** injected session proof,
+For example, export `QA_TASK_ID` and `QA_SESSION_ID` to the **current** injected
+task ID and session proof (including when continuing another task's PR branch),
 then execute this from the guarded worktree to write/submit the job payload:
 
 ```bash
@@ -104,13 +123,15 @@ import json, os, pathlib
 repo = pathlib.Path.cwd().resolve()
 workspace = repo.parents[4]  # <workspace>/repos/<repo>/.claude/worktrees/TASK-ID
 script = '''set -euo pipefail
+run_tmp="$(mktemp -d "$TMPDIR/b06-run.XXXXXX")"
+export TMPDIR="$run_tmp"
 uv sync --frozen
 ./web/scripts/setup-worktree.sh
 (cd web && npm run build)
 python3 scripts/qa/make-attachment-media-fixtures.py "$TMPDIR/media" --tools-dir "$TMPDIR/media-tools"
 python3 scripts/qa/smoke-attachment-browser-venue.py --scratch "$TMPDIR/b06-smoke" --media "$TMPDIR/media"
 '''
-payload = dict(task_id=repo.name, session_id=os.environ['QA_SESSION_ID'],
+payload = dict(task_id=os.environ['QA_TASK_ID'], session_id=os.environ['QA_SESSION_ID'],
                title='B06 browser launch and media smoke', script=script,
                interpreter='bash', cwd_hint=str(repo.relative_to(workspace)),
                review_required=False, persistent=True, max_runtime_seconds=900)

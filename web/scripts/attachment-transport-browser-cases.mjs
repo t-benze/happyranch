@@ -184,13 +184,16 @@ const ORIGIN = `http://127.0.0.1:${PORT}`;
 mkdirSync(tmp, { mode: 0o700 }); // Throws when it exists: a profile is never reused.
 const profile = join(tmp, 'p');
 const downloads = join(tmp, 'd');
+const browserHome = join(tmp, 'home');
+mkdirSync(browserHome, { mode: 0o700 });
 mkdirSync(profile);
 mkdirSync(downloads);
 mkdirSync(out, { recursive: true });
 const children = [];
 let chromeSocketTmp;
 const run = (command, args, socketTmp = tmp) => {
-  const child = spawn(command, args, { env: { ...process.env, TMPDIR: socketTmp, TMP: socketTmp, TEMP: socketTmp, XDG_CONFIG_HOME: tmp }, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+  const child = spawn(command, args, { env: { ...process.env, HOME: browserHome, TMPDIR: socketTmp, TMP: socketTmp, TEMP: socketTmp,
+    XDG_CONFIG_HOME: join(browserHome, '.config'), XDG_CACHE_HOME: join(browserHome, '.cache'), XDG_DATA_HOME: join(browserHome, '.local/share') }, stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   child.on('error', (error) => { child.launchError = error.message; });
   child.stderr.on('data', (data) => { child.log = ((child.log ?? '') + data).slice(-4000); });
   children.push(child);
@@ -294,7 +297,8 @@ async function firefox() {
     binary: '/snap/firefox/current/usr/lib/firefox/firefox', args: ['-headless'],
     prefs: {
       'browser.download.folderList': 2, 'browser.download.dir': downloads, 'browser.download.useDownloadDir': true,
-      'browser.helperApps.neverAsk.saveToDisk': 'application/octet-stream', 'browser.download.alwaysOpenPanel': false,
+      'browser.helperApps.neverAsk.saveToDisk': 'application/octet-stream,text/plain,text/html',
+      'browser.download.always_ask_before_handling_new_types': false, 'browser.download.alwaysOpenPanel': false,
       'browser.download.start_downloads_in_tmp_dir': false, 'media.autoplay.default': 0, 'media.volume_scale': '0.0', 'network.dns.localDomains': 'insecure.test',
     },
   } } } });
@@ -356,6 +360,7 @@ async function firefox() {
   return {
     version: `Firefox ${session.capabilities.browserVersion}`, pid: child.pid, open, system,
     downloadStates: () => system(`${LIST} return all.map((d) => ({ name: PathUtils.filename(d.target.path), state: d.succeeded ? 'completed' : d.stopped ? 'failed' : 'open' }));`),
+    downloadDiagnostics: () => system(`${LIST} return { directory: Services.prefs.getStringPref('browser.download.dir'), folderList: Services.prefs.getIntPref('browser.download.folderList'), useDownloadDir: Services.prefs.getBoolPref('browser.download.useDownloadDir'), neverAsk: Services.prefs.getStringPref('browser.helperApps.neverAsk.saveToDisk'), downloads: all.slice(-20).map((d) => ({ path: d.target.path, succeeded: d.succeeded, stopped: d.stopped, canceled: d.canceled, currentBytes: d.currentBytes, totalBytes: d.totalBytes, contentType: d.contentType, launchWhenSucceeded: d.launchWhenSucceeded, error: d.error ? { result: d.error.result, becauseSourceFailed: d.error.becauseSourceFailed, becauseTargetFailed: d.error.becauseTargetFailed } : null })) };`),
     cancelDownload: () => system(`${LIST} await all.at(-1).cancel();`),
     close: () => http('DELETE', base).catch(() => undefined),
   };
@@ -456,8 +461,35 @@ const started = (page, name = 'dl', bytes = 0) => until('download started', asyn
 const diskNames = () => readdirSync(downloads);
 async function savedFile(label) {
   const expected = fileOf(label);
-  const path = await until('file on disk', () => diskNames().filter((n) => !/\.(crdownload|part)$/.test(n))
-    .map((n) => join(downloads, n)).find((p) => statSync(p).size === expected.size), 30_000);
+  const waiting = Date.now();
+  let path;
+  try {
+    path = await until('file on disk', async () => {
+      // Firefox creates a zero-byte placeholder before completion. The previous
+      // download's completed state must not qualify this file for removal.
+      const latest = (await app.downloadStates()).at(-1);
+      if (latest?.state !== 'completed') return null;
+      for (const name of diskNames().filter((n) => !/\.(crdownload|part)$/.test(n))) {
+        if (name !== latest.name) continue;
+        const candidate = join(downloads, name);
+        try {
+          if (statSync(candidate).size === expected.size) return candidate;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error; // Browser rename between readdir and stat.
+        }
+      }
+      return null;
+    }, 30_000);
+  } catch (error) {
+    receipt.downloadWait = { label, expectedSize: expected.size, directory: downloads, seconds: (Date.now() - waiting) / 1000,
+      files: diskNames().slice(0, 20).map((name) => {
+        try { return { name, size: statSync(join(downloads, name)).size }; }
+        catch (e) { return { name, error: e.code }; }
+      }),
+      browser: await (app.downloadDiagnostics?.() ?? app.downloadStates()).catch((e) => ({ error: String(e) })) };
+    throw error;
+  }
+  (receipt.downloadWaits ??= []).push({ label, expectedSize: expected.size, seconds: (Date.now() - waiting) / 1000 });
   await until('browser reports it completed', async () => (await app.downloadStates()).at(-1)?.state === 'completed');
   const result = { name: path.slice(downloads.length + 1), size: statSync(path).size, sha256: await sha256(path) };
   must(result.sha256 === expected.sha256, 'checksum differs');
@@ -1302,6 +1334,8 @@ const receipt = { browser: null, mutation, smoke, started: new Date().toISOStrin
 let failed = 0;
 let finalizing;
 const finalize = () => finalizing ??= (async () => {
+  receipt.browserHome = browserHome;
+  receipt.downloadDirectory = downloads;
   receipt.chromeSocketTmp = chromeSocketTmp ?? null;
   receipt.chromeSocketMode = chromeSocketTmp ? statSync(chromeSocketTmp).mode & 0o777 : null;
   writeFileSync(join(out, `${browserName}-${arg('group', 'main')}${mutation ? `-mutant-${mutation.replace(/[:,]/g, '-')}` : ''}.json`), `${JSON.stringify(receipt, null, 1)}\n`);
