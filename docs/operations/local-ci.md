@@ -27,6 +27,9 @@ authenticates holds and native closure, then checks the complete captured
 projection only on the final page. Healthy histories with revisions, findings
 and replacement controls replay identically at page widths16/1/2 across actual
 checkpoint saves/loads. Dependency changes without a new CAS are also incomplete.
+The same restart case covers queued, Held, pristine cancellation, launched
+cancellation, cancellation finish and native-origin cancellation, and restarts
+a 4a chain-only checkpoint without inheriting semantic coverage.
 Wake/event equality and visit/outbox completeness are checked in both directions,
 with output/native/recipient, assignment, counter and control-receipt damage.
 Receipt/settings and remaining logical domains are explicitly unfinished;

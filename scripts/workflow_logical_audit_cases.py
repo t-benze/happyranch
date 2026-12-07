@@ -153,6 +153,15 @@ def _semantic_resume(ns: dict) -> None:
             assert calls[-1][0], 'last page never checked projections'
             results.append(calls[-1][2])
         assert results[0] == results[1] == results[2], 'restarted reducer differs from scratch'
+        with patch.object(pages, 'PAGE_ROWS', 1):
+            _, legacy, _ = _page(f, 'events')
+            legacy['marks'][0].pop('replay')
+            legacy['marks'][0].pop('closure')
+            try:
+                _, restarted, _ = _page(f, 'events', legacy)
+            except pages.PageFailure as exc:
+                raise AssertionError('legacy chain-only continuation did not restart') from exc
+            assert restarted['marks'][0]['sequence'] == 1, 'inherited chain-only semantic coverage'
         # A changed dependency without a new event must also remain incomplete.
         with patch.object(pages, 'PAGE_ROWS', 1):
             _, position, _ = _page(f, 'events')
@@ -164,6 +173,44 @@ def _semantic_resume(ns: dict) -> None:
             else:
                 raise AssertionError('changed closure was spliced into semantic replay')
         print('PASS audit semantic restart equals scratch, exactly-once event reduction, final-only projection, closure change incomplete', flush=True)
+    for phase in ('queued', 'held', 'cancel_pristine', 'cancel_launched', 'cancel_finished', 'native_cancel'):
+        with ns['s4fixture'](recovery=True) as f:
+            if phase in ('held', 'cancel_launched', 'cancel_finished'):
+                ns['s4closed'](f, f.ids.visit_id)
+            if phase == 'held':
+                ns['s4hold'](f)
+            elif phase.startswith('cancel_'):
+                ns['s4apply'](f, ns['s4command'](f, 'cancel'))
+                if phase == 'cancel_finished':
+                    from runtime.workflows.sequential_control import finish_cancellation_uncommitted
+                    run = ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)
+                    capture = f.org.workflow_authority.capture_admission()
+                    with f.org.workflow_authority.admission_writer(capture) as conn:
+                        finish_cancellation_uncommitted(conn, f.db, org_slug='scratch',
+                            run_id=f.ids.run_id, expected_cas=run['cas'], compiled=f.compiled,
+                            authority=f.org.workflow_authority, capture=capture)
+            elif phase == 'native_cancel':
+                from runtime.workflows.sequential_control import native_cancel_fence_uncommitted
+                capture = f.org.workflow_authority.capture_admission()
+                with f.org.workflow_authority.admission_writer(capture) as conn:
+                    native_cancel_fence_uncommitted(conn, f.db, org_slug='scratch',
+                        run_id=f.ids.run_id, compiled=f.compiled, authority=f.org.workflow_authority,
+                        capture=capture, origin='founder_cancel', deadline=time.monotonic() + 5)
+            results = []
+            original = replay._generic_control_replay
+            for width in (16, 1):
+                calls = []
+                def captured(*args: object, **kwargs: object) -> dict:
+                    state = original(*args, **kwargs)
+                    if kwargs['complete']:
+                        calls.append(state)
+                    return state
+                with patch.object(pages, 'PAGE_ROWS', width), patch.object(replay, '_generic_control_replay', side_effect=captured):
+                    _replay_all(f, restart=True)
+                assert len(calls) == 1, (phase, 'partial replay was finalized')
+                results.append(calls[0])
+            assert results[0] == results[1], (phase, 'restart projection differs from scratch')
+            print('PASS audit lifecycle checkpoint equivalence', phase, flush=True)
 
 
 def _auxiliary(ns: dict, only: str | None = None) -> None:
