@@ -94,7 +94,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
     assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
     sys.argv[1:] = ['--assignments']
-AUDIT_CASES = ('audit', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_cadence')
+AUDIT_CASES = ('audit', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_unavailable', 'audit_cadence')
 START2_CASES = ('audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
 start2_case = None

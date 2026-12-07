@@ -18,7 +18,7 @@ from runtime.workflows import sequential_logical_audit as pages
 from scripts.workflow_run_baseline import _batch, _finish
 from scripts.workflow_run_write_cases import _damage
 
-CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'cadence')
+CASES = ('pending', 'rows', 'cas', 'checkpoint', 'retry', 'read_only', 'unavailable', 'cadence')
 
 
 def _root(f: object) -> Path:
@@ -135,8 +135,19 @@ def _checkpoint(ns: dict) -> None:
             _, position, _ = _page(f, 'events')
             _damage(f.conn, 'workflow_seq_events',
                     'UPDATE workflow_seq_events SET event_digest=? WHERE sequence=1', ('0' * 64,))
-            _, following, count = _page(f, 'events', json.loads(json.dumps(position)))
-            assert count == 1 and not following['marks'], 'continuation replayed checked prefix'
+            with tempfile.TemporaryDirectory(prefix='audit-sequence-restart-') as scratch:
+                parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    state = worker._initial()
+                    state['positions']['events'] = position
+                    worker._save(parent, state)
+                    resumed = worker._load(parent)
+                    worker._cycle(_root(f), 'scratch', parent, resumed, time.monotonic() + 20)
+                    persisted = worker._load(parent)
+                    assert persisted['coverage']['events'] == 1 and persisted['findings'] == 0, 'continuation replayed checked prefix'
+                    assert not persisted['positions']['events']['marks']
+                finally:
+                    os.close(parent)
         print('PASS audit incremental sequence restart skips checked prefix', flush=True)
 
 
@@ -162,7 +173,8 @@ def _retry(ns: dict) -> None:
             assert calls.count('runs') == 2, calls
             entries = list(f.conn.execute('SELECT task_id,payload FROM audit_log WHERE action=?', (worker.FINDING_ACTION,)))
             assert len(entries) == 1 and entries[0][0] == '', 'failed range advanced before durable finding'
-            assert json.loads(entries[0][1])['domain'] == 'runs'
+            finding = json.loads(entries[0][1])
+            assert finding['domain'] == 'runs' and finding['range'] == dict(after_key=0, through_key=bad)
             saved = worker._load(parent)
             assert saved['retries'] and saved['positions']['runs']['after'] == bad
             assert 'visits' in result['visited'], 'one bad range starved later healthy domain'
@@ -180,6 +192,16 @@ def _retry(ns: dict) -> None:
                 unavailable = worker._cycle(_root(f), 'scratch', parent, refused, time.monotonic() + 20)
             assert refused['positions']['runs'] == before['runs'], 'unrecorded range was skipped'
             assert unavailable['unrecorded_ranges'] == 1 and 'visits' in unavailable['visited']
+            # Add a second unresolved domain to the real retry ring. Repeated
+            # failures rotate, rather than growing duplicates or starving it.
+            _damage(f.conn, 'workflow_seq_visits', 'UPDATE workflow_seq_visits SET input_selection_digest=?', ('0' * 64,))
+            saved['next_domain'] = pages.DOMAINS.index('visits')
+            saved['positions']['visits'] = pages.initial_position('visits')
+            with patch.object(pages, 'PAGE_ROWS', 1):
+                worker._cycle(_root(f), 'scratch', parent, saved, time.monotonic() + 20)
+                assert [entry['domain'] for entry in saved['retries']] == ['runs', 'visits']
+                worker._cycle(_root(f), 'scratch', parent, saved, time.monotonic() + 20)
+                assert saved['retries'][0]['domain'] == 'visits', 'first bad retry monopolized the ring'
             print('PASS audit retry once, durable empty-task finding, skip, later healthy range, sink ordering', flush=True)
         finally:
             os.close(parent)
@@ -201,6 +223,8 @@ def _read_only(ns: dict) -> None:
             assert state['findings'] == 0, state
             assert set(report['coverage']) == set(pages.DOMAINS) and report['remaining']
             assert report['outcome'] == 'incomplete', 'partial domains reported PASS'
+            saved = worker._load(parent)
+            assert saved['outcome'] == 'incomplete' and saved['remaining'] == report['remaining']
             print('PASS audit cycle workflow rows and DB bytes unchanged, explicit incomplete coverage', flush=True)
         finally:
             os.close(parent)
@@ -222,6 +246,10 @@ async def _cadence(ns: dict) -> None:
         assert checkpoint.read_bytes() == old
         assert worker.run_cycle(dict(request, scheduled_date='2031-02-04'), time.monotonic() + 20)['outcome'] == 'incomplete'
         assert json.loads(checkpoint.read_bytes())['pages'] > json.loads(old)['pages']
+        unscheduled = dict(request)
+        unscheduled.pop('scheduled_date')
+        assert worker.run_cycle(unscheduled, time.monotonic() + 20)['outcome'] == 'incomplete'
+        assert json.loads(checkpoint.read_bytes())['scheduled_date'] == '2031-02-04'
         owner = monitor.OrgIntegrityMonitor(SimpleNamespace())
         try:
             actual = await owner.invoke('logical', request, time.monotonic() + 10)
@@ -245,6 +273,36 @@ async def _cadence(ns: dict) -> None:
         assert calls == ['inventory', 'logical', 'storage', 'inventory'], calls
         await owner.close()
         print('PASS audit daily cadence, repeated date, supervised helper, physical independent of logical failure', flush=True)
+
+
+def _unavailable(ns: dict) -> None:
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-unavailable-') as scratch:
+        _batch(ns, f, 'audit-unavailable')
+        _finish(ns, f)
+        # A corrupt WITHOUT ROWID key has no trustworthy continuation key.
+        # The audit may not invent a cursor past it, or starve healthy domains.
+        f.conn.execute('PRAGMA foreign_keys=OFF')
+        try:
+            f.conn.execute('INSERT INTO workflow_seq_pending VALUES (?,?)', ('z' * 1048577, 'damaged-key'))
+            f.conn.commit()
+        finally:
+            f.conn.execute('PRAGMA foreign_keys=ON')
+        state = worker._initial()
+        state['next_domain'] = pages.DOMAINS.index('pending')
+        before = deepcopy(state['positions']['pending'])
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            try:
+                result = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
+            except (ValueError, sqlite3.Error):
+                raise AssertionError('unlocated bad range disabled later audit domains') from None
+            assert result['outcome'] == 'incomplete' and 'runs' in result['visited'], result
+            assert state['positions']['pending'] == before, 'invented cursor past unreadable key'
+            assert state['retries'] and state['retries'][0]['job']['unlocated']
+            assert state['findings'] == 1
+            print('PASS audit oversized unlocated key retained, finding committed, healthy domains continue', flush=True)
+        finally:
+            os.close(parent)
 
 
 async def audit_cases(ns: dict, case: str) -> None:

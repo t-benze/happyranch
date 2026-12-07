@@ -56,7 +56,8 @@ def _snapshot(root: Path, deadline: float, expected: str | None = None) -> Itera
 def _initial() -> dict:
     return dict(format=FORMAT, next_domain=0, positions={key: initial_position(key) for key in DOMAINS},
                 retries=[], pages=0, rows=0, findings=0, scheduled_date=None,
-                database_identity=None, coverage={key: 0 for key in DOMAINS})
+                database_identity=None, coverage={key: 0 for key in DOMAINS},
+                outcome='incomplete', remaining=list(REMAINING))
 
 
 def _load(parent: int) -> dict:
@@ -109,13 +110,22 @@ def _eligible(root: Path, deadline: float) -> bool:
 
 def _finding(root: Path, org: str, domain: str, job: dict, reason: str, deadline: float) -> None:
     digest = hashlib.sha256(_json(job, CHECKPOINT_LIMIT)).hexdigest()
+    if job.get('unlocated'):
+        selected_range = dict(unlocated=True)
+    elif domain == 'events':
+        selected_range = dict(run_rowid=job['mark']['run'], after_sequence=job['mark']['sequence'],
+                              through_sequence=job['mark']['high'])
+    else:
+        selected_range = dict(after_key=job['after'], through_key=job['end'])
     # Empty native task_id semantics remain owned by the existing audit writer.
     _audit(root, dict(format=FORMAT, org=org, domain=domain, range_digest=digest,
-        reason=reason, outcome='incomplete' if reason.startswith('incomplete') else 'finding',
+        reason=reason, range=selected_range,
+        outcome='incomplete' if reason.startswith('incomplete') else 'finding',
         snapshot_identity=None), deadline, action=FINDING_ACTION)
 
 
 def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> dict:
+    state.update(outcome='incomplete', remaining=list(REMAINING))
     current = hashlib.sha256(_json(_db_identity(root, deadline))).hexdigest()
     if state['database_identity'] is None:
         state['database_identity'] = current
@@ -136,12 +146,17 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> d
         for _ in range(2):
             attempts += 1
             try:
-                job, following, rows = _page(root, org, domain, position, job, deadline,
+                selected_job = None if job is not None and job.get('unlocated') else job
+                job, following, rows = _page(root, org, domain, position, selected_job, deadline,
                                              state['database_identity'])
                 failure = None
                 break
             except PageFailure as exc:
                 job, failure = exc.job, exc.reason
+            except (ValueError, sqlite3.Error, KeyError, TypeError):
+                # A damaged key/layout/open may fail before a safe range can
+                # be captured. Retain the domain, never fabricate a skip key.
+                job, failure = dict(kind=domain, unlocated=True), 'incomplete_page_unavailable'
         if failure is not None:
             # This durable write must precede cursor movement and checkpoint.
             # A failed sink leaves THIS cursor intact, but other domains still
@@ -159,12 +174,13 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float) -> d
             elif retrying:
                 state['retries'].remove(old_retry)
                 state['retries'].append(dict(old_retry, reason=failure, recorded=recorded))
-            following, rows = skipped_position(domain, job) if recorded else position, 0
+            following = skipped_position(domain, job) if recorded and not job.get('unlocated') else position
+            rows = 0
         elif retrying:
             state['retries'].remove(old_retry)
             # A repaired long run keeps its own continuation in the retry ring;
             # never displace the ordinary run slots or replay its prefix.
-            if domain == 'events':
+            if domain == 'events' and 'mark' in job:
                 for mark in following['marks']:
                     if mark['run'] == job['mark']['run']:
                         state['retries'].append(dict(domain=domain,
@@ -205,7 +221,8 @@ def run_cycle(request: dict, deadline: float) -> dict:
                 if date is not None and state['scheduled_date'] is not None and state['scheduled_date'] >= date:
                     return dict(outcome='already_attempted')
                 result = _cycle(root, org, parent, state, deadline)
-                state['scheduled_date'] = date
+                if date is not None:
+                    state['scheduled_date'] = date
                 _save(parent, state)
                 return result
             finally:

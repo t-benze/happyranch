@@ -495,6 +495,10 @@ class OrgIntegrityMonitor:
                     org=slug, scheduled_date=date), time.monotonic() + READ_SECONDS)
                 if logical is None or logical.get('reason') == 'logical_audit_unavailable':
                     LOG.warning('workflow_logical_audit_incomplete org=%s', slug)
+                else:
+                    LOG.info('workflow_logical_audit org=%s outcome=%s coverage=%s retry_ranges=%s remaining=%s',
+                        slug, logical.get('outcome'), logical.get('coverage'),
+                        logical.get('retry_ranges'), logical.get('remaining'))
             report = dict(format=FORMAT, runtime_key=key, org=slug,
                           scheduled_date=date, timezone=due.tzname(), timezone_offset=due.strftime('%z'),
                           started_at=_utc(), finished_at=None, elapsed_seconds=0.0,

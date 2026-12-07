@@ -3649,9 +3649,7 @@ daily advisory report is I1b, and automatic A4 bootstrap is retired. See the
 [I1a contract](../../specs/2026-11-14-automatic-workflow-setup.md).
 
 
-## I1b daily advisory physical report
-
-### D37 logical audit (PR3 staged delivery)
+## D37 logical audit (PR3 staged delivery)
 
 Each existing daily integrity tick also invokes a separate report-only logical
 worker for the exact eligible @2 layout/mode. The physical check keeps its own
@@ -3672,6 +3670,9 @@ native task_id) must commit before persisting an advanced range cursor. It remai
 only one old retry gets a turn per cycle, leaving turns for healthy ranges.
 An unavailable finding sink leaves that range cursor unchanged, retains an
 explicitly unrecorded retry, and still gives other domains their turns.
+If failure occurs before a trustworthy range key is available, the worker records
+an incomplete unlocated-domain finding, retains its unchanged cursor and rotates
+to healthy domains; it never fabricates a key past corrupt WITHOUT ROWID data.
 
 The owner-only `logical-checkpoint.json` under the existing
 `workflow-integrity/<runtime-key>/<org>/` directory uses unique exclusive pending
@@ -3684,6 +3685,8 @@ reports incomplete and preserves the old checkpoint. A one MiB checkpoint
 storage ceiling can itself make the audit incomplete; it is not admission policy.
 The checkpoint's database identity digest must match every resumed snapshot;
 replacement is reported incomplete and never inherits another DB's coverage.
+Unscheduled hook calls preserve the daily date marker, so they cannot erase a
+recorded daily attempt.
 
 This staged worker checks run/visit shape and pinned digests, event sequence/hash
 chains, auxiliary row digests/FKs and pending=inbox-minus-consumption in both
@@ -3691,8 +3694,12 @@ directions. It explicitly reports unfinished semantic projection replay,
 receipt-consumed sets, settings continuity, ownership/native references, hidden
 families and source memberships/deliveries. Coverage counters identify visited
 domains/rows; the cycle always says incomplete while these domains remain.
+The checkpoint persists that incomplete outcome and the named remaining domains;
+the monitor logs the cycle's coverage without copying any workflow output.
 Event-chain validation alone is not semantic transition replay or a complete
 integrity certificate. Existing complete readers and all writer checks remain.
+
+## I1b daily advisory physical report
 
 The existing future-local 03:00 sweep wake independently starts a serial
 known-org read-only pass. It reserves each org/date before checking, including
