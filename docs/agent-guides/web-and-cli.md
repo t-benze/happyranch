@@ -381,7 +381,15 @@ Behaviour:
   last state and immutable destination, and an unresolved send's `send_id` with
   its operation IDs. No file bytes, message text, subject, proof or token is
   stored; the record is deleted as soon as nothing is unresolved. `sessionStorage`
-  survives a reload of the same tab only and is not shared with another tab. After
+  survives a reload of the same tab only and is not shared with another tab.
+  Unresolved records are never evicted (review F1): 50 records is an admission
+  bound, not a cap. At the bound a composer with no record of its own does not
+  start a new upload (row: *Not started…*, with Retry, no server operation), and
+  if a journal write fails (quota, storage blocked or unavailable) the previous
+  stored value is kept, new uploads and file sends are refused (a send whose ID
+  could not be saved is withdrawn before it is issued), and the queue says the
+  tab cannot save recovery details and must not be reloaded. Both states clear
+  once earlier entries are resolved or a write succeeds. After
   a reload the entries reappear in the same **Unresolved from an earlier draft**
   panel, pinned to a generation that is never current, so every Check status /
   Cancel upload / Check message status runs on the original target identity
@@ -444,6 +452,7 @@ page reload (T17), A2 busy/usage copy. Evidence in TASK-20826 output.
 | Same after page reload | `custodyJournal`, `ThreadUploadController.restore` | `chrome/`, `firefox/` reload screenshots |
 | Late result never clears a replacement draft | `commit` settlement guard | replacement-draft screenshots |
 | Busy exhausted / usage being rechecked | `failureKindOf` `busy`, `usageRefresh` | A2 screenshots |
+| Journal at its bound / cannot be saved: no eviction, new custody refused | `custodyJournal.admits`, `custodyRefused` | `TASK-20875` output (probe + screenshot) |
 
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 

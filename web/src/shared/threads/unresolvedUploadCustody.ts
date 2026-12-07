@@ -42,8 +42,16 @@ import { draftSettlement } from './threadDraftSettlement';
  * controller has nothing unresolved left.
  */
 export const CUSTODY_STORAGE_KEY = 'happyranch.threadUploadCustody.v1';
-/** Bound on restored entries (each composer holds at most five rows). */
-const MAX_RECORDS = 50;
+/**
+ * Admission bound, never an eviction bound (review F1). Every record in the
+ * journal is unresolved by construction (a controller deletes its record as
+ * soon as nothing is left unresolved), so no record is ever dropped to make
+ * room. At the bound a controller WITHOUT a record may not start new work that
+ * would create custody (its upload stays "not started" with Retry); one that
+ * already has a record keeps updating it. A record created past the bound by a
+ * race is still written in full.
+ */
+export const MAX_CUSTODY_RECORDS = 50;
 
 export type CustodyDestination = ThreadFileComposeDestination | ThreadFileThreadDestination;
 
@@ -76,6 +84,8 @@ export interface CustodyRecord {
 
 const journalRecords = new Map<string, string>();
 let journalLoaded = false;
+/** The last journal write threw (quota/blocked): in-memory custody is not saved. */
+let writeFailed = false;
 
 function storage(): Storage | null {
   try { return typeof sessionStorage === 'undefined' ? null : sessionStorage; } catch { return null; }
@@ -119,7 +129,7 @@ function loadJournal(): void {
   let parsed: unknown;
   try { parsed = JSON.parse(raw); } catch { return; }
   if (!Array.isArray(parsed)) return;
-  for (const r of parsed.slice(0, MAX_RECORDS)) {
+  for (const r of parsed) {
     if (validCustodyRecord(r)) journalRecords.set(r.instanceId, JSON.stringify(r));
   }
 }
@@ -129,11 +139,35 @@ function writeJournal(): void {
   if (!store) return;
   try {
     if (journalRecords.size === 0) store.removeItem(CUSTODY_STORAGE_KEY);
-    else store.setItem(CUSTODY_STORAGE_KEY, `[${[...journalRecords.values()].slice(-MAX_RECORDS).join(',')}]`);
-  } catch { /* storage full/blocked: in-memory custody still holds the IDs */ }
+    else store.setItem(CUSTODY_STORAGE_KEY, `[${[...journalRecords.values()].join(',')}]`);
+    writeFailed = false;
+  } catch {
+    // Storage full/blocked: the previously stored value is unchanged and the
+    // in-memory custody still holds every ID. Refuse new custody (see
+    // `admits`) and say so, rather than drop anything.
+    writeFailed = true;
+  }
 }
 
+/** `unsaved`: custody cannot be saved for a reload; `full`: admission bound reached. */
+export type CustodyJournalStatus = 'ok' | 'full' | 'unsaved';
+
 export const custodyJournal = {
+  status(): CustodyJournalStatus {
+    loadJournal();
+    if (writeFailed || storage() === null) return 'unsaved';
+    return journalRecords.size >= MAX_CUSTODY_RECORDS ? 'full' : 'ok';
+  },
+  /**
+   * May this controller start work that creates or extends custody (an upload
+   * Begin, a file send)? Only while the journal can be saved, and, for a
+   * controller with no record yet, only below the admission bound.
+   */
+  admits(instanceId: string): boolean {
+    const status = custodyJournal.status();
+    if (status === 'unsaved') return false;
+    return status === 'ok' || journalRecords.has(instanceId);
+  },
   /** Persisted records (validated) as of this page load plus later writes. */
   records(): CustodyRecord[] {
     loadJournal();
@@ -144,9 +178,12 @@ export const custodyJournal = {
     loadJournal();
     const next = record ? JSON.stringify(record) : null;
     if (next === (journalRecords.get(instanceId) ?? null)) return;
+    const before = custodyJournal.status();
     if (next === null) journalRecords.delete(instanceId);
     else journalRecords.set(instanceId, next);
     writeJournal();
+    // Other composers' admission (and the notice) depend on the bound.
+    if (custodyJournal.status() !== before) emit();
   },
 };
 

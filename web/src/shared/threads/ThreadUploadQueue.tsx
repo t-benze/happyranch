@@ -19,7 +19,7 @@ import {
   type UploadControllerState,
   type UploadRow,
 } from './threadUploadController';
-import { custodyJournal, unresolvedCustody, useUnresolvedCustodyVersion } from './unresolvedUploadCustody';
+import { MAX_CUSTODY_RECORDS, custodyJournal, unresolvedCustody, useUnresolvedCustodyVersion } from './unresolvedUploadCustody';
 
 /**
  * T17: once per page load, rebuild the custody entries journaled before a
@@ -145,6 +145,7 @@ function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'i
         case 'unavailable': return { key: 'threads.uploadQueue.state.unavailable', tone: 'bad', bar: null };
         case 'busy': return { key: 'threads.uploadQueue.state.busy', tone: 'bad', bar: null };
         case 'usageRefresh': return { key: 'threads.uploadQueue.state.usageRefresh', tone: 'bad', bar: null };
+        case 'custodyRefused': return { key: 'threads.uploadQueue.state.custodyRefused', tone: 'bad', bar: null };
         case 'secret': return { key: 'threads.uploadQueue.state.secret', tone: 'bad', bar: null };
         case 'expired': return { key: 'threads.uploadQueue.state.expired', tone: 'bad', bar: null };
         case 'disabled': return { key: 'threads.uploadQueue.state.disabled', tone: 'bad', bar: null };
@@ -189,6 +190,10 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
   const fmt = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const detached = controller.isDetached;
   const locked = !detached && controller.mutationsLocked();
+  // Review F1: re-render when the journal's admission/save status changes.
+  useUnresolvedCustodyVersion();
+  const custodyStatus = custodyJournal.status();
+  const custodyRefused = !detached && !custodyJournal.admits(controller.instanceId);
   // R2-F4: by-ID recovery needs the original generation or a verified repin.
   const noRecovery = controller.recoveryGeneration() === null;
   const rows = state.rows;
@@ -319,6 +324,13 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
             used: fmt.format(state.capacity.used_bytes),
             limit: fmt.format(state.capacity.limit_bytes),
           })}
+        </p>
+      )}
+      {custodyRefused && (
+        <p className="text-caption text-feedback-danger font-semibold" role="status" data-testid="upload-custody-refused" data-custody={custodyStatus}>
+          {custodyStatus === 'unsaved'
+            ? t('threads.uploadQueue.custodyUnsaved')
+            : t('threads.uploadQueue.custodyFull', { max: MAX_CUSTODY_RECORDS })}
         </p>
       )}
       {accepted.length > 0 && (

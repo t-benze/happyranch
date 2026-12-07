@@ -91,6 +91,7 @@ export type UploadFailureKind =
   | 'secret' // U12r
   | 'expired'
   | 'disabled'
+  | 'custodyRefused' // review F1: recovery details can't be saved in this tab; no operation was started
   | 'generic'; // U07
 
 export interface UploadRow {
@@ -442,6 +443,8 @@ export class ThreadUploadController {
   canSend(): boolean {
     const { rows, submissionPending } = this.state;
     if (this.detached || submissionPending || this.sendUnresolved() || this.targetStale()) return false;
+    // Review F1: a file send's ID must be journaled before it is issued.
+    if (rows.some((r) => r.state === 'ready') && !custodyJournal.admits(this.opts.instanceId)) return false;
     return rows.every((r) => SETTLED.has(r.state) && !r.busy);
   }
 
@@ -532,6 +535,12 @@ export class ThreadUploadController {
   private async transfer(rowId: string): Promise<void> {
     const row = this.row(rowId);
     if (!row || row.state !== 'queued' || !row.file) return;
+    // Review F1: never start an operation whose ID a reload could lose. Not
+    // started, no server effect; Retry re-queues it once custody can be saved.
+    if (!custodyJournal.admits(this.opts.instanceId)) {
+      this.patchRow(rowId, null, { state: 'failed', failure: 'custodyRefused' });
+      return;
+    }
     const file = row.file;
     const operationId = this.uuid();
     const abort = new AbortController();
@@ -925,6 +934,14 @@ export class ThreadUploadController {
     };
     this.frozen = frozen;
     this.set({ send: 'sending', snapshot: snapshotOf(frozen), receipt: null });
+    // Review F1: the send ID was just journaled synchronously. If that write
+    // failed, nothing has been issued yet: withdraw rather than send an ID a
+    // reload would lose (the queue shows the unsaved-custody notice).
+    if (custodyJournal.status() === 'unsaved') {
+      this.frozen = null;
+      this.set({ send: 'idle', snapshot: null });
+      return { outcome: 'blocked' };
+    }
     return this.issue(frozen, this.opts.targetGeneration);
   }
 
