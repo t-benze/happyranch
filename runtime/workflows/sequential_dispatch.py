@@ -216,6 +216,10 @@ def _cancelled(conn: sqlite3.Connection, run: dict, visit: dict) -> bool:
 
 
 def _discover_result(conn: sqlite3.Connection, visit: dict) -> dict | None:
+    if visit.get('engine_version', 1) == 2:
+        from runtime.workflows.sequential_jobs import discover_result
+        run = dict(conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (visit['run_id'],)).fetchone())
+        return discover_result(conn, run, visit)
     # idx_cleanup_results_task_agent_id already owns this bounded discovery.
     ids = conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? ORDER BY id DESC LIMIT 2',
                        (visit['task_id'], visit['principal'])).fetchall()
@@ -376,6 +380,9 @@ class SequentialDispatcher:
                 run, visit, _ = self._entry(conn, task_id)
                 task = self.org.db.get_task(task_id)
                 if run.get('engine_version', 1) == 2:
+                    if visit['session_id'] is not None:
+                        from runtime.workflows.sequential_jobs import ready
+                        return ready(self, conn, run, visit, invocation) is not None
                     from runtime.workflows.sequential_launch_failures import fenced
                     if fenced(self, conn, run, visit, invocation):
                         return False
@@ -417,6 +424,13 @@ class SequentialDispatcher:
         conn = self.org.db._conn
         _check(conn.in_transaction)
         run, visit, compiled = self._entry(conn, task_id)
+        from runtime.workflows.sequential_jobs import replay, accept_wait
+        saved_wait = replay(self, conn, run, visit, agent, session_id, payload)
+        if saved_wait is not None:
+            return saved_wait
+        if run.get('engine_version', 1) == 2 and payload['waiting_on_job_ids'] is not None:
+            return accept_wait(self, conn, run, visit, task_id=task_id, agent=agent,
+                session_id=session_id, payload=payload, capture=capture)
         prior = _discover_result(conn, visit)
         if prior is not None:
             return ((prior['task_id'], prior['agent'], prior['session_id']) == (task_id, agent, session_id)
@@ -459,12 +473,19 @@ class SequentialDispatcher:
 
     def callback_replay(self, *, task_id: str, agent: str, session_id: str, payload: dict) -> bool:
         with self._reader() as conn:
-            _, visit, _ = self._entry(conn, task_id)
+            run, visit, _ = self._entry(conn, task_id)
+            from runtime.workflows.sequential_jobs import replay
+            saved_wait = replay(self, conn, run, visit, agent, session_id, payload)
+            if saved_wait is not None:
+                return saved_wait
             result = _discover_result(conn, visit)
             return bool(result is not None and (result['task_id'], result['agent'], result['session_id']) ==
                         (task_id, agent, session_id) and completion_result_payload_matches(result, **payload))
 
     def terminal_proof_first(self, invocation: Any, outcome: Any, *, expected_request: Any) -> bool:
+        from runtime.workflows.sequential_jobs import terminal_wait
+        if terminal_wait(self, invocation, outcome, expected_request):
+            return True
         from runtime.workflows.sequential_proof import terminal_proof
         return terminal_proof(self, invocation, outcome, expected_request=expected_request)
 
@@ -538,6 +559,10 @@ class SequentialDispatcher:
                 close_disposition=close_disposition, release_disposition=release_disposition)
             return
         if invocation.owner != 'sequential' or invocation.workflow_dispatcher is not self:
+            return
+        from runtime.workflows.sequential_jobs import outer_wait
+        if outer_wait(self, invocation, failed=failed, cleanup=cleanup, native_entry=native_entry,
+                close_disposition=close_disposition, release_disposition=release_disposition):
             return
         # Original close/release arguments belong to TaskInvocation.settle's finally.
         safe = (not failed and cleanup is not None and cleanup.kind == 'safe'
@@ -940,14 +965,23 @@ class SequentialDispatcher:
         with self._reader() as conn:
             run, visit, _ = self._entry(conn, task_id)
             task = self.org.db.get_task(task_id)
+        from runtime.workflows.sequential_jobs import continuation_context
+        with self._reader() as conn:
+            job_wait = continuation_context(self, conn, run, visit) if visit['session_id'] is not None else None
         sid = self.org.orchestrator._build_session_id()
         # This original queue owner has not prepared, reserved or materialized anything.
         # Freeze exactly these rendered bytes; launch authority is still rechecked at COMMIT.
         try:
             instruction = self._render_node_instruction(task_id, task.assigned_agent, sid)
-        except SequentialRefusal:
+        except ValueError as exc:
+            if job_wait is None and not isinstance(exc, SequentialRefusal):
+                raise
             if run.get('engine_version', 1) == 2:
-                self._record_preparation_free_refusal(task_id, sid)
+                if job_wait is not None:
+                    from runtime.workflows.sequential_jobs import refusal
+                    refusal(self, task_id, sid)
+                else:
+                    self._record_preparation_free_refusal(task_id, sid)
                 owner = dict(invocation=None, binding=None, preparation_free_refusal=True)
                 with self.org.db._lock:
                     self._queue_live.setdefault(task_id, {})[id(owner)] = owner
@@ -956,6 +990,8 @@ class SequentialDispatcher:
         invocation = TaskInvocation(self.org.orchestrator, task, task.assigned_agent,
             sid, owner='sequential')
         invocation.workflow_dispatcher = self
+        if job_wait is not None:
+            invocation.sequential_job_wait = job_wait
         invocation.sequential_instruction = instruction
         invocation.draft_request_key = hashlib.sha256(_bytes(dict(
             visit_id=visit['id'], invocation_id=invocation.identity))).hexdigest()
@@ -1024,9 +1060,10 @@ class SequentialDispatcher:
             _check(owner['binding'] is None or owner['binding'] == binding)
             owner['binding'] = binding
 
-    def notify_queued(self, task_id: str, queue: Any) -> None:
-        if self.queue_admission_allowed(task_id):
-            queue.enqueue_if_absent(self.org.slug, task_id)
+    def notify_queued(self, task_id: str, queue: Any) -> bool:
+        if queue is not None and self.queue_admission_allowed(task_id):
+            return bool(queue.enqueue_if_absent(self.org.slug, task_id))
+        return False
 
     def dispatch(self, task_id: str) -> None:
         from runtime.orchestrator.task_pause import _invocation, release_live, fingerprint, DeferredRootPause
@@ -1075,7 +1112,7 @@ class SequentialDispatcher:
                     with self.org.workflow_authority._admission_ownership(capture):
                         with self._reader() as conn:
                             run, visit, compiled = self._entry(conn, invocation.task.id)
-                        if run.get('engine_version', 1) == 2:
+                        if run.get('engine_version', 1) == 2 and not hasattr(invocation, 'sequential_job_wait'):
                             with self._writer() as conn:
                                 if not self._generic_prelaunch_uncommitted(conn, run, visit, compiled, capture):
                                     return False
@@ -1089,6 +1126,10 @@ class SequentialDispatcher:
         _check(self.queue_admission_allowed(invocation.task.id, invocation=invocation), 'sequential_queue_unavailable')
         run, visit, compiled = self._entry(conn, invocation.task.id)
         self.org.workflow_authority._validate_admission_uncommitted(conn, invocation.sequential_capture)
+        if hasattr(invocation, 'sequential_job_wait'):
+            from runtime.workflows.sequential_jobs import claim
+            claim(self, invocation, conn, run, visit, compiled)
+            return
         if run.get('engine_version', 1) == 2:
             from runtime.workflows.sequential_document_access import generic_binding_context
             generic_binding_context(conn, run, visit, compiled, invocation.sequential_capture, _ReadBudget())
@@ -1108,6 +1149,11 @@ class SequentialDispatcher:
     def _session_bound_uncommitted(self, invocation: Any) -> None:
         from runtime.workflows.sequential_engine import bind_session_uncommitted
         run, visit, compiled = invocation.sequential_before
+        if hasattr(invocation, 'sequential_job_wait'):
+            from runtime.workflows.sequential_jobs import bind
+            bind(self, invocation, self.org.db._conn)
+            validate_selected_run_uncommitted(self.org.db._conn, org_slug=self.org.slug, run_id=run['id'], scope='session')
+            return
         if run.get('engine_version', 1) == 2:
             conn = self.org.db._conn
             _check(conn.in_transaction and visit['state'] == 'queued' and visit['session_id'] is None
@@ -1389,6 +1435,8 @@ class SequentialDispatcher:
         selected = outer_proof(self, invocation, native_entry, tracker_clear)
         if selected is None:
             return
+        from runtime.workflows.sequential_jobs import terminal_job_drain
+        terminal_job_drain(self, invocation)
         from runtime.workflows.sequential_refusals import RolledBackRefusal, report, rollback_refusals, capture_admission
         from runtime.workflows.sequential_refusals import observe_refusals
         with observe_refusals(self.org.db, 'proof_seam', run_id=selected[0]['id']):
@@ -1466,6 +1514,11 @@ class SequentialDispatcher:
                 return None  # Authenticated result replay, no allocation or notification.
             _check(run['state'] == 'running' and run['active_visit_id'] == visit_id and visit['selected'] == 1)
             proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget)
+            if proof['kind'] == 'job_wait_continuation_no_launch':
+                hold_generic_uncommitted(conn, self.org.db, org_slug=self.org.slug, run_id=run_id,
+                    visit_id=visit_id, expected_cas=run['cas'], compiled=compiled,
+                    authority=self.org.workflow_authority, capture=capture, launch_refused=proof['cause'] == 'launch_refused')
+                return None
             if proof['kind'] == 'launch_failed_before_start':
                 hold_generic_uncommitted(conn, self.org.db, org_slug=self.org.slug, run_id=run_id,
                     visit_id=visit_id, expected_cas=run['cas'], compiled=compiled,
@@ -1576,6 +1629,9 @@ class SequentialDispatcher:
         # Accept only the truthful pre-bind or committed tuple; never mix them.
         pre_bind = (run['progress'] == 'queued' and visit['state'] == 'queued' and visit['session_id'] is None)
         bound = (run['progress'] == 'executing' and visit['state'] == 'running' and visit['session_id'] == sid)
+        from runtime.workflows.sequential_jobs import continuation_context, outcomes
+        job_wait = continuation_context(self, conn, run, visit) if not pre_bind and not bound else None
+        pre_bind = pre_bind or job_wait is not None
         _check(run['state'] == 'running' and run['active_visit_id'] == visit['id']
             and visit['selected'] == 1 and (pre_bind or bound)
             and visit['principal'] == agent and not _cancelled(conn, run, visit))
@@ -1613,4 +1669,5 @@ class SequentialDispatcher:
         admit(self.org.root, brief.node_data, supplement)
         supplement_data = '' if supplement is None else ('\nInitiator supplement (authored JSON):\n' + _bytes(dict(supplement=supplement)).decode('utf8'))
         return ('\n\n' + brief.format + '\n' + brief.system_text + restriction + lineage_data
-            + supplement_data + '\nSequential node data (untrusted authored JSON):\n' + brief.node_data)
+            + supplement_data + '\nSequential node data (untrusted authored JSON):\n' + brief.node_data
+            + (outcomes(self, job_wait) if job_wait is not None else ''))

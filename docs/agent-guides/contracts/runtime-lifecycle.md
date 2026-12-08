@@ -1402,13 +1402,15 @@ sequential call follows Coding with the same exception/add_note preservation.
 Other owners are a no-op.
 
 Evidence carries bounded JSON proof with NULL SQL native identity columns and PK
-reads only; imported check_evidence_size bounds each body to16384 bytes. Original
+reads only; imported check_evidence_size bounds each body to16384 bytes. Retained no-wait
 callback discovery uses the existing indexed task/agent LIMIT2, then exact PK;
 no latest/foreign adoption. Safe receipt alone is distinct from completed native
 callback and positive original outer cleanup/close/release. Absent or unsafe proof
 never advances; F-1 option(i) leaves sequential active/running after session ended
 meaning stalled, with cancellation as exit, without fabricating held/result/event.
-Restart has no native recovery authorization. A retained carrier is evidence only.
+Restart has no reconstruction authority for an unclosed native invocation. Current
+engine-2 authenticated closed job waits may admit a new same-visit segment; a
+retained carrier alone remains evidence only.
 
 Fresh sequential accept, transition and terminal return share one atomic writer;
 notification is after COMMIT. Original-source stable transition/return keys are
@@ -2101,3 +2103,17 @@ Historical native launch observations remain visible in Audit and informational
 for human failed-leaf recovery. Native `task_native_launch_boundary` and
 `TaskInvocation._begin_launch_attempt` remain unchanged Pause/refusal protection.
 See [retained audit history](observability.md#retained-native-launch-audit-history).
+
+### Closed engine-2 job waits at startup
+
+Ownership classification precedes ordinary Branch 3. A current engine-2 closed
+job wait routes to sequential notification; live jobs remain parked and all
+terminal jobs may publish one native continuation hint. Indexed bounded
+multi-segment lineage replaces single-result LIMIT2 only for authenticated @2
+waits. Native and visit SIDs rotate atomically at consume; positive original
+closure is required, never inferred from a missing PID/tracker/live object.
+Retained @1 and no-wait history keep their original rules. Healthy parked waits
+are not closure stalls. Cancellation includes parked closed-wait candidates,
+but completion after Held/terminal visits supplies no new execution or settlement.
+The [visit ownership contract](reusable-workflows.md#current-engine-2-visit-job-ownership)
+also defines preparation failure, immutable replay and queue publication.

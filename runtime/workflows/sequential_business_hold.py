@@ -281,6 +281,16 @@ def generic_closed_visit(conn: sqlite3.Connection, *, run: dict, visit: dict, bu
         from runtime.workflows.sequential_launch_failures import closed_proof
         failure = closed_proof(conn, run, visit, budget)
         return failure if failure is not None else dict(kind='never_launched', result_id=None)
+    from runtime.workflows.sequential_jobs import no_launch_closure
+    wait_closure = no_launch_closure(conn, run, visit, budget)
+    if wait_closure is not None:
+        if cancellation and run['state'] == 'running' and run['progress'] == 'cancelling':
+            from runtime.workflows.sequential_jobs import require_job_drain
+            require_job_drain(conn, run, visit, budget)
+        return wait_closure
+    if cancellation and run['state'] == 'running' and run['progress'] == 'cancelling':
+        from runtime.workflows.sequential_jobs import require_job_drain
+        require_job_drain(conn, run, visit, budget)
     terminal, terminal_digest = _proof(conn, run['id'], visit['id'], 'terminal', budget)
     outer, outer_digest = _proof(conn, run['id'], visit['id'], 'outer', budget)
     common = dict(task_id=visit['task_id'], principal=visit['principal'], session_id=visit['session_id'])
@@ -338,6 +348,9 @@ def generic_hold_cause(conn: sqlite3.Connection, *, run: dict, visit: dict, comp
     from runtime.platform.session_backend import TerminalReason
     from runtime.workflows.sequential_definition import SequentialContractError, parse_generic_callback
     proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget)
+    if proof['kind'] == 'job_wait_continuation_no_launch':
+        _require(not unavailable and (not launch_refused or proof['cause'] == 'launch_refused'), 'job_wait_hold_conflict')
+        return proof['cause'], proof
     if launch_refused:
         from runtime.workflows.sequential_launch_refusals import refusal_proof
         _require(not unavailable and proof['kind'] == 'never_launched', 'launch_refusal_owner_conflict')

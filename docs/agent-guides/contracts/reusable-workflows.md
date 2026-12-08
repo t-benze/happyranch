@@ -2066,7 +2066,7 @@ attachment remains `reconciliation_required`.
 Every execution-facing consumer holds sequential ownership: admission refuses,
 heartbeat does not write, routing/recovery do not enqueue or dispatch, ordinary
 PID/native mutation paths refuse, and completion/cancel return the existing
-reconciliation code. Non-legacy guards continue to fence jobs, portability,
+reconciliation code. Non-legacy guards continue to fence unsupported job owners, portability,
 result-action consumption and parent propagation. Pause discovery holds these
 kinds and reports downstream execution evidence incomplete. All dispatcher ports
 are refusing/no-op; it imports no Coding module and owns no writer or allocator.
@@ -2284,11 +2284,11 @@ and outer evidence IDs are SHA256(canonical `{format:workflow-sequential-evidenc
 run_id,visit_id,kind}`), selected only by PK. JSON binds the original native
 quartet and carrier digest; SQL task/principal/session/result columns stay NULL.
 Evidence is at most16384 bytes, gated before insertion/digest, and validated in
-scope=evidence with at most two IDs. Initial native-result discovery is indexed
+scope=evidence with at most two IDs. Retained no-wait native-result discovery is indexed
 task/agent LIMIT2; ambiguity/foreign SID refuses, never latest adoption. Later
 selection uses the original result PK. Unsafe/unknown/no-result does not invent a
 sequential hold/result. F-1 option(i): native terminal plus sequential active/running
-after session end means stalled; cancellation is the exit. Restart stays held.
+after session end means stalled; cancellation is the exit. Restart stays held without an authenticated current engine-2 closed job wait.
 
 Positive original outer COMMIT precedes a fresh authority capture/writer and
 `_advance(run_id,visit_id,result_id)`. The daemon composes U1 findings/refs with
@@ -3609,3 +3609,53 @@ start/control/wait even after drain, using the ordinary consumer's parser for
 structured decisions and legacy JSON in `output_summary` when `decision_json`
 is absent; owned live work or unavailable evidence
 prevents early parent release. Ordinary final-done status lag remains THR-211.
+
+## Current engine-2 visit job ownership
+
+`sequential_jobs.py` owns current @2 job admission pins, native wait receipts,
+segment lineage, same-visit continuation and original job/native drain joins.
+Ordinary legacy jobs retain their existing path; retained engine-1/@1,
+structural owners, recovery sessions, ended/replaced SIDs, reported or
+prepared-only invocations, terminal/deselected/Held/cancelling visits and corrupt
+bindings do not gain allocation authority. Existing task/session/purpose,
+payload/content, cwd/interpreter/runtime and ownership/limit ordering remains.
+Allocation rechecks the actual admitted live owner under the binding/root writer.
+An already admitted pending job uses its original digest/audit/journal and visit
+pins for delivery, independently of whether its original SID is still active.
+Missing original proof defers with job_owner_unavailable; Pause remains enforced.
+
+A blocked native wait stores one real task_results row for its current SID plus
+an immutable accepted payload digest. It is never a callback@2, workflow output,
+accepted result, node event, decision or business transition. Lists are bounded
+to 64 IDs, 128 characters per ID and 8192 UTF-8 serialized bytes. HTTP refuses
+forbidden decision/verdict/local_ci/manager_self_evaluation presence, including
+null; the existing CLI drops the first three null keys, equivalent to omission,
+and retains manager_self_evaluation null for route refusal. Exact old-SID wait
+replay is read-only; changed bytes and old-SID final results refuse.
+
+Only original successful containment, tracker clear, native journal close and
+reservation release produce workflow-sequential-job-wait-closed@1. The native
+row parks in_progress(blocked_on_job); visit/run remain running/executing.
+Bounded indexed lineage authenticates every real segment and permits at most
+one final non-wait result. No arbitrary wait-list-shaped row is ignored, no
+lifetime wait cap is added, and existing read/deadline budgets remain effective.
+Authentic closed waits can resume after restart without reconstructing the old
+invocation. Unclosed or unknown prefixes cannot resume.
+
+Sequential notify owns the sole TaskQueue reservation for terminal, immediate,
+startup, periodic and PR2013 independent waiter hints. Queue admission and native
+claim recheck original wait closure, job terminal status, pins and current
+eligibility. One transaction consumes the wait, increments the native invocation
+counter and rotates both native/visit SIDs. Business visit/event/recovery limits
+and selected inputs remain unchanged. Renderer refusal is preparation-free and
+capped at three per wait; original safe P0/P1 failures close that attempt and
+business-Hold without consume. Post-consume or uncertain preparation retains its
+actual owner and sticky UNKNOWN. A job outcome never supplies node success.
+
+Running cancellation joins original native closure and actual owned job drain;
+no saved PID or row-only backstop supplies proof. Held-run cancellation retains
+its existing immediate finish. Job completion after Held, cancellation or any
+terminal visit is a quiet no-op wake: no new SID, ordinary decision, node result,
+visit/run settlement or workflow error escalation. The job itself settles
+normally. PR2013 retains its death proof, running-only CAS and independent waiter
+rediscovery; other producer/root uncertainty is preserved.

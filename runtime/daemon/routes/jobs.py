@@ -245,7 +245,13 @@ async def submit_job(slug: str, body: SubmitBody, org: OrgDep) -> dict:
     if org.sessions.is_recovery_session(body.task_id, agent, body.session_id):
         raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
     from runtime.workflows.recovery import classify_task
-    if classify_task(org.db, body.task_id, org_slug=org.slug).kind != "legacy":
+    from runtime.workflows.sequential_jobs import allocation_pins
+    ownership = classify_task(org.db, body.task_id, org_slug=org.slug)
+    visit_pins = None
+    if (ownership.kind == 'seq_visit' and getattr(org, 'workflow_sequential_dispatch', None) is getattr(org.db, '_workflow_sequential_dispatch', None)
+            and getattr(org.workflow_sequential_dispatch, 'org', None) is org):
+        visit_pins = allocation_pins(org.workflow_sequential_dispatch, body.task_id, agent, body.session_id)
+    if ownership.kind != 'legacy' and visit_pins is None:
         raise HTTPException(status_code=403, detail={"code": "workflow_document_only"})
     await admit_async(org.root, *fields(body, "title", "rationale", "script", "cwd_hint"))
     scope_id = body.task_id
@@ -319,6 +325,13 @@ async def submit_job(slug: str, body: SubmitBody, org: OrgDep) -> dict:
                 raise HTTPException(status_code=403, detail={"code": "recovery_purpose_forbidden"})
             writer = store.writer(scope_id) if store is not None else nullcontext((None, None))
             with writer as (root, control):
+                current_ownership = classify_task(org.db, scope_id, org_slug=org.slug)
+                if ownership.kind != current_ownership.kind:
+                    raise HTTPException(status_code=403, detail={"code": "workflow_document_only"})
+                if current_ownership.kind == 'seq_visit':
+                    current_pins = allocation_pins(org.workflow_sequential_dispatch, scope_id, agent, body.session_id)
+                    if visit_pins is None or current_pins != visit_pins:
+                        raise HTTPException(status_code=403, detail={"code": "workflow_document_only"})
                 job_id = org.db.next_job_id()
                 record = JobRecord(
                     id=job_id,
@@ -352,7 +365,8 @@ async def submit_job(slug: str, body: SubmitBody, org: OrgDep) -> dict:
                         "script_request_id": job_id, "title": title, "interpreter": body.interpreter,
                         "cwd_hint": cwd_hint, "byte_size": len(body.script.encode("utf-8")),
                         "line_count": body.script.count("\n") + 1,
-                        "submit_session_id": body.session_id, "submission_digest": digest})
+                        "submit_session_id": body.session_id, "submission_digest": digest,
+                        **({"visit_admission": visit_pins} if visit_pins is not None else {})})
                     control["journal"]["entries"][-1]["context"]["job_submission"] = {
                         "audit_id": audit_id, "digest": digest}
                     store.save_journal_uncommitted(control)
@@ -424,6 +438,14 @@ async def reject_job_from_notification(
 
     await admit_async(org.root, reason, reason_stripped)
     reviewed_at = _now_iso()
+    from runtime.workflows.recovery import classify_task
+    if classify_task(org.db, record.task_id, org_slug=org.slug).kind == 'seq_visit':
+        from runtime.infrastructure.async_work import joined_thread
+        if not await joined_thread(_reject_pending_visit_job, org, record,
+                reason=reason_stripped, reviewer='founder'):
+            raise HTTPException(status_code=409, detail={'code': 'job_owner_unavailable'})
+        fire_resume_check_for_job(org, job_id)
+        return org.db.get_job(job_id)
     try:
         org.db.transition_job_to_rejected(
             job_id, reviewer="founder", reason=reason_stripped,
@@ -440,6 +462,41 @@ async def reject_job_from_notification(
     # Bridge: any task blocked on this job can now be unblocked.
     fire_resume_check_for_job(org, job_id)
     return org.db.get_job(job_id)
+
+
+
+def _reject_pending_visit_job(org, original: JobRecord, *, reason: str, reviewer: str) -> bool:
+    """The pending admission writer closes only an authentic never-launched job."""
+    from runtime.daemon.jobs_runner import _RUNNER_TASKS, _require_job_attachment
+    store = org.db._task_pause_store
+    with store.writer(original.task_id) as (_, control):
+        _require_job_attachment(org.db, org.slug)
+        record = org.db.get_job(original.id)
+        if record is None or record.status != JobStatus.PENDING or _job_submission_digest(record) != _job_submission_digest(original):
+            return False
+        entries = [] if control is None else [entry for entry in control['journal']['entries']
+            if entry['owner'] == 'job' and entry['owner_identity'].get('job_id') == record.id]
+        if (len(entries) != 1 or (org.db, record.id) in _RUNNER_TASKS
+                or not _authenticated_pending_submission(org, record, entries[0])):
+            return False
+        changed = org.db._conn.execute("UPDATE jobs SET status='rejected',reviewed_by=?,reject_reason=?,reviewed_at=? "
+            "WHERE id=? AND status='pending' AND started_at IS NULL AND stdout_path IS NULL AND stderr_path IS NULL",
+            (reviewer, reason, _now_iso(), record.id))
+        if changed.rowcount != 1:
+            return False
+        org.db.insert_audit_log_uncommitted(record.task_id, reviewer, 'job_rejected',
+            dict(script_request_id=record.id, reason=reason))
+        control['journal']['entries'].remove(entries[0])
+        store.save_journal_uncommitted(control)
+    return True
+
+
+def cancel_pending_visit_job(org, saved: dict) -> bool:
+    """Cancellation reuses the original pending writer after its fence commits."""
+    task = org.db.get_task(saved['record'].task_id)
+    if task is None or task.status.value not in ('cancelled', 'completed', 'failed', 'superseded'):
+        return False
+    return _reject_pending_visit_job(org, saved['record'], reason='task_ended', reviewer=saved['record'].agent_name)
 
 
 @router.post("/jobs/{job_id}/reject")
@@ -1076,7 +1133,9 @@ def _prepare_job_run(
                 effective = bool(control and control["held"] and root["status"] not in {"completed", "failed", "cancelled", "superseded"})
                 if trigger == "agent":
                     sid = submit_session_id if submit_session_id is not None else (job_entry["session_id"] if job_entry else None)
+                    from runtime.workflows.sequential_jobs import deferred_delivery
                     exact = bool(_authenticated_pending_submission(org, current, job_entry)
+                                 and deferred_delivery(org, current, job_entry)
                                  and sid == job_entry["session_id"] and trigger_actor == record.agent_name
                                  and task is not None and task.cancelled_at is None
                                  and task.status.value in {"pending", "in_progress"}
