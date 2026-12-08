@@ -12,6 +12,8 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
+import sys
 import threading
 import time
 from urllib.error import HTTPError
@@ -27,6 +29,77 @@ OBSERVATIONS = {"boot_seconds": None, "admission_open_seconds": None, "orgs_load
                 "orgs_held": None, "max_loop_gap_seconds": None,
                 "thread_reply": "NOT RUN", "task_launch": "NOT RUN", "task_completion": "NOT EXERCISED"}
 START = time.monotonic()
+
+
+def loop_freeze_stacks(loop_thread: int) -> list[dict]:
+    """Bounded source locations for the loop and possible native lock owners.
+
+    Retain no thread IDs/names, locals, source lines or external file paths.
+    The private runtime/logs can then stay private even after a failed check.
+    """
+    source = Path(__file__).resolve().parents[2]
+    stacks = []
+    frames = sys._current_frames()
+    ordered = sorted(frames, key=lambda identity: identity != loop_thread)
+    for identity in ordered[:32]:
+        frame = frames[identity]
+        locations = []
+        for _ in range(64):
+            if frame is None:
+                break
+            try:
+                path = Path(frame.f_code.co_filename).relative_to(source).as_posix()
+            except ValueError:
+                path = ''
+            if path.startswith('runtime/'):
+                locations.append({'file': path, 'function': frame.f_code.co_name, 'line': frame.f_lineno})
+            frame = frame.f_back
+        if locations:
+            stacks.append({'event_loop': identity == loop_thread, 'stack': locations})
+    return stacks
+
+
+def startup_failure_site(error: Exception) -> dict:
+    """Original code locations only; never serialize exception text or cells.
+
+    Org identity comes only from the known startup owners' slug binding. Other
+    frame locals, SQL arguments and copied paths never enter the evidence.
+    """
+    source = Path(__file__).resolve().parents[2]
+    record = {"org": None, "startup_step": "unavailable", "startup_site": None, "startup_stack": []}
+    trace = error.__traceback__
+    for _ in range(64):
+        if trace is None:
+            break
+        frame = trace.tb_frame
+        try:
+            path = Path(frame.f_code.co_filename).relative_to(source).as_posix()
+        except ValueError:
+            path = ""
+        function = frame.f_code.co_name
+        if path.startswith("runtime/"):
+            site = {"file": path, "function": function, "line": trace.tb_lineno}
+            record["startup_stack"].append(site)
+            record["startup_step"] = function
+            record["startup_site"] = f"{path}:{trace.tb_lineno}"
+            slug = None
+            if (path, function) in {
+                ("runtime/daemon/state.py", "from_runtime"),
+                ("runtime/daemon/org_state.py", "load"),
+                ("runtime/daemon/org_state.py", "_load_fenced"),
+            }:
+                slug = frame.f_locals.get("slug")
+            elif (path, function) in {
+                ("runtime/daemon/__main__.py", "_initialize_runnable_startup"),
+                ("runtime/daemon/coding_startup_validation.py", "run"),
+            }:
+                org = frame.f_locals.get("org")
+                if type(org).__module__ == "runtime.daemon.org_state" and type(org).__name__ == "OrgState":
+                    slug = vars(org).get("slug")
+            if type(slug) is str and re.fullmatch(r"[a-z0-9-]{1,40}", slug):
+                record["org"] = slug
+        trace = trace.tb_next
+    return record
 
 
 def qualified() -> dict:
@@ -152,6 +225,13 @@ def observe(manifest: dict) -> None:
         causes = [block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold"
                   for key, block in facts["blocks"].items() if key.startswith("org_admission:")]
         OBSERVATIONS["held_org_reason"] = "; ".join(sorted(set(causes))) if causes else "none"
+        OBSERVATIONS["held_orgs"] = [
+            {"org": key.removeprefix("org_admission:"),
+             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
+             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
+                                     if record["org"] == key.removeprefix("org_admission:")]}
+            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")
+        ]
         OBSERVATIONS["held_org_startup_diagnostics"] = ORG_STARTUP_DIAGNOSTICS
         print(json.dumps({"private_held_org_observation": {"count": OBSERVATIONS["orgs_held"],
               "reason": OBSERVATIONS["held_org_reason"], "startup": ORG_STARTUP_DIAGNOSTICS}}), flush=True)
@@ -170,7 +250,68 @@ def observe(manifest: dict) -> None:
         require(any(item.get("phase") == "native_probe_before_smoke" and "levels" in item
                     for item in CGROUP_DIAGNOSTICS), "pre_smoke_cgroup_diagnostic_unavailable")
         OBSERVATIONS["cgroup_diagnostics_before_smoke"] = len(CGROUP_DIAGNOSTICS)
+        validations = {slug: owner for slug, org in orgs.items()
+                       if (owner := getattr(org.db, '_coding_startup_validation', None)) is not None}
+        deadline = time.monotonic() + 65
+        while (any(owner.task is None or not owner.task.done() for owner in validations.values())
+               and time.monotonic() < deadline):
+            time.sleep(.1)
+        OBSERVATIONS["coding_startup_validation"] = [
+            {"org": slug, "started_degraded": True, "reason": owner.reason,
+             "validation_seconds": owner.seconds,
+             "background_finished": owner.task is not None and owner.task.done()}
+            for slug, owner in sorted(validations.items())]
+        # A later invalid-data hold must not disappear behind the initial count.
+        facts = STATE.admission_health_snapshot()
+        require(facts is not None, "org_admission_observation_unavailable")
+        OBSERVATIONS["orgs_loaded_after_validation"] = len(STATE.orgs_snapshot())
+        OBSERVATIONS["orgs_held_after_validation"] = len(
+            [key for key in facts["blocks"] if key.startswith("org_admission:")])
+        OBSERVATIONS["held_orgs_after_validation"] = [
+            {"org": key.removeprefix("org_admission:"),
+             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
+             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
+                                     if record["org"] == key.removeprefix("org_admission:")]}
+            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")]
         prefix = "orgs/" + manifest["org"] + "/"
+        if manifest.get("scenario_phase") == "unfinished":
+            status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"],
+                "brief": manifest["nonce"]})
+            require(status == 200 and task.get("task_id"), "unfinished_task_create_failed")
+            task_id = task["task_id"]
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                marker_path = RUN / (task_id + ".json")
+                if marker_path.is_file():
+                    marker = json.loads(marker_path.read_text())
+                    persisted = orgs[manifest["org"]].db.get_task(task_id)
+                    session = persisted.current_session_id if persisted is not None else None
+                    if (session and persisted.status.value == "in_progress" and marker["native_scope"]
+                            and marker["session_sha256"] == hashlib.sha256(session.encode()).hexdigest()):
+                        os.kill(marker["stub_pid"], 0)
+                        OBSERVATIONS["unfinished_session"] = {"task_id": task_id, **marker,
+                            "status_before_crash": "in_progress", "started_in_copy": True}
+                        return
+                time.sleep(0.1)
+            raise QaRefusal("unfinished_session_not_observed")
+        if manifest.get("scenario_phase") == "recovery":
+            original = manifest["unfinished_session"]
+            database = orgs[manifest["org"]].db
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                task = database.get_task(original["task_id"])
+                with database._lock:
+                    audits = database._conn.execute("SELECT count(*) FROM audit_log "
+                        "WHERE task_id=? AND action='daemon_restart_failure'", (original["task_id"],)).fetchone()[0]
+                session = task.current_session_id if task is not None else None
+                if (task is not None and task.status.value == "failed" and session and audits == 1
+                        and hashlib.sha256(session.encode()).hexdigest() == original["session_sha256"]):
+                    OBSERVATIONS["unfinished_session_recovery"] = {"outcome": "PASS", "task_id": original["task_id"],
+                        "same_session": True, "status_after_restart": "failed", "restart_failure_audits": audits,
+                        "seconds": round(time.monotonic() - START, 6)}
+                    break
+                time.sleep(0.1)
+            require("unfinished_session_recovery" in OBSERVATIONS, "unfinished_session_recovery_unobserved")
         status, thread = http(manifest, prefix + "threads", {"subject": manifest["nonce"],
             "recipients": [manifest["agent"]], "body_markdown": "Private synthetic reply smoke."})
         OBSERVATIONS["thread_submit_http"] = status
@@ -215,6 +356,8 @@ def observe(manifest: dict) -> None:
 def main() -> int:
     global START
     manifest = qualified()
+    manifest["producer_daemon_pid"] = os.getpid()
+    write_json(RUN / "qualified.json", manifest)
     START = manifest["daemon_start_monotonic"]
     install_cgroup_diagnostics(CGROUP_DIAGNOSTICS)
     install_gates(manifest)
@@ -224,7 +367,7 @@ def main() -> int:
 
     def observed_startup_reason(error: Exception) -> str:
         reason = startup_reason(error)
-        record = {"category": reason, "exception_class": "other"}
+        record = {"category": reason, "exception_class": "other", **startup_failure_site(error)}
         for kind in ("OSError", "ValueError", "OrgConsistencyError", "ProfileCoordinatorError", "OperationalError"):
             if type(error).__name__ == kind:
                 record["exception_class"] = kind
@@ -250,6 +393,21 @@ def main() -> int:
     from runtime.daemon.runtime_health import RuntimeHealthMonitor
     watch = RuntimeHealthMonitor.watch_loop
     serving = RuntimeHealthMonitor.serving
+    sample = RuntimeHealthMonitor.sample
+
+    def record_freeze(self) -> None:
+        heartbeat = self._heartbeat_at
+        stale = time.monotonic() - heartbeat if heartbeat is not None else 0
+        # Capture before the acceptance boundary: the production heartbeat
+        # and watchdog have different phases from the 50ms QA gap clock.
+        # Waiting for a two-second-stale heartbeat can miss a borderline gap.
+        if stale > 1:
+            records = OBSERVATIONS.setdefault('loop_freeze_diagnostics', [])
+            records.append({'stale_seconds': round(stale, 6),
+                            'stacks': loop_freeze_stacks(self._loop_thread)})
+            records.sort(key=lambda record: record['stale_seconds'], reverse=True)
+            del records[8:]
+        sample(self)
 
     def watch_loop(self, loop) -> None:
         watch(self, loop)
@@ -271,6 +429,7 @@ def main() -> int:
 
     RuntimeHealthMonitor.watch_loop = watch_loop
     RuntimeHealthMonitor.serving = record_serving
+    RuntimeHealthMonitor.sample = record_freeze
     threading.Thread(target=observe, args=(manifest,), daemon=True, name="private-qa-observer").start()
     return daemon.main([])
 

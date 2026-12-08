@@ -18,6 +18,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from runtime.daemon.metrics_store import maybe_persist_metrics_snapshot
+from runtime.infrastructure.async_work import joined_thread
 from runtime.daemon.schedule_queue import ScheduleJob
 from runtime.infrastructure.database import Database
 from runtime.models import ScheduleKind, ScheduleStatus
@@ -201,6 +202,6 @@ async def schedule_scheduler_loop(state, *, interval_seconds: int = 60) -> None:
             "schedule_scheduler", interval_seconds, duration,
         )
 
-        maybe_persist_metrics_snapshot(state, now)
+        await joined_thread(maybe_persist_metrics_snapshot, state, now)
 
         await asyncio.sleep(interval_seconds)

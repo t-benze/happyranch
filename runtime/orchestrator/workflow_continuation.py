@@ -136,6 +136,9 @@ class WorkflowContinuation:
     async def callback_admission(self, task_id: str, decision: dict | None,
                                  *, status: str = 'completed') -> AsyncIterator[None]:
         """File-backed control discovery happens before the native write fence."""
+        if decision is not None and decision.get('action') in ('workflow_start', 'workflow_control', 'workflow_wait'):
+            from runtime.daemon.coding_startup_validation import require_ready
+            require_ready(self.db)
         from contextlib import nullcontext
         from runtime.workflows.sequential_refusals import observe_refusals
         control = decision is not None and decision.get('action') == 'workflow_control'
@@ -468,6 +471,9 @@ class WorkflowContinuation:
 
     def rediscover(self, *, queue: Any = None, diagnostics: bool = True) -> None:
         """Retry committed publication in bounded, independently fair pages."""
+        from runtime.daemon.coding_startup_validation import reason
+        if reason(self.db):
+            return
         import logging
         from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
         selected = queue or getattr(self.org.orchestrator, '_queue', None)
@@ -582,6 +588,9 @@ class WorkflowContinuation:
         Other callers retain the refusal, so Pause cannot acknowledge release.
         False means a queue refused delivery (possibly an already pending item).
         """
+        from runtime.daemon.coding_startup_validation import reason
+        if reason(self.db):
+            return None
         from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         from runtime.workflows.sequential_refusals import RolledBackRefusal, report

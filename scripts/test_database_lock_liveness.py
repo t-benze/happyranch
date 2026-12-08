@@ -1078,5 +1078,108 @@ class LockDiagnosticsTests(unittest.TestCase):
             self.assertTrue(completed.is_set())
 
 
+class StartupSamplingLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_startup_publication_keeps_loop_live_and_precedes_workers(self) -> None:
+        from runtime.daemon import app as daemon_app
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    loop = asyncio.get_running_loop()
+                    original = org.orchestrator._rediscover_returned
+                    observations = []
+                    entered = threading.Event()
+                    def rediscover(*, queue: Any) -> None:
+                        entered.set()
+                        original(queue=queue)  # Real workflow discovery takes the held DB lock.
+                        queue.enqueue(org.slug, 'TASK-synthetic-publication')
+                        observations.append('published')
+                    def start_workers(_state: Any) -> None:
+                        self.assertEqual(observations, ['published'])
+                        self.assertEqual(state.queue._queue.get_nowait(),
+                            (org.slug, 'TASK-synthetic-publication', None))
+                        self.assertIs(org.orchestrator._thread_queue, org.thread_queue)
+                        self.assertIs(org.orchestrator._main_loop, loop)
+                        observations.append('workers')
+                    with held_lock(org.db, seconds=.8) as release, \
+                            patch.object(org.orchestrator, '_rediscover_returned', side_effect=rediscover), \
+                            patch.object(daemon_app, 'ensure_workers_started', side_effect=start_workers):
+                        started = time.monotonic()
+                        heartbeats = []
+                        loop.call_later(.02, lambda: heartbeats.append(time.monotonic() - started))
+                        work = asyncio.create_task(daemon_app._wire_then_start_workers(state, loop))
+                        try:
+                            await asyncio.sleep(.05)
+                            self.assertTrue(entered.is_set())
+                            self.assertTrue(heartbeats)
+                            self.assertLess(max(heartbeats), .3, 'startup publication blocked the loop heartbeat')
+                            self.assertFalse(work.done(), 'startup owner retired before its native read')
+                            self.assertEqual(observations, [])
+                            if cancelled:
+                                work.cancel()
+                                await asyncio.sleep(.02)
+                                self.assertFalse(work.done(), 'cancellation abandoned startup publication')
+                            release.set()
+                            if cancelled:
+                                with self.assertRaises(asyncio.CancelledError):
+                                    await work
+                                self.assertEqual(observations, ['published'])
+                                self.assertEqual(state.queue._queue.get_nowait(),
+                                    (org.slug, 'TASK-synthetic-publication', None))
+                            else:
+                                await work
+                                self.assertEqual(observations, ['published', 'workers'])
+                        finally:
+                            release.set()
+                            await asyncio.gather(work, return_exceptions=True)
+
+    async def test_metrics_sampling_keeps_loop_live_and_joins_serialized_append(self) -> None:
+        from datetime import datetime, timezone
+        from runtime.daemon import metrics_store
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    state = client._transport.app.state.daemon
+                    self.assertEqual(state.metrics_store.row_count(), 0)
+                    loop = asyncio.get_running_loop()
+                    with held_lock(org.db, seconds=.8) as release:
+                        started = time.monotonic()
+                        heartbeats = []
+                        loop.call_later(.02, lambda: heartbeats.append(time.monotonic() - started))
+                        metrics_store.start_metrics_persistence(state)
+                        work = state._metrics_startup_task
+                        try:
+                            await asyncio.sleep(.05)
+                            self.assertTrue(heartbeats)
+                            self.assertLess(max(heartbeats), .3, 'metrics sampling blocked the loop heartbeat')
+                            self.assertFalse(work.done(), 'sampler retired before its native read')
+                            # Both real scheduler callers use this same native writer.
+                            await joined_thread(metrics_store.maybe_persist_metrics_snapshot,
+                                state, datetime.now(timezone.utc))
+                            self.assertEqual(state.metrics_store.row_count(), 0)
+                            if cancelled:
+                                work.cancel()
+                                await asyncio.sleep(.02)
+                                self.assertFalse(work.done(), 'cancellation abandoned the sampler')
+                            release.set()
+                            if cancelled:
+                                with self.assertRaises(asyncio.CancelledError):
+                                    await work
+                            else:
+                                await work
+                            self.assertEqual(state.metrics_store.row_count(), 1)
+                            self.assertIsNotNone(state.metrics_registry.last_persist_success_at)
+                            self.assertFalse(state.metrics_registry.persist_failed)
+                            self.assertTrue(state._metrics_persist_lock.acquire(blocking=False))
+                            state._metrics_persist_lock.release()
+                            await joined_thread(metrics_store.maybe_persist_metrics_snapshot,
+                                state, datetime.now(timezone.utc))
+                            self.assertEqual(state.metrics_store.row_count(), 1, 'throttle lost across workers')
+                        finally:
+                            release.set()
+                            await asyncio.gather(work, return_exceptions=True)
+                            state._metrics_serving = False
+
+
 if __name__ == '__main__':
     unittest.main()
