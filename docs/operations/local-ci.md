@@ -3073,6 +3073,15 @@ Historical unit controls are retired; actual resource absence still requires
 disposable execution.
 
 
+## Focused runtime-copy diagnostics
+
+The runtime-copy harness's sanitized diagnostic fields have a focused check:
+`PYTHONPATH=$PWD python3 -m pytest scripts/test_runtime_copy_diagnostics.py -q --tb=short`.
+Use the installed project Python environment. These cases serialize synthetic
+SQLite failures and admission observations; they start no daemon and read no
+live runtime. They cover held-org identity, original startup source sites and
+redaction of copied values, without selecting the retired Python suite.
+
 ## Per-run pytest scratch lifecycle
 
 Direct pytest loads `tmp_path_retention_policy = "failed"` from `pyproject.toml`.

@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 from pathlib import Path
+import re
 import threading
 import time
 from urllib.error import HTTPError
@@ -27,6 +28,46 @@ OBSERVATIONS = {"boot_seconds": None, "admission_open_seconds": None, "orgs_load
                 "orgs_held": None, "max_loop_gap_seconds": None,
                 "thread_reply": "NOT RUN", "task_launch": "NOT RUN", "task_completion": "NOT EXERCISED"}
 START = time.monotonic()
+
+
+def startup_failure_site(error: Exception) -> dict:
+    """Original code locations only; never serialize exception text or cells.
+
+    Org identity comes only from the known startup owners' slug binding. Other
+    frame locals, SQL arguments and copied paths never enter the evidence.
+    """
+    source = Path(__file__).resolve().parents[2]
+    record = {"org": None, "startup_step": "unavailable", "startup_site": None, "startup_stack": []}
+    trace = error.__traceback__
+    for _ in range(64):
+        if trace is None:
+            break
+        frame = trace.tb_frame
+        try:
+            path = Path(frame.f_code.co_filename).relative_to(source).as_posix()
+        except ValueError:
+            path = ""
+        function = frame.f_code.co_name
+        if path.startswith("runtime/"):
+            site = {"file": path, "function": function, "line": trace.tb_lineno}
+            record["startup_stack"].append(site)
+            record["startup_step"] = function
+            record["startup_site"] = f"{path}:{trace.tb_lineno}"
+            slug = None
+            if (path, function) in {
+                ("runtime/daemon/state.py", "from_runtime"),
+                ("runtime/daemon/org_state.py", "load"),
+                ("runtime/daemon/org_state.py", "_load_fenced"),
+            }:
+                slug = frame.f_locals.get("slug")
+            elif (path, function) == ("runtime/daemon/__main__.py", "_initialize_runnable_startup"):
+                org = frame.f_locals.get("org")
+                if type(org).__module__ == "runtime.daemon.org_state" and type(org).__name__ == "OrgState":
+                    slug = vars(org).get("slug")
+            if type(slug) is str and re.fullmatch(r"[a-z0-9-]{1,40}", slug):
+                record["org"] = slug
+        trace = trace.tb_next
+    return record
 
 
 def qualified() -> dict:
@@ -152,6 +193,13 @@ def observe(manifest: dict) -> None:
         causes = [block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold"
                   for key, block in facts["blocks"].items() if key.startswith("org_admission:")]
         OBSERVATIONS["held_org_reason"] = "; ".join(sorted(set(causes))) if causes else "none"
+        OBSERVATIONS["held_orgs"] = [
+            {"org": key.removeprefix("org_admission:"),
+             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
+             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
+                                     if record["org"] == key.removeprefix("org_admission:")]}
+            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")
+        ]
         OBSERVATIONS["held_org_startup_diagnostics"] = ORG_STARTUP_DIAGNOSTICS
         print(json.dumps({"private_held_org_observation": {"count": OBSERVATIONS["orgs_held"],
               "reason": OBSERVATIONS["held_org_reason"], "startup": ORG_STARTUP_DIAGNOSTICS}}), flush=True)
@@ -220,7 +268,7 @@ def main() -> int:
 
     def observed_startup_reason(error: Exception) -> str:
         reason = startup_reason(error)
-        record = {"category": reason, "exception_class": "other"}
+        record = {"category": reason, "exception_class": "other", **startup_failure_site(error)}
         for kind in ("OSError", "ValueError", "OrgConsistencyError", "ProfileCoordinatorError", "OperationalError"):
             if type(error).__name__ == kind:
                 record["exception_class"] = kind

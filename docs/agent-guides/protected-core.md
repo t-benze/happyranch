@@ -215,7 +215,7 @@ unfinished-session scenario, measurement methods and these observations:
 | Observation | Required evidence / outcome |
 | --- | --- |
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
-| Org loading | Record loaded/held counts and a sanitized one-line held cause from private daemon diagnostics. Counts and holds are observations; preserve inherited holds and target a non-held org for smoke. |
+| Org loading | Record loaded/held counts and `held_orgs`: each org slug, closed reason, and matching original startup diagnostics (step, source file/line and code-only stack). Missing attribution is explicit; exception text, SQL values and other frame locals are excluded. Counts and holds are observations; preserve inherited holds and target a non-held org for smoke. |
 | Admission | Time from process start to admission open is **<= 60 s**. |
 | Event-loop responsiveness | Record and print the maximum observed gap during boot and the smoke actions. This is an observation, not a pass/fail threshold. |
 | Thread reply | One thread reply succeeds on the copy. |
