@@ -4,7 +4,7 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from types import MappingProxyType
 
 from runtime.infrastructure.workflow_schema import _structure_cells
@@ -46,7 +46,11 @@ class CancelSelection:
     runs: dict[str, dict]
     history: MixedTaskHistory
     roots: dict[str, str]
-    pins: CancelPins
+    pins: InitVar[CancelPins]
+
+    def __post_init__(self, pins: CancelPins) -> None:
+        # Acquisition state is not part of the serializable selection value.
+        self.pin_acquisition = pins
 
 
 @dataclass

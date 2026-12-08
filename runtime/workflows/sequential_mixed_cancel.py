@@ -145,14 +145,14 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     fresh, controls = [], []
     with _sql_budget(conn, budget), planning_scope(conn, budget):
         from runtime.infrastructure.task_pause_journal import enable_journal_sharing
-        selection.pins.check(conn, budget)
+        selection.pin_acquisition.check(conn, budget)
         enable_journal_sharing(conn)
         budget.reserve(24 * (len(actor.encode('utf8')) + len(rationale.encode('utf8'))) + 512)
         for run_id in sorted(runs):
             run = runs[run_id]
-            pins = selection.pins.acquire(run['definition_id'])
+            pins = selection.pin_acquisition.acquire(run['definition_id'])
             _check(len(pins) == 1)
-            compiled = selection.pins.compile(pins[0], multiplier=24)
+            compiled = selection.pin_acquisition.compile(pins[0], multiplier=24)
             pending = False
             if run['active_visit_id'] is not None:
                 visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))
