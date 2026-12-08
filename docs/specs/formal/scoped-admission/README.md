@@ -1,8 +1,9 @@
 # Scoped admission causes and eligible FIFO
 
-Proposed D2 design, TASK-20954 / TASK-20951 / TASK-20948, THR-416.
+D2 design approved with EM amendments (TASK-20951), implemented in TASK-20959;
+original design TASK-20954 / root TASK-20948, THR-416.
 See the [design note](../../2026-12-08-scoped-admission-causes.md).
-No production implementation is included. This model checks a design under the
+This finite model accompanies the implementation and checks the design under the
 [coding practice rules](../../../agent-guides/contracts/coding-practice-rules.md);
 it adds no CI gate or runtime policy.
 
@@ -119,3 +120,5 @@ cap pressure, and later cause raises after a lease already exists.
 
 TLC is review evidence only. Runtime scenario tests, Part A restart-on-copy QA,
 independent review/QA and exact-head required lint/static checks remain open.
+
+EM amendment 1 (TASK-20951): the global `survivor_threshold_exceeded` guard remains host-wide with its existing total-count threshold. The model's host cause represents that guard; owner-specific survivor coverage never scopes the host leak budget. No transition or model configuration changed in TASK-20959.

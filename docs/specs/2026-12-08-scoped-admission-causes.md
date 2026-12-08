@@ -1,6 +1,6 @@
 # Scoped admission causes (D2)
 
-Status: proposed design, no production implementation. TASK-20954 for
+Status: Approved by EM with amendments (TASK-20951). Implementation: TASK-20959. Design: TASK-20954 for
 TASK-20951 / TASK-20948, THR-416, founder approval “ok for D2”, 2026-12-08.
 Source baseline: `67a7434b2ebd17bbebd1313ddf44f31bf84a049a` (`origin/main`).
 References below use baseline line numbers. The linked
@@ -108,7 +108,7 @@ also requires the proof rule below, regardless of initial policy.
 | --- | --- | --- |
 | measurement_unhealthy | A / H | Exact attempt measurement may identify an owner; missing identity/coverage is H. After fresh death proof retain agent coverage for outstanding publication. No attribution stays H. |
 | guaranteed_cleanup_residue | A / H | Verified survivor identities and all owning causes determine coverage; missing/conflicting ownership is H. Clear only through the existing evidence-backed survivor reconciliation. |
-| survivor_threshold_exceeded | A / H | Preserve the existing total survivor count and threshold. When exceeded, emit coverage for every owning agent contributing survivors; any unattributed survivor makes this H. Do not replace the policy with a per-agent threshold. |
+| survivor_threshold_exceeded | H | EM amendment 1 (TASK-20951): preserve the existing global survivor count and threshold (default 3). Exceeding the host leak budget blocks every candidate, regardless of contributing owners. |
 | cleanup_discovery | H | Unreadable/partial/unstable spool can hide arbitrary owners. Complete bounded discovery alone clears only its captured generation. |
 | task_cleanup_capture_pending | org / H | Split the current aggregate startup token into org-owned tokens from `bind_orgs`' captured org/database publishers; incomplete org inventory retains a separate H token. An already-raised H capture token cannot be narrowed merely because an org name becomes known. |
 | cleanup_arm_pending | P | Current `_owner` plus the original prelaunch reservation/no-launch boundary. In-flight prelaunch custody stays held; an uncertain launch widens to H. |
@@ -310,9 +310,9 @@ outside the selected agent. D2 is not permission to relax attestation/release.
 Reconcile their exact supported topology checks with the candidate-aware gate,
 without weakening unknown-owner refusals or changing returned guard tuples.
 
-This design can be reviewed now. Production implementation and copy QA require
-the manager's next brief. The implementation PR must wait for Part A's merged
-restart harness before QA and before editing protected-core/CLAUDE guidance.
+The EM approved implementation with amendments in TASK-20951. The combined
+implementation PR retains Part A's merged restart harness as a prerequisite
+for copy QA and protected-core/CLAUDE guidance.
 Reuse TASK-20940's venue findings without touching its worktree, branch or
 JOB-11352. Retained copied Linux identity mismatch remains unknown; D2 cannot
 fabricate native proof to make that venue pass. No live restart, signal, DB
@@ -329,11 +329,12 @@ Later doc parity in the implementation PR:
 * Registry/checker documentation and affected Health panel/observability docs:
   additive projection, redaction, overflow and per-scope episodes.
 
-## Implementation evidence plan (not executed by this design PR)
+## Implementation evidence plan (standalone D2 venue)
 
 Use supported direct production-boundary/native venues, never add to or run the
-retired Python unit suite. These are named unit-sized scenarios for the next
-brief, not new pytest files or a claim of executed product evidence. Each must
+retired Python unit suite. These named scenarios have the standalone venue
+`scripts/test_scoped_admission.py` (EM amendment 3); native I/O is synthetic and
+restart-on-copy QA remains separate. Each must
 observe actual grants/leases and retained cause generations, without a mock
 that implements eligibility itself:
 

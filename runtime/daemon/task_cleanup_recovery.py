@@ -223,9 +223,9 @@ class TaskCleanupPublisher:
         self._cutoff: int | None = 0 if exclusion is None else None
 
     def capture_boundary(self) -> None:
-        # The coordinator keeps a continuous daemon-wide admission cause until
-        # every initial org has captured this scalar. Failed captures can retry
-        # on later turns without admitting a current-boot launch in between.
+        # The coordinator keeps this org's admission cause until capture; an
+        # incomplete startup org inventory additionally keeps a host cause.
+        # Failed captures retry without admitting this org's current-boot launch.
         if self._cutoff is None:
             with self.db._lock:
                 self._cutoff = self.db._conn.execute("SELECT MAX(id) FROM audit_log").fetchone()[0] or 0
