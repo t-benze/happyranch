@@ -1161,10 +1161,15 @@ with no Stop published; named causes and integer journal charges are diagnostic.
 The sweep reports a proved unfenced terminal-source run as waiting for its source
 fence, while the same wake can finish already-fenced runs. Non-success sessions
 keep their original proof path before definition reads; prelaunch unknowns keep
-uncertainty. The source-batch/contained-refusal model includes a later retry;
+uncertainty. The job-wait interceptor checks the native outcome and exact
+task/principal/SID callback for an actual wait before loading the definition.
+Ordinary ends and native failures retain the original proof path; successful
+waits still require the existing authenticated wait and original closure.
+The source-batch/contained-refusal model includes a later retry;
 native cases cover source-loss gaps, foreign/replaced owners, private cold-boot
 restoration, exact repeats/conflicts, unsafe diagnostic encoding and once-only
-source publication after refusal. Writer statement and byte costs are equal at
+source publication after refusal. With equal-width synthetic native identities,
+writer statement and byte costs are equal at
 one/three admitted runs, one/256 native journal entries and one/eight visits.
 Four genuine visits with three earlier original closed launch failures plus a
 native-written 1,046,786-byte shared journal exhaust replay and fence separately;
