@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 import heapq
 from collections.abc import Iterable, Iterator
 
+from runtime.infrastructure.attachment_allocation_gauge import gauge
 from runtime.org_secrets.names import SecretError
 
 BLOCK_BYTES = 256 * 1024
@@ -26,13 +27,23 @@ class Snapshot:
             return False
         overlap = max(map(len, self.values)) - 1
         carry = b''
-        for chunk in chunks:
-            for offset in range(0, len(chunk), BLOCK_BYTES):
-                window = carry + chunk[offset:offset + BLOCK_BYTES]
-                if any(window.find(value) >= 0 for value in self.values):
-                    return True
-                carry = window[-overlap:] if overlap else b''
-        return False
+        with gauge.lease() as allocation:
+            allocation.buffers(*self.values)
+            for chunk in chunks:
+                for offset in range(0, len(chunk), BLOCK_BYTES):
+                    piece = chunk[offset:offset + BLOCK_BYTES]
+                    window = carry + piece
+                    # Slices/concatenations can alias chunk or other owners;
+                    # the gauge counts distinct live storage once.
+                    allocation.buffers(*self.values, chunk, carry, piece, window)
+                    if any(window.find(value) >= 0 for value in self.values):
+                        return True
+                    following = window[-overlap:] if overlap else b''
+                    allocation.buffers(*self.values, chunk, carry, piece, window, following)
+                    carry = following
+                    del piece, window, following
+                    allocation.buffers(*self.values, chunk, carry)
+            return False
 
 
 def utf8_chunks(text: str) -> Iterator[bytes]:

@@ -46,6 +46,75 @@ default is false. `SecretError` preserves the existing exact secret-refusal
 envelope and never supplies match details. Adapters must not expose validation
 exceptions or their input dictionaries as diagnostics.
 
+## Attachment allocation diagnostic
+
+`GET /api/v1/health` adds optional `attachment_allocations`:
+
+```json
+{"current_bytes": 0, "peak_bytes": 8388608, "domains": {
+  "upload_ingress": {"current_bytes": 0, "peak_bytes": 8388608},
+  "upload_processing": {"current_bytes": 0, "peak_bytes": 0},
+  "legacy_multipart": {"current_bytes": 0, "peak_bytes": 0},
+  "stream_read": {"current_bytes": 0, "peak_bytes": 0},
+  "send_scan": {"current_bytes": 0, "peak_bytes": 0},
+  "bookkeeping": {"current_bytes": 0, "peak_bytes": 0}
+}}
+```
+
+These illustrative numbers describe payload bytes, not an admission limit or
+measurement result. The aggregate peak is the high-water mark of simultaneously
+live bytes, not the sum of each domain's separate historical peak. Peaks last
+for the process lifetime; reading health never resets them. Older servers may
+omit the field. This route already serves the mixed-load sampler and requires
+no new authentication, permissions, state wiring, storage or configuration.
+
+`attachment_allocation_gauge.py` owns a fixed set of domains and synchronized
+current/peak counters. Leases retain only currently held buffers; a live identity
+map deduplicates aliases across leases/domains, attributing storage to its first
+live domain until its last release. The map is bounded by live attachment buffers
+and the existing request/scan/read slots and snapshot/manifest bounds, with no
+per-request history, IDs or content in health. Numeric leases account for exclusively owned storage such as the ingress
+bytearray. Idempotent close uses the same lock as acquisition/update.
+Retained checker/receipt value objects own their leases; explicit discard or the
+last object reference releases them. Requests and native calls use contexts.
+
+| Domain | Counted Python-owned payload storage and release boundary |
+| --- | --- |
+| `upload_ingress` | ASGI frame bodies while our reader holds them, accumulating bytearray and the final bytes copy, including their overlap. Frame references drop after copying; the bytearray drops before yielding. The final copy stays counted through JSON parse or the joined check/store worker, including repeated cancellation. Disconnect/error closes all reader leases and joins its pending receive. |
+| `upload_processing` | Retained check snapshot values, network carry and mutable manifest; matcher slices/windows/carry during attachment checks; bounded native digest/recovery/unpin reads, including ordinary cancellation/expiry cleanup. Cleanup drops each read block before the next read and closes its lease on exception or sliced return. Borrowed ingress write/hash input has no duplicate storage charge. `os.write` and hash memoryviews allocate no Python body copy; kernel/native storage is outside this counter. Discard drops retained check state; native contexts end with the actual worker. |
+| `legacy_multipart` | Explicit `UploadFile.read` results in private standalone upload and founder/agent multipart compose, including metadata file-field reads, held through admission and joined publication. Referenced private/shared file read copies are counted through their admission worker and dropped before reading the next reference. Shared tuple/list references to bytes count once. Success/error/cancellation releases only after the scan/snapshot worker actually retires; repeated cancellation cannot abandon that worker or continue publication. Matcher temporaries inherit this domain in the worker. |
+| `stream_read` | Hash-read chunks and the response-owned chunk through ASGI send/backpressure. A failed/cancelled response explicitly closes its suspended iterator. Request end cannot release a chunk/slot still owned by a native worker; the worker's actual return retires it. No producer queue exists here. |
+| `send_scan` | Pinned snapshot values through send/publication, descriptor scan/recovery chunks and matcher windows/carry. Early match/error explicitly closes the scan iterator; worker contexts retire on return. |
+| `bookkeeping` | Immutable checked-file manifests through the receipt's lifetime and Python BLOB copies in upload-service rows through the row's lifetime. General Python object/metadata overhead is outside the payload-byte measure. |
+
+The boundary excludes ASGI server/socket kernel buffers, framework internals
+(including multipart parser/spool storage and transport queues), native hashing/
+SQLite internals, Python object headers, bytearray spare capacity, allocator
+overhead/fragmentation and page cache. It does not charge views or additional
+references as new copies. Retained Ready/checking receipts can legitimately keep
+current nonzero between requests; idle means those buffer owners have retired,
+not merely that no HTTP request is running. A fully drained idle process returns
+all domains to zero while retaining peaks.
+
+QA samples `attachment_live_bytes = attachment_allocations.current_bytes` plus
+the entire domain/peak block, using null when the field is absent. Compare the
+gauge with the **daemon process** RSS/PSS and warmed idle baseline at the same
+100 ms cadence; do not compare it with the harness/client process-tree sum.
+Account separately for excluded server/framework/native allocations, allocator
+retention, page-cache effects, observation skew and short peaks between samples.
+Record the before/after process-lifetime peak (a past peak can dominate a later
+campaign), idle recovery and plateaus across file lengths/concurrency. RSS/PSS
+are not expected to equal payload bytes: explain the residual and independently
+bound/measure excluded queues. This diagnostic alone does not qualify T25 or the
+192 MiB budget; unmeasured allocations keep large admission default-off.
+
+Focused checks use the existing standalone component venue, without a daemon,
+lifespan, live org, provider, retired suite or general integration run:
+
+```sh
+uv run --frozen python scripts/test_thread_file_uploads.py AllocationGaugeCases -v
+```
+
 ## Additive tables and planned state transitions
 
 `OrgState.load` explicitly installs only `thread_file_operations_v1` and

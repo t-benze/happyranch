@@ -239,7 +239,7 @@ class Campaign:
             proxy_requests='proxy-requests.jsonl.gz',
             python_version=sys.version, parameters=vars(args) | {'evidence_dir': str(args.evidence_dir)},
             scratch=str(self.scratch), commands=[], cycles=[], windows=[], teardown={},
-            limitations=['No product pass/fail thresholds', 'No server-exposed attachment live-byte counter found; null, never inferred from RSS or capacity',
+            limitations=['No product pass/fail thresholds', 'Attachment gauge counts Python-owned payload buffers only; absent counters remain null; RSS/PSS include excluded allocations',
                 'One synthetic alpha org; no second-org isolation claim', 'No scripted native/browser interactions or Q28 play/seek cycles',
                 'Power loss, 100k inventory, maximal secrets, uncertain COMMIT/CAS producers NOT RUN',
                 'Client pacing and Linux instrumented timings; no reference-hardware or Mac qualification'])
@@ -439,6 +439,10 @@ class Campaign:
                 health = self.request('GET', '/api/v1/health', timeout=0.25)
                 row['health_http_status'] = health['http_status']
                 row['host_sessions'] = health['body'].get('host_sessions')
+                allocations = health['body'].get('attachment_allocations')
+                if isinstance(allocations, dict):
+                    row['attachment_live_bytes'] = allocations.get('current_bytes')
+                    row['attachment_allocations'] = allocations
                 with self.proxy.lock:
                     operations = sorted(self.proxy.operations)
                 row['operation_counters'] = [self.request('POST', API + '/thread-file-operations/' + op + '/status', CONTROL, timeout=0.25)
