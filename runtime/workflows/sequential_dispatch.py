@@ -894,7 +894,7 @@ class SequentialDispatcher:
                                     if isinstance(edge, NextEdge):
                                         target = next(node for node in compiled.definition.nodes if node.id == edge.node)
                                         target_binding = (bound if bound is not None else _bound_agents(compiled, parse_start(run['start_bytes']), capture))[target.role]
-                                        successor = TaskRecord(id='TASK-SEQ-' + source, parent_task_id=run['carrier_task_id'],
+                                        successor = TaskRecord(id=self.org.db.next_task_id(), parent_task_id=run['carrier_task_id'],
                                             assigned_agent=target_binding['name'], team=target_binding['team'], task_type='subtask',
                                             brief='Sequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
                                 try:
@@ -1593,7 +1593,7 @@ class SequentialDispatcher:
                 assignment = assignments[0]
                 value = _json(assignment['snapshot_bytes'], 49152)
                 new_visit = _identity('visit', run_id, str(target.ordinal))
-                new_task = 'TASK-SEQ-' + new_visit
+                new_task = self.org.db.next_task_id()
                 selection = _bytes(dict(outputs=[ref.model_dump(mode='json') for ref in target.inputs]))
                 conn.execute('INSERT INTO workflow_seq_visits '
                     '(id,run_id,engine_version,node_id,ordinal,epoch,predecessor_event_id,task_id,principal,input_selection_bytes,input_selection_digest,state,selected,assignment_id,assignment_generation) '

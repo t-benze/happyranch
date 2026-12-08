@@ -489,6 +489,7 @@ try:
                         ('TASK-8', 'in_progress', 'delegated', None, 'unknown'),
                         ('TASK-9', 'pending', None, None, 'waiting_control'),
                         ('TASK-10', 'pending', None, 'TASK-9', 'waiting_control'),
+                        # Numeric TASK-1 is a workflow carrier by ownership; a prefix alone proves nothing.
                         ('TASK-SEQ-fake', 'in_progress', None, None, 'unknown'),
                         ('TASK-11', 'pending', None, None, 'unknown'),
                         ('TASK-12', 'in_progress', None, None, 'unknown'),

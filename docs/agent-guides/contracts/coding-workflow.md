@@ -2894,17 +2894,23 @@ sets executing progress.
 
 Previously admitted queued state is rediscovered without new Save/Allow.
 Scratch preparation, manifest validation, report discovery and coverage accept
-exactly the persisted engine-v2 `TASK-SEQ-seq-` IDs with kind `carrier`,
+new workflow `TASK-NNN` counter IDs and persisted engine-v2 `TASK-SEQ-seq-`
+IDs with kind `carrier`,
 `first-task` or `visit`, followed by a hyphen and 64 lowercase hex digits.
 The original engine's `TASK-SEQ-<64 lowercase hex>` advance form is also
-recognized across these consumers; their uppercase grammar is retained. No
-future ID rename or historical row rewrite is needed. The private C27 case
+recognized across these consumers; their uppercase grammar is retained. New
+IDs use the ordinary allocator within the graph writer; historical rows are
+never rewritten. The private C27 case
 reaches launch COMMIT and the provider-subprocess boundary through the real
 queue; replay restores an
 actual pre-fix refused DB and rediscovers it without Save/Allow. C29 covers
 scratch/manifest/report/coverage for generated carrier, first-task and second
-visit IDs, plus the original-engine advance form. These source checks grant no
+visit IDs, plus all four legacy forms. These source checks grant no
 live restart or run/settings mutation.
+
+Workflow native task allocation and cross-connection serialization follow the
+[task orchestration contract](task-orchestration.md). Run/visit identities and
+replay guards remain deterministic; run views link stored task IDs verbatim.
 
 ## Generic Final ownership and read-only reconciliation (U1 hardening)
 

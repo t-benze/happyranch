@@ -88,7 +88,7 @@ EXPECTED_REGISTERED_DEFINITIONS = (
      '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
      'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'),
 )
-DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy')
+DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy', 'task_ids', 'task_id_race', 'legacy_task_ids')
 draft_review_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
@@ -2252,14 +2252,14 @@ if sys.argv[1:] in ([], ['--assignments']):
                         role_overrides=s3_role_inputs(dict(compiled.definition.roles)), step_overrides=[], lower_limits=compiled.definition.limits.model_dump(mode='json', exclude_unset=True))
                     setting = dict(conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s3-settings'").fetchone())
                     claim = RetryClaim.from_task(source, result_row_id=result)
-                    def admit(value, *, task_suffix=''):
+                    def admit(value, *, task_suffix='', task_ids=None):
                         raw = assignment_bytes(value)
                         # Task IDs/principal are prospective inputs. The writer
                         # independently resolves/validates all roles and nodes.
                         chosen = next((item['principal'] for item in value.get('role_overrides', []) if item['role']=='developer'), 's3_author')
-                        carrier = TaskRecord(id='s3-carrier' + task_suffix, parent_task_id=source.id, assigned_agent=source.assigned_agent,
+                        carrier = TaskRecord(id=task_ids[0] if task_ids else 's3-carrier' + task_suffix, parent_task_id=source.id, assigned_agent=source.assigned_agent,
                             team=source.team, task_type='subtask', brief='Private inert carrier')
-                        visit = TaskRecord(id='s3-visit-task' + task_suffix, parent_task_id=carrier.id, assigned_agent=chosen,
+                        visit = TaskRecord(id=task_ids[1] if task_ids else 's3-visit-task' + task_suffix, parent_task_id=carrier.id, assigned_agent=chosen,
                             team='other' if chosen == 's3_other' else 'engineering', task_type='subtask', brief='Private inert entry',
                             model_override=source.model_override, reasoning_effort_override=source.reasoning_effort_override, override_source='manager')
                         from runtime.orchestrator import task_selection
@@ -12813,6 +12813,91 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from dataclasses import replace
         from runtime.workflows import sequential_release as release
         from runtime.workflows.sequential_builtin import SequentialBuiltinStore, preset_catalog
+        if case == 'task_ids':
+            import re
+            async with dr_fixture() as f:
+                f.db.insert_task(TaskRecord(id='TASK-9999', brief='Existing ordinary counter'))
+                runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
+                allocated = [value for ids in f.batch_ids for value in (ids.carrier_task_id, ids.visit_task_id)]
+                assert set(allocated) == {'TASK-10000', 'TASK-10001', 'TASK-10002', 'TASK-10003'}, allocated
+                assert all(re.fullmatch(r'TASK-[0-9]+', value) for value in allocated), allocated
+                row, body, decision, receipt = f.original_callback
+                before = tuple(f.conn.iterdump())
+                response = await f.client.post('/api/v1/orgs/scratch/tasks/' + f.source.id + '/completion', headers=f.auth, json=body)
+                assert response.status_code == 200, response.text
+                assert tuple(f.conn.iterdump()) == before, 'start replay allocated new IDs or rows'
+                run = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == DR_IDENTITY)
+                first = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
+                from runtime.workflows.sequential_views import read_projection_v2
+                view = await read_projection_v2(f.org, kind='run', selected=run['id'])
+                assert {link.task_id for link in view.run.tasks} == {f.source.id, run['carrier_task_id'], first['task_id']}
+                await dr_visit(f, run['id'], 'produced')
+                second = s4row(f, 'workflow_seq_visits', dr_select(f, run['id'])['active_visit_id'])
+                assert second['task_id'] == 'TASK-10004', second
+                assert second['id'] != second['task_id'] and first['id'] != first['task_id']
+                before = tuple(f.conn.iterdump())
+                s4baccept(f, first['id'])
+                assert tuple(f.conn.iterdump()) == before, 'advance replay allocated a duplicate visit/task'
+                assert f.db.next_task_id() == 'TASK-10005', 'workflow IDs not counted by ordinary allocator'
+            return
+        if case == 'task_id_race':
+            import copy
+            import threading
+            from concurrent.futures import ThreadPoolExecutor
+            from runtime.workflows import sequential_engine
+            async with dr_fixture() as f:
+                f.db.insert_task(TaskRecord(id='TASK-9999', brief='Existing ordinary counter'))
+                other = Database(f.db.path)
+                install_task_ownership(other, org_slug='scratch')
+                entered, allocated = threading.Event(), threading.Event()
+                sql = []
+                orch = copy.copy(f.org.orchestrator)
+                orch._db = other
+                def ordinary():
+                    entered.set()
+                    return orch.create_task('Concurrent ordinary task', team='engineering')
+                def trace(value):
+                    sql.append(value)
+                    if 'MAX(CAST(SUBSTR(id, 6)' in value:
+                        allocated.set()
+                real_write = sequential_engine._write_generic_admission
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = []
+                    def interleave(conn, db, prepared):
+                        assert conn.in_transaction
+                        if not pending:
+                            pending.append(pool.submit(ordinary))
+                            assert entered.wait(2)
+                            assert not allocated.wait(0.1), 'ordinary allocator ran before acquiring its SQLite writer'
+                        return real_write(conn, db, prepared)
+                    try:
+                        with other.observe_trace(trace), patch.object(sequential_engine, '_write_generic_admission', side_effect=interleave):
+                            run = (await dr_start(f))[0]
+                            task_id = await asyncio.to_thread(pending[0].result, 5)
+                        assert task_id == 'TASK-10002', task_id
+                        assert (f.ids.carrier_task_id, f.ids.visit_task_id) == ('TASK-10000', 'TASK-10001')
+                        assert next(i for i, value in enumerate(sql) if value == 'BEGIN IMMEDIATE') < next(
+                            i for i, value in enumerate(sql) if 'MAX(CAST(SUBSTR(id, 6)' in value), sql
+                        assert f.db.get_task(task_id).brief == 'Concurrent ordinary task'
+                    finally:
+                        other.close()
+            return
+        if case == 'legacy_task_ids':
+            from runtime.workflows.sequential_history import read_sequential_history
+            from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+            for kind in ('carrier', 'first-task', 'visit'):
+                with s3_fixture() as f:
+                    legacy = ('TASK-SEQ-' + 'a' * 64, 'TASK-SEQ-seq-' + kind + '-' + 'b' * 64)
+                    ids = f.admit(f.command, task_ids=legacy)
+                    assert (ids.carrier_task_id, ids.visit_task_id) == legacy
+                    assert ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
+                    with f.db.coherent_read_view() as conn:
+                        validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='admission')
+                    from runtime.workflows.sequential_views import read_projection_v2
+                    view = await read_projection_v2(f.org, kind='run', selected=ids.run_id)
+                    assert set(legacy) <= {link.task_id for link in view.run.tasks}
+                    assert f.db.get_task(legacy[0]) is not None and f.db.get_task(legacy[1]) is not None
+            return
         if case=='caller_ledger':
             from runtime.workflows.coding_authority_history import _Budget
             from runtime.workflows.sequential_history import _ReadBudget
@@ -13599,7 +13684,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         second = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
                         task_id = second['task_id']
                         assert first['node_id'] == 'draft' and second['node_id'] == 'review'
-                        assert task_id.startswith('TASK-SEQ-seq-visit-') and task_id != first_id
+                        assert task_id.startswith('TASK-') and task_id[5:].isdigit() and task_id != first_id
                         assert (run['progress'], second['state'], second['session_id']) == ('queued', 'queued', None)
                         assert s6queue(f) == [task_id], ('successor not published after original settlement', s6queue(f))
                         workspace = f.root / 'workspaces' / second['principal']
@@ -13809,9 +13894,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             await dr_visit(f, run['id'], 'produced')
             second = s4row(f, 'workflow_seq_visits', dr_select(f, run['id'])['active_visit_id'])['task_id']
             ids = (run['carrier_task_id'], first, second)
-            assert [value.rsplit('-', 1)[0] for value in ids] == [
-                'TASK-SEQ-seq-carrier', 'TASK-SEQ-seq-first-task', 'TASK-SEQ-seq-visit']
-            # Original-engine advance (:856) uses a bare SHA256 suffix.
+            assert all(value.startswith('TASK-') and value[5:].isdigit() for value in ids), ids
+            # Retain every persisted sequential form alongside new counter IDs.
+            ids += tuple('TASK-SEQ-seq-' + kind + '-' + 'a' * 64 for kind in ('carrier', 'first-task', 'visit'))
             ids += ('TASK-SEQ-' + hashlib.sha256(b'private original advance').hexdigest(),)
             workspace = f.root / 'workspaces' / 's3_author'
             workspace.mkdir(parents=True, exist_ok=True)
@@ -13827,7 +13912,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert buckets.get('.happyranch/task-tmp/' + task_id) == 'canonical_regenerable', (task_id, coverage)
             reports = report_registered_agent_task_scratch(db=f.db, sessions=f.org.sessions,
                 agent='s3_author', workspace=workspace)
-            assert len(reports) == 4, reports
+            assert len(reports) == 7, reports
             assert {row.payload.get('root') for row in reports} == {
                 str(workspace / '.happyranch/task-tmp' / task_id) for task_id in ids}
             assert all(row.payload.get('manifest_status') == 'ok' and row.payload.get('candidate_identity')
@@ -13849,7 +13934,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     agent='s3_author', workspace=workspace, source='teardown', observation_id='private-invalid-id')
                 assert 'canonical_boundary_invalid' in report.reasons, (task_id, report)
             print('PASS scratch_ids: generated carrier/first-task/second-visit prepared and manifested; '
-                  'plus original advance form; coverage canonical; report discovery attributed all four; eight malformed IDs refused', flush=True)
+                  'plus all four legacy forms; coverage canonical; report discovery attributed all seven; eight malformed IDs refused', flush=True)
 
     async def dr_render_tuples():
         from runtime.workflows.sequential_dispatch import SequentialRefusal

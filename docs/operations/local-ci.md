@@ -288,9 +288,9 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | C23–C26 | Actual manager/worker and node briefs; two real identities' generations/CAS/global operation keys and admitted pins; unchanged Coding Setup list/export; exact documented Founder API sequence. |
 | C27 | Real TaskQueue → Dispatcher → run_step → SequentialDispatcher → _run_agent → node_instruction → launch COMMIT → subprocess boundary. Only the provider `_run_command` is stubbed; the real scratch preparation and launch COMMIT must succeed. Set absolute `WORKFLOW_QUEUED_DB` to export the actual refused DB on first invocation, then restore it into a fresh private runtime on a later invocation; no live DB is used. |
 | C28 | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
-| C29 | Generated engine-v2 carrier, first-task and second-visit IDs and the exact original-engine bare-hash advance form pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
+| C29 | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | C30 | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like C27's Draft export. |
-| C31 | Draft → Review successor through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second `TASK-SEQ-seq-visit-…` launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
+| C31 | Draft → Review successor through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second ordinary `TASK-NNN` visit launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
 | C32 | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
 | C33 | Both released graphs through real queue: five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. Positive launch C27/C30 and successor C31 remain the keepers for launch/outer behavior. |
 | C34 | Human-only never-launched cancellation: both released graphs, exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. |
@@ -5956,3 +5956,21 @@ V28 BLOCK after short checks are green; ordinary independent QA supplies that
 head-bound evidence before the same-head workflow verdict. No live restart is
 authorized. Required hosted checks remain Source Boundary Lint and Web Lint
 (Node 24), plus independent review/QA and guarded manager merge.
+
+## Workflow counter task IDs (THR-336)
+
+Use the existing private schema-load venue with Python 3.12 or 3.14:
+
+```bash
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=task_ids
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=task_id_race
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=legacy_task_ids
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=C29
+```
+
+These observe atomic batch and successor counter allocation, start/advance
+replay, an interleaved ordinary task on a second SQLite connection, retained
+legacy-ID history/validation, and scratch/report coverage of numeric IDs plus
+all four old `TASK-SEQ-*` forms. Existing start2 rollback/replay and C31 native
+launch cases retain their distinct boundaries. Only focused cases run per PR;
+no full suite, live DB, deployment, retired unit lane or Product E2E is implied.

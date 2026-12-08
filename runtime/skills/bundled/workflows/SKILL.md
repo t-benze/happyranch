@@ -115,6 +115,14 @@ positive original source closure. Preserve original input, composed decision,
 pins and keys after refusal or uncertainty; never silently repin or replay an
 ended callback. Disable affects only fresh starts, not admitted pins.
 
+## Native task identities
+
+New workflow carriers and visits receive ordinary `TASK-NNN` counter task IDs.
+Run and visit identities remain deterministic internal IDs. Use the stored task
+ID from delivered context or run views; never derive a task ID from a run/visit
+hash or infer ownership from its prefix. Persisted `TASK-SEQ-*` task IDs remain
+valid and readable without migration.
+
 ## Return a node result
 
 Put a canonical UTF-8 **JSON string** in the completion file's `summary` with

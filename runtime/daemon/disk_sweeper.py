@@ -59,6 +59,8 @@ WORKER_INCOMPLETE_EXIT = 3
 # Candidate states whose filesystem effect is not known.
 _OPEN_MUTATION_STATES = ('inspecting', 'mutation_in_flight', 'partial_or_unknown')
 TERMINAL = {'completed', 'failed', 'cancelled', 'superseded'}
+# New workflow task IDs share the ordinary counter grammar. Legacy TASK-SEQ
+# names remain advisory below and never gain deletion eligibility by spelling.
 TASK = re.compile(r'TASK-[0-9]+\Z')
 _history = ContextVar('disk_sweep_kept_history', default=None)
 

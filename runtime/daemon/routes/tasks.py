@@ -2645,13 +2645,12 @@ async def revisit_from_notification(
                     "founder" if selection_changes is not None else predecessor.override_source,
                 )
                 await admit_async(org.root, founder_note, predecessor.brief, selection.get('model_override'))
-                new_id = org.db.next_task_id()
                 # Track family tasks closed during the db lock so tail handling
                 # (parent-wake, thread-followup) can be applied after release.
                 family_closed: list[str] = []
                 try:
-                    org.db.insert_revisit_task(TaskRecord(
-                        id=new_id,
+                    new_task = org.db.insert_revisit_task(lambda: TaskRecord(
+                        id=org.db.next_task_id(),
                         brief=predecessor.brief,
                         team=predecessor.team,
                         assigned_agent=predecessor.assigned_agent,
@@ -2668,6 +2667,7 @@ async def revisit_from_notification(
                         "existing_successor_task_id": exc.task_id,
                         "existing_successor_status": exc.status,
                     }) from exc
+                new_id = new_task.id
                 audit = AuditLogger(org.db)
                 audit.log_revisit_of(
                     task_id=new_id,
