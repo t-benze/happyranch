@@ -96,7 +96,8 @@ and the online backup API, incorporating committed WAL; live DB/WAL/SHM files
 are never raw-copied. Configuration, adapters, profiles, journals, fences and
 org state retain their modes. Workspace repos/worktrees, dependency caches
 (including workspace `.task-cache` trees), workspace `task-tmp/` and
-`.happyranch/task-tmp/` / `.happyranch/scratch/`, `pytest-of-*` trees,
+`.happyranch/task-tmp/` / `.happyranch/scratch/`, `pytest-of-*` trees directly
+under source-relative `tmp/` or `*/tmp/` (never org or workspace roots),
 task output, daemon.log and
 backups are excluded. The entire `host-cleanup/` spool is preserved even when
 its entries match scratch names; org databases, `runtime-audit.db`, config,

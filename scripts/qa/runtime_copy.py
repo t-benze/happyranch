@@ -134,7 +134,9 @@ def capture_walk(source: Path) -> Iterator[tuple[Path, list[str], list[str], boo
                             or src.parent.name == "workspaces" and name == "task-tmp")
             workspace_cache = "workspaces" in child.relative_to(source).parts and (
                 name == ".task-cache" or src.name == ".happyranch" and name == "cache")
-            if not in_cleanup and (name in excluded or name == ".cache" or name.startswith("pytest-of-")
+            pytest_scratch = (name.startswith("pytest-of-") and src.name == "tmp"
+                              and len(src.relative_to(source).parts) in {1, 2})
+            if not in_cleanup and (name in excluded or name == ".cache" or pytest_scratch
                                    or workspace_payload or task_scratch or workspace_cache):
                 dirs.remove(name)
         # backup() owns WAL visibility; never raw-copy an orphan sidecar.
