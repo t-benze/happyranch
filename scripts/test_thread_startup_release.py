@@ -3874,7 +3874,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 return LaunchResult(success=True, duration_seconds=0)
             continuation = org.orchestrator._workflow_continuation
             # Identity allocation is synthetic; native/result/control writers stay real.
-            replacement_id = ('history-' + str(ordinal)).ljust(len(ids.visit_task_id), 'x')
+            # Match short counter IDs too, so history changes no identity width.
+            replacement_id = ('h-' + str(ordinal)).ljust(len(ids.visit_task_id), 'x')
             async with continuation.callback_admission(source.id, decision):
                 with patch.object(org.db, 'next_task_id', return_value=replacement_id):
                     await asyncio.to_thread(supervisor.run, request, launch_spec=spec, launch_body=body,
@@ -4105,6 +4106,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                                     side_effect=ValueError('synthetic visit encoding failure')) if visit_fault else nullcontext()):
                                 if visit_producer:
                                     from runtime.orchestrator.executors import ExecutorResult
+                                    # Fix enqueue metadata width without replacing the original request.
+                                    stack.enter_context(patch('runtime.orchestrator.orchestrator.time',
+                                        SimpleNamespace(monotonic=lambda: 0.0)))
                                     original_run = supervisor.run
                                     def producer_run(request: Any, **kwargs: Any) -> Any:
                                         native.running = dataclasses.replace(native.running, request_id=request.logical_id)
