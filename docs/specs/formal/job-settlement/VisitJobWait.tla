@@ -11,6 +11,7 @@ Init == /\ phase = "executing" /\ control = "open" /\ jobs = {}
 JobTerminal(j) == /\ j \in {1,2} \ jobs /\ jobs' = jobs \cup {j}
                  /\ UNCHANGED <<phase,control,generation,publication,proof,closure,node,consumed>>
 ReportWait == /\ phase \in {"executing","launched"} /\ control = "open"
+              /\ (phase = "executing" \/ generation = 1)
               /\ phase' = "reported" /\ proof' = "authentic" /\ closure' = "absent"
               /\ generation' = IF phase = "launched" THEN 2 ELSE generation
               /\ UNCHANGED <<control,jobs,publication,node,consumed>>
@@ -32,7 +33,12 @@ Consume == /\ phase = "prepared" /\ control = "open" /\ jobs = {1,2}
            /\ publication' = "absent"
            /\ UNCHANGED <<control,jobs,generation,proof,closure,node>>
 Launch == /\ phase = "bound" /\ control = "open" /\ phase' = "launched"
-          /\ UNCHANGED <<control,jobs,generation,publication,proof,closure,node,consumed>>
+          /\ closure' = "absent"
+          /\ UNCHANGED <<control,jobs,generation,publication,proof,node,consumed>>
+RendererRefused == /\ Ready /\ publication = "pending" /\ phase' = "renderer_failed"
+                   /\ UNCHANGED <<control,jobs,generation,publication,proof,closure,node,consumed>>
+PreparationFailed == /\ phase = "prepared" /\ control = "open" /\ phase' = "prelaunch_failed"
+                     /\ UNCHANGED <<control,jobs,generation,publication,proof,closure,node,consumed>>
 ReportNode == /\ phase \in {"executing","launched"} /\ control = "open"
               /\ phase' = "node_reported" /\ node' = "reported" /\ closure' = "absent"
               /\ UNCHANGED <<control,jobs,generation,publication,proof,consumed>>
@@ -45,13 +51,17 @@ Pause == /\ control = "open" /\ phase \notin {"final","cancelled"} /\ control' =
          /\ UNCHANGED <<phase,jobs,generation,publication,proof,closure,node,consumed>>
 Resume == /\ control = "paused" /\ control' = "open"
           /\ UNCHANGED <<phase,jobs,generation,publication,proof,closure,node,consumed>>
-Hold == /\ phase \in {"closed","prepared","node_closed"} /\ control = "open"
+Hold == /\ phase \in {"renderer_failed","prelaunch_failed","node_closed"} /\ control = "open"
         /\ control' = "held" /\ phase' = "held"
         /\ UNCHANGED <<jobs,generation,publication,proof,closure,node,consumed>>
 Cancel == /\ control \in {"open","paused"} /\ phase \notin {"final","cancelled","unknown"}
           /\ control' = "cancelling"
           /\ UNCHANGED <<phase,jobs,generation,publication,proof,closure,node,consumed>>
+CancelNativeClose == /\ control = "cancelling" /\ phase \in {"executing","bound","launched","node_reported"}
+                     /\ phase' = "node_closed" /\ closure' = "closed"
+                     /\ UNCHANGED <<control,jobs,generation,publication,proof,node,consumed>>
 CancelClose == /\ control = "cancelling" /\ closure = "closed" /\ jobs = {1,2}
+               /\ phase \in {"closed","prepared","renderer_failed","prelaunch_failed","node_closed"}
                /\ phase' = "cancelled"
                /\ UNCHANGED <<control,jobs,generation,publication,proof,closure,node,consumed>>
 HeldFounderCancel == /\ control = "held" /\ phase = "held" /\ phase' = "cancelled"
@@ -68,11 +78,13 @@ Duplicate == /\ DoubleConsume /\ phase = "bound" /\ phase' = "split"
              /\ UNCHANGED <<control,jobs,generation,publication,proof,closure,node,consumed>>
 Next == (\E j \in {1,2}: JobTerminal(j)) \/ ReportWait \/ CloseWait \/ Rediscover \/ LoseHint
         \/ Prepare \/ Consume \/ Launch \/ ReportNode \/ CloseNode \/ Advance \/ Pause \/ Resume
-        \/ Hold \/ Cancel \/ CancelClose \/ HeldFounderCancel \/ HeldInitiatorCancel \/ Unknown
+        \/ RendererRefused \/ PreparationFailed \/ Hold \/ Cancel \/ CancelNativeClose \/ CancelClose
+        \/ HeldFounderCancel \/ HeldInitiatorCancel \/ Unknown
         \/ Restart \/ EarlyNode \/ Duplicate
 Spec == Init /\ [][Next]_vars /\ WF_vars(Rediscover) /\ SF_vars(Prepare) /\ WF_vars(Consume)
 TypeOK == /\ phase \in {"executing","reported","closed","prepared","bound","launched","node_reported",
-                       "node_closed","final","held","cancelled","unknown","split","foreign","duplicate","idle"}
+                       "node_closed","final","held","cancelled","unknown","split","foreign","duplicate",
+                       "renderer_failed","prelaunch_failed"}
           /\ control \in {"open","paused","held","cancelling"} /\ jobs \subseteq {1,2}
           /\ generation \in {1,2} /\ publication \in {"absent","pending","reserved"}
           /\ proof \in {"absent","authentic","corrupt"} /\ closure \in {"absent","closed","unknown"}
@@ -86,5 +98,7 @@ ProofAtAdmissionCommit == phase = "bound" => proof = "authentic" /\ closure = "c
 PositiveClosureBeforeResumeOrCancelFinish ==
     (phase = "bound" \/ (phase = "cancelled" /\ control # "held")) => closure = "closed" /\ jobs = {1,2}
 StickyUnknown == closure = "unknown" => phase = "unknown"
-EventuallyAdmitted == Ready ~> (phase \in {"bound","launched","node_reported","node_closed","final","held","cancelled","unknown"} \/ control # "open")
+NoLaunchPreservesWait == phase \in {"renderer_failed","prelaunch_failed"} =>
+    proof = "authentic" /\ closure = "closed" /\ generation \notin consumed
+EventuallyAdmitted == Ready ~> (phase \in {"bound","launched","node_reported","node_closed","final","held","cancelled","unknown","renderer_failed","prelaunch_failed"} \/ control # "open")
 =============================================================================

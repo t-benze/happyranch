@@ -42,6 +42,18 @@ Held-cancel exception), sticky unknown and eventual admission under available
 service. Weak rediscovery and strong preparation fairness abstract bounded
 cursor/queue service despite lost hints; a later Pause/Hold/cancel withdraws
 eligibility, and no unknown or held owner receives liveness authority.
+RendererRefused and PreparationFailed preserve the old closed wait without
+consuming it; NoLaunchPreservesWait checks those original no-launch outcomes.
+Launch clears the prior segment's native closure. CancelNativeClose abstracts
+the new original owner's positive closure, so a consumed continuation cannot
+borrow its predecessor's close receipt to finish cancellation.
+
+The finite safe model has 445 generated / 185 distinct states (depth 19).
+The three negative configurations produce, respectively, 200 / 81 states at
+WaitIsNotNodeResult, 264 / 91 at EventuallyAdmitted, and 291 / 110 at
+SIDPairConsistent. Each completed in under one second with pinned TLC2.19 and
+Java 21.0.13.1 on 2026-12-08. Exact command/head/timing records are in the maker's
+task output; the configurations are independently rerun at the final head.
 
 ```bash
 /usr/bin/java -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$CASE_METADIR" -config visit-safe.cfg VisitJobWait.tla

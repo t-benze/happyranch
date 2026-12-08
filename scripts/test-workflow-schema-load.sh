@@ -2718,6 +2718,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                             g.actor = RetryClaim.from_task(g.db.get_task(g.source.id), result_row_id=g.actor.result_row_id)
                             s4apply(g, s4command(g, 'cancel'))
                         before_late = tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone())
+                        native_before = g.db.get_task(g.task_id)
+                        results_before = g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0]
                         if origin:
                             assert before_late[0:2] == ('finished', 'cancelled')
                         if live:
@@ -2728,14 +2730,57 @@ if sys.argv[1:] in ([], ['--assignments']):
                         jobs_runner.retry_terminal_job_waiter(g.org, g.task_id, json.dumps([jid]))
                         assert g.db.get_job(jid).status.value in ('completed', 'failed')
                     assert tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone()) == before_late
+                    assert g.db.get_task(g.task_id) == native_before
+                    assert g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0] == results_before
                     assert g.org.sessions.get_active(g.task_id, g.agent) is None
+                def held_stranded(origin):
+                    from runtime.daemon.routes.jobs import _prepare_job_run
+                    from runtime.daemon.job_recovery import JobRecovery, _Cursor
+                    from runtime.daemon.job_settlement import notify_settled_job
+                    with visit_job_fixture() as g:
+                        print('visit-jobs stranded Held case', origin, 'prepare', flush=True)
+                        queue = visit_job_queue(g)
+                        jid = visit_job_submit(g)['id']
+                        assert isinstance(_prepare_job_run(g.org, job_id=jid, cwd_override=None,
+                            timeout_override=None, trigger='agent', trigger_actor=g.agent,
+                            submit_session_id=g.sid), tuple)
+                        (g.root / 'jobs').mkdir(exist_ok=True)
+                        g.db.insert_audit_log(g.task_id, g.agent, 'task_scratch_report',
+                            {'boot_id': '00000000-0000-0000-0000-000000000001'})
+                        visit_job_node(g, outcome='pause'); visit_job_close(g)
+                        print('visit-jobs stranded Held case', origin, 'cancel', flush=True)
+                        if origin == 'founder':
+                            g.call(cancel_task(g.source.id, CancelBody(), g.org))
+                        elif origin == 'initiator':
+                            g.db.update_task(g.source.id, block_kind=None)
+                            g.actor = RetryClaim.from_task(g.db.get_task(g.source.id), result_row_id=g.actor.result_row_id)
+                            s4apply(g, s4command(g, 'cancel'))
+                        before = s4snap(g)
+                        print('visit-jobs stranded Held case', origin, 'recover', flush=True)
+                        native = g.db.get_task(g.task_id)
+                        recovery = JobRecovery()
+                        with patch('os.killpg', side_effect=AssertionError('stranded job signalled a process')):
+                            recovered = recovery._candidate(g.org, _Cursor(), set(), time.monotonic() + 5)
+                            assert recovered == (jid, 'prior_boot_process_dead')
+                            g.call(notify_settled_job(g.org, jid, recovered[1], wake_waiters=False))
+                        for _ in range(2):
+                            recovery._retry_waiter(g.org, _Cursor())
+                            jobs_runner.fire_resume_check_for_job(g.org, jid)
+                        assert g.db.get_job(jid).status.value == 'failed'
+                        assert s4snap(g) == before, 'late retained job changed Held/terminal business state'
+                        assert g.db.get_task(g.task_id) == native
+                        assert not any(item[:2] == (g.org.slug, g.task_id) for item in queue._queue._queue)
+                        print('visit-jobs stranded Held case', origin, 'closed', flush=True)
                 if case == 'V16d':
                     held_late(f)
+                    held_stranded(None)
                 else:
                     held_late(f, 'founder')
                     with visit_job_fixture() as other: held_late(other, 'initiator')
                     with visit_job_fixture() as other: held_late(other, 'founder', live=False)
                     with visit_job_fixture() as other: held_late(other, 'initiator', live=False)
+                    held_stranded('founder')
+                    held_stranded('initiator')
             elif case == 'V17':
                 from runtime.daemon.routes.tasks import cancel_task, CancelBody
                 from runtime.workflows.sequential_cancel_owners import CancelOwners
@@ -2939,13 +2984,20 @@ if sys.argv[1:] in ([], ['--assignments']):
                         visit_job_report(f, [second])
                         visit_job_close(f)
                         visit_job_finish(f, second)
+                        from runtime.workflows import sequential_jobs
+                        from runtime.workflows.sequential_history import _ReadBudget
+                        assert f.dispatcher.queue_admission_allowed(f.task_id)
+                        before_budget = f.db.get_task(f.task_id)
+                        # Exercise the production receipt reader's actual
+                        # deadline refusal while this closed wait is ready.
+                        with patch.object(sequential_jobs, '_ReadBudget',
+                                return_value=_ReadBudget(deadline=time.monotonic() - 1)):
+                            assert not f.dispatcher.queue_admission_allowed(f.task_id)
+                        assert f.db.get_task(f.task_id) == before_budget
+                        assert f.dispatcher.queue_admission_allowed(f.task_id)
                         visit_job_resume(f)
                         assert f.db.get_task(f.task_id).orchestration_step_count == 3
                         assert f.conn.execute('SELECT visit_count,event_count FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone()[:] == (1, 1)
-                        limit = f.conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 512)
-                        try: assert not f.dispatcher.queue_admission_allowed(f.task_id)
-                        finally: f.conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
-                        assert f.db.get_task(f.task_id).orchestration_step_count == 3
             elif case == 'V25':
                 assert visit_job_node(f) == {'ok': True}
                 visit_job_close(f)
@@ -2953,13 +3005,29 @@ if sys.argv[1:] in ([], ['--assignments']):
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs WHERE visit_id=?', (f.ids.visit_id,)).fetchone()[0] == 1
                 assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug=f.org.slug).run_ids
             elif case == 'V15':
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                queue = visit_job_queue(f)
+                ids = []
                 for exit_code, reason in ((7, None), (None, 'timeout')):
                     jid = visit_job_submit(f)['id']
+                    ids.append(jid)
                     visit_job_finish(f, jid, exit_code=exit_code, reason=reason)
                     record = f.db.get_job(jid)
                     assert record.status.value == ('failed' if reason else 'completed')
                     assert record.exit_code == exit_code and record.reason == reason
                     assert f.conn.execute('SELECT result_id FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone()[0] is None
+                rejected = visit_job_submit(f)['id']
+                ids.append(rejected)
+                f.call(reject_job_from_notification(f.org, job_id=rejected, reason='Synthetic rejected receipt'))
+                visit_job_report(f, ids); visit_job_close(f)
+                assert queue._queue.qsize() == 1
+                visit_job_resume(f)
+                instruction = f.invocation.sequential_instruction
+                assert 'partial effects' in instruction and 'do not automatically resubmit' in instruction
+                rendered = json.loads(instruction.rsplit('\n', 1)[1])['jobs']
+                assert [(row['id'], row['status'], row['exit_code'], row['reason']) for row in rendered] == [
+                    (ids[0], 'completed', 7, None), (ids[1], 'failed', None, 'timeout'),
+                    (rejected, 'rejected', None, None)]
             elif case == 'V11':
                 from runtime.daemon.queue import TaskQueue
                 from runtime.daemon.routes.jobs import reject_job_from_notification
@@ -2973,6 +3041,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                 f.call(reject_job_from_notification(f.org, job_id=first, reason='Synthetic rejection one'))
                 assert queue._queue.empty(), 'first terminal job resumed visit'
                 f.call(reject_job_from_notification(f.org, job_id=second, reason='Synthetic rejection two'))
+                assert queue._queue.qsize() == 1, 'terminal jobs did not publish one visit continuation'
                 visit_job_resume(f)
                 assert visit_job_node(f) == {'ok': True}
                 visit_job_close(f)
@@ -3007,6 +3076,21 @@ if sys.argv[1:] in ([], ['--assignments']):
                         assert exc.status_code == 409
                     else:
                         raise AssertionError('changed old SID wait accepted')
+                    assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 1
+                    old_sid = f.sid
+                    f.org.sessions.clear_if_active_session(f.task_id, f.agent, 'replacement-session')
+                    from runtime.daemon.routes.jobs import reject_job_from_notification
+                    f.call(reject_job_from_notification(f.org, job_id=jid, reason='Synthetic continuation'))
+                    visit_job_resume(f)
+                    changes = f.conn.total_changes
+                    assert visit_job_report(f, [jid], session_id=old_sid) == {'ok': True}
+                    assert f.conn.total_changes == changes, 'old accepted SID replay wrote after real rotation'
+                    try:
+                        visit_job_report(f, [jid], session_id=old_sid, status='completed')
+                    except HTTPException as exc:
+                        assert exc.status_code in (400, 409)
+                    else:
+                        raise AssertionError('old SID supplied a final result after continuation')
                     assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 1
             elif case == 'V09':
                 jid = visit_job_submit(f)['id']
