@@ -85,10 +85,16 @@ class HostCleanupRecovery:
         capture_generation = self.accountant.note_measurement_failure(
             "task_cleanup_capture_pending", cause_id="task_cleanup_capture", scope=AdmissionScope())
         capture_tokens = {}
-        inventory_complete = (not getattr(state, "broken_orgs", {})
+        orgs = state.orgs_snapshot()
+        # Current-startup roots account for both loaded and explicitly held
+        # orgs. A failed org already has its own admission fence; its missing
+        # publisher is not unknown host inventory. Unaccounted roots/owners
+        # and an uncertain attachment swap still retain the host token.
+        accounted_orgs = set(orgs) | set(getattr(state, "broken_orgs", {}))
+        inventory_complete = (accounted_orgs == set(getattr(state, "workflow_setup_roots", {}))
             and not getattr(state, "_attachment_swap_failed", False)
             and not getattr(state, "_attachment_swap_pending", False))
-        for org in state.orgs_snapshot().values():
+        for org in orgs.values():
             publisher = TaskCleanupPublisher(org, self.store.runtime, exclusion)
             task_publishers[(org.slug, publisher.database)] = (org, publisher)
             pending_captures.append(publisher)

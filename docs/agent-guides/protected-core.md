@@ -36,6 +36,13 @@ Health and alerts report blocks per scope, so one scoped residue cause does not
 close admission for unrelated agents or orgs. See the
 [scoped admission design](../specs/2026-12-08-scoped-admission-causes.md).
 
+Startup capture compares the current-startup org-root inventory with loaded and
+explicitly held orgs. A known failed org keeps its org-admission hold; loaded
+orgs retry their own boundary captures. Only unaccounted roots/owners or an
+uncertain attachment swap retain the host inventory token. Clearing it requires
+its exact generation and complete accounting, without narrowing by label.
+Native identity and cleanup-discovery uncertainty remain separate host causes.
+
 ### Host supervision / reaping
 
 The host supervisor listed above also owns host session supervision.
@@ -231,7 +238,7 @@ unfinished-session scenario, measurement methods and these observations:
 | --- | --- |
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
 | Org loading | Record loaded/held counts and a sanitized one-line held cause from private daemon diagnostics. Counts and holds are observations; preserve inherited holds and target a non-held org for smoke. |
-| Admission | Time from process start to admission open is **<= 60 s**. |
+| Admission | Time from process start to admission open is **<= 60 s**. Export redacted `scope_blocks` at the admission wait boundary (including timeout) and after smoke: public counts by kind, registered reason codes and truncation/unavailable flags, without org/agent/session/record identities or generations. |
 | Event-loop responsiveness | Record and print the maximum observed gap during boot and the smoke actions. This is an observation, not a pass/fail threshold. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |

@@ -122,3 +122,14 @@ TLC is review evidence only. Runtime scenario tests, Part A restart-on-copy QA,
 independent review/QA and exact-head required lint/static checks remain open.
 
 EM amendment 1 (TASK-20951): the global `survivor_threshold_exceeded` guard remains host-wide with its existing total-count threshold. The model's host cause represents that guard; owner-specific survivor coverage never scopes the host leak budget. No transition or model configuration changed in TASK-20959.
+
+TASK-21007 corrects startup capture classification: current-startup roots must
+equal the union of loaded and explicitly held orgs before the host inventory
+token compare-clears. A known failed org keeps its existing org-admission fence;
+its missing publisher does not imply unknown host ownership. Unaccounted roots
+or owners and uncertain attachment swaps retain the host token. Native cleanup
+discovery and identity uncertainty remain independent host causes, even for a
+known held org. This changes no model transition, scope lattice, narrowing proof
+or generation rule. The finite model does not prove startup inventory capture;
+the production regression covers a held org plus a stale mismatched native
+observation, actual unrelated leases and unknown-host negative controls.

@@ -4563,6 +4563,13 @@ cause token must compare-update atomically. A later raise invalidates that proof
 Record and sample causes clear independently after existing publication/retirement.
 Restart begins at host scope and obtains new proof; no narrow scope is persisted.
 
+Startup task-boundary capture uses the current-startup root inventory: every
+root must be accounted for by a loaded or explicitly held org. Known failed
+orgs keep their existing org-admission fences while loaded orgs own their
+capture retries. Complete accounting compare-clears only the host inventory
+token's generation. Unaccounted roots/owners or attachment-swap uncertainty keep
+it host-wide; native discovery and identity uncertainty clear independently.
+
 Legacy `residue.admission_blocked` and `block_reason` retain their conservative
 aggregate meanings. They do not imply that every candidate is blocked. The oldest
 queue entry's `head_stall_reason` similarly says nothing about eligible followers.

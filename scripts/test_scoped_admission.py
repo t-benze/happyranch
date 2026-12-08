@@ -422,7 +422,8 @@ def test_scope_matrix_and_shared_survivors(env, monkeypatch):
     thread_admission = ThreadMoveAdmission(SimpleNamespace(store=SimpleNamespace(db=env.db, org_slug='A')))
     env.db._team_move_coordinator = SimpleNamespace(threads=thread_admission)
     org = SimpleNamespace(slug='A', db=env.db)
-    state = SimpleNamespace(orgs_snapshot=lambda: {'A': org}, broken_orgs={})
+    state = SimpleNamespace(orgs_snapshot=lambda: {'A': org}, broken_orgs={},
+                            workflow_setup_roots={'A': env.home})
     capture = TaskCleanupPublisher.capture_boundary
     monkeypatch.setattr(TaskCleanupPublisher, 'capture_boundary', lambda _: (_ for _ in ()).throw(OSError('synthetic capture failure')))
     env.recovery.bind_orgs(state, LockProof(True, False, 'earlier_lock_holders_gone', None))
@@ -436,6 +437,61 @@ def test_scope_matrix_and_shared_survivors(env, monkeypatch):
     state.broken_orgs['missing'] = 'unreadable'
     env.recovery.bind_orgs(state, LockProof(True, False, 'earlier_lock_holders_gone', None))
     assert_host(env)
+
+
+def test_known_held_org_and_retained_observation_do_not_block_other_orgs(env):
+    from runtime.daemon.lifetime_lock import LockProof
+    thread_admission = ThreadMoveAdmission(SimpleNamespace(store=SimpleNamespace(db=env.db, org_slug='A')))
+    env.db._team_move_coordinator = SimpleNamespace(threads=thread_admission)
+    org = SimpleNamespace(slug='A', db=env.db, _runner_admission_closed=False)
+    state = DaemonState(runtime=None, settings=Settings(), orgs={'A': org},
+        broken_orgs={'held': 'org_database_interrupted'}, host_supervisor=env.supervisor,
+        workflow_setup_roots={'A': env.home, 'held': env.home / 'held'})
+    # Real-shaped retained residue: a known owner with a stale, mismatched
+    # observation. Only the new native observation may narrow its own cause.
+    record = env.record(org='held')
+    stale = env.inspect(record.target).model_copy(update={'identity_matches': False})
+    retained = record.model_copy(update={'generation': record.generation + 1,
+                                        'latest_observation': stale})
+    env.store.publish(retained, expected=record)
+    env.recovery.bind_orgs(state, LockProof(False, True, 'previous_pid_unavailable', None))
+    env.turn()
+    cause = env.accountant.cause_snapshot(record.record_id)
+    assert cause is not None and cause.scope == AdmissionScope('agent', 'held', 'x')
+    assert env.accountant.cause_snapshot('task_cleanup_capture') is None
+    assert state.admission_health_snapshot()['blocks']['org_admission:held']['cause'] == 'org_database_interrupted'
+    for candidate in (request(), request(agent='y'), request(org='B')):
+        lease = env.controller.acquire(candidate, timeout=.2)
+        assert lease is not None and lease.ctx in env.controller.ownerships_snapshot()
+        lease.release()
+    assert not state.admission_health_snapshot()['host_blocked']
+    # The held org does not excuse genuinely unknown native identity.
+    unknown = env.accountant.note_measurement_failure('cleanup_identity_unavailable',
+        cause_id='unknown', scope=AdmissionScope())
+    assert_host(env)
+    assert env.accountant.handle_successful_reprobe(cause_id='unknown', generation=unknown).accepted
+    # A root with no loaded or held owner still means incomplete inventory.
+    state.workflow_setup_roots['unaccounted'] = env.home / 'unaccounted'
+    env.recovery.bind_orgs(state, LockProof(False, True, 'previous_pid_unavailable', None))
+    assert_host(env)
+
+
+def test_runtime_copy_scope_export_redacts_identities():
+    from scripts.qa.runtime_copy import redacted_scope_blocks
+    facts = {'scope_blocks': {'by_kind': {'host': 1, 'org': 0, 'agent': 1, 'session': 0},
+        'details': [
+            {'kind': 'host', 'cause': 'cleanup_identity_unavailable', 'cause_id': 'private-record', 'generation': 3},
+            {'kind': 'agent', 'cause': 'cleanup_pending', 'org': 'private-org', 'agent_id': 'private-agent',
+             'logical_id': 'private-session', 'cause_id': 'private-record', 'generation': 4},
+            {'kind': 'agent', 'cause': 'private-unregistered-reason'}],
+        'truncated': True, 'unavailable': False}}
+    exported = redacted_scope_blocks(facts)
+    assert exported == {'by_kind': {'host': 1, 'org': 0, 'agent': 1, 'session': 0},
+        'reason_codes': {'host': ['cleanup_identity_unavailable'], 'org': [], 'agent': ['cleanup_pending'], 'session': []},
+        'truncated': True, 'unavailable': False}
+    assert 'private-' not in json.dumps(exported)
+    for unavailable in (None, {}, {'scope_blocks': {'unavailable': True}}):
+        assert redacted_scope_blocks(unavailable) == {'by_kind': None, 'reason_codes': {}, 'unavailable': True}
 
 
 def test_eligible_fifo_cancel_shutdown_grant_race(env):

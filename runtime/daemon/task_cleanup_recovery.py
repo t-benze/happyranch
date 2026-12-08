@@ -224,7 +224,8 @@ class TaskCleanupPublisher:
 
     def capture_boundary(self) -> None:
         # The coordinator keeps this org's admission cause until capture; an
-        # incomplete startup org inventory additionally keeps a host cause.
+        # unaccounted startup org inventory additionally keeps a host cause.
+        # A known failed org retains its existing org-admission fence.
         # Failed captures retry without admitting this org's current-boot launch.
         if self._cutoff is None:
             with self.db._lock:

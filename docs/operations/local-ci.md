@@ -1323,6 +1323,10 @@ It covers #2047 bind retirement/generation, #2034 pending original publication,
 #1944 independent sample and durable predecessor veto, host unknowns, the scope
 matrix/shared survivors/global threshold, eligible FIFO/cancel/shutdown/races,
 and scoped Health episodes/public redaction/overflow/busy observers.
+The known-held-org regression includes a persisted mismatched native observation,
+fresh proof before per-record narrowing, actual unrelated leases, unknown-host
+and unaccounted-inventory controls. The copy-observer case verifies public count
+and registered-reason export without identities, including unavailable reads.
 
 ```bash
 PYTHONPATH=$PWD uv run --frozen pytest scripts/test_scoped_admission.py -v --tb=short

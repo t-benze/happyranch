@@ -51,12 +51,12 @@ ADMISSION_CAUSES = {
     "task_cleanup_capture_pending": {
         "scope_policy": 'org',
         "allowed_scopes": ['host', 'org'],
-        "attribution_owner": 'HostCleanupRecovery.bind_orgs captured org/database',
+        "attribution_owner": 'HostCleanupRecovery.bind_orgs current-startup root inventory, held-org fences and captured org/database',
         "narrowing_proof_owner": 'none (host/org infrastructure cannot narrow)',
         "fallback_scope": 'host',
         "clearer": "runtime.daemon.host_cleanup_recovery:HostCleanupRecovery.bind_orgs.capture_task_boundary",
         "clear_call": "handle_successful_reprobe",
-        "max_duration": "Conditional: all startup task boundaries captured; recovery retries until capture succeeds.",
+        "max_duration": "Conditional: complete accounted startup inventory clears host token; each loaded org retries its own boundary capture. Known held orgs keep their existing org-admission fences.",
     },
     "cleanup_arm_pending": {
         "scope_policy": 'proven',
