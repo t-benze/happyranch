@@ -44,10 +44,15 @@ def test_startup_error_evidence_names_original_site_without_values(
     exec(compile(
         "def from_runtime(slug):\n"
         "    private = 'private-frame-value'\n"
+        "    observe_freeze()\n"
         "    startup_query()\n",
         str(source / "runtime/daemon/state.py"), "exec"), namespace)
 
     def classify(*args: object) -> int:
+        monitor = RuntimeHealthMonitor()
+        monitor._loop_thread = probe.threading.get_ident()
+        monitor._heartbeat_at = probe.time.monotonic() - 3
+        namespace['observe_freeze'] = monitor.sample
         try:
             namespace["from_runtime"](slug)
         except sqlite3.OperationalError as error:
@@ -65,6 +70,7 @@ def test_startup_error_evidence_names_original_site_without_values(
     monkeypatch.setattr(daemon, "_build_state", daemon._build_state)
     monkeypatch.setattr(RuntimeHealthMonitor, "watch_loop", RuntimeHealthMonitor.watch_loop)
     monkeypatch.setattr(RuntimeHealthMonitor, "serving", RuntimeHealthMonitor.serving)
+    monkeypatch.setattr(RuntimeHealthMonitor, "sample", RuntimeHealthMonitor.sample)
     monkeypatch.setattr(daemon, "main", classify)
     assert probe.main() == 0
     record, = probe.ORG_STARTUP_DIAGNOSTICS
@@ -76,6 +82,15 @@ def test_startup_error_evidence_names_original_site_without_values(
     assert "private-frame-value" not in encoded
     assert "invalid/private-value" not in encoded
     assert str(source) not in encoded
+    freeze, = probe.OBSERVATIONS['loop_freeze_diagnostics']
+    assert freeze['stale_seconds'] >= 3
+    loop_stack, = [stack for stack in freeze['stacks'] if stack['event_loop']]
+    assert {'file': 'runtime/daemon/state.py', 'function': 'from_runtime', 'line': 3} in loop_stack['stack']
+    encoded_freeze = json.dumps(freeze)
+    assert 'private-frame-value' not in encoded_freeze
+    assert 'private-sql-value' not in encoded_freeze
+    assert str(source) not in encoded_freeze
+    assert all(set(stack) == {'event_loop', 'stack'} for stack in freeze['stacks'])
 
 
 def test_held_org_evidence_keeps_each_identity_and_its_own_failure(

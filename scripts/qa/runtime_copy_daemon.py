@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 from urllib.error import HTTPError
@@ -28,6 +29,34 @@ OBSERVATIONS = {"boot_seconds": None, "admission_open_seconds": None, "orgs_load
                 "orgs_held": None, "max_loop_gap_seconds": None,
                 "thread_reply": "NOT RUN", "task_launch": "NOT RUN", "task_completion": "NOT EXERCISED"}
 START = time.monotonic()
+
+
+def loop_freeze_stacks(loop_thread: int) -> list[dict]:
+    """Bounded source locations for the loop and possible native lock owners.
+
+    Retain no thread IDs/names, locals, source lines or external file paths.
+    The private runtime/logs can then stay private even after a failed check.
+    """
+    source = Path(__file__).resolve().parents[2]
+    stacks = []
+    frames = sys._current_frames()
+    ordered = sorted(frames, key=lambda identity: identity != loop_thread)
+    for identity in ordered[:32]:
+        frame = frames[identity]
+        locations = []
+        for _ in range(64):
+            if frame is None:
+                break
+            try:
+                path = Path(frame.f_code.co_filename).relative_to(source).as_posix()
+            except ValueError:
+                path = ''
+            if path.startswith('runtime/'):
+                locations.append({'file': path, 'function': frame.f_code.co_name, 'line': frame.f_lineno})
+            frame = frame.f_back
+        if locations:
+            stacks.append({'event_loop': identity == loop_thread, 'stack': locations})
+    return stacks
 
 
 def startup_failure_site(error: Exception) -> dict:
@@ -360,6 +389,17 @@ def main() -> int:
     from runtime.daemon.runtime_health import RuntimeHealthMonitor
     watch = RuntimeHealthMonitor.watch_loop
     serving = RuntimeHealthMonitor.serving
+    sample = RuntimeHealthMonitor.sample
+
+    def record_freeze(self) -> None:
+        heartbeat = self._heartbeat_at
+        stale = time.monotonic() - heartbeat if heartbeat is not None else 0
+        if stale > 2:
+            records = OBSERVATIONS.setdefault('loop_freeze_diagnostics', [])
+            if len(records) < 8:
+                records.append({'stale_seconds': round(stale, 6),
+                                'stacks': loop_freeze_stacks(self._loop_thread)})
+        sample(self)
 
     def watch_loop(self, loop) -> None:
         watch(self, loop)
@@ -381,6 +421,7 @@ def main() -> int:
 
     RuntimeHealthMonitor.watch_loop = watch_loop
     RuntimeHealthMonitor.serving = record_serving
+    RuntimeHealthMonitor.sample = record_freeze
     threading.Thread(target=observe, args=(manifest,), daemon=True, name="private-qa-observer").start()
     return daemon.main([])
 

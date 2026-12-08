@@ -1208,7 +1208,12 @@ def main() -> int:
         result["end_to_end"] = "PASS" if (launch.returncode == 0 and result.get("thread_reply") == "PASS"
             and result.get("task_launch") == "PASS" and result.get("smoke_org_nonheld") is True
             and result.get("admission_open_seconds") is not None and result["admission_open_seconds"] <= 60
-            and result.get("max_loop_gap_seconds") is not None
+            and result.get("max_loop_gap_seconds") is not None and result["max_loop_gap_seconds"] <= 2
+            and all(boot.get("orgs_loaded") == manifest["configured_orgs"]
+                    and boot.get("orgs_loaded_after_validation") == manifest["configured_orgs"]
+                    and boot.get("orgs_held") == 0 and boot.get("orgs_held_after_validation") == 0
+                    and boot.get("admission_open_seconds") is not None and boot["admission_open_seconds"] <= 60
+                    for boot in (result.get("unfinished_session_setup", {}), result))
             and result.get("unfinished_session_recovery", {}).get("outcome") == "PASS") else "FAIL"
     except Exception as exc:
         # Fixed classifications plus explicitly sanitized SQLite/space details.
