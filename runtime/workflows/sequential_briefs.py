@@ -142,8 +142,11 @@ GENERIC_SYSTEM_SAFETY = (
     'Report a declared outcome using workflow-sequential-callback@2 in your genuine '
     'completion summary. The engine checks generic representation, size, provenance '
     'and native settlement; it does not verify semantic truth or repository effects. '
-    'Do not allocate tasks or select successors. Omit decision, waiting_on_job_ids, '
-    'and manager_self_evaluation, including when this node is assigned to a manager. '
+    'Do not allocate tasks or select successors. A final node result omits decision, waiting_on_job_ids, '
+    'and manager_self_evaluation, including for managers. Current engine-2 visits may separately report '
+    'a native blocked job wait with actual owned waiting_on_job_ids and plain summary; omit decision, '
+    'verdict, local_ci and manager_self_evaluation. A wait is never callback@2 or a node result. '
+    'Inspect real job receipts after the same visit resumes with its new SID; never infer success or resubmit. '
 )
 
 

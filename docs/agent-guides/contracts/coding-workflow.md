@@ -2034,7 +2034,7 @@ its nonempty instance segment and literal final-manager suffix before the
 unchanged HomeConnector credential gate. Existing run-metadata GET, adjacent
 routes, other methods and custom-policy semantics remain unchanged. This is the
 existing decoder's finite semantics, not a broader normalization guarantee.
-Source-manager run-show and role publication predicates, SessionTracker and jobs document/legacy
+Source-manager run-show and role publication predicates, SessionTracker and retained jobs document/legacy
 predicates remain unchanged. All file/network work is outside ownership locks.
 
 The LOCAL the retired legacy Coding command consumes closed canonical workflow-coding-finalize-command@1:
@@ -2894,17 +2894,23 @@ sets executing progress.
 
 Previously admitted queued state is rediscovered without new Save/Allow.
 Scratch preparation, manifest validation, report discovery and coverage accept
-exactly the persisted engine-v2 `TASK-SEQ-seq-` IDs with kind `carrier`,
+new workflow `TASK-NNN` counter IDs and persisted engine-v2 `TASK-SEQ-seq-`
+IDs with kind `carrier`,
 `first-task` or `visit`, followed by a hyphen and 64 lowercase hex digits.
 The original engine's `TASK-SEQ-<64 lowercase hex>` advance form is also
-recognized across these consumers; their uppercase grammar is retained. No
-future ID rename or historical row rewrite is needed. The private C27 case
+recognized across these consumers; their uppercase grammar is retained. New
+IDs use the ordinary allocator within the graph writer; historical rows are
+never rewritten. The private C27 case
 reaches launch COMMIT and the provider-subprocess boundary through the real
 queue; replay restores an
 actual pre-fix refused DB and rediscovers it without Save/Allow. C29 covers
 scratch/manifest/report/coverage for generated carrier, first-task and second
-visit IDs, plus the original-engine advance form. These source checks grant no
+visit IDs, plus all four legacy forms. These source checks grant no
 live restart or run/settings mutation.
+
+Workflow native task allocation and cross-connection serialization follow the
+[task orchestration contract](task-orchestration.md). Run/visit identities and
+replay guards remain deterministic; run views link stored task IDs verbatim.
 
 ## Generic Final ownership and read-only reconciliation (U1 hardening)
 
@@ -2942,3 +2948,13 @@ readiness. B stays Held until an authorized same-run read-only rebrief; every
 replacement preserves U1's trusted restriction and original merge/head evidence.
 The independent log-only alarm neither launches nor repairs an unknown attempt.
 See [U2 lifecycle](runtime-lifecycle.md#sequential-closed-visit-rediscovery-u2-hardening).
+
+### Current engine-2 visit jobs
+
+Current Coding v3 and Draft-to-Review engine-2/@2 visits support authorized jobs
+and a separate native blocked wait. Final node results still omit job waits,
+decisions and manager assessment. The native continuation preserves the same
+task/visit/run/principal and frozen inputs while rotating its SID; no business
+allowance is reset. See [current visit job ownership](reusable-workflows.md#current-engine-2-visit-job-ownership)
+for admission, proof, queue, cancellation and restart rules. Retained @1 visits
+remain refused. A wait grants no ordinary decision or Final merge authority.

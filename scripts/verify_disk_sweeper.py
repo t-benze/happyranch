@@ -7350,6 +7350,8 @@ def c65() -> dict:
         (root / 'TASK-80-TASK-81').write_bytes(b'a' * 131072)
         sequential_id = 'TASK-SEQ-seq-visit-' + 'a' * 64
         (root / f'payload-{sequential_id}.json').write_bytes(b's' * 114688)
+        legacy_id = 'TASK-SEQ-' + 'b' * 64
+        (root / f'payload-{legacy_id}.json').write_bytes(b'l' * 106496)
         (root / 'TASK-999oops').write_text('not a delimited id')
         (root / 'executor-cache').mkdir()
 
@@ -7375,7 +7377,7 @@ def c65() -> dict:
         with refuse_mutations(), patch.object(os, 'open', read_only_open):
             observed = ds.observe_system_tmp(root, time.monotonic() + 5)
         assert observed['status'] == 'complete' and observed['count_complete'], observed
-        assert observed['task_named_count'] == observed['sized_count'] == 19, observed
+        assert observed['task_named_count'] == observed['sized_count'] == 20, observed
         assert len(observed['top']) == 10, observed
         assert observed['top'][0]['name'] == 'TASK-40-pg', observed
         assert observed['top'][0]['task_id'] == 'TASK-40'
@@ -7383,16 +7385,17 @@ def c65() -> dict:
         assert observed['top'][1]['task_ids'] == ['TASK-80', 'TASK-81']
         assert observed['top'][1]['task_id'] is None
         assert observed['top'][2]['task_id'] == sequential_id, observed
+        assert observed['top'][3]['task_id'] == legacy_id, observed
         assert all(item['size_complete'] for item in observed['top']), observed
         summary = f.base / 'summary.json'
         report = ds.sweep([], time.monotonic() + 5, summary, dry_run=True,
                           scheduled_date='fixture', revision='fixture', tmp_root=root)
-        assert report['system_tmp']['task_named_count'] == 19, report
+        assert report['system_tmp']['task_named_count'] == 20, report
         assert json.loads(summary.read_text())['system_tmp'] == report['system_tmp']
         assert ds._audit_payload(report, None, summary)['system_tmp'] == report['system_tmp']
         assert report['outcome'] == 'complete' and report['orgs'] == [], report
         assert inventory() == before, 'temp entries/content/mode/mtime/ctime changed'
-        return dict(count=19, top=10, symlinks='not followed', fifo='not opened',
+        return dict(count=20, top=10, symlinks='not followed', fifo='not opened',
                     unchanged_entries_content_and_metadata=True, public_json=True)
 
 

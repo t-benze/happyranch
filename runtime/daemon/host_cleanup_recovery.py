@@ -17,8 +17,9 @@ import uuid
 from runtime.infrastructure.host_cleanup_store import (
     CleanupCause, CleanupOwner, HostCleanupError, HostCleanupPending, HostCleanupRecord, HostCleanupStore,
 )
+from runtime.orchestrator.host_supervisor import AdmissionScope, ScopeProof, cleanup_scope
 from runtime.platform.linux_systemd import LinuxSystemdBackend
-from runtime.platform.session_backend import BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle
+from runtime.platform.session_backend import CleanupIdentity, BackendPrepareError, CleanupObservation, CleanupStatus, CleanupTarget, PendingHandle
 
 BACKOFF = (1.0, 2.0, 5.0, 10.0, 30.0, 60.0)
 logger = logging.getLogger(__name__)
@@ -26,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 class HostCleanupRecovery:
     def __init__(self, store: HostCleanupStore, supervisor: Any, *,
-                 publish_evidence: Callable[[HostCleanupRecord, CleanupObservation], bool] | None = None,
+                 publish_evidence: Callable[[HostCleanupRecord, CleanupObservation], bool | None] | None = None,
                  monotonic: Callable[[], float] = time.monotonic) -> None:
         self.store, self.supervisor = store, supervisor
         self.backend = supervisor._backend
@@ -62,7 +63,7 @@ class HostCleanupRecovery:
         self._task = None
         self._stop = None
         self._discovery_generation = self.accountant.note_measurement_failure(
-            "cleanup_discovery", cause_id="cleanup_discovery")
+            "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
         supervisor._cleanup_recovery = self
 
     def bind_orgs(self, state: Any, lock_proof: Any) -> None:
@@ -79,12 +80,27 @@ class HostCleanupRecovery:
         from runtime.daemon.task_cleanup_recovery import TaskCleanupPublisher
         previous, task_publishers = {}, {}
         pending_captures: deque[TaskCleanupPublisher] = deque()
+        # The pre-admission inventory token remains host-wide until every org
+        # token exists; complete inventory clears it, never narrows it by label.
         capture_generation = self.accountant.note_measurement_failure(
-            "task_cleanup_capture_pending", cause_id="task_cleanup_capture")
-        for org in state.orgs_snapshot().values():
+            "task_cleanup_capture_pending", cause_id="task_cleanup_capture", scope=AdmissionScope())
+        capture_tokens = {}
+        orgs = state.orgs_snapshot()
+        # Current-startup roots account for both loaded and explicitly held
+        # orgs. A failed org already has its own admission fence; its missing
+        # publisher is not unknown host inventory. Unaccounted roots/owners
+        # and an uncertain attachment swap still retain the host token.
+        accounted_orgs = set(orgs) | set(getattr(state, "broken_orgs", {}))
+        inventory_complete = (accounted_orgs == set(getattr(state, "workflow_setup_roots", {}))
+            and not getattr(state, "_attachment_swap_failed", False)
+            and not getattr(state, "_attachment_swap_pending", False))
+        for org in orgs.values():
             publisher = TaskCleanupPublisher(org, self.store.runtime, exclusion)
             task_publishers[(org.slug, publisher.database)] = (org, publisher)
             pending_captures.append(publisher)
+            capture_tokens[id(publisher)] = self.accountant.note_measurement_failure(
+                "task_cleanup_capture_pending", cause_id="task_cleanup_capture:" + org.slug,
+                scope=AdmissionScope("org", org.slug), revision=(org.slug, publisher.database))
             admission = org.db._team_move_coordinator.threads
             admission.cleanup_runtime = self.store.runtime
             admission.cleanup_database = str(Path(org.db.db_path).resolve(strict=True))
@@ -118,16 +134,22 @@ class HostCleanupRecovery:
                     publisher.capture_boundary()
                 except Exception:
                     pending_captures.append(publisher)
-            if not pending_captures:
+                else:
+                    self.accountant.handle_successful_reprobe(
+                        cause_id="task_cleanup_capture:" + publisher.org.slug,
+                        generation=capture_tokens[id(publisher)])
+            if not pending_captures and inventory_complete:
                 self.accountant.handle_successful_reprobe(
                     cause_id="task_cleanup_capture", generation=capture_generation)
                 self._capture_task_boundaries = None
 
+        if inventory_complete:
+            self.accountant.handle_successful_reprobe(cause_id="task_cleanup_capture", generation=capture_generation)
         self._capture_task_boundaries = capture_task_boundary
         for _ in range(len(pending_captures)):
             capture_task_boundary()
 
-        def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool:
+        def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool | None:
             owner = record.owner
             if (owner.runtime != self.store.runtime
                     or record.latest_observation != observation or not observation.quiescent
@@ -257,7 +279,7 @@ class HostCleanupRecovery:
                 if register is not None:
                     register(record)
                 generation = self.accountant.note_measurement_failure(
-                    "cleanup_arm_pending", cause_id=record_id)
+                    "cleanup_arm_pending", cause_id=record_id, scope=AdmissionScope(), owner=owner, revision=record)
                 self._unpublished[record_id] = (record, None)
                 self.store.publish(record)
                 self._unpublished.pop(record_id)
@@ -278,7 +300,8 @@ class HostCleanupRecovery:
                 self.accountant.handle_successful_reprobe(cause_id=record_id, generation=generation)
                 return record
             except BaseException:
-                self.accountant.note_measurement_failure("cleanup_arm_unavailable", cause_id=record_id)
+                self.accountant.note_measurement_failure("cleanup_arm_unavailable", cause_id=record_id,
+                    scope=AdmissionScope(), owner=owner, revision=self._live[record_id])
                 # Retain the attempted write even when readback would already
                 # see it committed. Only the real terminal tail supplies closure.
                 raise
@@ -332,7 +355,7 @@ class HostCleanupRecovery:
             candidate = previous.model_copy(update={"generation": candidate.generation,
                 "remembered_complete": False, "latest_observation": None, "last_checked_at": None})
             self.accountant.note_measurement_failure("cleanup_identity_unavailable", cause_id=previous.record_id,
-                generation=candidate.generation)
+                generation=candidate.generation, scope=AdmissionScope(), owner=previous.owner, revision=candidate)
         return candidate
 
     def bind(self, record: HostCleanupRecord, running: Any) -> HostCleanupRecord:
@@ -350,7 +373,8 @@ class HostCleanupRecovery:
                 return bound
             except BaseException:
                 generation = self.accountant.note_measurement_failure(
-                    "cleanup_binding_unavailable", cause_id=record.record_id)
+                    "cleanup_binding_unavailable", cause_id=record.record_id, scope=AdmissionScope(),
+                    owner=record.owner, revision=record)
                 with self._lock:
                     self._bind_failures[record.record_id] = generation
                 raise
@@ -369,15 +393,23 @@ class HostCleanupRecovery:
                      and receipt.cleanup_status != CleanupStatus.INCOMPLETE)
             changes: dict[str, Any] = {"generation": current.generation + 1}
             if clean:
-                changes["phase"] = "retiring"
+                changes.update(phase="retiring", latest_observation=observation)
             else:
                 code = "cleanup_incomplete" if observation is not None and not observation.quiescent else "cleanup_exception"
                 cause = CleanupCause(code=code, generation=current.generation + 1)
                 changes.update(phase="unresolved", causes=current.causes + (cause,),
                                original_observation=observation, latest_observation=observation)
                 self.accountant.note_measurement_failure(code, cause_id=record.record_id,
-                                                         generation=current.generation + 1)
+                                                         generation=current.generation + 1, scope=cleanup_scope(current, observation),
+                    owner=current.owner, revision=current, coverage=observation)
             next_record = self._remember(current.model_copy(update=changes), observation)
+            if receipt is not None:
+                # The accountant owns these exact verified survivors too. Never
+                # let later native proof forget an identity from the receipt.
+                remembered = tuple(dict.fromkeys((*next_record.remembered_processes,
+                    *(CleanupIdentity(pid=sv.pid, start_identity=sv.start_identity) for sv in receipt.survivors))))
+                next_record = next_record.model_copy(update={"remembered_processes": remembered[:1024],
+                    "remembered_complete": next_record.remembered_complete and len(remembered) <= 1024})
             next_record = self._bounded_snapshot(next_record, current)
             try:
                 self.store.publish(next_record, expected=current)
@@ -388,13 +420,45 @@ class HostCleanupRecovery:
                 raise
             with self._lock:
                 self._live[record.record_id] = next_record
+            if observation is not None and observation.quiescent:
+                tokens = self._scope_tokens(record.record_id)
+                if any(tokens):
+                    self._narrow(next_record, self._inspect(next_record), tokens)
+
+    def _scope_tokens(self, record_id: str) -> tuple:
+        return tuple(self.accountant.cause_snapshot(key) for key in (record_id, "sample:" + record_id))
+
+    def _narrow(self, record: HostCleanupRecord, observation: CleanupObservation, tokens: tuple) -> None:
+        """Native/FS proof remains under _io; only compare-update enters accountant."""
+        if (record.owner.runtime != self.store.runtime or self.store.read(record.record_id) != record
+                or not observation.quiescent or cleanup_scope(record, observation).kind != "agent"):
+            return
+        for cause in tokens:
+            if cause is None or cause.owner != record.owner or not isinstance(cause.revision, HostCleanupRecord):
+                continue
+            if not cause.revision.remembered_complete:
+                continue  # Lost sampling/record coverage is never reconstructed from a partial census.
+            self.accountant.compare_update_scope(cause_id=cause.cause_id, generation=cause.generation,
+                revision=cause.revision, updated_revision=record,
+                scope=cleanup_scope(record, observation), proof=ScopeProof(record, observation))
+
+    def _clear_sample(self, record: HostCleanupRecord, observation: CleanupObservation, sample: Any) -> None:
+        """Separate clearer, after exact original publication and retirement."""
+        if (sample is not None and sample.cause_id == "sample:" + record.record_id
+                and sample.owner == record.owner and isinstance(sample.revision, HostCleanupRecord)
+                and sample.revision.remembered_complete
+                and (set(sample.revision.remembered_processes) | (set(sample.revision.target.original_processes) if sample.revision.target else set())).issubset(
+                    set(record.remembered_processes) | (set(record.target.original_processes) if record.target else set()))
+                and observation.started_at >= sample.raised_at
+                and ScopeProof(record, observation).supports(record, AdmissionScope("agent", record.owner.org, record.owner.agent_id))):
+            self.accountant.handle_successful_reprobe(cause_id=sample.cause_id, generation=sample.generation)
 
     def returned(self, record: HostCleanupRecord, *, no_launch: bool = False) -> None:
         """The supervisor terminal tail settled; uncertain producer proof stays pending."""
         with self._io:
             with self._lock:
                 current = self._live.get(record.record_id)
-                bind_generation = self._bind_failures.pop(record.record_id, None)
+                bind_generation = self._bind_failures.get(record.record_id)
             if current is None:
                 return
             if current.phase in ("preparing", "armed") and no_launch:
@@ -413,8 +477,30 @@ class HostCleanupRecovery:
                     else:
                         self._unpublished.pop(current.record_id)
                     current = closed
-            if current.phase == "retiring":
-                self.store.retire(current)
+            cause = self.accountant.cause_snapshot(current.record_id)
+            # Post-commit proof I/O can fail after finished() installs retiring.
+            # The supervisor then raises a newer publication cause. Its owner
+            # must obtain fresh proof through recovery; unlinking here would
+            # orphan that cause because the saved bind token cannot clear it.
+            recovery_owned = cause is not None and cause.generation != bind_generation
+            if current.phase == "retiring" and not recovery_owned:
+                sample = self.accountant.cause_snapshot("sample:" + current.record_id)
+                try:
+                    self.store.retire(current)
+                except BaseException:
+                    # A failed unlink has a recovery owner even after run returns.
+                    self.accountant.note_measurement_failure("cleanup_return_unavailable", cause_id=current.record_id,
+                        scope=AdmissionScope(), owner=current.owner, revision=current)
+                    with self._lock:
+                        self._records[current.record_id] = current
+                        self._schedule.append(current.record_id)
+                        self._due[current.record_id] = self.monotonic()
+                        self._live.pop(current.record_id, None)
+                        self._producers.pop(current.record_id, None)
+                    raise
+                if current.latest_observation is not None:
+                    self._clear_sample(current, current.latest_observation, sample)
+                self._bind_failures.pop(current.record_id, None)
                 if bind_generation is not None:
                     # finished() proved this attempt quiescent with complete
                     # identity coverage and the record is now retired; no
@@ -425,7 +511,7 @@ class HostCleanupRecovery:
             else:
                 # Recovery now owns this record's cause at a later generation.
                 self.accountant.note_measurement_failure("cleanup_pending", cause_id=current.record_id,
-                                                         generation=current.generation)
+                                                         generation=current.generation, scope=AdmissionScope(), owner=current.owner, revision=current)
                 with self._lock:
                     # An attempted generation is not yet a committed recovery
                     # record. Its pending/retry owner must reconcile it first.
@@ -452,7 +538,7 @@ class HostCleanupRecovery:
                     self._unpublished.pop(record.record_id, None)
             if page.unavailable:
                 self._discovery_generation = self.accountant.note_measurement_failure(
-                    "cleanup_discovery", cause_id="cleanup_discovery")
+                    "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
             with self._lock:
                 for record in records:
                     if self._observed.get(record.record_id) != record:
@@ -463,10 +549,12 @@ class HostCleanupRecovery:
                         continue
                     if record.record_id not in self._records:
                         self._schedule.append(record.record_id)
+                    if self._records.get(record.record_id) != record or self.accountant.cause_snapshot(record.record_id) is None:
+                        # Widen BEFORE publishing changed record/identity uncertainty.
+                        self.accountant.note_measurement_failure("cleanup_pending", cause_id=record.record_id,
+                            generation=record.generation, scope=AdmissionScope(), owner=record.owner, revision=record)
                     self._records[record.record_id] = record
                     self._due.setdefault(record.record_id, self.monotonic())
-                    self.accountant.note_measurement_failure("cleanup_pending", cause_id=record.record_id,
-                                                             generation=record.generation)
             if complete:
                 # Exhaust normally so descriptor-relative home/directory
                 # identity checks execute before discovery can be cleared.
@@ -484,7 +572,7 @@ class HostCleanupRecovery:
                 self._cursor.close()
             self._cursor = None
             self._discovery_generation = self.accountant.note_measurement_failure(
-                "cleanup_discovery", cause_id="cleanup_discovery")
+                "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
 
     def turn(self) -> None:
         """One advancing inventory page and at most one exact native check."""
@@ -591,11 +679,17 @@ class HostCleanupRecovery:
                     self._records[key] = retiring
                     self.store.retire(retiring)
                     generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
-                        generation=retiring.generation)
+                        generation=retiring.generation, scope=AdmissionScope(), owner=retiring.owner, revision=retiring)
                     self.accountant.handle_successful_reprobe(cause_id=key, generation=generation)
                     del self._records[key]
                     del self._due[key]
                     return
+                # Raise/widen before inspecting; a newer raise invalidates these
+                # captured tokens and can never reuse this observation.
+                cause_generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
+                    generation=record.generation, scope=AdmissionScope(), owner=record.owner, revision=record)
+                tokens = self._scope_tokens(key)
+                sample = tokens[1]
                 observation = self._inspect(record)
                 phase = "publish_pending" if observation.quiescent else "unresolved"
                 if record.phase == "retiring":
@@ -616,23 +710,32 @@ class HostCleanupRecovery:
                 self._records[key] = candidate
                 if observation.quiescent and candidate.remembered_complete:
                     self._observed[key] = candidate
-                cause_generation = self.accountant.note_measurement_failure("cleanup_pending", cause_id=key,
-                                                                          generation=candidate.generation)
+                self._narrow(candidate, observation, tokens)
                 if (observation.quiescent and candidate.remembered_complete
                         and candidate.phase in ("publish_pending", "retiring") and self.publish_evidence is not None):
-                    if self.publish_evidence(candidate, observation) is True:
+                    published = self.publish_evidence(candidate, observation)
+                    if published is None:
+                        # Only complete, fresh host proof reaches this branch.
+                        # Pending DB evidence must not inherit a 60-second wait;
+                        # refusals and host-side waits retain ordinary backoff.
+                        self._due[key] = self.monotonic() + BACKOFF[0]
+                    elif published is True:
                         retiring = candidate.model_copy(update={"generation": candidate.generation + 1, "phase": "retiring"})
                         self.store.publish(retiring, expected=candidate)
                         self._records[key] = retiring
                         self._observed[key] = retiring
                         # Disk publication yielded outside org locks. Rebind the
                         # exact final row before unlink/compare-clear as well.
-                        if self.publish_evidence(retiring, observation) is not True:
+                        published = self.publish_evidence(retiring, observation)
+                        if published is not True:
+                            if published is None:
+                                self._due[key] = self.monotonic() + BACKOFF[0]
                             return
                         self.store.retire(retiring)
                         if self._evidence_retired is not None:
                             self._evidence_retired(retiring)
                         self.accountant.handle_successful_reprobe(cause_id=key, generation=cause_generation)
+                        self._clear_sample(retiring, observation, sample)
                         del self._records[key]
                         del self._due[key]
                         self._observed.pop(key, None)
@@ -640,7 +743,8 @@ class HostCleanupRecovery:
                 self._observed.pop(key, None)
                 # No signal is reissued: a natural exit can recover, a changed
                 # generation never grants authority to stop its replacement.
-                self.accountant.note_measurement_failure("cleanup_retry_unavailable", cause_id=key)
+                self.accountant.note_measurement_failure("cleanup_retry_unavailable", cause_id=key,
+                    scope=AdmissionScope(), owner=record.owner, revision=record)
 
     def start(self) -> None:
         if self._task is not None:
