@@ -62,6 +62,46 @@ def hold_room(data: dict) -> Room:
         + 128 * identity_bytes(data), 4096, 32, 65536)
 
 
+def pending_proof_room(data: dict) -> Room:
+    """Still-future native callback and original proofs, before a legal hold.
+
+    Every pinned generic output contract fits the 1 MiB document maximum.
+    Base64 plus 16 KiB metadata bounds its carrier; generic_callback_bytes
+    charges eight copies and reuses them within the fresh read. Terminal proof
+    bytes take 3 selected-row copies, two (1 acquisition + 24 decode) passes,
+    and 24 native-metadata decode copies: 77. Outer takes 3 + 1 + 24 + 24: 52.
+    Once terminal exists, only its extra 25-copy closed-visit pass remains.
+    Both proofs present, or a never-launched Held visit, owe no future ingress.
+
+    The original scalar gates bound receipt metadata and a future SID at
+    16 KiB. 64 KiB covers fixed row/container/status overhead; 128 identity
+    copies cover native checks, including a not-yet-bound SID. Fixed-shape
+    proofs (no document parse, and callback decision_json must be null) need
+    at most 4096 work, 16 row acquisitions and 65536 indexed SQL steps.
+    These are arithmetic only: proof ingress never invokes this check.
+    """
+    from runtime.workflows.sequential_contracts import DOCUMENT_OUTPUT_LIMIT, CALLBACK_METADATA_LIMIT
+    total = Room(0, 0, 0, 0)
+    proofs = {(row['visit_id'], row['kind']) for row in data['workflow_seq_evidence']}
+    for visit in data['workflow_seq_visits']:
+        if visit['state'] not in ('queued', 'running'):
+            continue
+        terminal = (visit['id'], 'terminal') in proofs
+        outer = (visit['id'], 'outer') in proofs
+        if terminal and outer:
+            continue
+        size = 52 * 16384 + 65536 + 128 * identity_bytes(data)
+        if terminal:
+            size += 25 * 16384
+        else:
+            carrier = 4 * ((DOCUMENT_OUTPUT_LIMIT + 2) // 3) + CALLBACK_METADATA_LIMIT
+            size += 8 * carrier + 77 * 16384 + 16384
+            if visit['session_id'] is None:
+                size += 128 * 16384
+        total = Room(total.bytes + size, total.work + 4096, total.rows + 16, total.sql + 65536)
+    return total
+
+
 def own_counters(budget: Any) -> Room:
     return Room(budget.consumed - getattr(budget, '_journal_bytes', 0),
         budget.traversed - getattr(budget, '_journal_traversed', 0),
@@ -90,7 +130,8 @@ def require_room(data: dict, own: Room, capacity: Room, *,
             raise HistoryAllowanceExhausted()
     cancel = cancel_room(data)
     hold = hold_room(data) if run['state'] == 'running' else Room(0, 0, 0, 0)
-    if any(getattr(own, key) + getattr(cancel, key) + getattr(hold, key) > getattr(capacity, key)
+    pending = pending_proof_room(data)
+    if any(getattr(own, key) + getattr(pending, key) + getattr(cancel, key) + getattr(hold, key) > getattr(capacity, key)
            for key in ('bytes', 'work', 'rows', 'sql')):
         raise HistoryAllowanceExhausted()
 

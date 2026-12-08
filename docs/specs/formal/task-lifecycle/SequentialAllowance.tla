@@ -10,7 +10,11 @@ vars == <<state, used, prepared, owner, proof, pristine, holds, kept,
 (* One nondeterministically scheduled visit chain. Costs abstract ONE finite
    ledger; actual independent byte/work/row/SQL/native charges are tested in
    Python. The shared journal, clock and other refusal causes may stutter.
-   Init also admits a pre-policy queued prefix, which needs a pristine hold. *)
+   Init also admits a pre-policy queued prefix, which needs a pristine hold.
+   ProofCost maps to pending_proof_room: callback carrier plus still-future
+   terminal/outer acquisition and reconstruction, before hold/cancel. Terminal
+   charges that abstract delta without a guard; Outer preserves original proof
+   custody. SpecAdmitted isolates callback-after-admitted-growth diagnostics. *)
 Init == /\ state = "absent" /\ used = 0 /\ prepared = FALSE
         /\ owner = "none" /\ proof = "none" /\ pristine = FALSE
         /\ holds = 0 /\ kept = 0 /\ callback = FALSE /\ wake = FALSE
@@ -76,15 +80,18 @@ Receive == /\ wake /\ delivered < 2 /\ delivered' = delivered + 1
 Consume == /\ delivered > 0 /\ ~consumed /\ consumed' = TRUE
            /\ UNCHANGED <<state, used, prepared, owner, proof, pristine, holds,
                 kept, callback, wake, delivered, worker>>
-Next == Start \/ OldQueued \/ Prepare \/ Launch \/ (\E w \in {1,2}: PristineHold(w))
+NextAdmitted == Start \/ Prepare \/ Launch \/ (\E w \in {1,2}: PristineHold(w))
         \/ Terminal \/ Outer \/ LoseOwner \/ Accept \/ CancelImmediate \/ Fence
         \/ Finish \/ Receive \/ Consume
+Next == NextAdmitted \/ OldQueued
 Spec == Init /\ [][Next]_vars
+SpecAdmitted == Init /\ [][NextAdmitted]_vars
 TypeOK == /\ state \in {"absent", "queued", "prepared", "executing", "held", "cancelling", "finished"}
           /\ used \in Nat /\ owner \in {"none", "original", "unknown"}
           /\ proof \in {"none", "terminal", "both"}
           /\ holds \in Nat /\ kept \in Nat /\ delivered \in 0..2
 PristineIsNativeAbsence == pristine => (~prepared /\ owner = "none" /\ proof = "none" /\ ~callback)
+RunningHasHoldCancelRoom == state = "executing" /\ proof = "both" => used + HoldCost + CancelCost <= Capacity
 HeldHasCancelRoom == state = "held" => used + CancelCost <= Capacity
 OwnChargesFit == used <= Capacity
 HoldOnce == holds <= 1

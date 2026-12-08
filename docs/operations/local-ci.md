@@ -511,6 +511,29 @@ and skipped general integration; it adds no CI trigger or required gate.
 
 ## Focused S4a hold/control source
 
+D49 renews `document_history_refusal`, `document_variable_refusal` and every
+`document_history_sweep` branch in place. Growth uses staged own history +
+still-pending callback/original proofs + hold + cancel. The independent test
+arithmetic uses the pinned 1 MiB maximum for the next callback, eight carrier
+copies, 77 terminal/52 outer proof copies, fixed scalar/container and native
+identity bounds (including an unbound SID); full pending room for the small
+fixture identities is 15,637,824 bytes. Exactly two retries fit both the 960 KiB
+and 1 MiB prefixes; the next retry refuses `history_allowance_exhausted` with the
+full original snapshot unchanged. All final sizes exercise a genuine Held event
+whose added charge fits the earlier hold room, then unchanged cancellation and
+callback-tamper checks. Mixed prefixes derive their own N from each measured
+candidate charge, independently of the guard's answer; the small-document
+six-recovery branch retains its original recovery cap. No production constant
+changes. `--s4b=read_budget_rollback` retains the raw byte refusal and rollback.
+The native callback/proof writers and cancel never invoke the room check.
+D50 also renews `document_retry_history` from three 1 MiB retries to N=2:
+own(n)=11,936,849+(n-1)*11,564,378, plus the same pending/hold/cancel
+terms gives 60,431,339 at N and 71,995,717 at N+1 against 67,108,864.
+All original committed-history/counter/no-result assertions remain; retry N+1
+refuses exactly `history_allowance_exhausted` with the full snapshot unchanged.
+
+
+
 `start_replay_cancel_boundary` is calibrated for registered Coding v2, staged
 Coding v3 and Draft Review v1 with complete explicit role assignments. At the
 former 268,551-byte lower tail, admission is 30,965 bytes short of its unchanged
