@@ -117,6 +117,19 @@ def readonly(path: Path) -> sqlite3.Connection:
     return sqlite3.connect("file:" + quote(str(path), safe="/") + "?mode=ro", uri=True)
 
 
+def redacted_scope_blocks(facts: dict | None) -> dict:
+    """Export only public counts and registered reason codes, never identities."""
+    kinds = ("host", "org", "agent", "session")
+    scope = facts.get("scope_blocks") if facts is not None else None
+    if scope is None or scope.get("unavailable"):
+        return {"by_kind": None, "reason_codes": {}, "unavailable": True}
+    from runtime.daemon.admission_causes import ADMISSION_CAUSES
+    return {"by_kind": {kind: scope["by_kind"][kind] for kind in kinds},
+            "reason_codes": {kind: sorted({detail["cause"] for detail in scope["details"]
+                if detail["kind"] == kind and detail["cause"] in ADMISSION_CAUSES}) for kind in kinds},
+            "truncated": scope["truncated"], "unavailable": False}
+
+
 def capture_walk(source: Path) -> Iterator[tuple[Path, list[str], list[str], bool]]:
     """Use identical exclusions for the size estimate and both copies."""
     excluded = {"backups", ".git", "node_modules", ".venv", "__pycache__"}

@@ -17,9 +17,31 @@ this QA step, in addition to the existing review and delivery gates.
 
 | Path | Why protected |
 | --- | --- |
-| `runtime/orchestrator/host_supervisor.py` | Owns daemon-wide host admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
+| `runtime/orchestrator/host_supervisor.py` | Owns candidate-scoped admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
 | `runtime/infrastructure/producer_admission.py` | Reads and persists producer/native-writer lifecycle evidence whose unknown or unsettled state prevents fresh work. |
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
+
+Admission causes carry session, agent-within-org, org or host scope. A candidate
+checks only causes whose scopes cover its org, agent and logical session. The
+eligible-FIFO queue retains blocked candidates and their tickets, skips them
+and grants the oldest eligible candidate when capacity is available.
+
+Host-wide and unattributable causes stay host-scoped, including unknown native
+identity, unavailable backend/cgroup, unreadable cleanup discovery and ownerless
+survivors. Narrowing requires fresh proof that the old process is gone, bound
+to the current cause generation and exact record/identity revision; owner labels
+or stored observations alone are insufficient. Without that proof, retain the
+wider scope and fail closed. Generation-checked clearing remains unchanged.
+Health and alerts report blocks per scope, so one scoped residue cause does not
+close admission for unrelated agents or orgs. See the
+[scoped admission design](../specs/2026-12-08-scoped-admission-causes.md).
+
+Startup capture compares the current-startup org-root inventory with loaded and
+explicitly held orgs. A known failed org keeps its org-admission hold; loaded
+orgs retry their own boundary captures. Only unaccounted roots/owners or an
+uncertain attachment swap retain the host inventory token. Clearing it requires
+its exact generation and complete accounting, without narrowing by label.
+Native identity and cleanup-discovery uncertainty remain separate host causes.
 
 ### Host supervision / reaping
 
@@ -35,7 +57,7 @@ The host supervisor listed above also owns host session supervision.
 | Path | Why protected |
 | --- | --- |
 | `runtime/daemon/task_cleanup_recovery.py` | Publishes exact prior-boot task-producer closure so proven cleanup records can retire without losing uncertainty. |
-| `runtime/daemon/host_cleanup_recovery.py` | Discovers and retries daemon-wide cleanup obligations and clears only their proven cause generations. |
+| `runtime/daemon/host_cleanup_recovery.py` | Discovers and retries cleanup obligations across orgs, reacquires proof for scope narrowing and clears only their proven cause generations. |
 | `runtime/infrastructure/host_cleanup_store.py` | Persists and discovers outstanding cleanup obligations; missing or unreadable evidence must never look empty. |
 | `runtime/daemon/preparation_recovery.py` | Settles interrupted repository preparations only from original-owner and startup lock proof. |
 | `runtime/daemon/thread_delivery_release_service.py` | Its startup owner captures and releases narrow prior-boot thread records under proven daemon exclusion before current-boot admission. |
@@ -221,7 +243,7 @@ unfinished-session scenario, measurement methods and these observations:
 | --- | --- |
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
 | Org loading | Record loaded/held counts and `held_orgs`: each org slug, closed reason, and matching original startup diagnostics (step, source file/line and code-only stack). Missing attribution is explicit; exception text, SQL values and other frame locals are excluded. Counts and holds are observations; preserve inherited holds and target a non-held org for smoke. |
-| Admission | Time from process start to admission open is **<= 60 s**. |
+| Admission | Time from process start to admission open is **<= 60 s**. Export redacted `scope_blocks` at the admission wait boundary (including timeout) and after smoke: public counts by kind, registered reason codes and truncation/unavailable flags, without org/agent/session/record identities or generations. |
 | Event-loop responsiveness | Record and print the maximum observed gap during boot and the smoke actions. This is an observation, not a pass/fail threshold. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |

@@ -195,8 +195,10 @@ Details: [CI and testing contracts](docs/agent-guides/contracts/ci-and-testing.m
 
 ### Protected core restart QA (THR-416)
 
-The protected core covers admission, host supervision/reaping, cleanup recovery,
-startup/boot and DB locking; see [protected paths and QA evidence](docs/agent-guides/protected-core.md).
+The protected core covers scoped admission (session, agent-within-org, org, host),
+host supervision/reaping, cleanup recovery, startup/boot and DB locking; see [protected paths and QA evidence](docs/agent-guides/protected-core.md).
+Candidates check matching scopes; eligible FIFO skips blocked requests. Host-wide/unattributable causes stay host-scoped; narrowing needs fresh proof the old process is gone, otherwise retain wider coverage. Generation-checked clearing remains; Health/alerts report per-scope blocks.
+Startup root accounting distinguishes known held orgs from unknown inventory; known failures keep their org holds, while unaccounted roots/owners and uncertain attachment swaps keep the host capture token.
 For any PR touching a listed path, QA starts the PR head on a copy of the founder's live runtime with one unfinished session, records boot time, loaded/held org counts and sanitized held causes, confirms admission opens <= 60 s, records the maximum event-loop gap as an observation, and confirms one thread reply and one task launch succeed on a non-held org.
 Use an isolated copy on the founder's machine; never operate on the live runtime.
 Runtime copies never leave that machine: no GitHub, CI, artifacts or external uploads.

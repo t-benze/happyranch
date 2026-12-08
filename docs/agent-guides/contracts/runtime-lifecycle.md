@@ -31,8 +31,14 @@ After `finished` proves quiescence with complete remembered-identity coverage,
 the original `returned` tail first successfully retires the record, then calls
 `handle_successful_reprobe` for that record's cause and the saved bind generation.
 This compare-clear reopens admission when no other obligation or cause remains;
-a later generation of the same cause remains blocked. A retirement exception
-clears nothing. An unclean finish retains the cause under recovery ownership.
+a later generation of the same cause remains blocked. If post-commit native or
+store proof fails after `finished` installs `retiring`, the supervisor raises a
+newer publication cause. `returned` preserves the record and schedules recovery
+instead of unlinking it with only the stale bind token. The cause stays
+host-wide until recovery obtains fresh exact-target/store proof, then follows
+the normal evidence-publication, retirement and generation-checked clear path.
+A retirement exception clears nothing. An unclean finish also retains the cause
+under recovery ownership.
 
 Parent-resolution failure keeps the durable preparation scheduled. Only the
 original supervisor terminal tail can persist `prelaunch_closed`, after positively
@@ -114,10 +120,13 @@ Discovery/composition remain read-only; no UI or thread/wake/dream authority is 
 ### Prior-boot task host-cleanup closure (#1993)
 
 Initial orgs retain genuine `LockProof.proven is True` custody and freeze one
-`audit_log` high-water ID before current-boot admission. A dedicated daemon-wide
-capture cause stays closed until every initial org has that boundary. An
-unavailable scalar read keeps its publisher installed and retries at most one
-pending org per turn, still before admission; dynamic attachments gain no custody.
+`audit_log` high-water ID before that org's current-boot admission. A dedicated
+host-wide inventory cause clears once every initial org has its own capture
+token and the org inventory is complete. Each org token clears only after that
+org captures its boundary; an unavailable scalar read keeps its publisher and
+org-scoped block installed and retries at most one pending org per turn. Other
+orgs can admit once their own boundaries are captured. Incomplete inventory
+retains the host-wide cause; dynamic attachments gain no prior-boot custody.
 Legacy v1 cleanup owners lack a task ID: only the exact agent/session/preparation/
 attempt tuple in a strict `task_native_launch_boundary` started row supplies the
 task audit scope. Unit names and retained historical Health launch observations (with separate

@@ -19,7 +19,7 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from runtime_copy import QaRefusal, install_cgroup_diagnostics, require, write_json
+from runtime_copy import QaRefusal, install_cgroup_diagnostics, redacted_scope_blocks, require, write_json
 
 RUN = Path("/run/hr-qa")
 STATE = None
@@ -245,6 +245,8 @@ def observe(manifest: dict) -> None:
                 OBSERVATIONS["admission_open_seconds"] = round(time.monotonic() - START, 6)
                 break
             time.sleep(0.1)
+        OBSERVATIONS["scope_blocks"] = {"admission_wait": redacted_scope_blocks(facts),
+            "wait_timed_out": OBSERVATIONS["admission_open_seconds"] is None}
         require(any(item.get("phase") == "native_probe_before_smoke" and "levels" in item
                     for item in CGROUP_DIAGNOSTICS), "pre_smoke_cgroup_diagnostic_unavailable")
         OBSERVATIONS["cgroup_diagnostics_before_smoke"] = len(CGROUP_DIAGNOSTICS)
@@ -341,6 +343,8 @@ def observe(manifest: dict) -> None:
     except Exception as error:
         OBSERVATIONS["failure"] = str(error) if isinstance(error, QaRefusal) else type(error).__name__
     finally:
+        OBSERVATIONS.setdefault("scope_blocks", {})["after_smoke"] = redacted_scope_blocks(
+            STATE.admission_health_snapshot() if STATE is not None else None)
         OBSERVATIONS["cgroup_diagnostics"] = CGROUP_DIAGNOSTICS
         for phase, key in (("task", "task_launch_diagnostic"), ("light", "thread_reply_diagnostic")):
             matches = [item for item in CGROUP_DIAGNOSTICS if item.get("phase") == phase]

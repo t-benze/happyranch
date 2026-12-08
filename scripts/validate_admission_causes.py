@@ -5,6 +5,7 @@ Runs the actual checker in isolated source trees; sources must never execute.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 import subprocess
 import sys
@@ -32,13 +33,25 @@ def expect(root: Path, label: str, code: int, *fragments: str) -> None:
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="admission-causes-") as temp:
         root = Path(temp)
-        entry = {"clearer": "runtime.daemon.probe:Owner.clear", "clear_call": "compare_clear", "max_duration": "Conditional: fresh proof; no unsafe expiry"}
+        entry = {"clearer": "runtime.daemon.probe:Owner.clear", "clear_call": "compare_clear", "max_duration": "Conditional: fresh proof; no unsafe expiry",
+                 "scope_policy": "host", "allowed_scopes": ["host"], "attribution_owner": "infrastructure",
+                 "narrowing_proof_owner": "none (host only)", "fallback_scope": "host"}
         registry = {"known": entry, "measurement_unhealthy": entry}
+        identities = {key: {"scope": "agent/host" if key == "sample:<record_id>" else "host",
+                            "clearer": "runtime.daemon.probe:Owner.clear"}
+                      for key in ("legacy", "sample:legacy", "sample:<record_id>")}
 
         def data(entries: dict = registry, dynamic: dict | None = None) -> None:
-            write(root, "runtime/daemon/admission_causes.py", f"ADMISSION_CAUSES = {entries!r}\nDYNAMIC_CAUSES = {dynamic or {}!r}\n")
+            write(root, "runtime/daemon/admission_causes.py", f"ADMISSION_CAUSES = {entries!r}\nDYNAMIC_CAUSES = {dynamic or {}!r}\nCAUSE_IDENTITIES = {identities!r}\n")
 
-        def producer(content: str) -> None:
+        def producer(content: str, *, explicit_scope: bool = True) -> None:
+            if explicit_scope:
+                tree = ast.parse(content)
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "note_measurement_failure":
+                        if not any(k.arg == "scope" for k in node.keywords):
+                            node.keywords.append(ast.keyword(arg="scope", value=ast.Call(func=ast.Name(id="AdmissionScope", ctx=ast.Load()), args=[], keywords=[])))
+                content = ast.unparse(tree) + "\n"
             write(root, "runtime/orchestrator/probe.py", content)
 
         data()
@@ -88,7 +101,22 @@ def main() -> None:
         expect(root, "exact generation clearer restored", 0)
         data({"known": entry, "measurement_unhealthy": dict(entry, max_duration="")})
         expect(root, "missing duration", 1, "max_duration")
-        producer("def broken(\n")
+        data()
+        producer("def run(accountant):\n    accountant.note_measurement_failure('known')\n", explicit_scope=False)
+        expect(root, "missing scope refuses producer", 1, "ADMISSION003", "<missing>")
+        producer("def run(accountant):\n    accountant.note_measurement_failure('known', scope=AdmissionScope('agent', 'A', 'x'))\n")
+        expect(root, "host-only reason rejects agent", 1, "forbids scope")
+        producer("def run(accountant, scope):\n    accountant.note_measurement_failure('known', scope=scope)\n")
+        expect(root, "undeclared dynamic scope rejected", 1, "declared-dynamic")
+        data({"known": dict(entry, fallback_scope="agent"), "measurement_unhealthy": entry})
+        producer("def run(accountant):\n    accountant.note_measurement_failure('known')\n")
+        expect(root, "unsafe fallback declaration rejected", 1, "fallback_scope=host")
+        data()
+        producer("def run():\n    return AdmissionCause('id', 1, 'new_cause', AdmissionScope())\n")
+        expect(root, "immutable cause construction cannot evade reason registry", 1, "new_cause")
+        producer("def run():\n    return AdmissionCause('id', 1, 'known', AdmissionScope('agent', 'A', 'x'))\n")
+        expect(root, "derived cause construction cannot evade scope policy", 1, "forbids scope")
+        producer("def broken(\n", explicit_scope=False)
         expect(root, "syntax failure closes scan", 2, "scan incomplete")
     print("Admission causes synthetic validation PASS")
 
