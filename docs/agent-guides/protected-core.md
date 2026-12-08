@@ -100,17 +100,19 @@ python3 scripts/qa/runtime_copy.py TASK-12345 \
   --evidence /absolute/workspace/output/TASK-12345/verification.json --delete
 ```
 
-Use the repository's installed Python environment. Prefer the default QA root,
-`~/.happyranch-qa/TASK-12345/`; `--target /absolute/new-qa-root` selects another
-new, exclusive root. On this founder host, `/tmp` is a RAM-backed tmpfs with
-user quota; avoid it for runtime copies. Budget roughly twice the capture size
+Use the repository's installed Python environment. The default QA root is
+`~/.happyranch-qa/TASK-12345/`; `--target ~/.happyranch-qa/NEW-NAME` selects
+another new, exclusive direct child. Any other location (including `/tmp`),
+symlinked root or aliased QA parent refuses with `target_outside_qa_root`.
+Existing roots are never reused or deleted by a new invocation.
+Budget roughly twice the capture size
 for `capture/` plus `home/`, with additional adapter bytes and a margin. Before
 creating the target or writing capture bytes, the read-only capacity preflight
 sizes the selected source files (including committed WAL budget), adds external
 adapter sizes, and compares two copies plus a 20% margin (at least 1 GiB) with
 available bytes from both `shutil.disk_usage` and `statvfs`. Insufficient space
 refuses with `insufficient_target_space` and sanitized needed/available byte
-counts; tmpfs targets warn and must meet the same budget. Quota or concurrent
+counts. This exceeds the SOP's approximately 2x minimum. Quota or concurrent
 growth can still exhaust space after preflight. SQLite copy failures retain an
 allowlisted error message, SQLite error name and QA-root-relative destination;
 other error text is redacted. Canonical live and target paths may neither overlap nor
@@ -170,7 +172,7 @@ user manager starts. Reachable endpoints, ambiguous checks and unsupported
 address transports refuse startup; these checks cannot be disabled.
 Failure aborts; there is no plain-host fallback. Probe health does not imply
 memory/pids controller enforcement; reported capabilities remain explicit.
-The private QA root retains `results/launch.private.log` (combined launcher,
+While present, the private QA root holds `results/launch.private.log` (combined launcher,
 bwrap and early-child stdout/stderr), `results/launch.private.json` (systemd
 scope argv/exit), `results/bwrap-launch.private.json`
 (exact private argv and exit code), and `results/private.log` (private bus,
@@ -191,8 +193,8 @@ runs immediately before each real session envelope check; the task diagnostic
 retains its specific expected and observed limits. Original enforcement runs
 unchanged. Raw topology and query streams stay private; only controller names,
 numeric limits, existence, errno and fixed outcomes enter the sanitized JSON.
-A failed run
-keeps its root for diagnosis; use a fresh target for each retry. Never copy raw
+A failed run also deletes its root once teardown is proven safe; use a fresh
+target for each retry. Never copy raw
 diagnostics into output or a PR; evidence may contain only a reviewed,
 sanitized excerpt. LIVE unit/process comparisons normalize column whitespace;
 raw before/after baselines stay private for exact churn attribution.
@@ -271,10 +273,40 @@ manager operations resolve only in N. Real task/thread `memory.high`,
 `memory.max` and `pids.max` readbacks must be present and match enforcement;
 reported systemd properties alone do not qualify. All private processes must
 be reaped and the owned scope/unit/cgroup absent after teardown.
-`--delete` removes only this invocation's QA root after a successful run and
-confirmed teardown; failures, unverified LIVE changes and uncertain residue
-preserve it for investigation. Optional deletion failures are recorded in the
-sanitized receipt. Private logs and snapshots are never evidence exports.
+Deletion is the default, on both successful and failed runs; the existing
+`--delete` option remains accepted. A failed smoke, capture or LIVE comparison
+does not prevent deletion once it is safe. The harness removes only the root
+it created, after proving the owned scope inactive, cgroup absent and all
+private processes reaped (or that no launch was attempted). It makes directories
+owner-writable through no-follow directory descriptors, never changes linked
+targets or traverses another filesystem, refuses nested mounts (including bind
+mounts), and verifies the root is absent after removal.
+
+Sanitized evidence records `runtime_tree_path`, `runtime_tree_deleted`, logical
+`runtime_tree_bytes_before_delete` and `bytes_freed` (apparent bytes, counting
+hard-linked files once, as with `du -sb`), plus target-filesystem available bytes
+`target_free_bytes_before` and `target_free_bytes_after`. On unsafe teardown or
+deletion error it records `retained_path` and the exact fixed `retained_reason`,
+including missing process/scope proofs; `end_to_end` is FAIL. Partial deletion
+never claims bytes freed. A failed evidence read cannot bypass this finalizer.
+
+`--retain-for-diagnosis` is the only intentional retention option, mutually
+exclusive with `--delete`. It records the flag, path and reason and returns
+FAIL/incomplete even if smoke checks passed. Use it only with a written owning
+manager diagnosis hold; record that authorization and the active task responsible
+for deletion in the task evidence. That task must delete its retained copy and
+record size, absence and filesystem free space before it ends. The flag itself
+does not authorize a hold. Missing teardown evidence blocks QA PASS and the
+release/merge gate until resolved or explicitly accepted by the manager.
+Private logs and snapshots are never evidence exports.
+
+Before every run, the operator also checks for orphaned copies under
+`~/.happyranch-qa/*` per KB `release-restart-on-copy-qa`: delete a direct,
+unaliased child only after its creating task is terminal, no active task names
+it as a diagnosis hold, and `/proc/*/{cwd,root,fd}` and mount inventories prove
+no process holds it, including private mount namespaces. Keep and report active
+copies. Apply the same size/absence/free-space teardown evidence to each orphan.
+The harness never sweeps or mutates sibling QA roots.
 Source issue #2042's known rediscovery stall may
 still appear; report the observed gap honestly, without attributing a new
 failure to that issue solely from its duration.

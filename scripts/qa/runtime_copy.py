@@ -1099,6 +1099,123 @@ def venue(manifest_path: Path) -> int:
         write_json(receipt_path, receipt)
 
 
+def qa_target(path: Path) -> Path:
+    """Only a direct, unaliased child of the founder's QA directory is allowed."""
+    parent = Path.home().resolve() / ".happyranch-qa"
+    target = path.expanduser().absolute()
+    try:
+        valid = target.parent == parent and parent.resolve() == parent and target.resolve() == target
+    except (OSError, RuntimeError):
+        valid = False
+    require(valid, "target_outside_qa_root")
+    return target
+
+
+def target_free_bytes(target: Path) -> int:
+    ancestor = target.parent
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    filesystem = os.statvfs(ancestor)
+    return min(shutil.disk_usage(ancestor).free, filesystem.f_bavail * filesystem.f_frsize)
+
+
+def delete_runtime_tree(target: Path, identity: tuple[int, int], result: dict) -> None:
+    """Measure then unlink through no-follow directory FDs on one filesystem."""
+    qa_target(target)
+    # st_dev alone cannot detect a same-filesystem bind mount. Refuse all
+    # nested mounts before making any directory writable or unlinking bytes.
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        mount = line.partition(" - ")[0].split()[4]
+        mountpoint = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), mount))
+        require(not contained(mountpoint, target), "runtime_tree_contains_mount")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+    def walk(descriptor: int, remove: bool) -> None:
+        info = os.fstat(descriptor)
+        require(info.st_dev == identity[0], "runtime_tree_crosses_filesystem")
+        if not remove:
+            os.fchmod(descriptor, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
+        for name in os.listdir(descriptor):
+            entry = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+            require(entry.st_dev == identity[0], "runtime_tree_crosses_filesystem")
+            if stat.S_ISDIR(entry.st_mode):
+                child = os.open(name, flags, dir_fd=descriptor)
+                try:
+                    opened = os.fstat(child)
+                    require((opened.st_dev, opened.st_ino) == (entry.st_dev, entry.st_ino),
+                            "runtime_tree_identity_changed")
+                    walk(child, remove)
+                    current = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+                    require((current.st_dev, current.st_ino) == (entry.st_dev, entry.st_ino),
+                            "runtime_tree_identity_changed")
+                    if remove:
+                        os.rmdir(name, dir_fd=descriptor)
+                finally:
+                    os.close(child)
+            else:
+                if remove:
+                    os.unlink(name, dir_fd=descriptor)
+
+    parent = os.open(target.parent, flags)
+    try:
+        root = os.open(target.name, flags, dir_fd=parent)
+        try:
+            info = os.fstat(root)
+            require((info.st_dev, info.st_ino) == identity, "runtime_tree_identity_changed")
+            walk(root, False)
+            size = command(["du", "-sb", "--one-file-system", "--", str(target)], timeout=120)
+            value = size.stdout.split(maxsplit=1)[0] if size.stdout.strip() else ""
+            require(size.returncode == 0 and re.fullmatch(r"[0-9]+", value) is not None,
+                    "runtime_tree_size_unavailable")
+            result["runtime_tree_bytes_before_delete"] = int(value)
+            walk(root, True)
+            current = os.stat(target.name, dir_fd=parent, follow_symlinks=False)
+            require((current.st_dev, current.st_ino) == identity, "runtime_tree_identity_changed")
+            os.rmdir(target.name, dir_fd=parent)
+        finally:
+            os.close(root)
+    finally:
+        os.close(parent)
+    require(not os.path.lexists(target), "runtime_tree_still_present")
+    result["runtime_tree_deleted"] = True
+    result["bytes_freed"] = result["runtime_tree_bytes_before_delete"]
+
+
+def teardown_runtime_tree(target: Path, identity: tuple[int, int] | None,
+                          launched: bool, retain: bool, result: dict) -> None:
+    result.update(runtime_tree_deleted=False, runtime_tree_bytes_before_delete=None, bytes_freed=0,
+                  retained_path=None, retained_reason=None)
+    proofs = ("owned_scope_inactive", "owned_cgroup_absent", "daemon_reaped",
+              "private_manager_reaped", "private_bus_reaped", "bwrap_reaped", "scope_child_reaped")
+    missing = [key for key in proofs if result.get(key) is not True] if launched else []
+    reason = None
+    if identity is None:
+        reason = "runtime_tree_not_owned"
+    elif missing:
+        reason = "unsafe_teardown:" + ",".join(missing)
+    elif retain:
+        reason = "retained_for_diagnosis"
+    else:
+        try:
+            delete_runtime_tree(target, identity, result)
+        except Exception as error:
+            reason = str(error) if isinstance(error, QaRefusal) else "runtime_tree_deletion_failed"
+            result.setdefault("failure", "runtime_tree_deletion_failed")
+            if isinstance(error, OSError):
+                result["runtime_tree_deletion_errno"] = error.errno
+    if os.path.lexists(target):
+        result["retained_path"] = str(target)
+        result["retained_reason"] = reason
+    if not result["runtime_tree_deleted"]:
+        result["end_to_end"] = "FAIL"
+    try:
+        result["target_free_bytes_after"] = target_free_bytes(target)
+    except OSError as error:
+        result["target_free_bytes_after"] = None
+        result["teardown_space_observation_failure"] = type(error).__name__
+        result["end_to_end"] = "FAIL"
+
+
 def main() -> int:
     global OWNED_CGROUP
     # Outer read-only query children belong to this invocation's launcher
@@ -1107,19 +1224,22 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("qa_task_id")
     parser.add_argument("--live-home", type=Path, default=Path.home() / ".happyranch")
-    parser.add_argument("--target", type=Path, help="new exclusive QA root; default ~/.happyranch-qa/TASK-ID")
+    parser.add_argument("--target", type=Path, help="new direct child of ~/.happyranch-qa; default TASK-ID")
     parser.add_argument("--evidence", type=Path, help="sanitized JSON only; keep runtime trees elsewhere")
     parser.add_argument("--org", required=True, help="existing copied org for independent smoke")
     parser.add_argument("--agent", required=True, help="existing eligible built-in-executor agent")
-    parser.add_argument("--delete", action="store_true", help="delete this invocation's private QA root after teardown")
+    retention = parser.add_mutually_exclusive_group()
+    retention.add_argument("--delete", action="store_true", help="delete this invocation's QA root (the default)")
+    retention.add_argument("--retain-for-diagnosis", action="store_true",
+                           help="keep private diagnostics under a written manager hold; reports incomplete QA")
     args = parser.parse_args()
     require(re.fullmatch(r"TASK-[0-9]+", args.qa_task_id) is not None, "invalid_qa_task_id")
     require(all(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", value) is not None for value in (args.org, args.agent)),
             "invalid_smoke_identity")
     live = args.live_home.expanduser().resolve(strict=True)
-    target = (args.target or Path.home() / ".happyranch-qa" / args.qa_task_id).expanduser().resolve()
+    target = qa_target(args.target or Path.home() / ".happyranch-qa" / args.qa_task_id)
     require(not contained(target, live) and not contained(live, target), "target_overlaps_live")
-    require(not target.exists(), "target_already_exists")
+    require(not os.path.lexists(target), "target_already_exists")
     mode = live.stat()
     require(mode.st_uid == os.getuid() and mode.st_mode & 0o022 == 0, "unsafe_live_home_mode_owner")
     require(args.evidence is None or not contained(args.evidence.resolve(), target), "evidence_inside_runtime_tree")
@@ -1138,15 +1258,21 @@ def main() -> int:
     result = {"safety": "QUARANTINE-REQUIRED", "end_to_end": "NOT RUN", "quarantine_implemented": False,
               "boot_seconds": None, "admission_open_seconds": None, "max_loop_gap_seconds": None,
               "orgs_loaded": None, "orgs_held": None, "thread_reply": "NOT RUN", "task_launch": "NOT RUN"}
+    result.update(runtime_tree_path=str(target), retain_for_diagnosis=args.retain_for_diagnosis,
+                  delete_requested=not args.retain_for_diagnosis, target_free_bytes_before=None)
     control = target / "control"
     results = target / "results"
     unit = "hrqa-" + uuid.uuid4().hex + ".scope"
     cgroup = None
     launched = False
+    root_identity = None
     try:
         result["phase"] = "capacity_preflight"
+        result["target_free_bytes_before"] = target_free_bytes(target)
         result["capacity_preflight"] = capacity_preflight(live, target)
         target.mkdir(parents=True, mode=0o700)
+        root_mode = target.lstat()
+        root_identity = (root_mode.st_dev, root_mode.st_ino)
         target.chmod(0o700)
         control.mkdir(mode=0o700)
         results.mkdir(mode=0o700)
@@ -1237,76 +1363,72 @@ def main() -> int:
             result["sqlite_error"] = sqlite_failure(exc)
         result["end_to_end"] = "FAIL"
     finally:
-        bwrap_receipt = results / "bwrap-launch.private.json"
-        result["bwrap_exit_code"] = json.loads(bwrap_receipt.read_text())["bwrap_exit_code"] if bwrap_receipt.exists() else None
-        stage_path = results / "setup-stage.private.json"
-        if stage_path.exists():
-            stage = json.loads(stage_path.read_text()).get("stage")
-            if stage in {"inner_entered", "controllers_enabled", "copy_path_validated"}:
-                result["last_setup_checkpoint"] = stage
-        if bwrap_receipt.exists():
-            receipt = json.loads(bwrap_receipt.read_text())
-            if receipt.get("refusal") in {"private_cgroup_namespace_not_ready", "private_cgroup_identity_changed",
-                    "owned_scope_members_unavailable", "foreign_scope_member", "owned_scope_root_still_occupied"}:
-                result["venue_refusal"] = receipt["refusal"]
-            if "failure_errno" in receipt:
-                result["venue_failure_errno"] = receipt["failure_errno"]
         try:
-            after = live_snapshot(live)
-            if results.is_dir():
-                write_json(results / "live-after.private.json", after)
-            result["live_comparison"] = compare_live(before, after)
-        except Exception as error:
-            result["live_comparison"] = {"failure": type(error).__name__}
-        result["owned_scope_inactive"] = not launched
-        result["owned_unit_absent"] = not launched
-        if launched:
+            bwrap_receipt = results / "bwrap-launch.private.json"
+            result["bwrap_exit_code"] = json.loads(bwrap_receipt.read_text())["bwrap_exit_code"] if bwrap_receipt.exists() else None
+            stage_path = results / "setup-stage.private.json"
+            if stage_path.exists():
+                stage = json.loads(stage_path.read_text()).get("stage")
+                if stage in {"inner_entered", "controllers_enabled", "copy_path_validated"}:
+                    result["last_setup_checkpoint"] = stage
+            if bwrap_receipt.exists():
+                receipt = json.loads(bwrap_receipt.read_text())
+                if receipt.get("refusal") in {"private_cgroup_namespace_not_ready", "private_cgroup_identity_changed",
+                        "owned_scope_members_unavailable", "foreign_scope_member", "owned_scope_root_still_occupied"}:
+                    result["venue_refusal"] = receipt["refusal"]
+                if "failure_errno" in receipt:
+                    result["venue_failure_errno"] = receipt["failure_errno"]
             try:
-                show = command(["systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState"])
-                listing = command(["systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", unit])
-                result["owned_unit_absent"] = listing.returncode == 0 and not listing.stdout.strip()
-                result["owned_scope_inactive"] = ("ActiveState=inactive" in show.stdout and (
-                    show.returncode == 0 or "LoadState=not-found" in show.stdout))
+                after = live_snapshot(live)
+                if results.is_dir():
+                    write_json(results / "live-after.private.json", after)
+                result["live_comparison"] = compare_live(before, after)
             except Exception as error:
-                result["scope_observation_failure"] = type(error).__name__
-        if cgroup is None and (control / "manifest.json").exists():
-            cgroup = json.loads((control / "manifest.json").read_text()).get("cgroup")
-        deadline = time.monotonic() + 2
-        while cgroup is not None and Path(cgroup).exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        result["owned_cgroup_absent"] = not launched or cgroup is not None and not Path(cgroup).exists()
-        result["namespace_processes_quiescent"] = bool(result["owned_scope_inactive"] and result["owned_cgroup_absent"])
-        comparison = result["live_comparison"]
-        if bwrap_receipt.exists():
-            receipt = json.loads(bwrap_receipt.read_text())
-            result["outer_owned_signal_audit"] = receipt.get("owned_signal_audit", [])
-            result["bwrap_reaped"] = receipt.get("bwrap_reaped", False)
-        scope_receipt = results / "launch.private.json"
-        if scope_receipt.exists():
-            receipt = json.loads(scope_receipt.read_text())
-            result["outer_owned_signal_audit"] = result.get("outer_owned_signal_audit", []) + receipt.get("owned_signal_audit", [])
-            result["scope_child_reaped"] = receipt.get("scope_child_reaped", False)
-        result["no_outside_owned_scope_signal"] = bool(result.get("preflight", {}).get("delegated_cgroup_verified")
-            and all(item.get("within_owned_cgroup") for item in
-                    result.get("owned_signal_audit", []) + result.get("outer_owned_signal_audit", []) + OWNED_SIGNALS))
-        result["launcher_owned_signal_audit"] = OWNED_SIGNALS
-        if not all((comparison.get("daemon_identity_unchanged"), result["owned_scope_inactive"], result["owned_unit_absent"], result["owned_cgroup_absent"],
-                    comparison.get("all_differences_attributed"), result["no_outside_owned_scope_signal"],
-                    result.get("daemon_reaped"), result.get("private_manager_reaped"), result.get("private_bus_reaped"), result.get("bwrap_reaped"), result.get("scope_child_reaped"),
-                    comparison.get("admission_observed"), comparison.get("admission_before") == comparison.get("admission_after"))):
+                result["live_comparison"] = {"failure": type(error).__name__}
+            result["owned_scope_inactive"] = not launched
+            result["owned_unit_absent"] = not launched
+            if launched:
+                try:
+                    show = command(["systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState"])
+                    listing = command(["systemctl", "--user", "list-units", "--all", "--no-legend", "--plain", unit])
+                    result["owned_unit_absent"] = listing.returncode == 0 and not listing.stdout.strip()
+                    result["owned_scope_inactive"] = ("ActiveState=inactive" in show.stdout and (
+                        show.returncode == 0 or "LoadState=not-found" in show.stdout))
+                except Exception as error:
+                    result["scope_observation_failure"] = type(error).__name__
+            if cgroup is None and (control / "manifest.json").exists():
+                cgroup = json.loads((control / "manifest.json").read_text()).get("cgroup")
+            deadline = time.monotonic() + 2
+            while cgroup is not None and Path(cgroup).exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            result["owned_cgroup_absent"] = not launched or cgroup is not None and not Path(cgroup).exists()
+            result["namespace_processes_quiescent"] = bool(result["owned_scope_inactive"] and result["owned_cgroup_absent"])
+            comparison = result["live_comparison"]
+            if bwrap_receipt.exists():
+                receipt = json.loads(bwrap_receipt.read_text())
+                result["outer_owned_signal_audit"] = receipt.get("owned_signal_audit", [])
+                result["bwrap_reaped"] = receipt.get("bwrap_reaped", False)
+            scope_receipt = results / "launch.private.json"
+            if scope_receipt.exists():
+                receipt = json.loads(scope_receipt.read_text())
+                result["outer_owned_signal_audit"] = result.get("outer_owned_signal_audit", []) + receipt.get("owned_signal_audit", [])
+                result["scope_child_reaped"] = receipt.get("scope_child_reaped", False)
+            result["no_outside_owned_scope_signal"] = bool(result.get("preflight", {}).get("delegated_cgroup_verified")
+                and all(item.get("within_owned_cgroup") for item in
+                        result.get("owned_signal_audit", []) + result.get("outer_owned_signal_audit", []) + OWNED_SIGNALS))
+            result["launcher_owned_signal_audit"] = OWNED_SIGNALS
+            if not all((comparison.get("daemon_identity_unchanged"), result["owned_scope_inactive"], result["owned_unit_absent"], result["owned_cgroup_absent"],
+                        comparison.get("all_differences_attributed"), result["no_outside_owned_scope_signal"],
+                        result.get("daemon_reaped"), result.get("private_manager_reaped"), result.get("private_bus_reaped"), result.get("bwrap_reaped"), result.get("scope_child_reaped"),
+                        comparison.get("admission_observed"), comparison.get("admission_before") == comparison.get("admission_after"))):
+                result["end_to_end"] = "FAIL"
+        except Exception as error:
+            result["teardown_observation_failure"] = type(error).__name__
             result["end_to_end"] = "FAIL"
+        finally:
+            teardown_runtime_tree(target, root_identity, launched, args.retain_for_diagnosis, result)
         if args.evidence is not None:
             args.evidence.parent.mkdir(parents=True, exist_ok=True)
-            write_json(args.evidence, result)
-        result["runtime_tree_deleted"] = False
-        if args.delete and result["end_to_end"] == "PASS" and result["owned_scope_inactive"] and result["owned_cgroup_absent"]:
-            try:
-                shutil.rmtree(target)
-                result["runtime_tree_deleted"] = True
-            except OSError:
-                result["failure"] = "runtime_tree_deletion_failed"
-                result["end_to_end"] = "FAIL"
-        if args.evidence is not None:
             write_json(args.evidence, result)
         print(json.dumps(result, indent=2, sort_keys=True), flush=True)
     return 0 if result["end_to_end"] == "PASS" else 1

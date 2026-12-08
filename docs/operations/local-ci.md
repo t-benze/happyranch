@@ -3156,9 +3156,16 @@ This earlier diagnostic threshold does not relax acceptance and covers the
 watchdog's sampling window near the two-second limit, without selecting the
 retired Python suite. The full private harness refuses
 success for a loop gap over two seconds, admission over sixty seconds on either
-boot, or any unloaded/held org before or after deferred validation. A failed
-run preserves its private runtime and logs for diagnosis under the existing
-teardown and retention rules.
+boot, or any unloaded/held org before or after deferred validation. The same
+focused command covers real synthetic-file capture and teardown through the
+harness CLI: deletion on failed runs and by default, read-only directories,
+symlink safety, `/tmp` target refusal, explicit diagnosis retention, missing
+process-reap proofs, malformed private receipts and nested-mount refusal. Only
+native launch/observations are isolated; no live runtime is read or started.
+Safe teardown deletes the owned QA root on every run, pass or fail. Intentional
+retention requires `--retain-for-diagnosis` with a written manager hold and an
+active disposal task; it reports FAIL/incomplete. See
+[restart-on-copy teardown](../agent-guides/protected-core.md#required-qa-restart-on-a-runtime-copy).
 
 ## Per-run pytest scratch lifecycle
 
