@@ -11,6 +11,17 @@ bundled Coding v1 seeds remain untouched; failed records never replay or restore
 General migrations, current history/load/integrity checks and A1 custody remain.
 Concurrent pre-A1/old-code daemons remain a documented cooperative limitation.
 
+Stale dream, work-hour and schedule recovery runs in that order in one joined
+native worker before their workers/schedulers start and before startup is ready.
+Cancellation waits for the same worker to retire. Each nonempty source pass
+validates the complete producer lifecycle history once under its existing DB
+lock and reuses that snapshot only until the pass releases the lock. Source
+status updates append no producer evidence. Every occurrence still participates
+in preservation: unsettled, deferred or unknown history keeps its source intact.
+Malformed history retains the original refusal before any source update; empty
+passes do not read history. Validation, audit shapes, holds and deadlines are
+unchanged. Real-history loop responsiveness is measured by protected-core copy QA.
+
 The mounted load and cutover readers no longer reconstruct the retired
 initial-draft, submission, author-handoff, revision or review dispatch graphs.
 Positive rows in those operational families refuse as

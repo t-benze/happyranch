@@ -4,12 +4,230 @@ from __future__ import annotations
 import importlib
 import hashlib
 import json
+import os
 from pathlib import Path
 import sqlite3
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
+from typing import Iterator
 from unittest.mock import Mock
 
 import pytest
+
+
+@pytest.fixture
+def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleNamespace]:
+    """Real capture/teardown of synthetic files; native launch alone is isolated."""
+    module = importlib.import_module("scripts.qa.runtime_copy")
+    user_home = tmp_path / "user"
+    live = user_home / ".happyranch"
+    runtime = live / "runtime"
+    agents = runtime / "orgs/family/org/agents"
+    agents.mkdir(parents=True)
+    live.chmod(0o700)
+    (agents / "qa.md").write_text("---\nexecutor: codex\nrepos: []\n---\n")
+    (live / "runtimes.yaml").write_text(f"active: {runtime}\nregistered: [{runtime}]\n")
+    (live / "adapters.yaml").write_text("{}\n")
+    (live / "executors.json").write_text("{}\n")
+    target = user_home / ".happyranch-qa/TASK-12345"
+    evidence = tmp_path / "evidence.json"
+    monkeypatch.setattr(Path, "home", lambda: user_home)
+    monkeypatch.setattr(module, "OWNED_SIGNALS", [])
+    monkeypatch.setattr(module, "live_snapshot", lambda path: {"admission": False, "pid": 123})
+    monkeypatch.setattr(module, "compare_live", lambda before, after: {
+        "daemon_identity_unchanged": True, "all_differences_attributed": True,
+        "admission_observed": True, "admission_before": False, "admission_after": False})
+
+    def launch(argv: list[str], path: Path, timeout: float, manifest_path: Path) -> subprocess.CompletedProcess:
+        launched_root = manifest_path.parent.parent
+        manifest = json.loads(manifest_path.read_text())
+        manifest["cgroup"] = str(tmp_path / "absent-cgroup")
+        module.write_json(manifest_path, manifest)
+        boot = {"orgs_loaded": 1, "orgs_loaded_after_validation": 1, "orgs_held": 0,
+                "orgs_held_after_validation": 0, "admission_open_seconds": 0.1}
+        module.write_json(launched_root / "results/observations.json", {
+            **boot, "thread_reply": "PASS", "task_launch": "PASS", "smoke_org_nonheld": True,
+            "max_loop_gap_seconds": 0.1, "unfinished_session_setup": boot,
+            "unfinished_session_recovery": {"outcome": "PASS"},
+            "preflight": {"delegated_cgroup_verified": True},
+            "daemon_reaped": True, "private_manager_reaped": True, "private_bus_reaped": True})
+        module.write_json(launched_root / "results/bwrap-launch.private.json", {
+            "bwrap_exit_code": 0, "bwrap_reaped": True})
+        module.write_json(launched_root / "results/launch.private.json", {"scope_child_reaped": True})
+        return subprocess.CompletedProcess(argv, 0)
+
+    def query(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess:
+        if argv[0] == "du":
+            return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        assert argv[:2] == ["systemctl", "--user"]
+        return subprocess.CompletedProcess(argv, 0, "ActiveState=inactive\n" if argv[2] == "show" else "", "")
+
+    monkeypatch.setattr(module, "private_command", launch)
+    monkeypatch.setattr(module, "command", query)
+    measured_sizes = []
+    delete_tree = getattr(module, "delete_runtime_tree", None)
+    if delete_tree is not None:
+        def measured_delete(target: Path, identity: tuple[int, int], result: dict) -> None:
+            measured_sizes.append(int(subprocess.check_output(
+                ["du", "-sb", "--one-file-system", str(target)], text=True).split()[0]))
+            delete_tree(target, identity, result)
+
+        monkeypatch.setattr(module, "delete_runtime_tree", measured_delete)
+
+    def run(*flags: str) -> int:
+        monkeypatch.setattr(sys, "argv", ["runtime_copy.py", "TASK-12345", "--live-home", str(live),
+            "--org", "family", "--agent", "qa", "--evidence", str(evidence), *flags])
+        return module.main()
+
+    yield SimpleNamespace(module=module, run=run, target=target, evidence=evidence,
+                          user_home=user_home, launch=launch, tmp_path=tmp_path, measured_sizes=measured_sizes)
+    # Restore only synthetic test directories for pytest's own scratch cleanup.
+    for parent, dirs, _ in os.walk(user_home, followlinks=False):
+        for directory in [Path(parent), *(Path(parent) / name for name in dirs)]:
+            if not directory.is_symlink():
+                directory.chmod(stat.S_IMODE(directory.stat().st_mode) | 0o700)
+
+
+@pytest.mark.parametrize("flags", [(), ("--delete",)])
+def test_failed_capture_deletes_owned_root_and_records_space(harness: SimpleNamespace, flags: tuple[str, ...]) -> None:
+    def failed_copy(source: Path, target: Path) -> int:
+        target.mkdir()
+        (target / "partial").write_bytes(b"synthetic partial capture")
+        raise harness.module.QaRefusal("synthetic_copy_failed")
+
+    harness.module.copy_tree, original = failed_copy, harness.module.copy_tree
+    try:
+        assert harness.run(*flags) == 1
+    finally:
+        harness.module.copy_tree = original
+    receipt = json.loads(harness.evidence.read_text())
+    assert not harness.target.exists(), "failed runs must remove their owned runtime tree"
+    assert receipt["runtime_tree_deleted"] is True
+    assert receipt["end_to_end"] == "FAIL" and receipt["failure"] == "synthetic_copy_failed"
+    expected_size, = harness.measured_sizes
+    assert receipt["bytes_freed"] == receipt["runtime_tree_bytes_before_delete"] == expected_size > 0
+    assert isinstance(receipt["target_free_bytes_before"], int)
+    assert isinstance(receipt["target_free_bytes_after"], int)
+    assert receipt["retained_path"] is None and receipt["retained_reason"] is None
+
+
+def test_readonly_copy_deletion_never_follows_symlinks(harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    outside = harness.tmp_path / "outside"
+    outside.mkdir(mode=0o500)
+    sentinel = outside / "sentinel"
+    outside.chmod(0o700)
+    sentinel.write_bytes(b"keep outside bytes")
+    outside.chmod(0o500)
+    original_mode = outside.stat().st_mode
+
+    def launch(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        result = harness.launch(*args, **kwargs)
+        cache = harness.target / "home/gomod/pkg"
+        cache.mkdir(parents=True)
+        (cache / "module").write_bytes(b"synthetic go module")
+        (cache / "outside-link").symlink_to(outside, target_is_directory=True)
+        cache.chmod(0o555)
+        cache.parent.chmod(0o555)
+        return result
+
+    monkeypatch.setattr(harness.module, "private_command", launch)
+    try:
+        assert harness.run("--delete") == 0, "read-only copied directories must not defeat teardown"
+        receipt = json.loads(harness.evidence.read_text())
+        assert receipt["runtime_tree_deleted"] is True and not harness.target.exists()
+        expected_size, = harness.measured_sizes
+        assert receipt["bytes_freed"] == receipt["runtime_tree_bytes_before_delete"] == expected_size > 0
+        assert outside.stat().st_mode == original_mode
+        assert sentinel.read_bytes() == b"keep outside bytes"
+    finally:
+        outside.chmod(0o700)
+
+
+def test_tmp_target_is_refused_before_capture(harness: SimpleNamespace) -> None:
+    with TemporaryDirectory(prefix="hr-target-refusal-", dir="/tmp") as parent:
+        target = Path(parent) / "new-qa-root"
+        with pytest.raises(harness.module.QaRefusal, match="^target_outside_qa_root$"):
+            harness.run("--target", str(target), "--delete")
+        assert not target.exists()
+
+
+def test_diagnosis_retention_is_explicit_and_never_passes(harness: SimpleNamespace) -> None:
+    exit_code = None
+    try:
+        exit_code = harness.run("--retain-for-diagnosis")
+    except SystemExit as error:
+        exit_code = error.code
+    assert exit_code == 1, "the diagnosis flag must be accepted and report incomplete QA"
+    receipt = json.loads(harness.evidence.read_text())
+    assert harness.target.is_dir()
+    assert receipt["runtime_tree_deleted"] is False and receipt["retain_for_diagnosis"] is True
+    assert receipt["retained_path"] == str(harness.target)
+    assert receipt["retained_reason"] == "retained_for_diagnosis"
+    assert receipt["end_to_end"] == "FAIL" and receipt["bytes_freed"] == 0
+
+
+@pytest.mark.parametrize("field", ["daemon_reaped", "private_manager_reaped", "private_bus_reaped"])
+def test_unreaped_private_process_retains_with_exact_reason(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, field: str,
+) -> None:
+    def launch(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        result = harness.launch(*args, **kwargs)
+        path = harness.target / "results/observations.json"
+        observations = json.loads(path.read_text())
+        observations[field] = False
+        harness.module.write_json(path, observations)
+        return result
+
+    monkeypatch.setattr(harness.module, "private_command", launch)
+    assert harness.run("--delete") == 1
+    receipt = json.loads(harness.evidence.read_text())
+    assert harness.target.is_dir() and receipt["runtime_tree_deleted"] is False
+    assert receipt.get("retained_reason") == "unsafe_teardown:" + field
+    assert receipt["retained_path"] == str(harness.target)
+
+
+def test_malformed_private_receipt_still_reports_retained_root(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def launch(*args: object, **kwargs: object) -> subprocess.CompletedProcess:
+        result = harness.launch(*args, **kwargs)
+        (harness.target / "results/bwrap-launch.private.json").write_text("invalid json")
+        return result
+
+    monkeypatch.setattr(harness.module, "private_command", launch)
+    error_name = None
+    try:
+        exit_code = harness.run("--delete")
+    except Exception as error:
+        error_name = type(error).__name__
+    assert error_name is None, "teardown evidence failures must still publish a retention receipt"
+    assert exit_code == 1
+    receipt = json.loads(harness.evidence.read_text())
+    assert receipt["retained_path"] == str(harness.target)
+    assert receipt["retained_reason"].startswith("unsafe_teardown:")
+    assert receipt["teardown_observation_failure"] == "JSONDecodeError"
+
+
+def test_nested_mount_refuses_deletion_without_touching_files(
+    harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_read = Path.read_text
+
+    def read(path: Path, *args: object, **kwargs: object) -> str:
+        value = original_read(path, *args, **kwargs)
+        if path == Path("/proc/self/mountinfo"):
+            value = value.rstrip() + f"\n999 1 0:1 / {harness.target}/home rw - tmpfs tmpfs rw\n"
+        return value
+
+    monkeypatch.setattr(Path, "read_text", read)
+    assert harness.run("--delete") == 1, "a nested mount must retain the root"
+    receipt = json.loads(harness.evidence.read_text())
+    assert (harness.target / "home/executors.json").is_file()
+    assert receipt["retained_reason"] == "runtime_tree_contains_mount"
+    assert receipt["bytes_freed"] == 0
 
 
 @pytest.fixture
