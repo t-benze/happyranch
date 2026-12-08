@@ -280,6 +280,8 @@ class SequentialDispatcher:
 
     @contextmanager
     def _writer(self) -> Iterator[sqlite3.Connection]:
+        from runtime.daemon.coding_startup_validation import require_ready
+        require_ready(self.org.db)
         with self.org.db._lock:
             conn = self.org.db._conn
             _check(not conn.in_transaction)
@@ -375,6 +377,9 @@ class SequentialDispatcher:
                         yield capture  # The route must not await inside this ownership.
 
     def queue_admission_allowed(self, task_id: str, *, invocation: Any = None) -> bool:
+        from runtime.daemon.coding_startup_validation import reason
+        if reason(self.org.db):
+            return False
         try:
             with self._reader() as conn:
                 run, visit, _ = self._entry(conn, task_id)

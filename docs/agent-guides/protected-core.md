@@ -72,6 +72,8 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/daemon/app.py` | Lifespan orders startup recovery, worker admission, background reaping and shutdown. |
 | `runtime/daemon/state.py` | Constructs process-wide supervision, attaches orgs and binds cleanup recovery before admission. |
 | `runtime/daemon/org_state.py` | Loads each org's database and runtime owners, including startup recovery and held-org state. |
+| `runtime/daemon/metrics_store.py` | Startup and periodic sampler collection, DB-lock waits and pruning run off-loop; shutdown must join active collection. |
+| `runtime/daemon/coding_startup_validation.py` | Owns deadline-only coding degradation, bounded off-loop complete validation, and the original invalid-data hold. |
 | `runtime/daemon/lifetime_lock.py` | Holds daemon-home exclusion through process exit and supplies conservative previous-boot proof. |
 | `runtime/daemon/__main__.py` | Acquires the lifetime lock, builds state, runs startup sweeps and publishes serving/startup completion. |
 | `runtime/workflows/sequential_settlement.py` | Owns startup and periodic DB discovery, closed-visit settlement, publication and offloading; runs before workers and on every reaper sweep, where regressions can cause startup stalls or DB-lock freezes. |
@@ -224,13 +226,17 @@ in the operational copy. Authentic adapter bytes remain available for org
 attachment. No production code or settings are changed. Automation enablement
 is intentionally outside this harness's interface.
 
-Leave at least one unfinished session in the copy, then start the exact PR
-head on that copy. For native recovery QA, create that unfinished session
-inside the same private venue and retain its new native records across a
-copy-only crash/restart; an initial quarantined boot is not that recovery
-proof. Preserve normal lifetime-lock/native-proof rules. This harness supplies
-the initial boot and synthetic smoke; it does not certify recovery of inherited
+The harness starts a synthetic task without optional attributes inside the
+private venue, observes its live native scope and original in-progress session, then force-kills only
+its directly launched copied daemon through the existing containment check.
+The synthetic provider exits naturally after that daemon disappears. The exact
+candidate starts again in the same venue with the new native records and
+lifetime-lock files intact. Evidence includes both boots, the crash exit code,
+and recovery of that same session to failed with its real daemon-restart audit.
+This exercises unfinished copied work; it does not certify recovery of inherited
 LIVE owners or change production admission scope (THR-416 D2).
+Each boot has a bounded 210-second observation window for admission, deferred
+validation and smoke actions; the separate admission acceptance remains <=60s.
 
 In the QA task's `output/<task_id>/` evidence, record the PR head SHA,
 unfinished-session scenario, measurement methods and these observations:
@@ -238,11 +244,12 @@ unfinished-session scenario, measurement methods and these observations:
 | Observation | Required evidence / outcome |
 | --- | --- |
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
-| Org loading | Record loaded/held counts and a sanitized one-line held cause from private daemon diagnostics. Counts and holds are observations; preserve inherited holds and target a non-held org for smoke. |
+| Org loading | Record loaded/held counts and `held_orgs`: each org slug, closed reason, and matching original startup diagnostics (step, source file/line and code-only stack). Missing attribution is explicit; exception text, SQL values and other frame locals are excluded. All configured orgs must load with none held on both boots, before and after deferred validation; preserve every hold on failure. |
 | Admission | Time from process start to admission open is **<= 60 s**. Export redacted `scope_blocks` at the admission wait boundary (including timeout) and after smoke: public counts by kind, registered reason codes and truncation/unavailable flags, without org/agent/session/record identities or generations. |
-| Event-loop responsiveness | Record and print the maximum observed gap during boot and the smoke actions. This is an observation, not a pass/fail threshold. |
+| Event-loop responsiveness | The maximum observed gap across both boots and smoke actions must be **<= 2 s**. Diagnostic capture starts after one second of stale heartbeat so watchdog sampling can observe borderline delays; it retains the eight stalest source-relative code stacks, with no locals or copied values. Diagnostic capture does not change acceptance. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |
+| Unfinished session | Copy-only SIGKILL, original session identity retained, real restart-failure audit, recovery outcome and seconds recorded. |
 
 Record failures and unavailable measurements honestly; lint/static results do
 not establish these outcomes. Keep evidence to sanitized timings and outcomes.

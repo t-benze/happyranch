@@ -1088,7 +1088,7 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
             (('text',), ('text', 'null'), ('text',), ('text', 'null')), visit['task_id'], budget)
         _require(len(native) == 1 and native[0][:2] == (visit['principal'], visit['session_id']), 'generic_native_session_conflict')
         from runtime.workflows.sequential_jobs import discover_result
-        discover_result(conn, run, visit, budget)
+        discover_result(conn, run, visit, budget, wait_only=True)
         proofs = [row for row in evidence if row['visit_id'] == visit['id']]
         _require(len({row['kind'] for row in proofs}) == len(proofs), 'generic_evidence_conflict')
         if visit['session_id'] is None:

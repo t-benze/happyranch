@@ -278,6 +278,9 @@ def observe_stalls(org: Any) -> None:
 
 async def sweep_sequential(org: Any, queue: Any, *, publish: bool = True) -> None:
     """Shared startup/periodic hook; each failure domain remains independent."""
+    from runtime.daemon.coding_startup_validation import reason
+    if reason(org.db):
+        return
     with org._runner_lifetime() as admitted:
         if admitted:
             await _sweep_sequential(org, queue, publish=publish)

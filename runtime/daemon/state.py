@@ -73,6 +73,8 @@ class DaemonState:
     _last_metrics_snapshot_at: float = 0.0
     # Telemetry starts only after actual ASGI/listener startup returns.
     _metrics_serving: bool = False
+    _metrics_startup_task: asyncio.Task | None = field(default=None, repr=False)
+    _metrics_persist_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # Daemon-wide HostSessionSupervisor (THR-207 real-caller wiring): task,
     # schedule, thread, dream, and wake producers run through it; the app
     # lifespan drain calls its ``shutdown()`` before producer workers are

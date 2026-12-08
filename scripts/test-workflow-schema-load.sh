@@ -8068,7 +8068,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     run = s4row(f, 'workflow_seq_runs', ids.run_id)
                     terminal = json.loads(f.conn.execute("SELECT evidence_bytes FROM workflow_seq_evidence WHERE visit_id=? AND kind='terminal'", (ids.visit_id,)).fetchone()[0])
                     invocation = SimpleNamespace(task=f.db.get_task(visit['task_id']), agent=visit['principal'],
-                        session_id=visit['session_id'], identity=terminal['invocation_id'])
+                        session_id=visit['session_id'], identity=terminal['invocation_id'], store=f.db._task_pause_store)
                     before_visits = f.conn.execute('SELECT count(*) FROM workflow_seq_visits').fetchone()[0]
                     reached = []
                     def lose_source_after_outer(run_id, *, visit_id):
