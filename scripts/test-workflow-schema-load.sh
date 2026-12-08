@@ -2416,6 +2416,7 @@ if sys.argv[1:] in ([], ['--assignments']):
         from runtime.daemon import jobs_runner
         from runtime.daemon.routes import jobs as route
         entered = Event()
+        signalled = Event()
         finish = asyncio.Event()
         saved = {}
         signals = []
@@ -2442,6 +2443,7 @@ if sys.argv[1:] in ([], ['--assignments']):
         def signal_group(pid, sig):
             assert pid == saved['process'].pid, 'foreign process signalled'
             signals.append((pid, sig))
+            signalled.set()
         async def start():
             return await route._run_job_core(f.org, job_id=jid, cwd_override=None, timeout_override=None,
                 trigger='agent', trigger_actor=f.agent, submit_session_id=f.sid)
@@ -2455,6 +2457,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                 f.call(start())
                 assert entered.wait(2), 'real registered job did not reach synthetic native host'
             saved['signals'], saved['finish'], saved['entered'] = signals, finish, entered
+            saved['signalled'] = signalled
             try:
                 yield saved
             finally:
@@ -2804,6 +2807,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                     run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone())
                     assert run['state'] == 'running' and run['progress'] == 'cancelling', 'run finished before authentic job drain'
                     assert not f.dispatcher.queue_admission_allowed(f.task_id)
+                    assert saved['signalled'].wait(2), 'original running job did not receive cancellation'
                     f.loop.call_soon_threadsafe(saved['finish'].set)
                 for owner in owners:
                     if owner.job_drain_future is not None: owner.job_drain_future.result(12)
