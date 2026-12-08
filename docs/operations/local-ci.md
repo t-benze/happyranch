@@ -22,6 +22,48 @@ the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
 input bytes are unchanged. Fresh-org tests use the current creator, and reopened
 knowledge fixtures use the complete read-only validator.
 
+## Focused startup publication and sampling responsiveness (#2079)
+
+```bash
+PYTHONPATH=$PWD python3 -B -m unittest scripts.test_database_lock_liveness.StartupSamplingLivenessTests -v
+PYTHONPATH=$PWD python3 -B -m unittest scripts.test_job_shutdown.ShutdownTests.test_lifespan_terms_before_runner_drain_and_joins_before_close -v
+```
+
+These supported standalone cases use synthetic orgs and held SQLite locks,
+without starting a daemon or provider. The loop heartbeat remains live while
+startup notification discovery and first metrics collection wait on native
+reads. Startup queue insertion precedes task-worker start; cancellation joins
+the original native publisher/sampler. Competing metrics writers produce one
+throttled durable append with its existing success/failure clocks. The shutdown
+keeper retains job TERM, runner-drain, finalizer and DB-close ordering; its
+existing patch automatically selects an awaitable mock for the async helper.
+The launcher-timing script awaits the actual startup sampler before
+its unchanged durable-write assertions. Real-history acceptance remains the
+separate private runtime-copy job.
+
+## Focused startup audit action selection (#2079)
+
+```bash
+PYTHONPATH=$PWD python3 -m pytest scripts/test_startup_audit_actions.py -q --tb=short -p no:cacheprovider
+PYTHONPATH=$PWD python3 -m pytest scripts/test_coding_startup_validation.py -q --tb=short -p no:cacheprovider
+```
+
+This standalone script selection runs no daemon or provider. Indexed synthetic
+history with 500,000 repeated ordinary actions must validate within the shipping
+progress handler's default SQL allowance. Mixed-case Coding actions and reserved
+completion/config metadata still refuse with caller transaction and rows intact.
+Nested, duplicate, escaped and malformed reserved members retain refusal, while
+prose mentions remain ordinary.
+Real-history startup, responsiveness and crash recovery are measured separately
+through the private runtime-copy harness.
+
+The startup-validation cases use synthetic SQLite databases and the real org
+loader without listeners/providers. They distinguish deadline progress interrupts
+from SQL exhaustion and unattributed interrupts, retain refusal for new workflow
+starts and queue admission while pending, and observe full validation, invalid-data
+holds and exhausted-budget audit rows. The separate 60-second background read
+uses its own read-only connection; ordinary reader budgets remain unchanged.
+
 ## Focused attachment readers (THR-413 P1)
 
 ```bash
@@ -3147,6 +3189,23 @@ raw command output and configuration are never exported by this observation.
 Historical unit controls are retired; actual resource absence still requires
 disposable execution.
 
+
+## Focused runtime-copy diagnostics
+
+The runtime-copy harness's sanitized diagnostic fields have a focused check:
+`PYTHONPATH=$PWD python3 -m pytest scripts/test_runtime_copy_diagnostics.py -q --tb=short`.
+Use the installed project Python environment. These cases serialize synthetic
+SQLite failures and admission observations; they start no daemon and read no
+live runtime. They cover held-org identity, original startup source sites and
+redaction of copied values, including bounded code-only loop-freeze stacks
+captured after one second of stale heartbeat, with the eight stalest retained.
+This earlier diagnostic threshold does not relax acceptance and covers the
+watchdog's sampling window near the two-second limit, without selecting the
+retired Python suite. The full private harness refuses
+success for a loop gap over two seconds, admission over sixty seconds on either
+boot, or any unloaded/held org before or after deferred validation. A failed
+run preserves its private runtime and logs for diagnosis under the existing
+teardown and retention rules.
 
 ## Per-run pytest scratch lifecycle
 

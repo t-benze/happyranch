@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from runtime.daemon.metrics_store import maybe_persist_metrics_snapshot
+from runtime.infrastructure.async_work import joined_thread
 from runtime.daemon.wake_queue import WakeJob
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.models import WorkHourRecord, WorkHourStatus
@@ -381,6 +382,6 @@ async def work_hours_scheduler_loop(state, *, interval_seconds: int = 60) -> Non
         # per ~60s to the daemon-global metrics store, then prune old rows.
         # Throttled so we don't write on every hot-loop tick; errors are
         # logged but never crash the scheduler loop.
-        maybe_persist_metrics_snapshot(state, now)
+        await joined_thread(maybe_persist_metrics_snapshot, state, now)
 
         await asyncio.sleep(interval_seconds)

@@ -84,6 +84,8 @@ def _selection(conn: sqlite3.Connection, *, org_slug: str, command: StartCommand
 
 def _require_runtime(org: Any) -> None:
     """Actual native engine attachments, independent of release/settings/marker."""
+    from runtime.daemon.coding_startup_validation import require_ready
+    require_ready(org.db)
     orch = org.orchestrator
     dispatcher = getattr(org, 'workflow_sequential_dispatch', None)
     _check(dispatcher is not None and getattr(dispatcher, 'org', None) is org
@@ -107,6 +109,8 @@ def _fresh_start(org: Any, command: StartCommand) -> CompiledDefinition | None:
 
 def precheck_start(org: Any, workflow: dict, *, source_task_id: str) -> None:
     """Fresh release/native or disposable observation, then coherent pin scope."""
+    from runtime.daemon.coding_startup_validation import require_ready
+    require_ready(org.db)
     budget = _ReadBudget()
     command = _parse(_bytes(workflow), parse_start, budget)
     release = _fresh_start(org, command)
@@ -620,6 +624,8 @@ def prepare_generic_start(org: Any, *, start: bytes, source: Any) -> Any:
     admission writer. The existing authority/profile capture fences those
     declarations at the final SQL check. Replay keeps its original snapshot.
     """
+    from runtime.daemon.coding_startup_validation import require_ready
+    require_ready(org.db)
     from runtime.workflows.sequential_assignments import (
         AssignmentCapture, assignment_bytes, parse_assignment_start, resolve_assignments,
     )

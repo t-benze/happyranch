@@ -60,6 +60,18 @@ def main() -> int:
             marker = {"session_sha256": hashlib.sha256(task["current_session_id"].encode()).hexdigest(),
                       "stub_pid": os.getpid(), "native_scope": "happyranch-session-" in Path("/proc/self/cgroup").read_text()}
             (run / (task["id"] + ".json")).write_text(json.dumps(marker))
+            if manifest.get("scenario_phase") == "unfinished":
+                # Only the copied daemon is force-killed. This synthetic
+                # provider exits naturally after its original daemon vanishes.
+                deadline = time.monotonic() + 180
+                while time.monotonic() < deadline:
+                    try:
+                        os.kill(manifest["producer_daemon_pid"], 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.05)
+                else:
+                    return 95
         print(json.dumps({"type": "result", "result": "Private synthetic QA action completed."}))
         return 0
     finally:

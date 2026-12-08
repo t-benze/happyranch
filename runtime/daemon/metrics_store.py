@@ -525,9 +525,12 @@ def start_metrics_persistence(state: DaemonState) -> None:
     """
     import asyncio
 
+    from runtime.infrastructure.async_work import joined_thread
+
     state._metrics_serving = True
-    asyncio.get_running_loop().call_soon(
-        maybe_persist_metrics_snapshot, state, datetime.now(timezone.utc),
+    state._metrics_startup_task = asyncio.create_task(
+        joined_thread(maybe_persist_metrics_snapshot, state, datetime.now(timezone.utc)),
+        name='startup-metrics',
     )
 
 
@@ -539,6 +542,15 @@ def maybe_persist_metrics_snapshot(
     Errors are logged but never propagate — a persistence failure must
     NOT crash the hosting scheduler loop.
     """
+    if not state._metrics_persist_lock.acquire(blocking=False):
+        return
+    try:
+        _persist_metrics_snapshot(state, now)
+    finally:
+        state._metrics_persist_lock.release()
+
+
+def _persist_metrics_snapshot(state: DaemonState, now: datetime) -> None:
     if state.metrics_store is None or not state._metrics_serving:
         return
 

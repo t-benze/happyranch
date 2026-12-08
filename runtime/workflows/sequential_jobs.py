@@ -74,12 +74,12 @@ def job_ids(value: Any) -> list[str]:
     return result
 
 
-def _row(conn: sqlite3.Connection, visit: dict, sid: str) -> dict | None:
+def _row(conn: sqlite3.Connection, visit: dict, sid: str, *, wait_only: bool = False) -> dict | None:
     from runtime.workflows.sequential_dispatch import _native_result
-    rows = conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? AND session_id=? '
+    rows = conn.execute('SELECT id,waiting_on_job_ids IS NULL FROM task_results WHERE task_id=? AND agent=? AND session_id=? '
         'ORDER BY id DESC LIMIT 2', (visit['task_id'], visit['principal'], sid)).fetchall()
     _require(len(rows) <= 1, 'job_wait_result_conflict')
-    return None if not rows else _native_result(conn, rows[0][0])
+    return None if not rows or (wait_only and rows[0][1]) else _native_result(conn, rows[0][0])
 
 
 def accepted_wait(conn: sqlite3.Connection, run: dict, visit: dict, row: dict,
@@ -101,15 +101,18 @@ def accepted_wait(conn: sqlite3.Connection, run: dict, visit: dict, row: dict,
 
 
 def discover_result(conn: sqlite3.Connection, run: dict, visit: dict,
-                    budget: _ReadBudget | None = None) -> dict | None:
-    """Authenticate complete native segment lineage, retaining all real results."""
+                    budget: _ReadBudget | None = None, *, wait_only: bool = False) -> dict | None:
+    """Authenticate native wait lineage, retaining final results unless wait_only."""
     from runtime.workflows.sequential_dispatch import _native_result
     budget = budget or _ReadBudget()
     cursor, sid, final, count = 0, None, None, None
     with _sql_budget(conn, budget):
         while True:
+            # History owns ordinary callback proofs separately; only actual
+            # waits enter strict native validation for that caller.
             ids = conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? AND id>? '
-                'ORDER BY id LIMIT 32', (visit['task_id'], visit['principal'], cursor)).fetchall()
+                + ('AND waiting_on_job_ids IS NOT NULL ' if wait_only else '')
+                + 'ORDER BY id LIMIT 32', (visit['task_id'], visit['principal'], cursor)).fetchall()
             if not ids:
                 break
             for (identity,) in ids:
@@ -191,7 +194,8 @@ def terminal_wait(dispatcher: Any, invocation: Any, outcome: Any, expected_reque
 
 def closed_wait(conn: sqlite3.Connection, run: dict, visit: dict,
                 budget: _ReadBudget | None = None) -> tuple[dict, int, dict] | None:
-    row = _row(conn, visit, visit['session_id'])
+    # Ordinary results retain the original Hold proof path and its validation.
+    row = _row(conn, visit, visit['session_id'], wait_only=True)
     if row is None or accepted_wait(conn, run, visit, row, budget) is None:
         return None
     closed = _receipt(conn, visit['task_id'], CLOSED, row['id'], budget)

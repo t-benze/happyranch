@@ -960,17 +960,39 @@ def inside() -> int:
             proof["native_backend"] = type(backend).__name__
             proof["native_capabilities"] = sorted(str(key) for key in probe.capabilities)
             print(json.dumps({"preflight": proof}), flush=True)
-            manifest["daemon_start_monotonic"] = time.monotonic()
-            write_json(run / "qualified.json", manifest)
-            daemon = subprocess.Popen([sys.executable, "/tmp/hr-source/scripts/qa/runtime_copy_daemon.py"],
-                                      stdout=log, stderr=log, env=env)
-            deadline = time.monotonic() + 210
-            while daemon.poll() is None and time.monotonic() < deadline and not (run / "observations.json").exists():
-                time.sleep(0.2)
-            if (run / "observations.json").exists():
-                result.update(json.loads((run / "observations.json").read_text()))
-            else:
-                result["failure"] = "daemon_observations_unavailable"
+            for phase in ("unfinished", "recovery"):
+                manifest["scenario_phase"] = phase
+                manifest["daemon_start_monotonic"] = time.monotonic()
+                write_json(run / "qualified.json", manifest)
+                daemon = subprocess.Popen([sys.executable, "/tmp/hr-source/scripts/qa/runtime_copy_daemon.py"],
+                                          stdout=log, stderr=log, env=env)
+                # Cover bounded admission, deferred validation and the smoke
+                # action without changing their separate acceptance limits.
+                deadline = time.monotonic() + 210
+                observations = run / "observations.json"
+                while daemon.poll() is None and time.monotonic() < deadline and not observations.exists():
+                    time.sleep(0.2)
+                require(observations.is_file(), "daemon_observations_unavailable")
+                observed = json.loads(observations.read_text())
+                if phase == "recovery":
+                    result.update(observed)
+                    result["max_loop_gap_seconds"] = max(observed.get("max_loop_gap_seconds") or 0,
+                        result["unfinished_session_setup"].get("max_loop_gap_seconds") or 0)
+                    break
+                result["unfinished_session_setup"] = observed
+                require("unfinished_session" in observed, "unfinished_session_setup_failed")
+                manifest["unfinished_session"] = observed["unfinished_session"]
+                signal_owned(daemon, "kill")
+                daemon.wait(timeout=10)
+                result["copy_crash_exit_code"] = daemon.returncode
+                require(daemon.returncode == -9, "copy_crash_not_sigkill")
+                daemon = None
+                deadline = time.monotonic() + 15
+                provider = Path("/proc") / str(manifest["unfinished_session"]["stub_pid"])
+                while provider.exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                require(not provider.exists(), "unfinished_executor_still_present")
+                observations.unlink()
             stop_owned(daemon)
             result["daemon_exit_code"] = daemon.returncode
             daemon = None
@@ -1199,7 +1221,13 @@ def main() -> int:
         result["end_to_end"] = "PASS" if (launch.returncode == 0 and result.get("thread_reply") == "PASS"
             and result.get("task_launch") == "PASS" and result.get("smoke_org_nonheld") is True
             and result.get("admission_open_seconds") is not None and result["admission_open_seconds"] <= 60
-            and result.get("max_loop_gap_seconds") is not None) else "FAIL"
+            and result.get("max_loop_gap_seconds") is not None and result["max_loop_gap_seconds"] <= 2
+            and all(boot.get("orgs_loaded") == manifest["configured_orgs"]
+                    and boot.get("orgs_loaded_after_validation") == manifest["configured_orgs"]
+                    and boot.get("orgs_held") == 0 and boot.get("orgs_held_after_validation") == 0
+                    and boot.get("admission_open_seconds") is not None and boot["admission_open_seconds"] <= 60
+                    for boot in (result.get("unfinished_session_setup", {}), result))
+            and result.get("unfinished_session_recovery", {}).get("outcome") == "PASS") else "FAIL"
     except Exception as exc:
         # Fixed classifications plus explicitly sanitized SQLite/space details.
         result["failure"] = str(exc) if isinstance(exc, QaRefusal) else type(exc).__name__
