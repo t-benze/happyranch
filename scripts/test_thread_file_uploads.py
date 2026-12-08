@@ -495,6 +495,52 @@ class AllocationGaugeCases(unittest.IsolatedAsyncioTestCase):
                     self.fail(f"{operation}: same-thread lease finalizer deadlocked under gauge lock")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 print(result.stdout.strip())
+
+        # Automatic cyclic GC must run inside the actual snapshot construction.
+        # The callback observes that boundary; it never releases or edits owners.
+        source = textwrap.dedent("""
+            import gc
+            import sys
+            from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+
+            gc.disable()
+            gc.collect()
+            counter = None
+            events = []
+            def on_gc(phase, info):
+                if phase == "start" and counter is not None:
+                    frame = sys._getframe(1)
+                    events.append((frame.f_code.co_name, counter._lock.locked()))
+            gc.callbacks.append(on_gc)
+            gc.collect()
+            events.clear()
+            counter = AllocationGauge()
+            lease = counter.lease("bookkeeping")
+            lease.buffers(bytearray(17))
+            cycle = [lease]
+            cycle.append(cycle)
+            del lease, cycle
+            gc.set_threshold(gc.get_count()[0] + 1, 1_000_000, 1_000_000)
+            gc.enable()
+            observation = counter.snapshot()
+            gc.disable()
+            gc.callbacks.remove(on_gc)
+            assert events == [("snapshot", True)], events
+            assert observation["current_bytes"] == 0, observation
+            assert observation["peak_bytes"] == 17, observation
+            assert all(value["current_bytes"] == 0 for value in observation["domains"].values())
+            assert observation["domains"]["bookkeeping"]["peak_bytes"] == 17
+            assert counter._pending.empty()
+            assert counter._buffers == {}
+            print("snapshot in-construction cyclic GC and fresh accounting PASS")
+        """)
+        try:
+            result = subprocess.run([sys.executable, "-c", source],
+                                    capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail("snapshot: in-construction cyclic GC deadlocked under gauge lock")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print(result.stdout.strip())
         self.assertEqual(counter.snapshot()["peak_bytes"], 17)
         active, finish = threading.Barrier(9), threading.Barrier(9)
         def own(index: int) -> None:

@@ -66,9 +66,22 @@ class AllocationGauge:
     def snapshot(self) -> dict:
         with self._lock:
             self._drain()
-            return {"current_bytes": self._total, "peak_bytes": self._total_peak,
+            result = {"current_bytes": self._total, "peak_bytes": self._total_peak,
                     "domains": {name: {"current_bytes": self._current[name], "peak_bytes": self._peak[name]}
                                 for name in DOMAINS}}
+            # Constructing the containers can GC-finalize a lease under _lock.
+            # Drain again, then refresh existing fields without GC-tracked
+            # allocations (even a for-loop iterator could trigger another GC).
+            self._drain()
+            result["current_bytes"] = self._total
+            result["peak_bytes"] = self._total_peak
+            index = 0
+            while index < len(DOMAINS):
+                name = DOMAINS[index]
+                result["domains"][name]["current_bytes"] = self._current[name]
+                result["domains"][name]["peak_bytes"] = self._peak[name]
+                index += 1
+            return result
 
 
 class AllocationLease:
