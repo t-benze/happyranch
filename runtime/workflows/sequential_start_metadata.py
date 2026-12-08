@@ -228,7 +228,7 @@ def _original(command: dict, raw: object, source_size: int, budget: _Budget) -> 
 
 def recognized_start(raw: object, *, location: str, result_id: int | None,
                      sequential: dict | None, budget: _Budget | None,
-                     reserved: Callable[[str, object], bool]) -> bool:
+                     reserved: Callable[[str, object], bool], compile_pin: Callable | None = None) -> bool:
     """Classify only a fully matched callback with a clean residual inventory.
 
     Call only after retaining the original Coding refusal. Every reservation is
@@ -243,7 +243,7 @@ def recognized_start(raw: object, *, location: str, result_id: int | None,
         try:
             value = _json(raw, budget)
             if 'workflows' in value:
-                return _recognized_plural(value, raw, result_id, sequential, budget, reserved)
+                return _recognized_plural(value, raw, result_id, sequential, budget, reserved, compile_pin)
             _require(set(value) in ({'action', 'workflow'}, {'action', 'workflow', '_manager_self_evaluation'})
                      and value['action'] == 'workflow_start')
             if '_manager_self_evaluation' in value:
@@ -295,7 +295,8 @@ def recognized_start(raw: object, *, location: str, result_id: int | None,
 
 
 def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dict,
-                       budget: _Budget, reserved: Callable[[str, object], bool]) -> bool:
+                       budget: _Budget, reserved: Callable[[str, object], bool],
+                       compile_pin: Callable | None = None) -> bool:
     """Closed @2 family branch on the caller's original finite budget.
 
     No Coding parser or special bundle branch is used. Only the exact outer
@@ -334,8 +335,11 @@ def _recognized_plural(value: dict, raw: object, result_id: int, sequential: dic
                 definitions.append(row)
         _require(len(definitions) == 1)
         definition = definitions[0]
-        _reserve(budget, 48 * len(definition['definition_bytes']) + 512)
-        compiled = compile_generic_definition(definition['definition_bytes'], source_digest=definition['source_digest'])
+        if compile_pin is None:
+            _reserve(budget, 48 * len(definition['definition_bytes']) + 512)
+            compiled = compile_generic_definition(definition['definition_bytes'], source_digest=definition['source_digest'])
+        else:
+            compiled = compile_pin(definition)
         _require(command.definition == compiled.pin)
         settings = []
         for row in sequential.get('workflow_seq_settings', ()):

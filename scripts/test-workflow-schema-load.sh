@@ -153,6 +153,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_terminal_path', 'selection_retained', 'selection_cycle',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic', 'targeted_recognition_budget',
+    'targeted_acquisition', 'targeted_pin_damage',
     'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
@@ -7674,6 +7675,94 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert not inside and reply['ok']
                         assert f.conn.execute('SELECT owner_id FROM workflow_task_ownership WHERE task_id=?', (task.id,)).fetchone()[0] == 'foreign-owner'
                     print('PASS targeted damaged ownership ' + ('inside refuses' if inside else 'outside unaffected'), flush=True)
+        elif case == 'targeted_acquisition':
+            # Observe real acquisitions/compiles on the shared selection and
+            # preflight ledger. Independent fence/stamp/tail ledgers stay out.
+            reports = []
+            for count in (2, 3):
+                with s6fixture(hold=False) as f:
+                    if count == 3:
+                        s6badditional(f)
+                    originals = []
+                    for ids in f.batch_ids:
+                        task = f.db.get_task(ids.visit_task_id)
+                        inv = TaskInvocation(f.org.orchestrator, task, task.assigned_agent,
+                            'acquisition-' + ids.visit_id, owner='sequential', workflow_dispatcher=f.dispatcher)
+                        inv.prepare()
+                        originals.append(inv)
+                    proofs = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id'))
+                    journals = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM task_pause_controls ORDER BY root_task_id'))
+                    calls, seen_frames, observed = [], set(), dict(walk=None, stage=None)
+                    def observe(frame, event, arg):
+                        name = frame.f_code.co_name
+                        module = frame.f_globals.get('__name__', '')
+                        if event == 'call':
+                            if module.endswith('sequential_cancel_selection') and name == 'select_cancel':
+                                observed.update(walk=frame.f_locals['budget'], stage='selection')
+                            elif module.endswith('sequential_mixed_cancel') and name == '_cancel_targeted':
+                                assert frame.f_locals['budget'] is observed['walk']
+                                observed['stage'] = 'preflight'
+                            elif module.endswith('sequential_control') and name == 'validate_control_write':
+                                observed['stage'] = None
+                            if observed['stage'] and name in ('_engine_rows', '_bounded_rows') and frame.f_locals.get('budget') is observed['walk']:
+                                table = frame.f_locals.get('table')
+                                if ((table == 'workflow_seq_definitions' and name == '_engine_rows') or
+                                        (table == 'task_pause_controls' and name == '_bounded_rows')) and frame not in seen_frames:
+                                    seen_frames.add(frame)
+                                    calls.append((observed['stage'], table, frame.f_locals.get('args')))
+                            if observed['stage'] and module.endswith('sequential_definition') and name == 'compile_generic_definition':
+                                calls.append((observed['stage'], 'compile', None))
+                        elif event == 'return' and module.endswith('sequential_cancel_selection') and name == 'select_cancel':
+                            observed['stage'] = None
+                    saved_profile = sys.getprofile()
+                    sys.setprofile(observe)
+                    try:
+                        reply = s6bcancel(f)
+                    finally:
+                        sys.setprofile(saved_profile)
+                    assert reply['ok'] and f.db.get_task(f.source.id).status == 'cancelled', reply
+                    for ids in f.batch_ids:
+                        s6bfenced(f, ids, launched=True)
+                    assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_evidence ORDER BY id')) == proofs
+                    assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM task_pause_controls ORDER BY root_task_id')) == journals
+                    assert s6queue(f) == ['s5-parent'], s6queue(f)
+                    pins = sum(table == 'workflow_seq_definitions' for _, table, _ in calls)
+                    compiles = sum(table == 'compile' for _, table, _ in calls)
+                    roots = [args for stage, table, args in calls if stage == 'preflight' and table == 'task_pause_controls']
+                    report = dict(runs=count, pins=pins, compiles=compiles, root_acquisitions=roots, calls=calls)
+                    print('CANCEL_ACQUISITION ' + json.dumps(report), flush=True)
+                    reports.append(report)
+            assert all((r['pins'], r['compiles'], r['root_acquisitions']) == (1, 1, [('s5-parent',)]) for r in reports), reports
+        elif case == 'targeted_pin_damage':
+            from fastapi import HTTPException
+            with s6fixture(hold=False) as f:
+                s6badditional(f)
+                row = f.conn.execute('SELECT id,decision_json FROM task_results WHERE decision_json IS NOT NULL ORDER BY id DESC LIMIT 1').fetchone()
+                value = json.loads(row['decision_json'])
+                value['workflows'][0]['definition']['definition_digest'] = '0' * 64
+                f.conn.execute('UPDATE task_results SET decision_json=? WHERE id=?', (s4bytes(value).decode(), row['id']))
+                f.conn.commit()
+                before = f.conn.serialize()
+                checked = []
+                from runtime.infrastructure import workflow_coding_schema as metadata
+                original = metadata._refuse_coding_metadata
+                def recognize(*args, **kwargs):
+                    if type(kwargs.get('result_id')) is int:
+                        checked.append(kwargs['result_id'])
+                    return original(*args, **kwargs)
+                with patch.object(metadata, '_refuse_coding_metadata', recognize), \
+                        patch.object(f.org.sessions, 'iter_task_cancel_controls', side_effect=AssertionError('damaged pin reached native controls')):
+                    try:
+                        s6bcancel(f)
+                    except HTTPException as exc:
+                        assert exc.status_code == 409 and exc.detail == dict(
+                            code='sequential_cancellation_reconciliation_required', cause='unclassified', journal_bytes=0), exc.detail
+                        assert str(exc.__context__) == 'workflow_coding_data_unsupported: task_results.decision_json; complete family reader required', repr(exc.__context__)
+                    else:
+                        raise AssertionError('later digest mismatch was accepted')
+                assert len(checked) == 2 and checked[-1] == row['id'], checked
+                assert f.conn.serialize() == before and s6queue(f) == []
+                print('PASS later saved reference digest mismatch: original unsupported cause; whole byte-identical refusal, no controls/queue', flush=True)
         elif case == 'targeted_recognition_budget':
             from runtime.workflows._read_exhaustion import ReadExhaustion
             from runtime.workflows.sequential_cancel_selection import planning_scope, select_cancel
