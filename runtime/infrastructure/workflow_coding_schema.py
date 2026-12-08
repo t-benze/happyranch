@@ -325,12 +325,15 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                             if isinstance(text, str):
                                 for _ in text:
                                     budget.step()
-                    if _coding_scalar(key, value) or _coding_value(value, budget):
+                    # json invokes this hook for every nested object, including
+                    # duplicate keys. Ordinary discrimination needs each scalar
+                    # once; budgeted validation retains its original traversal.
+                    if _coding_scalar(key, value) or (budget is not None and _coding_value(value, budget)):
                         raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
                     result[key] = value
                 return result
             value = json.loads(raw, object_pairs_hook=pairs)
-            if _coding_value(value, budget):
+            if budget is not None and _coding_value(value, budget):
                 raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
         except (UnicodeError, json.JSONDecodeError):
             # Mirror JSON's supported UTF8/16/32 input encodings even when the
@@ -571,8 +574,15 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                                 budget.keep(512)
                                 sources[rowid] = dict(zip(_RESULT_COLUMNS, row[:len(_RESULT_COLUMNS)], strict=True))
     if 'audit_log' in tables:
-        with closing(conn.execute("SELECT rowid,action,payload FROM audit_log WHERE action IN "
-                "(SELECT action FROM (SELECT DISTINCT action FROM audit_log) WHERE "
+        # Seek between distinct indexed actions instead of evaluating the
+        # discriminator for every ordinary historical row. Keep the complete
+        # selected cursor and its original cumulative SQL/deadline allowance.
+        with closing(conn.execute("WITH RECURSIVE actions(action) AS ("
+                "SELECT min(action) FROM audit_log UNION ALL "
+                "SELECT (SELECT min(action) FROM audit_log WHERE action > actions.action) "
+                "FROM actions WHERE action IS NOT NULL) "
+                "SELECT rowid,action,payload FROM audit_log WHERE action IN "
+                "(SELECT action FROM actions WHERE "
                 "substr(lower(action),1,7)='coding_' OR action IN ('completion_report','org_config_write'))")) as audits:
             for row in audits:
                 with budget.record() if budget is not None else ExitStack():

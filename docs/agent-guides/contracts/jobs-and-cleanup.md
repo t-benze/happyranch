@@ -509,9 +509,29 @@ holds on).
 
 `runtime/daemon/disk_sweeper.py` runs machine-local03:00 deletion for every normally
 admitted org, sequentially under one1800s monotonic batch window, with an owned
-stoppable worker process group. Only actual terminal-owner/terminal-root scratch
-and registered clean retained-ref worktrees can pass fresh jobs/recursive-age/containment
-checks; unknown retains. THR307seq85/88 includes superseded for BOTH owner/root
+stoppable worker process group. Actual terminal-owner/terminal-root scratch and
+registered clean retained-ref worktrees pass fresh jobs/recursive-age/containment
+checks; unknown retains. Founder THR307 seq461 adds two late phases after the old
+phases finish across every org: reserved-name output leftovers after task AND
+root ended at least 14 days ago, and verified archive-then-remove of registered,
+known-owned dirty worktrees with newest payload/own-admin mtime at least 60 days
+old. Existing lineage-job, native-writer, filesystem and preservation gates remain.
+Output never removes whole task folders or compresses leftovers; mixed evidence
+is kept, while DB/SQLite/WAL/SHM and provenance names protect the entire match,
+including its root, enclosing components below task output and nested pure caches.
+DB suffixes also protect compressed/backup compositions under the exact
+[name rule in the sweeper contract](../../specs/2026-10-15-nightly-disk-sweeper.md#output-leftovers-thr-307-seq461-item-1);
+no pruning around protected evidence occurs. Dirty removal requires read-back
+verified working/staged patches, untracked tar and receipt within the combined
+50,000,000-byte cap, then restore only the patches' tracked paths using literal
+pathspecs (skipped for an empty set), clean without `-x` and non-force worktree
+removal. Unchanged tracked files are not rewritten for stale index stat metadata;
+their original snapshot guard still rejects later unsaved changes. The own
+index-write baseline includes the clean-content check's stat-cache refresh;
+subsequent index changes still refuse cleanup.
+The 03:00 schedule, 1800-second budget and completeness definition stay unchanged;
+unreached late candidates still veto a complete night.
+THR307seq85/88 includes superseded for BOTH owner/root
 and skips recognized finished jobs before owner-lineage lookup. Founder seq117
 removes general OS-process eligibility for this nightly sweeper, including namespace,
 cwd/root/exe/fd/environment inspection and the former four-name/zombie policy.
@@ -539,7 +559,8 @@ unavailable process-use evidence still retains candidates; Darwin scanner parity
 and the manual mount-parser repair remain S4 work.
 
 The sweeper revision is `code-sha256:` over loader-provided code for
-`disk_sweeper`, `_disk_sweep_fs`, daemon `app` and `orchestrator.org_config`, with
+`disk_sweeper`, `_disk_sweep_fs`, `_disk_sweep_output`, `_disk_sweep_archive`, daemon
+`app` and `orchestrator.org_config`, with
 module names framed and nested code filenames normalized. It uses source/wheel
 and PyInstaller PYZ loaders without requiring loose `.py` files or Git. The code
 identity is Python-bytecode-version-specific, not a source-tree/release SHA.
@@ -774,7 +795,7 @@ spec](../../specs/2026-11-11-darwin-cleanup-process-use.md).
 
 **Forward-only root-terminal worktree reconciliation (THR-259 seq476 adopting474).** Each original newly committed structural root in `completed`, `failed`, `cancelled` or `superseded`, including NULL-parent workflow tasks, reconciles only its parent ancestry after existing history/teardown and outside owner locks. Recorded child `worktree-deferred:` evidence becomes advisory at this root pass without rewriting results/history. Child hooks retain their one-task/five-second deferral policy; manual/daily retain age/ordinal/peer/history/host-job/cache authority. The shared bundled safety owner proves fresh exact-HEAD preservation with live owning-branch precedence, recursive no-follow boundaries, unchanged same-user scanner and action-time registration/ownership/protected identities. Dirty/local-only/open/active/held/successor-used/unknown paths retain; terminality is not quiescence. Existing append-only audit start INTEGER id plus root id/created_at identify a pass; mutable timestamps, replay and missing finish never create a retry. One owner batch shares 10s work including 0.5s DB/50ms lock admissions,1s report,1s owned-group reap;16 events/256 nodes/depth64/page64/16 attempts/5s clipped candidates/200000 entries/1MiB capture/256KiB receipts. The 12s ordinary-I/O target cannot interrupt SQLite/fsync/kernel I/O. Incomplete membership/protection starts zero removal and names exact frontier/remainder; possible post-action or report anomaly halts. Success requires absence, unregistration, branch preservation and protected identities. No force, cache-only action, task-tmp action, new schedule/queue/retry, schema/auth/permission change, historical sweep or deployment follows. See [the full contract](../../agent-guides/orchestrator-contracts.md#forward-only-terminal-task-worktrees).
 
-**Temporary-filesystem containment and inode advisory (THR-200/TASK-6501).** The workspace-cleanup advisory adds fail-open `statvfs` inode used/free/total/percent/threshold fields and a full-CI preflight. These observations are non-authoritative: they never grant cleanup authority, enumerate candidates, or cause the scheduler to inspect, move, quarantine, restore, unlink, or recursively delete `/tmp` content. Every runtime-launched task-agent and job subprocess now receives `TMPDIR`/`TMP`/`TEMP` rooted at the canonical mode-0700 `<workspace>/.happyranch/task-tmp/<task_id>`; runtime-owned, bounded, atomic v1 observations live separately at `.happyranch/task-scratch-manifests/<task_id>.json` and distinguish regenerable scratch roots from durable/recovery manifest evidence. Scratch preparation and its manifest reader retain the existing uppercase task-ID grammar and `TASK-SEQ-` followed by 64 lowercase hex digits. Preparation, manifest validation, report-only discovery/identity and coverage also accept exactly the persisted engine-v2 form `TASK-SEQ-seq-(carrier|first-task|visit)-` followed by 64 lowercase hex digits, using one shared sequential alternative. Report discovery/identity and coverage also recognize the original engine's exact bare `TASK-SEQ-<64 lowercase hex>` advance form; each consumer retains its original uppercase grammar. No-follow, component, identity, observation-budget and cleanup safeguards remain unchanged. Cleanup deletion-selection filters are unchanged; accepting scratch/reporting does not establish cleanup eligibility for sequential IDs. Containment-variable or sidecar changes between preparation and launch fail closed; unrelated inherited environment is preserved. Manifests are report-only evidence and never deletion authority: post-session automatic teardown, periodic eligibility expansion, backlog cleanup, and manifest-driven removal are not implemented. THR307 seq388/389 permits only attempt-local empty-root compensation before task session admission commits; see [native launch refusals](runtime-lifecycle.md#bounded-ordinary-native-launch-refusals-thr-315). This preserves sibling manifests/locks, native uncertainty and all sweeper ownership/classification rules. Executor language/package caches remain below `.happyranch/cache`, and small daemon callback payload contracts are unchanged.
+**Temporary-filesystem containment and inode advisory (THR-200/TASK-6501).** The workspace-cleanup advisory adds fail-open `statvfs` inode used/free/total/percent/threshold fields and a full-CI preflight. These observations are non-authoritative: they never grant cleanup authority, enumerate candidates, or cause the scheduler to inspect, move, quarantine, restore, unlink, or recursively delete `/tmp` content. Every runtime-launched task-agent and job subprocess now receives `TMPDIR`/`TMP`/`TEMP` rooted at the canonical mode-0700 `<workspace>/.happyranch/task-tmp/<task_id>`; runtime-owned, bounded, atomic v1 observations live separately at `.happyranch/task-scratch-manifests/<task_id>.json` and distinguish regenerable scratch roots from durable/recovery manifest evidence. New workflow tasks use ordinary `TASK-NNN` counters, already covered by scratch, reporting and numeric sweeper selection; existing ownership and lifecycle gates still decide eligibility. Scratch preparation and its manifest reader retain the existing uppercase task-ID grammar and `TASK-SEQ-` followed by 64 lowercase hex digits. Preparation, manifest validation, report-only discovery/identity and coverage also accept exactly the persisted engine-v2 form `TASK-SEQ-seq-(carrier|first-task|visit)-` followed by 64 lowercase hex digits, using one shared sequential alternative. Report discovery/identity and coverage also recognize the original engine's exact bare `TASK-SEQ-<64 lowercase hex>` advance form; each consumer retains its original uppercase grammar. No-follow, component, identity, observation-budget and cleanup safeguards remain unchanged. Cleanup deletion-selection filters are unchanged; accepting scratch/reporting does not establish cleanup eligibility for legacy sequential IDs. Containment-variable or sidecar changes between preparation and launch fail closed; unrelated inherited environment is preserved. Manifests are report-only evidence and never deletion authority: post-session automatic teardown, periodic eligibility expansion, backlog cleanup, and manifest-driven removal are not implemented. THR307 seq388/389 permits only attempt-local empty-root compensation before task session admission commits; see [native launch refusals](runtime-lifecycle.md#bounded-ordinary-native-launch-refusals-thr-315). This preserves sibling manifests/locks, native uncertainty and all sweeper ownership/classification rules. Executor language/package caches remain below `.happyranch/cache`, and small daemon callback payload contracts are unchanged.
 
 Review/QA worktrees use the reviewing task's canonical
 `repos/<repo>/.claude/worktrees/<own TASK-id>` slot with normal guard setup before
@@ -879,3 +900,15 @@ resumed prompt names the job/output paths and says the outcome is unknown and
 to read on-disk results before rerunning. The optional guardian exit record is
 follow-up work. This source change grants no live settlement, deploy or restart
 authority.
+
+### Sequential visit waiters
+
+Current engine-2/@2 visits may submit and natively wait on their own jobs.
+Independent retained-job waiter rediscovery classifies ownership before taking
+its ordinary reservation: visits call sequential notify directly, which owns
+exactly one TaskQueue reservation. A closed wait and all-terminal jobs are only
+readiness evidence; native consume rechecks pins/eligibility and atomically
+rotates both SIDs for the same visit. PR2013 job death proof/CAS and ordinary
+waiters remain unchanged. Held/cancelled/terminal visit completions are quiet
+no-op wakes. Running cancellation requires authentic original job/native drain.
+See [visit ownership](reusable-workflows.md#current-engine-2-visit-job-ownership).

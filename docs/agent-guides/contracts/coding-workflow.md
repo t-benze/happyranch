@@ -1,5 +1,27 @@
 # Coding workflow contracts
 
+Initial daemon attachment retains the cumulative five-second full-history read.
+A deadline-only sequential progress-handler `SQLITE_INTERRUPT` now loads the org
+with `coding_startup_validation_pending` after a separate bounded comparison of
+the entire existing structure. That comparison never counts as full validation.
+Only coding/sequential starts, queued launches, recovery and business settlement
+wait; ordinary task/thread services retain their own existing checks. Startup
+workflow installers, cutover advancement and preset registration are deferred
+without receiving an incomplete source result.
+
+One lifespan-owned worker completes full sequential and retained-Coding
+validation on a separate read-only connection, under a single 60-second budget
+with unchanged SQL/row/byte/work limits. The original cutover/preset startup
+writers then complete off the loop with their ordinary finite budgets. Success
+releases the coding/sequential gate and replays the original startup notification
+discovery for retained returns skipped while pending, through the existing task/thread
+queues and joined runner lifetime; existing admission and cutover conditions remain mandatory. Real invalid
+or corrupt data applies the original org hold/reason. Exhaustion stays degraded
+as `coding_startup_validation_exhausted` and emits a visible
+`workflow_startup_validation` daemon-operation audit and named log, never a pass
+or an unbounded retry. Normal operation and initial startup deadlines stay at
+five seconds. See [startup attachment custody](runtime-lifecycle.md#a4-startup-attachment-custody).
+
 THR-336 cleanup B disconnects the old Coding start decision, callback,
 progression, cancellation and rediscovery mounts. Singular starts accept only
 `workflow-sequential-start@1`; unsupported formats refuse before persisting a
@@ -61,6 +83,16 @@ fallback, A-schema/C-selected charges, cumulative counters, deadlines and SQL
 hook restoration remain unchanged; uncertain or positive references never become
 an EMPTY certificate or receive fresh credit. This source change grants no live
 migration, settings, admission or execution authority.
+
+The retained audit discriminator enumerates distinct native actions with ordered
+index seeks before opening its complete selected cursor. Repeated ordinary audit
+actions therefore do not each spend discriminator SQL work. Mixed-case Coding
+actions, completion reports and config writes retain the same predicates, full
+payload validation and original cumulative SQL/deadline limits; this introduces
+no new index or startup hold exception.
+For ordinary unbudgeted discrimination, the JSON pairs hook checks every
+original member once, including nested objects and duplicate/escaped keys.
+Budgeted traversal charges and the malformed-envelope fallback stay unchanged.
 
 The old Coding source capture, settings publication/view and mapping-admission
 library definitions retire after their final old callers. Current native
@@ -234,6 +266,38 @@ fetch GitHub or verify a remote merge. Generic Finished/completed means the
 settled declared output was accepted, not independently verified merge truth.
 Semantic role adherence is a genuine founder-reserved pilot: **NOT RUN**. No
 setup, role assignment, Allow, pilot, deployment or restart follows from S8a.
+
+### Coding work preservation and recovery
+
+Developers commit and push to their task branch early and often, at least after
+each coherent slice. Well before the step time limit (currently 60 minutes),
+reserve time to commit, push and return `BLOCK` when work remains. The BLOCK's
+causal findings name the repository, branch, full pushed head, PR (if any), and
+remaining work and verification. Do not time out with unpushed work. Follow
+normal hooks; a failed push is reported as a failure with the exact local
+worktree/head and remaining edits, never as a pushed checkpoint.
+
+QA follows the same preservation and pre-limit BLOCK duties whenever it writes
+files: commit and push repository changes to its task branch; preserve task-only
+evidence in authorized task output and report its paths. Incomplete checks stay
+NOT RUN or failed, and a new head still needs independent review and QA.
+
+Before retry/rebrief/reassign of a held develop step, the initiator locates the
+predecessor's pushed repository, branch, full head and PR (if any) through
+authorized task evidence and repository/PR reads. It names those references in
+a rebrief supplement, or a reassign supplement when changing the developer.
+Retry preserves its existing supplement and is suitable only when that already
+identifies those exact predecessor references. If the work cannot be located or
+verified, leave the step Held and report the missing evidence.
+
+A recovery visit receives a new task ID. Trusted recovery lineage carries
+predecessor visit IDs, not the predecessor task ID or Git branch; the supplement
+supplies the explicit Git references. The developer fetches and verifies them,
+continues from the named pushed head, keeps the existing PR where practical,
+and reports the exact starting head. Follow make-worktree ownership rules for
+an existing worktree or a new task worktree based on that head. Unverifiable
+references or an ownership conflict require BLOCK, never a silent restart from
+main. These are agent duties; generic callback checks do not verify Git effects.
 
 The unpublished load composes its execution observer through
 `Database.observe_trace`. The audited sources and three unchanged target readers
@@ -2039,7 +2103,7 @@ its nonempty instance segment and literal final-manager suffix before the
 unchanged HomeConnector credential gate. Existing run-metadata GET, adjacent
 routes, other methods and custom-policy semantics remain unchanged. This is the
 existing decoder's finite semantics, not a broader normalization guarantee.
-Source-manager run-show and role publication predicates, SessionTracker and jobs document/legacy
+Source-manager run-show and role publication predicates, SessionTracker and retained jobs document/legacy
 predicates remain unchanged. All file/network work is outside ownership locks.
 
 The LOCAL the retired legacy Coding command consumes closed canonical workflow-coding-finalize-command@1:
@@ -2899,17 +2963,23 @@ sets executing progress.
 
 Previously admitted queued state is rediscovered without new Save/Allow.
 Scratch preparation, manifest validation, report discovery and coverage accept
-exactly the persisted engine-v2 `TASK-SEQ-seq-` IDs with kind `carrier`,
+new workflow `TASK-NNN` counter IDs and persisted engine-v2 `TASK-SEQ-seq-`
+IDs with kind `carrier`,
 `first-task` or `visit`, followed by a hyphen and 64 lowercase hex digits.
 The original engine's `TASK-SEQ-<64 lowercase hex>` advance form is also
-recognized across these consumers; their uppercase grammar is retained. No
-future ID rename or historical row rewrite is needed. The private C27 case
+recognized across these consumers; their uppercase grammar is retained. New
+IDs use the ordinary allocator within the graph writer; historical rows are
+never rewritten. The private C27 case
 reaches launch COMMIT and the provider-subprocess boundary through the real
 queue; replay restores an
 actual pre-fix refused DB and rediscovers it without Save/Allow. C29 covers
 scratch/manifest/report/coverage for generated carrier, first-task and second
-visit IDs, plus the original-engine advance form. These source checks grant no
+visit IDs, plus all four legacy forms. These source checks grant no
 live restart or run/settings mutation.
+
+Workflow native task allocation and cross-connection serialization follow the
+[task orchestration contract](task-orchestration.md). Run/visit identities and
+replay guards remain deterministic; run views link stored task IDs verbatim.
 
 ## Generic Final ownership and read-only reconciliation (U1 hardening)
 
@@ -2947,3 +3017,13 @@ readiness. B stays Held until an authorized same-run read-only rebrief; every
 replacement preserves U1's trusted restriction and original merge/head evidence.
 The independent log-only alarm neither launches nor repairs an unknown attempt.
 See [U2 lifecycle](runtime-lifecycle.md#sequential-closed-visit-rediscovery-u2-hardening).
+
+### Current engine-2 visit jobs
+
+Current Coding v3 and Draft-to-Review engine-2/@2 visits support authorized jobs
+and a separate native blocked wait. Final node results still omit job waits,
+decisions and manager assessment. The native continuation preserves the same
+task/visit/run/principal and frozen inputs while rotating its SID; no business
+allowance is reset. See [current visit job ownership](reusable-workflows.md#current-engine-2-visit-job-ownership)
+for admission, proof, queue, cancellation and restart rules. Retained @1 visits
+remain refused. A wait grants no ordinary decision or Final merge authority.

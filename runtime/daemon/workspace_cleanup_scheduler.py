@@ -1277,18 +1277,20 @@ async def trigger_cleanup(
             return None
         run_number = history.count + 1
 
-        # Allocate only after awaited measurement. No awaits separate allocation,
-        # composition and ordinary insertion under the existing producer lock.
+        # Allocate after awaited measurement, inside the ordinary insert writer
+        # so another SQLite connection cannot consume the same counter value.
         async with org.db_lock:
-            task_id = org.db.next_task_id()
-            brief = compose_cleanup_brief(
-                org_slug=org.slug, agent=agent, task_id=task_id,
-                run_number=run_number, snapshot=snapshot,
-            )
+            task_id = None
+            def build_task() -> TaskRecord:
+                nonlocal task_id
+                task_id = org.db.next_task_id()
+                brief = compose_cleanup_brief(
+                    org_slug=org.slug, agent=agent, task_id=task_id,
+                    run_number=run_number, snapshot=snapshot,
+                )
+                return TaskRecord(id=task_id, brief=brief, team=team, assigned_agent=agent)
             try:
-                org.db.insert_task(TaskRecord(
-                    id=task_id, brief=brief, team=team, assigned_agent=agent,
-                ))
+                org.db.insert_task(build_task)
             except Exception:
                 writer.uncertain = True
                 # Ordinary insertion failed: do not enqueue or fabricate a

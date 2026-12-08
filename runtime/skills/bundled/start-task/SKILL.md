@@ -126,12 +126,27 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    If the task produces a standalone document (report, plan, analysis), write its files under `output/<task_id>/` in your workspace root — **not** inside any repo or worktree. Capture the relative path (e.g. `output/TASK-001`) and include it as `output_dir` in your completion payload so future sessions can retrieve it via `happyranch recall --org {ORG_SLUG} <task_id>`.
 
    **Task output hygiene (Founder THR-326 seq13 and seq35/seq39).** These are
-   agent obligations, not daemon auto-expiry:
+   agent obligations. The independent nightly sweeper has only the reserved
+   leftover scope below, not general evidence auto-expiry:
 
    - Gzip any file over 1 MB at write time in `output/` (e.g. `.json.gz`, `.log.gz`).
    - Keep scratch trees, caches, `node_modules`, `.venv`, build directories,
      checked-out repos, DB copies/WAL and VM/disk images out of `output/`;
      use runtime task-tmp or the task worktree.
+   - Founder THR-307 seq461 adds nightly removal of reserved output leftovers
+     only after both the writing task and structural root ended at least
+     14 days ago, with no active lineage job. Its exact name list, mixed-evidence
+     keep guard, DB/WAL/provenance protection and append-only `PRUNED.txt` receipt
+     are owned by the [sweeper contract](../../../../docs/specs/2026-10-15-nightly-disk-sweeper.md#output-leftovers-thr-307-seq461-item-1).
+     It never removes a whole output folder or compresses output. Delivery
+     grants no agent live-cleanup or operator manual-backlog authority.
+   - The same sweeper ruling may save verified working/staged patches and an
+     exact non-ignored untracked archive from an eligible dirty worktree after
+     60 days without payload/own-admin mtime changes, before non-force removal.
+     These daemon recovery saves and their small receipt are task evidence,
+     bounded to 50,000,000 combined stored bytes per worktree. This grants no
+     agent archival/cleanup authority or new retention rule; use the
+     [old-dirty contract](../../../../docs/specs/2026-10-15-nightly-disk-sweeper.md#old-dirty-worktrees-thr-307-seq461-item-2).
    - Retain command stdout/stderr as head/tail excerpts totaling at most 256 KB,
      plus each full stream's total byte count and SHA-256 digest.
    - The soft cap is 50 MB stored per task output directory. Before completion,
@@ -753,7 +768,7 @@ Keep these live boundaries in every lane:
   launch assignments still require actual start authority and eligibility. An
   unavailable venue supplies no fallback; old Explicit settings do not transfer.
 - Genuine current-task/current-session `report-completion` remains FINAL.
-  Sequential visits supply no generic decision, manager assessment or job wait.
+  Sequential final node results supply no generic decision, manager assessment or job wait.
   Cancellation stops fresh work; already-committed callbacks may only replay
   unchanged, without advance. Visits cannot issue `workflow_control` or
   `workflow_wait`; an eligible ordinary initiator uses those decisions as the
@@ -781,7 +796,7 @@ only for the matching original binding or a specialist audit.
 For an actual `workflow-sequential-node-brief@2` visit, follow the
 [workflows skill's node-result procedure](../workflows/SKILL.md#return-a-node-result)
 and its Coding role duties. The visit returns callback@2 in its own final
-completion summary; it supplies no decision, manager assessment or job wait,
+completion summary; that final node result supplies no decision, manager assessment or job wait,
 even for Final. Trusted recovery lineage and any read-only reconciliation
 restriction take precedence over authored mutation/merge duties. Preserve
 original receipts, uncertainty, native ownership and spent allowances.
@@ -980,3 +995,18 @@ TZ and TMPDIR/TMP/TEMP; choose application credential names instead. New native
 sessions select values and names together at final launch admission after
 capacity waiting. Never print, echo, log or commit their values. The complete
 name rule and owned launcher inventory are in `docs/agent-guides/org-secrets.md`.
+
+### Current engine-2 native job wait
+
+For current engine-2/@2 visits only, a live admitted invocation may separately
+report blocked with a plain summary and real owned waiting_on_job_ids. Omit
+decision, verdict, local_ci and manager_self_evaluation. This is a native wait,
+not callback@2. A positive original native close parks the task; the same visit
+resumes once with a new SID when all owned blocking jobs are terminal. Inspect
+the actual job receipts and partial-effect risks before continuing. Only the
+later current-SID final callback becomes a node result. Follow the jobs and
+workflows skills for bounds, replay, Pause, cancellation and remaining refusals.
+HTTP visit waits reject forbidden-field presence, including explicit null. The
+CLI file reader retains its existing null normalization: null decision, verdict
+and local_ci are omitted on the wire; null manager_self_evaluation survives and
+is refused. Recovery-purpose and retained @1 bindings gain no job authority.

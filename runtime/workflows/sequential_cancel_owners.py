@@ -69,6 +69,8 @@ class CancelOwners:
     # A retained/engine-1 member can select compatibility outside the original's
     # narrower ancestry. Never let its later tail silently switch readers.
     targeted: bool = False
+    jobs: dict = field(default_factory=dict)
+    job_drain_future: Any = None
 
     @classmethod
     def capture(cls, org: Any, conn: sqlite3.Connection, tasks: dict, history: Any,
@@ -111,7 +113,11 @@ class CancelOwners:
                            and identity not in originals and store._live.get(identity) is invocation
                            and (targeted or len(originals) < 512))
                     originals[identity] = (kinds[invocation.task.id], invocation)
-        unknown = any(identity not in originals for identity in journals)
+        from runtime.workflows.sequential_jobs import capture_jobs
+        visit_tasks = {key: task for key, task in tasks.items() if kinds[key] == 'seq_visit'}
+        jobs, jobs_unknown = capture_jobs(org, conn, visit_tasks, journals, budget)
+        unknown = jobs_unknown or any(identity not in originals for identity, entry in journals.items()
+            if entry['owner'] != 'job' or entry['task_id'] not in visit_tasks)
         bound_tasks = {inv.task.id for _, inv in originals.values()}
         for identity, (_, invocation) in originals.items():
             entry = journals.get(identity)
@@ -142,6 +148,11 @@ class CancelOwners:
                     evidence = _engine_rows(conn, 'workflow_seq_evidence', budget,
                         "run_id=? AND visit_id IS ? AND kind='outer'",
                         (run, owner if kind == 'seq_visit' else None))
+                    if not evidence and kind == 'seq_visit':
+                        visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (owner,))
+                        runs = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run,))
+                        from runtime.workflows.sequential_jobs import no_launch_closure
+                        evidence = no_launch_closure(conn, runs[0], visits[0], budget)
                     unknown |= not evidence
             if kinds[key] == 'seq_source_wait_set' and key not in bound_tasks:
                 # A parked source is not proof that its original native owner
@@ -179,11 +190,13 @@ class CancelOwners:
                                 owned = state['claim'] is not None or state.get('queue_owner') is not None or state['host'] is not None
                                 unknown |= owned and not (state['cleanup_recorded'] and state['cleanup']) and key not in bound_tasks
         budget.reserve(1024 * (len(originals) + len(journals)))
-        return cls(org, originals, bool(unknown), targeted=targeted)
+        return cls(org, originals, bool(unknown), targeted=targeted, jobs=jobs)
 
     @property
     def incomplete(self) -> bool:
-        return self.unknown or len(self.observations) != len(self.originals) or not all(self.observations.values())
+        from runtime.workflows.sequential_jobs import jobs_drained
+        return (self.unknown or len(self.observations) != len(self.originals) or not all(self.observations.values())
+            or not jobs_drained(self.org, self.jobs))
 
     def attach(self, transitions: Any, captures: Any) -> None:
         """Publish only to the captured originals; rollback removes this handoff."""
@@ -229,6 +242,8 @@ class CancelOwners:
             _check(self.committed and not self.sealed)
             self.unknown |= failed
             self.sealed = True
+        from runtime.workflows.sequential_jobs import start_job_drain
+        start_job_drain(self)
         self._drain()
 
     def _drain(self) -> None:
@@ -237,8 +252,12 @@ class CancelOwners:
                 return
             if not self.unknown and all(self.observations.values()) and len(self.observations) < len(self.originals):
                 return  # The original invocation, not a retry, retains delivery.
-            self.consumed = True
             incomplete = self.incomplete
+            if self.jobs and not self.unknown:
+                from runtime.workflows.sequential_jobs import jobs_drained
+                if not jobs_drained(self.org, self.jobs):
+                    return
+            self.consumed = True
         from runtime.orchestrator.run_step import _root_worktree_batch
         _root_worktree_batch(self.org.orchestrator, self.transitions, teardown_incomplete=incomplete)
 

@@ -456,27 +456,46 @@ class OrgState:
             attachment_owner["load_db"] = db
         try:
             with org_load_validation(db, org_slug=slug) as validation:
+                from runtime.daemon.coding_startup_validation import CodingStartupValidation, deadline_interrupt
+                deferred_coding = None
                 with _startup_span("org_workflow_schema"):
                     with db._lock:
-                        read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
+                        try:
+                            read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
+                        except sqlite3.OperationalError as exc:
+                            if (attachment_owner is None or not attachment_owner.get('startup_acquisition')
+                                    or not deadline_interrupt(exc) or db._conn.in_transaction):
+                                raise
+                            deferred_coding = CodingStartupValidation.defer(db, slug)
                 # Retain the frozen org-owned extension after D38 schema or complete
                 # compatibility validation, before producer attachment.
                 # Generic Database never installs this extension.
                 with _startup_span("org_team_move_schema", org=slug):
-                    from runtime.infrastructure.team_move_store import install_team_move_schema
-                    install_team_move_schema(db, org_slug=slug)
+                    from runtime.infrastructure.team_move_store import install_team_move_schema, validate_team_move_schema
+                    if deferred_coding is None:
+                        install_team_move_schema(db, org_slug=slug)
+                    elif not validate_team_move_schema(db._conn, org_slug=slug):
+                        raise ValueError('team_move_schema_missing')
                 with _startup_span("org_cutover_recovery", org=slug):
-                    WorkflowCutoverStore(db, org_slug=slug).recover_authorized()
+                    if deferred_coding is None:
+                        WorkflowCutoverStore(db, org_slug=slug).recover_authorized()
                 with _startup_span("org_pause_schema", org=slug):
                     from runtime.infrastructure.task_pause_controls import install_pause_schema, TaskPauseStore
                     install_pause_schema(db, org_slug=slug)
                     db._task_pause_store = TaskPauseStore(db, slug)
                 with _startup_span("org_workflow_revalidation"):
-                    with db._lock:
-                        read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
+                    if deferred_coding is None:
+                        with db._lock:
+                            read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
                 with _startup_span("org_task_ownership", org=slug):
                     from runtime.infrastructure.workflow_task_ownership import install_task_ownership
-                    install_task_ownership(db, org_slug=slug)
+                    if deferred_coding is None:
+                        install_task_ownership(db, org_slug=slug)
+                    else:
+                        # The complete structural comparator proved the existing
+                        # ownership layout. Every ordinary task still authenticates
+                        # its persisted selected binding; no mark is installed.
+                        db._task_ownership_org = slug
                 with _startup_span("org_teams_load", org=slug):
                     teams = TeamsRegistry.load(root)
                 # THR-095: one-shot seed — copy the 4 web-writable knobs from
@@ -587,7 +606,12 @@ class OrgState:
                     # Cold load has no concurrent route coroutine. Discovery stays
                     # outside short publication/profile leases.
                     with _startup_span("org_naming", org=slug):
-                        load_names(state)
+                        if deferred_coding is None:
+                            load_names(state)
+                        else:
+                            from runtime.identities.registry import refresh_names
+                            with state.workflow_authority.writer_interval(publisher='identity_names_load') as interval:
+                                refresh_names(state, writer=interval.native_disposition)
                     with _startup_span("org_workflow_authority", org=slug):
                         try:
                             state.workflow_authority.recover_or_publish()
@@ -598,7 +622,8 @@ class OrgState:
                             )
                 with _startup_span("org_sequential_builtin", org=slug):
                     from runtime.workflows.sequential_builtin import SequentialBuiltinStore
-                    SequentialBuiltinStore(state).ensure_registered()
+                    if deferred_coding is None:
+                        SequentialBuiltinStore(state).ensure_registered()
                 state._workflow_light_audit_pending = bool(getattr(validation, 'light_reads', 0))
                 return state
         except BaseException as primary:

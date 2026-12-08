@@ -50,7 +50,7 @@ the retired Python suite and do not join required checks or trigger Product E2E.
 
 The standalone harness uses stdlib `xml.etree.ElementTree`, without pytest or
 new dependencies. The Python 3.14 baseline lane writes `reports/junit.xml`: a `product` suite
-with exactly the 69 names in `e2e/manifest.json`, once each, and a `harness` suite
+with exactly the 70 names in `e2e/manifest.json`, once each, and a `harness` suite
 for setup, controller/finalization, owned processes, registered ports, sockets
 and data cleanup. Assertion failures produce failures; unavailable prerequisites
 or unfinished cases produce errors. No skips or inferred success are allowed.
@@ -232,11 +232,11 @@ abrupt-restart coverage.
 
 Health downloads exactly `e2e-3.14`, `e2e-cancel-TERM` and
 `e2e-cancel-INT`, each containing `junit.xml`. It parses actual testcase children
-and requires both jobs successful, exactly 69 distinct expected product names
+and requires both jobs successful, exactly 70 distinct expected product names
 per lane with no failures/errors/skips, both diagnostics and all setup/cleanup
 checks passed, and matching Python/source/event/run/attempt/exercise properties.
 It never reopens SQL, snapshots or completion ledgers. `GITHUB_STEP_SUMMARY`
-reports product69, diagnostics2, cleanup status and source/event/run errors.
+reports product70, diagnostics2, cleanup status and source/event/run errors.
 
 JUnit uploads use `if: always()` and `if-no-files-found: error`. Failure-only
 artifacts use `if: failure()` and explicit lane-root paths: `traces/*.zip`,
@@ -327,16 +327,20 @@ J1 extended the product suite to **63 variants per Python lane**, before J2: the
 - `J1.cross-org-isolation`
 
 After E07, a genuine alpha task provider runs the real `kb add --from-file` and
-`artifacts put` CLI commands, then its original-session final callback. Exact
+`artifacts put` CLI commands, then its original-session final callback. The upload
+supplies that task's real ID, a purpose and default retention; its generation and
+expiry output must match the public artifact metadata. Exact
 argv/source/parent-PID witnesses and successful HTTP writes are required. API
 reads compare KB slug/title/body and artifact name/size/exact UTF8 bytes against
 independent literals. The browser opens the real KB drawer and checks its full
 paragraphs. The retired `/orgs/alpha/artifacts` URL must redirect to Threads,
 with no Artifacts sidebar link. A founder-only synthetic thread references the
 uploaded shared artifact through the public compose API without waking an agent.
-Its rendered attachment button must show the exact name and size, and emit a
-Playwright download with the exact filename and byte-identical content while
-retaining the thread URL. The public message attachment is independently checked;
+Its rendered attachment button must show the exact name and size, and open the
+uniquely named attachment viewer. The viewer's explicit Download button must emit
+a Playwright download with the exact filename and byte-identical content while
+retaining the thread URL, within the original operation deadline. The public
+message attachment is independently checked;
 API modification metadata remains covered by `J1.api-content`. The browser saves
 `raw/j1-thread-artifact.png` showing the nav and attachment. Metadata alone is
 insufficient. THR-392 removes only the standalone browsing page; the seven J1
@@ -366,9 +370,67 @@ This is local evidence, never a scheduled/Actions Health receipt. `run.py` retai
 its Actions-only admission and gains no local mode. Long runs use persistent jobs;
 submission and static checks do not establish passing execution or budget fit.
 
+## Upgrade-restart (THR-416)
+
+The current baseline has **70 product variants on Python 3.14**. `Upgrade.restart`
+appends after the original69 and reports through the ordinary controller/JUnit.
+It runs in its own fresh two-org synthetic runtime, witness directory and
+subprocess, preserving the exact E04/E05/E07/J1/J2 provider and CLI counts.
+
+Setup chooses the newest reachable release tag (semver `vX.Y.Z` or `X.Y.Z`,
+optional prerelease/build suffix, ordered by tag creation date) that differs from
+HEAD. Without one, it chooses the first commit in `origin/main` first-parent
+order whose committer date is at least24h older than HEAD. `--upgrade-ref REF`
+on `e2e/run.py`, or `E2E_UPGRADE_REF`, overrides this selection; an invalid,
+HEAD-equal or unavailable ref fails explicitly, never skips. Scheduled checkout
+fetches full history/tags. No trigger or admission fence changes.
+
+The old source is a Git archive under private scratch. Matching `uv.lock` plus
+`pyproject.toml` reuse the current venv; otherwise old source gets its own frozen
+venv with the same supported interpreter. Matching npm lock/manifest and Node
+declaration reuse the web build; otherwise old source gets its own locked npm
+install and production build. Ref/selection/reuse facts appear in the case's
+JUnit `system-out`.
+
+The old daemon initializes/registers the runtime and creates both orgs through
+ordinary CLI commands, then cleanly stops and starts on that registered runtime
+before launching any session. Its host cleanup store therefore belongs to the
+same runtime that the new code will start on. The live-daemon runtime-swap path
+is excluded from this upgrade scenario by design and tracked separately in
+[#2062](https://github.com/t-benze/happyranch/issues/2062). The daily baseline's
+existing bootstrap is unchanged.
+
+The restarted old daemon launches a real fake-provider task, leaving its session
+live and unpaused until an exact
+PID/start/marker-checked crash-stop leaves the persisted task `in_progress` with
+its issued SID and no result; native owned cleanup proves the provider is gone.
+New code performs its normal startup recovery on the same runtime. The scenario
+does not Pause: paused-root crash recovery is a known open product bug tracked in
+[#2064](https://github.com/t-benze/happyranch/issues/2064). There are no hand-written
+database rows or copied runtime data.
+
+New code must load **both** orgs (including a successful task read for each),
+report healthy, wired, non-shutdown admission with no blocked residue/survivors
+within one60s startup bound, complete a fresh task through its genuine provider
+CLI callback, and persist an exact thread reply through `thread_provider.py`.
+The finite provider accepts the literal `UPGRADE_REPLY_DONE` at triggering seq1
+and closes after that single reply; the existing E05 turn sequences are retained.
+The reply is checked through both the public API and an independent read-only
+SQL query. Cleanup failure fails the case. Existing action/scenario/hard clocks
+remain unchanged; this addition does not claim budget fit until executed.
+The controller launches the upgrade script with Python's `-I` isolation; the
+script explicitly adds its own directory for sibling harness imports, as the
+controller does.
+
+The TASK-20850 local driver follows TASK-14936's uncommitted isolated-setup
+precedent above, with `local-evidence` / `local` / attempt1 metadata. It never
+calls `daily_admission`, changes the hosted-runner check or emits an Actions
+Health receipt. Its driver is retained in `output/TASK-20850/local_driver.py` for
+QA; source publication and actual job/JUnit receipts must be checked separately.
+
 ## J2: agent custom skills (THR-343)
 
-The current product suite has **69 variants on Python 3.14**.
+J2 extended the product suite to **69 variants on Python 3.14**, before upgrade-restart.
 These six names append after the unchanged original63, in order:
 
 - `J2.agent-cli-create`
@@ -2448,6 +2510,11 @@ C/N/D settle at bootB20/21/24; archived bootA12 stays separate, cumulative36.
 Final alpha20tasks29results/beta1task1result, seven prior jobs/seven scripts,
 B18task+6thread summaries and four settled delivery pairs are separate oracles.
 These counts are source expectations, not observations.
+
+E05's exact dispatched/completed system descriptions include their accessible
+`system event:` prefix as well as the linked task ID and full completion summary.
+Each ordinary message bubble must contain its exact `#seq` token, speaker and
+literal body; the sequence label does not require punctuation between flex items.
 
 | Case / variant | Contract and literal oracle | Credible regression (unexecuted) | Nearest coverage and distinct gap | Production-only seam |
 | --- | --- | --- | --- | --- |

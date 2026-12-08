@@ -1,0 +1,4 @@
+{
+  "runtime/daemon/queue.py:TaskQueue._publish_on_loop": "#2043: bounded publication receipt waits refuse late puts under admission mutex; preserves DB writer reservation. Still a wait; reviewed legacy exception, not a general exemption for enqueue.",
+  "runtime/orchestrator/workflow_continuation.py:WorkflowContinuation.callback_admission": "#2042 follow-up: existing original-loop callback admission uses direct native SQLite under its writer fence; moving complete authority operation is outside this static-only PR."
+}
