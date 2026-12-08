@@ -2512,6 +2512,7 @@ if sys.argv[1:] in ([], ['--assignments']):
     def visit_job_resume(f, *, fault=False):
         from runtime.orchestrator.task_pause import _invocation
         queue = f.org.orchestrator._queue
+        assert any(item[:2] == (f.org.slug, f.task_id) for item in queue._queue._queue), 'closed visit wait lost its continuation item'
         item = f.call(queue._queue.get())
         while item[0:2] != (f.org.slug, f.task_id):
             item = f.call(queue._queue.get())
@@ -2956,6 +2957,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                     assert queue._queue.empty() and f.db.get_task(f.task_id).orchestration_step_count == 1
                 else:
                     visit_job_close(f)
+                    if case == 'V12':
+                        assert queue._queue.qsize() == 1, 'terminal-before-park lost its immediate wake'
                     if case == 'V16a':
                         from runtime.daemon.routes.tasks import pause_task, resume_task, TaskPauseControlRequest
                         assert f.call(pause_task(f.pause_root, TaskPauseControlRequest(expected_generation=0), f.org))['changed']
