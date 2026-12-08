@@ -169,6 +169,29 @@ and settlement checks do not verify repository effects or semantic truth.
 | QA | `PASS`, `REVISE`, `BLOCK`. Fetch that same head yourself; run supported checks; report repository/base/head/PR, verdict, commands/exits, evidence and evidence_limits. Missing checks are NOT RUN. |
 | Final manager | `merged`, `held`, `uncertain`. Compare repository/base/head/PR across all reports, independent APPROVE and same-head PASS. Require successful literal **Source Boundary Lint** and **Web Lint (Node 24)** at that head. Use the existing authorized non-admin merge guarded by expected head; separately observe remote MERGED, full merge commit and timezone-aware observation time. Report repository/base/head/PR, evidence, heads, lints, original command/receipt and remote observation. Preserve uncertainty; never reissue an uncertain Final or re-merge. |
 
+### Coding role duties
+
+Developers commit and push to their task branch early and often, at least after
+each coherent slice. Well before the step time limit (currently 60 minutes),
+reserve time to commit, push and return `BLOCK` if work remains. In that BLOCK's
+causal findings, name the repository, branch, full pushed head, PR (if any), and
+remaining work and verification. Do not let the step time out with unpushed work.
+Follow normal hooks; if publication fails, report the failure and exact local
+worktree/head and remaining edits without claiming they were pushed.
+
+QA has the same preservation and pre-limit BLOCK duties whenever it writes
+files: commit and push repository changes to its task branch, and keep task-only
+evidence in authorized task output with its paths in the handoff. Preservation
+does not make incomplete checks PASS or waive independent review/QA at a new head.
+
+When a retry/recovery supplement names a predecessor repository, branch, full
+pushed head and PR (if any), the developer fetches and verifies those references
+and continues from that head, keeping the existing PR where practical. Report
+the exact head used as the starting point. Follow make-worktree ownership rules
+when continuing an existing worktree or creating the new task's worktree from
+that head. If references cannot be verified or ownership prevents continuation,
+return BLOCK with the conflict; do not silently restart from main.
+
 The Final manager follows the [existing guarded merge tools](../jobs/SKILL.md#pr-ci-and-guarded-merge):
 `runtime.daemon.pr_ci_waiter` observes CI only; `runtime.daemon.pr_ci_merge`
 performs the authorized expected-head action in the live Final session. Keep
@@ -205,6 +228,16 @@ synthetic values with the observed context):
   occurrence, not all future occurrences or Setup. It may include a supplement.
 - `cancel` has no supplement, target, model or effort fields. Running cancel
   requires null expected_held_event_id; Held cancel uses its exact event ID.
+
+Before retry/rebrief/reassign of a held develop step, the initiator locates the
+predecessor's pushed work through authorized task evidence and repository/PR
+reads. Name the repository, branch, full pushed head and PR (if any) in a rebrief
+supplement, or a reassign supplement when changing the developer. Use retry only
+when its retained supplement already names those exact predecessor references;
+retry cannot add a supplement. Recovery creates a new task ID, and trusted
+lineage supplies predecessor visit IDs, not the predecessor task or Git branch.
+Do not derive a branch from the new task ID. If predecessor work cannot be
+located or verified, leave the step Held and report what is missing.
 
 Controls retain original per-run limits and spent visits/events/recoveries,
 node attempts/revisions, history budgets and wider-goal allowances. There is no
