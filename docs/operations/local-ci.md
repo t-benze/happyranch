@@ -772,7 +772,14 @@ bytes at 1 and 8 visits, 1 and 3 admitted runs, and 1 and 256 genuine journal
 entries. Separate cases isolate sibling count and journal occupancy. Its
 reachable-history comparison uses 1 and 24 visits with ordinary result IDs of
 equal decimal width; real closed failures and later source callbacks create
-every retry. Unrelated ordinary result writers establish that fixed width,
+every retry. D43 extends that same keeper to 200 genuinely admitted same-source
+runs through original native source sessions and the existing real batch writer,
+with synthetic result payloads and batches of at most eight.
+It isolates 1/200 siblings, empty/full (1/256-entry) journal and 1/24 visits with
+fixed-width result IDs, asserting identical terminal/outer statement counts,
+expanded SQL bytes and stored proof bytes. The recorded genuine next-visit
+refusal is at 25 (`history_allowance_exhausted`): 64 is not reachable with the
+unchanged per-run allowance. Unrelated ordinary result writers establish that fixed width,
 without creating workflow history or proofs or changing any product limit.
 
 The focused `scripts/test_task_cancel.py` keepers drive all four Founder
