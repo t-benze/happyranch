@@ -2456,9 +2456,17 @@ limits are computed inside the writer from the exact pinned settings snapshot; n
 replenished or converted. Native v2 spend/claim/ack uses only existing uncommitted
 APIs and rolls back with the unchanged U3b admission/activation graph.
 
-Run identity stays U3b's identity of org/source principal/operation key. Carrier
-and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
-`[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
+Run and visit identities retain their deterministic hashes. Newly created
+carriers, first visits and later visits use ordinary `TASK-NNN` counter IDs from
+`Database.next_task_id`, allocated under the same lock and `BEGIN IMMEDIATE`
+transaction that inserts task/visit/run/outbox rows. Batch starts assign distinct
+consecutive numbers before their atomic insert; ordinary task insert factories
+also allocate after acquiring the SQLite writer, including across connections.
+Existing visit-ID primary keys, run/ordinal and predecessor-event uniqueness,
+start-operation keys and replay checks prevent duplicate allocation. Persisted
+`TASK-SEQ-<64 lowercase hex>` and `TASK-SEQ-seq-(carrier|first-task|visit)-<64 lowercase hex>`
+identities remain valid without migration. Readers and links use stored task IDs.
+The single business COMMIT
 parks the original source by changing only `block_kind=delegated`,
 `note=sequential-owned:<run_id>` and aware `updated_at`; its status, principal,
 SID, result, step and revision remain. Carrier/visit have no invented SID/result.

@@ -215,14 +215,13 @@ async def spawn_work_hour(
         # real work and are NOT rolled back (settled no-rollback ruling).
         try:
             for routine in body.routines:
-                task_id = org.db.next_task_id()
-                org.db.insert_task(TaskRecord(
-                    id=task_id,
+                task = org.db.insert_task(lambda: TaskRecord(
+                    id=org.db.next_task_id(),
                     brief=routine.brief,
                     team=team,
                     assigned_agent=agent,
                 ))
-                created.append(task_id)
+                created.append(task.id)
         except DeferredTeamMove:
             raise
         except Exception as exc:  # pragma: no cover - exercised via monkeypatch in tests
