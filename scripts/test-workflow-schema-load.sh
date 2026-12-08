@@ -2367,6 +2367,10 @@ if sys.argv[1:] in ([], ['--assignments']):
             finally:
                 if hasattr(f, 'token'):
                     _invocation.reset(f.token)
+                # Keep the synthetic host alive until every real postcommit
+                # wake has released the org runner lease it actually acquired.
+                for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                    future.result(12)
                 f.loop.call_soon_threadsafe(f.loop.stop)
                 thread.join(2)
                 f.loop.close()
@@ -2708,6 +2712,9 @@ if sys.argv[1:] in ([], ['--assignments']):
                         if origin == 'founder':
                             g.call(cancel_task(g.source.id, CancelBody(), g.org))
                         elif origin == 'initiator':
+                            # Model the source's actual delivered-control turn,
+                            # as the existing control fixtures do after a wake.
+                            g.db.update_task(g.source.id, block_kind=None)
                             g.actor = RetryClaim.from_task(g.db.get_task(g.source.id), result_row_id=g.actor.result_row_id)
                             s4apply(g, s4command(g, 'cancel'))
                         before_late = tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone())
