@@ -169,6 +169,18 @@ class CodingStartupValidation:
             except Exception:
                 LOG.error('coding_startup_validation org=%s reason=event_unavailable', self.slug)
 
+            if self.reason is None:
+                from runtime.daemon.queue import _AttachmentNotificationQueue
+                loop = asyncio.get_running_loop()
+                # Validation can finish before initial thread wiring. Resume
+                # its original publisher with the same queues and native owner.
+                org.orchestrator.attach_thread_queue(org.thread_queue, loop, rediscover=False)
+                queue = _AttachmentNotificationQueue(state.queue, loop, org.thread_queue)
+                try:
+                    await joined_thread(org.orchestrator._rediscover_returned, queue=queue)
+                finally:
+                    await queue.join_puts()
+
     def start(self, state: Any, org: Any) -> None:
         if self.task is None:
             self.task = asyncio.create_task(self.run(state, org), name=f'coding-startup:{self.slug}')

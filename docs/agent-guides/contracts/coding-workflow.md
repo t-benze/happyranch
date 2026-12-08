@@ -13,7 +13,9 @@ One lifespan-owned worker completes full sequential and retained-Coding
 validation on a separate read-only connection, under a single 60-second budget
 with unchanged SQL/row/byte/work limits. The original cutover/preset startup
 writers then complete off the loop with their ordinary finite budgets. Success
-releases the coding/sequential gate; existing admission and cutover conditions remain mandatory. Real invalid
+releases the coding/sequential gate and replays the original startup notification
+discovery for retained returns skipped while pending, through the existing task/thread
+queues and joined runner lifetime; existing admission and cutover conditions remain mandatory. Real invalid
 or corrupt data applies the original org hold/reason. Exhaustion stays degraded
 as `coding_startup_validation_exhausted` and emits a visible
 `workflow_startup_validation` daemon-operation audit and named log, never a pass

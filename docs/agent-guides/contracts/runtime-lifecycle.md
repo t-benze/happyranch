@@ -239,7 +239,9 @@ the event loop. Coding/sequential starts, queue admission, startup recovery,
 returned publication and periodic settlement wait with the named cause. Successful
 full validation and completion of the original deferred cutover/preset writers
 enable that surface; those writers keep their ordinary finite budgets and run
-off the event loop. Existing cutover/admission prerequisites
+off the event loop. Success also replays the original startup notification discovery
+through the existing task/thread queues under the same joined runner lifetime,
+including retained returned-run obligations skipped while pending. Existing cutover/admission prerequisites
 still apply. Invalid/corrupt data enters the original per-org hold with the
 original closed reason. Any exhausted allowance stays degraded with
 `coding_startup_validation_exhausted`, without automatic retry or a pass.

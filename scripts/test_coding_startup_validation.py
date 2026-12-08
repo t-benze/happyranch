@@ -87,8 +87,12 @@ def test_background_outcome_preserves_validation_and_audit(
         def lifetime():
             yield True
 
-        state = SimpleNamespace(_hold_startup_orgs=holds.append)
-        org = SimpleNamespace(slug='synthetic', _runner_lifetime=lifetime)
+        from runtime.daemon.queue import TaskQueue
+        state = SimpleNamespace(_hold_startup_orgs=holds.append, queue=TaskQueue())
+        org = SimpleNamespace(slug='synthetic', _runner_lifetime=lifetime,
+                              thread_queue=asyncio.Queue(), orchestrator=SimpleNamespace(
+                                  attach_thread_queue=lambda *a, **k: None,
+                                  _rediscover_returned=lambda **k: None))
         finished = []
         monkeypatch.setattr(owner, 'finish', lambda org: finished.append(org))
         asyncio.run(owner.run(state, org))
@@ -106,6 +110,90 @@ def test_background_outcome_preserves_validation_and_audit(
         assert payload['reason'] == reason(db)
         assert payload['org_slug'] == 'synthetic'
         assert not db._conn.in_transaction
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize('startup_wired', [True, False])
+def test_pending_to_ready_replays_retained_parent_return(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, startup_wired: bool,
+) -> None:
+    import ast
+    import hashlib
+    import threading
+    from types import MethodType
+    from runtime.daemon.app import _attach_thread_queue_wiring
+    from runtime.daemon.org_state import OrgState
+    from runtime.daemon.queue import TaskQueue
+    from runtime.infrastructure.audit_logger import AuditLogger
+    from runtime.models import TaskRecord
+    from runtime.orchestrator.orchestrator import Orchestrator
+    from runtime.orchestrator.workflow_continuation import WorkflowContinuation
+    from runtime.workflows import sequential_history as seq_history
+    from runtime.workflows.sequential_dispatch import SequentialDispatcher
+    from runtime.workflows.sequential_history import read_sequential_history
+    from scripts.workflow_storage_fixture import populate_sequential
+
+    # Reuse the supported archival fixture without executing its shell suite.
+    source = Path(__file__).with_name('test-workflow-schema-load.sh').read_text()
+    source = source.split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+    fixture = next(node for node in ast.parse(source).body
+                   if isinstance(node, ast.FunctionDef) and node.name == 'populate_returned')
+    namespace = dict(hashlib=hashlib, seq_history=seq_history,
+                     read_sequential_history=read_sequential_history,
+                     populate_sequential=populate_sequential)
+    exec(compile(ast.Module(body=[fixture], type_ignores=[]), '<populate_returned>', 'exec'), namespace)
+    db = initialize_fresh_org_database(tmp_path / 'org.db', expected_org_slug='scratch')
+    try:
+        namespace['populate_returned'](db)
+        db.insert_task(TaskRecord(id='parent', assigned_agent='synthetic-manager',
+                                 brief='Private parked parent', status='in_progress', block_kind='delegated'))
+        db._conn.execute("UPDATE tasks SET parent_task_id='parent' WHERE id='source'")
+        db._conn.commit()
+        histories = []
+        queue = TaskQueue()
+        org = SimpleNamespace(db=db, slug='scratch', thread_queue=asyncio.Queue(),
+                              _runner_tasks=set(), _runner_admission_closed=False)
+        org._runner_lifetime = MethodType(OrgState._runner_lifetime, org)
+        dispatcher = SequentialDispatcher(org)
+        org.workflow_sequential_dispatch = db._workflow_sequential_dispatch = dispatcher
+        orch = SimpleNamespace(_db=db, _slug='scratch', _workflow_sequential_dispatch=dispatcher,
+                               _queue=queue, _audit=AuditLogger(db), _main_loop=None)
+        org.orchestrator = orch
+        orch._workflow_continuation = WorkflowContinuation(org)
+        orch.attach_thread_queue = MethodType(Orchestrator.attach_thread_queue, orch)
+        orch._rediscover_returned = MethodType(Orchestrator._rediscover_returned, orch)
+        owner = CodingStartupValidation.defer(db, 'scratch')
+        monkeypatch.setattr(owner, 'finish', lambda org: None)  # Unrelated preset/cutover writers only.
+        state = SimpleNamespace(queue=queue, orgs_snapshot=lambda: {'scratch': org},
+                                _hold_startup_orgs=lambda reasons: pytest.fail(str(reasons)))
+
+        async def run() -> None:
+            loop = asyncio.get_running_loop()
+            loop_thread = threading.get_ident()
+
+            def history(task_id: str) -> None:
+                assert threading.get_ident() != loop_thread
+                assert org._runner_tasks
+                assert not db._conn.in_transaction
+                histories.append(task_id)
+
+            orch._update_task_history = history
+            if startup_wired:
+                await _attach_thread_queue_wiring(state, loop)
+            assert queue._queue.empty() and histories == []
+            await owner.run(state, org)  # Complete real RO validation, then the original replay.
+            assert owner.reason is None
+            assert queue._queue.qsize() == 1, 'validated retained return must wake its parked parent'
+            assert histories == ['carrier', 'source']
+            assert orch._main_loop is loop
+            assert not org._runner_tasks
+            await _attach_thread_queue_wiring(state, loop)
+            assert queue._queue.qsize() == 1  # Original pending-item deduplication still owns replay.
+            assert queue._queue.get_nowait()[:2] == ('scratch', 'parent')
+            assert not org._runner_tasks
+
+        asyncio.run(run())
     finally:
         db.close()
 
