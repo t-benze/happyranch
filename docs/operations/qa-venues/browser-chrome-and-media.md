@@ -2,7 +2,7 @@
 
 This B06 recipe qualifies venue startup for the [large-attachment contract](../../specs/2026-12-04-large-thread-attachments.md).
 It runs only the existing first `main` case, `download_names`, in Chrome and Firefox.
-It does not qualify playback, seeking, shipping composers/viewers, memory, slow links,
+It records decoder availability but does not qualify playback, seeking, shipping composers/viewers, memory, slow links,
 or the combined acceptance campaign. QA TASK-20894's Chrome receipts failed before
 cases at `DevToolsActivePort`; its twelve Firefox media-dependent rows lacked fixtures.
 
@@ -13,6 +13,11 @@ cases at `DevToolsActivePort`; its twelve Firefox media-dependent rows lacked fi
 - Linux x86_64 for the pinned encoder below, installed `google-chrome` on PATH,
   and the harness's existing Firefox paths:
   `/snap/firefox/current/usr/lib/firefox/{firefox,geckodriver}`. Neither browser is installed by this recipe.
+- The installed Firefox Snap's `usr/lib/x86_64-linux-gnu` FFmpeg libraries and
+  `/snap/mesa-2404/current/usr/lib/x86_64-linux-gnu` dependencies. The harness
+  supplies these directories to Firefox's `LD_LIBRARY_PATH`, as the Snap's
+  packaged launch environment does. No root, package install, replacement codec,
+  browser sandbox change or GMP download is needed.
 - At least 7 GB free task scratch, loopback listeners and normal browser sandbox
   support. No display, root, insecure-origin flag, or sandbox disablement is required.
 - The current task's `TMPDIR` must be its private task scratch. Profiles and all
@@ -34,6 +39,18 @@ Each browser also gets a new HOME and XDG config/cache/data paths beneath its
 task profile directory. Firefox explicitly saves octet-stream, plain-text and
 HTML downloads without a native file-handling prompt. These are venue settings;
 the synthetic daemon retains its separate HOME.
+
+The harness executes the Firefox Snap binary directly, rather than `/usr/bin/firefox`
+or `snap run`. Direct execution does not apply the Snap's packaged library path.
+On this host that previously left H.264/AAC unavailable, even though the Snap
+already shipped FFmpeg. Firefox now uses those installed libraries and records
+the resolved binary, driver, library path, exact `canPlayType`/`MediaSource`
+codec queries and the `about:support` equivalent codec table in `codecPreflight`.
+Every Firefox run, including smoke, fails before cases when H.264/AAC MP4 or
+VP8/Opus WebM support is missing. Preserve that receipt and repair the venue;
+do not drop the MP4 cases or change their codecs. The
+[Snap's launch configuration](https://github.com/canonical/firefox-snap/blob/stable/snapcraft.yaml)
+and installed `/snap/firefox/current/meta/snap.yaml` describe its library environment.
 
 The on-disk wait keeps its 30 s deadline and exact-size/checksum checks. It
 requires the latest browser download to be completed with the same filename as
@@ -60,12 +77,17 @@ filename stem as the label. All names below are case-sensitive.
 | `wav` / `long.wav` | Venue's own pure-Python PCM s16le stereo, 48 kHz, 5200 s | `media_wav`, paused seek/idle players |
 
 Do not supply a WAV file through MEDIA_DIR: the venue creates `wav` itself and
-does not import `.wav` files. The generator encodes two seconds of synthetic
-video/audio, then remuxes repeated real packets into large seekable files. No
+does not import `.wav` files. The generator encodes MP4/MP3 sources for two seconds,
+then remuxes repeated real packets into large seekable files. WebM encodes the
+full 1200 seconds continuously using the same seed 413, VP8/Opus codecs, frame
+rate and bitrate settings. Stream-copy looping the finalized two-second WebM
+repeats Opus end-discard padding inside the stream: Firefox 161 decodes the
+source but fails at about two seconds in the looped fixture, including from
+`file://` without product transport. The continuous encode removes that seam. No
 sparse padding or third-party media content is used. Each imported fixture must
 exceed 50,000,010 bytes and remain below 1 GB; `media_faults` already requests
 `bytes=50000000-50000009` of `clip`. MP4 atom order is checked independently of
-encoder flags. A manifest records exact commands, sizes, SHA-256s and encoder
+encoder flags. A manifest records encoding strategy, exact commands, sizes, SHA-256s and encoder
 version; generated fixture hashes are evidence for that generation, not a promise
 of identical bytes across encoder versions/platforms. Repeated content is not
 qualification of arbitrary long-form media.
@@ -149,6 +171,7 @@ media fixtures ready: fast, tail, clip, tone, tone-vbr
 chrome main media labels: fast,tail,clip,tone,wav
 chrome download_names: PASS
 chrome smoke exit 0
+firefox decoder preflight: PASS H.264/AAC, VP8/Opus
 firefox main media labels: fast,tail,clip,tone,wav
 firefox download_names: PASS
 firefox smoke exit 0
