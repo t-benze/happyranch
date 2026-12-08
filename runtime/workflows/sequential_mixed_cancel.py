@@ -133,7 +133,6 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     from runtime.workflows.sequential_cancel_owners import CancelOwners
     from runtime.workflows.sequential_cancel_selection import planning_scope
     from runtime.workflows.sequential_control import native_cancel_fence_uncommitted, validate_control_write
-    from runtime.workflows.sequential_definition import compile_generic_definition
 
     selected, runs, history = selection.tasks, selection.runs, selection.history
     live = {key: row for key, row in selected.items() if row['status'] not in _TERMINAL}
@@ -145,13 +144,15 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     _check(cascade or kinds[task_id] not in ('seq_source_waiting', 'seq_carrier') or set(live) == {task_id})
     fresh, controls = [], []
     with _sql_budget(conn, budget), planning_scope(conn, budget):
+        from runtime.infrastructure.task_pause_journal import enable_journal_sharing
+        selection.pins.check(conn, budget)
+        enable_journal_sharing(conn)
         budget.reserve(24 * (len(actor.encode('utf8')) + len(rationale.encode('utf8'))) + 512)
         for run_id in sorted(runs):
             run = runs[run_id]
-            pins = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))
+            pins = selection.pins.acquire(run['definition_id'])
             _check(len(pins) == 1)
-            budget.reserve(24 * len(pins[0]['definition_bytes']) + 512)
-            compiled = compile_generic_definition(pins[0]['definition_bytes'], source_digest=pins[0]['source_digest'])
+            compiled = selection.pins.compile(pins[0], multiplier=24)
             pending = False
             if run['active_visit_id'] is not None:
                 visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))

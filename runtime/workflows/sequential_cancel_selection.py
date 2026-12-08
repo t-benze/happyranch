@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from runtime.infrastructure.workflow_schema import _structure_cells
 from runtime.infrastructure.workflow_task_ownership import selected_binding_predicate, selected_owner
@@ -46,6 +47,53 @@ class CancelSelection:
     runs: dict[str, dict]
     history: MixedTaskHistory
     roots: dict[str, str]
+    pins: CancelPins
+
+
+@dataclass
+class CancelPins:
+    """Immutable definition acquisitions on one cancel's planning ledger."""
+
+    conn: sqlite3.Connection
+    budget: _ReadBudget
+    changes: int
+    identities: dict[str, tuple] = field(default_factory=dict)
+    definitions: dict[tuple, tuple[Mapping, ...]] = field(default_factory=dict)
+    compiled: dict[tuple, object] = field(default_factory=dict)
+
+    def check(self, conn: sqlite3.Connection, budget: _ReadBudget) -> None:
+        budget.check()
+        _check(conn is self.conn and budget is self.budget and conn.in_transaction
+            and conn.total_changes == self.changes
+            and conn.execute('PRAGMA query_only').fetchone()[0] == 1)
+
+    def acquire(self, identity: str) -> tuple[Mapping, ...]:
+        self.check(self.conn, self.budget)
+        self.budget.step()
+        if identity not in self.identities:
+            rows = _engine_rows(self.conn, 'workflow_seq_definitions', self.budget, 'id=?', (identity,))
+            if not rows:
+                return ()  # Keep the caller's original missing-pin refusal.
+            _check(len(rows) == 1 and rows[0]['id'] == identity)
+            self.budget.reserve(512 + 64 * len(rows[0]) + 2 * len(identity.encode('utf8')))
+            key = tuple(rows[0][column] for column in ('id', 'identity', 'version', 'definition_digest',
+                'source_digest', 'compiler_pin', 'validator_pin', 'interpreter_pin', 'capability_pin'))
+            self.identities[identity] = key
+            self.definitions[key] = (MappingProxyType(rows[0]),)
+        return self.definitions[self.identities[identity]]
+
+    def compile(self, row: Mapping, *, multiplier: int = 48) -> object:
+        from runtime.workflows.sequential_definition import compile_generic_definition
+
+        self.check(self.conn, self.budget)
+        self.budget.step()
+        key = self.identities.get(row['id'])
+        _check(key is not None and row == self.definitions[key][0])
+        if key not in self.compiled:
+            self.budget.reserve(512 + 32 * len(key))
+            self.budget.reserve(multiplier * len(row['definition_bytes']) + 512)
+            self.compiled[key] = compile_generic_definition(row['definition_bytes'], source_digest=row['source_digest'])
+        return self.compiled[key]
 
 
 @dataclass
@@ -325,6 +373,7 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
     # Keep its existing discriminator, including exact saved Start recognition;
     # removing the whole-family reader must not hide retained markers here.
     from runtime.infrastructure.workflow_coding_schema import _coding_metadata_candidate, _refuse_coding_metadata
+    pins = CancelPins(conn, budget, conn.total_changes)
     for key in selected:
         callbacks = _rows(conn, 'task_results', ('id', 'decision_json'),
             (('integer',), ('text', 'null')), budget, where='task_id=?', args=(key,))
@@ -334,15 +383,15 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
             source_runs = _engine_rows(conn, 'workflow_seq_runs', budget,
                 'source_task_id=? AND source_result_id=?', (key, result_id))
             data = {'workflow_seq_runs': source_runs}
-            for table, column in (('workflow_seq_definitions', 'definition_id'),
-                                  ('workflow_seq_settings', 'settings_id')):
-                data[table] = [row for identity in sorted({run[column] for run in source_runs})
-                    for row in _engine_rows(conn, table, budget, 'id=?', (identity,))]
+            data['workflow_seq_definitions'] = [row for identity in sorted({run['definition_id'] for run in source_runs})
+                for row in pins.acquire(identity)]
+            data['workflow_seq_settings'] = [row for identity in sorted({run['settings_id'] for run in source_runs})
+                for row in _engine_rows(conn, 'workflow_seq_settings', budget, 'id=?', (identity,))]
             data['workflow_seq_source_memberships'] = [row for run in source_runs
                 for row in _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run['id'],))]
             try:
                 _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget,
-                    result_id=result_id, sequential=data)
+                    result_id=result_id, sequential=data, compile_pin=pins.compile)
             except ValueError as exc:
                 # The discriminator retains its original unsupported error when
                 # recognition runs out of room. This cancel owner must expose
@@ -360,4 +409,4 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
     history = MixedTaskHistory(task_id, tuple(sorted(set(selected_roots.values()))), _TASK_COLUMNS,
         tuple(tuple(selected[key][column] for column in _TASK_COLUMNS) for key in sorted(selected)),
         tuple((key, *bindings[key]) for key in sorted(selected)), (), ())
-    return CancelSelection(selected, {key: runs[key] for key in selected_runs}, history, selected_roots)
+    return CancelSelection(selected, {key: runs[key] for key in selected_runs}, history, selected_roots, pins)
