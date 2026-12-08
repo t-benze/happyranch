@@ -97,7 +97,9 @@ and verifies working/staged binary patches, exact non-ignored untracked tar and
 receipt under task output (combined cap 50,000,000 bytes), then restores only
 tracked paths covered by those patches (literal pathspecs; no restore for an
 empty set). Unchanged tracked files retain their original snapshot guard even
-with stale index stat metadata. It cleans without `-x`, confirms clean status
+with stale index stat metadata. The clean-content check refreshes the index
+stat cache before recording the own index-write baseline. It cleans without
+`-x`, confirms clean status
 and uses plain non-force worktree removal. Save/verification/cap failures keep
 the tree with a named reason; submodules/nested repos remain protected. All existing native/ownership/
 registration/containment gates remain; no branch deletion or agent fallback is

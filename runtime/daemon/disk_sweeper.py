@@ -2328,6 +2328,9 @@ def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, re
             if archive['modified']:
                 git(path, deadline, 'restore', '--source=HEAD', '--staged', '--worktree', '--',
                     *(':(literal)' + name for name in archive['modified']))
+            # This clean-content check may refresh stale index stat entries even
+            # with optional locks off. Include that own write in the baseline.
+            git(path, deadline, 'diff', '--quiet', 'HEAD', '--')
             _owned_index(candidate, deadline, topology, retained)
             _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=False)
             git(path, deadline, 'clean', '-fd')

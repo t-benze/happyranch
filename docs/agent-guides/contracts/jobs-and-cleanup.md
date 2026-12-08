@@ -526,7 +526,9 @@ verified working/staged patches, untracked tar and receipt within the combined
 50,000,000-byte cap, then restore only the patches' tracked paths using literal
 pathspecs (skipped for an empty set), clean without `-x` and non-force worktree
 removal. Unchanged tracked files are not rewritten for stale index stat metadata;
-their original snapshot guard still rejects later unsaved changes.
+their original snapshot guard still rejects later unsaved changes. The own
+index-write baseline includes the clean-content check's stat-cache refresh;
+subsequent index changes still refuse cleanup.
 The 03:00 schedule, 1800-second budget and completeness definition stay unchanged;
 unreached late candidates still veto a complete night.
 THR307seq85/88 includes superseded for BOTH owner/root

@@ -116,6 +116,8 @@ Restore receives only the union of tracked paths covered by the verified working
 and staged patches, each as a literal Git pathspec; it is skipped when that set
 is empty. An unchanged tracked file with stale index stat-cache metadata is not
 rewritten. Its original snapshot guard still rejects any later unsaved change.
+The clean-content check runs before rebaselining the own index write, so its
+stat-cache refresh is included; subsequent index changes still refuse cleanup.
 
 There is no `-x`, force, branch deletion or dirty-path permission retry. Between
 these commands it refreshes ownership, registration, archive hashes, clean
