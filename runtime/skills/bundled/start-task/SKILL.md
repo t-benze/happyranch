@@ -126,12 +126,20 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    If the task produces a standalone document (report, plan, analysis), write its files under `output/<task_id>/` in your workspace root — **not** inside any repo or worktree. Capture the relative path (e.g. `output/TASK-001`) and include it as `output_dir` in your completion payload so future sessions can retrieve it via `happyranch recall --org {ORG_SLUG} <task_id>`.
 
    **Task output hygiene (Founder THR-326 seq13 and seq35/seq39).** These are
-   agent obligations, not daemon auto-expiry:
+   agent obligations. The independent nightly sweeper has only the reserved
+   leftover scope below, not general evidence auto-expiry:
 
    - Gzip any file over 1 MB at write time in `output/` (e.g. `.json.gz`, `.log.gz`).
    - Keep scratch trees, caches, `node_modules`, `.venv`, build directories,
      checked-out repos, DB copies/WAL and VM/disk images out of `output/`;
      use runtime task-tmp or the task worktree.
+   - Founder THR-307 seq461 adds nightly removal of reserved output leftovers
+     only after both the writing task and structural root ended at least
+     14 days ago, with no active lineage job. Its exact name list, mixed-evidence
+     keep guard, DB/WAL/provenance protection and append-only `PRUNED.txt` receipt
+     are owned by the [sweeper contract](../../../../docs/specs/2026-10-15-nightly-disk-sweeper.md#output-leftovers-thr-307-seq461-item-1).
+     It never removes a whole output folder or compresses output. Delivery
+     grants no agent live-cleanup or operator manual-backlog authority.
    - Retain command stdout/stderr as head/tail excerpts totaling at most 256 KB,
      plus each full stream's total byte count and SHA-256 digest.
    - The soft cap is 50 MB stored per task output directory. Before completion,

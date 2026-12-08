@@ -1,5 +1,52 @@
 # Current THR307 nightly disk sweeper contract
 
+## Output leftovers (THR-307 seq461, item 1)
+
+After scratch and worktree processing in **every admitted org**, the `output`
+phase discovers literal `<workspace>/output/TASK-<digits>/` descendants. The
+existing ownership/root/unfinished-job evaluator is reused, with an additional
+timezone-aware `completed_at` floor: both task and structural root ended at
+least 14 days ago. Missing end times retain. Existing native writer/hold,
+one-hour payload age, fresh ownership and no-follow filesystem gates remain.
+No live deletion or operator manual-backlog invocation is authorized by delivery.
+
+Only directories named `node_modules`, `.venv`, `venv`, `go-mod`, `__pycache__`,
+`.pytest_cache`, `pytest-of-*`, `build`, `*-verification-tmp*`, and regular files
+`*.qcow2` qualify. The list is founder-reserved. Whole task output folders never
+qualify. Nothing is compressed. Matched symlinks are retained as `output_symlink`
+and are never traversed. Every traversed component and snapshot stays on the
+output root's device and outside mountpoints, including same-device bind mounts.
+
+A mixed `build`, `pytest-of-*` or `*-verification-tmp*` container is retained as
+`output_keep_class` if it contains reports, diffs/patches, receipts/manifests,
+JSON/JSONL, logs, Markdown/text, database files, gzip, images or PDFs outside
+nested pure caches (the six literal cache names above). Only nested pure-cache
+directories can then be removed; other matched names inside that container stay.
+DB/SQLite copies, WAL/SHM and provenance-named entries anywhere in a removable
+directory retain it as `output_protected_evidence`, including inside pure caches.
+This conservative interpretation never treats an evidence copy as disposable.
+
+Each confirmed removal appends date, attributable allocated bytes and the quoted
+relative path to owner-writable `PRUNED.txt` in that task output folder. Earlier
+lines are preserved. Publication failure leaves a partial/unknown effect rather
+than a successful removal claim. Dry-run creates neither receipts nor archives
+and makes no candidate mutation. Phase byte totals and per-phase retained reasons
+travel in the existing night JSON and org audit shape.
+
+The 03:00 schedule, 1800-second global deadline and `thr307-review3-coverage`
+definition are unchanged. Late discovery is part of inventory: unfinished
+discovery is unknown; each discovered but unreached new candidate contributes
+one to `known_unreached_count` and prevents a complete night. Unknown total
+coverage still reports `unreached:null`. Inspected located keeps can complete
+coverage under the existing classification table; no new-phase exemption exists.
+The cost of these phases cannot leave an old-phase candidate in a later org
+unreached, because the worker completes the old phases across orgs first.
+
+Disposable driver C75–C77 exercise reserved names, mixed evidence, append-only
+receipts, task/root ages, active jobs, preview, links, injected device boundaries
+and interrupted late discovery. Use the existing command with task-owned TMPDIR:
+`.venv/bin/python -B scripts/verify_disk_sweeper.py --cases 75 76 77`.
+
 ## Temporary storage guidance and read-only visibility (THR-307 seq430)
 
 The permanent fix corrects literal payload guidance, not task launchers:
@@ -150,7 +197,7 @@ metadata refuses execution. This file contains no candidate cursor or rotation.
 
 One scheduled **1800-second monotonic deadline for the entire batch** includes source
 identification, org/candidate discovery, all scans, Git and both deletion phases.
-It is never reset per org, candidate or retry. Candidates are phase1 then phase2,
+It is never reset per org, candidate or retry. Existing candidates are phase1 then phase2,
 oldest root mtime first within each phase, with literal absolute path as stable
 tie-break. This ordering is not an age admission test. There is no count cap or
 saved position. Discovery itself can exhaust the budget; unfinished discovery,
@@ -654,8 +701,9 @@ Devices and unknown special types still retain. Both admission
 scans and mutation explicitly select the scratch policy; shared defaults, Git
 metadata census and every worktree scan/revalidation/repair/remove stay strict
 about special-object types.
-Internal symlinks remain link-only, with outside targets untouched. `output/`, caches,
-`.happyranch/scratch` and any other target are outside candidate discovery.
+Internal symlinks remain link-only, with outside targets untouched. Output
+leftovers have only the separate late-phase scope above; `.happyranch/scratch`
+and other unlisted targets remain outside candidate discovery.
 
 An admitted scratch operation repairs its contained directory permissions and
 uses fd-relative unlink/rmdir for that exact root. It never invokes generic rm.
@@ -1413,7 +1461,8 @@ sweeping may remove task scratch and eligible worktrees after the owner task and
 structural root end. Agents stop and reap task-owned processes before successful
 completion, settle owned jobs and do not depend on those folders afterward. A
 genuine authorized native job wait uses existing blocked/wait callbacks, never
-fake completion. Durable output stays excluded. This adds no agent deletion
+fake completion. Durable output stays protected; only the reserved late-phase
+leftover names above qualify. This adds no agent deletion
 authority or end-of-task deletion hook and changes no legacy/root-terminal process
 gates, flags or seven nightly agent sessions. Missing mount/process-root execution
 remains SKIPPED/UNEXECUTED under seq62; the old process-retention assertion is

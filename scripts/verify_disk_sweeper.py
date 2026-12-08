@@ -65,7 +65,7 @@ class Fixture:
         ''')
 
     def task(self, name, status='completed', parent=None):
-        self.db.execute('INSERT INTO tasks VALUES(?,?,?,?)', (name, parent, status, 'maker'))
+        self.db.execute('INSERT INTO tasks(id,parent_task_id,status,assigned_agent) VALUES(?,?,?,?)', (name, parent, status, 'maker'))
         self.db.execute('INSERT INTO audit_log(task_id,action,payload) VALUES(?,?,?)', (name,'session_start',json.dumps({'workspace':str(self.workspace)})))
         self.db.commit()
 
@@ -8119,12 +8119,123 @@ def c74():
     return out
 
 
+def output_fixture(f: Fixture, task: str = 'TASK-1', age: int = 15) -> Path:
+    f.task(task)
+    if 'completed_at' not in {r[1] for r in f.db.execute('PRAGMA table_info(tasks)')}:
+        f.db.execute('ALTER TABLE tasks ADD COLUMN completed_at TEXT')
+    from datetime import datetime, timezone
+    ended = datetime.fromtimestamp(NOW - age * 86400, timezone.utc).isoformat()
+    f.db.execute('UPDATE tasks SET completed_at=? WHERE id=?', (ended, task))
+    f.db.commit()
+    root = f.workspace / 'output' / task
+    root.mkdir(parents=True)
+    return root
+
+
+def c75() -> dict:
+    """Reserved names, mixed evidence, nested caches and append-only receipts."""
+    with fixture() as f:
+        root = output_fixture(f)
+        (root / 'node_modules').mkdir(); (root / 'node_modules/blob').write_bytes(b'x' * 8192)
+        (root / 'image.qcow2').write_bytes(b'x' * 8192)
+        mixed = root / 'evidence/build'; mixed.mkdir(parents=True)
+        (mixed / 'report.json').write_text('{"keep":true}')
+        (mixed / 'node_modules').mkdir(); (mixed / 'node_modules/blob').write_bytes(b'x' * 8192)
+        (mixed / 'nested.qcow2').write_bytes(b'keep')
+        protected = root / '.venv'; protected.mkdir(); (protected / 'copy.sqlite-wal').write_bytes(b'keep')
+        for name in ('dist', '.next', 'target', '.cache', 'go-cache', 'pytest-assigned'):
+            (root / name).mkdir(); (root / name / 'keep').write_text('keep')
+        (root / 'PRUNED.txt').write_text('prior night\n')
+        report = f.sweep()
+        assert not (root / 'node_modules').exists() and not (root / 'image.qcow2').exists(), report
+        assert not (mixed / 'node_modules').exists(), report
+        retained(report, mixed, 'output_keep_class'); retained(report, protected, 'output_protected_evidence')
+        assert (mixed / 'report.json').read_text() == '{"keep":true}' and (mixed / 'nested.qcow2').read_bytes() == b'keep'
+        receipt = (root / 'PRUNED.txt').read_text()
+        assert receipt.startswith('prior night\n') and len(receipt.splitlines()) == 4, receipt
+        assert 'evidence/build/node_modules' in receipt and 'image.qcow2' in receipt
+        (root / '__pycache__').mkdir(); (root / '__pycache__/blob').write_text('cache')
+        again = f.sweep()
+        assert (root / 'PRUNED.txt').read_text().startswith(receipt) and len((root / 'PRUNED.txt').read_text().splitlines()) == 5
+        assert all((root / name / 'keep').read_text() == 'keep' for name in ('dist', '.next', 'target', '.cache', 'go-cache', 'pytest-assigned'))
+        assert report['phases']['output']['removed_attributable_bytes'] > 0
+        assert report['phases']['output']['retained_reasons']['output_keep_class'] == 1
+        assert report['coverage']['complete'] and again['coverage']['complete'], (report, again)
+        return dict(removed=3, receipt_appended=True, guarded_evidence=True, reserved_names_only=True)
+
+
+def c76() -> list[dict]:
+    out = []
+    for variant in ('dry_run', '13_days', 'root_13_days', 'active_job'):
+        with fixture() as f:
+            root = output_fixture(f, age=13 if variant == '13_days' else 15)
+            path = root / 'node_modules'; path.mkdir(); (path / 'blob').write_text('cache')
+            if variant in ('root_13_days', 'active_job'):
+                f.task('TASK-2')
+                from datetime import datetime, timezone
+                ended = datetime.fromtimestamp(NOW - (13 if variant == 'root_13_days' else 15) * 86400, timezone.utc).isoformat()
+                f.db.execute('UPDATE tasks SET completed_at=? WHERE id=?', (ended, 'TASK-2'))
+                f.db.execute("UPDATE tasks SET parent_task_id='TASK-2' WHERE id='TASK-1'")
+                if variant == 'active_job': f.db.execute("INSERT INTO jobs VALUES('TASK-2','running')")
+                f.db.commit()
+            before = outside_state(path / 'blob')
+            report = f.sweep(mode='dry_run' if variant == 'dry_run' else 'on')
+            assert path.is_dir() and not (root / 'PRUNED.txt').exists() and outside_state(path / 'blob') == before, report
+            assert any(c['path'] == str(path) and c['state'] == ('eligible' if variant == 'dry_run' else 'retained') for c in report['candidates']), report
+            if variant != 'dry_run': retained(report, path, 'active_job' if variant == 'active_job' else 'output_task_or_root_under_14_days')
+            out.append(dict(variant=variant, unchanged=True))
+    return out
+
+
+def c77() -> list[dict]:
+    from runtime.daemon import _disk_sweep_output as output
+    out = []
+    for variant in ('symlink', 'ancestor_symlink', 'other_fs', 'deadline'):
+        with fixture() as f:
+            root = output_fixture(f)
+            outside = f.base / 'outside'; outside.mkdir(); (outside / 'sentinel').write_text('keep')
+            path = root / 'node_modules'
+            if variant == 'symlink': path.symlink_to(outside, target_is_directory=True)
+            elif variant == 'ancestor_symlink':
+                (root / 'alias').symlink_to(outside, target_is_directory=True)
+                path = root / 'alias/node_modules'; (outside / 'node_modules').mkdir()
+            else:
+                path.mkdir(); (path / 'blob').write_text('keep')
+            original_stat = os.stat
+            def stat_observation(name, *args, **kwargs):
+                value = original_stat(name, *args, **kwargs)
+                if variant == 'other_fs' and name == 'node_modules' and kwargs.get('dir_fd') is not None:
+                    values = {key: getattr(value, key) for key in dir(value) if key.startswith('st_')}
+                    values['st_dev'] += 1
+                    return SimpleNamespace(**values)
+                return value
+            def expired(*args, **kwargs):
+                yield dict(path=str(path), output_root=str(root), output_identity=fs.identity(root.stat()), task_id=root.name, oldest=0)
+                raise ds.Expired('injected output discovery deadline')
+            with patch.object(output.os, 'stat', stat_observation), (patch.object(output, 'matches', expired) if variant == 'deadline' else ExitStack()):
+                report = {}
+                try:
+                    ds.sweep_org(f.org, time.monotonic() + 12, mode='on', now=NOW, result=report)
+                except ds.Expired:
+                    assert variant == 'deadline'
+            assert (outside / 'sentinel').read_text() == 'keep' and (path.exists() or path.is_symlink()), report
+            assert not (root / 'PRUNED.txt').exists(), report
+            if variant == 'symlink':
+                assert any(c.get('reason') == 'output_symlink' for c in report['candidates']), report
+            elif variant == 'other_fs':
+                assert any('filesystem_boundary' in c['reason'] for c in report['discovery_scopes']), report
+            elif variant == 'deadline':
+                assert report['known_unreached_count'] == 1 and report['coverage']['unreached'] is None and not report['coverage']['complete'], report
+            out.append(dict(variant=variant, preserved=True, complete=report['coverage']['complete']))
+    return out
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     selection=parser.add_mutually_exclusive_group()
     selection.add_argument('--corrections-only', action='store_true', help='THR307seq117/134: C1-C7, S1-S5 (8-12) and per-org settlement (13); no historical/isolation cases')
     selection.add_argument('--correction-cases', type=int, nargs='+', choices=range(1, 14), help='select finite cases within the corrections lane')
-    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,75))
+    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,78))
     selection.add_argument('--candidate-benchmark', action='store_true')
     parser.add_argument('--candidate-baseline', help='run selected cases against exact production commit')
     parser.add_argument('--benchmark-baseline', default='53391d91b0812a2ef6bd2e7126ea87c9d6991e7d')
@@ -8182,7 +8293,8 @@ if __name__=='__main__':
             purposes += ('Registered linked worktrees in scratch and located coverage', 'Uncertain scratch gitfiles fail closed', 'Seq194 non-worktree scratch remains disposable')
             purposes += ('Read-only temp inventory and public JSON', 'Temp inventory bounds and failure isolation')
             purposes += ('Root socket ownership A01-A07', 'Socket leaf safety A08-A11/A16', 'Endpoint table A12-A14', 'Fresh socket admission A17-A18', 'Proven own Git movement B01-B06', 'Uncertainty precedence B07-B12', 'Production-sized socket owners A19', 'Socket boundaries A20-A23')
-            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74),purposes),1):
+            purposes += ('Output reserved names, evidence and append-only receipts', 'Output age/root/job gates and nonmutating preview', 'Output link/device/deadline safety')
+            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74,c75,c76,c77),purposes),1):
                 if args.cases is None or number in args.cases:
                     if number in (3, 4):
                         RESULTS.append(dict(case=number, purpose=purpose, result='SUPERSEDED', reason='THR307 seq117 removed OS-process eligibility; historical source not executed'))

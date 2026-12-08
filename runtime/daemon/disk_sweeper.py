@@ -7,7 +7,7 @@ Python thread would not stop deletion. Standalone manual entry is DRY RUN ONLY:
     python -m runtime.daemon.disk_sweeper --dry-run --runtime-root /absolute/runtime
 Scheduled deletion applies to every admitted org (THR307 seq134); obsolete org
 disk_sweep input is ignored. Explicit manual dry run remains nonmutating. No
-legacy cleanup code/flags are invoked. Output is never a candidate. See the
+legacy cleanup code/flags are invoked. Only reserved output leftovers qualify. See the
 maintained THR307 spec for filesystem observation scope and nonpreemptible kernel-I/O limitations.
 """
 from __future__ import annotations
@@ -207,6 +207,8 @@ _PRESERVATION_REASONS = {
     'task_or_root_not_terminal', 'active_job', 'dirty_or_untracked', 'unique_head_commit',
     'changed_within_hour', 'unknown_external_hardlinks', 'filesystem_boundary',
     'possible_nested_worktree', 'linked_descendant', 'git_unregistered_locked_or_prunable',
+    'output_task_or_root_under_14_days', 'output_symlink', 'output_keep_class',
+    'output_protected_evidence',
 }
 _ORG_REASONS = {
     'unknown_job_status', 'team_move_cleanup_owner_unavailable', 'team_move_native_held',
@@ -1472,7 +1474,8 @@ class Evidence:
             if owner in seen:
                 raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
             if owner not in tasks:
-                row = conn.execute('SELECT id,parent_task_id,status,assigned_agent FROM tasks WHERE id=?', (owner,)).fetchone()
+                columns = 'id,parent_task_id,status,assigned_agent' + (',completed_at' if records.get('ended_age') else '')
+                row = conn.execute(f'SELECT {columns} FROM tasks WHERE id=?', (owner,)).fetchone()
                 if row is None:
                     raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
                 tasks[owner] = dict(row)
@@ -1511,6 +1514,15 @@ class Evidence:
         for row in (owner, tasks[root]):
             if row['status'] not in TERMINAL:
                 raise Retain('task_or_root_not_terminal:' + str(row['status']))
+            if records.get('ended_age'):
+                try:
+                    ended = datetime.fromisoformat(row['completed_at'])
+                    if ended.tzinfo is None:
+                        raise ValueError('missing timezone')
+                except (TypeError, ValueError) as exc:
+                    raise Retain('unknown_task_end_time') from exc
+                if ended.timestamp() > records['ended_age']:
+                    raise Retain('output_task_or_root_under_14_days')
         # Actual recorded workspace evidence, not TASK-like basename alone.
         observed = []
         for row in conn.execute("SELECT payload FROM audit_log WHERE task_id=? AND action='session_start'", (task_id,)):
@@ -1601,9 +1613,9 @@ class Evidence:
             self._socket_ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, {}, candidate)
 
     @observed('ownership')
-    def ownership(self, path: Path, workspace: Path, task_id: str) -> None:
+    def ownership(self, path: Path, workspace: Path, task_id: str, *, ended_before: float | None = None) -> None:
         with self._connection() as conn:
-            self._ownership(conn, workspace, task_id, {})
+            self._ownership(conn, workspace, task_id, {} if ended_before is None else dict(ended_age=ended_before))
 
     @observed('ownership')
     def inventory(self, candidates: list[dict]) -> dict[str, Exception]:
@@ -2132,6 +2144,8 @@ def _summarize_org(result: dict) -> None:
     result['known_eligible_leftovers'] = [c['path'] for c in candidates if c.get('state') == 'eligible']
     for phase, values in result.get('phases', {}).items():
         values['attribution_unknown'] = any(c.get('state') in ('mutation_in_flight', 'partial_or_unknown') for c in candidates if c['phase'] == phase)
+        values['retained_reasons'] = dict(Counter(c.get('reason', 'unknown').split(':', 1)[0]
+            for c in candidates if c['phase'] == phase and c.get('state') in ('retained', 'partial_or_unknown')))
     result['known_candidate_count'] = len(candidates)
     result['known_unreached_count'] = sum(c.get('state') == 'unreached' for c in candidates)
     # A known subset count must never stand in for an uncertain total.
@@ -2145,11 +2159,102 @@ def _summarize_org(result: dict) -> None:
     }
 
 
+def _admit_output(candidate: dict, evidence: Evidence, deadline: float, now: float | None) -> dict:
+    from runtime.daemon._disk_sweep_output import output_snapshot
+    path, workspace, root = (Path(candidate[key]) for key in ('path', 'workspace', 'output_root'))
+    cutoff = (time.time() if now is None else now) - 14 * 86400
+    evidence.ownership(path, workspace, candidate['task_id'], ended_before=cutoff)
+    tree = output_snapshot(path, root, candidate['output_identity'], deadline)
+    _payload_age(tree, deadline, (time.time() if now is None else now) - 3600, None)
+    evidence.ownership(path, workspace, candidate['task_id'], ended_before=cutoff)
+    return tree
+
+
+def _sweep_output(org: Path, evidence: Evidence, deadline: float, result: dict, checkpoint: Callable,
+                  now: float | None, measured: set, removed: set) -> None:
+    """Late discovery/effects cannot consume the old phases' candidate budget."""
+    from runtime.daemon._disk_sweep_output import matches, pruned
+    result['inventory_window'].pop('finished_at', None)
+    result['discovery'] = 'unknown'
+    workspaces = org / 'workspaces'
+    with _discovery_scope(workspaces, result, deadline, checkpoint):
+        with directory(workspaces, deadline) as fd:
+            owners = names(fd, deadline)
+        for owner in owners:
+            workspace = workspaces / owner
+            output = workspace / 'output'
+            with _discovery_scope(output, result, deadline, checkpoint, missing_ok=True):
+                with directory(output, deadline) as fd:
+                    tasks = names(fd, deadline)
+                for task in tasks:
+                    if not TASK.fullmatch(task):
+                        continue
+                    root = output / task
+                    with _discovery_scope(root, result, deadline, checkpoint):
+                        for item in matches(root, deadline):
+                            item.update(phase='output', workspace=str(workspace), state='unreached')
+                            result['candidates'].append(item)
+    result['inventory_window']['finished_at'] = datetime.now().astimezone().isoformat()
+    result['discovery'] = 'partial' if result['discovery_scopes'] else 'complete'
+    phase = result['phases']['output']
+    for candidate in (c for c in result['candidates'] if c['phase'] == 'output'):
+        check(deadline)
+        candidate['state'] = 'inspecting'
+        observe('item', 'start', candidate=candidate)
+        checkpoint()
+        mutation_started = False
+        uncertain = set()
+        try:
+            if result.get('org_hold'):
+                raise Retain(result['org_hold'])
+            # A discovery keep is never promoted after the container changes.
+            if candidate.get('discovery_keep'):
+                raise Retain(candidate['discovery_keep'])
+            tree = _admit_output(candidate, evidence, deadline, now)
+            amount, _ = allocated(tree, measured)
+            phase['measured_allocated_bytes'] += amount
+            candidate.update(state='eligible', allocated_bytes=amount)
+            checkpoint()
+            if result['mode'] != 'on':
+                continue
+            candidate['state'] = 'mutation_in_flight'
+            checkpoint()
+            fresh = _admit_output(candidate, evidence, deadline, now)
+            if not trees_equal(tree, fresh, deadline, payload=True, uncertain=uncertain):
+                raise Retain('tree_changed_before_mutation')
+            evidence.ownership(Path(candidate['path']), Path(candidate['workspace']), candidate['task_id'],
+                               ended_before=(time.time() if now is None else now) - 14 * 86400)
+            mutation_started = True
+            mutate(Path(candidate['path']), fresh, deadline, remove=True, uncertain=uncertain)
+            with directory(Path(candidate['path']).parent, deadline) as fd:
+                try:
+                    os.stat(Path(candidate['path']).name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise Retain('root_remains_after_remove')
+            _, amount = allocated(fresh, removed, credit=True, excluded=uncertain)
+            pruned(Path(candidate['output_root']), candidate['output_identity'],
+                   str(Path(candidate['path']).relative_to(candidate['output_root'])), amount, deadline)
+            phase['removed_attributable_bytes'] += amount
+            candidate.update(state='removed', removed_attributable_bytes=amount)
+        except Expired:
+            raise
+        except Exception as exc:
+            classification = _classification(str(exc), getattr(exc, 'finding', None))
+            if classification['hold'] == 'org':
+                result['org_hold'] = str(exc)
+            candidate.update(state='partial_or_unknown' if mutation_started else 'retained', reason=str(exc) or type(exc).__name__)
+        finally:
+            observe('item', 'finish', candidate=candidate)
+            checkpoint()
+
+
 @_measure_org
-def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None, now: float | None = None, result: dict | None = None, measurement_seen: set | None = None, removal_seen: set | None = None, writer_id: str | None = None) -> dict:
+def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None, now: float | None = None, result: dict | None = None, measurement_seen: set | None = None, removal_seen: set | None = None, writer_id: str | None = None, deferred: list | None = None) -> dict:
     result = result if result is not None else {}
     result.update(org=org.name, mode=mode, outcome='incomplete', discovery='unknown', candidates=[], unreached=None,
-                  phases={p: dict(measured_allocated_bytes=0, removed_attributable_bytes=0, attribution_unknown=False) for p in ('scratch', 'worktree')})
+                  phases={p: dict(measured_allocated_bytes=0, removed_attributable_bytes=0, attribution_unknown=False) for p in ('scratch', 'worktree', 'output')})
     retained = {}
     def report_checkpoint() -> None:
         observe('org_checkpoint')
@@ -2325,6 +2430,30 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
             finally:
                 observe('item', 'finish', candidate=candidate)
             report_checkpoint()
+        observer = _observer.get()
+        def leftovers() -> None:
+            token = _observer.set(observer)
+            result.pop('stop_cause', None)
+            try:
+                _sweep_output(org, evidence, deadline, result, report_checkpoint, now, measured_inodes, removed_inodes)
+                result['outcome'] = ('error' if any(c['state'] == 'partial_or_unknown' for c in candidates)
+                    else 'complete' if _coverage(result)['complete'] else 'incomplete')
+            except Expired as exc:
+                result.update(outcome='incomplete', error=str(exc), stop_cause=_stop_cause(exc))
+                raise
+            except Exception as exc:
+                result.update(outcome='error', error=str(exc) or type(exc).__name__, stop_cause='error')
+            finally:
+                result.setdefault('stop_cause', 'finished')
+                report_checkpoint()
+                _observer.reset(token)
+        if deferred is None:
+            leftovers()
+        else:
+            # Every org's old candidates precede any new-phase discovery/effect.
+            result['discovery'] = 'unknown'
+            result['inventory_window'].pop('finished_at', None)
+            deferred.append((result, leftovers))
         result['outcome'] = ('error' if any(c['state'] == 'partial_or_unknown' for c in candidates)
                              else 'complete' if _coverage(result)['complete'] else 'incomplete')
         # Review decision 2 removes empty-scope repository-wide prune entirely.
@@ -2365,10 +2494,11 @@ def sweep(roots: list[str], deadline: float, summary: Path, *, dry_run: bool, sc
         report.update(trigger='manual_backlog', scheduled_date=None, budget_seconds=MANUAL_BACKLOG_BUDGET_SECONDS)
     pending_checkpoints = 0
     initialized_org = None
+    current_org = None
     def checkpoint(*, force: bool = False) -> None:
         nonlocal pending_checkpoints, initialized_org
         pending_checkpoints += 1
-        current = report['orgs'][-1] if report['orgs'] else {}
+        current = current_org if current_org is not None else report['orgs'][-1] if report['orgs'] else {}
         # Nonmutating progress may lag by a bounded batch. The last published
         # run stays incomplete; it cannot claim unpublished keeps or effects.
         # Always persist mutation intent BEFORE the final fresh admission, and
@@ -2397,9 +2527,11 @@ def sweep(roots: list[str], deadline: float, summary: Path, *, dry_run: bool, sc
     report['selected_org_roots'] = roots.copy()
     checkpoint(force=True)
     try:
+        deferred = []
         for root in sorted(roots):
             check(deadline)
             item = dict(org=Path(root).name, outcome='incomplete')
+            current_org = item
             report['orgs'].append(item)
             report['unreached_orgs'].remove(root)
             checkpoint(force=True)
@@ -2411,11 +2543,15 @@ def sweep(roots: list[str], deadline: float, summary: Path, *, dry_run: bool, sc
                 # unrelated validation. Only explicit preview suppresses writes.
                 mode = 'dry_run' if dry_run else 'on'
                 sweep_org(Path(root), deadline, mode=mode, checkpoint=checkpoint, result=item, measurement_seen=measurement_seen, removal_seen=removal_seen,
-                          writer_id=(native_writers or {}).get(root))
+                          writer_id=(native_writers or {}).get(root), deferred=deferred)
             except Expired:
                 raise
             except Exception as exc:
                 item.update(outcome='error', error=str(exc) or type(exc).__name__, stop_cause='error')
+            checkpoint(force=True)
+        for current_org, leftovers in deferred:
+            check(deadline)
+            leftovers()
             checkpoint(force=True)
         report['outcome'] = 'complete' if all(o['outcome'] == 'complete' for o in report['orgs']) else 'incomplete'
         report['stop_cause'] = 'error' if any(o.get('error') or o.get('outcome') == 'error' for o in report['orgs']) else 'finished'
@@ -2772,7 +2908,7 @@ def _revision() -> str:
             canonical(value) if isinstance(value, CodeType) else value for value in code.co_consts))
 
     digest = hashlib.sha256()
-    for name in ('runtime.daemon.disk_sweeper', 'runtime.daemon._disk_sweep_fs',
+    for name in ('runtime.daemon.disk_sweeper', 'runtime.daemon._disk_sweep_fs', 'runtime.daemon._disk_sweep_output',
                  'runtime.daemon.app', 'runtime.orchestrator.org_config'):
         spec = importlib.util.find_spec(name)
         loader = spec.loader if spec is not None else None

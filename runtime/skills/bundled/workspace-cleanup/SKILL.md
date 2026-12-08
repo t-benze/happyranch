@@ -75,6 +75,15 @@ Its native writer/hold, ownership, age, mount/link and durable-output protection
 remain its own. It does not replace this skill's marker, ordinal, host-job,
 peer/history or preservation gates and grants no manual fallback or live authority.
 
+Founder THR-307 seq461 adds a separate late nightly `output` phase for only
+reserved leftover names after task AND root ended at least 14 days ago and no
+lineage job is active. It preserves mixed evidence, DB/WAL and provenance,
+never follows symlinks or crosses filesystem boundaries, never removes whole
+output folders or compresses them, and appends removals to `PRUNED.txt`.
+See the linked sweeper contract for the founder-reserved name list and gates.
+This skill's own-workspace scope still excludes `output/`; it grants no manual
+fallback to that daemon phase.
+
 ## Retained preparation and admission
 
 Shared Pause, native identity, retry budgets and cleanup ownership remain
