@@ -209,6 +209,50 @@ def observe(root: Path) -> None:
                 emit(root, "upload_body_leaving", operation_id=operation_id)
     ThreadFileUploads.admit_body = body_admitted
 
+    # Content-free diagnosis of capacity refusals in this private venue. Keep
+    # the original exception and observe the cursor while its caller holds the
+    # DB lock; a later census can miss an incomplete inventory slice entirely.
+    from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity, UploadError
+    begin_context = threading.local()
+    totals = ThreadFileCapacity._idle_totals
+    def idle_totals(capacity, conn, writers):
+        try:
+            return totals(capacity, conn, writers)
+        except UploadError:
+            facts = {}
+            try:
+                row = conn.execute("SELECT complete,cursor_json FROM thread_file_usage_v1 "
+                                   "WHERE usage_id='@inventory'").fetchone()
+                if row is not None:
+                    cursor = json.loads(row[1])
+                    facts = dict(complete=bool(row[0]), phase=cursor.get("phase"),
+                                 epoch=cursor.get("epoch"), writers_match=cursor.get("writers") == writers)
+            except Exception as exc:
+                facts = dict(observation_error=type(exc).__name__)
+            begin_context.usage_refusal = facts
+            emit(root, "upload_usage_refused", operation_id=getattr(begin_context, "operation_id", None), **facts)
+            raise
+    ThreadFileCapacity._idle_totals = idle_totals
+    preflight = ThreadFileCapacity.preflight
+    def before_allocation(capacity, *args, **kwargs):
+        try:
+            return preflight(capacity, *args, **kwargs)
+        except UploadError as exc:
+            emit(root, "upload_begin_preflight_refused", operation_id=getattr(begin_context, "operation_id", None),
+                 code=str(exc.code), usage=getattr(begin_context, "usage_refusal", None))
+            raise
+    ThreadFileCapacity.preflight = before_allocation
+    begin = ThreadFileUploads.begin
+    def begin_observed(service, operation_id, *args, **kwargs):
+        begin_context.operation_id = operation_id
+        begin_context.usage_refusal = None
+        try:
+            return begin(service, operation_id, *args, **kwargs)
+        finally:
+            begin_context.operation_id = None
+            begin_context.usage_refusal = None
+    ThreadFileUploads.begin = begin_observed
+
 
 def serve(root: Path) -> int:
     isolated_imports(root)
