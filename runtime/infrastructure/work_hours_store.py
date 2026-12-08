@@ -195,12 +195,13 @@ class WorkHoursStore:
         """
         with self._lock:
             changed = 0
-            for record in [self._row_to_model(r) for r in self._conn.execute("SELECT * FROM work_hours WHERE status='running'")]:
-                admission = native_owner_uncommitted(self._db)
+            records = [self._row_to_model(r) for r in self._conn.execute("SELECT * FROM work_hours WHERE status='running'")]
+            admission = native_owner_uncommitted(self._db) if records else None
+            states = admission.history_uncommitted() if admission is not None else None
+            for record in records:
                 if admission is not None:
-                    with self._lock:
-                        if admission.preserve_uncommitted('wake', record.id, record.agent_name):
-                            continue
+                    if admission.preserve_uncommitted('wake', record.id, record.agent_name, states=states):
+                        continue
                 if record.status == WorkHourStatus.RUNNING:
                     self.update(
                         record.id,

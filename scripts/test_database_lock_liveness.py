@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import ExitStack, contextmanager
 from collections.abc import Awaitable, Callable, Iterator
+import json
 import logging
 import sqlite3
 from pathlib import Path
@@ -1079,6 +1080,134 @@ class LockDiagnosticsTests(unittest.TestCase):
 
 
 class StartupSamplingLivenessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_source_recovery_keeps_loop_live_and_joins_before_readiness(self) -> None:
+        from runtime.daemon import app as daemon_app, dream_scheduler
+        from scripts.test_agent_retirement import seed_future
+        for cancelled in (False, True):
+            with self.subTest(cancelled=cancelled), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, client):
+                    seed_future(org)
+                    org.db.update_dream('DRM-001', status='running')
+                    org.db.work_hours.update('WH-001', status='running')
+                    org.db.schedules.update('SCH-001', status='firing')
+                    state = client._transport.app.state.daemon
+                    loop = asyncio.get_running_loop()
+                    original = dream_scheduler.recover_running_dreams
+                    entered = threading.Event()
+                    def recover(candidate: Any) -> int:
+                        entered.set()
+                        return original(candidate)
+                    with held_lock(org.db, seconds=.8) as release, \
+                            patch.object(dream_scheduler, 'recover_running_dreams', side_effect=recover):
+                        started = time.monotonic()
+                        heartbeats = []
+                        loop.call_later(.02, lambda: heartbeats.append(time.monotonic() - started))
+                        work = asyncio.create_task(daemon_app._recover_startup_sources(state))
+                        try:
+                            await asyncio.sleep(.05)
+                            self.assertTrue(entered.is_set())
+                            self.assertTrue(heartbeats)
+                            self.assertLess(max(heartbeats), .3, 'source recovery blocked the loop heartbeat')
+                            self.assertFalse(work.done(), 'startup readiness outran native recovery')
+                            if cancelled:
+                                work.cancel()
+                                await asyncio.sleep(.02)
+                                self.assertFalse(work.done(), 'cancellation abandoned native recovery')
+                            release.set()
+                            if cancelled:
+                                with self.assertRaises(asyncio.CancelledError):
+                                    await work
+                            else:
+                                await work
+                        finally:
+                            release.set()
+                            await asyncio.gather(work, return_exceptions=True)
+                    self.assertEqual(org.db.get_dream('DRM-001').status.value, 'failed')
+                    self.assertEqual(org.db.work_hours.get('WH-001').status.value, 'failed')
+                    self.assertEqual(org.db.schedules.get('SCH-001').status.value, 'failed')
+                    audits = org.db.execute("SELECT payload FROM audit_log WHERE action='schedule_failed'").fetchall()
+                    self.assertEqual(len(audits), 1)
+                    self.assertEqual(json.loads(audits[0]['payload']), {'reason': 'daemon_restart'})
+
+    async def test_source_recovery_validates_history_once_and_preserves_owned_rows(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from runtime.daemon.dream_scheduler import recover_running_dreams
+        from runtime.infrastructure.producer_admission import ProducerLifecycle
+        from runtime.models import (DreamRecord, DreamStatus, ScheduleKind, ScheduleRecord,
+                                    ScheduleStatus, WorkHourMode, WorkHourRecord, WorkHourStatus)
+        from runtime.orchestrator.producer_move import owner_for
+        from runtime.orchestrator.team_move import DeferredTeamMove
+
+        for kind, table in (('dream', 'dreams'), ('wake', 'work_hours'), ('schedule', 'schedules')):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temp:
+                async with fixture(Path(temp) / 'org') as (org, _):
+                    now = datetime.now(timezone.utc)
+                    admission = owner_for(org.db)
+                    recover = (lambda: recover_running_dreams(org)) if kind == 'dream' else (
+                        org.db.work_hours.recover_running if kind == 'wake' else org.db.schedules.recover_firing)
+                    with patch.object(admission.store, 'history_uncommitted',
+                            wraps=admission.store.history_uncommitted) as empty_reader:
+                        recover()
+                    self.assertEqual(empty_reader.call_count, 0, 'empty recovery read producer history')
+
+                    def lifecycle(source: str, occurrence: str | None = None) -> Any:
+                        return ProducerLifecycle(org_slug=org.slug, kind=kind, source_id=source,
+                            occurrence_id=occurrence or source, agent_id='worker', session_id='sess-synthetic',
+                            preparation_id='synthetic', enqueued_at=now.isoformat(), retry_initialized=False)
+
+                    names = ('unowned', 'open', 'settled', 'deferred', 'unknown', 'older-unknown')
+                    for i, name in enumerate(names):
+                        if kind == 'dream':
+                            org.db.insert_dream(DreamRecord(id=name, agent_name='worker',
+                                local_date=f'2026-12-{i + 1:02}', scheduled_for=now,
+                                window_end=now + timedelta(hours=1), status=DreamStatus.RUNNING))
+                        elif kind == 'wake':
+                            org.db.work_hours.insert(WorkHourRecord(id=name, agent_name='worker',
+                                local_date='2026-12-01', slot=name, mode=WorkHourMode.CONTINUOUS,
+                                scheduled_for=now, status=WorkHourStatus.RUNNING))
+                        else:
+                            org.db.schedules.insert(ScheduleRecord(id=name, agent_name='worker', team='retiring',
+                                kind=ScheduleKind.ONE_SHOT, fire_at=now, normalized_brief='Synthetic',
+                                source_instruction='Synthetic', status=ScheduleStatus.FIRING))
+                    # Real strict reader, including unrelated terminal history and
+                    # a preserved older occurrence behind a settled newer one.
+                    history = []
+                    for i in range(1024):
+                        initial = lifecycle(f'history-{i}')
+                        history.extend((initial, initial.model_copy(update={'producer_settled': True})))
+                    for name in names[1:]:
+                        initial = lifecycle(name)
+                        history.append(initial)
+                        if name != 'open':
+                            history.append(initial.model_copy(update=dict(producer_settled=True,
+                                deferred=name == 'deferred', failed_cleanup=name in ('unknown', 'older-unknown'))))
+                    newer = lifecycle('older-unknown', 'newer')
+                    history.extend((newer, newer.model_copy(update={'producer_settled': True})))
+                    with org.db._lock:
+                        for s in history:
+                            org.db.insert_audit_log_uncommitted(s.source_id, s.agent_id,
+                                'producer_move_lifecycle', s.model_dump(mode='json'))
+                        org.db._conn.commit()
+                        # Compare with the original complete per-source decision,
+                        # and independently pin its observable preservation table.
+                        old = {name: admission.preserve_uncommitted(kind, name, 'worker') for name in names}
+                    self.assertEqual(old, dict(zip(names, (False, True, False, True, True, True))))
+                    with patch.object(admission.store, 'history_uncommitted',
+                            wraps=admission.store.history_uncommitted) as reader:
+                        recover()
+                    statuses = {r['id']: (r['status'], r['error']) for r in org.db.execute(f'SELECT * FROM {table}')}
+                    self.assertEqual(statuses, {name: (('firing' if kind == 'schedule' else 'running', None)
+                        if old[name] else ('failed', 'daemon_restart')) for name in names})
+                    self.assertEqual(reader.call_count, 1, 'recovery repeated the exhaustive producer scan')
+                    # No cache survives a pass: an unrelated malformed tail must
+                    # refuse before any remaining source can be changed.
+                    org.db.insert_audit_log('unrelated', 'worker', 'producer_move_lifecycle', {'invalid': True})
+                    before = [tuple(r) for r in org.db.execute(f'SELECT * FROM {table} ORDER BY id')]
+                    with self.assertRaises(DeferredTeamMove) as raised:
+                        recover()
+                    self.assertEqual(raised.exception.code, 'team_move_producer_evidence_unavailable')
+                    self.assertEqual([tuple(r) for r in org.db.execute(f'SELECT * FROM {table} ORDER BY id')], before)
+
     async def test_startup_publication_keeps_loop_live_and_precedes_workers(self) -> None:
         from runtime.daemon import app as daemon_app
         for cancelled in (False, True):
