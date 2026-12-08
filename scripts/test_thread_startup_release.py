@@ -3920,6 +3920,58 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(target, replacement_id)
         return target
 
+    async def sibling_history(self, org: Any, first: Any, total: int, supervisor: Any,
+                              spec: Any, settle: Any) -> None:
+        """Use original native source sessions and the existing direct batch writer."""
+        import asyncio
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, LaunchResult
+        from runtime.orchestrator.task_pause import TaskInvocation
+        template = json.loads(org.db.execute('SELECT start_bytes FROM workflow_seq_runs WHERE id=?',
+            (first.run_id,)).fetchone()[0])
+        admitted = org.db.execute('SELECT count(*) FROM workflow_seq_runs WHERE source_task_id=?',
+            ('TASK-terminal',)).fetchone()[0]
+        while admitted < total:
+            width = min(8, total - admitted)
+            commands = [dict(template, operation_key='terminal-sibling-%03d' % index)
+                for index in range(admitted, admitted + width)]
+            decision = dict(action='workflow_start', workflows=commands)
+            source = org.db.get_task('TASK-terminal')
+            owner = TaskInvocation(org.orchestrator, source, source.assigned_agent,
+                'sibling-source-%03d' % admitted, final_prompt=lambda: spec)
+            await asyncio.to_thread(owner.prepare)
+            request = AdmissionRequest(org=org.slug, agent_id=owner.agent, invocation_kind='task',
+                logical_id=source.id, executor_profile='synthetic', on_started=owner.started)
+            def body(_: Any) -> Any:
+                from runtime.infrastructure.db.tasks import RetryClaim
+                from runtime.workflows.sequential_assignments import assignment_bytes
+                from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
+                from runtime.workflows.sequential_contracts import GenericLimits
+                # Match start_source's synthetic result payload and real batch
+                # writer. The custom definition is not a public release catalog.
+                task = org.db.get_task(source.id)
+                raw = assignment_bytes(decision)
+                result = org.db._conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,decision_json,created_at) '
+                    'VALUES(?,?,?,?,?,?)', (task.id, owner.agent, owner.session_id, 'completed', raw.decode(),
+                        task.created_at.isoformat())).lastrowid
+                org.db._conn.commit()
+                claim = RetryClaim.from_task(task, result_row_id=result)
+                captures = prepare_generic_batch(org, decision=raw, source=claim)
+                limits = GenericLimits.model_validate(template['lower_limits'])
+                with org.workflow_authority.admission_writer(captures[0].authority) as writer:
+                    ids = admit_batch_uncommitted(writer, org.db, org_slug=org.slug, source=claim,
+                        decision=raw, captures=captures, authority=org.workflow_authority,
+                        remaining=tuple(limits for _ in commands))
+                self.assertEqual(len(ids), width)
+                return LaunchResult(success=True, duration_seconds=0)
+            outcome = await asyncio.to_thread(supervisor.run, request, launch_spec=spec, launch_body=body,
+                final_prelaunch_validator=owner, on_terminal=owner.host_terminal)
+            self.assertEqual(outcome.terminal_reason, 'success', outcome)
+            await asyncio.to_thread(settle, owner)
+            admitted += width
+            self.assertEqual(org.db.execute('SELECT count(*) FROM workflow_seq_runs WHERE source_task_id=?',
+                (source.id,)).fetchone()[0], admitted)
+        self.assertEqual(admitted, total)
+
     async def scenario(self, *, workflow: bool = False, fault: bool = False,
                        retry: bool = False, unsafe: str = '', visit_fault: bool | None = None,
                        visit_unsafe: str = '', diagnostic_payload: bool = False,
@@ -3970,7 +4022,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 def body(running: Any) -> Any:
                     bodies.append(running)
                     if workflow:
-                        ids.extend(self.start_source(org, invocation, batches=batches, visit_limit=history_visits,
+                        ids.extend(self.start_source(org, invocation, batches=min(batches, 8), visit_limit=history_visits,
                             document_history=document_history))
                     if unsafe == 'active':
                         native.terminal_at = 10000.0
@@ -4033,6 +4085,8 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         if source_inspect is None:
                             raise
                         source_errors.append(exc)
+                    if batches > 8:
+                        await self.sibling_history(org, ids[0], batches, supervisor, spec, settle)
                     if source_settled_inspect is not None:
                         source_settled_inspect(org, invocation, snapshot, stack)
                     source_after = snapshot()
@@ -4879,7 +4933,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             content_base64='eyJ4IjoxfQ==', findings=[]), sort_keys=True, separators=(',', ':'))
         measured_groups = []
         for padding, cases in ((0, ((1, 0, 1), (3, 255, 1), (1, 0, 8), (3, 0, 1), (1, 255, 1))),
-                               (100, ((1, 0, 1), (1, 0, 24)))):
+                               (100, ((1, 0, 1), (200, 0, 1), (1, 255, 1), (1, 0, 24)))):
             measured = []
             for batches, count, visits in cases:
                 observed, obligations = dict(visits=visits, batches=batches, result_padding=padding), []
@@ -4888,6 +4942,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         result_id = org.db.execute('SELECT id FROM task_results WHERE task_id=?',
                             (visit.task.id,)).fetchone()[0]
                         observed['result_id_digits'] = len(str(result_id))
+                        observed['admitted_siblings'] = org.db.execute("SELECT count(*) FROM workflow_seq_runs "
+                            "WHERE source_task_id='TASK-terminal' AND state IN ('running','held')").fetchone()[0]
+                        self.assertEqual(observed['admitted_siblings'], batches)
                         for index in range(count):
                             task_id = ('TASK-obligation-' + str(index) + '-').ljust(256, 'x')
                             org.db.insert_task(TaskRecord(id=task_id, assigned_agent='worker', team='retiring',
@@ -4936,13 +4993,18 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.visit_errors, [])
                 self.assertEqual(set(dict(result.visit_evidence)), {'terminal', 'outer'})
                 measured.append(observed)
+                # Check each sample immediately so a real cost regression is
+                # attributed before constructing the next independent dimension.
+                for key in ('terminal', 'outer', 'evidence_bytes'):
+                    self.assertEqual(measured[0][key], observed[key],
+                        key + ' must not grow with prior visits/history/journal')
             print('proof_cost_admitted ' + json.dumps(measured, sort_keys=True), flush=True)
             measured_groups.append((padding, measured))
         for padding, measured in measured_groups:
             self.assertEqual(measured[0]['journal_entries'], 1)
             self.assertEqual(measured[1]['journal_entries'], 1 if padding else 256)
             if padding:
-                self.assertEqual([sample['result_id_digits'] for sample in measured], [3, 3])
+                self.assertEqual([sample['result_id_digits'] for sample in measured], [3] * len(measured))
             for key in ('terminal', 'outer', 'evidence_bytes'):
                 for sample in measured[1:]:
                     self.assertEqual(measured[0][key], sample[key], key + ' must not grow with prior visits/history/journal')
