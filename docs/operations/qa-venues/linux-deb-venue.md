@@ -176,10 +176,29 @@ SIGTERM are supported as separate invocations, never simulated exceptions.
 Select a 1 GB size sweep separately with a fitting cycle count. Bound seed/scan
 files remain charged between cycles: B03 has a 20 GB total storage limit. The
 driver never raises that limit or deletes committed attachments to hide capacity
-refusals; a refused setup stops the campaign with its partial receipt.
+refusals. Before each cycle after the first, the driver polls the previous
+scan's existing original-operation status, at least one second apart, for at
+most 180 seconds (or the shorter cycle timeout). Status 200 with non-null
+capacity means the existing inventory gate was available at that instant.
+Null capacity waits for the normal lifecycle refresh; a refused/unreadable
+status or deadline stops with retained diagnostics. The first cycle uses B03's
+initial readiness. This neither reserves capacity nor guarantees the next Begin;
+any actual setup failure still stops with its partial receipt, without replay.
+
+B08's retained cycle-6 Begin returned `503 usage_unavailable`; the private B03
+observer recorded an incomplete inventory in capacity preflight, before snapshot,
+durable operation or reservation allocation. This is a conformant admission
+closure under the spec's capacity contract. Cleanup can invalidate an inventory
+that observed a released inode, and the normal lifecycle refresh has a minute
+backoff. The driver waits for that refresh using the existing receipt/status
+route, without refreshing inventory itself or inferring non-admission from a
+404 or absent census row. Each cycle receipt records the original probe ID,
+poll timestamps and observed availability.
 
 Each cycle prepares a Ready operation for a send scan, starts **two actual CLI
-upload subprocesses**, and waits for overlapping paced chunk requests. Then it
+upload subprocesses**, and waits for a paced chunk request. The one-body/org
+admission may refuse the other client with `429 upload_busy`; its actual
+Retry-After, CLI exit and original-operation cleanup remain observations. Then it
 runs the legacy **five-file multipart compose**, **four slow authenticated
 private downloads**, and a JSON file-commit **send scan** concurrently against
 that same daemon. Fixtures are physically written and hashed, not sparse-size
@@ -187,15 +206,27 @@ claims. The seed file is sent through the real CLI before measurement load so
 all four downloads read a real bound private attachment. The scan uses its own
 Ready operation and original send ID, not a replay of the seed.
 
-A bounded loopback proxy forwards the upload clients' bearer/proof unchanged to
+A bounded loopback proxy observes all standalone uploads, including the unpaced
+scan setup, and forwards their bearer/proof unchanged to
 the B03 daemon and paces each 64 KiB body segment. Only its private client daemon
 locator points at the proxy; B03's actual daemon markers stay unchanged. The
-proxy adds no server buffer/counter hook. The signal leg observes a partially
-forwarded request belonging to the second client's unique draft, then signals
-that retained `Popen` PID. The receipt records timestamp, phase/path, forwarded
+proxy adds no server buffer/counter hook. After `--signal-delay-ms`, the signal
+leg polls every 5 ms for up to `--signal-timeout` seconds (default 20, maximum
+60), joining a partial paced request to either client's unique draft, its still
+running retained `Popen`, and B03's existing `upload_body_admitted`/leaving events.
+It signals the admitted client even when the other client was refused. The
+receipt records PID, operation ID, admission event, timestamp, phase/path, forwarded
 versus declared bytes, actual CLI exit, original IDs, census and cancel results.
-If no partial request exists at that moment, the leg is explicitly NOT RUN. This
+It also reads the original operation's status after the signaled client exits,
+before driver cleanup. Forwarded bytes do not establish server-consumed bytes;
+the admission and partial-request observations can race retirement. If no
+eligible request appears by the deadline, the signal is explicitly NOT RUN and
+the campaign exits nonzero. This
 qualifies neither every Q24 phase nor successful SIGTERM cancellation semantics.
+Record the actual exit even when it differs from the expected signal exit:
+SIGINT can return 5 if the CLI receives `202 cancelling` before the original
+body retires. A later `cancelled` status does not rewrite that earlier unknown
+result into exit 130. Keep both the cancel response and post-signal readback.
 
 `window.json` is an atomically updated open/closed locator, with runtime path,
 loopback URL and UTC/monotonic open time. Watch it from the QA task; while open,
@@ -209,7 +240,9 @@ new browser runner here, and the offline installed-launch smoke alone does not
 connect the app or qualify attachment UI.
 
 `receipt.json.gz` is a streamed JSON document containing **raw_samples** and
-**campaign** metadata; `summary.json` is the small terminal index. The sampler
+**campaign** metadata; `summary.json` is the small terminal index, linking the
+per-cycle `cycle-N-receipt.json` records including signal and CLI/status evidence.
+The sampler
 uses a fixed target cadence (100 ms by default), with actual and scheduled
 monotonic times so overruns remain visible. It records the driver's full Linux
 process tree, PID/PPID/start ticks, RSS, available PSS/fds, the real daemon PID
@@ -225,11 +258,30 @@ This distinguishes server refusals from proxy/client closure observations.
 
 Server-exposed `/health` host-session admission and operation status/check/store/
 capacity values are sampled. **Capacity/reservation is not live memory.** No
-public attachment live-byte/slot counter was found; `attachment_live_bytes` is
+existing attachment allocation-byte counter was found in health/status output,
+logs or the in-process upload/read/legacy/scan owners. Internal `_SLOTS` sets,
+semaphores and operation byte progress describe admission or cumulative work,
+not current allocations or framework/socket copies. `attachment_live_bytes` is
 explicitly null and the missing measurement remains unqualified. There is no
 invented value or new product export. B03 census before/after original-ID cleanup
 and after graceful stop records custody/file observations. Samples may race
 process exit or status transitions; missing counters/errors remain explicit.
+Spec memory-budget rows and T25 therefore remain unqualified; large admission
+stays off in live orgs. Adding product instrumentation is a separate decision.
+
+On a campaign failure, `diagnostics-failure/index.json` is copied into the
+evidence directory before client termination or runtime removal. Every run
+also captures `diagnostics-before-stop/index.json` and
+`diagnostics-after-stop/index.json` before B03 teardown. These retain sanitized
+daemon/event and CLI stdout/stderr head/tail excerpts (at most 256 KiB per
+stream), full byte counts/SHA-256 digests, a gzip census, explicit POST status
+readbacks for known original operations, and recent/active proxy rows. The
+complete header/body-free proxy history stays in `proxy-requests.jsonl.gz`;
+the diagnostic index links it and declares the 1024-row recent-history bound.
+No bearer/proof headers, control bodies, DB or config are copied. Failed status
+reads and missing census rows never establish non-admission. Capture failure
+preserves scratch and prevents runtime deletion. `streams/` contains final
+bounded CLI/B03/supervisor excerpts; files exceeding 1 MB use gzip.
 
 ## Unqualified producers and acceptance
 

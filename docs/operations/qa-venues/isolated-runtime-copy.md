@@ -151,6 +151,10 @@ All raw data stays under the venue directory. Preserve only sanitized timings,
 counts and outcomes in `output/<actual-task>/`; never upload the runtime, DB,
 WAL, bearer, invocation token or full config. `events.jsonl` has monotonic times;
 `daemon.log` contains normal startup and recovery diagnostics.
+The mixed-load caller retains bounded sanitized copies, original-operation
+status readbacks, proxy observations and censuses in its evidence directory
+before invoking `teardown`; see the [mixed-load diagnostic contract](linux-deb-venue.md#mixed-load-hc-campaign).
+The B03 CLI itself still requires callers to preserve evidence before removal.
 
 | Observation | Read exactly here |
 | --- | --- |
@@ -162,6 +166,8 @@ WAL, bearer, invocation token or full config. `events.jsonl` has monotonic times
 | Health-watch before fence | Ordered `health_stop_enter/return`, then first shutdown `admission_fence_enter/return` in `events.jsonl`; ignore later idempotent close fences. Observers report calls, not absence of future health-thread activity or product acceptance. |
 | Attachment / native drains | `attachment_drain_enter/return`, `thread_release_drain_enter/return`, `task_native_drain_enter/return`, `close_all_enter/return`, then `daemon_return` (including normal signal-driven SystemExit) and supervisor exit code. Exceptions omit return events. Normal native diagnostics/holds remain authoritative. |
 | Partial request at TERM | `partial_check_body_sent` operation ID and actual/declared bytes, matching `upload_body_admitted` before TERM and `upload_body_leaving`; socket return/close event; daemon HTTP grace/cancellation log. This is not proof a staging writer was active. |
+| Mixed-load CLI signal target | Existing `upload_body_admitted` and `upload_body_leaving` events identify a currently admitted operation; the caller joins them to a partial proxy request and a live retained CLI `Popen`. These events do not measure attachment allocations or server-consumed byte counts. |
+| Capacity refusal diagnosis | `upload_usage_refused` observes the existing disk-inventory cursor under its caller's DB lock: complete/phase/epoch and whether the writer generation agrees. `upload_begin_preflight_refused` joins the closed error code and cursor facts to the original Begin UUID before allocation. The wrappers delegate original calls and rethrow original exceptions. A later census or 404 alone cannot establish non-admission. These are private B03 observations, not product endpoints or memory counters. |
 | Partial-file / custody census | `census` before and after shutdown: operation ID/state/check/store/cleanup/reserved/create-intent columns and no-follow thread-file names/sizes/device/inode/mode; unfinished task IDs/status/SIDs. Re-run `census` offline after job exit. No tokens or file content are exported. |
 
 Observers add small synchronous JSONL writes, so timings are instrumented. The
