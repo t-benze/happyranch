@@ -6235,3 +6235,9 @@ and deadline refusals, plus unchanged nominal 0–4-run cancellation reservation
 `--s6b=history_ledger` is the short sticky-exhaustion/settlement selector.
 These are supplemental reader observations; they do not establish baseline
 cause parity for every damaged case or full runtime admission/cancel acceptance.
+
+The focused `--start-context=unavailable_causes` keeper retains the real HTTP200
+`sequential_storage_unavailable` oracle. Its absent-storage fixture removes named
+sequential indexes on native tables as well as sequential tables/views/triggers;
+the intermediate partial layout still returns409 `sequential_history_unverified`.
+This is test input construction only, with exact inventory restoration unchanged.
