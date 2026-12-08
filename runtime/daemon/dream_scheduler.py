@@ -206,12 +206,13 @@ def schedule_due_dreams(*, org, now, startup: bool = False) -> int:
 def recover_running_dreams(org) -> int:
     with org.db._lock:
         changed = 0
-        for dream in [org.db.get_dream(row['id']) for row in org.db._conn.execute("SELECT id FROM dreams WHERE status='running'")]:
-            admission = owner_for(org.db)
+        dreams = [org.db.get_dream(row['id']) for row in org.db._conn.execute("SELECT id FROM dreams WHERE status='running'")]
+        admission = owner_for(org.db) if dreams else None
+        states = admission.history_uncommitted() if admission is not None else None
+        for dream in dreams:
             if admission is not None:
-                with org.db._lock:
-                    if admission.preserve_uncommitted('dream', dream.id, dream.agent_name):
-                        continue
+                if admission.preserve_uncommitted('dream', dream.id, dream.agent_name, states=states):
+                    continue
             if dream.status == DreamStatus.RUNNING:
                 org.db.update_dream(
                     dream.id,

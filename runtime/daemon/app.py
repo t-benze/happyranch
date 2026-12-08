@@ -122,6 +122,27 @@ async def _wire_then_start_workers(state: DaemonState, loop) -> None:
     ensure_workers_started(state)
 
 
+async def _recover_startup_sources(state: DaemonState) -> None:
+    """Finish stale source recovery before starting source workers or serving."""
+    from runtime.daemon.dream_scheduler import recover_running_dreams
+    from runtime.infrastructure.async_work import joined_thread
+
+    orgs = tuple(state.orgs_snapshot().values())
+
+    def recover() -> None:
+        for org in orgs:
+            recover_running_dreams(org)
+        for org in orgs:
+            org.db.work_hours.recover_running()
+        for org in orgs:
+            for schedule_id, agent_name in org.db.schedules.recover_firing():
+                org.db.insert_audit_log(task_id=schedule_id, agent=agent_name,
+                    action="schedule_failed", payload={"reason": "daemon_restart"})
+
+    # Cancellation joins this same worker before startup can retire its DBs.
+    await joined_thread(recover)
+
+
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     from runtime.daemon.__main__ import _startup_span
@@ -306,6 +327,9 @@ async def _lifespan(app: FastAPI):
             for org in state.orgs_snapshot().values():
                 await sweep_resolved_threads(org)
 
+        with _startup_span('startup_source_recovery'):
+            await _recover_startup_sources(state)
+
         from runtime.daemon.__main__ import _startup_clock, _startup_log
         _scheduler_started = _startup_clock()
         thread_worker_tasks = [
@@ -317,14 +341,8 @@ async def _lifespan(app: FastAPI):
             thread_breaker_scheduler_loop(state)
         )
 
-        from runtime.daemon.dream_scheduler import (
-            dream_scheduler_loop,
-            recover_running_dreams,
-        )
+        from runtime.daemon.dream_scheduler import dream_scheduler_loop
         from runtime.daemon.dream_queue import dream_worker_loop
-
-        for org in state.orgs_snapshot().values():
-            recover_running_dreams(org)
 
         dream_worker_tasks = [
             asyncio.create_task(dream_worker_loop(state, state.settings))
@@ -335,11 +353,6 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.work_hours_scheduler import work_hours_scheduler_loop
         from runtime.daemon.wake_queue import wake_worker_loop
 
-        # Startup recovery: a wake left `running` when the daemon died can never
-        # receive its spawn callback, so mark it failed (mirrors recover_running_dreams).
-        for org in state.orgs_snapshot().values():
-            org.db.work_hours.recover_running()
-
         wake_worker_tasks = [
             asyncio.create_task(wake_worker_loop(state, state.settings))
             for _ in range(1)
@@ -349,18 +362,6 @@ async def _lifespan(app: FastAPI):
         # ── Schedule fire wiring (THR-105 Phase 3) ──
         from runtime.daemon.schedule_scheduler import schedule_scheduler_loop
         from runtime.daemon.schedule_queue import schedule_worker_loop
-
-        # Startup recovery: a schedule left `firing` when the daemon died can never
-        # receive its spawn callback, so mark it failed (mirrors recover_running).
-        for org in state.orgs_snapshot().values():
-            recovered = org.db.schedules.recover_firing()
-            for schedule_id, agent_name in recovered:
-                org.db.insert_audit_log(
-                    task_id=schedule_id,
-                    agent=agent_name,
-                    action="schedule_failed",
-                    payload={"reason": "daemon_restart"},
-                )
 
         schedule_worker_tasks = [
             asyncio.create_task(schedule_worker_loop(state, state.settings))

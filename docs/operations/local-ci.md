@@ -41,6 +41,16 @@ The launcher-timing script awaits the actual startup sampler before
 its unchanged durable-write assertions. Real-history acceptance remains the
 separate private runtime-copy job.
 
+The same standalone class covers stale dream/wake/schedule recovery (#2087):
+six running sources over 2,059 synthetic producer rows retain the original
+per-source decisions while requiring one exhaustive scan per nonempty pass.
+An unrelated malformed tail refuses without changing retained source rows.
+Held-lock heartbeat and cancellation cases exercise the shipping joined startup
+recovery owner, including its persisted failures and schedule audit. These
+cases start no daemon, listener or provider. The companion
+`docs/specs/formal/task-lifecycle/ProducerRecovery.tla` uses the existing pinned
+TLC recipe with `producer-recovery.cfg`; neither check adds a CI gate.
+
 ## Focused startup audit action selection (#2079)
 
 ```bash
