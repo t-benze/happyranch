@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -303,7 +303,8 @@ def _malformed_coding_value(text: str, budget: _Budget | None) -> bool:
 
 def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | None,
                            sequential: dict | None = None, result_id: int | None = None,
-                           recognition_budget: _Budget | None = None) -> None:
+                           recognition_budget: _Budget | None = None,
+                           compile_pin: Callable | None = None) -> None:
     def original() -> None:
         # None is ordinary discrimination, independent of mapping/queued enrollment.
         # Selected coding rows pass their enclosing budget unchanged, including fallback.
@@ -352,7 +353,8 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
             raise
         from runtime.workflows.sequential_start_metadata import recognized_start
         if recognized_start(raw, location=location, result_id=result_id, sequential=sequential,
-                            budget=recognition_budget if budget is None else budget, reserved=_coding_scalar):
+                            budget=recognition_budget if budget is None else budget, reserved=_coding_scalar,
+                            compile_pin=compile_pin):
             return None
         raise
 

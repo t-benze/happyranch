@@ -6143,6 +6143,19 @@ ordinary and original-settlement modes: exact member stamps, source cause and
 proof bytes retained, and idempotent replay. NativeTerminalSettlementTests owns
 proof-before-fence order, typed-only containment, raw propagation and Pause
 acknowledgment; those keepers remain required on the final head.
+`--s6b=targeted_acquisition` drives one public cancel over two and three real
+runs sharing one immutable definition. A passive profiler observes exactly one
+pin acquisition and compile across selection and targeted preflight, and one
+native journal acquisition per root in preflight. Original prepared owners,
+journal text and proofs remain exact; fences and native stamps still commit.
+The cache belongs only to this call's read-only planning transaction and walk
+meter, keyed by definition ID, identity, version, digests and ABI pins. Every
+saved reference retains its existing pin comparison and recognition checks.
+Independent fence/stamp/tail meters and native journal writer invalidation stay
+unchanged. `--s6b=targeted_pin_damage` changes the later saved callback's digest
+after an earlier reference acquired the pin; the original unsupported cause,
+byte-identical whole refusal and absence of controls/publication must remain.
+Both selectors reuse the existing private no-provider cancel fixtures.
 `--s6b=targeted_member` refuses global original-invocation enumeration, captures
 only the addressed run's genuine object/control, preserves source/sibling rows,
 and checks rollback and index removal.
