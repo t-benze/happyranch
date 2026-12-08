@@ -217,11 +217,50 @@ def observe(manifest: dict) -> None:
                     for item in CGROUP_DIAGNOSTICS), "pre_smoke_cgroup_diagnostic_unavailable")
         OBSERVATIONS["cgroup_diagnostics_before_smoke"] = len(CGROUP_DIAGNOSTICS)
         prefix = "orgs/" + manifest["org"] + "/"
+        if manifest.get("scenario_phase") == "unfinished":
+            status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"],
+                "brief": manifest["nonce"], "attributes": {"effort": 1, "complexity": 1}})
+            require(status == 200 and task.get("task_id"), "unfinished_task_create_failed")
+            task_id = task["task_id"]
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                marker_path = RUN / (task_id + ".json")
+                if marker_path.is_file():
+                    marker = json.loads(marker_path.read_text())
+                    persisted = orgs[manifest["org"]].db.get_task(task_id)
+                    session = persisted.current_session_id if persisted is not None else None
+                    if (session and persisted.status.value == "in_progress" and marker["native_scope"]
+                            and marker["session_sha256"] == hashlib.sha256(session.encode()).hexdigest()):
+                        os.kill(marker["stub_pid"], 0)
+                        OBSERVATIONS["unfinished_session"] = {"task_id": task_id, **marker,
+                            "status_before_crash": "in_progress", "started_in_copy": True}
+                        return
+                time.sleep(0.1)
+            raise QaRefusal("unfinished_session_not_observed")
+        if manifest.get("scenario_phase") == "recovery":
+            original = manifest["unfinished_session"]
+            database = orgs[manifest["org"]].db
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                task = database.get_task(original["task_id"])
+                with database._lock:
+                    audits = database._conn.execute("SELECT count(*) FROM audit_log "
+                        "WHERE task_id=? AND action='daemon_restart_failure'", (original["task_id"],)).fetchone()[0]
+                session = task.current_session_id if task is not None else None
+                if (task is not None and task.status.value == "failed" and session and audits == 1
+                        and hashlib.sha256(session.encode()).hexdigest() == original["session_sha256"]):
+                    OBSERVATIONS["unfinished_session_recovery"] = {"outcome": "PASS", "task_id": original["task_id"],
+                        "same_session": True, "status_after_restart": "failed", "restart_failure_audits": audits,
+                        "seconds": round(time.monotonic() - START, 6)}
+                    break
+                time.sleep(0.1)
+            require("unfinished_session_recovery" in OBSERVATIONS, "unfinished_session_recovery_unobserved")
         status, thread = http(manifest, prefix + "threads", {"subject": manifest["nonce"],
             "recipients": [manifest["agent"]], "body_markdown": "Private synthetic reply smoke."})
         OBSERVATIONS["thread_submit_http"] = status
         thread_id = thread.get("thread_id")
-        status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"], "brief": manifest["nonce"]})
+        status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"], "brief": manifest["nonce"],
+            "attributes": {"effort": 1, "complexity": 1}})
         OBSERVATIONS["task_submit_http"] = status
         task_id = task.get("task_id")
         OBSERVATIONS["thread_reply"] = "FAIL"
@@ -259,6 +298,8 @@ def observe(manifest: dict) -> None:
 def main() -> int:
     global START
     manifest = qualified()
+    manifest["producer_daemon_pid"] = os.getpid()
+    write_json(RUN / "qualified.json", manifest)
     START = manifest["daemon_start_monotonic"]
     install_cgroup_diagnostics(CGROUP_DIAGNOSTICS)
     install_gates(manifest)

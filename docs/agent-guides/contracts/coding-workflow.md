@@ -59,6 +59,16 @@ hook restoration remain unchanged; uncertain or positive references never become
 an EMPTY certificate or receive fresh credit. This source change grants no live
 migration, settings, admission or execution authority.
 
+The retained audit discriminator enumerates distinct native actions with ordered
+index seeks before opening its complete selected cursor. Repeated ordinary audit
+actions therefore do not each spend discriminator SQL work. Mixed-case Coding
+actions, completion reports and config writes retain the same predicates, full
+payload validation and original cumulative SQL/deadline limits; this introduces
+no new index or startup hold exception.
+For ordinary unbudgeted discrimination, the JSON pairs hook checks every
+original member once, including nested objects and duplicate/escaped keys.
+Budgeted traversal charges and the malformed-envelope fallback stay unchanged.
+
 The old Coding source capture, settings publication/view and mapping-admission
 library definitions retire after their final old callers. Current native
 completion, typed storage and retained-absence helpers remain in their existing

@@ -12,12 +12,13 @@ import pytest
 
 
 @pytest.fixture
-def probe(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+def probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
     source = Path(__file__).resolve().parents[1]
     monkeypatch.syspath_prepend(str(source / "scripts/qa"))
     module = importlib.import_module("runtime_copy_daemon")
     monkeypatch.setattr(module, "ORG_STARTUP_DIAGNOSTICS", [])
     monkeypatch.setattr(module, "OBSERVATIONS", {"boot_seconds": 0.1})
+    monkeypatch.setattr(module, "RUN", tmp_path)
     return module
 
 

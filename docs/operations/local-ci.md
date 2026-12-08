@@ -22,6 +22,21 @@ the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
 input bytes are unchanged. Fresh-org tests use the current creator, and reopened
 knowledge fixtures use the complete read-only validator.
 
+## Focused startup audit action selection (#2079)
+
+```bash
+PYTHONPATH=$PWD python3 -m pytest scripts/test_startup_audit_actions.py -q --tb=short -p no:cacheprovider
+```
+
+This standalone script selection runs no daemon or provider. Indexed synthetic
+history with 500,000 repeated ordinary actions must validate within the shipping
+progress handler's default SQL allowance. Mixed-case Coding actions and reserved
+completion/config metadata still refuse with caller transaction and rows intact.
+Nested, duplicate, escaped and malformed reserved members retain refusal, while
+prose mentions remain ordinary.
+Real-history startup, responsiveness and crash recovery are measured separately
+through the private runtime-copy harness.
+
 ## Focused attachment readers (THR-413 P1)
 
 ```bash

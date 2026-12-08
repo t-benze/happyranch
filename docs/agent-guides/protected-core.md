@@ -201,12 +201,14 @@ in the operational copy. Authentic adapter bytes remain available for org
 attachment. No production code or settings are changed. Automation enablement
 is intentionally outside this harness's interface.
 
-Leave at least one unfinished session in the copy, then start the exact PR
-head on that copy. For native recovery QA, create that unfinished session
-inside the same private venue and retain its new native records across a
-copy-only crash/restart; an initial quarantined boot is not that recovery
-proof. Preserve normal lifetime-lock/native-proof rules. This harness supplies
-the initial boot and synthetic smoke; it does not certify recovery of inherited
+The harness starts a scored synthetic task inside the private venue, observes
+its live native scope and original in-progress session, then force-kills only
+its directly launched copied daemon through the existing containment check.
+The synthetic provider exits naturally after that daemon disappears. The exact
+candidate starts again in the same venue with the new native records and
+lifetime-lock files intact. Evidence includes both boots, the crash exit code,
+and recovery of that same session to failed with its real daemon-restart audit.
+This exercises unfinished copied work; it does not certify recovery of inherited
 LIVE owners or change production admission scope (THR-416 D2).
 
 In the QA task's `output/<task_id>/` evidence, record the PR head SHA,
@@ -220,6 +222,7 @@ unfinished-session scenario, measurement methods and these observations:
 | Event-loop responsiveness | Record and print the maximum observed gap during boot and the smoke actions. This is an observation, not a pass/fail threshold. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |
+| Unfinished session | Copy-only SIGKILL, original session identity retained, real restart-failure audit, recovery outcome and seconds recorded. |
 
 Record failures and unavailable measurements honestly; lint/static results do
 not establish these outcomes. Keep evidence to sanitized timings and outcomes.
