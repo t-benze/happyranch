@@ -1435,6 +1435,7 @@ async function shippingDraft(page, scope, locale, text) {
 }
 
 async function shippingOpenDialog(page, locale) {
+  await until('New thread inbox action', () => page.run((label) => Boolean(document.querySelector(`button[aria-label="${label}"]`)), locale === 'en' ? 'New thread' : '新建会话'));
   await page.run((label) => {
     const button = document.querySelector(`button[aria-label="${label}"]`);
     if (!button || button.disabled) throw new Error('New thread action unavailable');
@@ -1445,12 +1446,13 @@ async function shippingOpenDialog(page, locale) {
 
 async function shippingPage(scope, locale = 'en', mode = 'ok') {
   const preload = `() => (${shippingPreload.toString()})(${JSON.stringify(locale)}, ${JSON.stringify(mode)})`;
-  const page = await app.open(`${ORIGIN}/orgs/${venue.org}/threads/${venue.thread}`, preload);
+  // The detail view intentionally omits the inbox and its New thread action.
+  const page = await app.open(`${ORIGIN}/orgs/${venue.org}/threads${scope === 'reply' ? `/${venue.thread}` : ''}`, preload);
   try {
-    await until('shipping reply queue (real capabilities)', () => page.run(() => Boolean(document.querySelector('textarea') && document.querySelector('[data-testid="upload-queue"]'))));
+    if (scope === 'new') await shippingOpenDialog(page, locale);
+    else await until('shipping reply queue (real capabilities)', () => page.run(() => Boolean(document.querySelector('textarea') && document.querySelector('[data-testid="upload-queue"]'))));
     const environment = await page.run(() => ({ lang: document.documentElement.lang, preload: window.__shippingFault?.installedReadyState, transportProbe: Boolean(window.T), width: innerWidth, height: innerHeight }));
     must(environment.lang === locale && environment.preload === 'loading' && !environment.transportProbe, `not a document-start shipping page: ${JSON.stringify(environment)}`);
-    if (scope === 'new') await shippingOpenDialog(page, locale);
     return page;
   } catch (error) {
     await shippingFailure(page, `open-${scope}-${locale}-${mode}`, error);
@@ -1582,7 +1584,7 @@ async function shippingBindFault(scope) {
     must(beginRequests(requests).length === 0 && sendRequests(requests).length === 0, `requests before storage recovery: ${JSON.stringify(requests)}`);
     const screenshots = [await shippingShot(page, `shipping-bind-${scope}-unsaved-en`, scope)];
     await page.run(() => { window.__shippingFault.mode = 'ok'; });
-    await shippingClick(page, scope, 'Remove', keeper.name);
+    await shippingClick(page, scope, 'Remove file', keeper.name);
     await until('real write clears unsaved warning', () => page.run((kind) => !(kind === 'new' ? document.querySelector('[role="dialog"]') : document).querySelector('[data-testid="upload-custody-refused"]'), scope));
     await until('keeper cancellation', async () => (await shippingRows(page, scope)).some((row) => row.name.includes(keeper.name) && row.state === 'cancelled'));
     const recovered = await page.run(() => window.__shippingFault.writes);
@@ -1631,9 +1633,9 @@ async function shippingJourney(scope, reload = false) {
     const screenshots = [await shippingShot(page, `shipping-${scope}-${reload ? 'reload' : 'send'}-ready-en`, scope)];
     if (reload) {
       const mark = state.records.length;
-      await page.goto(`${ORIGIN}/orgs/${venue.org}/threads/${venue.thread}`);
-      await until('original custody restored', () => page.run(() => Boolean(document.querySelector('[data-testid="upload-custody-entry"]'))));
+      await page.goto(`${ORIGIN}/orgs/${venue.org}/threads${scope === 'reply' ? `/${venue.thread}` : ''}`);
       if (scope === 'new') await shippingOpenDialog(page, 'en');
+      await until('original custody restored', () => page.run(() => Boolean(document.querySelector('[data-testid="upload-custody-entry"]'))));
       await sleep(1500); // Observe a settled app, including initial effects.
       const restored = await shippingJournal(page);
       const rows = await shippingRows(page, scope);

@@ -31,6 +31,13 @@ involved. Omitting `--shipping` preserves the existing off-by-default venue.
 The browser runner refuses `--group shipping` without this venue marker.
 
 Use a new SCRATCH and browser `--tmp` for every campaign; never reuse profiles.
+The shipping venue waits up to 90 s for a completed scheduled storage census
+whose timestamp follows fixture seeding, recording it in `venue.json`. This
+avoids a legitimate `usage_unavailable` Begin refusal against the boot-time
+census. It only reads the synthetic DB; it does not change the admission gate.
+Allow up to 150 s for the venue readiness file, including fixture creation.
+New-thread cases open the real inbox route `/orgs/synthetic/threads`, whose
+AppBar owns New thread; the thread detail route intentionally omits that action.
 New-thread recipients are `@founder` inside this empty synthetic org, so no
 agent/provider is invoked. The selected files are real browser `File` objects
 provided through the shipping file input's change event. Their synthetic text
@@ -98,7 +105,7 @@ python3 scripts/qa/make-attachment-media-fixtures.py "$TMPDIR/shipping-media" --
 ```
 
 The job's finite supervisor starts the following as its own process group,
-waits at most 60 s for `venue.json`, runs the browser commands, then sends INT
+waits at most 150 s for `venue.json`, runs the browser commands, then sends INT
 only to that still-owned group in `finally` and waits at most 45 s for shutdown:
 
 ```bash

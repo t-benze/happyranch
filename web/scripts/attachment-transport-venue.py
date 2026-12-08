@@ -139,9 +139,27 @@ def main() -> int:
             f"{base}/orgs/{ORG}/artifacts?agent=founder&name=shared.txt", data=body, method="POST",
             headers={"Authorization": f"Bearer {bearer}", "Content-Type": f"multipart/form-data; boundary={boundary}"}))
         files["shared"] = {"id": "shared.txt", "name": "shared.txt", "size": len(shared), "sha256": hashlib.sha256(shared).hexdigest()}
+        inventory = None
+        if shipping:
+            # Seeding ordinary attachments invalidates the boot-time census.
+            # Observe the daemon's next scheduled refresh; never repair its DB
+            # or bypass the real Begin admission gate to make a UI case pass.
+            seeded_at = time.time()
+            for _ in range(360):
+                if daemon.poll() is not None:
+                    raise SystemExit("daemon exited during shipping inventory readiness")
+                with sqlite3.connect(db, timeout=30) as conn:
+                    inventory = conn.execute(
+                        "SELECT complete,updated_at FROM thread_file_usage_v1 WHERE usage_id='@inventory'"
+                    ).fetchone()
+                if inventory and inventory[0] == 1 and inventory[1] >= seeded_at:
+                    break
+                time.sleep(0.25)
+            else:
+                raise SystemExit("shipping storage census not ready within 90s; see daemon.log")
         (scratch / "venue.json").write_text(json.dumps({
             "daemon": base.removesuffix("/api/v1"), "pid": daemon.pid, "org": ORG, "thread": THREAD,
-            "db": str(db), "files": files, "shipping": shipping}, indent=1))
+            "db": str(db), "files": files, "shipping": shipping, "shipping_inventory": inventory}, indent=1))
         print("venue ready", flush=True)
         return daemon.wait()
     finally:
