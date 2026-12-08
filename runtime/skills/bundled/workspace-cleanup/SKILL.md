@@ -75,6 +75,37 @@ Its native writer/hold, ownership, age, mount/link and durable-output protection
 remain its own. It does not replace this skill's marker, ordinal, host-job,
 peer/history or preservation gates and grants no manual fallback or live authority.
 
+Founder THR-307 seq461 adds a separate late nightly `output` phase for only
+reserved leftover names after task AND root ended at least 14 days ago and no
+lineage job is active. It preserves mixed evidence and retains whole matches as
+`output_protected_evidence` for DB/SQLite/WAL/SHM or provenance names on the
+matched root itself, on enclosing components below the task output folder, or
+inside the match (including pure caches). Protected trees expose no nested cache
+pruning. The case-insensitive name rule is `.db`/`.sqlite`/`.sqlite3`, optional
+`-wal`/`-shm`, then zero or more dot-separated `bak`, `gz`, `bz2`, `xz`, `zst`,
+`zip` or components beginning `tar`; `provenance` anywhere in a name also protects
+it. It never follows symlinks or crosses filesystem boundaries, never removes whole
+output folders or compresses them, and appends removals to `PRUNED.txt`.
+See the linked sweeper contract for the founder-reserved name list and gates.
+This skill's own-workspace scope still excludes `output/`; it grants no manual
+fallback to that daemon phase.
+
+The same ruling adds a late nightly `dirty_worktree` exception for registered,
+known-owned dirty trees whose task/root ended, no lineage job is active, and
+newest payload/own-admin mtime is at least 60 days old. The daemon first saves
+and verifies working/staged binary patches, exact non-ignored untracked tar and
+receipt under task output (combined cap 50,000,000 bytes), then restores only
+tracked paths covered by those patches (literal pathspecs; no restore for an
+empty set). Unchanged tracked files retain their original snapshot guard even
+with stale index stat metadata. The clean-content check refreshes the index
+stat cache before recording the own index-write baseline. It cleans without
+`-x`, confirms clean status
+and uses plain non-force worktree removal. Save/verification/cap failures keep
+the tree with a named reason; submodules/nested repos remain protected. All existing native/ownership/
+registration/containment gates remain; no branch deletion or agent fallback is
+granted. This skill still never cleans/removes a dirty whole worktree. The
+sweeper contract owns the exception, deadline and unchanged completeness rule.
+
 ## Retained preparation and admission
 
 Shared Pause, native identity, retry budgets and cleanup ownership remain

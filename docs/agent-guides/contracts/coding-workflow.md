@@ -264,6 +264,38 @@ settled declared output was accepted, not independently verified merge truth.
 Semantic role adherence is a genuine founder-reserved pilot: **NOT RUN**. No
 setup, role assignment, Allow, pilot, deployment or restart follows from S8a.
 
+### Coding work preservation and recovery
+
+Developers commit and push to their task branch early and often, at least after
+each coherent slice. Well before the step time limit (currently 60 minutes),
+reserve time to commit, push and return `BLOCK` when work remains. The BLOCK's
+causal findings name the repository, branch, full pushed head, PR (if any), and
+remaining work and verification. Do not time out with unpushed work. Follow
+normal hooks; a failed push is reported as a failure with the exact local
+worktree/head and remaining edits, never as a pushed checkpoint.
+
+QA follows the same preservation and pre-limit BLOCK duties whenever it writes
+files: commit and push repository changes to its task branch; preserve task-only
+evidence in authorized task output and report its paths. Incomplete checks stay
+NOT RUN or failed, and a new head still needs independent review and QA.
+
+Before retry/rebrief/reassign of a held develop step, the initiator locates the
+predecessor's pushed repository, branch, full head and PR (if any) through
+authorized task evidence and repository/PR reads. It names those references in
+a rebrief supplement, or a reassign supplement when changing the developer.
+Retry preserves its existing supplement and is suitable only when that already
+identifies those exact predecessor references. If the work cannot be located or
+verified, leave the step Held and report the missing evidence.
+
+A recovery visit receives a new task ID. Trusted recovery lineage carries
+predecessor visit IDs, not the predecessor task ID or Git branch; the supplement
+supplies the explicit Git references. The developer fetches and verifies them,
+continues from the named pushed head, keeps the existing PR where practical,
+and reports the exact starting head. Follow make-worktree ownership rules for
+an existing worktree or a new task worktree based on that head. Unverifiable
+references or an ownership conflict require BLOCK, never a silent restart from
+main. These are agent duties; generic callback checks do not verify Git effects.
+
 The unpublished load composes its execution observer through
 `Database.observe_trace`. The audited sources and three unchanged target readers
 enter the owner before sequential selection. A complete result can be borrowed

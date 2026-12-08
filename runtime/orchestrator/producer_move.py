@@ -488,10 +488,15 @@ class ProducerMoveAdmission:
         states = self.history_uncommitted() if states is None else states
         return states.get((kind, row['id'], self.occurrence(kind, row)))
 
-    def preserve_uncommitted(self, kind, source_id, agent_id):
-        """Early native reapers preserve lifecycle-owned uncertainty."""
+    def preserve_uncommitted(self, kind, source_id, agent_id, *, states=None):
+        """Early native reapers preserve lifecycle-owned uncertainty.
+
+        A recovery pass may reuse its validated history while retaining the DB
+        lock; source status updates do not append producer lifecycle evidence.
+        """
+        states = self.history_uncommitted() if states is None else states
         return any(state.kind == kind and state.source_id == source_id and (not state.producer_settled or state.deferred or state.unknown)
-            for state in self.history_uncommitted().values())
+            for state in states.values())
 
     def reserve(self, kind, source_id):
         with self.move.gate, self.db._lock:
