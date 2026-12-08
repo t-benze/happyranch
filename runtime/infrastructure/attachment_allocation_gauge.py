@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from queue import Empty, SimpleQueue
 import threading
 from typing import Iterator
 
@@ -25,6 +26,8 @@ class AllocationGauge:
         # Live storage only: (first owning domain, payload length, lease count).
         # Entries disappear at last release; buffers live on the owner leases.
         self._buffers: dict[int, tuple[str, int, int]] = {}
+        # Finalizers enqueue metadata only, never leases or payload buffers.
+        self._pending: SimpleQueue[tuple[str, int, tuple[int, ...]]] = SimpleQueue()
 
     def lease(self, domain: str | None = None) -> AllocationLease:
         selected = domain if domain is not None else _domain.get()
@@ -41,8 +44,28 @@ class AllocationGauge:
             self._peak[name] = max(self._peak[name], self._current[name])
         self._total_peak = max(self._total_peak, self._total)
 
+    def _drop(self, key: int) -> None:
+        domain, size, owners = self._buffers[key]
+        if owners == 1:
+            del self._buffers[key]
+            self._adjust(domain, -size)
+        else:
+            self._buffers[key] = (domain, size, owners - 1)
+
+    def _drain(self) -> None:
+        # Called under _lock before any observation or accounting mutation.
+        while True:
+            try:
+                domain, size, keys = self._pending.get_nowait()
+            except Empty:
+                return
+            self._adjust(domain, -size)
+            for key in keys:
+                self._drop(key)
+
     def snapshot(self) -> dict:
         with self._lock:
+            self._drain()
             return {"current_bytes": self._total, "peak_bytes": self._total_peak,
                     "domains": {name: {"current_bytes": self._current[name], "peak_bytes": self._peak[name]}
                                 for name in DOMAINS}}
@@ -61,24 +84,16 @@ class AllocationLease:
         self._held: dict[int, bytes | bytearray] = {}
         self._closed = False
 
-    def _drop(self, key: int) -> None:
-        gauge = self._gauge
-        domain, size, owners = gauge._buffers[key]
-        if owners == 1:
-            del gauge._buffers[key]
-            gauge._adjust(domain, -size)
-        else:
-            gauge._buffers[key] = (domain, size, owners - 1)
-
     def resize(self, size: int) -> None:
         if type(size) is not int or size < 0:
             raise ValueError("invalid attachment allocation size")
         gauge = self._gauge
         with gauge._lock:
+            gauge._drain()
             if self._closed or self._domain is None:
                 return
             for key in self._held:
-                self._drop(key)
+                gauge._drop(key)
             self._held.clear()
             gauge._adjust(self._domain, size - self._bytes)
             self._bytes = size
@@ -90,12 +105,13 @@ class AllocationLease:
         held = {id(value): value for value in buffers if value}
         gauge = self._gauge
         with gauge._lock:
+            gauge._drain()
             if self._closed or self._domain is None:
                 return
             gauge._adjust(self._domain, -self._bytes)
             self._bytes = 0
             for key in self._held.keys() - held.keys():
-                self._drop(key)
+                gauge._drop(key)
             for key, value in held.items():
                 if key not in gauge._buffers:
                     gauge._buffers[key] = (self._domain, len(value), 1)
@@ -110,13 +126,14 @@ class AllocationLease:
     def close(self) -> None:
         gauge = self._gauge
         with gauge._lock:
+            gauge._drain()
             if self._closed:
                 return
             self._closed = True
             if self._domain is not None:
                 gauge._adjust(self._domain, -self._bytes)
                 for key in self._held:
-                    self._drop(key)
+                    gauge._drop(key)
             self._held.clear()
             self._bytes = 0
 
@@ -127,7 +144,16 @@ class AllocationLease:
         self.close()
 
     def __del__(self) -> None:
-        self.close()
+        # GC can run on a thread already holding _lock, even mid-mutation.
+        # SimpleQueue.put is reentrant and never blocks; only locked operations
+        # change accounting, so finalization cannot interrupt those mutations.
+        if self._closed:
+            return
+        self._closed = True
+        if self._domain is not None:
+            self._gauge._pending.put((self._domain, self._bytes, tuple(self._held)))
+        self._held.clear()
+        self._bytes = 0
 
 
 gauge = AllocationGauge()
