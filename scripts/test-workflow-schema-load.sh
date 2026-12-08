@@ -1890,6 +1890,15 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
                         conn.execute(binding_view_ddl('J', coding_extension=True))
                         conn.commit()
                         conn.execute('PRAGMA foreign_keys=ON')
+                        # Pending-layout indexes on native tables survive dropping
+                        # sequential tables. That partial layout must still refuse.
+                        indexes = conn.execute("SELECT name FROM sqlite_schema WHERE name GLOB 'workflow_seq_*' AND type='index'").fetchall()
+                        if indexes:
+                            await read(status=409, code='sequential_history_unverified')
+                        for name, in indexes:
+                            conn.execute('DROP INDEX "' + name + '"')
+                        conn.commit()
+                        assert conn.execute("SELECT 1 FROM sqlite_schema WHERE lower(name) GLOB 'workflow_seq_*' LIMIT 1").fetchone() is None
                         assert (await read())['definitions'][0]['unavailable_cause'] == 'sequential_storage_unavailable'
                     finally:
                         conn.rollback()
