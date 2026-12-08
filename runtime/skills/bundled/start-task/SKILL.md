@@ -753,7 +753,7 @@ Keep these live boundaries in every lane:
   launch assignments still require actual start authority and eligibility. An
   unavailable venue supplies no fallback; old Explicit settings do not transfer.
 - Genuine current-task/current-session `report-completion` remains FINAL.
-  Sequential visits supply no generic decision, manager assessment or job wait.
+  Sequential final node results supply no generic decision, manager assessment or job wait.
   Cancellation stops fresh work; already-committed callbacks may only replay
   unchanged, without advance. Visits cannot issue `workflow_control` or
   `workflow_wait`; an eligible ordinary initiator uses those decisions as the
@@ -781,7 +781,7 @@ only for the matching original binding or a specialist audit.
 For an actual `workflow-sequential-node-brief@2` visit, follow the
 [workflows skill's node-result procedure](../workflows/SKILL.md#return-a-node-result)
 and its Coding role duties. The visit returns callback@2 in its own final
-completion summary; it supplies no decision, manager assessment or job wait,
+completion summary; that final node result supplies no decision, manager assessment or job wait,
 even for Final. Trusted recovery lineage and any read-only reconciliation
 restriction take precedence over authored mutation/merge duties. Preserve
 original receipts, uncertainty, native ownership and spent allowances.
@@ -980,3 +980,18 @@ TZ and TMPDIR/TMP/TEMP; choose application credential names instead. New native
 sessions select values and names together at final launch admission after
 capacity waiting. Never print, echo, log or commit their values. The complete
 name rule and owned launcher inventory are in `docs/agent-guides/org-secrets.md`.
+
+### Current engine-2 native job wait
+
+For current engine-2/@2 visits only, a live admitted invocation may separately
+report blocked with a plain summary and real owned waiting_on_job_ids. Omit
+decision, verdict, local_ci and manager_self_evaluation. This is a native wait,
+not callback@2. A positive original native close parks the task; the same visit
+resumes once with a new SID when all owned blocking jobs are terminal. Inspect
+the actual job receipts and partial-effect risks before continuing. Only the
+later current-SID final callback becomes a node result. Follow the jobs and
+workflows skills for bounds, replay, Pause, cancellation and remaining refusals.
+HTTP visit waits reject forbidden-field presence, including explicit null. The
+CLI file reader retains its existing null normalization: null decision, verdict
+and local_ci are omitted on the wire; null manager_self_evaluation survives and
+is refused. Recovery-purpose and retained @1 bindings gain no job authority.

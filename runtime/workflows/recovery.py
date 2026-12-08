@@ -63,6 +63,12 @@ def recover_owned_task(db: Any, queue: Any, slug: str, task_id: str, *, orchestr
     ownership = classify_task(db, task_id, org_slug=slug)
     if ownership.kind == "legacy":
         return False
+    if ownership.kind == 'seq_visit':
+        service = getattr(db, '_workflow_sequential_dispatch', None)
+        if service is not None:
+            from runtime.workflows.sequential_jobs import notify
+            notify(service, task_id, queue)
+        return True
     if ownership.kind in SEQUENTIAL_HELD_KINDS:
         # Native retry/reconstruction remains unavailable. The separate U2
         # startup/periodic business sweep consumes only original closed proofs,

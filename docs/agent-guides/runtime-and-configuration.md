@@ -4631,6 +4631,46 @@ blocks. No token/range/source/retry or founder-aborted terminality is reset.
 See the [host closure contract](../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.
 
 
+## Scoped host admission (D2, THR-416)
+
+Admission uses stable insertion tickets and grants the first eligible retained
+request. An agent-scoped blocked head keeps its ticket and enqueue age while
+unrelated agents or orgs use available capacity. Retry insertion stays at the
+tail with its original age. Grant and ownership insertion share controller →
+accountant locks, so a cause cannot race between selection and ownership.
+
+Coverage is host, org, agent (org + permanent agent ID), or logical invocation
+(org + agent + AdmissionRequest.logical_id). Missing candidate identity matches
+conservatively; invalid cause identity falls back to host. CleanupOwner.session_id
+is not a logical invocation ID. Discovery, native identity/backend uncertainty,
+ownerless or cross-org shared survivors and the unchanged global survivor-count
+threshold remain host-wide. Attribution alone never narrows a prior host cause:
+fresh exact original/remembered-identity proof, current record revision and exact
+cause token must compare-update atomically. A later raise invalidates that proof.
+Record and sample causes clear independently after existing publication/retirement.
+Restart begins at host scope and obtains new proof; no narrow scope is persisted.
+
+Startup task-boundary capture uses the current-startup root inventory: every
+root must be accounted for by a loaded or explicitly held org. Known failed
+orgs keep their existing org-admission fences while loaded orgs own their
+capture retries. Complete accounting compare-clears only the host inventory
+token's generation. Unaccounted roots/owners or attachment-swap uncertainty keep
+it host-wide; native discovery and identity uncertainty clear independently.
+
+Legacy `residue.admission_blocked` and `block_reason` retain their conservative
+aggregate meanings. They do not imply that every candidate is blocked. The oldest
+queue entry's `head_stall_reason` similarly says nothing about eligible followers.
+Existing release/attestation guards remain aggregate and conservative.
+
+The additive `host_sessions.residue.scope_blocks` has exact `by_kind` cause counts,
+up to 64 identified details (scope/cause/generation/affected queue count and age),
+per-kind overflow and explicit unavailable/truncated markers. Omitted details
+never prove clearance. Public Health exposes only counts and unavailable status;
+authenticated metrics and the existing Health panel show org/agent/logical details.
+Identified scope blocks remain live diagnostics and are omitted from aggregate
+metrics history, preserving its existing 16 KiB budget. The observer reads
+mutation-time caches without gates, census walks or native, filesystem or DB I/O. A busy/inconsistent snapshot preserves previous episodes.
+
 ## Stability notices (THR-416)
 
 Normal daemon startup starts a process-local `runtime-health-watchdog` before
@@ -4640,8 +4680,15 @@ or org-map locks. Busy observations are unknown and preserve existing notices;
 60 seconds of unavailable observation raises its own diagnostic notice.
 It does not change admission, reconcile owners or release holds.
 
-A host gate (including queued capacity/pressure waits) or org hold persisting
-for 60 seconds produces one WARNING per continuously observed blocked episode.
+Each host/org/agent/logical-invocation scope or org hold persisting for 60 seconds
+produces one WARNING per continuously observed blocked scope episode. The alert
+names its scope; authenticated details include the org and agent. A new generation
+updates detail without resetting age. Unrelated grants do not clear an episode;
+widening/narrowing resolves the old scope and observes the new one independently.
+Overflow cannot clear omitted episodes. The observer retains at most 64 identified
+admission episodes and four per-kind overflow summaries, so identity churn under
+truncation stays bounded. Boot's host-wide decision uses host-kind
+blocks; narrower blocks remain visible without declaring the entire host closed.
 The log includes the cause and an available cleanup record or queued logical ID.
 Org startup/profile holds, broken attachments and closed runner admission are
 included. When the observer sees admission open, it logs INFO `cleared` and

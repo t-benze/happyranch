@@ -402,8 +402,9 @@ checks and remote MERGED observation. Follow the generic callback@2 and bounded
 JSON report convention in start-task and that contract. Generic acceptance is
 not semantic/remote verification; semantic adherence/pilot is NOT RUN. Historical special Coding
 LOCAL finalize instructions apply only to actual old bindings, never to v3.
-Coding source/carrier/stage jobs remain forbidden under existing document/legacy
-predicates, even for an agent_manager role. Separately entitled ordinary legacy
+Current engine-2/@2 Coding v3 and Draft-to-Review visits may submit jobs from
+their actual admitted live session. Sources, carriers, retained @1 visits,
+terminal/Held/cancelling visits, and recovery-purpose invocations remain refused. Separately entitled ordinary legacy
 preparation/verification/publication jobs retain their rules; infer none here.
 
 When original authorized Coding cancellation wins, stop fresh repository, stage,
@@ -432,7 +433,7 @@ action, never a fabricated earlier result or another task's callback.
 | `422 invalid_cwd_hint` / `409 cwd_missing` | Absolute/`..` hint / resolved directory missing or not a directory. |
 | `422 invalid_timeout` | Explicit runtime outside 1..86400 seconds. |
 | `400 task_not_active` | Task is neither pending nor in progress. |
-| `403 recovery_purpose_forbidden` / `workflow_document_only` | Completion-recovery binding / task outside the supported legacy job path. |
+| `403 recovery_purpose_forbidden` / `workflow_document_only` | Completion-recovery binding / owner outside ordinary legacy tasks and live selected engine-2 visits. |
 | `404 unknown_task` | Submission references a missing task. |
 | `404 unknown_job` | Show, receipt, output, Stop or wait references a missing job ID. |
 | `409 not_terminal` | Receipt/output requested before terminal state. |
@@ -449,3 +450,27 @@ Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
 roots wait for Resume and ended owners never revive. Unknown outcomes name
 on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
 See the [bounds, proof sources and shutdown contract](../../../../docs/agent-guides/contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).
+
+## Current engine-2 visit waits
+
+Use the ordinary job payload and inspect its real receipt. A separately reported
+native wait has blocked status, a plain summary and a nonempty list of actual
+owned unfinished job IDs. Omit decision, verdict, local_ci and
+manager_self_evaluation. This report is never callback@2 or a node result.
+The daemon limits lists to 64 IDs, 128 characters per ID and 8192 serialized
+UTF-8 bytes, within the existing 16 KiB native metadata ceiling.
+
+After authentic original containment, tracker clearing, journal close and owner
+release, the native task parks while the same visit/run/principal and frozen
+inputs remain selected. All jobs terminal permits one continuation with a new
+SID. Verify each status/reason/exit/output before continuing; failed, rejected,
+nonzero and unknown outcomes never imply node success or authorize resubmission.
+Only the later final callback@2 can supply the node result.
+
+New allocation requires the current admitted live invocation. Deferred delivery
+instead authenticates the original pending job digest/audit/journal and visit
+admission pins; its old SID need not remain active. Missing or changed proof
+stays pending with job_owner_unavailable. Root Pause retains root_paused and
+never gains a sequential held-root execution exception. Business Held/terminal
+job completions are quiet no-op wakes. Running cancellation retains original
+job/native drain; Held cancellation keeps its existing immediate finish.

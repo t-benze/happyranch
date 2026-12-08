@@ -4780,7 +4780,7 @@ its nonempty instance segment and literal final-manager suffix before the
 unchanged HomeConnector credential gate. Existing run-metadata GET, adjacent
 routes, other methods and custom-policy semantics remain unchanged. This is the
 existing decoder's finite semantics, not a broader normalization guarantee.
-Source-manager run-show and role publication predicates, SessionTracker and jobs document/legacy
+Source-manager run-show and role publication predicates, SessionTracker and retained jobs document/legacy
 predicates remain unchanged. All file/network work is outside ownership locks.
 
 The LOCAL the retired legacy Coding command consumes closed canonical workflow-coding-finalize-command@1:
@@ -5149,3 +5149,13 @@ Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
 roots wait for Resume and ended owners never revive. Unknown outcomes name
 on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
 See the [bounds, proof sources and shutdown contract](contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).
+
+### Current engine-2 visit jobs
+
+Current Coding v3 and Draft-to-Review engine-2/@2 visits support authorized jobs
+and a separate native blocked wait. Final node results still omit job waits,
+decisions and manager assessment. The native continuation preserves the same
+task/visit/run/principal and frozen inputs while rotating its SID; no business
+allowance is reset. See [current visit job ownership](contracts/reusable-workflows.md#current-engine-2-visit-job-ownership)
+for admission, proof, queue, cancellation and restart rules. Retained @1 visits
+remain refused. A wait grants no ordinary decision or Final merge authority.

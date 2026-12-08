@@ -23,6 +23,7 @@ MAX_READS = 10_000
 MAX_MANIFEST_BYTES = 64 * 1024
 MAX_TOTAL_MANIFEST_BYTES = 4 * 1024 * 1024
 SCAN_NS = 5_000_000_000
+# Ordinary counters include new workflow tasks; retain exact legacy alternatives.
 _TASK_ID = re.compile(rf"(?:[A-Z][A-Z0-9-]{{0,63}}(?<!-)|{SEQUENTIAL_TASK_ID_PATTERN})\Z")
 
 

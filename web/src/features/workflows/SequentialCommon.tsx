@@ -37,6 +37,7 @@ export function ReadState({ q, children }: { q: { isLoading: boolean; isError: b
   return <>{q.refreshFailed && <StaleNotice error={q.refreshError} refetch={q.refetch} />}{children()}</>;
 }
 
+/** Link the stored ID verbatim: new TASK-NNN counters and persisted TASK-SEQ IDs. */
 export function TaskRef({ label, id, base }: { label: MessageKey; id: string; base: string }): JSX.Element {
   const { render } = useTranslation();
   return <span>{render(label, { task: <Link className="text-id-task font-mono hover:underline" to={`${base}/tasks/${encodeURIComponent(id)}`}>{id}</Link> })}</span>;

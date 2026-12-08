@@ -653,7 +653,8 @@ class Controller:
         token = self.root / "client" / "daemon.token"
         token.write_text(self.token)
         token.chmod(0o600)
-        self.browser.base = f"http://127.0.0.1:{self.port}"
+        if self.browser is not None:
+            self.browser.base = f"http://127.0.0.1:{self.port}"
         self.validate_bindings()
         record["new"]["port"] = self.port
         record["seconds"] = time.monotonic() - begin
@@ -1043,7 +1044,7 @@ class Controller:
             self.report.outputs["product", "J1.agent-cli-publish"] = json.dumps(dict(
                 diagnostic="J1-timing", entered=self.j1["entered"], finished=self.j1["finished"],
                 seconds=(self.j1["finished"] - self.j1["entered"] if self.j1["finished"] is not None else None)))
-        for name in MANIFEST["variants"][63:]:
+        for name in MANIFEST["variants"][63:69]:
             if name in self.results:
                 try:
                     validate_j2(complete, self.j2_prefix, self.source, name)
@@ -1159,7 +1160,11 @@ def main() -> None:
                     controller.groups['E07']['end'] = time.monotonic()
                 from scenarios import knowledge, skills
                 j1_ready = controller.run_group(MANIFEST["variants"][56:63], lambda: knowledge(controller))
-                controller.run_group(MANIFEST["variants"][63:], lambda: skills(controller), ready=j1_ready)
+                controller.run_group(MANIFEST["variants"][63:69], lambda: skills(controller), ready=j1_ready)
+                from upgrade import exercise as exercise_upgrade, VARIANT as upgrade_variant
+                # A separate runtime owns this suffix; no extra E04/J2 providers
+                # or witnesses enter their exact independent prefix readers.
+                controller.run_group([upgrade_variant], lambda: exercise_upgrade(controller))
         finally:
             controller.phases.append(dict(name="actions", seconds=time.monotonic() - begin))
     except BaseException as exc:

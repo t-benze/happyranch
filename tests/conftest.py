@@ -46,6 +46,7 @@ _TEST_AGENT_NAMES = (
 # This explicit existing lane is the only unmarked Python selection left.
 # Default/broad invocations must refuse before collecting any test modules.
 _PLATFORM_FILES = frozenset((
+    'tests/daemon/test_task_cleanup_recovery.py',
     'tests/test_canonical_production_bound.py',
     'tests/test_canonical_skill_store.py',
     'tests/test_prelaunch_integrity_validation.py',

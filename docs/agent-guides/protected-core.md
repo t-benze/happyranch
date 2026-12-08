@@ -18,9 +18,31 @@ this QA step, in addition to the existing review and delivery gates.
 | Path | Why protected |
 | --- | --- |
 | `runtime/daemon/admission_causes.py` | Declares admission causes and their clearing owners for static admission-cause validation. |
-| `runtime/orchestrator/host_supervisor.py` | Owns daemon-wide host admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
+| `runtime/orchestrator/host_supervisor.py` | Owns candidate-scoped admission, residue causes and generation-checked cause clearing, plus session containment and lease release. |
 | `runtime/infrastructure/producer_admission.py` | Reads and persists producer/native-writer lifecycle evidence whose unknown or unsettled state prevents fresh work. |
 | `runtime/infrastructure/thread_admission.py` | Reads and validates thread lifecycle and producer-closure evidence used to retain or release admission blocks. |
+
+Admission causes carry session, agent-within-org, org or host scope. A candidate
+checks only causes whose scopes cover its org, agent and logical session. The
+eligible-FIFO queue retains blocked candidates and their tickets, skips them
+and grants the oldest eligible candidate when capacity is available.
+
+Host-wide and unattributable causes stay host-scoped, including unknown native
+identity, unavailable backend/cgroup, unreadable cleanup discovery and ownerless
+survivors. Narrowing requires fresh proof that the old process is gone, bound
+to the current cause generation and exact record/identity revision; owner labels
+or stored observations alone are insufficient. Without that proof, retain the
+wider scope and fail closed. Generation-checked clearing remains unchanged.
+Health and alerts report blocks per scope, so one scoped residue cause does not
+close admission for unrelated agents or orgs. See the
+[scoped admission design](../specs/2026-12-08-scoped-admission-causes.md).
+
+Startup capture compares the current-startup org-root inventory with loaded and
+explicitly held orgs. A known failed org keeps its org-admission hold; loaded
+orgs retry their own boundary captures. Only unaccounted roots/owners or an
+uncertain attachment swap retain the host inventory token. Clearing it requires
+its exact generation and complete accounting, without narrowing by label.
+Native identity and cleanup-discovery uncertainty remain separate host causes.
 
 ### Host supervision / reaping
 
@@ -36,7 +58,7 @@ The host supervisor listed above also owns host session supervision.
 | Path | Why protected |
 | --- | --- |
 | `runtime/daemon/task_cleanup_recovery.py` | Publishes exact prior-boot task-producer closure so proven cleanup records can retire without losing uncertainty. |
-| `runtime/daemon/host_cleanup_recovery.py` | Discovers and retries daemon-wide cleanup obligations and clears only their proven cause generations. |
+| `runtime/daemon/host_cleanup_recovery.py` | Discovers and retries cleanup obligations across orgs, reacquires proof for scope narrowing and clears only their proven cause generations. |
 | `runtime/infrastructure/host_cleanup_store.py` | Persists and discovers outstanding cleanup obligations; missing or unreadable evidence must never look empty. |
 | `runtime/daemon/preparation_recovery.py` | Settles interrupted repository preparations only from original-owner and startup lock proof. |
 | `runtime/daemon/thread_delivery_release_service.py` | Its startup owner captures and releases narrow prior-boot thread records under proven daemon exclusion before current-boot admission. |
@@ -68,14 +90,147 @@ The host supervisor listed above also owns host session supervision.
 ## Required QA: restart on a runtime copy
 
 For any PR touching a listed path, QA uses a **copy of the founder's live
-runtime on the founder's machine, never the live runtime**. Use an isolated
-daemon home and runtime registration so the copied daemon and its sessions
-cannot operate on live state. Leave at least one unfinished session in the copy
-(for example, a task/thread session in progress or state left by force-killing
-only the copied daemon), then start the exact PR head on that copy. Preserve
-the normal lifetime lock, native proof and recovery rules; do not clear holds
-or cleanup evidence to obtain a pass. This requirement does not authorize
-narrowing the daemon-wide admission block (THR-416 D2).
+runtime on the founder's machine, never the live runtime**. From the exact
+head's task worktree, run the manual harness through an authorized durable job:
+
+```bash
+python3 scripts/qa/runtime_copy.py TASK-12345 \
+  --org COPIED_ORG --agent ELIGIBLE_BUILTIN_AGENT \
+  --evidence /absolute/workspace/output/TASK-12345/verification.json --delete
+```
+
+Use the repository's installed Python environment. Prefer the default QA root,
+`~/.happyranch-qa/TASK-12345/`; `--target /absolute/new-qa-root` selects another
+new, exclusive root. On this founder host, `/tmp` is a RAM-backed tmpfs with
+user quota; avoid it for runtime copies. Budget roughly twice the capture size
+for `capture/` plus `home/`, with additional adapter bytes and a margin. Before
+creating the target or writing capture bytes, the read-only capacity preflight
+sizes the selected source files (including committed WAL budget), adds external
+adapter sizes, and compares two copies plus a 20% margin (at least 1 GiB) with
+available bytes from both `shutil.disk_usage` and `statvfs`. Insufficient space
+refuses with `insufficient_target_space` and sanitized needed/available byte
+counts; tmpfs targets warn and must meet the same budget. Quota or concurrent
+growth can still exhaust space after preflight. SQLite copy failures retain an
+allowlisted error message, SQLite error name and QA-root-relative destination;
+other error text is redacted. Canonical live and target paths may neither overlap nor
+contain one another. The authentic `capture/`, operational `home/` and
+`quarantine/` stay separate. SQLite databases use read-only URI connections
+and the online backup API, incorporating committed WAL; live DB/WAL/SHM files
+are never raw-copied. Configuration, adapters, profiles, journals, fences and
+org state retain their modes. Workspace repos/worktrees, dependency caches
+(including workspace `.task-cache` trees), workspace `task-tmp/` and
+`.happyranch/task-tmp/` / `.happyranch/scratch/`, `pytest-of-*` trees directly
+under source-relative `tmp/` or `*/tmp/` (never org or workspace roots),
+task output, daemon.log and
+backups are excluded. The entire `host-cleanup/` spool is preserved even when
+its entries match scratch names; org databases, `runtime-audit.db`, config,
+journals, fences and non-scratch org trees remain captured. There are no copied
+repository push remotes. Choose an independent eligible agent using a built-in
+executor with no assigned repositories; a historical owner may remain held.
+Declared adapter executables/dependencies outside the live home are copied
+as individual files, hash-checked and mounted read-only at their configured
+paths inside the hidden home. Runtime configuration is path-checked;
+workspace source templates and registered-runtime `tmp/` archives are not
+daemon configuration inputs and remain in the capture without being scanned
+as configuration.
+No real model/provider is run.
+
+**Both safety layers are mandatory.** A different home/port/token alone is
+unsafe: `runtime/platform/linux_systemd.py:454-474` stops the common probe
+slice chain without a home key. The harness first enters bwrap with private
+PID/user/cgroup/IPC/network/UTS namespaces, fresh procfs, hidden host `/home`
+and `/run`, a private D-Bus and systemd user manager, and only its own delegated
+cgroup subtree writable. Source, control and results mounts use destinations
+under the private `/tmp` tmpfs, so creating them never writes to the read-only
+host root. The fresh outer scope requests `Delegate=cpu memory pids`. After N
+confirms its root identity, before copy/config path validation, the launcher verifies every root member belongs
+to its own process tree and moves that bounded set into its own `init.scope`.
+Inside N, setup verifies the empty delegated root, requires cpu/memory/pids,
+enables all three in `cgroup.subtree_control`, and reads them back before starting the
+private manager. This ordering preserves the namespace/mount root and avoids
+leaving invisible launcher processes in an internal cgroup node. It never
+changes host controller policy or a parent cgroup. Missing delegation or a
+failed write/readback aborts. A clean environment excludes host bus/runtime
+variables and GH/GitHub tokens. The root handshake has a bounded 60-second
+deadline; fixed setup checkpoints distinguish entry, controller enablement and
+copy-path validation when an early child cannot publish final observations.
+The private manager uses
+`/usr/lib/systemd/systemd --user --unit=default.target --log-target=console`
+with private XDG configuration/data paths. Original runtime path spellings are mounted
+over the copy inside that venue. Before any daemon starts, preflight proves
+the copy/cgroup mounts, host PID invisibility (including signal-0 ESRCH),
+private manager peers and sockets, native Linux backend and quarantine.
+The system-manager query must report `offline` before the synthetic
+`/run/systemd/system` boot marker is created for the private user manager.
+Inside N, preflight also positively checks that `/run/systemd/private`,
+`/run/dbus/system_bus_socket` and every `DBUS_SYSTEM_BUS_ADDRESS` target
+are absent or unconnectable, both before the marker and after the private
+user manager starts. Reachable endpoints, ambiguous checks and unsupported
+address transports refuse startup; these checks cannot be disabled.
+Failure aborts; there is no plain-host fallback. Probe health does not imply
+memory/pids controller enforcement; reported capabilities remain explicit.
+The private QA root retains `results/launch.private.log` (combined launcher,
+bwrap and early-child stdout/stderr), `results/launch.private.json` (systemd
+scope argv/exit), `results/bwrap-launch.private.json`
+(exact private argv and exit code), and `results/private.log` (private bus,
+manager and daemon output). Logs are created exclusively at mode 0600;
+exit receipts use mode 0600 and the root is mode 0700. Numeric systemd-scope,
+bwrap, private-manager and private-bus exit codes are recorded when those
+stages run (manager/bus codes are after teardown). Every system and user
+`is-system-running` qualification query retains its complete, separately
+labelled stdout, stderr and exit in `launch.private.log`;
+only allowlisted excerpts and exit codes enter the sanitized JSON. Before smoke,
+the daemon helper records its actual backend cgroup root and native probe scope,
+`/proc/self/cgroup`, the cgroup2 mount view, `cgroup.controllers` and
+`cgroup.subtree_control` at every level from the delegated root to the scope,
+and existence/read errno for `memory.high`, `memory.max` and `pids.max`.
+It records private `systemctl --user show` values for ControlGroup, MemoryHigh,
+MemoryMax, TasksMax, Delegate and DelegateControllers. The same observation
+runs immediately before each real session envelope check; the task diagnostic
+retains its specific expected and observed limits. Original enforcement runs
+unchanged. Raw topology and query streams stay private; only controller names,
+numeric limits, existence, errno and fixed outcomes enter the sanitized JSON.
+A failed run
+keeps its root for diagnosis; use a fresh target for each retry. Never copy raw
+diagnostics into output or a PR; evidence may contain only a reviewed,
+sanitized excerpt. LIVE unit/process comparisons normalize column whitespace;
+raw before/after baselines stay private for exact churn attribution.
+
+Separately, the entire inherited `host-cleanup/` spool, including pending and
+temporary entries, moves intact outside every scanned tree to `quarantine/`;
+a fresh empty 0700 directory replaces it. `HostCleanupStore._directory`
+(`runtime/infrastructure/host_cleanup_store.py:254-270`) accepts that empty
+inventory. Copied PID/port/lock/lock-PID/transient lock-PID/token endpoints
+are quarantined; the daemon creates its own lock, loopback listener and token.
+No copied lock marker may assert original-owner death
+(`runtime/daemon/lifetime_lock.py:63-76`); normal token creation remains
+`runtime/daemon/paths.py:47`. Native recovery also rejects foreign cgroup-root
+identity (`runtime/platform/linux_systemd.py:902`); rejection retains the
+obligation rather than proving LIVE death (`runtime/daemon/host_cleanup_recovery.py:589-647`).
+Task PIDs/session IDs, job sidecars, thread rows and preparation/Pause journals
+are not manually rewritten. **Quarantine is
+not recovery of LIVE sessions; inherited holds stay.**
+
+`dreaming.enabled`, `working_hours.enabled` and `workspace_cleanup.enabled`
+are real org settings (`runtime/orchestrator/org_config.py:185-204`), but do
+not disable all producers. Lifespan independently starts workers and catch-up
+(`runtime/daemon/app.py:295-389`). The private-only QA launcher parks schedule/
+Todo, dream, wake, workspace cleanup, disk/integrity, job/reaper, exchange/
+breaker and artifact/projection producers before construction. Task/thread
+consumers execute only this invocation's scratch brief/subject; startup queue
+publication stays genuine, and normal product admission still applies. Job
+execution is refused, including Jenkins-through-jobs; only private synthetic built-in binaries are registered
+in the operational copy. Authentic adapter bytes remain available for org
+attachment. No production code or settings are changed. Automation enablement
+is intentionally outside this harness's interface.
+
+Leave at least one unfinished session in the copy, then start the exact PR
+head on that copy. For native recovery QA, create that unfinished session
+inside the same private venue and retain its new native records across a
+copy-only crash/restart; an initial quarantined boot is not that recovery
+proof. Preserve normal lifetime-lock/native-proof rules. This harness supplies
+the initial boot and synthetic smoke; it does not certify recovery of inherited
+LIVE owners or change production admission scope (THR-416 D2).
 
 In the QA task's `output/<task_id>/` evidence, record the PR head SHA,
 unfinished-session scenario, measurement methods and these observations:
@@ -83,14 +238,40 @@ unfinished-session scenario, measurement methods and these observations:
 | Observation | Required evidence / outcome |
 | --- | --- |
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
-| Org loading | Every configured org loads; none is held or fails to attach. |
-| Admission | Time from process start to admission open is **<= 60 s**. |
-| Event-loop responsiveness | No event-loop freeze **> 2 s** during boot, recovery and the smoke actions; record the maximum observed gap. |
+| Org loading | Record loaded/held counts and a sanitized one-line held cause from private daemon diagnostics. Counts and holds are observations; preserve inherited holds and target a non-held org for smoke. |
+| Admission | Time from process start to admission open is **<= 60 s**. Export redacted `scope_blocks` at the admission wait boundary (including timeout) and after smoke: public counts by kind, registered reason codes and truncation/unavailable flags, without org/agent/session/record identities or generations. |
+| Event-loop responsiveness | Record and print the maximum observed gap during boot and the smoke actions. This is an observation, not a pass/fail threshold. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |
 
 Record failures and unavailable measurements honestly; lint/static results do
 not establish these outcomes. Keep evidence to sanitized timings and outcomes.
+The harness records live daemon identity, admission and unit/session process
+sets before/after, and verifies teardown of the copied daemon, private manager,
+bus and delegated scope/cgroup. No idle-window or quiet-session prerequisite
+applies. LIVE acceptance requires identical daemon PID/start identity and
+`admission_blocked`, plus read-only audit/session-row attribution of every
+unit/process difference to normal non-harness lifecycle, including the QA
+task's own session exit. The sanitized per-row hashes, lifecycle row IDs and
+session hashes accompany the result; unsupported or ambiguous changes fail.
+Subprocess churn in an unchanged native unit also requires its current,
+unended audited task session. Sequential hashed native names must additionally
+match the retained invocation journal and visit key; a retained session ID on
+a terminal task cannot establish this attribution.
+Scope names alone never prove attribution. Signal paths are limited to direct
+Popen children with a freshly checked cgroup inside the qualified owned scope;
+the owned-signal audit must show no signal outside that scope. Private native
+manager operations resolve only in N. Real task/thread `memory.high`,
+`memory.max` and `pids.max` readbacks must be present and match enforcement;
+reported systemd properties alone do not qualify. All private processes must
+be reaped and the owned scope/unit/cgroup absent after teardown.
+`--delete` removes only this invocation's QA root after a successful run and
+confirmed teardown; failures, unverified LIVE changes and uncertain residue
+preserve it for investigation. Optional deletion failures are recorded in the
+sanitized receipt. Private logs and snapshots are never evidence exports.
+Source issue #2042's known rediscovery stall may
+still appear; report the observed gap honestly, without attributing a new
+failure to that issue solely from its duration.
 **Runtime copies stay on the founder's machine and are never uploaded to
 GitHub, CI, artifacts or any external service.** Do not put copied databases,
 WAL files, credentials or runtime trees in the QA evidence directory.
