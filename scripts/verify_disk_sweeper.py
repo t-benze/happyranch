@@ -8177,7 +8177,52 @@ def c75() -> dict:
         assert report['phases']['output']['removed_attributable_bytes'] > 0
         assert report['phases']['output']['retained_reasons']['output_keep_class'] == 1
         assert report['coverage']['complete'] and again['coverage']['complete'], (report, again)
-        return dict(removed=3 + len(allowed), receipt_appended=True, guarded_evidence=True, reserved_names_only=True)
+        result = dict(removed=3 + len(allowed), receipt_appended=True, guarded_evidence=True, reserved_names_only=True)
+
+    protections = []
+    cases = [('protected_root_file', 'provenance.qcow2', ''),
+             ('protected_root_container', 'provenance-verification-tmp', 'events.ndjson'),
+             ('enclosing_database', 'evidence.sqlite/node_modules', 'db-pages'),
+             ('enclosing_provenance', 'provenance-evidence/node_modules', 'blob'),
+             ('guarded_compressed_database', 'run-verification-tmp', 'snapshot.sqlite.gz')]
+    cases += [('compressed_database_' + name, 'node_modules', name) for name in
+              ('snapshot.sqlite.gz', 'org.db.bak.gz', 'copy.db.bz2', 'copy.sqlite3.xz',
+               'copy.db.zst', 'copy.db.zip', 'copy.sqlite.tar', 'copy.sqlite3.tar.gz',
+               'copy.db.tar.zst', 'copy.sqlite3.bak', 'copy.db-wal.bak.xz',
+               'copy.SQLITE3-SHM.BAK.GZ', 'copy.db.tarfoo')]
+    for variant, container, leaf in cases:
+        with fixture() as f:
+            root = output_fixture(f)
+            target = root / container
+            payload = target / leaf if leaf else target
+            payload.parent.mkdir(parents=True, exist_ok=True)
+            content = b'protected output evidence\n'
+            if leaf.endswith('.gz'):
+                import gzip
+                with sqlite3.connect(':memory:') as db:
+                    db.execute('CREATE TABLE evidence(data TEXT)')
+                    db.execute("INSERT INTO evidence VALUES ('preserve')")
+                    db.commit()
+                    content = gzip.compress(db.serialize())
+            payload.write_bytes(content)
+            # A protected guarded container must not expose nested cache pruning.
+            sibling = target / 'node_modules/disposable' if 'container' in variant or variant == 'guarded_compressed_database' else None
+            if sibling:
+                sibling.parent.mkdir(); sibling.write_bytes(b'also preserve')
+            report = f.sweep()
+            candidates = [c for c in report['candidates'] if c['phase'] == 'output']
+            checks = dict(payload_unchanged=payload.exists() and payload.read_bytes() == content,
+                          named_retain=any(c['path'] == str(target) and c['state'] == 'retained'
+                                           and c.get('reason') == 'output_protected_evidence' for c in candidates),
+                          no_pruning_around_protection=sibling is None or sibling.exists() and sibling.read_bytes() == b'also preserve',
+                          zero_removal_credit=report['phases']['output']['removed_attributable_bytes'] == 0,
+                          no_removal_receipt=not (root / 'PRUNED.txt').exists(),
+                          coverage_complete=report['coverage']['complete'])
+            protections.append(dict(variant=variant, checks=checks,
+                                    candidates=[{k: c.get(k) for k in ('path', 'state', 'reason')} for c in candidates]))
+    assert all(all(item['checks'].values()) for item in protections), protections
+    result['protections'] = protections
+    return result
 
 
 def c76() -> list[dict]:

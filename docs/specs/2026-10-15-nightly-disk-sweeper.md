@@ -25,9 +25,18 @@ A mixed `build`, `pytest-of-*` or `*-verification-tmp*` container is retained as
 JSON/JSONL, logs, Markdown/text, database files, gzip, images or PDFs outside
 nested pure caches (the six literal cache names above). Only nested pure-cache
 directories can then be removed; other matched names inside that container stay.
-DB/SQLite copies, WAL/SHM and provenance-named entries anywhere in a removable
-directory retain it as `output_protected_evidence`, including inside pure caches.
-This conservative interpretation never treats an evidence copy as disposable.
+Protection takes precedence over that mixed-container rule. DB/SQLite copies,
+WAL/SHM and provenance-named entries retain the whole match as
+`output_protected_evidence`, including the matched root file or directory itself,
+every enclosing component below the task output folder, and descendants inside
+pure caches. No nested caches are pruned around protected evidence. DB protection
+is case-insensitive and name-based: `.db`, `.sqlite` or `.sqlite3`, optionally
+followed by `-wal` or `-shm`, then zero or more dot-separated components from
+`bak`, `gz`, `bz2`, `xz`, `zst`, `zip` or any component beginning `tar` (no dot
+within a component). This includes `.sqlite.gz`, `.db.bak.gz` and `.db.tar.xz`;
+no decompression or content inspection is required. A name containing
+`provenance` is protected regardless of suffix. This conservative interpretation
+never treats an evidence copy as disposable.
 
 Each confirmed removal appends date, attributable allocated bytes and the quoted
 relative path to owner-writable `PRUNED.txt` in that task output folder. Earlier
@@ -45,9 +54,11 @@ coverage under the existing classification table; no new-phase exemption exists.
 The cost of these phases cannot leave an old-phase candidate in a later org
 unreached, because the worker completes the old phases across orgs first.
 
-Disposable driver C75–C77 exercise reserved names, mixed evidence, append-only
-receipts, task/root ages, active jobs, preview, links, injected device boundaries
-and interrupted late discovery. Use the existing command with task-owned TMPDIR:
+Disposable driver C75–C77 exercise reserved names, mixed evidence, protected
+root files/containers, enclosing protected names, compressed/backup DB suffixes
+inside pure caches, no pruning around protection, append-only receipts, task/root
+ages, active jobs, preview, links, injected device boundaries and interrupted
+late discovery. Use the existing command with task-owned TMPDIR:
 `.venv/bin/python -B scripts/verify_disk_sweeper.py --cases 75 76 77`.
 
 ## Old dirty worktrees (THR-307 seq461, item 2)

@@ -77,8 +77,14 @@ peer/history or preservation gates and grants no manual fallback or live authori
 
 Founder THR-307 seq461 adds a separate late nightly `output` phase for only
 reserved leftover names after task AND root ended at least 14 days ago and no
-lineage job is active. It preserves mixed evidence, DB/WAL and provenance,
-never follows symlinks or crosses filesystem boundaries, never removes whole
+lineage job is active. It preserves mixed evidence and retains whole matches as
+`output_protected_evidence` for DB/SQLite/WAL/SHM or provenance names on the
+matched root itself, on enclosing components below the task output folder, or
+inside the match (including pure caches). Protected trees expose no nested cache
+pruning. The case-insensitive name rule is `.db`/`.sqlite`/`.sqlite3`, optional
+`-wal`/`-shm`, then zero or more dot-separated `bak`, `gz`, `bz2`, `xz`, `zst`,
+`zip` or components beginning `tar`; `provenance` anywhere in a name also protects
+it. It never follows symlinks or crosses filesystem boundaries, never removes whole
 output folders or compresses them, and appends removals to `PRUNED.txt`.
 See the linked sweeper contract for the founder-reserved name list and gates.
 This skill's own-workspace scope still excludes `output/`; it grants no manual

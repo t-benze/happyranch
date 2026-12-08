@@ -509,9 +509,24 @@ holds on).
 
 `runtime/daemon/disk_sweeper.py` runs machine-local03:00 deletion for every normally
 admitted org, sequentially under one1800s monotonic batch window, with an owned
-stoppable worker process group. Only actual terminal-owner/terminal-root scratch
-and registered clean retained-ref worktrees can pass fresh jobs/recursive-age/containment
-checks; unknown retains. THR307seq85/88 includes superseded for BOTH owner/root
+stoppable worker process group. Actual terminal-owner/terminal-root scratch and
+registered clean retained-ref worktrees pass fresh jobs/recursive-age/containment
+checks; unknown retains. Founder THR307 seq461 adds two late phases after the old
+phases finish across every org: reserved-name output leftovers after task AND
+root ended at least 14 days ago, and verified archive-then-remove of registered,
+known-owned dirty worktrees with newest payload/own-admin mtime at least 60 days
+old. Existing lineage-job, native-writer, filesystem and preservation gates remain.
+Output never removes whole task folders or compresses leftovers; mixed evidence
+is kept, while DB/SQLite/WAL/SHM and provenance names protect the entire match,
+including its root, enclosing components below task output and nested pure caches.
+DB suffixes also protect compressed/backup compositions under the exact
+[name rule in the sweeper contract](../../specs/2026-10-15-nightly-disk-sweeper.md#output-leftovers-thr-307-seq461-item-1);
+no pruning around protected evidence occurs. Dirty removal requires read-back
+verified working/staged patches, untracked tar and receipt within the combined
+50,000,000-byte cap, then restore/clean without `-x` and non-force worktree removal.
+The 03:00 schedule, 1800-second budget and completeness definition stay unchanged;
+unreached late candidates still veto a complete night.
+THR307seq85/88 includes superseded for BOTH owner/root
 and skips recognized finished jobs before owner-lineage lookup. Founder seq117
 removes general OS-process eligibility for this nightly sweeper, including namespace,
 cwd/root/exe/fd/environment inspection and the former four-name/zombie policy.
@@ -539,7 +554,8 @@ unavailable process-use evidence still retains candidates; Darwin scanner parity
 and the manual mount-parser repair remain S4 work.
 
 The sweeper revision is `code-sha256:` over loader-provided code for
-`disk_sweeper`, `_disk_sweep_fs`, daemon `app` and `orchestrator.org_config`, with
+`disk_sweeper`, `_disk_sweep_fs`, `_disk_sweep_output`, `_disk_sweep_archive`, daemon
+`app` and `orchestrator.org_config`, with
 module names framed and nested code filenames normalized. It uses source/wheel
 and PyInstaller PYZ loaders without requiring loose `.py` files or Git. The code
 identity is Python-bytecode-version-specific, not a source-tree/release SHA.

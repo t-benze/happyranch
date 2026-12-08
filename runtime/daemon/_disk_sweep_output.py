@@ -4,6 +4,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from runtime.daemon._disk_sweep_fs import (
 )
 
 PURE = frozenset(('node_modules', '.venv', 'venv', 'go-mod', '__pycache__', '.pytest_cache'))
+DB_COPY_SUFFIX = re.compile(r'\.(?:db|sqlite3?)(?:-(?:wal|shm))?(?:\.(?:bak|gz|bz2|xz|zst|zip|tar[^.]*))*$')
 KEEP_SUFFIXES = frozenset(('.diff', '.patch', '.json', '.jsonl', '.log', '.md', '.txt',
                            '.db', '.sqlite', '.sqlite3', '.gz', '.png', '.jpg', '.jpeg',
                            '.gif', '.webp', '.svg', '.pdf', '.bmp', '.tif', '.tiff', '.ico',
@@ -28,8 +30,7 @@ def guarded(name: str) -> bool:
 
 def protected(relative: str) -> bool:
     name = Path(relative).name.lower()
-    return (name.endswith(('.db', '.sqlite', '.sqlite3', '.db-wal', '.db-shm', '.sqlite-wal', '.sqlite-shm', '.sqlite3-wal', '.sqlite3-shm'))
-            or 'provenance' in name)
+    return DB_COPY_SUFFIX.search(name) is not None or 'provenance' in name
 
 
 def keep_class(tree: dict, deadline: float) -> bool:
@@ -69,6 +70,8 @@ def output_snapshot(path: Path, root: Path, root_identity: tuple, deadline: floa
         raise Retain('filesystem_boundary')
     if stat.S_ISLNK(info.st_mode):
         raise Retain('output_symlink')
+    if any(protected(part) for part in path.relative_to(root).parts):
+        raise Retain('output_protected_evidence')
     if stat.S_ISREG(info.st_mode) and path.name.endswith('.qcow2'):
         return {'': info}
     if not stat.S_ISDIR(info.st_mode) or not (path.name in PURE or guarded(path.name)):
@@ -120,9 +123,15 @@ def matches(root: Path, deadline: float) -> Iterator[dict]:
                 if not stat.S_ISDIR(info.st_mode):
                     continue  # Unmatched evidence is neither opened nor removed.
                 if named_dir:
+                    if any(protected(part) for part in target.relative_to(root).parts):
+                        yield dict(path=str(target), discovery_keep='output_protected_evidence')
+                        continue
                     mixed = False
                     if guarded(name):
                         tree = snapshot(target, deadline)
+                        if any(protected(relative) for relative in tree):
+                            yield dict(path=str(target), discovery_keep='output_protected_evidence')
+                            continue
                         mixed = keep_class(tree, deadline)
                     yield dict(path=str(target), **(dict(discovery_keep='output_keep_class') if mixed else {}))
                     if mixed:
