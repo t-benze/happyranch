@@ -2344,7 +2344,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                         role['principal'] = aliases.get(role['principal'], role['principal'])
                     setting = dict(conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s3-settings'").fetchone())
                     claim = RetryClaim.from_task(source, result_row_id=result)
-                    def admit(value, *, task_suffix=''):
+                    def admit(value, *, task_suffix='', source_result_id=None):
+                        admission_claim = claim if source_result_id is None else RetryClaim.from_task(source, result_row_id=source_result_id)
                         raw = assignment_bytes(value)
                         # Task IDs/principal are prospective inputs. The writer
                         # independently resolves/validates all roles and nodes.
@@ -2363,11 +2364,11 @@ if sys.argv[1:] in ([], ['--assignments']):
                         # Observe the actual owner; never implement its answer.
                         with patch.object(task_selection, 'resolve_task_selection', observe_selection), patch.object(
                                 sequential_assignments, 'resolve_task_selection', observe_selection):
-                            capture = prepare_generic_start(org, start=raw, source=claim)
+                            capture = prepare_generic_start(org, start=raw, source=admission_claim)
                             assert not conn.in_transaction, 'S3 discovery retained SQL ownership'
                             with org.workflow_authority.admission_writer(capture.authority) as writer:
                                 ids = admit_uncommitted(writer, db, org_slug=slug, compiled=compiled, settings_row=setting,
-                                    start=raw, source=claim, carrier_task=carrier, visit_task=visit,
+                                    start=raw, source=admission_claim, carrier_task=carrier, visit_task=visit,
                                     original_limits=compiled.definition.limits, authority=org.workflow_authority, capture=capture)
                         return ids
                     yield SimpleNamespace(org=org, db=db, conn=conn, command=command, compiled=compiled,
@@ -2733,11 +2734,58 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             raise AssertionError(label + ': complete terminal history must remain readable: ' + str(exc)) from exc
         assert f.ids.run_id in history.run_ids, label + ': terminal history missing'
 
-    def s4budgethistory(pattern, finals, *, expected=None):
-        # Discover the maximal real-writer Running prefix for this size mix,
-        # stopping only at a no-effect byte refusal or the original recovery cap.
-        # No count injection, reader patch, or production budget override.
-        committed = 0
+    def s4budgethistory(pattern, finals):
+        # Predict the boundary from candidate charges before the real guard
+        # runs, independently of its success/refusal. Product meters stay fixed.
+        committed, expected = 0, 0
+        charges, increments = [], []
+        reserved_hold = 0
+
+        def reserved_final_hold(f, label):
+            from runtime.workflows import sequential_history_allowance as allowance
+            from runtime.workflows.sequential_task_history import read_write_history
+            run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
+            visit = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
+            with _schema_snapshot(f.conn):
+                before = storage_snapshot(f.conn)
+                selected = read_write_history(f.conn, expected_org_slug='scratch', deadline=time.monotonic() + 5,
+                    run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)), run_write=True)
+                assert selected.run_owned and [row['id'] for row in selected.data['workflow_seq_runs']] == [run['id']]
+                own_before = allowance.own_counters(selected.budget).bytes
+            observed = []
+            original_room = allowance.require_room
+            def observe_room(data, own, capacity, **kwargs):
+                assert data['workflow_seq_runs'][0]['state'] == 'held'
+                assert capacity.bytes == 67108864
+                observed.append(own.bytes)
+                return original_room(data, own, capacity, **kwargs)
+            with patch.object(allowance, 'require_room', observe_room):
+                event = s4tryhold(f)
+            assert len(observed) == 1, label + ': real allowance guard not called once'
+            charge = observed[0] - own_before
+            assert 0 <= charge <= reserved_hold, (label, 'hold exceeded reserved room', charge, reserved_hold)
+            held = s4row(f, 'workflow_seq_runs', run['id'])
+            assert held == dict(run, state='held', progress=None, active_visit_id=None,
+                held_node_id=visit['node_id'], held_event_id=event, last_event_id=event,
+                event_count=run['event_count'] + 1, cas=run['cas'] + 1), label + ': wrong Held cursor'
+            assert s4row(f, 'workflow_seq_visits', visit['id']) == dict(visit, state='held', selected=0)
+            with _schema_snapshot(f.conn):
+                after = storage_snapshot(f.conn)
+            assert before[0] == after[0]
+            assert {table for table in before[1] if before[1][table] != after[1][table]} == {
+                'workflow_seq_runs', 'workflow_seq_visits', 'workflow_seq_events'}, label + ': hold changed unrelated rows'
+            for table, key in (('workflow_seq_runs', run['id']), ('workflow_seq_visits', visit['id'])):
+                columns = [row[1] for row in f.conn.execute('PRAGMA table_info(' + table + ')')]
+                offset = 1 + columns.index('id')
+                assert tuple(row for row in before[1][table][1] if row[offset][1] != key) == tuple(
+                    row for row in after[1][table][1] if row[offset][1] != key), label + ': changed another row'
+            assert after[1]['workflow_seq_events'][0] == before[1]['workflow_seq_events'][0] + 1
+            assert after[1]['workflow_seq_events'][1][:-1] == before[1]['workflow_seq_events'][1]
+            event_row = s4row(f, 'workflow_seq_events', event)
+            assert (event_row['kind'], event_row['run_id'], event_row['source_visit_id']) == ('held', run['id'], visit['id'])
+            print('S4a reserved hold', label, 'added own bytes=' + str(charge),
+                '<= prior retry hold reserve=' + str(reserved_hold), 'controls +0; events +1; all other rows unchanged', flush=True)
+
         with s4fixture(document=True) as probe, closing(sqlite3.connect(':memory:')) as checkpoint:
             # Branch only the private DB from a real-writer-produced prefix;
             # each final callback drives the actual fence/finish/complete reader.
@@ -2754,21 +2802,51 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     break
                 before = s4snap(probe)
                 try:
-                    s4apply(probe, s4command(probe))
+                    from runtime.workflows import sequential_history_allowance as allowance
+                    original_room = allowance.require_room
+                    def measure_room(data, own, capacity, **kwargs):
+                        nonlocal expected, reserved_hold
+                        run = data['workflow_seq_runs'][0]
+                        active = next(row for row in data['workflow_seq_visits'] if row['id'] == run['active_visit_id'])
+                        identity = sum(len(run[key].encode('utf8')) for key in (
+                            'id', 'source_task_id', 'source_principal', 'source_session_id', 'carrier_task_id'))
+                        identity += sum(len(active[key].encode('utf8')) for key in (
+                            'id', 'task_id', 'principal', 'session_id') if active[key] is not None)
+                        cancel = 16 * 1048576 + 128 * identity
+                        hold = 52 * 49152 + 64 * 16384 + 48 * 16384 + 65536 + 128 * identity
+                        assert (capacity.bytes, capacity.work, capacity.rows, capacity.sql) == (67108864, 65536, 8192, 2000000)
+                        assert own.work + 12289 <= 65536 and own.rows + 80 <= 8192 and own.sql + 196608 <= 2000000
+                        pending = 8 * (4 * ((1048576 + 2) // 3) + 16384) + 129 * 16384 + 16384 + 65536 + 128 * (identity + 16384)
+                        increments.append(own.bytes - (charges[-1] if charges else 0))
+                        charges.append(own.bytes)
+                        fits = own.bytes + pending + hold + cancel <= 67108864
+                        expected += int(fits)
+                        if fits:
+                            reserved_hold = hold
+                        print('S4a allowance', case, 'retry=' + str(len(charges)), 'per-retry=' + str(increments),
+                            'own=' + str(own.bytes), '+ pending=' + str(pending), '+ hold=' + str(hold), '+ cancel=' + str(cancel),
+                            '<= 67108864:', fits, 'derived N=' + str(expected), flush=True)
+                        return original_room(data, own, capacity, **kwargs)
+                    with patch.object(allowance, 'require_room', measure_room):
+                        s4apply(probe, s4command(probe))
                 except ValueError as exc:
-                    assert str(exc) == 'workflow_seq_read_bytes_exhausted', (case, str(exc))
+                    assert str(exc) == 'history_allowance_exhausted', (case, str(exc))
+                    assert len(charges) == expected + 1 and committed == expected and expected >= 1
                     assert s4snap(probe) == before, case + ': retry reservation refusal changed rows'
                     break
                 committed += 1
+                assert committed == expected and len(charges) == committed, case + ': retry exceeded derived allowance'
                 probe.conn.backup(checkpoint)
                 assert probe.ids.run_id in read_sequential_history(probe.conn, expected_org_slug='scratch').run_ids
-            if expected is not None:
-                assert committed == expected, case + ': cancellation reservation boundary must refuse without spending headroom'
+            assert expected >= 1, case + ': empty retry boundary'
+            if len(set(pattern)) == 1 and pattern[0] in (983040, 1048576):
+                assert committed == 2, (case, 'derived maximum-document retry bound', committed)
+            assert committed == expected, case + ': cancellation reservation boundary must refuse without spending headroom'
             run = s4row(probe, 'workflow_seq_runs', probe.ids.run_id)
             if run['active_visit_id'] is not None and s4row(probe, 'workflow_seq_visits', run['active_visit_id'])['session_id'] is None:
                 s4closed(probe, run['active_visit_id'], summary=s4document(1048576), terminal='success')
                 if case == 'document_variable_refusal':
-                    s4refuses(probe, lambda: s4tryhold(probe), 'read_bytes_exhausted')
+                    reserved_final_hold(probe, case + ': last callback')
             s4budgetcancel(probe, case + ': refusal boundary ' + str(pattern))
             for final in finals:
                 label = case + ': prefix=' + str(pattern[:committed]) + ' final=' + str(final)
@@ -2777,10 +2855,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 visit = s4row(f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
                 summary = s4document(final)
                 s4closed(f, visit, summary=summary, terminal='success')
-                # The large candidate must still roll back atomically when its
-                # resulting complete history cannot preserve cancellation room.
-                if final == 1048576 and committed < len(pattern):
-                    s4refuses(f, lambda: s4tryhold(f), 'read_bytes_exhausted')
+                # Rule 2's preceding retry reserved this real hold plus cancel.
+                reserved_final_hold(f, label)
                 s4budgetcancel(f, label)
                 native_task = s4row(f, 'workflow_seq_visits', visit)['task_id']
                 try:
@@ -3184,11 +3260,73 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             if case == 'start_replay_cancel_boundary':
                 from runtime.infrastructure.workflow_schema import _schema_snapshot
 
+                from runtime.workflows import sequential_task_history as task_history
+                from runtime.workflows import sequential_history_allowance as allowance
+                import re
+                from statistics import median
+
+                def normalized_statement(sql):
+                    # Trace expands bound parameters. Strip values, retain the
+                    # executed statement structure and order (including repeats).
+                    sql = re.sub(r"[xX]?'(?:''|[^'])*'", '?', sql)
+                    sql = re.sub(r'\b\d+(?:\.\d+)?\b', '?', sql)
+                    return ' '.join(sql.split())
+
+                def admission_charge(f):
+                    observed = []
+                    statements = []
+                    original_read = task_history.read_write_history
+                    def observe(*args, **kwargs):
+                        measured = bool(kwargs.get('run_ids'))
+                        if measured:
+                            f.conn.set_trace_callback(statements.append)
+                        try:
+                            selected = original_read(*args, **kwargs)
+                        finally:
+                            if measured:
+                                f.conn.set_trace_callback(None)
+                        if kwargs.get('run_ids'):
+                            assert selected.run_owned and len(selected.data['workflow_seq_runs']) == 1
+                            meter = selected.budget
+                            observed.append((meter.consumed, meter.sql_steps, meter.accepted_rows, meter.traversed))
+                        return selected
+                    with patch.object(task_history, 'read_write_history', observe):
+                        ids = f.admit(dict(f.command, operation_key='replayed-start'), task_suffix='-replayed-start')
+                    assert len(observed) == 1, observed
+                    sequence = tuple(map(normalized_statement, statements))
+                    assert sequence, 'D52 measured admission executed no statements'
+                    return ids, observed[0], sequence
+
+                def exact_charge(charge):
+                    return charge[0], charge[2], charge[3]
+
+                def repeated_admission(f, *, count=12):
+                    readings = []
+                    with closing(sqlite3.connect(':memory:')) as checkpoint:
+                        f.conn.backup(checkpoint)
+                        for _ in range(count):
+                            try:
+                                readings.append(admission_charge(f))
+                            finally:
+                                checkpoint.backup(f.conn)
+                    assert all(exact_charge(r[1]) == exact_charge(readings[0][1]) for r in readings)
+                    assert all(r[2] == readings[0][2] for r in readings), 'D52 unchanged-data statement sequence changed'
+                    return readings
+
+                # Same immutable original batch, with no sibling callback or
+                # document history. Pristine cancels preserve the raw org H.
+                with s4fixture(document=True) as baseline:
+                    for index in range(5):
+                        if index:
+                            key = 'history-' + str(index)
+                            baseline.ids = baseline.admit(dict(baseline.command, operation_key=key), task_suffix='-' + key)
+                        s4apply(baseline, s4command(baseline, 'cancel'))
+                    fixed_readings = repeated_admission(baseline)
+                    _, fixed_batch_charge, fixed_sequence = fixed_readings[0]
+                with s3_fixture(definition=json.loads(baseline.compiled.raw)) as singleton:
+                    _, singleton_charge, _ = admission_charge(singleton)
+
                 with s4fixture(document=True) as f:
-                    # Apply the same 2904-byte reduction to the upper tail.
-                    # Held/cancelled admission still refuses; the preceding
-                    # hold and cancellation remain available under the original
-                    # budget and cancellation reservation.
                     for index, size in enumerate((1048576, 1048576, 1048576, 1048576, 285232)):
                         if index:
                             command = dict(f.command, operation_key='history-' + str(index))
@@ -3197,29 +3335,138 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         s4tryhold(f)
                         if index < 4:
                             s4apply(f, s4command(f, 'cancel'))
-                    command = dict(f.command, operation_key='replayed-start')
+                    tail = f.ids
                     cancel = s4command(f, 'cancel')
-                    # Refuse while the tail run still needs cancellation, then
-                    # at the original prefix with all five history runs closed.
+                    # Derive the bounded header cost from fixed input widths,
+                    # independently of the observed admission-cost difference.
+                    fields = ('id', 'org_slug', 'engine_version', 'definition_id', 'settings_id',
+                        'source_task_id', 'source_principal', 'source_session_id', 'source_result_id',
+                        'start_operation_key', 'start_bytes', 'assignment_snapshot_bytes', 'carrier_task_id')
+                    headers = list(f.conn.execute('SELECT ' + ','.join(fields) + ' FROM workflow_seq_runs'))
+                    def payload_size(row):
+                        return sum(len(v.encode('utf8')) if type(v) is str else len(v)
+                            for v in row if type(v) in (str, bytes))
+                    carriers = [f.conn.execute('SELECT * FROM tasks WHERE id=?', (row[-1],)).fetchone() for row in headers]
+                    per_header_bytes = 3 * max(map(payload_size, headers)) + 512 + 256 * len(fields)
+                    per_header_bytes += max(map(payload_size, carriers)) + 128 * len(carriers[0])
+                    header_bound = (8 * per_header_bytes, 8 * 65536)
                     for phase in ('held', 'cancelled'):
-                        with _schema_snapshot(f.conn):
-                            before = storage_snapshot(f.conn)
-                        try:
-                            f.admit(command, task_suffix='-replayed-start')
-                        except ValueError as exc:
-                            assert str(exc) == 'workflow_seq_read_bytes_exhausted', ('over-edge wrong refusal', phase, str(exc))
-                        else:
-                            raise AssertionError(('over-edge replayed-start unexpectedly admitted', phase))
-                        assert not f.conn.in_transaction, 'over-edge admission retained transaction'
-                        with _schema_snapshot(f.conn):
-                            assert storage_snapshot(f.conn) == before, ('over-edge admission changed schema/rows/rowids', phase)
+                        repeats = repeated_admission(f)
+                        sql_repeats = [r[1][1] for r in repeats]
+                        sql_band = min(sql_repeats), max(sql_repeats)
+                        assert all(exact_charge(r[1]) == exact_charge(fixed_batch_charge) for r in repeats)
+                        assert all(len(r[2]) == len(fixed_sequence) and r[2] == fixed_sequence for r in repeats), 'D52 fixed-batch statement count/sequence changed'
+                        print('D52', phase, 'unchanged-data SQL repeats=' + str(sql_repeats), 'band=' + str(sql_band),
+                            'fixed-batch SQL readings=' + str([r[1][1] for r in fixed_readings]),
+                            'exact statement count=' + str(len(fixed_sequence)),
+                            'normalized sequence sha256=' + hashlib.sha256(s4bytes(fixed_sequence)).hexdigest(), flush=True)
+                        with closing(sqlite3.connect(':memory:')) as checkpoint:
+                            f.conn.backup(checkpoint)
+                            try:
+                                admitted, charge, sequence = admission_charge(f)
+                                print('D51 observed', phase, charge, fixed_batch_charge, singleton_charge, flush=True)
+                                assert exact_charge(charge) == exact_charge(fixed_batch_charge), ('D51 sibling history changed charge', phase, charge, fixed_batch_charge)
+                                assert len(sequence) == len(fixed_sequence) and sequence == fixed_sequence, 'D52 sibling history changed SQL count/sequence'
+                                difference = tuple(a - b for a, b in zip(charge, singleton_charge, strict=True))
+                                assert difference[0] == 75774, ('D51 zero-sibling byte difference', phase, difference)
+                                assert 75774 <= header_bound[0] and 5000 <= header_bound[1], 'D51 historical header observation exceeded bound'
+                                assert 0 <= difference[0] <= header_bound[0] and 0 <= difference[1] <= header_bound[1]
+                                run = s4row(f, 'workflow_seq_runs', admitted.run_id)
+                                visit = s4row(f, 'workflow_seq_visits', admitted.visit_id)
+                                identity = sum(len(run[key].encode('utf8')) for key in (
+                                    'id', 'source_task_id', 'source_principal', 'source_session_id', 'carrier_task_id'))
+                                identity += sum(len(visit[key].encode('utf8')) for key in ('id', 'task_id', 'principal', 'session_id') if visit[key] is not None)
+                                pending = 8 * (4 * ((1048576 + 2) // 3) + 16384) + 129 * 16384 + 16384 + 65536 + 128 * (identity + 16384)
+                                hold = 52 * 49152 + 64 * 16384 + 48 * 16384 + 65536 + 128 * identity
+                                cancel_room = 16 * 1048576 + 128 * identity
+                                assert charge[0] + pending + hold + cancel_room <= 67108864
+                                f.ids = admitted
+                                s4apply(f, s4command(f, 'cancel'))
+                                stopped = s4row(f, 'workflow_seq_runs', admitted.run_id)
+                                assert (stopped['state'], stopped['terminal_outcome'], stopped['active_visit_id']) == ('finished', 'cancelled', None)
+                                assert admitted.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
+                                print('D51', phase, 'charge(bytes,SQL,rows,work)=' + str(charge),
+                                    'fixed-batch zero-payload=' + str(fixed_batch_charge), 'exact bytes/rows/work and SQL statement equality',
+                                    'zero-sibling=' + str(singleton_charge), 'difference=' + str(difference),
+                                    'historical zero-sibling difference=(75774, 5000); header bound=8*' + str((per_header_bytes, 65536)) + '=' + str(header_bound),
+                                    'pending=' + str(pending), 'own+pending+hold+cancel=' + str(charge[0] + pending + hold + cancel_room),
+                                    'new run cancelled; complete history readable', flush=True)
+                            finally:
+                                checkpoint.backup(f.conn)
+                                f.ids = tail
+                        # Another original batch, SAME source. Real 1 MiB
+                        # callback/proofs and successful cancellation stay stored.
+                        with closing(sqlite3.connect(':memory:')) as checkpoint:
+                            f.conn.backup(checkpoint)
+                            try:
+                                outside_sql = {}
+                                for index in range(1, 4):
+                                    outside_result = f.conn.execute('INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES (?,?,?,?,?)',
+                                        (f.source.id, f.source.assigned_agent, f.source.current_session_id, 'completed', f.source.created_at.isoformat())).lastrowid
+                                    f.conn.commit()
+                                    key = 'outside-batch-' + str(index)
+                                    f.ids = f.admit(dict(f.command, operation_key=key), task_suffix='-' + key, source_result_id=outside_result)
+                                    original_actor = f.actor
+                                    f.actor = RetryClaim.from_task(f.source, result_row_id=outside_result)
+                                    try:
+                                        s4closed(f, f.ids.visit_id, summary=s4document(1048576), terminal='success')
+                                        s4tryhold(f)
+                                        s4apply(f, s4command(f, 'cancel'))
+                                    finally:
+                                        f.actor = original_actor
+                                    assert s4row(f, 'workflow_seq_runs', f.ids.run_id)['source_result_id'] != s4row(f, 'workflow_seq_runs', tail.run_id)['source_result_id']
+                                    if index in (1, 3):
+                                        outside_readings = repeated_admission(f, count=5)
+                                        for _, outside_charge, outside_sequence in outside_readings:
+                                            assert exact_charge(outside_charge) == exact_charge(fixed_batch_charge), ('D51 outside-batch growth', phase, index, outside_charge, fixed_batch_charge)
+                                            assert len(outside_sequence) == len(fixed_sequence) and outside_sequence == fixed_sequence, ('D52 outside-batch SQL count/sequence changed', phase, index)
+                                        outside_sql[index] = [r[1][1] for r in outside_readings]
+                                        print('D53', phase, 'outside batches=' + str(index), 'SQL readings=' + str(outside_sql[index]),
+                                            'exact bytes/rows/work difference=(0, 0, 0); exact SQL statement count/sequence unchanged; every admission accepted', flush=True)
+                                median_one, median_three = median(outside_sql[1]), median(outside_sql[3])
+                                print('D53', phase, 'unchanged-data SQL readings=' + str(sql_repeats), 'band=' + str(sql_band),
+                                    'outside1=' + str(outside_sql[1]), 'outside3=' + str(outside_sql[3]),
+                                    'median1=' + str(median_one), 'median3=' + str(median_three), flush=True)
+                                # This sampled meter guard is coarse; exact bytes/rows/work
+                                # and executed statement count/sequence prove flat cost.
+                                assert median_three <= sql_band[1], ('D53 median3 exceeds unchanged-data band', phase, outside_sql, sql_band)
+                                assert median_three - median_one <= sql_band[1] - sql_band[0], ('D53 median growth exceeds unchanged-data variation', phase, outside_sql, sql_band)
+                            finally:
+                                checkpoint.backup(f.conn)
+                                f.ids = tail
                         if phase == 'held':
                             receipt = s4apply(f, cancel)
                         assert s4apply(f, cancel) == receipt, 'over-edge cancellation receipt changed'
                         run = s4row(f, 'workflow_seq_runs', f.ids.run_id)
                         assert (run['state'], run['terminal_outcome'], run['active_visit_id']) == ('finished', 'cancelled', None), 'over-edge cancellation unavailable'
                         assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
-                        print('PASS S4a', case, 'over-edge', phase, 'workflow_seq_read_bytes_exhausted; zero committed writes; full row/rowid rollback; cancellation available', flush=True)
+                        print('PASS S4a', case, 'over-edge', phase, 'admitted; tail cancellation available; complete history readable', flush=True)
+
+                # A start whose OWN admission does not fit still refuses whole.
+                with s4fixture(document=True) as f:
+                    s4apply(f, s4command(f, 'cancel'))
+                    with _schema_snapshot(f.conn):
+                        before = storage_snapshot(f.conn)
+                    original_capacity, original_room = allowance.fresh_capacity, allowance.require_room
+                    observed = []
+                    def small_capacity():
+                        room = original_capacity()
+                        return allowance.Room(1, room.work, room.rows, room.sql)
+                    def own_too_large(data, own, capacity, **kwargs):
+                        assert own.bytes > capacity.bytes == 1
+                        observed.append(own.bytes)
+                        return original_room(data, own, capacity, **kwargs)
+                    try:
+                        with patch.object(allowance, 'fresh_capacity', small_capacity), patch.object(allowance, 'require_room', own_too_large):
+                            admission_charge(f)
+                    except ValueError as exc:
+                        assert str(exc) == 'history_allowance_exhausted', str(exc)
+                    else:
+                        raise AssertionError('D51 own-too-small start admitted')
+                    assert len(observed) == 1 and not f.conn.in_transaction
+                    with _schema_snapshot(f.conn):
+                        assert storage_snapshot(f.conn) == before, 'D51 own refusal changed schema/rows/rowids'
+                    print('PASS D51 own admission bytes=' + str(observed[0]) + ' > private capacity=1; refused whole; full schema/row/rowid rollback', flush=True)
             continue
         if case.startswith('capacity_'):
             s4capacity(case)
@@ -3229,7 +3476,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 s4v1(f, case)
             continue
         if case == 'document_history_refusal':
-            s4budgethistory((1048576,) * 6, (1048576,), expected=4)
+            s4budgethistory((1048576,) * 6, (1048576,))
             continue
         if case == 'document_variable_refusal':
             s4budgethistory((960 * 1024,) * 6, (1048576,))
@@ -3256,7 +3503,17 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             elif case == 'document_retry_history':
                 summary = s4bytes(dict(format='workflow-sequential-callback@2', outcome='unknown',
                     content_base64=base64.b64encode(b'x' * 1048576).decode('ascii'), findings=[])).decode('utf8')
-                for attempt in range(1, 4):
+                # Independently measured 1 MiB prefix, with D49's pinned
+                # maximum next callback reserved before each committed retry.
+                own_first, own_delta = 11936849, 11564378
+                pending, hold, cancel, capacity = 15637824, 4485760, 16806528, 67108864
+                expected = 1 + (capacity - pending - hold - cancel - own_first) // own_delta
+                assert expected == 2 and expected >= 1
+                print('S4a allowance', case, 'document=1048576 own(n)=11936849+(n-1)*11564378',
+                    '+ pending=15637824 + hold=4485760 + cancel=16806528 <= 67108864;',
+                    'derived N=' + str(expected), 'N total=' + str(own_first + (expected - 1) * own_delta + pending + hold + cancel),
+                    'N+1 total=' + str(own_first + expected * own_delta + pending + hold + cancel), flush=True)
+                for attempt in range(1, expected + 1):
                     visit = s4row(f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
                     s4closed(f, visit, summary=summary, terminal='success')
                     s4hold(f)
@@ -3268,6 +3525,17 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         read_sequential_history(f.conn, expected_org_slug='scratch')
                     except ValueError as exc:
                         raise AssertionError(case + ': writer-produced history refused after retry ' + str(attempt) + ': ' + str(exc)) from exc
+                visit = s4row(f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
+                s4closed(f, visit, summary=summary, terminal='success')
+                s4hold(f)
+                before = s4snap(f)
+                try:
+                    s4apply(f, s4command(f))
+                except ValueError as exc:
+                    assert str(exc) == 'history_allowance_exhausted', (case, str(exc))
+                else:
+                    raise AssertionError(case + ': retry N+1 unexpectedly admitted')
+                assert s4snap(f) == before, case + ': retry N+1 changed rows'
                 assert f.conn.execute("SELECT count(*) FROM workflow_seq_events WHERE kind='transition'").fetchone()[0] == 0, case + ': result allowance spent'
             elif case in ('empty_summary_hold', 'timeout_no_result', 'bad_shape', 'oversize', 'unknown_outcome'):
                 summaries = dict(empty_summary_hold='', timeout_no_result=None, bad_shape='{}',

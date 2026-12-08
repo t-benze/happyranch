@@ -411,11 +411,12 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
                 source_ids=source_ids, definition_ids=definition_ids, settings_ids=settings_ids, run_write=True)
             if reserve_cancellation:
                 own = own_counters(single.budget)
+                # Decide the run's growth allowance before the unchanged raw org H.
+                require_room(single.data, own, fresh_capacity(),
+                    native=getattr(single.budget, '_native_usage', None))
                 run = single.data['workflow_seq_runs'][0]
                 if run['state'] != 'finished' and run['progress'] != 'cancelling':
                     _reserve_generic_cancellation(single.data, single.budget)
-                require_room(single.data, own, fresh_capacity(),
-                    native=getattr(single.budget, '_native_usage', None))
         return
     if first != run_ids:
         selected = read_write_history(conn, expected_org_slug=org_slug, deadline=deadline,
