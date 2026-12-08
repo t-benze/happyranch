@@ -523,7 +523,10 @@ DB suffixes also protect compressed/backup compositions under the exact
 [name rule in the sweeper contract](../../specs/2026-10-15-nightly-disk-sweeper.md#output-leftovers-thr-307-seq461-item-1);
 no pruning around protected evidence occurs. Dirty removal requires read-back
 verified working/staged patches, untracked tar and receipt within the combined
-50,000,000-byte cap, then restore/clean without `-x` and non-force worktree removal.
+50,000,000-byte cap, then restore only the patches' tracked paths using literal
+pathspecs (skipped for an empty set), clean without `-x` and non-force worktree
+removal. Unchanged tracked files are not rewritten for stale index stat metadata;
+their original snapshot guard still rejects later unsaved changes.
 The 03:00 schedule, 1800-second budget and completeness definition stay unchanged;
 unreached late candidates still veto a complete night.
 THR307seq85/88 includes superseded for BOTH owner/root

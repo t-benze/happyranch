@@ -107,10 +107,15 @@ Before the first destructive action, all admission and original snapshot checks
 repeat and the published archives are freshly rehashed. Then the worker uses:
 
 ```
-git restore --source=HEAD --staged --worktree -- .
+git restore --source=HEAD --staged --worktree -- <literal-verified-modified-paths>
 git clean -fd
 git worktree remove <exact-registered-path>
 ```
+
+Restore receives only the union of tracked paths covered by the verified working
+and staged patches, each as a literal Git pathspec; it is skipped when that set
+is empty. An unchanged tracked file with stale index stat-cache metadata is not
+rewritten. Its original snapshot guard still rejects any later unsaved change.
 
 There is no `-x`, force, branch deletion or dirty-path permission retry. Between
 these commands it refreshes ownership, registration, archive hashes, clean
@@ -141,7 +146,8 @@ requires every verification above. The 1800-second deadline, stop admission,
 unreached new candidate, unfinished inventory or partial effect prevents a
 complete scheduled night under that existing definition.
 
-Disposable C78–C83 cover staged/working/binary/untracked-only saves, ignored-file
+Disposable C78–C83 cover staged/working/binary/untracked-only saves, old/future
+mtime-only changes on an unchanged tracked file, ignored-file
 disposal, readback/cap keeps, 59-day and admin-age exclusions, preview, nested
 repos/submodules, fresh archive/job refusals, global phase order, persisted phase
 attribution and an unsaved post-restore write. Use the existing driver:

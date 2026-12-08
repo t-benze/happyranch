@@ -8321,14 +8321,21 @@ def c78() -> list[dict]:
     import gzip
     import tarfile
     out = []
-    for variant in ('both', 'untracked_only', 'staged_hidden', 'binary'):
+    for variant in ('both', 'untracked_only', 'staged_hidden', 'binary', 'old_mtime', 'future_mtime'):
         with fixture() as f:
             repo, path = dirty_fixture(f, variant)
+            ignore = path / '.gitignore'
+            if variant in ('old_mtime', 'future_mtime'):
+                stamp = ignore.stat().st_mtime + (-86400 if variant == 'old_mtime' else 10)
+                os.utime(ignore, (stamp, stamp))
+            original_ignore = (fs.signature(ignore.stat()), ignore.read_bytes())
             refs = f.git(repo, 'show-ref', '--heads')
             original_git = ds.git
-            cleaned = []
+            cleaned, unchanged_after_restore = [], []
             def git_at_boundary(location, deadline, *args, **kwargs):
                 value = original_git(location, deadline, *args, **kwargs)
+                if args and args[0] == 'restore':
+                    unchanged_after_restore.append((fs.signature(ignore.stat()), ignore.read_bytes()) == original_ignore)
                 if args == ('clean', '-fd'):
                     assert (path / 'ignored/disposable').read_text() == 'cache'
                     assert not (path / 'untracked\n file').exists()
@@ -8336,8 +8343,14 @@ def c78() -> list[dict]:
                 return value
             with patch.object(ds, 'git', git_at_boundary):
                 report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW + 61 * 86400)
-            assert not path.exists(), report
             item = row(report, path)
+            # Collect both stale-stat variants before failing the table assertion.
+            if variant in ('old_mtime', 'future_mtime') and path.exists():
+                out.append(dict(variant=variant, removed=False, state=item['state'], reason=item.get('reason'),
+                                unchanged_after_restore=unchanged_after_restore, archive_verified=item.get('archive', {}).get('verified')))
+                continue
+            assert not path.exists(), report
+            assert all(unchanged_after_restore), (variant, unchanged_after_restore)
             assert item['state'] == 'removed' and item['phase'] == 'dirty_worktree' and cleaned == [True], item
             assert f.git(repo, 'show-ref', '--heads') == refs
             archive = item['archive']
@@ -8348,7 +8361,7 @@ def c78() -> list[dict]:
                 assert hashlib.sha256(saved.read_bytes()).hexdigest() == record['sha256']
             tracked = next(Path(name) for name in archive['files'] if name.endswith('-tracked.patch.gz'))
             staged = next(Path(name) for name in archive['files'] if name.endswith('-staged.patch.gz'))
-            assert (b'+working version' in gzip.decompress(tracked.read_bytes())) == (variant in ('both', 'binary'))
+            assert (b'+working version' in gzip.decompress(tracked.read_bytes())) == (variant in ('both', 'binary', 'old_mtime', 'future_mtime'))
             assert (b'+staged hidden version' in gzip.decompress(staged.read_bytes())) == (variant != 'untracked_only')
             assert (b'GIT binary patch' in gzip.decompress(tracked.read_bytes())) == (variant == 'binary')
             tar = next(Path(name) for name in archive['files'] if name.endswith('.tar.gz'))
@@ -8357,7 +8370,8 @@ def c78() -> list[dict]:
                 assert saved.extractfile('untracked\n file').read() == b'\0binary\xffpayload'
                 assert saved.getmember('untracked-link').issym() and saved.getmember('untracked-link').linkname == 'untracked\n file'
             assert report['phases']['dirty_worktree']['removed_attributable_bytes'] > 0 and report['coverage']['complete'], report
-            out.append(dict(variant=variant, verified_bytes=archive['bytes'], staged_version_saved=True, ignored_disposable=True))
+            out.append(dict(variant=variant, removed=True, verified_bytes=archive['bytes'], staged_version_saved=True, ignored_disposable=True, unchanged_after_restore=unchanged_after_restore))
+    assert all(item['removed'] for item in out), out
     return out
 
 

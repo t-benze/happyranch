@@ -2323,7 +2323,11 @@ def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, re
             evidence.ownership(path, workspace, path.name)
             # Only verified saved content can be reverted. No force or ignored-file cleaning.
             mutation_started = True
-            git(path, deadline, 'restore', '--source=HEAD', '--staged', '--worktree', '--', '.')
+            # Whole-tree restore can rewrite stat-stale but unchanged files,
+            # invalidating the unsaved-path snapshot guard. Touch only saved paths.
+            if archive['modified']:
+                git(path, deadline, 'restore', '--source=HEAD', '--staged', '--worktree', '--',
+                    *(':(literal)' + name for name in archive['modified']))
             _owned_index(candidate, deadline, topology, retained)
             _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=False)
             git(path, deadline, 'clean', '-fd')
