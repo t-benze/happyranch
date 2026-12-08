@@ -9,8 +9,10 @@ import asyncio
 import hashlib
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import tracemalloc
 import unittest
@@ -193,6 +195,7 @@ class UploadComponents(unittest.TestCase):
         from runtime.config import Settings
         from runtime.daemon.org_state import OrgState
         from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+        from runtime.infrastructure.thread_message_operations import validate_send_schema
 
         root = self.root / "runtime" / "orgs" / "scratch"
         (root / "org" / "agents").mkdir(parents=True)
@@ -210,7 +213,8 @@ class UploadComponents(unittest.TestCase):
                 self.assertIsNotNone(state.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_file_operations_v1'").fetchone())
                 validate_thread_file_schema(state.db._conn)
                 self.assertEqual(state.db._conn.execute("SELECT COUNT(*) FROM thread_file_operations_v1").fetchone()[0], 0)
-                self.assertIsNone(state.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_message_operations_v1'").fetchone())
+                # The integrated P5 reference checker owns both send tables.
+                validate_send_schema(state.db._conn)
                 state.db._conn.execute("DROP INDEX thread_file_operations_v1_expiry")
                 state.db._conn.commit()
             finally:
@@ -428,6 +432,115 @@ class AllocationGaugeCases(unittest.IsolatedAsyncioTestCase):
             worker.join(2)
             self.assertFalse(worker.is_alive())
         self.assertEqual(counter.snapshot()["current_bytes"], 0)
+
+        # Collect real cyclic leases on the very thread holding the real lock.
+        # A child bounds the pre-fix deadlock without leaving a stuck GC thread.
+        for operation in ("snapshot", "resize", "buffers", "close"):
+            with self.subTest(finalizer_before=operation):
+                source = textwrap.dedent("""
+                    import gc
+                    import sys
+                    from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+
+                    gc.disable()
+                    counter = AllocationGauge()
+                    payload = bytearray(b"alias")
+                    numeric = counter.lease("upload_ingress")
+                    numeric.resize(17)
+                    original = counter.lease("stream_read")
+                    original.buffers(payload)
+                    alias = counter.lease("send_scan")
+                    alias.buffers(payload, payload)
+                    survivor = counter.lease("bookkeeping")
+                    survivor.buffers(b"abc")
+                    survivor.resize(3)  # numeric accounting forgets held buffers
+                    cycle = [numeric, original]
+                    cycle.append(cycle)
+                    del numeric, original, cycle
+                    with counter._lock:
+                        gc.collect()
+                    operation = sys.argv[1]
+                    expected = {"snapshot": 8, "resize": 12, "buffers": 7, "close": 5}[operation]
+                    if operation == "resize":
+                        survivor.resize(7)
+                    elif operation == "buffers":
+                        survivor.buffers(b"xx")
+                    else:
+                        getattr(survivor if operation == "close" else counter, operation)()
+                    # Check before another snapshot can mask a missing drain.
+                    assert sum(counter._current.values()) == expected, counter._current
+                    assert counter._buffers[id(payload)] == ("stream_read", 5, 1)
+                    observation = counter.snapshot()
+                    assert observation["current_bytes"] == expected, observation
+                    assert observation["peak_bytes"] == 25, observation
+                    assert observation["domains"]["stream_read"]["current_bytes"] == 5
+                    assert observation["domains"]["send_scan"]["current_bytes"] == 0
+                    gc.collect()
+                    alias.close()
+                    alias.close()
+                    survivor.close()
+                    survivor.close()
+                    inactive = counter.lease()
+                    inactive.resize(123)
+                    inactive.buffers(payload)
+                    del inactive
+                    assert counter.snapshot()["current_bytes"] == 0
+                    assert counter._buffers == {}
+                    print(operation, "same-thread finalization and accounting PASS")
+                """)
+                try:
+                    result = subprocess.run([sys.executable, "-c", source, operation],
+                                            capture_output=True, text=True, timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.fail(f"{operation}: same-thread lease finalizer deadlocked under gauge lock")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                print(result.stdout.strip())
+
+        # Automatic cyclic GC must run inside the actual snapshot construction.
+        # The callback observes that boundary; it never releases or edits owners.
+        source = textwrap.dedent("""
+            import gc
+            import sys
+            from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+
+            gc.disable()
+            gc.collect()
+            counter = None
+            events = []
+            def on_gc(phase, info):
+                if phase == "start" and counter is not None:
+                    frame = sys._getframe(1)
+                    events.append((frame.f_code.co_name, counter._lock.locked()))
+            gc.callbacks.append(on_gc)
+            gc.collect()
+            events.clear()
+            counter = AllocationGauge()
+            lease = counter.lease("bookkeeping")
+            lease.buffers(bytearray(17))
+            cycle = [lease]
+            cycle.append(cycle)
+            del lease, cycle
+            gc.set_threshold(gc.get_count()[0] + 1, 1_000_000, 1_000_000)
+            gc.enable()
+            observation = counter.snapshot()
+            gc.disable()
+            gc.callbacks.remove(on_gc)
+            assert events == [("snapshot", True)], events
+            assert observation["current_bytes"] == 0, observation
+            assert observation["peak_bytes"] == 17, observation
+            assert all(value["current_bytes"] == 0 for value in observation["domains"].values())
+            assert observation["domains"]["bookkeeping"]["peak_bytes"] == 17
+            assert counter._pending.empty()
+            assert counter._buffers == {}
+            print("snapshot in-construction cyclic GC and fresh accounting PASS")
+        """)
+        try:
+            result = subprocess.run([sys.executable, "-c", source],
+                                    capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail("snapshot: in-construction cyclic GC deadlocked under gauge lock")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print(result.stdout.strip())
         self.assertEqual(counter.snapshot()["peak_bytes"], 17)
         active, finish = threading.Barrier(9), threading.Barrier(9)
         def own(index: int) -> None:
