@@ -815,6 +815,10 @@ grows.
 
 The optional `/api/v1/health.attachment_allocations` diagnostic measures only
 Python-owned payload buffers at the explicit upload/legacy/read/send owners.
+Legacy multipart includes referenced private/shared file reads and retains its
+leases until admission workers actually retire after cancellation. Ordinary
+cancellation/expiry cleanup counts each digest block through hashing, drops it
+before the next read, and releases on exceptions and sliced cleanup returns.
 See the [accounting boundary and QA comparison](../agent-guides/contracts/thread-file-uploads.md#attachment-allocation-diagnostic).
 It excludes framework/ASGI/kernel queues, native internals, allocator/object
 overhead and page cache. Compare its current/domain/process-lifetime peaks with

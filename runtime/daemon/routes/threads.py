@@ -374,7 +374,7 @@ async def _admit_message(
         if ref.display_name is not None:
             _validate_display_name(ref.display_name.strip())
         _normalize_content_type(ref.content_type, '')
-    await admit_async(org.root, subject, body_text,
+    await _legacy_admit(org.root, subject, body_text,
                       [fields(ref, 'display_name', 'content_type') for ref in refs or []],
                       uploads)
     shared = _AttachmentReferenceReader(OrgPaths(org.root).artifacts_dir)
@@ -387,7 +387,7 @@ async def _admit_message(
             path = OrgPaths(org.root).threads_dir / thread_id / 'attachments' / attachment_id
             if not path.resolve().is_relative_to(OrgPaths(org.root).threads_dir.resolve()):
                 raise HTTPException(400, detail={'code': 'invalid_attachment_ref'})
-            await admit_async(org.root, row.display_name, row.content_type)
+            await _legacy_admit(org.root, row.display_name, row.content_type)
             display_name = ref.display_name.strip() if ref.display_name else row.display_name
         else:
             name = getattr(ref, 'artifact_name', '')
@@ -397,15 +397,20 @@ async def _admit_message(
                 raise HTTPException(400, detail={'code': 'invalid_artifact_name'}) from None
             display_name = ref.display_name.strip() if ref.display_name is not None else name.strip()
         normalized_type = _normalize_content_type(ref.content_type, display_name)
-        await admit_async(org.root, display_name, normalized_type)
-        try:
-            with path.open('rb') as stream:
-                content = stream.read(MAX_THREAD_ATTACHMENT_BYTES + 1)
-        except OSError:
-            raise HTTPException(404, detail={'code': 'attachment_not_found'}) from None
-        if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
-            raise HTTPException(413, detail={'code': 'attachment_too_large'})
-        await admit_async(org.root, content)
+        await _legacy_admit(org.root, display_name, normalized_type)
+        with gauge.lease() as allocation:
+            try:
+                with path.open('rb') as stream:
+                    content = stream.read(MAX_THREAD_ATTACHMENT_BYTES + 1)
+            except OSError:
+                raise HTTPException(404, detail={'code': 'attachment_not_found'}) from None
+            allocation.buffers(content)
+            try:
+                if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
+                    raise HTTPException(413, detail={'code': 'attachment_too_large'})
+                await _legacy_admit(org.root, content)
+            finally:
+                del content
 
 
 def _normalize_attachments(
@@ -582,7 +587,7 @@ async def _compose_shared(
     from runtime.infrastructure.shared_artifact_service import SharedArtifactError
     from runtime.infrastructure.thread_file_capacity import UploadError
     from runtime.daemon.routes.thread_files import _joined
-    await admit_async(org.root, body.subject, body.body_markdown, uploads, private_uploads,
+    await _legacy_admit(org.root, body.subject, body.body_markdown, uploads, private_uploads,
                       [fields(a, 'display_name', 'content_type') for a in attachments])
     async with org.db_lock:
         recipients = _resolve_message_recipients(org,recipients,body.body_markdown)
@@ -642,6 +647,14 @@ async def _legacy_read(file: Any, limit: int = -1) -> bytes:
         held.append(data)
         allocation.buffers(*held)
     return data
+
+
+async def _legacy_admit(root: Path, *content: object) -> Any:
+    if _legacy_buffers.get() is None:
+        return await admit_async(root, *content)
+    # Keep the request's counted payloads until the SAME scan/snapshot worker
+    # retires. Cancellation is then re-raised before any publication proceeds.
+    return await joined_thread(admit, root, *content)
 
 
 @_legacy_allocation
@@ -3408,7 +3421,7 @@ async def upload_thread_attachment(
         )
 
     display_name = file.filename or "attachment"
-    await admit_async(org.root, display_name, file.content_type, content,
+    await _legacy_admit(org.root, display_name, file.content_type, content,
                       mimetypes.guess_type(display_name)[0])
     _validate_display_name(display_name)
     content_type = file.content_type or mimetypes.guess_type(display_name)[0]

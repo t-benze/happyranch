@@ -1745,16 +1745,34 @@ class ServiceChecks(unittest.TestCase):
         self.health(operation_id)
 
     def test_expiry_budget_resumes_cleanup(self) -> None:
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
         f = self.f
+        def live() -> int:
+            return gauge.snapshot()["domains"]["upload_processing"]["current_bytes"]
+        observed: list[int] = []
+        class Digest:
+            def __init__(self, original: Any) -> None:
+                self.original = original
+            def update(self, data: bytes) -> None:
+                observed.append(len(data))
+                self_test.assertEqual(live(), len(data), "cleanup digest block must stay counted during hashing")
+                self.original.update(data)
+            def hexdigest(self) -> str:
+                return self.original.hexdigest()
+        self_test = self
         for finish in ("tick", "cancel"):
-            with self.subTest(finish=finish):
+            with self.subTest(finish=finish), ExitStack() as hashes:
                 ids = [f.ready(b"x" * (192 * 1024)) for _ in range(2)]
+                for operation_id in ids:
+                    op = f.a._ops[operation_id]
+                    hashes.enter_context(patch.object(op, "cleanup_hash", Digest(op.cleanup_hash)))
                 f.now += 86400
                 elapsed = [0.0]
                 reads: dict[int, list[int]] = {}
                 real_read = os.pread
 
                 def slow_read(fd: int, size: int, offset: int) -> bytes:
+                    self.assertEqual(live(), 0, "previous read must retire before the next allocation")
                     reads.setdefault(os.fstat(fd).st_ino, []).append(offset)
                     data = real_read(fd, size, offset)
                     elapsed[0] += .02  # One disk read takes longer than a tick.
@@ -1763,6 +1781,7 @@ class ServiceChecks(unittest.TestCase):
                 with (patch.object(service_module.time, "monotonic", lambda: elapsed[0]),
                       patch("runtime.infrastructure.thread_file_staging.os.pread", slow_read)):
                     self.assertEqual(f.a.expire_due(max_seconds=.01), 1)
+                    self.assertEqual(live(), 0, "sliced cleanup return must release its read buffer")
                     active = next(i for i in ids if f.status(i)["state"] != "ready")
                     ids = [active] + [i for i in ids if i != active]
                     self.assertEqual(f.status(ids[0])["state"], "cancelling")
@@ -1773,6 +1792,7 @@ class ServiceChecks(unittest.TestCase):
                         self.assertEqual(f.a.cancel(ids[0], f.owner, lambda: True)["state"], "expired")
                     for _ in range(12):
                         f.a.expire_due(max_seconds=.01)
+                        self.assertEqual(live(), 0)
                         if all(f.status(i)["state"] == "expired" for i in ids):
                             break
                 for operation_id in ids:
@@ -1784,6 +1804,44 @@ class ServiceChecks(unittest.TestCase):
                 for offsets in reads.values():
                     self.assertEqual(offsets, [0, 65536, 131072, 196608], "hash restarted each tick")
                 f.refresh(f.a)
+        self.assertEqual(observed, [65536] * 12)
+
+    def test_cleanup_digest_exception_balance(self) -> None:
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        f = self.f
+        def live() -> int:
+            return gauge.snapshot()["domains"]["upload_processing"]["current_bytes"]
+        for failure in ("read", "hash"):
+            with self.subTest(failure=failure):
+                data = b"x" * (128 * 1024)
+                operation_id = f.begin(data)
+                f.chunk(operation_id, 0, data)
+                f.checked(operation_id, data)
+                f.chunk(operation_id, 0, data, phase="storing")
+                op = f.a._ops[operation_id]
+                digest = op.cleanup_hash
+                seen: list[int] = []
+                self_test = self
+                class Digest:
+                    def update(self, block: bytes) -> None:
+                        seen.append(len(block))
+                        self_test.assertEqual(live(), len(block), "failed hash still owns its read buffer")
+                        if failure == "hash":
+                            raise OSError("synthetic digest failure")
+                        digest.update(block)
+                    def hexdigest(self) -> str:
+                        return digest.hexdigest()
+                original = os.pread
+                def read(fd: int, size: int, offset: int) -> bytes:
+                    self.assertEqual(live(), 0, "old block must not overlap a new read")
+                    if failure == "read" and offset:
+                        raise OSError("synthetic cleanup read failure")
+                    return original(fd, size, offset)
+                with patch.object(service_module.os, "pread", read), patch.object(op, "cleanup_hash", Digest()):
+                    self.assertEqual(f.a.cancel(operation_id, f.owner, lambda: True)["state"], "held")
+                self.assertEqual(seen, [65536])
+                self.assertEqual(live(), 0)
+                self.assertTrue(f.path(operation_id).exists())
 
     def test_cancel_at_worker_unlock_drains(self) -> None:
         f = self.f

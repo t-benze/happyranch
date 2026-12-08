@@ -1586,12 +1586,17 @@ class ThreadFileUploads:
                         # so a disk read slower than a tick still makes progress.
                         if advanced and deadline is not None and time.monotonic() >= deadline:
                             return
-                        block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
-                        if not block:
-                            break
-                        op.cleanup_hash.update(block)
-                        op.cleanup_bytes += len(block)
-                        advanced = True
+                        with gauge.lease("upload_processing") as allocation:
+                            block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
+                            allocation.buffers(block)
+                            try:
+                                if not block:
+                                    break
+                                op.cleanup_hash.update(block)
+                                op.cleanup_bytes += len(block)
+                                advanced = True
+                            finally:
+                                del block
                     stage.verify()
                     size, digest = op.cleanup_bytes, op.cleanup_hash.hexdigest()
                     expected = row["sha256"] if row["state"] == "ready" else op.written_hash.hexdigest()

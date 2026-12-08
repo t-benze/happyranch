@@ -560,6 +560,133 @@ class AllocationGaugeCases(unittest.IsolatedAsyncioTestCase):
             await operation()
         self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
 
+        # Exercise the real upload and both compose admission boundaries. The
+        # snapshot worker retains the content tuple even after cancellation.
+        from runtime.models import ThreadStatus
+        from runtime.org_secrets import content
+        for boundary in ("upload", "compose", "compose-publication"):
+            with self.subTest(boundary=boundary):
+                entered, finish, retired = threading.Event(), threading.Event(), threading.Event()
+                org = SimpleNamespace(root=Path("synthetic"), db=SimpleNamespace(
+                    get_thread=lambda _: SimpleNamespace(status=ThreadStatus.OPEN)))
+                def snapshot(root: Path) -> Snapshot:
+                    entered.set()
+                    try:
+                        if not finish.wait(3):
+                            raise RuntimeError("admission worker timed out")
+                        return Snapshot(0, "available", ())
+                    finally:
+                        retired.set()
+                @threads._legacy_allocation
+                async def compose() -> dict:
+                    data = await threads._legacy_read(File(), 100)
+                    uploads = [("synthetic.bin", data, None)]
+                    if boundary == "compose":
+                        await threads._admit_message(org, "body", subject="subject", uploads=uploads)
+                    else:
+                        await threads._compose_shared("synthetic", org,
+                            body=SimpleNamespace(subject="subject", body_markdown="body"),
+                            speaker="founder", recipients=["@founder"], turn_cap=1,
+                            attachments=[], private_uploads=uploads)
+                    self.fail("cancelled admission reached publication")
+                file = File()
+                file.filename, file.content_type = "synthetic.bin", None
+                with patch.object(content, "snapshot_for", snapshot):
+                    task = asyncio.create_task(threads.upload_thread_attachment(
+                        "synthetic", "THR-synthetic", org, None, file, "founder")
+                        if boundary == "upload" else compose())
+                    try:
+                        async with asyncio.timeout(3):
+                            while not entered.is_set() and not task.done():
+                                await asyncio.sleep(0)
+                        if task.done():
+                            await task
+                        self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 11)
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=.02)
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=.02)
+                        self.assertFalse(retired.is_set())
+                        self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 11,
+                                         "unretired admission worker still owns the payload")
+                    finally:
+                        finish.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                        async with asyncio.timeout(3):
+                            while not retired.is_set():
+                                await asyncio.sleep(0)
+                self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
+
+    async def test_legacy_referenced_content_balance(self) -> None:
+        import inspect
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        from runtime.daemon.routes import threads
+        from runtime.org_secrets import content
+        from runtime.orchestrator._paths import OrgPaths
+        baseline = gauge.snapshot()["current_bytes"]
+        size = 1024 * 1024
+        for kind in ("shared", "private"):
+            for outcome in ("success", "cancel", "error"):
+                with self.subTest(kind=kind, outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    path = (OrgPaths(root).artifacts_dir / "reference.bin" if kind == "shared" else
+                            OrgPaths(root).threads_dir / "THR-synthetic" / "attachments" / "ATT-1")
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(bytes(bytearray(size)))
+                    refs = [SimpleNamespace(display_name=None, content_type=None,
+                        attachment_id="ATT-1" if kind == "private" else None, artifact_name="reference.bin")]
+                    org = SimpleNamespace(root=root, db=SimpleNamespace(get_thread_scoped_attachment=lambda *_:
+                        SimpleNamespace(display_name="reference.bin", content_type=None)))
+                    entered, finish, retired = threading.Event(), threading.Event(), threading.Event()
+                    def snapshot(root: Path) -> Snapshot:
+                        frame = inspect.currentframe().f_back
+                        retained = sum(len(item) for item in frame.f_locals["content"] if isinstance(item, bytes))
+                        del frame
+                        if retained:
+                            self.assertEqual(retained, size)
+                            entered.set()
+                            try:
+                                if not finish.wait(3):
+                                    raise RuntimeError("reference worker timed out")
+                                if outcome == "error":
+                                    raise OSError("synthetic scan failure")
+                            finally:
+                                retired.set()
+                        return Snapshot(0, "available", ())
+                    @threads._legacy_allocation
+                    async def operation() -> dict:
+                        await threads._admit_message(org, "body", refs, subject="subject", thread_id="THR-synthetic")
+                        return {}
+                    with patch.object(content, "snapshot_for", snapshot):
+                        task = asyncio.create_task(operation())
+                        try:
+                            async with asyncio.timeout(3):
+                                while not entered.is_set() and not task.done():
+                                    await asyncio.sleep(0)
+                            if task.done():
+                                await task
+                            self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, size,
+                                             "referenced content must be counted with an empty secret snapshot")
+                            if outcome == "cancel":
+                                task.cancel()
+                                await asyncio.wait({task}, timeout=.02)
+                                self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, size)
+                        finally:
+                            if outcome == "cancel":
+                                task.cancel()
+                            finish.set()
+                            expected = {"cancel": asyncio.CancelledError, "error": OSError}.get(outcome)
+                            if expected:
+                                with self.assertRaises(expected):
+                                    await task
+                            else:
+                                await task
+                            async with asyncio.timeout(3):
+                                while not retired.is_set():
+                                    await asyncio.sleep(0)
+                    self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
+
     async def health_body(self) -> dict:
         import httpx
         from fastapi import FastAPI
