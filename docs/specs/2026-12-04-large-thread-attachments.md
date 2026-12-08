@@ -813,6 +813,15 @@ children. Record build/runtime, buffer counters, network shaping and page-cache 
 Allocation/decoder overhead is separate from live byte bounds; demonstrate a plateau as length
 grows.
 
+The optional `/api/v1/health.attachment_allocations` diagnostic measures only
+Python-owned payload buffers at the explicit upload/legacy/read/send owners.
+See the [accounting boundary and QA comparison](../agent-guides/contracts/thread-file-uploads.md#attachment-allocation-diagnostic).
+It excludes framework/ASGI/kernel queues, native internals, allocator/object
+overhead and page cache. Compare its current/domain/process-lifetime peaks with
+daemon RSS/PSS at the same cadence and independently measure/bound the excluded
+allocations; counter availability alone does not satisfy T25 or enable admission.
+The budgets above continue to include queues outside this diagnostic's boundary.
+
 TASK-20532's synthetic matcher/digest probe: two generated 1 GB passes, 477 chunks, 15,264 raw
 manifest bytes, 24 split-secret refusals and changed-chunk detection, zero file-byte writes,
 23,992 KiB peak RSS, exit 0. This does not prove product HTTP/native/crash or worst-case matcher

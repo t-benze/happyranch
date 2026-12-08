@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from runtime.infrastructure.attachment_allocation_gauge import gauge
+
 from runtime.infrastructure.thread_file_capacity import (
     AbsenceProof, CapacityResult, FileAllocation, ThreadFileCapacity, UploadCode,
     UploadConfiguration, UploadError,
@@ -56,6 +58,14 @@ def _uuid(value: str) -> None:
             raise ValueError
     except (ValueError, TypeError, AttributeError):
         raise UploadError(UploadCode.INVALID_REQUEST) from None
+
+
+class _ManifestRow(dict):
+    """Own Python BLOB copies returned by SQLite for this attachment row."""
+    def __init__(self, values: Any) -> None:
+        super().__init__(values)
+        self._allocation = gauge.lease("bookkeeping")
+        self._allocation.buffers(*(value for value in self.values() if isinstance(value, bytes)))
 
 
 class _Draining(UploadError):
@@ -295,7 +305,7 @@ class ThreadFileUploads:
             cursor = db._conn.execute("SELECT * FROM thread_file_operations_v1 "
                                      "WHERE state NOT IN ('failed','cancelled','expired','bound')")
             columns = [d[0] for d in cursor.description]
-            rows = [dict(zip(columns, row)) for row in cursor]
+            rows = [_ManifestRow(zip(columns, row)) for row in cursor]
         self._recovery = deque(row["operation_id"] for row in rows)
         self._recovery_lock = threading.Lock()
         self._recovery_counts = dict(settled=0, held=0, pinned=0)
@@ -503,16 +513,19 @@ class ThreadFileUploads:
         remaining = max_bytes
         if work.needs_hash:
             while remaining:
-                block = os.pread(work.stage.fd, min(65_536, remaining), work.offset)
-                if not block:
-                    work.stage.verify()
-                    if work.offset != work.size_bytes or work.digest.hexdigest() != work.sha256:
-                        raise UploadError(UploadCode.HELD)
-                    work.needs_hash = False
-                    break
-                work.offset += len(block)
-                remaining -= len(block)
-                work.digest.update(block)
+                with gauge.lease("upload_processing") as allocation:
+                    block = os.pread(work.stage.fd, min(65_536, remaining), work.offset)
+                    allocation.buffers(block)
+                    if not block:
+                        work.stage.verify()
+                        if work.offset != work.size_bytes or work.digest.hexdigest() != work.sha256:
+                            raise UploadError(UploadCode.HELD)
+                        work.needs_hash = False
+                        break
+                    work.offset += len(block)
+                    remaining -= len(block)
+                    work.digest.update(block)
+                    del block
                 if time.monotonic() >= deadline:
                     return None
             if work.needs_hash:
@@ -799,32 +812,35 @@ class ThreadFileUploads:
         while True:
             if advanced and deadline is not None and time.monotonic() >= deadline:
                 return False
-            block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
-            if not block:
-                break
-            if cleanup and op.cleanup_bytes < row["store_bytes"]:
-                # Read boundaries are smaller than protocol chunks. Hash each
-                # fully receipted chunk independently against its clean manifest.
-                start = 0
-                while start < len(block) and op.cleanup_bytes + start < row["store_bytes"]:
-                    offset = op.cleanup_chunk_index * 36
-                    length = struct.unpack_from(">I", row["manifest"], offset)[0]
-                    take = min(len(block) - start, length - op.cleanup_chunk_bytes,
-                               row["store_bytes"] - op.cleanup_bytes - start)
-                    if take <= 0:
-                        raise UploadError(UploadCode.HELD)
-                    op.cleanup_chunk_hash.update(block[start:start + take])
-                    op.cleanup_chunk_bytes += take
-                    start += take
-                    if op.cleanup_chunk_bytes == length:
-                        if op.cleanup_chunk_hash.digest() != row["manifest"][offset + 4:offset + 36]:
+            with gauge.lease("upload_processing") as allocation:
+                block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
+                allocation.buffers(block)
+                if not block:
+                    break
+                if cleanup and op.cleanup_bytes < row["store_bytes"]:
+                    # Read boundaries are smaller than protocol chunks. Hash each
+                    # fully receipted chunk independently against its clean manifest.
+                    start = 0
+                    while start < len(block) and op.cleanup_bytes + start < row["store_bytes"]:
+                        offset = op.cleanup_chunk_index * 36
+                        length = struct.unpack_from(">I", row["manifest"], offset)[0]
+                        take = min(len(block) - start, length - op.cleanup_chunk_bytes,
+                                   row["store_bytes"] - op.cleanup_bytes - start)
+                        if take <= 0:
                             raise UploadError(UploadCode.HELD)
-                        op.cleanup_chunk_hash = hashlib.sha256()
-                        op.cleanup_chunk_bytes = 0
-                        op.cleanup_chunk_index += 1
-            op.cleanup_hash.update(block)
-            op.cleanup_bytes += len(block)
-            advanced = True
+                        op.cleanup_chunk_hash.update(memoryview(block)[start:start + take])
+                        op.cleanup_chunk_bytes += take
+                        start += take
+                        if op.cleanup_chunk_bytes == length:
+                            if op.cleanup_chunk_hash.digest() != row["manifest"][offset + 4:offset + 36]:
+                                raise UploadError(UploadCode.HELD)
+                            op.cleanup_chunk_hash = hashlib.sha256()
+                            op.cleanup_chunk_bytes = 0
+                            op.cleanup_chunk_index += 1
+                op.cleanup_hash.update(block)
+                op.cleanup_bytes += len(block)
+                advanced = True
+                del block
         stage.verify()
         if op.cleanup_bytes != stage.receipt[2]:
             raise UploadError(UploadCode.HELD)
@@ -872,7 +888,7 @@ class ThreadFileUploads:
         row = cursor.fetchone()
         if row is None:
             raise UploadError(UploadCode.NOT_FOUND)
-        return dict(zip((d[0] for d in cursor.description), row))
+        return _ManifestRow(zip((d[0] for d in cursor.description), row))
 
     def _row(self, operation_id: str) -> dict[str, Any]:
         with self.db._lock:

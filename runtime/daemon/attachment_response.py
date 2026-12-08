@@ -12,6 +12,7 @@ import anyio
 from fastapi import HTTPException, Request, Response
 from starlette.responses import JSONResponse, StreamingResponse
 
+from runtime.infrastructure.attachment_allocation_gauge import gauge
 from runtime.daemon.auth import _check_token
 from runtime.infrastructure.attachment_reader import AttachmentReader, READ_BLOCK_BYTES
 
@@ -29,6 +30,7 @@ class _AttachmentLease:
         self._lock = threading.Lock()
         self._workers = 0
         self._ended = self._closed = False
+        self.buffer_allocation = gauge.lease("stream_read")
 
     def run(self, function: Callable[..., _T], *args: object) -> _T:
         # Claim inside the worker: AnyIO may skip a cancelled queued function.
@@ -48,6 +50,11 @@ class _AttachmentLease:
         self.source, headers = open_source()
         return self.source, headers
 
+    def read(self, size: int) -> bytes:
+        data = self.source.read(size)
+        self.buffer_allocation.buffers(data)
+        return data
+
     def end(self, _task: asyncio.Task | None = None) -> None:
         with self._lock:
             self._ended = True
@@ -65,6 +72,7 @@ class _AttachmentLease:
             if source is not None:
                 source.close()
         finally:
+            self.buffer_allocation.close()
             _slots.release()
 
 
@@ -91,7 +99,12 @@ class _AttachmentResponse(StreamingResponse):
                 finally:
                     group.cancel_scope.cancel()
         finally:
-            self.lease.end()
+            try:
+                # StreamingResponse does not close a suspended async iterator
+                # when ASGI send fails. Retire its held chunk explicitly.
+                await self.body_iterator.aclose()
+            finally:
+                self.lease.end()
 
 
 async def attachment_response(
@@ -138,9 +151,11 @@ async def attachment_response(
             hasher = await anyio.to_thread.run_sync(hashlib.sha256)
 
             def read_and_hash(size: int) -> int:
-                chunk = source.read(size)
-                hasher.update(chunk)
-                return len(chunk)
+                with gauge.lease("stream_read") as allocation:
+                    chunk = source.read(size)
+                    allocation.buffers(chunk)
+                    hasher.update(chunk)
+                    return len(chunk)
 
             count, checked, last_check = 0, 0, time.monotonic()
             while count < source.size:
@@ -193,7 +208,7 @@ async def attachment_response(
                     except Exception:
                         raise RuntimeError("attachment stream ended") from None
                     checked, last_check = 0, time.monotonic()
-                chunk = await anyio.to_thread.run_sync(lease.run, source.read, min(READ_BLOCK_BYTES, remaining))
+                chunk = await anyio.to_thread.run_sync(lease.run, lease.read, min(READ_BLOCK_BYTES, remaining))
                 if not chunk:
                     raise RuntimeError("attachment stream ended")
                 remaining -= len(chunk)
@@ -203,7 +218,11 @@ async def attachment_response(
                         await checkpoint()
                     except Exception:
                         raise RuntimeError("attachment stream ended") from None
-                yield chunk
+                try:
+                    yield chunk
+                finally:
+                    chunk = b""
+                    lease.buffer_allocation.resize(0)
 
         result = _AttachmentResponse(lease, checkpoint, content=chunks(), status_code=status,
                                      media_type=media_type, headers=representation)

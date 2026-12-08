@@ -24,6 +24,7 @@ from runtime.infrastructure.thread_file_capacity import (
     PositiveInt, _Closed,
 )
 
+from runtime.infrastructure.attachment_allocation_gauge import allocation_domain, gauge, AllocationLease
 from runtime.org_secrets.content import REFUSAL_CODE, refuse, snapshot_for
 from runtime.org_secrets.matching import Snapshot
 from runtime.org_secrets.names import SecretError
@@ -116,6 +117,13 @@ class CheckedFile:
     snapshot_revision: int
     snapshot_availability: str
 
+    _allocation: AllocationLease = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        allocation = gauge.lease("bookkeeping")
+        allocation.buffers(self.manifest)
+        object.__setattr__(self, "_allocation", allocation)
+
     def chunk(self, index: int) -> tuple[int, bytes]:
         if type(index) is not int or index < 0 or (index + 1) * 36 > len(self.manifest):
             raise UploadError(UploadCode.INVALID_ORDER)
@@ -149,13 +157,21 @@ class WholeFileCheck:
     _failed: bool = field(init=False, default=False)
     _checked: CheckedFile | None = field(init=False, default=None, repr=False)
 
+    _allocation: AllocationLease = field(init=False, repr=False, compare=False,
+        default_factory=lambda: gauge.lease("upload_processing"))
+
+    def _account(self, *extra: bytes) -> None:
+        self._allocation.buffers(*self.snapshot.values, self._manifest, self._carry, *extra)
+
     @classmethod
     def from_org(cls, root: Path, *, display_name: str, content_type: str | None,
                  declared_size: int | None) -> WholeFileCheck:
         """Select once, after the caller's authentication/configuration gates."""
         return cls(snapshot_for(root), display_name, content_type, declared_size)
 
+    @allocation_domain("upload_processing")
     def __post_init__(self) -> None:
+        self._account()
         if self.snapshot.availability not in ("available", "key_locked"):
             raise UploadError(UploadCode.STORE_UNAVAILABLE)
         values = self.snapshot.values
@@ -194,6 +210,7 @@ class WholeFileCheck:
         refuse(self.snapshot, self.display_name, self.content_type)
         self.content_type = mime or mimetypes.guess_type(self.display_name)[0]
         refuse(self.snapshot, self.content_type)
+        self._account()
 
     def discard(self) -> None:
         self._failed = True
@@ -204,7 +221,9 @@ class WholeFileCheck:
         self.display_name = ""
         self.content_type = None
         self.snapshot = Snapshot(0, "available", ())
+        self._allocation.close()
 
+    @allocation_domain("upload_processing")
     def add(self, index: int, data: bytes) -> bool:
         """True for new bytes, False for exact replay. Accept a bounded raw body.
 
@@ -244,9 +263,17 @@ class WholeFileCheck:
             raise SecretError(REFUSAL_CODE, 409)
         overlap = max(map(len, self.snapshot.values), default=1) - 1
         if overlap:
-            self._carry = data[-overlap:] if len(data) >= overlap else (self._carry + data)[-overlap:]
+            with gauge.lease("upload_processing") as bridge_allocation:
+                bridge = data if len(data) >= overlap else self._carry + data
+                bridge_allocation.buffers(bridge)
+                carry = bridge[-overlap:]
+                self._account(carry)  # aliases count once across owner leases
+                self._carry = carry
+                del carry, bridge
+                self._account()
         self._digest.update(data)
         self._manifest.extend(struct.pack(">I", len(data)) + digest)
+        self._account()
         self.byte_count += len(data)
         self._sealed = len(data) < CHUNK_BYTES
         return True

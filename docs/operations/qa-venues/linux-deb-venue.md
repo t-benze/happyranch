@@ -257,17 +257,21 @@ without headers or bodies. Per-cycle before/after censuses stream to `cycle-N-ce
 This distinguishes server refusals from proxy/client closure observations.
 
 Server-exposed `/health` host-session admission and operation status/check/store/
-capacity values are sampled. **Capacity/reservation is not live memory.** No
-existing attachment allocation-byte counter was found in health/status output,
-logs or the in-process upload/read/legacy/scan owners. Internal `_SLOTS` sets,
-semaphores and operation byte progress describe admission or cumulative work,
-not current allocations or framework/socket copies. `attachment_live_bytes` is
-explicitly null and the missing measurement remains unqualified. There is no
-invented value or new product export. B03 census before/after original-ID cleanup
-and after graceful stop records custody/file observations. Samples may race
-process exit or status transitions; missing counters/errors remain explicit.
-Spec memory-budget rows and T25 therefore remain unqualified; large admission
-stays off in live orgs. Adding product instrumentation is a separate decision.
+capacity values are sampled. **Capacity/reservation is not live memory.** The
+optional `attachment_allocations` health field exports current/peak Python-owned
+attachment payload bytes by fixed domain and aggregate. The sampler writes its
+`current_bytes` to `attachment_live_bytes`, retains the complete block, and keeps
+null if the field is absent. See the [accounting boundary](../../agent-guides/contracts/thread-file-uploads.md#attachment-allocation-diagnostic).
+Compare with the daemon's RSS/PSS and warmed idle baseline at matching timestamps;
+the full driver process-tree sum also includes harness/proxy/client memory.
+Framework/parser/ASGI queues, kernel sockets, native/SQLite internals, allocator
+and Python-object overhead and page cache are excluded from the gauge and need
+separate measurements/explanation. The aggregate peak lasts until process exit;
+compare campaign before/after peaks and current recovery, allowing sampling skew.
+B03 census before/after original-ID cleanup and after graceful stop records
+custody/file observations. Missing counters/errors remain explicit. The gauge
+alone does not qualify spec memory-budget rows/T25; unexplained excluded memory
+keeps large admission off in live orgs.
 
 On a campaign failure, `diagnostics-failure/index.json` is copied into the
 evidence directory before client termination or runtime removal. Every run

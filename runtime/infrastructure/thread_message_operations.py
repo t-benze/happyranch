@@ -18,13 +18,15 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator
 
+from runtime.infrastructure.attachment_allocation_gauge import allocation_domain, gauge
+
 from runtime.infrastructure.attachment_reader import AttachmentReader, AttachmentSourceChanged
 from runtime.infrastructure.thread_archive import after_thread_invocations_commit
 from runtime.infrastructure.shared_artifact_service import SharedArtifactError
 from runtime.infrastructure.thread_file_capacity import UploadCode, UploadError
 from runtime.infrastructure.thread_file_operations import UploadDestination, UploadOwner, _sql_tokens
 from runtime.infrastructure.thread_file_staging import StagingFile, identity
-from runtime.infrastructure.thread_file_upload_service import _uuid
+from runtime.infrastructure.thread_file_upload_service import _ManifestRow, _uuid
 from runtime.models import ThreadAttachment
 from runtime.org_secrets.content import REFUSAL_CODE, REFUSAL_MESSAGE, refuse, snapshot_for
 from runtime.org_secrets.names import SecretError
@@ -264,24 +266,31 @@ class ThreadMessageOperations:
             (operation_id, attachment_id)).fetchone() is not None
 
     @staticmethod
+    @allocation_domain("send_scan")
     def _scan(reader: AttachmentReader, snapshot: Any, revalidate: Callable[[], Any]) -> str:
         digest = hashlib.sha256()
         def chunks() -> Iterator[bytes]:
             while True:
                 revalidate()
-                data = reader.read(65_536)
-                if not data:
-                    break
-                digest.update(data)
-                yield data
-        # contains consumes one stream so matching carries across every block.
-        if snapshot.contains(chunks()):
-            raise SecretError(REFUSAL_CODE, 409)
-        # An empty key set need not consume contains' iterator. Hash/read the
-        # exact same descriptor anyway, with bounded buffers.
-        if not snapshot.values:
-            for _ in chunks():
-                pass
+                with gauge.lease("send_scan") as allocation:
+                    data = reader.read(65_536)
+                    allocation.buffers(data)
+                    if not data:
+                        break
+                    digest.update(data)
+                    try:
+                        yield data
+                    finally:
+                        del data
+        stream = chunks()
+        try:
+            if snapshot.contains(stream):
+                raise SecretError(REFUSAL_CODE, 409)
+            if not snapshot.values:
+                for block in stream:
+                    del block
+        finally:
+            stream.close()
         reader.verify()
         return digest.hexdigest()
 
@@ -302,7 +311,7 @@ class ThreadMessageOperations:
         readers: list[AttachmentReader] = []
         pin_readers: list[AttachmentReader] = []
         outcome_known = False
-        with self._attempt(key, canonical([control, signature])):
+        with self._attempt(key, canonical([control, signature])), gauge.lease("send_scan") as scan_allocation, allocation_domain("send_scan"):
             row = self.row(*key)
             if row is not None:
                 if row['control_json'] != control or row['operation_ids_json'] != canonical(operation_ids):
@@ -333,6 +342,7 @@ class ThreadMessageOperations:
                         or sum(map(len, snapshot.values)) > 131_072
                         or any(not value or len(value) > 65_536 for value in snapshot.values)):
                     raise UploadError(UploadCode.STORE_UNAVAILABLE)
+                scan_allocation.buffers(*snapshot.values)
                 refuse(snapshot, content)
                 validate()
                 legacy, shared, shared_service, private_readers = select_legacy(snapshot)
@@ -517,6 +527,7 @@ class ThreadMessageOperations:
         for intent in intents:
             with self.db._lock:
                 op_row = self.db._conn.execute('SELECT * FROM thread_file_operations_v1 WHERE operation_id=?', (intent['operation_id'],)).fetchone()
+                op_row = _ManifestRow(dict(op_row)) if op_row is not None else None
                 references = self.db._conn.execute('SELECT 1 FROM thread_scoped_attachments WHERE attachment_id=? UNION ALL '
                     'SELECT 1 FROM thread_message_attachments WHERE thread_attachment_id=? LIMIT 1',
                     (intent['attachment_id'], intent['attachment_id'])).fetchone()
@@ -551,12 +562,15 @@ class ThreadMessageOperations:
                     self._hashes[hash_key] = (reader, hashlib.sha256())
                 reader, digest = self._hashes[hash_key]
                 while True:
-                    data = reader.read(65_536)
-                    if not data:
-                        break
-                    digest.update(data)
-                    if time.monotonic() >= deadline:
-                        return False
+                    with gauge.lease("send_scan") as allocation:
+                        data = reader.read(65_536)
+                        allocation.buffers(data)
+                        if not data:
+                            break
+                        digest.update(data)
+                        if time.monotonic() >= deadline:
+                            return False
+                        del data
                 reader.verify()
                 if digest.hexdigest() != intent['sha256']:
                     raise UploadError(UploadCode.HELD)
@@ -567,6 +581,7 @@ class ThreadMessageOperations:
         for operation_id in json.loads(row['operation_ids_json']):
             with self.db._lock:
                 op = self.db._conn.execute('SELECT * FROM thread_file_operations_v1 WHERE operation_id=?', (operation_id,)).fetchone()
+                op = _ManifestRow(dict(op)) if op is not None else None
             if (op is not None and service._owner(dict(op)) == owner
                     and op['pinned_send_id'] == row['send_id'] and op['state'] == 'ready'):
                 proof_key = (*key, operation_id)

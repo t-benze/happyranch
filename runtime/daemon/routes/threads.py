@@ -6,6 +6,11 @@ from runtime.infrastructure.async_work import joined_thread
 import hashlib
 import json as _json
 import mimetypes
+from contextvars import ContextVar
+from functools import wraps
+from collections.abc import Awaitable, Callable
+
+from runtime.infrastructure.attachment_allocation_gauge import allocation_domain, gauge, AllocationLease
 import sqlite3
 
 from runtime.org_secrets.content import admit, admit_async, fields, refuse
@@ -610,6 +615,36 @@ async def _compose_shared(
             'pending_replies':[a.agent_name for a in arrivals]}
 
 
+_legacy_buffers: ContextVar[tuple[AllocationLease, list[bytes]] | None] = ContextVar("legacy_attachment_buffers", default=None)
+
+
+def _legacy_allocation(call: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[dict]]:
+    @wraps(call)
+    async def counted(*args: Any, **kwargs: Any) -> dict:
+        with gauge.lease("legacy_multipart") as allocation, allocation_domain("legacy_multipart"):
+            held: list[bytes] = []
+            token = _legacy_buffers.set((allocation, held))
+            try:
+                return await call(*args, **kwargs)
+            finally:
+                held.clear()
+                _legacy_buffers.reset(token)
+    return counted
+
+
+async def _legacy_read(file: Any, limit: int = -1) -> bytes:
+    # The returned read copy is ours; UploadFile's parser/spool storage is a
+    # framework internal and deliberately outside this gauge's boundary.
+    data = await file.read(limit)
+    owner = _legacy_buffers.get()
+    if owner is not None:
+        allocation, held = owner
+        held.append(data)
+        allocation.buffers(*held)
+    return data
+
+
+@_legacy_allocation
 async def _compose_thread_multipart(
     slug: str, org: OrgDep, request: Request, *, uploaded_by: str,
 ) -> dict:
@@ -626,7 +661,7 @@ async def _compose_thread_multipart(
         )
     try:
         body_data = _json.loads(
-            body_raw if isinstance(body_raw, str) else await body_raw.read()
+            body_raw if isinstance(body_raw, str) else await _legacy_read(body_raw)
         )
     except (ValueError, TypeError):
         raise HTTPException(
@@ -650,7 +685,7 @@ async def _compose_thread_multipart(
     raw_recipients = list(body.recipients)
     body.recipients = _resolve_message_recipients(org, raw_recipients, body.body_markdown)
     # Validate shared artifact refs (if any) via existing path.
-    uploaded_contents = [await field.read(MAX_THREAD_ATTACHMENT_BYTES + 1) for field in file_fields]
+    uploaded_contents = [await _legacy_read(field, MAX_THREAD_ATTACHMENT_BYTES + 1) for field in file_fields]
     staged = [(field.filename or 'attachment', content,
                field.content_type or mimetypes.guess_type(field.filename or 'attachment')[0])
               for field, content in zip(file_fields, uploaded_contents)]
@@ -885,6 +920,7 @@ async def compose_thread(
 # ---------------------------------------------------------------------------
 
 
+@_legacy_allocation
 async def _compose_agent_thread_multipart(
     slug: str, org: OrgDep, request: Request,
 ) -> dict:
@@ -900,7 +936,7 @@ async def _compose_agent_thread_multipart(
         )
     try:
         body_data = _json.loads(
-            body_raw if isinstance(body_raw, str) else await body_raw.read()
+            body_raw if isinstance(body_raw, str) else await _legacy_read(body_raw)
         )
     except (ValueError, TypeError):
         raise HTTPException(
@@ -991,7 +1027,7 @@ async def _compose_agent_thread_multipart(
     turn_cap = resolve_org_setting_threads(org.db, code_default=OrgConfig())["default_turn_cap"]
 
     # Validate shared artifact refs (if any).
-    uploaded_contents = [await field.read(MAX_THREAD_ATTACHMENT_BYTES + 1) for field in file_fields]
+    uploaded_contents = [await _legacy_read(field, MAX_THREAD_ATTACHMENT_BYTES + 1) for field in file_fields]
     staged = [(field.filename or 'attachment', content,
                field.content_type or mimetypes.guess_type(field.filename or 'attachment')[0])
               for field, content in zip(file_fields, uploaded_contents)]
@@ -3340,6 +3376,7 @@ async def get_thread_attachment(
 
 
 @router.post("/threads/{thread_id}/attachments")
+@_legacy_allocation
 async def upload_thread_attachment(
     slug: str,
     thread_id: str,
@@ -3359,7 +3396,7 @@ async def upload_thread_attachment(
         if not org.db.is_thread_participant(thread_id, agent):
             raise HTTPException(status_code=403, detail={"code": "not_participant"})
 
-    content = await file.read(MAX_THREAD_ATTACHMENT_BYTES + 1)
+    content = await _legacy_read(file, MAX_THREAD_ATTACHMENT_BYTES + 1)
     if len(content) > MAX_THREAD_ATTACHMENT_BYTES:
         raise HTTPException(
             status_code=413,
@@ -3769,7 +3806,9 @@ async def thread_message_status(slug: str, send_id: str, org: OrgDep, request: R
         ids = _json.loads(row['operation_ids_json']) if row else []
         owner, authority = await _joined(_authority, org, header, ids[0] if ids else None,
             receipt=row is not None, bearer=request.headers.get('authorization'))
-        control = parse_control(await _read(request, 65_536), Control)
+        async with _read(request, 65_536) as raw:
+            control = parse_control(raw, Control)
+            del raw
         if control.proof != header.proof:
             raise UploadError(UploadCode.PROOF_INVALID)
         await _joined(authority)
