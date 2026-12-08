@@ -68,7 +68,7 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from types import MethodType
 import threading
 import time
@@ -78,6 +78,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone, timedelta
 from typing import Any, Protocol
 
+from runtime.infrastructure.host_cleanup_store import CleanupOwner, HostCleanupRecord
 from runtime.org_secrets.diagnostics import activate_environment, mask_text, session_diagnostics, session_masker
 from runtime.platform.session_backend import (
     BackendError,
@@ -85,6 +86,7 @@ from runtime.platform.session_backend import (
     CapabilityLevel,
     CapabilityReport,
     CleanupStatus,
+    CleanupObservation,
     LaunchSpec,
     PendingHandle,
     PrelaunchRefused,
@@ -414,11 +416,125 @@ def enforcement_guaranteed(report: CapabilityReport) -> bool:
 
 
 @dataclass(frozen=True)
+class AdmissionScope:
+    """Coverage of a cause; invalid identities conservatively cover the host."""
+
+    kind: str = "host"
+    org: str | None = None
+    agent_id: str | None = None
+    logical_id: str | None = None
+
+    def __post_init__(self) -> None:
+        parts = {"host": (), "org": (self.org,), "agent": (self.org, self.agent_id),
+                 "session": (self.org, self.agent_id, self.logical_id)}
+        values = parts.get(self.kind)
+        if values is None or any(type(v) is not str or not v.strip() for v in values):
+            object.__setattr__(self, "kind", "host")
+        if self.kind == "host":
+            object.__setattr__(self, "org", None)
+        if self.kind in ("host", "org"):
+            object.__setattr__(self, "agent_id", None)
+        if self.kind != "session":
+            object.__setattr__(self, "logical_id", None)
+
+    @property
+    def rank(self) -> int:
+        return ("host", "org", "agent", "session").index(self.kind)
+
+    def covers(self, request: AdmissionRequest) -> bool:
+        if self.kind == "host" or type(request.org) is not str or not request.org.strip():
+            return True
+        if self.org != request.org:
+            return False
+        if self.kind == "org" or type(request.agent_id) is not str or not request.agent_id.strip():
+            return True
+        if self.agent_id != request.agent_id:
+            return False
+        return (self.kind == "agent" or type(request.logical_id) is not str
+                or not request.logical_id.strip() or self.logical_id == request.logical_id)
+
+    def within(self, other: AdmissionScope) -> bool:
+        if other.kind == "host":
+            return True
+        return (self.rank >= other.rank and self.org == other.org
+                and (other.kind == "org" or self.agent_id == other.agent_id)
+                and (other.kind != "session" or self.logical_id == other.logical_id))
+
+    def detail(self) -> dict:
+        return {"kind": self.kind, "org": self.org, "agent_id": self.agent_id,
+                "logical_id": self.logical_id}
+
+
+def cleanup_scope(record: HostCleanupRecord | None,
+                  observation: CleanupObservation | None) -> AdmissionScope:
+    """Only a validated record and complete exact native coverage can start at A.
+
+    Caller owns current-record/store validation. Stored observations alone are
+    never passed by discovery. Scope narrowing additionally requires ScopeProof.
+    """
+    if record is None or record.target is None or observation is None or not record.remembered_complete:
+        return AdmissionScope()
+    target = record.target
+    remembered = set(record.remembered_processes) | set(target.original_processes)
+    checks = (*observation.original_checks, *observation.survivor_checks)
+    if (observation.unit != target.unit or observation.boot_id != target.boot_id
+            or not observation.identity_matches or not observation.process_checks_complete
+            or observation.membership == "unreadable" or observation.cgroup_result == "unknown"
+            or not set(target.original_processes).issubset({p.original for p in observation.original_checks})
+            or not remembered.issubset({p.original for p in checks})
+            or any(p.result == "unreadable" for p in checks)):
+        return AdmissionScope()
+    return AdmissionScope("agent", record.owner.org, record.owner.agent_id)
+
+
+@dataclass(frozen=True)
+class ScopeProof:
+    """Fresh observation of this exact immutable record, under recovery I/O custody.
+
+    Construction is not clearance: compare_update_scope also checks the cause
+    token, record revision and owner atomically. Recovery validates current disk
+    state outside the accountant lock before supplying this proof.
+    """
+
+    record: HostCleanupRecord
+    observation: CleanupObservation
+
+    def supports(self, revision: HostCleanupRecord | None, scope: AdmissionScope) -> bool:
+        proven = cleanup_scope(self.record, self.observation)
+        return (revision == self.record and proven.kind == "agent"
+                and self.observation.quiescent and scope.within(proven)
+                and all(p.result != "different_process" for p in (*self.observation.original_checks, *self.observation.survivor_checks)))
+
+
+@dataclass(frozen=True)
+class AdmissionCause:
+    cause_id: str
+    generation: int
+    reason: str
+    scope: AdmissionScope
+    owner: CleanupOwner | None = None
+    revision: HostCleanupRecord | tuple | None = None
+    proof_revision: HostCleanupRecord | None = None
+    request: AdmissionRequest | None = None
+    raised_at: float = 0.0
+
+
+@dataclass(frozen=True)
+class SurvivorOwnership:
+    identities: frozenset[tuple[int, str]]
+    scope: AdmissionScope
+    owner: CleanupOwner | None
+    revision: HostCleanupRecord | None
+    generation: int
+
+
+@dataclass(frozen=True)
 class GateVerdict:
     """Admission-gate decision."""
 
     admit: bool
     reason: str | None = None
+    blocking_scopes: tuple[AdmissionScope, ...] = ()
 
 
 class PressureGate(Protocol):
@@ -483,16 +599,18 @@ class _QueuedRequest:
     request: AdmissionRequest
     enqueued_at: float
     stall_reason: str | None = None
+    ticket: int = 0
+    deadline: float | None = None
+    blocking_scopes: tuple[AdmissionScope, ...] = ()
 
 
 class AdmissionController:
     """Daemon-wide FIFO-with-aging admission controller.
 
     One controller covers every top-level agent invocation across orgs,
-    producers, providers, and profiles (later slices wire every
-    ``executor.run`` producer to it). Only the queue **head** may be admitted
-    (strict FIFO); a head stalled by a pressure gate keeps its age and
-    stall reason. Queued cancellation removes the request without launch.
+    producers, providers, and profiles. The first eligible retained ticket may
+    grant itself; scoped blocked predecessors retain their tickets and age.
+    Queued cancellation removes the request without launch.
 
     Aging: requests carry their original enqueue time (preserved across 429
     retries); the controller records queue depth and oldest wait so
@@ -519,6 +637,10 @@ class AdmissionController:
         self._shutdown = False
         self._shutdown_generation = 0
         self._next_lease_id = 0
+        self._next_ticket = 0
+        self._scope_block_versions = tuple(g._blocks_revision for g in self._gates if type(g) is ResidueAccountant)
+        self._scope_blocks = {"by_kind": dict.fromkeys(("host", "org", "agent", "session"), 0),
+                              "details": [], "overflow": {}, "unavailable": False}
         # Atomic ownership registry: every admitted-but-not-yet-released
         # attempt, keyed by lease id. The ownership record (``_AttemptContext``)
         # is created HERE at grant, under the controller lock — the single
@@ -660,31 +782,35 @@ class AdmissionController:
         with self._cv:
             if self._shutdown:
                 return None
+            self._next_ticket += 1
+            entry.ticket, entry.deadline = self._next_ticket, deadline
             self._queue.append(entry)
+            self._cv.notify_all()
             while True:
-                if self._shutdown:
+                if self._shutdown or request.cancellation.cancelled:
                     self._queue.remove(entry)
+                    if not self._shutdown:
+                        self._cancelled_queued_total += 1
+                    self._refresh_locked()
+                    self._cv.notify_all()
                     return None
-                # A fired token is checked BEFORE the admit decision so a
-                # queued cancellation can never be granted (it is removed
-                # without launch, no handle, no lease).
-                if request.cancellation.cancelled:
+                if deadline is not None and self._monotonic() >= deadline:
                     self._queue.remove(entry)
-                    self._cancelled_queued_total += 1
-                    return None
-                if entry is self._queue[0] and self._active < self._cap:
-                    verdict = self._gates_verdict_locked()
-                    if verdict.admit:
-                        self._queue.popleft()
+                    self._refresh_locked()
+                    self._cv.notify_all()
+                    raise AdmissionTimeout(f"admission timed out after {timeout}s for {request.logical_id}")
+                # Custom pressure gates retain their host-wide meaning. Production
+                # residue selection and ownership insertion share the same locks.
+                custom = [gate.evaluate() for gate in self._gates if type(gate) is not ResidueAccountant]
+                with ExitStack() as locks:
+                    for gate in dict.fromkeys(g for g in self._gates if type(g) is ResidueAccountant):
+                        locks.enter_context(gate._lock)
+                    selected = self._refresh_locked(custom, accountant_locked=True)
+                    if (selected is entry and self._active < self._cap
+                            and not request.cancellation.cancelled and not self._shutdown):
+                        self._queue.remove(entry)
                         self._active += 1
                         self._admitted_total += 1
-                        # ── ownership transfer (atomic with grant) ──
-                        # The ownership record is created here, under the
-                        # controller lock, and stays in the registry until the
-                        # lease releases. From this instant the attempt is
-                        # owned: the drain can freeze a durable first-wins
-                        # terminal reason on it and no launch can happen
-                        # unowned.
                         self._next_lease_id += 1
                         lease_id = self._next_lease_id
                         ctx = _AttemptContext(
@@ -697,26 +823,54 @@ class AdmissionController:
                         self._ownerships[lease_id] = ctx
                         lease = AdmissionLease(self, ctx)
                         lease._lease_id = lease_id
+                        self._refresh_locked(custom, accountant_locked=True)
+                        self._cv.notify_all()
                         return lease
-                    entry.stall_reason = verdict.reason
-                if deadline is not None:
-                    remaining = deadline - self._monotonic()
-                    if remaining <= 0:
-                        self._queue.remove(entry)
-                        raise AdmissionTimeout(
-                            f"admission timed out after {timeout}s for "
-                            f"{request.logical_id}"
-                        )
-                else:
-                    remaining = None
+                remaining = None if deadline is None else max(0, deadline - self._monotonic())
                 self._cv.wait(remaining)
 
-    def _gates_verdict_locked(self) -> GateVerdict:
-        for gate in self._gates:
-            verdict = gate.evaluate()
-            if not verdict.admit:
-                return verdict
-        return GateVerdict(True)
+    def _refresh_locked(self, custom: list[GateVerdict] | None = None, *,
+                        accountant_locked: bool = False) -> _QueuedRequest | None:
+        """Mutation-time queue/cache refresh, never invoked by the watchdog."""
+        if not accountant_locked:
+            custom = [gate.evaluate() for gate in self._gates if type(gate) is not ResidueAccountant]
+            with ExitStack() as locks:
+                for gate in dict.fromkeys(g for g in self._gates if type(g) is ResidueAccountant):
+                    locks.enter_context(gate._lock)
+                return self._refresh_locked(custom, accountant_locked=True)
+        selected = None
+        now = self._monotonic()
+        causes = [cause for gate in self._gates if type(gate) is ResidueAccountant
+                  for cause in gate._blocks]
+        details = []
+        counts = dict.fromkeys(("host", "org", "agent", "session"), 0)
+        overflow = dict(counts)
+        for cause in causes:
+            counts[cause.scope.kind] += 1
+            if len(details) < 64:
+                details.append(dict(cause.scope.detail(), cause=cause.reason, cause_id=cause.cause_id,
+                                    generation=cause.generation, affected_queued_count=0,
+                                    oldest_affected_enqueued_at=None))
+            else:
+                overflow[cause.scope.kind] += 1
+        for queued in self._queue:
+            if queued.request.cancellation.cancelled or (queued.deadline is not None and queued.deadline <= now):
+                continue
+            verdicts = [*(custom or []), *(g._evaluate_locked(queued.request) for g in self._gates if type(g) is ResidueAccountant)]
+            scopes = tuple(scope for verdict in verdicts for scope in verdict.blocking_scopes)
+            verdict = next((v for v in verdicts if not v.admit), None)
+            queued.stall_reason, queued.blocking_scopes = verdict.reason if verdict else None, scopes
+            if verdict is None and selected is None:
+                selected = queued
+            for cause, detail in zip(causes, details):
+                if cause.scope.covers(queued.request):
+                    detail["affected_queued_count"] += 1
+                    age = detail["oldest_affected_enqueued_at"]
+                    detail["oldest_affected_enqueued_at"] = queued.enqueued_at if age is None else min(age, queued.enqueued_at)
+        self._scope_block_versions = tuple(g._blocks_revision for g in self._gates if type(g) is ResidueAccountant)
+        self._scope_blocks = {"by_kind": counts, "details": details, "overflow": overflow,
+                              "truncated": any(overflow.values()), "unavailable": False}
+        return selected
 
     def _release(self, lease: AdmissionLease) -> None:
         with self._cv:
@@ -729,15 +883,18 @@ class AdmissionController:
             # re-acquire never collides with a stale record.
             if lease._lease_id is not None:
                 self._ownerships.pop(lease._lease_id, None)
+            self._refresh_locked()
             self._cv.notify_all()
 
     def wake(self) -> None:
-        """Re-evaluate the queue head (e.g. after residue reconciliation)."""
+        """Refresh cached scope/queue facts after a cause mutation."""
         with self._cv:
+            self._refresh_locked()
             self._cv.notify_all()
 
     def _notify_all(self) -> None:
         with self._cv:
+            self._refresh_locked()
             self._cv.notify_all()
 
     def shutdown(self) -> None:
@@ -793,8 +950,16 @@ class ResidueAccountant:
         self._lock = threading.Lock()
         self._survivors: dict[tuple[int, str], SurvivorRecord] = {}
         self._measurement_healthy = True
-        self._cleanup_causes: dict[str, tuple[int, str]] = {}
-        self._survivor_owners: dict[str, set[tuple[int, str]]] = {}
+        self._cleanup_causes: dict[str, AdmissionCause] = {}
+        self._cause_generation = 0
+        self._blocks: tuple[AdmissionCause, ...] = ()
+        self._blocks_revision = 0
+        self._threshold_generation = 0
+        self._threshold_blocked = False
+        self._scope_index: dict[AdmissionScope, AdmissionCause] = {}
+        from runtime.daemon.admission_causes import ADMISSION_CAUSES
+        self._cause_policies = ADMISSION_CAUSES
+        self._survivor_owners: dict[str, SurvivorOwnership] = {}
         self._guaranteed_survivors: set[tuple[int, str]] = set()
         self._gate_reason: str | None = None
         self._waker: Callable[[], None] | None = None
@@ -829,44 +994,156 @@ class ResidueAccountant:
             return tuple(self._survivors.values())
 
     def account(
-        self, receipt: Receipt, capabilities: Sequence[Capability], *, cause_id: str | None = None
+        self, receipt: Receipt, capabilities: Sequence[Capability], *, cause_id: str | None = None,
+        scope: AdmissionScope = AdmissionScope(), owner: CleanupOwner | None = None,
+        revision: HostCleanupRecord | None = None,
     ) -> None:
-        """Record residue from a finished attempt per capability semantics."""
+        """Every survivor keeps every owning cause; cross-org sharing is host-wide."""
         with self._lock:
             if not receipt.survivors:
                 return
+            key = cause_id or "legacy"
+            if key == "legacy":
+                scope = AdmissionScope()
+            scope = self._validated_scope("guaranteed_cleanup_residue", scope, owner, revision, receipt.cleanup_observation)
+            observation = receipt.cleanup_observation
+            covered = ({(p.pid, p.start_identity) for p in observation.members}
+                       | {(p.original.pid, p.original.start_identity) for p in (*observation.original_checks, *observation.survivor_checks)}) if observation else set()
+            if not {sv.key for sv in receipt.survivors}.issubset(covered):
+                scope = AdmissionScope()
             for sv in receipt.survivors:
                 self._survivors[sv.key] = sv
-            self._survivor_owners.setdefault(cause_id or "legacy", set()).update(sv.key for sv in receipt.survivors)
-            guaranteed = (
-                Capability.KILLS_TREE_GUARANTEED in capabilities
-            )
-            if guaranteed:
+            previous = self._survivor_owners.get(key)
+            identities = (previous.identities if previous else frozenset()) | frozenset(sv.key for sv in receipt.survivors)
+            if previous is not None and not previous.scope.within(scope):
+                scope = AdmissionScope()
+            self._cause_generation += 1
+            self._survivor_owners[key] = SurvivorOwnership(identities, scope, owner, revision, self._cause_generation)
+            if Capability.KILLS_TREE_GUARANTEED in capabilities:
                 self._guaranteed_survivors.update(sv.key for sv in receipt.survivors)
-                self._gate_reason = "guaranteed_cleanup_residue"
-            else:
-                self._recompute_best_effort_block_locked()
+            self._recompute_block_locked()
         self._wake()
 
+    def _validated_scope(self, reason: str, scope: AdmissionScope,
+                         owner: CleanupOwner | None, revision: HostCleanupRecord | tuple | None,
+                         coverage: CleanupObservation | None = None, request: AdmissionRequest | None = None) -> AdmissionScope:
+        policy = self._cause_policies[reason]
+        if scope.kind not in policy["allowed_scopes"]:
+            return AdmissionScope()
+        if scope.kind == "host":
+            return scope
+        if scope.kind == "org":
+            return scope if (reason == "task_cleanup_capture_pending" and type(revision) is tuple
+                             and len(revision) == 2 and revision[0] == scope.org
+                             and type(revision[1]) is str and revision[1].startswith("/")) else AdmissionScope()
+        if (type(owner) is not CleanupOwner or type(revision) is not HostCleanupRecord
+                or revision.owner != owner or (scope.org, scope.agent_id) != (owner.org, owner.agent_id)):
+            return AdmissionScope()
+        if cleanup_scope(revision, coverage).kind != "agent":
+            return AdmissionScope()
+        if policy["scope_policy"] == "proven" and not coverage.quiescent:
+            return AdmissionScope()
+        if scope.kind == "session" and (request is None or (request.org, request.agent_id, request.logical_id)
+                != (scope.org, scope.agent_id, scope.logical_id)):
+            return AdmissionScope()
+        return scope
+
     def note_measurement_failure(self, reason: str = "measurement_unhealthy", *,
-                                 cause_id: str = "legacy", generation: int | None = None) -> int:
-        """Census/measurement is unhealthy — tighten admission (fail-closed)."""
+                                 cause_id: str = "legacy", generation: int | None = None,
+                                 scope: AdmissionScope = AdmissionScope(), owner: CleanupOwner | None = None,
+                                 revision: HostCleanupRecord | tuple | None = None, coverage: CleanupObservation | None = None,
+                                 request: AdmissionRequest | None = None) -> int:
+        """Raise a new monotone token. Existing wider coverage never narrows here."""
         with self._lock:
-            previous = self._cleanup_causes.get(cause_id, (0, ""))[0]
-            generation = previous + 1 if generation is None else max(previous, generation)
-            self._cleanup_causes[cause_id] = (generation, reason)
-            self._measurement_healthy = False
-            self._gate_reason = reason
+            if cause_id in ("legacy", "sample:legacy"):
+                scope = AdmissionScope()
+            if cause_id.startswith("sample:") and type(revision) is HostCleanupRecord and cause_id != "sample:" + revision.record_id:
+                scope = AdmissionScope()
+            scope = self._validated_scope(reason, scope, owner, revision, coverage, request)
+            previous = self._cleanup_causes.get(cause_id)
+            if cause_id == "sample:legacy" and previous is not None and previous.revision != revision:
+                revision = None
+            if previous is not None and not previous.scope.within(scope):
+                scope = previous.scope if scope.within(previous.scope) else AdmissionScope()
+            self._cause_generation = max(self._cause_generation + 1, generation or 0)
+            generation = self._cause_generation
+            self._cleanup_causes[cause_id] = AdmissionCause(cause_id, generation, reason, scope, owner, revision, request=request, raised_at=self._monotonic())
+            self._recompute_block_locked()
         self._wake()
         return generation
 
+    def compare_update_scope(self, *, cause_id: str, generation: int,
+                             revision: HostCleanupRecord | tuple | None, scope: AdmissionScope,
+                             proof: ScopeProof | None = None, updated_revision: HostCleanupRecord | None = None) -> bool:
+        """Atomic widening, or fresh-proof narrowing of exactly this generation/revision.
+
+        Widening retains the clear token. A later raise invalidates every old
+        proof/clear, even if its durable record generation happens to be equal.
+        """
+        with self._lock:
+            current = self._cleanup_causes.get(cause_id)
+            if current is None or current.generation != generation or current.revision != revision:
+                return False
+            next_revision = updated_revision if updated_revision is not None else revision
+            if updated_revision is not None and (type(revision) is not HostCleanupRecord
+                    or revision.owner != updated_revision.owner or revision.unit != updated_revision.unit
+                    or updated_revision.target is None
+                    or not (set(revision.remembered_processes) | (set(revision.target.original_processes) if revision.target else set())).issubset(
+                        set(updated_revision.remembered_processes) | set(updated_revision.target.original_processes))):
+                return False
+            requested = scope
+            scope = self._validated_scope(current.reason, scope, current.owner, next_revision,
+                                          proof.observation if proof else None, current.request)
+            if scope != requested:
+                return False
+            narrowing = not current.scope.within(scope)
+            if narrowing and (proof is None or not proof.supports(next_revision, scope)
+                              or current.owner != proof.record.owner or proof.observation.started_at < current.raised_at):
+                return False
+            ownership = self._survivor_owners.get(cause_id)
+            if ownership is not None and ownership.owner != current.owner:
+                return False
+            if narrowing and ownership is not None:
+                checked = {(p.original.pid, p.original.start_identity)
+                           for p in (*proof.observation.original_checks, *proof.observation.survivor_checks)}
+                if not ownership.identities.issubset(checked):
+                    return False
+            self._cleanup_causes[cause_id] = replace(current, scope=scope, revision=next_revision,
+                proof_revision=proof.record if narrowing else None)
+            if ownership is not None:
+                self._survivor_owners[cause_id] = replace(ownership, scope=scope, revision=next_revision)
+            self._recompute_block_locked()
+        self._wake()
+        return True
+
+    def cause_snapshot(self, cause_id: str) -> AdmissionCause | None:
+        with self._lock:
+            return self._cleanup_causes.get(cause_id)
+
     # ── pressure gate ─────────────────────────────────────────────
 
-    def evaluate(self) -> GateVerdict:
+    def evaluate(self, request: AdmissionRequest | None = None) -> GateVerdict:
+        """Aggregate observation for legacy callers, exact coverage for admission."""
         with self._lock:
-            reason = self._gate_reason
-        if reason is not None:
-            return GateVerdict(False, reason)
+            return self._evaluate_locked(request)
+
+    def _evaluate_locked(self, request: AdmissionRequest | None = None) -> GateVerdict:
+        if request is None or type(request.org) is not str or not request.org.strip():
+            matching = self._blocks
+        elif (type(request.agent_id) is not str or not request.agent_id.strip()
+                or type(request.logical_id) is not str or not request.logical_id.strip()):
+            matching = tuple(c for scope, c in self._scope_index.items() if scope.covers(request))
+            matching = tuple(sorted(matching, key=lambda c: (c.scope.rank, c.generation, c.cause_id)))
+        else:
+            # Four hash lookups for a fully identified candidate, independent
+            # of outstanding-record population. Every cause at a covered scope
+            # denies; the oldest representative supplies the stable reason.
+            keys = (AdmissionScope(), AdmissionScope("org", request.org),
+                    AdmissionScope("agent", request.org, request.agent_id),
+                    AdmissionScope("session", request.org, request.agent_id, request.logical_id))
+            matching = tuple(self._scope_index[key] for key in keys if key in self._scope_index)
+        if matching:
+            return GateVerdict(False, matching[0].reason, tuple(c.scope for c in matching))
         return GateVerdict(True)
 
     # ── reconciliation inputs ─────────────────────────────────────
@@ -900,11 +1177,12 @@ class ResidueAccountant:
                     accepted=False, blocked=True, reason="reprobe_unhealthy"
                 )
             current = self._cleanup_causes.get(cause_id)
-            if cause_id is None or current is None or current[0] != generation:
+            if cause_id is None or current is None or current.generation != generation:
                 return ReconciliationResult(False, self._is_blocked_locked(), "reprobe_cause_changed")
             del self._cleanup_causes[cause_id]
-            covered = self._survivor_owners.pop(cause_id, set())
-            other = set().union(*self._survivor_owners.values()) if self._survivor_owners else set()
+            ownership = self._survivor_owners.pop(cause_id, None)
+            covered = ownership.identities if ownership else frozenset()
+            other = set().union(*(o.identities for o in self._survivor_owners.values())) if self._survivor_owners else set()
             for key in covered - other:
                 self._survivors.pop(key, None)
                 self._guaranteed_survivors.discard(key)
@@ -947,26 +1225,45 @@ class ResidueAccountant:
     # ── internals ─────────────────────────────────────────────────
 
     def _recompute_block_locked(self) -> None:
-        if self._cleanup_causes:
-            self._measurement_healthy = False
-            self._gate_reason = next(iter(self._cleanup_causes.values()))[1]
-            return
-        if self._gate_reason == "guaranteed_cleanup_residue":
-            # Guaranteed residue clears only when no survivor remains.
-            if not self._survivors:
-                self._gate_reason = None
-            return
-        self._recompute_best_effort_block_locked()
+        for cause, ownership in tuple(self._survivor_owners.items()):
+            remaining = ownership.identities.intersection(self._survivors)
+            if not remaining:
+                del self._survivor_owners[cause]
+            elif remaining != ownership.identities:
+                self._survivor_owners[cause] = replace(ownership, identities=frozenset(remaining))
+        blocks = list(self._cleanup_causes.values())
+        for key in self._survivors:
+            owners = [cause for cause, ownership in self._survivor_owners.items() if key in ownership.identities]
+            contexts = [(self._survivor_owners[cause].owner, self._survivor_owners[cause].revision,
+                         self._survivor_owners[cause].scope) for cause in owners]
+            orgs = {owner.org for owner, _, _ in contexts if owner is not None}
+            unknown = not contexts or any(scope.kind == "host" for _, _, scope in contexts) or len(orgs) > 1
+            guaranteed = key in self._guaranteed_survivors
+            if unknown and (guaranteed or len(self._survivors) <= self._policy.best_effort_survivor_threshold):
+                reason = "guaranteed_cleanup_residue" if guaranteed else "measurement_unhealthy"
+                blocks.append(AdmissionCause(f"survivor:{key}", min((self._survivor_owners[c].generation for c in owners), default=self._cause_generation), reason, AdmissionScope()))
+            elif guaranteed:
+                for cause, (owner, revision, scope) in zip(owners, contexts):
+                    blocks.append(AdmissionCause(f"survivor:{cause}:{key}", self._survivor_owners[cause].generation,
+                                                 "guaranteed_cleanup_residue", scope, owner, revision))
+        # Amendment 1: unchanged GLOBAL leak budget is always a host block.
+        exceeded = len(self._survivors) > self._policy.best_effort_survivor_threshold
+        if exceeded and not self._threshold_blocked:
+            self._cause_generation += 1
+            self._threshold_generation = self._cause_generation
+        self._threshold_blocked = exceeded
+        if exceeded:
+            blocks.append(AdmissionCause("survivor_threshold", self._threshold_generation, "survivor_threshold_exceeded", AdmissionScope()))
+        self._blocks = tuple(sorted(blocks, key=lambda c: (c.scope.rank, c.generation, c.cause_id)))
+        self._blocks_revision += 1
+        self._scope_index = {}
+        for cause in self._blocks:
+            self._scope_index.setdefault(cause.scope, cause)
+        self._measurement_healthy = not self._cleanup_causes
+        self._gate_reason = self._blocks[0].reason if self._blocks else None
 
     def _recompute_best_effort_block_locked(self) -> None:
-        if not self._measurement_healthy:
-            self._gate_reason = "measurement_unhealthy"
-        elif self._guaranteed_survivors.intersection(self._survivors):
-            self._gate_reason = "guaranteed_cleanup_residue"
-        elif len(self._survivors) > self._policy.best_effort_survivor_threshold:
-            self._gate_reason = "survivor_threshold_exceeded"
-        else:
-            self._gate_reason = None
+        self._recompute_block_locked()
 
     def _is_blocked_locked(self) -> bool:
         return self._gate_reason is not None
@@ -1317,10 +1614,15 @@ class _AttemptContext:
                 return
             cleanup_record = getattr(self, "_cleanup_record", None)
             cause_id = cleanup_record.record_id if cleanup_record is not None else "legacy"
-            accountant.account(receipt, capabilities, cause_id=cause_id)
+            owner = cleanup_record.owner if cleanup_record is not None else None
+            scope = cleanup_scope(cleanup_record, receipt.cleanup_observation)
+            accountant.account(receipt, capabilities, cause_id=cause_id,
+                scope=scope, owner=owner, revision=cleanup_record)
             if self.sample_failed():
                 # Census/measurement genuinely failed: tighten admission (fail-closed).
-                accountant.note_measurement_failure(cause_id="sample:" + cause_id)
+                accountant.note_measurement_failure(cause_id="sample:" + cause_id,
+                    scope=AdmissionScope(), owner=owner,
+                    revision=cleanup_record if cleanup_record is not None else (self.running(), receipt))
             elif (
                 receipt.cleanup_status == CleanupStatus.INCOMPLETE
                 and Capability.KILLS_TREE_GUARANTEED in capabilities
@@ -1331,7 +1633,8 @@ class _AttemptContext:
                 # expected outcome for verified detached survivors: ``account``
                 # keeps them censused/charged/visible and blocks only on actual
                 # census/measurement failure or the conservative threshold.
-                accountant.note_measurement_failure(cause_id=cause_id)
+                accountant.note_measurement_failure(cause_id=cause_id,
+                    scope=AdmissionScope(), owner=owner, revision=cleanup_record)
             try:
                 publisher(receipt)
             except Exception as exc:  # noqa: BLE001 — publication is contained
@@ -1691,7 +1994,8 @@ class HostSessionSupervisor:
                         self._cleanup_recovery.returned(record,
                             no_launch=not lease.ctx._org_launch_started and lease.ctx._org_abandoned)
                     except Exception:
-                        self._residue.note_measurement_failure("cleanup_return_unavailable", cause_id=record.record_id)
+                        self._residue.note_measurement_failure("cleanup_return_unavailable", cause_id=record.record_id,
+                            scope=AdmissionScope(), owner=record.owner, revision=record)
                 lease.release()
             if (
                 allow_retries and outcome.retry_worthy
@@ -2083,7 +2387,8 @@ class HostSessionSupervisor:
                 try:
                     self._cleanup_recovery.finished(record, receipt, failed=ctx.sample_failed())
                 except Exception:
-                    self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id)
+                    self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id,
+                        scope=AdmissionScope(), owner=record.owner, revision=record)
                     raise
             self._publisher(receipt)
 
@@ -2093,12 +2398,38 @@ class HostSessionSupervisor:
             # the outcome; the lease is still released exactly once, and
             # missing verification tightens admission (fail-closed).
             record = getattr(ctx, "_cleanup_record", None)
-            self._residue.note_measurement_failure("cleanup_failed", cause_id=record.record_id if record else "legacy")
+            self._residue.note_measurement_failure("cleanup_failed", cause_id=record.record_id if record else "legacy",
+                scope=AdmissionScope(), owner=record.owner if record else None, revision=record)
             if record is not None:
                 try:
                     self._cleanup_recovery.finished(record, None, failed=True)
                 except Exception:
-                    self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id)
+                    self._residue.note_measurement_failure("cleanup_publication_unavailable", cause_id=record.record_id,
+                        scope=AdmissionScope(), owner=record.owner, revision=record)
+
+    def reconcile_legacy_sample(self, generation: int) -> bool:
+        """Explicit exact-target legacy reconciliation; no guessed record linkage."""
+        from runtime.platform.session_backend import CleanupIdentity
+        cause = self._residue.cause_snapshot("sample:legacy")
+        if (cause is None or cause.generation != generation or type(cause.revision) is not tuple
+                or len(cause.revision) != 2):
+            return False
+        running, receipt = cause.revision
+        if running is None or not hasattr(self._backend, "inspect_cleanup"):
+            return False
+        try:
+            target = self._backend.cleanup_target(running)
+            survivors = tuple(CleanupIdentity(pid=sv.pid, start_identity=sv.start_identity)
+                              for sv in receipt.survivors)
+            observation = self._backend.inspect_cleanup(target, remembered_processes=survivors)
+            if (not observation.quiescent or observation.unit != target.unit
+                    or observation.boot_id != target.boot_id
+                    or tuple(p.original for p in observation.original_checks) != target.original_processes
+                    or tuple(p.original for p in observation.survivor_checks) != survivors):
+                return False
+        except Exception:
+            return False
+        return self._residue.handle_successful_reprobe(cause_id="sample:legacy", generation=generation).accepted
 
     def _outcome(
         self,
@@ -2217,7 +2548,7 @@ class HostSessionSupervisor:
                     result["cause_count"] = len(self._residue._cleanup_causes)
                     discovering = "cleanup_discovery" in self._residue._cleanup_causes
                     owned_survivors = survivors and any(
-                        identities.intersection(self._residue._survivors)
+                        identities.identities.intersection(self._residue._survivors)
                         for key, identities in self._residue._survivor_owners.items() if key in records)
                 result["outstanding_count"] = len(records)
                 now = recovery.monotonic()
@@ -2255,35 +2586,45 @@ class HostSessionSupervisor:
         return result
 
     def admission_observation(self) -> dict | None:
-        """Constant-size, nonblocking cached facts for the stability observer.
-
-        Never evaluate pressure gates, probe native capabilities, copy the
-        residue census or read recovery journals. Busy means unknown.
-        """
-        admission = self._admission
+        """Nonblocking bounded cached projection; no gate/census/queue/native I/O."""
+        admission, residue = self._admission, self._residue
         if not admission._cv.acquire(blocking=False):
             return None
         try:
-            head = admission._queue[0] if admission._queue else None
-            reason = ("shutdown" if admission._shutdown else
-                      "capacity_full" if head is not None and admission._active >= admission._cap else
-                      head.stall_reason if head is not None else None)
-            record_id = head.request.logical_id if head is not None else None
-            oldest_wait = max(0.0, admission._monotonic() - head.enqueued_at) if head is not None else 0.0
+            if not residue._lock.acquire(blocking=False):
+                return None
+            try:
+                expected = tuple(g._blocks_revision for g in admission._gates if type(g) is ResidueAccountant)
+                if expected != admission._scope_block_versions:
+                    return None  # Producer has not yet delivered its cache-refresh wake.
+                head = admission._queue[0] if admission._queue else None
+                reason = ("shutdown" if admission._shutdown else
+                          "capacity_full" if head is not None and admission._active >= admission._cap else
+                          head.stall_reason if head is not None else None)
+                global_reason = reason if reason in ("shutdown", "capacity_full") or (head and not head.blocking_scopes) else None
+                record_id = head.request.logical_id if head is not None else None
+                now = admission._monotonic()
+                oldest_wait = max(0.0, now - head.enqueued_at) if head is not None else 0.0
+                cause = reason
+                if residue._gate_reason is not None:
+                    reason = residue._gate_reason
+                    record_id = next(iter(residue._cleanup_causes), None) or next(iter(residue._survivor_owners), None)
+                    cause = residue._cleanup_causes[record_id].reason if record_id in residue._cleanup_causes else reason
+                cached = admission._scope_blocks
+                details = []
+                for item in cached["details"]:
+                    detail = dict(item)
+                    age = detail.pop("oldest_affected_enqueued_at")
+                    detail["oldest_affected_seconds"] = round(max(0, now - age), 3) if age is not None else 0.0
+                    details.append(detail)
+                projection = dict(cached, details=details)
+                return {"reason": reason, "cause": cause, "record_id": record_id,
+                        "oldest_wait_seconds": oldest_wait, "global_reason": global_reason,
+                        "scope_blocks": projection}
+            finally:
+                residue._lock.release()
         finally:
             admission._cv.release()
-        cause = reason
-        residue = self._residue
-        if not residue._lock.acquire(blocking=False):
-            return None
-        try:
-            if residue._gate_reason is not None:
-                reason = residue._gate_reason
-                record_id = next(iter(residue._cleanup_causes), None) or next(iter(residue._survivor_owners), None)
-                cause = residue._cleanup_causes[record_id][1] if record_id in residue._cleanup_causes else reason
-        finally:
-            residue._lock.release()
-        return {"reason": reason, "cause": cause, "record_id": record_id, "oldest_wait_seconds": oldest_wait}
 
     def health_snapshot(self) -> dict:
         """Bounded, capability-honest live view for the operator health/metrics
@@ -2304,6 +2645,9 @@ class HostSessionSupervisor:
         verdict = self._residue.evaluate()
         survivors = self._residue.census()
         admission = self._admission
+        observed = self.admission_observation()
+        projection = observed["scope_blocks"] if observed is not None else {
+            "by_kind": None, "details": [], "overflow": {}, "truncated": False, "unavailable": True}
         return {
             "backend": {
                 "name": report.backend,
@@ -2329,6 +2673,7 @@ class HostSessionSupervisor:
                 "cancelled_queued_total": admission.cancelled_queued_total(),
             },
             "residue": {
+                "scope_blocks": projection,
                 "admission_blocked": not verdict.admit,
                 "block_reason": verdict.reason,
                 "cleanup_recovery": self._cleanup_recovery_snapshot(

@@ -1314,6 +1314,30 @@ backend fields, pre-import clock placement and Bash's portable clock fallback.
 It starts no serving daemon or worker, adds no CI trigger/check, and does not
 restore the retired Python unit selection or execute general integration/E2E.
 
+### Scoped admission evidence (D2, THR-416)
+
+The focused standalone script drives real AdmissionController, ResidueAccountant
+and HostCleanupRecovery objects with private SQLite/spool state. Only native
+observation and explicit persistence failures are synthetic; eligibility is real.
+It covers #2047 bind retirement/generation, #2034 pending original publication,
+#1944 independent sample and durable predecessor veto, host unknowns, the scope
+matrix/shared survivors/global threshold, eligible FIFO/cancel/shutdown/races,
+and scoped Health episodes/public redaction/overflow/busy observers.
+The known-held-org regression includes a persisted mismatched native observation,
+fresh proof before per-record narrowing, actual unrelated leases, unknown-host
+and unaccounted-inventory controls. The copy-observer case verifies public count
+and registered-reason export without identities, including unavailable reads.
+
+```bash
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_scoped_admission.py -v --tb=short
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_host_supervisor_outcomes.py -v --tb=short
+```
+
+These commands add no required CI lane and do not restore retired Python or Web
+unit suites. Native containment and restart-on-copy QA remain separate evidence;
+this synthetic venue does not establish either. Apply the test-authoring gate to
+changes, including intended failure, exact restoration and passing evidence.
+
 ### Bounded Health history observation
 
 The same disposable SQLite/ASGI venue has focused persistence/history and
@@ -2324,8 +2348,12 @@ All three accept `--root` for repository-shaped synthetic/historical sources;
 lock/loop and history also accept `--allowlist` for a separate JSON exception
 file. They return 0 for clean sources, 1 for violations and 2 for incomplete
 scans. No product source is imported or executed. The admission registry in
-`runtime/daemon/admission_causes.py` is declarative only: each cause has a clearing
-owner, clear-call contract and documented conditional duration. Unknown native
+`runtime/daemon/admission_causes.py` declares each cause's clearer, clear-call
+contract, conditional duration and scope policy. The accountant reads the policy
+at construction. The checker also requires allowed scopes, attribution and fresh
+narrowing-proof owners, host fallback and explicit literal or exactly declared
+dynamic scopes at producers. Legacy/sample identities declare independent clearers;
+all existing reason, clearer and captured bind-generation checks remain. Unknown native
 identity has no safe wall-clock expiry. Clearer existence/call shape does not
 prove reachability or eventual recovery.
 
