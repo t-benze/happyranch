@@ -33,7 +33,7 @@ def command(instruction: dict, binding: dict, token: str | None, files: dict) ->
             if binding["agent"] != "case_worker" or binding["purpose"] != "reply" or set(supplied) != {"reason","in_response_to_seq"} or (supplied["reason"],supplied["in_response_to_seq"]) not in allowed:
                 raise RuntimeError("unexpected finite decline")
         elif operation == "reply":
-            allowed = {("E05 reply\n@case_worker received",1), ("E05 task accepted",1)} if binding["purpose"] == "reply" else {("E05 task complete",4)}
+            allowed = {("E05 reply\n@case_worker received",1), ("E05 task accepted",1), ("UPGRADE_REPLY_DONE",1)} if binding["purpose"] == "reply" else {("E05 task complete",4)}
             if binding["agent"] != "case_manager" or set(supplied) != {"body_markdown","in_response_to_seq"} or (supplied["body_markdown"],supplied["in_response_to_seq"]) not in allowed:
                 raise RuntimeError("unexpected finite reply")
         elif binding["agent"] != "case_manager" or binding["purpose"] != "reply" or supplied != dict(brief="E05 one owned task",target_agent="case_manager",team="engineering"):
@@ -164,7 +164,9 @@ def main() -> None:
                 instruction = json.loads(stream.readline(131072))
                 remaining(root)
                 if instruction == {"action": "exit"}:
-                    if actions not in (["thread-decline"], ["thread-reply", "thread-reply"],
+                    upgrade_reply = (actions == ["thread-reply"] and
+                                     json.loads(files["reply"].read_text())["body_markdown"] == "UPGRADE_REPLY_DONE")
+                    if not upgrade_reply and actions not in (["thread-decline"], ["thread-reply", "thread-reply"],
                                        ["thread-dispatch", "thread-reply"], ["thread-task-read", "thread-reply"]):
                         raise RuntimeError("incomplete finite E05 turn")
                     for path in files.values():

@@ -1,13 +1,13 @@
 """THR307 nightly disk sweep: 03:00 MACHINE-local, no startup catchup.
 
-A scheduled 1800s monotonic window includes discovery, ALL sequential orgs, both
+A scheduled 1800s monotonic window includes discovery, ALL sequential orgs, all
 phases, checks, Git and removal. No cursor/count cap or fairness guarantee.
 All blocking work runs in an owned worker process group: cancellation of a
 Python thread would not stop deletion. Standalone manual entry is DRY RUN ONLY:
     python -m runtime.daemon.disk_sweeper --dry-run --runtime-root /absolute/runtime
 Scheduled deletion applies to every admitted org (THR307 seq134); obsolete org
 disk_sweep input is ignored. Explicit manual dry run remains nonmutating. No
-legacy cleanup code/flags are invoked. Output is never a candidate. See the
+legacy cleanup code/flags are invoked. Only reserved output leftovers qualify. See the
 maintained THR307 spec for filesystem observation scope and nonpreemptible kernel-I/O limitations.
 """
 from __future__ import annotations
@@ -59,6 +59,8 @@ WORKER_INCOMPLETE_EXIT = 3
 # Candidate states whose filesystem effect is not known.
 _OPEN_MUTATION_STATES = ('inspecting', 'mutation_in_flight', 'partial_or_unknown')
 TERMINAL = {'completed', 'failed', 'cancelled', 'superseded'}
+# New workflow task IDs share the ordinary counter grammar. Legacy TASK-SEQ
+# names remain advisory below and never gain deletion eligibility by spelling.
 TASK = re.compile(r'TASK-[0-9]+\Z')
 _history = ContextVar('disk_sweep_kept_history', default=None)
 
@@ -205,6 +207,11 @@ _PRESERVATION_REASONS = {
     'task_or_root_not_terminal', 'active_job', 'dirty_or_untracked', 'unique_head_commit',
     'changed_within_hour', 'unknown_external_hardlinks', 'filesystem_boundary',
     'possible_nested_worktree', 'linked_descendant', 'git_unregistered_locked_or_prunable',
+    'output_task_or_root_under_14_days', 'output_symlink', 'output_keep_class',
+    'output_protected_evidence',
+    'dirty_under_60_days', 'dirty_archive_over_cap', 'dirty_archive_verify_failed',
+    'dirty_archive_submodule', 'dirty_archive_digest_mismatch', 'dirty_archive_patch_set_mismatch',
+    'dirty_archive_tar_set_mismatch', 'dirty_archive_tar_payload_mismatch', 'dirty_archive_unsafe_output',
 }
 _ORG_REASONS = {
     'unknown_job_status', 'team_move_cleanup_owner_unavailable', 'team_move_native_held',
@@ -248,7 +255,7 @@ def _classification(reason: str, finding: str | None = None) -> dict:
                    'unregistered_task' if code == 'unknown_unregistered_task_worktree' else
                    'dirty_unknown_owner' if code == 'dirty_unknown_owner' else
                    'registered_worktree_in_scratch' if code == 'registered_worktree_in_scratch' else
-                   'preservation' if code in _PRESERVATION_REASONS else 'item_unknown')
+                   'preservation' if code in _PRESERVATION_REASONS or code.startswith('dirty_archive_') else 'item_unknown')
     hold, located = _CLASSIFICATION[finding]
     return dict(finding=finding, hold=hold, located_inspected=located)
 
@@ -623,15 +630,23 @@ def _signature_change(comparison: str, before: tuple | None, after: tuple | None
 
 
 def git(repo: Path, deadline: float, *args: str) -> str:
+    return _git_bytes(repo, deadline, *args).decode('utf-8', errors='strict')
+
+
+def _git_bytes(repo: Path, deadline: float, *args: str, input_file: Any = None,
+               output_file: Any = None, index_file: Path | None = None) -> bytes:
     check(deadline)
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', LC_ALL='C')
+    if index_file is not None:
+        env['GIT_INDEX_FILE'] = str(index_file)
     # Child remains in worker's process group, killed/reaped by supervisor.
     with observing('git', repo, deadline, *args):
         try:
             result = subprocess.run(
-                ['git', '-c', 'core.fsmonitor=false', '-C', str(repo), *args], env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                ['git', '-c', 'core.fsmonitor=false', '-C', str(repo), *args], env=env,
+                stdin=input_file if input_file is not None else subprocess.DEVNULL,
+                stdout=output_file if output_file is not None else subprocess.PIPE, stderr=subprocess.PIPE,
                 timeout=max(.001, min(15, deadline - time.monotonic())),
             )
         except subprocess.TimeoutExpired as exc:
@@ -640,7 +655,7 @@ def git(repo: Path, deadline: float, *args: str) -> str:
     check(deadline)
     if result.returncode:
         raise Retain('git_failed:' + result.stderr.decode(errors='replace')[:1000])
-    return result.stdout.decode('utf-8', errors='strict')
+    return result.stdout if output_file is None else b''
 
 
 def _metadata_file(path: Path, deadline: float, *, text: bool = False) -> tuple:
@@ -1470,7 +1485,8 @@ class Evidence:
             if owner in seen:
                 raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
             if owner not in tasks:
-                row = conn.execute('SELECT id,parent_task_id,status,assigned_agent FROM tasks WHERE id=?', (owner,)).fetchone()
+                columns = 'id,parent_task_id,status,assigned_agent' + (',completed_at' if 'ended_age' in records else '')
+                row = conn.execute(f'SELECT {columns} FROM tasks WHERE id=?', (owner,)).fetchone()
                 if row is None:
                     raise _LineageUnknown('unknown_missing_or_cyclic_lineage', finding)
                 tasks[owner] = dict(row)
@@ -1509,6 +1525,15 @@ class Evidence:
         for row in (owner, tasks[root]):
             if row['status'] not in TERMINAL:
                 raise Retain('task_or_root_not_terminal:' + str(row['status']))
+            if 'ended_age' in records:
+                try:
+                    ended = datetime.fromisoformat(row['completed_at'])
+                    if ended.tzinfo is None:
+                        raise ValueError('missing timezone')
+                except (TypeError, ValueError) as exc:
+                    raise Retain('unknown_task_end_time') from exc
+                if ended.timestamp() > records['ended_age']:
+                    raise Retain('output_task_or_root_under_14_days')
         # Actual recorded workspace evidence, not TASK-like basename alone.
         observed = []
         for row in conn.execute("SELECT payload FROM audit_log WHERE task_id=? AND action='session_start'", (task_id,)):
@@ -1599,9 +1624,9 @@ class Evidence:
             self._socket_ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, {}, candidate)
 
     @observed('ownership')
-    def ownership(self, path: Path, workspace: Path, task_id: str) -> None:
+    def ownership(self, path: Path, workspace: Path, task_id: str, *, ended_before: float | None = None) -> None:
         with self._connection() as conn:
-            self._ownership(conn, workspace, task_id, {})
+            self._ownership(conn, workspace, task_id, {} if ended_before is None else dict(ended_age=ended_before))
 
     @observed('ownership')
     def inventory(self, candidates: list[dict]) -> dict[str, Exception]:
@@ -1742,7 +1767,7 @@ def _dirty_unknown_owner(candidate: dict, topology: dict, deadline: float, refus
     return refusal
 
 
-def _worktree_gate(candidate: dict, deadline: float, retained: dict | None = None, inventory: _Registrations | None = None) -> tuple:
+def _worktree_gate(candidate: dict, deadline: float, retained: dict | None = None, inventory: _Registrations | None = None, *, allow_dirty: bool = False) -> tuple:
     path = Path(candidate['path'])
     task_id = path.name
     _worktree_guard(candidate, deadline)
@@ -1766,7 +1791,8 @@ def _worktree_gate(candidate: dict, deadline: float, retained: dict | None = Non
     dirty = git(path, deadline, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
     if dirty:
         candidate['dirty_paths'] = dirty.split('\0')
-        raise Retain('dirty_or_untracked')
+        if not allow_dirty:
+            raise Retain('dirty_or_untracked')
     if git(path, deadline, 'rev-list', '-n1', 'HEAD', '--not', '--branches', '--remotes').strip():
         raise Retain('unique_head_commit')
     return row.get("HEAD"), row.get("branch"), common, rows.topology, rows.metadata[str(path)]
@@ -1888,7 +1914,7 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
         if topology is not None:
             _worktree_location(path, Path(candidate['repo']), topology[candidate['repo']], deadline)
         inventory = topology[candidate['repo']] if topology is not None else None
-        git_identity = _worktree_gate(candidate, deadline, retained, inventory)
+        git_identity = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=candidate['phase'] == 'dirty_worktree')
         if topology is not None:
             inventoried = topology[candidate['repo']][str(path)]
             if git_identity[:2] != (inventoried.get('HEAD'), inventoried.get('branch')):
@@ -1897,7 +1923,7 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
     tree = snapshot(path, deadline, scratch=candidate['phase'] == 'scratch')
     if candidate['phase'] == 'scratch':
         _retain_registered_scratch_worktrees(path, tree, deadline)
-    if candidate['phase'] == 'worktree':
+    if candidate['phase'] in ('worktree', 'dirty_worktree'):
         for relative in sorted(tree):
             check(deadline)
             if relative != '.git' and Path(relative).name == '.git':
@@ -1906,8 +1932,8 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
     _payload_age(tree, deadline, cutoff, repairs)
     # Re-read durable state after slow filesystem/Git observations.
     evidence.ownership(path, workspace, task_id)
-    if candidate['phase'] == 'worktree':
-        latest_git = _worktree_gate(candidate, deadline, retained, inventory)
+    if candidate['phase'] in ('worktree', 'dirty_worktree'):
+        latest_git = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=candidate['phase'] == 'dirty_worktree')
         if latest_git != git_identity:
             raise _git_movement('git_identity_changed_during_admission', git_identity, latest_git, inventory)
     latest = snapshot(path, deadline, scratch=candidate['phase'] == 'scratch')
@@ -1919,7 +1945,7 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
                 after = latest.get(relative)
                 if after is None or signature(before) != signature(after):
                     raise Retain(f'registered_worktree_in_scratch:{path / relative}')
-    if candidate['phase'] == 'worktree':
+    if candidate['phase'] in ('worktree', 'dirty_worktree'):
         for relative in sorted(latest):
             check(deadline)
             if relative != '.git' and Path(relative).name == '.git':
@@ -1932,8 +1958,8 @@ def admit(candidate: dict, evidence: Evidence, deadline: float, *, now: float | 
     with directory(path, deadline) as fd:
         if signature(os.fstat(fd)) != signature(tree['']):
             raise Retain('identity_changed')
-    if candidate['phase'] == 'worktree':
-        latest_git = _worktree_gate(candidate, deadline, retained, inventory)
+    if candidate['phase'] in ('worktree', 'dirty_worktree'):
+        latest_git = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=candidate['phase'] == 'dirty_worktree')
         if latest_git != git_identity:
             raise _git_movement('git_identity_changed_before_action', git_identity, latest_git, inventory)
     # Both the final recursive snapshot and Git gate can be slow. Their
@@ -2130,6 +2156,8 @@ def _summarize_org(result: dict) -> None:
     result['known_eligible_leftovers'] = [c['path'] for c in candidates if c.get('state') == 'eligible']
     for phase, values in result.get('phases', {}).items():
         values['attribution_unknown'] = any(c.get('state') in ('mutation_in_flight', 'partial_or_unknown') for c in candidates if c['phase'] == phase)
+        values['retained_reasons'] = dict(Counter(c.get('reason', 'unknown').split(':', 1)[0]
+            for c in candidates if c['phase'] == phase and c.get('state') in ('retained', 'partial_or_unknown')))
     result['known_candidate_count'] = len(candidates)
     result['known_unreached_count'] = sum(c.get('state') == 'unreached' for c in candidates)
     # A known subset count must never stand in for an uncertain total.
@@ -2143,11 +2171,305 @@ def _summarize_org(result: dict) -> None:
     }
 
 
+def _admit_old_dirty(candidate: dict, evidence: Evidence, deadline: float, now: float | None,
+                     retained: dict, topology: dict) -> dict:
+    path, workspace = Path(candidate['path']), Path(candidate['workspace'])
+    evidence.ownership(path, workspace, path.name)
+    entry = topology[candidate['repo']].linked[candidate['path']]
+    _worktree_location(path, Path(candidate['repo']), topology[candidate['repo']], deadline)
+    cutoff = (time.time() if now is None else now) - 60 * 86400
+    # Cheap negative observation only; old roots still need complete snapshots.
+    for root in (path, entry):
+        with directory(root, deadline) as fd:
+            if os.fstat(fd).st_mtime > cutoff:
+                raise Retain('dirty_under_60_days')
+    tree = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology)
+    for relative in tree:
+        check(deadline)
+        parent = Path(relative).parent
+        objects = tree.get(str(parent / 'objects'))
+        if (Path(relative).name == 'HEAD' and objects is not None and stat.S_ISDIR(objects.st_mode)
+                and any(str(parent / name) in tree for name in ('config', 'refs', 'packed-refs', 'reftable'))):
+            raise Retain('dirty_archive_nested_repository')
+    if any(row.startswith(b'160000 ') for row in _git_bytes(Path(candidate['path']), deadline, 'ls-files', '--stage', '-z').split(b'\0')):
+        raise Retain('dirty_archive_submodule')
+    admin = snapshot(entry, deadline)
+    newest = max(info.st_mtime for info in (*tree.values(), *admin.values()))
+    candidate['newest_mtime'] = newest
+    if newest > cutoff:
+        raise Retain('dirty_under_60_days')
+    _worktree_gate(candidate, deadline, retained, topology[candidate['repo']], allow_dirty=True)
+    evidence.ownership(Path(candidate['path']), Path(candidate['workspace']), Path(candidate['path']).name)
+    return tree
+
+
+def _restored_tree(candidate: dict, original: dict, archive: dict, deadline: float) -> dict:
+    """Only saved paths/ancestor directories may differ after our restore/clean."""
+    tree = snapshot(Path(candidate['path']), deadline)
+    changed = set(archive['modified']) | set(archive['untracked'])
+    parents = {str(parent) for name in changed for parent in Path(name).parents}
+    parents.discard('.')
+    parents.add('')
+    for relative in tree.keys() | original.keys():
+        check(deadline)
+        before, after = original.get(relative), tree.get(relative)
+        if relative != '.git' and Path(relative).name == '.git':
+            raise Retain('possible_nested_worktree:' + str(Path(candidate['path']) / relative))
+        if relative in changed:
+            if relative in archive['untracked'] and after is not None and (
+                    before is None or signature(before) != signature(after)):
+                raise Retain('dirty_restore_untracked_changed')
+            # Git separately verifies restored tracked content and the exact
+            # non-ignored untracked population at each boundary.
+            continue
+        if relative in parents:
+            if before is not None and after is not None and (
+                    not stat.S_ISDIR(before.st_mode) or not stat.S_ISDIR(after.st_mode)
+                    or identity(before) != identity(after) or before.st_mode != after.st_mode
+                    or (before.st_uid, before.st_gid) != (after.st_uid, after.st_gid)):
+                raise Retain('dirty_restore_directory_changed')
+            if before is None and after is not None and not stat.S_ISDIR(after.st_mode):
+                raise Retain('dirty_restore_directory_changed')
+            continue
+        if before is None or after is None or signature(before) != signature(after):
+            raise Retain('dirty_restore_unsaved_change')
+    return tree
+
+
+def _owned_index(candidate: dict, deadline: float, topology: dict, retained: dict) -> None:
+    """Rebaseline only the verified own index write; no mapping/HEAD/peer healing."""
+    repo, path = Path(candidate['repo']), Path(candidate['path'])
+    original = topology[str(repo)]
+    fresh = _candidate_registration(repo, path, deadline, inventory=None)
+    if (fresh[str(path)].get('HEAD'), fresh[str(path)].get('branch')) != (
+            original[str(path)].get('HEAD'), original[str(path)].get('branch')):
+        raise Retain('dirty_restore_git_identity_changed')
+    for key, value in fresh.topology.items():
+        check(deadline)
+        if original.topology.get(key) != value:
+            raise _RegistrationUnknown('dirty_restore_registration_changed:' + key)
+    before, after = original.metadata[str(path)], fresh.metadata[str(path)]
+    index = str(original.linked[str(path)] / 'index')
+    if {key: value for key, value in before.items() if key != index} != {key: value for key, value in after.items() if key != index}:
+        raise Retain('dirty_restore_metadata_changed')
+    # --cached compares index content against HEAD, independent of working files.
+    git(path, deadline, 'diff', '--cached', '--quiet', 'HEAD', '--')
+    original.metadata[str(path)] = after
+    _candidate_registration(repo, path, deadline, inventory=original, retained=retained)
+
+
+def _admit_restored(candidate: dict, evidence: Evidence, original: dict, archive: dict,
+                    deadline: float, topology: dict, retained: dict, *, clean: bool) -> dict:
+    from runtime.daemon._disk_sweep_archive import verify_saved
+    path, workspace = Path(candidate['path']), Path(candidate['workspace'])
+    evidence.ownership(path, workspace, path.name)
+    verify_saved(archive, deadline)
+    inventory = topology[candidate['repo']]
+    before = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean)
+    git(path, deadline, 'diff', '--quiet', 'HEAD', '--')
+    git(path, deadline, 'diff', '--cached', '--quiet', 'HEAD', '--')
+    untracked = _git_bytes(path, deadline, 'ls-files', '--others', '--exclude-standard', '-z').split(b'\0')[:-1]
+    if [os.fsdecode(name) for name in untracked] != ([] if clean else archive['untracked']):
+        raise Retain('dirty_restore_untracked_changed')
+    first = _restored_tree(candidate, original, archive, deadline)
+    after = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean)
+    if after != before:
+        raise Retain('dirty_restore_git_identity_changed')
+    latest = _restored_tree(candidate, original, archive, deadline)
+    if not trees_equal(first, latest, deadline):
+        raise Retain('tree_changed_before_mutation')
+    evidence.ownership(path, workspace, path.name)
+    return latest
+
+
+def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, result: dict, checkpoint: Callable,
+                 now: float | None, measured: set, removed: set, topology: dict, retained: dict,
+                 uncertain_repos: set) -> None:
+    from runtime.daemon._disk_sweep_archive import save, verify_saved
+    phase = result['phases']['dirty_worktree']
+    for candidate in candidates:
+        check(deadline)
+        candidate['state'] = 'inspecting'
+        observe('item', 'start', candidate=candidate)
+        checkpoint()
+        mutation_started = False
+        try:
+            if result.get('org_hold'):
+                raise Retain(result['org_hold'])
+            if candidate['repo'] in uncertain_repos:
+                raise _RegistrationUnknown('unknown_repository_registration_scope')
+            tree = _admit_old_dirty(candidate, evidence, deadline, now, retained, topology)
+            amount, _ = allocated(tree, measured)
+            phase['measured_allocated_bytes'] += amount
+            candidate.update(state='eligible', allocated_bytes=amount)
+            checkpoint()
+            if result['mode'] != 'on':
+                candidate['archive_preview'] = 'save/cap/readback not attempted; no removal authority'
+                continue
+            candidate['state'] = 'mutation_in_flight'
+            checkpoint()
+            fresh = _admit_old_dirty(candidate, evidence, deadline, now, retained, topology)
+            if not trees_equal(tree, fresh, deadline):
+                raise Retain('tree_changed_before_mutation')
+            path, repo, workspace = (Path(candidate[key]) for key in ('path', 'repo', 'workspace'))
+            archive = save(path, workspace, fresh, deadline, _git_bytes)
+            candidate['archive'] = {key: value for key, value in archive.items() if key not in ('untracked', 'modified')}
+            candidate['archive'].update(untracked_count=len(archive['untracked']), modified_count=len(archive['modified']))
+            checkpoint()
+            current = _admit_old_dirty(candidate, evidence, deadline, now, retained, topology)
+            if not trees_equal(fresh, current, deadline):
+                raise Retain('tree_changed_before_mutation')
+            verify_saved(archive, deadline)
+            evidence.ownership(path, workspace, path.name)
+            # Only verified saved content can be reverted. No force or ignored-file cleaning.
+            mutation_started = True
+            # Whole-tree restore can rewrite stat-stale but unchanged files,
+            # invalidating the unsaved-path snapshot guard. Touch only saved paths.
+            if archive['modified']:
+                git(path, deadline, 'restore', '--source=HEAD', '--staged', '--worktree', '--',
+                    *(':(literal)' + name for name in archive['modified']))
+            # This clean-content check may refresh stale index stat entries even
+            # with optional locks off. Include that own write in the baseline.
+            git(path, deadline, 'diff', '--quiet', 'HEAD', '--')
+            _owned_index(candidate, deadline, topology, retained)
+            _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=False)
+            git(path, deadline, 'clean', '-fd')
+            clean_tree = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=True)
+            rows = _candidate_registration(repo, path, deadline, inventory=topology[str(repo)], retained=retained)
+            rows.require(path, deadline)
+            admitted_head, admitted_branch = rows[str(path)].get('HEAD'), rows[str(path)].get('branch')
+            # Re-scan after the potentially slow metadata check, then current owner.
+            latest = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=True)
+            if not trees_equal(clean_tree, latest, deadline):
+                raise Retain('tree_changed_before_mutation')
+            git(repo, deadline, 'worktree', 'remove', str(path))
+            remaining = topology[str(repo)].after_removal(path)
+            _candidate_registration(repo, path, deadline, inventory=topology[str(repo)], retained=retained, removed=True)
+            if admitted_branch is not None and git(repo, deadline, 'rev-parse', '--verify', admitted_branch + '^{commit}').strip() != admitted_head:
+                raise Retain('git_branch_changed_after_remove')
+            topology[str(repo)] = remaining
+            # Own restoration may remove saved leaves first. Credit only the original
+            # exclusive payload, never archive bytes or a physical-free-space estimate.
+            _, attributable = allocated(fresh, removed, credit=True)
+            phase['removed_attributable_bytes'] += attributable
+            candidate.update(state='removed', removed_attributable_bytes=attributable)
+        except Expired:
+            raise
+        except Exception as exc:
+            if isinstance(exc, Retain) and str(exc).startswith('git_failed:'):
+                exc = Retain('dirty_git_failed')  # No source/patch context in audits.
+            classification = _classification(str(exc), 'registration_unknown' if isinstance(exc, _RegistrationUnknown) else getattr(exc, 'finding', None))
+            if classification['hold'] == 'org':
+                result['org_hold'] = str(exc)
+            if classification['hold'] == 'clone':
+                uncertain_repos.add(candidate['repo'])
+                _scope(result, candidate['repo'], str(exc), 'registration_unknown')
+                result['discovery'] = 'partial'
+            candidate.update(state='partial_or_unknown' if mutation_started else 'retained', reason=str(exc) or type(exc).__name__)
+        finally:
+            observe('item', 'finish', candidate=candidate)
+            checkpoint()
+
+
+def _admit_output(candidate: dict, evidence: Evidence, deadline: float, now: float | None) -> dict:
+    from runtime.daemon._disk_sweep_output import output_snapshot
+    path, workspace, root = (Path(candidate[key]) for key in ('path', 'workspace', 'output_root'))
+    cutoff = (time.time() if now is None else now) - 14 * 86400
+    evidence.ownership(path, workspace, candidate['task_id'], ended_before=cutoff)
+    tree = output_snapshot(path, root, candidate['output_identity'], deadline)
+    _payload_age(tree, deadline, (time.time() if now is None else now) - 3600, None)
+    evidence.ownership(path, workspace, candidate['task_id'], ended_before=cutoff)
+    return tree
+
+
+def _sweep_output(org: Path, evidence: Evidence, deadline: float, result: dict, checkpoint: Callable,
+                  now: float | None, measured: set, removed: set) -> None:
+    """Late discovery/effects cannot consume the old phases' candidate budget."""
+    from runtime.daemon._disk_sweep_output import matches, pruned, pruned_record
+    result['inventory_window'].pop('finished_at', None)
+    result['discovery'] = 'unknown'
+    workspaces = org / 'workspaces'
+    with _discovery_scope(workspaces, result, deadline, checkpoint):
+        with directory(workspaces, deadline) as fd:
+            owners = names(fd, deadline)
+        for owner in owners:
+            workspace = workspaces / owner
+            output = workspace / 'output'
+            with _discovery_scope(output, result, deadline, checkpoint, missing_ok=True):
+                with directory(output, deadline) as fd:
+                    tasks = names(fd, deadline)
+                for task in tasks:
+                    if not TASK.fullmatch(task):
+                        continue
+                    root = output / task
+                    with _discovery_scope(root, result, deadline, checkpoint):
+                        for item in matches(root, deadline):
+                            item.update(phase='output', workspace=str(workspace), state='unreached')
+                            result['candidates'].append(item)
+    result['inventory_window']['finished_at'] = datetime.now().astimezone().isoformat()
+    result['discovery'] = 'partial' if result['discovery_scopes'] else 'complete'
+    phase = result['phases']['output']
+    for candidate in (c for c in result['candidates'] if c['phase'] == 'output'):
+        check(deadline)
+        candidate['state'] = 'inspecting'
+        observe('item', 'start', candidate=candidate)
+        checkpoint()
+        mutation_started = False
+        uncertain = set()
+        receipt = ExitStack()
+        try:
+            if result.get('org_hold'):
+                raise Retain(result['org_hold'])
+            # A discovery keep is never promoted after the container changes.
+            if candidate.get('discovery_keep'):
+                raise Retain(candidate['discovery_keep'])
+            tree = _admit_output(candidate, evidence, deadline, now)
+            amount, _ = allocated(tree, measured)
+            phase['measured_allocated_bytes'] += amount
+            candidate.update(state='eligible', allocated_bytes=amount)
+            checkpoint()
+            if result['mode'] != 'on':
+                continue
+            candidate['state'] = 'mutation_in_flight'
+            checkpoint()
+            record_fd = receipt.enter_context(pruned_record(Path(candidate['output_root']), candidate['output_identity'], deadline))
+            fresh = _admit_output(candidate, evidence, deadline, now)
+            if not trees_equal(tree, fresh, deadline, payload=True, uncertain=uncertain):
+                raise Retain('tree_changed_before_mutation')
+            evidence.ownership(Path(candidate['path']), Path(candidate['workspace']), candidate['task_id'],
+                               ended_before=(time.time() if now is None else now) - 14 * 86400)
+            mutation_started = True
+            mutate(Path(candidate['path']), fresh, deadline, remove=True, uncertain=uncertain)
+            with directory(Path(candidate['path']).parent, deadline) as fd:
+                try:
+                    os.stat(Path(candidate['path']).name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise Retain('root_remains_after_remove')
+            _, amount = allocated(fresh, removed, credit=True, excluded=uncertain)
+            pruned(record_fd, str(Path(candidate['path']).relative_to(candidate['output_root'])), amount, deadline)
+            receipt.close()
+            phase['removed_attributable_bytes'] += amount
+            candidate.update(state='removed', removed_attributable_bytes=amount)
+        except Expired:
+            raise
+        except Exception as exc:
+            classification = _classification(str(exc), getattr(exc, 'finding', None))
+            if classification['hold'] == 'org':
+                result['org_hold'] = str(exc)
+            candidate.update(state='partial_or_unknown' if mutation_started else 'retained', reason=str(exc) or type(exc).__name__)
+        finally:
+            receipt.close()
+            observe('item', 'finish', candidate=candidate)
+            checkpoint()
+
+
 @_measure_org
-def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None, now: float | None = None, result: dict | None = None, measurement_seen: set | None = None, removal_seen: set | None = None, writer_id: str | None = None) -> dict:
+def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None, now: float | None = None, result: dict | None = None, measurement_seen: set | None = None, removal_seen: set | None = None, writer_id: str | None = None, deferred: list | None = None) -> dict:
     result = result if result is not None else {}
     result.update(org=org.name, mode=mode, outcome='incomplete', discovery='unknown', candidates=[], unreached=None,
-                  phases={p: dict(measured_allocated_bytes=0, removed_attributable_bytes=0, attribution_unknown=False) for p in ('scratch', 'worktree')})
+                  phases={p: dict(measured_allocated_bytes=0, removed_attributable_bytes=0, attribution_unknown=False) for p in ('scratch', 'worktree', 'output', 'dirty_worktree')})
     retained = {}
     def report_checkpoint() -> None:
         observe('org_checkpoint')
@@ -2323,6 +2645,53 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
             finally:
                 observe('item', 'finish', candidate=candidate)
             report_checkpoint()
+        observer = _observer.get()
+        dirty = [c for c in candidates if c['phase'] == 'worktree' and c.get('reason') == 'dirty_or_untracked' and c['state'] == 'retained']
+        for candidate in dirty:
+            candidate.update(phase='dirty_worktree', state='unreached', original_reason='dirty_or_untracked')
+            candidate.pop('reason', None)
+        def leftovers() -> None:
+            token = _observer.set(observer)
+            result.pop('stop_cause', None)
+            result['discovery'] = 'unknown'
+            result['inventory_window'].pop('finished_at', None)
+            try:
+                old_dirty = []
+                for candidate in dirty:
+                    # An already proven dirty keep with a recent root needs no
+                    # archival admission. This preserves the cheap old keep;
+                    # old roots still require the complete newest-mtime proof.
+                    with directory(Path(candidate['path']), deadline) as fd:
+                        recent = os.fstat(fd).st_mtime > (time.time() if now is None else now) - 60 * 86400
+                    if recent:
+                        candidate.update(phase='worktree', state='retained', reason='dirty_or_untracked')
+                        candidate.pop('original_reason', None)
+                    else:
+                        old_dirty.append(candidate)
+                result['phases']['dirty_worktree']['recent_root_exclusions'] = len(dirty) - len(old_dirty)
+                _sweep_output(org, evidence, deadline, result, report_checkpoint, now, measured_inodes, removed_inodes)
+                _sweep_dirty(old_dirty, evidence, deadline, result, report_checkpoint, now, measured_inodes, removed_inodes,
+                             topology, retained, uncertain_repos)
+                result['outcome'] = ('error' if any(c['state'] == 'partial_or_unknown' for c in candidates)
+                    else 'complete' if _coverage(result)['complete'] else 'incomplete')
+            except Expired as exc:
+                result.update(outcome='incomplete', error=str(exc), stop_cause=_stop_cause(exc))
+                raise
+            except Exception as exc:
+                result.update(outcome='error', error=str(exc) or type(exc).__name__, stop_cause='error')
+            finally:
+                result.setdefault('stop_cause', 'finished')
+                try:
+                    report_checkpoint()
+                finally:
+                    _observer.reset(token)
+        if deferred is None:
+            leftovers()
+        else:
+            # Every org's old candidates precede any new-phase discovery/effect.
+            result['discovery'] = 'unknown'
+            result['inventory_window'].pop('finished_at', None)
+            deferred.append((result, leftovers))
         result['outcome'] = ('error' if any(c['state'] == 'partial_or_unknown' for c in candidates)
                              else 'complete' if _coverage(result)['complete'] else 'incomplete')
         # Review decision 2 removes empty-scope repository-wide prune entirely.
@@ -2363,10 +2732,11 @@ def sweep(roots: list[str], deadline: float, summary: Path, *, dry_run: bool, sc
         report.update(trigger='manual_backlog', scheduled_date=None, budget_seconds=MANUAL_BACKLOG_BUDGET_SECONDS)
     pending_checkpoints = 0
     initialized_org = None
+    current_org = None
     def checkpoint(*, force: bool = False) -> None:
         nonlocal pending_checkpoints, initialized_org
         pending_checkpoints += 1
-        current = report['orgs'][-1] if report['orgs'] else {}
+        current = current_org if current_org is not None else report['orgs'][-1] if report['orgs'] else {}
         # Nonmutating progress may lag by a bounded batch. The last published
         # run stays incomplete; it cannot claim unpublished keeps or effects.
         # Always persist mutation intent BEFORE the final fresh admission, and
@@ -2395,9 +2765,11 @@ def sweep(roots: list[str], deadline: float, summary: Path, *, dry_run: bool, sc
     report['selected_org_roots'] = roots.copy()
     checkpoint(force=True)
     try:
+        deferred = []
         for root in sorted(roots):
             check(deadline)
             item = dict(org=Path(root).name, outcome='incomplete')
+            current_org = item
             report['orgs'].append(item)
             report['unreached_orgs'].remove(root)
             checkpoint(force=True)
@@ -2409,11 +2781,15 @@ def sweep(roots: list[str], deadline: float, summary: Path, *, dry_run: bool, sc
                 # unrelated validation. Only explicit preview suppresses writes.
                 mode = 'dry_run' if dry_run else 'on'
                 sweep_org(Path(root), deadline, mode=mode, checkpoint=checkpoint, result=item, measurement_seen=measurement_seen, removal_seen=removal_seen,
-                          writer_id=(native_writers or {}).get(root))
+                          writer_id=(native_writers or {}).get(root), deferred=deferred)
             except Expired:
                 raise
             except Exception as exc:
                 item.update(outcome='error', error=str(exc) or type(exc).__name__, stop_cause='error')
+            checkpoint(force=True)
+        for current_org, leftovers in deferred:
+            check(deadline)
+            leftovers()
             checkpoint(force=True)
         report['outcome'] = 'complete' if all(o['outcome'] == 'complete' for o in report['orgs']) else 'incomplete'
         report['stop_cause'] = 'error' if any(o.get('error') or o.get('outcome') == 'error' for o in report['orgs']) else 'finished'
@@ -2770,7 +3146,7 @@ def _revision() -> str:
             canonical(value) if isinstance(value, CodeType) else value for value in code.co_consts))
 
     digest = hashlib.sha256()
-    for name in ('runtime.daemon.disk_sweeper', 'runtime.daemon._disk_sweep_fs',
+    for name in ('runtime.daemon.disk_sweeper', 'runtime.daemon._disk_sweep_fs', 'runtime.daemon._disk_sweep_output', 'runtime.daemon._disk_sweep_archive',
                  'runtime.daemon.app', 'runtime.orchestrator.org_config'):
         spec = importlib.util.find_spec(name)
         loader = spec.loader if spec is not None else None

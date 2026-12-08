@@ -166,7 +166,27 @@ export interface HostCleanupRecovery {
   host_cause: 'inotify_watch_pressure' | null;
 }
 
+export interface AdmissionScopeBlocks {
+  by_kind: Record<'host' | 'org' | 'agent' | 'session', number> | null;
+  unavailable: boolean;
+  truncated?: boolean;
+  overflow?: Record<string, number>;
+  /** Identified details are present only on authenticated surfaces. */
+  details?: Array<{
+    kind: 'host' | 'org' | 'agent' | 'session';
+    org: string | null;
+    agent_id: string | null;
+    logical_id: string | null;
+    cause: string;
+    cause_id: string;
+    generation: number;
+    affected_queued_count: number;
+    oldest_affected_seconds: number;
+  }>;
+}
+
 export interface HostSessionResidue {
+  scope_blocks?: AdmissionScopeBlocks;
   admission_blocked: boolean;
   block_reason: string | null;
   survivors_count: number;

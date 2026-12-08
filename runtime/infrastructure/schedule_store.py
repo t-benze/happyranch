@@ -364,12 +364,13 @@ class ScheduleStore:
         """
         with self._lock:
             recovered: list[tuple[str, str]] = []
-            for record in [self._row_to_model(r) for r in self._conn.execute("SELECT * FROM schedules WHERE status='firing'")]:
-                admission = native_owner_uncommitted(self._db)
+            records = [self._row_to_model(r) for r in self._conn.execute("SELECT * FROM schedules WHERE status='firing'")]
+            admission = native_owner_uncommitted(self._db) if records else None
+            states = admission.history_uncommitted() if admission is not None else None
+            for record in records:
                 if admission is not None:
-                    with self._lock:
-                        if admission.preserve_uncommitted('schedule', record.id, record.agent_name):
-                            continue
+                    if admission.preserve_uncommitted('schedule', record.id, record.agent_name, states=states):
+                        continue
                 if record.status == ScheduleStatus.FIRING:
                     self.update(
                         record.id,

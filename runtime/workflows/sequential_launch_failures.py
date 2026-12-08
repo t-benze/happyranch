@@ -210,6 +210,9 @@ def settle_failure(invocation: Any, *, cleanup: Any, failed: bool, prepare_frame
     if getattr(invocation, 'sequential_failure_settled', False):
         return True
     dispatcher = invocation.workflow_dispatcher
+    if hasattr(invocation, 'sequential_job_wait'):
+        from runtime.workflows.sequential_jobs import continuation_failure
+        return continuation_failure(invocation, cleanup=cleanup, failed=failed, prepare_frame=prepare_frame)
     with dispatcher._reader() as conn:
         # A real non-success execution already owns its terminal proof. Do not
         # compile the definition before allowing its original native/outer tail.

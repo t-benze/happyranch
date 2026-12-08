@@ -76,7 +76,8 @@
     "J2.nonfounder-eligibility",
     "J2.founder-eligibility",
     "J2.next-session-marker",
-    "J2.browser-skill"
+    "J2.browser-skill",
+    "Upgrade.restart"
   ],
   "event": "schedule",
   "cron": "0 19 * * *",

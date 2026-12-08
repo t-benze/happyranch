@@ -1163,6 +1163,8 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
         native = _native_rows(conn, 'tasks', ('assigned_agent', 'current_session_id', 'status', 'completed_at'),
             (('text',), ('text', 'null'), ('text',), ('text', 'null')), visit['task_id'], budget)
         _require(len(native) == 1 and native[0][:2] == (visit['principal'], visit['session_id']), 'generic_native_session_conflict')
+        from runtime.workflows.sequential_jobs import discover_result
+        discover_result(conn, run, visit, budget, wait_only=True)
         proofs = [row for row in evidence if row['visit_id'] == visit['id']]
         _require(len({row['kind'] for row in proofs}) == len(proofs), 'generic_evidence_conflict')
         if visit['session_id'] is None:
@@ -1175,7 +1177,12 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
         outer = next((row for row in proofs if row['kind'] == 'outer'), None)
         _require(outer is None or terminal is not None, 'generic_evidence_conflict')
         if terminal is None:
-            _require(visit['state'] in ('running', 'cancelled') and native[0][3] is None,
+            if visit['state'] == 'held':
+                from runtime.workflows.sequential_jobs import no_launch_closure
+                closure = no_launch_closure(conn, run, visit, budget)
+                _require(closure is not None and closure['kind'] == 'job_wait_continuation_no_launch',
+                    'generic_native_session_conflict')
+            _require(visit['state'] in ('running', 'cancelled', 'held') and native[0][3] is None,
                      'generic_native_session_conflict')
         else:
             from runtime.platform.session_backend import TerminalReason
@@ -1206,8 +1213,8 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
             callback = value['callback']
             if callback is None:
                 budget.step()
-                _require(conn.execute('SELECT 1 FROM task_results WHERE task_id=? AND session_id=? LIMIT 1',
-                    (visit['task_id'], visit['session_id'])).fetchone() is None
+                from runtime.workflows.sequential_jobs import discover_result
+                _require(discover_result(conn, run, visit, budget) is None
                     and value['classification'] == 'unknown', 'generic_callback_conflict')
             else:
                 _require(type(callback) is dict and callback.keys() == {'task_id', 'principal', 'session_id', 'result_id', 'status', 'carrier_digest'}

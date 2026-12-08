@@ -912,3 +912,16 @@ Bounded, quiet persisted-waiter rediscovery survives lost notifications; held
 roots wait for Resume and ended owners never revive. Unknown outcomes name
 on-disk results in the resumed prompt. Producer/Pause evidence stays intact.
 See the [bounds, proof sources and shutdown contract](../agent-guides/contracts/jobs-and-cleanup.md#automatic-retained-job-settlement).
+
+## Current engine-2 visit extension
+
+Current Coding v3 and Draft-to-Review @2 visits share ordinary job validation,
+ownership and limits. New allocation requires the actual admitted live visit
+SID; original-proof pending delivery may outlive that SID. A separate blocked
+native wait stores real results and positive original close evidence, then
+continues the same task/visit/run/principal with atomically rotated SIDs. It
+never enters ordinary decision consumption or supplies a workflow node result.
+Retained @1/structural/recovery/terminal owners stay refused. Root Pause and
+business Held retain their guards; post-Held/cancelled/terminal job completion
+is a no-op wake. Running cancellation joins original native/job drain.
+Current contract: [visit jobs](../agent-guides/contracts/reusable-workflows.md#current-engine-2-visit-job-ownership).
