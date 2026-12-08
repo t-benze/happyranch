@@ -2718,9 +2718,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                             g.db.update_task(g.source.id, block_kind=None)
                             g.actor = RetryClaim.from_task(g.db.get_task(g.source.id), result_row_id=g.actor.result_row_id)
                             s4apply(g, s4command(g, 'cancel'))
-                        before_late = tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone())
-                        native_before = g.db.get_task(g.task_id)
-                        results_before = g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0]
+                        with g.db._lock:
+                            before_late = tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone())
+                            native_before = g.db.get_task(g.task_id)
+                            results_before = g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0]
                         if origin:
                             assert before_late[0:2] == ('finished', 'cancelled')
                         if live:
@@ -2730,9 +2731,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                         jobs_runner.fire_resume_check_for_job(g.org, jid)
                         jobs_runner.retry_terminal_job_waiter(g.org, g.task_id, json.dumps([jid]))
                         assert g.db.get_job(jid).status.value in ('completed', 'failed')
-                    assert tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone()) == before_late
-                    assert g.db.get_task(g.task_id) == native_before
-                    assert g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0] == results_before
+                    with g.db._lock:
+                        assert tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone()) == before_late
+                        assert g.db.get_task(g.task_id) == native_before
+                        assert g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0] == results_before
                     assert g.org.sessions.get_active(g.task_id, g.agent) is None
                 def held_stranded(origin):
                     from runtime.daemon.routes.jobs import _prepare_job_run
@@ -2756,7 +2758,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                             g.db.update_task(g.source.id, block_kind=None)
                             g.actor = RetryClaim.from_task(g.db.get_task(g.source.id), result_row_id=g.actor.result_row_id)
                             s4apply(g, s4command(g, 'cancel'))
-                        before = s4snap(g)
+                        # Wake workers use this same connection under the DB
+                        # lock; test snapshots must obey that ownership too.
+                        with g.db._lock:
+                            before = s4snap(g)
                         print('visit-jobs stranded Held case', origin, 'recover', flush=True)
                         native = g.db.get_task(g.task_id)
                         recovery = JobRecovery()
@@ -2768,7 +2773,8 @@ if sys.argv[1:] in ([], ['--assignments']):
                             recovery._retry_waiter(g.org, _Cursor())
                             jobs_runner.fire_resume_check_for_job(g.org, jid)
                         assert g.db.get_job(jid).status.value == 'failed'
-                        assert s4snap(g) == before, 'late retained job changed Held/terminal business state'
+                        with g.db._lock:
+                            assert s4snap(g) == before, 'late retained job changed Held/terminal business state'
                         assert g.db.get_task(g.task_id) == native
                         assert not any(item[:2] == (g.org.slug, g.task_id) for item in queue._queue._queue)
                         print('visit-jobs stranded Held case', origin, 'closed', flush=True)
