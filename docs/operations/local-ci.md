@@ -6496,3 +6496,9 @@ production selector and the public refusal body. Export the archived file with
 `git show 992d5623:runtime/workflows/sequential_cancel_selection.py > "$TMPDIR/cancel_selection_base.py"`
 and set `WORKFLOW_CANCEL_BASE="$TMPDIR/cancel_selection_base.py"` for the selector.
 No migration or installed-org DDL is used.
+
+The focused `--start-context=unavailable_causes` keeper retains the real HTTP200
+`sequential_storage_unavailable` oracle. Its absent-storage fixture removes named
+sequential indexes on native tables as well as sequential tables/views/triggers;
+the intermediate partial layout still returns409 `sequential_history_unverified`.
+This is test input construction only, with exact inventory restoration unchanged.
