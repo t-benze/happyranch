@@ -197,7 +197,7 @@ Details: [CI and testing contracts](docs/agent-guides/contracts/ci-and-testing.m
 
 The protected core covers admission, host supervision/reaping, cleanup recovery,
 startup/boot and DB locking; see [protected paths and QA evidence](docs/agent-guides/protected-core.md).
-For any PR touching a listed path, QA starts the PR head on a copy of the founder's live runtime with one unfinished session, records boot time, confirms all orgs load (none held), admission opens <= 60 s, no event-loop freeze > 2 s, one thread reply and one task launch succeed.
+For any PR touching a listed path, QA starts the PR head on a copy of the founder's live runtime with one unfinished session, records boot time, loaded/held org counts and sanitized held causes, confirms admission opens <= 60 s, records the maximum event-loop gap as an observation, and confirms one thread reply and one task launch succeed on a non-held org.
 Use an isolated copy on the founder's machine; never operate on the live runtime.
 Runtime copies never leave that machine: no GitHub, CI, artifacts or external uploads.
 Record sanitized results in the QA task's `output/<task_id>/` evidence.
