@@ -37,6 +37,10 @@ OWNED_SIGNALS = []
 class QaRefusal(RuntimeError):
     """A fixed harness error code safe for the sanitized receipt."""
 
+    def __init__(self, code: str, details: dict | None = None) -> None:
+        super().__init__(code)
+        self.details = details or {}
+
 
 def require(condition: bool, code: str) -> None:
     if not condition:
@@ -113,25 +117,121 @@ def readonly(path: Path) -> sqlite3.Connection:
     return sqlite3.connect("file:" + quote(str(path), safe="/") + "?mode=ro", uri=True)
 
 
-def copy_tree(source: Path, target: Path) -> int:
-    """Independent files; SQLite snapshots include committed WAL via backup()."""
-    databases = 0
+def capture_walk(source: Path) -> Iterator[tuple[Path, list[str], list[str], bool]]:
+    """Use identical exclusions for the size estimate and both copies."""
     excluded = {"backups", ".git", "node_modules", ".venv", "__pycache__"}
-    target.mkdir(mode=0o700)
-    for parent, dirs, files in os.walk(source, followlinks=False):
+
+    def walk_error(error: OSError) -> None:
+        raise QaRefusal("capture_source_unreadable") from error
+
+    for parent, dirs, files in os.walk(source, followlinks=False, onerror=walk_error):
         src = Path(parent)
-        dst = target / src.relative_to(source)
         in_cleanup = src.relative_to(source).parts[:1] == ("host-cleanup",)
-        # Do not follow links while traversing; copied links resolve only in N.
         for name in list(dirs):
             child = src / name
             workspace_payload = "workspaces" in child.relative_to(source).parts and name in {"output", "repos", "worktrees"}
-            task_scratch = src.name == ".happyranch" and name in {"task-tmp", "scratch"}
+            task_scratch = (src.name == ".happyranch" and name in {"task-tmp", "scratch"}
+                            or src.parent.name == "workspaces" and name == "task-tmp")
             workspace_cache = "workspaces" in child.relative_to(source).parts and (
                 name == ".task-cache" or src.name == ".happyranch" and name == "cache")
-            if not in_cleanup and (name in excluded or name == ".cache" or workspace_payload or task_scratch or workspace_cache):
+            if not in_cleanup and (name in excluded or name == ".cache" or name.startswith("pytest-of-")
+                                   or workspace_payload or task_scratch or workspace_cache):
                 dirs.remove(name)
-            elif child.is_symlink():
+        # backup() owns WAL visibility; never raw-copy an orphan sidecar.
+        selected_files = [name for name in files if in_cleanup or
+                          name != "daemon.log" and not name.endswith(("-wal", "-shm"))]
+        yield src, dirs, selected_files, in_cleanup
+
+
+def capture_size(source: Path) -> int:
+    """Conservative logical bytes, including WAL that backup() may materialize."""
+    total = 0
+    for src, dirs, files, in_cleanup in capture_walk(source):
+        total += sum((src / name).lstat().st_size for name in dirs if (src / name).is_symlink())
+        for name in files:
+            path = src / name
+            mode = path.lstat()
+            if stat.S_ISREG(mode.st_mode) or stat.S_ISLNK(mode.st_mode):
+                total += mode.st_size
+            if not in_cleanup and stat.S_ISREG(mode.st_mode):
+                wal = path.with_name(name + "-wal")
+                if wal.is_file() and not wal.is_symlink():
+                    total += wal.stat().st_size
+    return total
+
+
+def capacity_preflight(source: Path, target: Path) -> dict:
+    """Read-only budget on the target filesystem, before even creating its root."""
+    source_bytes = capture_size(source)
+    adapter_bytes = 0
+    store = source / "adapters.yaml"
+    entries = yaml.safe_load(store.read_text()) if store.exists() else {}
+    require(isinstance(entries, dict), "invalid_adapter_store")
+    seen = set()
+    for entry in entries.values():
+        require(isinstance(entry, dict), "invalid_adapter_entry")
+        for artifact in [entry, *entry.get("dependencies", [])]:
+            require(isinstance(artifact, dict) and isinstance(artifact.get("executable"), str), "invalid_adapter_artifact")
+            path = Path(artifact["executable"])
+            require(path.is_absolute(), "adapter_executable_not_absolute")
+            if not contained(path.resolve(), source) and str(path) not in seen:
+                require(path.is_file(), "external_adapter_missing")
+                adapter_bytes += path.stat().st_size
+                seen.add(str(path))
+    ancestor = target.parent
+    while not ancestor.exists():
+        ancestor = ancestor.parent
+    usage = shutil.disk_usage(ancestor)
+    filesystem = os.statvfs(ancestor)
+    available = min(usage.free, filesystem.f_bavail * filesystem.f_frsize)
+    filesystem_type = "unknown"
+    longest = -1
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        mount, _, options = line.partition(" - ")
+        fields = mount.split()
+        mountpoint = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), fields[4]))
+        if contained(ancestor, mountpoint) and len(str(mountpoint)) > longest:
+            longest = len(str(mountpoint))
+            filesystem_type = options.split()[0]
+    copies = 2 * source_bytes + adapter_bytes
+    margin = max(1024 ** 3, (copies + 4) // 5)
+    report = {"source_bytes": source_bytes, "external_adapter_bytes": adapter_bytes,
+              "margin_bytes": margin, "needed_bytes": copies + margin, "available_bytes": available,
+              "target_is_tmpfs": filesystem_type == "tmpfs"}
+    if filesystem_type == "tmpfs":
+        report["warning"] = "tmpfs_target_quota_may_reduce_available_space"
+    if report["needed_bytes"] > available:
+        raise QaRefusal("insufficient_target_space", {"capacity_preflight": report})
+    return report
+
+
+def sqlite_failure(error: sqlite3.Error, relative: Path | None = None) -> dict:
+    # SQLite can interpolate paths, identifiers or row values into other errors.
+    # Keep only exact built-in messages and enum names, never free-form text.
+    messages = {"database or disk is full", "unable to open database file", "disk I/O error",
+                "database is locked", "database table is locked", "database schema is locked",
+                "database disk image is malformed", "file is not a database",
+                "attempt to write a readonly database", "out of memory", "interrupted", "query aborted"}
+    name = getattr(error, "sqlite_errorname", None)
+    detail = {"exception": type(error).__name__,
+              "message": str(error) if str(error) in messages else "sqlite_error_message_redacted",
+              "errorname": name if isinstance(name, str) and re.fullmatch(r"SQLITE_[A-Z0-9_]+", name) else None}
+    if relative is not None:
+        require(not relative.is_absolute() and ".." not in relative.parts, "unsafe_sqlite_error_path")
+        detail["qa_relative_path"] = str(relative)
+    return detail
+
+
+def copy_tree(source: Path, target: Path) -> int:
+    """Independent files; SQLite snapshots include committed WAL via backup()."""
+    databases = 0
+    target.mkdir(mode=0o700)
+    for src, dirs, files, in_cleanup in capture_walk(source):
+        dst = target / src.relative_to(source)
+        # Do not follow links while traversing; copied links resolve only in N.
+        for name in list(dirs):
+            child = src / name
+            if child.is_symlink():
                 (dst / name).symlink_to(os.readlink(child), target_is_directory=True)
                 dirs.remove(name)
             else:
@@ -139,12 +239,6 @@ def copy_tree(source: Path, target: Path) -> int:
         for name in files:
             path = src / name
             dest = dst / name
-            if name == "daemon.log" and not in_cleanup:
-                continue
-            if name.endswith(("-wal", "-shm")) and not in_cleanup:
-                # The backup API owns WAL visibility; never raw-copy even an
-                # orphan sidecar or one whose database changed during walking.
-                continue
             mode = path.lstat().st_mode
             if stat.S_ISLNK(mode):
                 dest.symlink_to(os.readlink(path))
@@ -162,8 +256,12 @@ def copy_tree(source: Path, target: Path) -> int:
                 def progress(status: int, remaining: int, total: int) -> None:
                     require(time.monotonic() < deadline, "sqlite_backup_deadline")
 
-                with closing(readonly(path)) as original, closing(sqlite3.connect(dest)) as backup:
-                    original.backup(backup, pages=256, progress=progress, sleep=0.01)
+                try:
+                    with closing(readonly(path)) as original, closing(sqlite3.connect(dest)) as backup:
+                        original.backup(backup, pages=256, progress=progress, sleep=0.01)
+                except sqlite3.Error as error:
+                    relative = Path(target.name) / path.relative_to(source)
+                    raise QaRefusal("sqlite_copy_failed", {"sqlite_error": sqlite_failure(error, relative)}) from error
                 shutil.copystat(path, dest, follow_symlinks=False)
                 databases += 1
             else:
@@ -1003,19 +1101,22 @@ def main() -> int:
     result = {"safety": "QUARANTINE-REQUIRED", "end_to_end": "NOT RUN", "quarantine_implemented": False,
               "boot_seconds": None, "admission_open_seconds": None, "max_loop_gap_seconds": None,
               "orgs_loaded": None, "orgs_held": None, "thread_reply": "NOT RUN", "task_launch": "NOT RUN"}
-    target.mkdir(parents=True, mode=0o700)
-    target.chmod(0o700)
     control = target / "control"
     results = target / "results"
-    control.mkdir(mode=0o700)
-    results.mkdir(mode=0o700)
     unit = "hrqa-" + uuid.uuid4().hex + ".scope"
     cgroup = None
     launched = False
     try:
+        result["phase"] = "capacity_preflight"
+        result["capacity_preflight"] = capacity_preflight(live, target)
+        target.mkdir(parents=True, mode=0o700)
+        target.chmod(0o700)
+        control.mkdir(mode=0o700)
+        results.mkdir(mode=0o700)
         write_json(results / "live-before.private.json", before)
         result["phase"] = "capture"
         result["database_backups"] = copy_tree(live, target / "capture")
+        result["capture_bytes"] = capture_size(target / "capture")
         result["phase"] = "adapter_capture"
         adapter_mounts = copy_adapter_files(target / "capture", live, target / "adapter-files")
         result["external_adapter_files"] = len(adapter_mounts)
@@ -1085,8 +1186,12 @@ def main() -> int:
             and result.get("admission_open_seconds") is not None and result["admission_open_seconds"] <= 60
             and result.get("max_loop_gap_seconds") is not None) else "FAIL"
     except Exception as exc:
-        # Fixed classifications only; exception messages can contain private paths/data.
+        # Fixed classifications plus explicitly sanitized SQLite/space details.
         result["failure"] = str(exc) if isinstance(exc, QaRefusal) else type(exc).__name__
+        if isinstance(exc, QaRefusal):
+            result.update(exc.details)
+        elif isinstance(exc, sqlite3.Error):
+            result["sqlite_error"] = sqlite_failure(exc)
         result["end_to_end"] = "FAIL"
     finally:
         bwrap_receipt = results / "bwrap-launch.private.json"
@@ -1105,7 +1210,8 @@ def main() -> int:
                 result["venue_failure_errno"] = receipt["failure_errno"]
         try:
             after = live_snapshot(live)
-            write_json(results / "live-after.private.json", after)
+            if results.is_dir():
+                write_json(results / "live-after.private.json", after)
             result["live_comparison"] = compare_live(before, after)
         except Exception as error:
             result["live_comparison"] = {"failure": type(error).__name__}

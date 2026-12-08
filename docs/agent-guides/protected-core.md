@@ -76,16 +76,31 @@ python3 scripts/qa/runtime_copy.py TASK-12345 \
   --evidence /absolute/workspace/output/TASK-12345/verification.json --delete
 ```
 
-Use the repository's installed Python environment. The default QA root is
-`~/.happyranch-qa/TASK-12345/`; `--target /tmp/unique-qa-root` selects another
-new, exclusive root. Canonical live and target paths may neither overlap nor
+Use the repository's installed Python environment. Prefer the default QA root,
+`~/.happyranch-qa/TASK-12345/`; `--target /absolute/new-qa-root` selects another
+new, exclusive root. On this founder host, `/tmp` is a RAM-backed tmpfs with
+user quota; avoid it for runtime copies. Budget roughly twice the capture size
+for `capture/` plus `home/`, with additional adapter bytes and a margin. Before
+creating the target or writing capture bytes, the read-only capacity preflight
+sizes the selected source files (including committed WAL budget), adds external
+adapter sizes, and compares two copies plus a 20% margin (at least 1 GiB) with
+available bytes from both `shutil.disk_usage` and `statvfs`. Insufficient space
+refuses with `insufficient_target_space` and sanitized needed/available byte
+counts; tmpfs targets warn and must meet the same budget. Quota or concurrent
+growth can still exhaust space after preflight. SQLite copy failures retain an
+allowlisted error message, SQLite error name and QA-root-relative destination;
+other error text is redacted. Canonical live and target paths may neither overlap nor
 contain one another. The authentic `capture/`, operational `home/` and
 `quarantine/` stay separate. SQLite databases use read-only URI connections
 and the online backup API, incorporating committed WAL; live DB/WAL/SHM files
 are never raw-copied. Configuration, adapters, profiles, journals, fences and
 org state retain their modes. Workspace repos/worktrees, dependency caches
-(including workspace `.task-cache` trees), task scratch/output, daemon.log and
-backups are excluded; there are no copied
+(including workspace `.task-cache` trees), workspace `task-tmp/` and
+`.happyranch/task-tmp/` / `.happyranch/scratch/`, `pytest-of-*` trees,
+task output, daemon.log and
+backups are excluded. The entire `host-cleanup/` spool is preserved even when
+its entries match scratch names; org databases, `runtime-audit.db`, config,
+journals, fences and non-scratch org trees remain captured. There are no copied
 repository push remotes. Choose an independent eligible agent using a built-in
 executor with no assigned repositories; a historical owner may remain held.
 Declared adapter executables/dependencies outside the live home are copied
