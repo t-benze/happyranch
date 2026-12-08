@@ -54,7 +54,11 @@ to retiring. Fresh native absence is still required before retirement; failed
 abandon or a missing acknowledgement stays blocked.
 
 Outstanding records are all due immediately on construction/startup, and retry
-forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 entries,
+forever with 1,2,5,10,30,60,60… second backoff. Only a fresh, complete quiescent
+native observation with DB evidence still pending (cutoff capture or a task-history
+page) caps that record's next retry at one second, including retirement revalidation.
+Definitive refusals and live/unknown/incomplete native observations retain ordinary
+backoff. Discovery advances beyond 64 entries,
 retaining global uncertainty until a complete stable inventory; corrupt entries
 do not hide later valid records. Live/unreadable/changed-generation targets retain
 the daemon-wide block. Exact observation grants no authority to signal a replacement.
@@ -128,15 +132,25 @@ attempt tuple in a strict `task_native_launch_boundary` started row supplies the
 task audit scope. Unit names and retained historical Health launch observations (with separate
 UUIDs; recorder removed under THR-408 seq58 on 2026-12-03) supply none.
 
-For each outstanding task owner, lookup scans the indexed launch stream only to
-that frozen ID, retaining one in-progress cursor and at most 64 completed owner
-results. Each call consumes at most 1024 rows/2 MiB and yields between rows after
-100 ms. There is no lifetime-history ceiling: later turns resume at the last
-validated row, and no match grants authority until the entire frozen history has
-excluded duplicate exact owners. A failed page retains its cursor and the global
-block for retry. Missing/ambiguous/corrupt history and unproven boots gain no
-closure authority. The completed cache may evict results, but never the active
-cursor; rotating more than 64 records cannot restart an unfinished scan.
+Lookup first rechecks current agent/session custody with `tasks LIMIT 2` through
+the existing `idx_cleanup_tasks_agent_created_id`; exactly one candidate is
+required. It then pages only that task's audit rows at or before the frozen ID,
+descending through the existing `idx_audit_log_task_id`. Each call consumes at
+most 128 rows and 2 MiB of launch payloads, with a 16-KiB per-payload guard and a
+100-ms yield between rows. Paging all task audit rows bounds traversal even when
+launch rows are sparse. One active cursor retains progress across turns; at most
+64 completed task/owner results are cached against the immutable pre-cutoff rows.
+There is no lifetime launch-history ceiling: a match grants no authority until
+all frozen candidate-task rows exclude duplicate exact owners. Failed queries
+retain the cursor and global block for retry; absent/ambiguous/corrupt evidence
+refuses. Cache eviction never evicts the active cursor. The exact latest boundary
+ID and digest are freshly rechecked before publication and retirement, so later
+attempts and post-cutoff launches still refuse. No index or schema is added.
+
+The normal launch writer binds fresh session/preparation/attempt identities to
+the current task. The lookup excludes multiple current task claimants and
+duplicates within the candidate task; an arbitrarily injected historical same-key
+row under another task that no longer claims the session is outside this proof.
 
 `task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
 to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,
@@ -1411,13 +1425,15 @@ sequential call follows Coding with the same exception/add_note preservation.
 Other owners are a no-op.
 
 Evidence carries bounded JSON proof with NULL SQL native identity columns and PK
-reads only; imported check_evidence_size bounds each body to16384 bytes. Original
+reads only; imported check_evidence_size bounds each body to16384 bytes. Retained no-wait
 callback discovery uses the existing indexed task/agent LIMIT2, then exact PK;
 no latest/foreign adoption. Safe receipt alone is distinct from completed native
 callback and positive original outer cleanup/close/release. Absent or unsafe proof
 never advances; F-1 option(i) leaves sequential active/running after session ended
 meaning stalled, with cancellation as exit, without fabricating held/result/event.
-Restart has no native recovery authorization. A retained carrier is evidence only.
+Restart has no reconstruction authority for an unclosed native invocation. Current
+engine-2 authenticated closed job waits may admit a new same-visit segment; a
+retained carrier alone remains evidence only.
 
 Fresh sequential accept, transition and terminal return share one atomic writer;
 notification is after COMMIT. Original-source stable transition/return keys are
@@ -1801,9 +1817,17 @@ or foreign terminal proof grants no fast path; prelaunch uncertainty keeps its
 original unknown disposition and creates no successful session or visit proof.
 Retained engine-1 failure handling and no-launch dispositions remain unchanged.
 
-Run identity stays U3b's identity of org/source principal/operation key. Carrier
-and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
-`[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
+Run and visit identities retain their deterministic hashes. Newly created
+carriers, first visits and later visits use ordinary `TASK-NNN` counter IDs from
+`Database.next_task_id`, allocated under the same lock and `BEGIN IMMEDIATE`
+transaction that inserts task/visit/run/outbox rows. Batch starts assign distinct
+consecutive numbers before their atomic insert; ordinary task insert factories
+also allocate after acquiring the SQLite writer, including across connections.
+Existing visit-ID primary keys, run/ordinal and predecessor-event uniqueness,
+start-operation keys and replay checks prevent duplicate allocation. Persisted
+`TASK-SEQ-<64 lowercase hex>` and `TASK-SEQ-seq-(carrier|first-task|visit)-<64 lowercase hex>`
+identities remain valid without migration. Readers and links use stored task IDs.
+The single business COMMIT
 parks the original source by changing only `block_kind=delegated`,
 `note=sequential-owned:<run_id>` and aware `updated_at`; its status, principal,
 SID, result, step and revision remain. Carrier/visit have no invented SID/result.
@@ -2110,3 +2134,24 @@ Historical native launch observations remain visible in Audit and informational
 for human failed-leaf recovery. Native `task_native_launch_boundary` and
 `TaskInvocation._begin_launch_attempt` remain unchanged Pause/refusal protection.
 See [retained audit history](observability.md#retained-native-launch-audit-history).
+
+### Closed engine-2 job waits at startup
+
+Ownership classification precedes ordinary Branch 3. A current engine-2 closed
+job wait routes to sequential notification; live jobs remain parked and all
+terminal jobs may publish one native continuation hint. Indexed bounded
+multi-segment lineage replaces single-result LIMIT2 only for authenticated @2
+waits. Native and visit SIDs rotate atomically at consume; positive original
+closure is required, never inferred from a missing PID/tracker/live object.
+Retained @1 and no-wait history keep their original rules. Healthy parked waits
+are not closure stalls. Cancellation includes parked closed-wait candidates,
+but completion after Held/terminal visits supplies no new execution or settlement.
+The [visit ownership contract](reusable-workflows.md#current-engine-2-visit-job-ownership)
+also defines preparation failure, immutable replay and queue publication.
+An accepted wait followed by an authentically contained failed native end uses
+the original terminal/outer failure proofs. The wait remains native evidence,
+with no node callback or resumable close receipt. Authenticated wait lineage is
+allowed when those proofs record no node callback; arbitrary native results are
+still refused. Positive outer closure produces the causal failure Hold, or
+finishes running cancellation only after original jobs and native owners drain.
+Missing or uncertain closure remains UNKNOWN, including on a rotated SID.

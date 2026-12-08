@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 class HostCleanupRecovery:
     def __init__(self, store: HostCleanupStore, supervisor: Any, *,
-                 publish_evidence: Callable[[HostCleanupRecord, CleanupObservation], bool] | None = None,
+                 publish_evidence: Callable[[HostCleanupRecord, CleanupObservation], bool | None] | None = None,
                  monotonic: Callable[[], float] = time.monotonic) -> None:
         self.store, self.supervisor = store, supervisor
         self.backend = supervisor._backend
@@ -149,7 +149,7 @@ class HostCleanupRecovery:
         for _ in range(len(pending_captures)):
             capture_task_boundary()
 
-        def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool:
+        def publish(record: HostCleanupRecord, observation: CleanupObservation) -> bool | None:
             owner = record.owner
             if (owner.runtime != self.store.runtime
                     or record.latest_observation != observation or not observation.quiescent
@@ -713,14 +713,23 @@ class HostCleanupRecovery:
                 self._narrow(candidate, observation, tokens)
                 if (observation.quiescent and candidate.remembered_complete
                         and candidate.phase in ("publish_pending", "retiring") and self.publish_evidence is not None):
-                    if self.publish_evidence(candidate, observation) is True:
+                    published = self.publish_evidence(candidate, observation)
+                    if published is None:
+                        # Only complete, fresh host proof reaches this branch.
+                        # Pending DB evidence must not inherit a 60-second wait;
+                        # refusals and host-side waits retain ordinary backoff.
+                        self._due[key] = self.monotonic() + BACKOFF[0]
+                    elif published is True:
                         retiring = candidate.model_copy(update={"generation": candidate.generation + 1, "phase": "retiring"})
                         self.store.publish(retiring, expected=candidate)
                         self._records[key] = retiring
                         self._observed[key] = retiring
                         # Disk publication yielded outside org locks. Rebind the
                         # exact final row before unlink/compare-clear as well.
-                        if self.publish_evidence(retiring, observation) is not True:
+                        published = self.publish_evidence(retiring, observation)
+                        if published is not True:
+                            if published is None:
+                                self._due[key] = self.monotonic() + BACKOFF[0]
                             return
                         self.store.retire(retiring)
                         if self._evidence_retired is not None:

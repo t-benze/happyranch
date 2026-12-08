@@ -3606,37 +3606,10 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
 
     def test_large_launch_history_retires_exact_owner_after_bounded_turns(self) -> None:
         import asyncio
-        async def run(root: Path) -> None:
-            async with self.scenario(root) as c:
-                for ordinal in range(16384):
-                    c.db.insert_audit_log_uncommitted(task_id="TASK-historical", agent="worker",
-                        action="task_native_launch_boundary", payload={"kind":"started",
-                            "logical_owner":"e"*64, "attempt_id":f"{ordinal:032x}",
-                            "invocation_id":f"{ordinal:032x}", "session_id":f"historical-session-{ordinal}",
-                            "count":0})
-                c.db._conn.commit()
-                self.assertGreater(c.db.execute("SELECT SUM(length(payload)) FROM audit_log "
-                    "WHERE action='task_native_launch_boundary'").fetchone()[0], 4 * 1024 * 1024)
-                c.recovery.bind_orgs(c.state, LockProof(True,False,"earlier_lock_holders_gone",None))
-                # Finding a match in the first page is insufficient: complete
-                # frozen history must rule out duplicate exact owners as well.
-                self.drive(c)
-                self.assertTrue(c.path.exists())
-                self.assertFalse(c.supervisor._residue.evaluate().admit)
-                self.assertEqual(len(self.facts(c)),0)
-                for _ in range(64):
-                    if not c.path.exists():
-                        break
-                    c.native.clock[0] += 61
-                    c.recovery.turn()
-                self.assertFalse(c.path.exists(),"ordinary historical starts must not prevent exact task recovery")
-                self.assertTrue(c.supervisor._residue.evaluate().admit)
-                self.assertEqual(len(self.facts(c)),1)
-                self.assertEqual(c.db.get_task("TASK-stranded").status.value,"failed")
-                self.assertEqual(c.db.execute("SELECT COUNT(*) FROM audit_log "
-                    "WHERE action='task_native_launch_boundary'").fetchone()[0],16385)
+        # The normal-tree keeper now owns the single-turn history contract.
+        from tests.daemon.test_task_cleanup_recovery import test_large_history_clears_in_one_turn
         with tempfile.TemporaryDirectory() as scratch:
-            asyncio.run(run(Path(scratch)))
+            asyncio.run(test_large_history_clears_in_one_turn(Path(scratch)))
 
     def test_launch_lookup_failure_retries_without_rebinding_orgs(self) -> None:
         import asyncio
@@ -3647,7 +3620,7 @@ class TaskCleanupRecoveryTests(unittest.TestCase):
                     def __getattr__(self, name: str) -> Any:
                         return getattr(connection,name)
                     def execute(self, sql: str, parameters: Any = ()) -> Any:
-                        if "AND id>" in sql and parameters and parameters[0] == "task_native_launch_boundary" and not failed:
+                        if "INDEXED BY idx_audit_log_task_id" in sql and parameters[0] == "task_native_launch_boundary" and not failed:
                             failed.append(True)
                             raise OSError("synthetic launch lookup unavailable")
                         return connection.execute(sql,parameters)

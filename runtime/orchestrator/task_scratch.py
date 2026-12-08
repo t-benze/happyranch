@@ -17,7 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
-# Exact persisted sequential forms, including the original engine advance ID.
+# Legacy persisted sequential forms, including the original engine advance ID.
+# New workflow TASK-NNN IDs use the ordinary alternative below.
 SEQUENTIAL_TASK_ID_PATTERN = r"TASK-SEQ-(?:[0-9a-f]{64}|seq-(?:carrier|first-task|visit)-[0-9a-f]{64})"
 _TASK_ID = re.compile(rf"(?:[A-Z][A-Z0-9-]{{0,63}}(?<!-)|{SEQUENTIAL_TASK_ID_PATTERN})\Z")
 _PRODUCER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")

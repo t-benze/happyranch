@@ -35,6 +35,7 @@ _MAX_CANDIDATES = 64
 _MAX_DISCOVERY_ENTRIES = 256
 _SCAN_NS = 12_000_000_000
 _MAX_REASONS = 32
+# Workflow counters use the ordinary grammar; old persisted IDs remain reportable.
 _TASK_ID = re.compile(rf"(?:TASK-[A-Z0-9-]{{1,59}}(?<!-)|{SEQUENTIAL_TASK_ID_PATTERN})\Z")
 
 
