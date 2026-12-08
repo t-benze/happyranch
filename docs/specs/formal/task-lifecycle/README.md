@@ -57,6 +57,19 @@ Restart cannot reconstruct a missing visit or source proof. Launch and acceptanc
 require a live source at that operation. Source and visit owner loss are modelled
 independently; this is not a simulation of an OS process restart.
 
+`VisitWaitReadsFirst` models the #2077 regression for an ordinary visit end:
+the job-wait interceptor reads the definition before discovering there is no
+wait. A refused read loses the one-time terminal ingress. The safe routing first
+checks the native outcome and exact task/principal/SID callback for a wait;
+ordinary ends and native failures reach the original proof writer directly.
+Actual successful waits retain their existing authenticated wait/closure path,
+modelled separately by [VisitJobWait](../job-settlement/README.md#visit-job-waits).
+The new `sequential-proof-visit-wait-bug.cfg` keeps source proof ordering safe
+but enables that early visit read; it must exit 12 at `IngressRetained`.
+Run it and the three configurations below with the pinned recipe. `readFits`
+abstracts the refused definition/business read, not storage failure inside the
+narrow proof transaction. This model does not prove Python refinement.
+
 | Model action | Production boundary |
 | --- | --- |
 | TerminalIngress | Original host hook → `sequential_proof.terminal_proof`, before diagnostics and the native journal phase write |

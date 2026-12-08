@@ -1,6 +1,6 @@
 -------------------------- MODULE SequentialProof --------------------------
 EXTENDS Naturals, TLC
-CONSTANT ProofFirst
+CONSTANT ProofFirst, VisitWaitReadsFirst
 VARIABLES batchPhase, batchOwnerLive, batchSafe, batchProofs, batchReached,
           batchPublished, batchLiveAtPublish, contained, cleanupFailed, retrySucceeded
 VARIABLES phase, launched, live, safeReceipt, readFits, sourceLive, fenced,
@@ -40,6 +40,7 @@ TerminalIngress == /\ phase = "ended" /\ live
                    /\ phase' = "terminal_done"
                    /\ terminalReached' = (safeReceipt /\ original)
                    /\ terminal' = IF safeReceipt /\ original /\ (ProofFirst \/ (sourceLive /\ readFits))
+                                   /\ (~VisitWaitReadsFirst \/ readFits)
                                    THEN "original" ELSE "absent"
                    /\ UNCHANGED <<launched, live, safeReceipt, readFits, sourceLive,
                                   fenced, outer, outerReached, accepted, finished,
