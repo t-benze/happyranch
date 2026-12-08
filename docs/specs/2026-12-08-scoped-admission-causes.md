@@ -176,6 +176,17 @@ registered record remains available even when publication throws. Do not use
 the last receipt deque as recovery custody. Recovery may inherit attribution,
 but never fresh proof, from a previous boot's disk snapshot.
 
+Post-commit proof failure also preserves that custody. If `finished` has already
+committed `retiring` when its native probe or proof-store read raises, the real
+supervisor wrapper raises a newer host-wide publication cause. `returned` must
+not unlink that record with only the earlier bind-generation token: it transfers
+the exact committed record into scheduled recovery. Recovery raises its own
+generation, obtains fresh native/store proof, then uses the existing original
+evidence-publication, retirement and compare-clear sequence. The old bind token
+never clears the newer cause. The standalone #2047 regression exercises both
+I/O failures through the wrapper and original returned tail, checks wider
+fail-closed coverage, then observes actual A/x, A/y and B/x grants after recovery.
+
 Narrowing is a separate action from clearing. Under recovery's existing I/O
 serialization, obtain a fresh bounded native observation of the original exact
 target, original processes and **all** remembered survivors, with matching
@@ -366,3 +377,14 @@ produce their intended counterexamples. Its README states conditional liveness,
 source correspondence and exclusions; task output records commands, actual
 exits/counts, small trace excerpts and full-stream hashes. Independent review,
 implementation QA, exact-head lint/static checks and manager merge remain open.
+
+F1 custody-model boundary (TASK-20969): the scoped model has cause generations,
+native proof and clearing but no durable record phase, live original callable,
+scheduled recovery owner, publication wrapper or returned tail. Adding one
+Boolean would assume the very ownership transfer at issue; a faithful extension
+requires a separate lifecycle scenario and its scheduling/proof transitions,
+rather than a cheap change to scope comparison. This repair therefore leaves
+the scoped TLA+/config bytes unchanged and does not claim new TLC evidence for
+custody. Its existing safe/unsafe results prove only the listed scope/generation/
+eligible-FIFO abstraction. The executable two-case regression owns F1; native
+durability/reconstruction and Part A restart-on-copy QA remain separate gates.

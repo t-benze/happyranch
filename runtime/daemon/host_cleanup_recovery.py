@@ -471,7 +471,13 @@ class HostCleanupRecovery:
                     else:
                         self._unpublished.pop(current.record_id)
                     current = closed
-            if current.phase == "retiring":
+            cause = self.accountant.cause_snapshot(current.record_id)
+            # Post-commit proof I/O can fail after finished() installs retiring.
+            # The supervisor then raises a newer publication cause. Its owner
+            # must obtain fresh proof through recovery; unlinking here would
+            # orphan that cause because the saved bind token cannot clear it.
+            recovery_owned = cause is not None and cause.generation != bind_generation
+            if current.phase == "retiring" and not recovery_owned:
                 sample = self.accountant.cause_snapshot("sample:" + current.record_id)
                 try:
                     self.store.retire(current)

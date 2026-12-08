@@ -26,7 +26,7 @@ from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
 from runtime.models import ThreadInvocationPurpose, ThreadRecord
 from runtime.orchestrator.host_supervisor import (
     AdmissionController, AdmissionRequest, AdmissionScope, AdmissionTimeout, _QueuedRequest,
-    HostSessionSupervisor, ResidueAccountant, ScopeProof, canary_policy, cleanup_scope,
+    HostSessionSupervisor, ResidueAccountant, ScopeProof, _AttemptContext, canary_policy, cleanup_scope,
 )
 from runtime.orchestrator.team_move import DeferredTeamMove
 from runtime.orchestrator.thread_move import ThreadMoveAdmission
@@ -175,6 +175,91 @@ def test_bind_2047_retire_exact_generation_agent_only(env, monkeypatch):
     assert env.accountant.cause_snapshot(record.record_id) is None
     lease = env.controller.acquire(request(), timeout=.2)
     lease.release()
+    assert env.controller.admitted_total() == env.controller.released_total()
+
+
+@pytest.mark.parametrize('failure_mode', ('probe', 'store_read'))
+def test_bind_2047_post_commit_proof_failure_recovery(env, monkeypatch, failure_mode):
+    native = SimpleNamespace(orch=True, store=SimpleNamespace(db=env.db, org_slug='A'), identity='prep',
+                             refusal_attempt_id='attempt', agent='x', session_id='native-sid')
+    record = env.recovery.arm(request(), PendingHandle(env.backend.name, env.target().unit, 'synthetic'), native)
+    publish, read, inspect = env.store.publish, env.store.read, env.recovery._inspect
+    remaining, pending_read, observations = [1], [False], []
+
+    def fail_bound(candidate, **kwargs):
+        if candidate.phase == 'bound':
+            raise HostCleanupError('synthetic bind publication failed')
+        result = publish(candidate, **kwargs)
+        if failure_mode == 'store_read' and candidate.phase == 'retiring' and remaining[0]:
+            pending_read[0] = True
+        return result
+
+    def read_once_failed(record_id):
+        if pending_read[0] and remaining[0]:
+            pending_read[0] = False
+            remaining[0] -= 1
+            raise HostCleanupError('synthetic transient proof store read failure')
+        return read(record_id)
+
+    def inspect_once_failed(candidate):
+        if failure_mode == 'probe' and remaining[0]:
+            remaining[0] -= 1
+            raise OSError('synthetic transient native proof I/O error')
+        observation = inspect(candidate)
+        observations.append(observation)
+        return observation
+
+    monkeypatch.setattr(env.store, 'publish', fail_bound)
+    monkeypatch.setattr(env.store, 'read', read_once_failed)
+    monkeypatch.setattr(env.recovery, '_inspect', inspect_once_failed)
+    with pytest.raises(HostCleanupError):
+        env.recovery.bind(record, object())
+    bind_generation = env.accountant.cause_snapshot(record.record_id).generation
+    receipt = Receipt(backend=env.backend.name, terminal_reason='failure', cleanup_status=CleanupStatus.CLEAN,
+        cleanup_duration_seconds=0, quiescent=True, wall_time_seconds=0,
+        cleanup_observation=env.inspect(env.target()))
+    ctx = _AttemptContext('one', 0, lambda: env.clock[0])
+    ctx._cleanup_record = record
+    ctx.bind_running(object(), 0)
+    monkeypatch.setattr(env.backend, 'finish', lambda *args, **kwargs: receipt)
+
+    # The production wrapper, not the fixture, raises the replacement cause.
+    env.supervisor._finish_and_reconcile(ctx)
+    cause = env.accountant.cause_snapshot(record.record_id)
+    assert remaining[0] == 0
+    assert cause.reason == 'cleanup_publication_unavailable' and cause.generation > bind_generation
+    committed = read(record.record_id)
+    assert committed.phase == 'retiring'
+    assert env.recovery._live[record.record_id] == committed
+    assert not env.accountant.handle_successful_reprobe(cause_id=record.record_id, generation=bind_generation).accepted
+    assert_host(env)
+
+    # Exercise the original terminal tail: it must retain the inode and a due
+    # recovery owner, rather than unlink while only a stale clear token exists.
+    env.recovery.returned(record)
+    assert record.record_id in env.recovery._records, 'post-commit proof failure lost recovery custody'
+    assert env.recovery._records[record.record_id] == read(record.record_id) == committed
+    assert record.record_id in env.recovery._schedule
+    assert env.recovery._due[record.record_id] <= env.clock[0]
+    assert record.record_id not in env.recovery._live
+    assert_host(env)
+
+    env.turn()  # Fresh native/store proof; original publication still refuses.
+    assert observations[-1].started_at > cause.raised_at
+    assert env.accountant.cause_snapshot(record.record_id).generation > cause.generation
+    assert read(record.record_id).phase == 'retiring'
+    assert_agent_only(env)
+    env.recovery.publish_evidence = lambda *_: True
+    env.turn()
+    assert env.accountant.cause_snapshot(record.record_id) is None
+    assert record.record_id not in env.recovery._records
+    assert record.record_id not in env.recovery._live
+    with pytest.raises(HostCleanupError):
+        read(record.record_id)
+    for candidate in (request(), request(agent='y'), request(org='B')):
+        lease = env.controller.acquire(candidate, timeout=.2)
+        assert lease is not None and lease.ctx in env.controller.ownerships_snapshot()
+        lease.release()
     assert env.controller.admitted_total() == env.controller.released_total()
 
 
