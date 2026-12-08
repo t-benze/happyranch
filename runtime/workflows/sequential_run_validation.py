@@ -1137,8 +1137,8 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
             callback = value['callback']
             if callback is None:
                 budget.step()
-                _require(conn.execute('SELECT 1 FROM task_results WHERE task_id=? AND session_id=? LIMIT 1',
-                    (visit['task_id'], visit['session_id'])).fetchone() is None
+                from runtime.workflows.sequential_jobs import discover_result
+                _require(discover_result(conn, run, visit, budget) is None
                     and value['classification'] == 'unknown', 'generic_callback_conflict')
             else:
                 _require(type(callback) is dict and callback.keys() == {'task_id', 'principal', 'session_id', 'result_id', 'status', 'carrier_digest'}

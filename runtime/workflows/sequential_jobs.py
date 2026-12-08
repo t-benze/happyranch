@@ -176,6 +176,10 @@ def terminal_wait(dispatcher: Any, invocation: Any, outcome: Any, expected_reque
         row = _row(conn, visit, invocation.session_id)
         if row is None or accepted_wait(conn, run, visit, row) is None:
             return False
+        if outcome is None or outcome.terminal_reason.value not in ('success', 'cancelled'):
+            # A reported wait cannot suppress a real failed native end. The
+            # original terminal/outer proof path owns its causal Hold or cancel.
+            return False
         _require(invocation is dispatcher._invocation(invocation.task.id, invocation.session_id),
             'job_wait_native_owner_conflict')
         _require(outcome is not None and outcome.request is expected_request

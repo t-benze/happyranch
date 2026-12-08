@@ -67,7 +67,7 @@ def dormant_coding_fixture(database, *, expected_org_slug):
 
 
 # Dispatch visit-job selections before any aggregate fixture or suite execution.
-VISIT_JOBS_CASES = ('V01', 'V02', 'V03', 'V04', 'V05', 'V06', 'V07', 'V08', 'V09', 'V10', 'V11', 'V12', 'V13a', 'V13b', 'V13c', 'V14', 'V15', 'V16a', 'V16b', 'V16c', 'V16d', 'V17', 'V18', 'V19', 'V20', 'V21', 'V22', 'V22dup', 'V22stop', 'V23', 'V24a', 'V24b', 'V24c', 'V25')
+VISIT_JOBS_CASES = ('V01', 'V02', 'V03', 'V04', 'V05', 'V06', 'V07', 'V08', 'V09', 'V10', 'V11', 'V12', 'V13a', 'V13b', 'V13c', 'V14', 'V15', 'V16a', 'V16b', 'V16c', 'V16d', 'V17', 'V18', 'V19', 'V20', 'V21', 'V21failure', 'V21failure-rotated', 'V21failure-cancel', 'V21failure-rotated-cancel', 'V22', 'V22dup', 'V22stop', 'V23', 'V24a', 'V24b', 'V24c', 'V25')
 visit_jobs_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--visit-jobs='):
     visit_jobs_case = sys.argv[1].split('=', 1)[1]
@@ -2952,6 +2952,58 @@ if sys.argv[1:] in ([], ['--assignments']):
                 assert visit_job_node(f) == {'ok': True}
                 visit_job_close(f)
                 assert f.conn.execute('SELECT visit_count,event_count FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone()[:] == (2, 2)
+            elif case.startswith('V21failure'):
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                from runtime.platform.session_backend import TerminalReason
+                from runtime.workflows.sequential_settlement import settle_closed_visits
+                queue = visit_job_queue(f)
+                rotated = 'rotated' in case
+                cancelling = case.endswith('-cancel')
+                if rotated:
+                    prior = visit_job_submit(f)['id']
+                    visit_job_report(f, [prior]); visit_job_close(f)
+                    f.call(reject_job_from_notification(f.org, job_id=prior, reason='Synthetic completed predecessor'))
+                    visit_job_resume(f)
+                jid = visit_job_submit(f)['id']
+                visit_job_report(f, [jid])
+                sid = f.sid
+                count = f.db.get_task(f.task_id).orchestration_step_count
+                if cancelling:
+                    f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                visit_job_close(f, terminal_reason=TerminalReason.FAILURE)
+                for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                    future.result(12)
+                f.call(settle_closed_visits(f.org, queue))
+                with f.db._lock:
+                    proofs = {row[0]: json.loads(row[1]) for row in f.conn.execute(
+                        "SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=? AND kind IN ('terminal','outer')",
+                        (f.ids.visit_id,))}
+                    assert set(proofs) == {'terminal', 'outer'}, 'accepted wait suppressed authentic native failure/outer closure'
+                    assert proofs['terminal']['receipt']['terminal_reason'] == 'failure'
+                    assert proofs['terminal']['callback'] is None and proofs['outer']['callback'] is None
+                    run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone())
+                    visit = dict(f.conn.execute('SELECT * FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone())
+                    assert visit['result_id'] is None and visit['session_id'] == sid
+                    assert f.db.get_task(f.task_id).current_session_id == sid
+                    assert f.db.get_task(f.task_id).orchestration_step_count == count
+                    assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs WHERE visit_id=?', (f.ids.visit_id,)).fetchone()[0] == 0
+                    assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 1 + int(rotated)
+                    assert f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='workflow_sequential_job_wait_closed'",
+                        (f.task_id,)).fetchone()[0] == int(rotated), 'failed segment acquired resumable wait closure'
+                    assert run['visit_count'] == 1
+                    assert not any(item[:2] == (f.org.slug, f.task_id) for item in queue._queue._queue), 'failed wait resumed its visit'
+                    assert f.db.get_job(jid).status.value in ('completed', 'failed', 'rejected')
+                    if cancelling:
+                        assert run['state'] == 'finished' and run['terminal_outcome'] == 'cancelled', run
+                    else:
+                        assert run['state'] == visit['state'] == 'held', run
+                        held = json.loads(f.conn.execute('SELECT event_bytes FROM workflow_seq_events WHERE id=?',
+                            (run['held_event_id'],)).fetchone()[0])
+                        assert held['cause'] == 'task_failed_without_result', held
+                    read_sequential_history(f.conn, expected_org_slug=f.org.slug)
+                print('PASS accepted-wait native failure', 'rotated' if rotated else 'initial',
+                    'cancelled' if cancelling else 'causal Hold', flush=True)
             elif case in ('V12', 'V13a', 'V14', 'V16a', 'V20', 'V21'):
                 from runtime.daemon.routes.jobs import reject_job_from_notification
                 queue = visit_job_queue(f)

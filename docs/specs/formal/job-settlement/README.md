@@ -48,9 +48,21 @@ Launch clears the prior segment's native closure. CancelNativeClose abstracts
 the new original owner's positive closure, so a consumed continuation cannot
 borrow its predecessor's close receipt to finish cancellation.
 
-The finite safe model has 445 generated / 185 distinct states (depth 19).
-The three negative configurations produce, respectively, 200 / 81 states at
-WaitIsNotNodeResult, 264 / 91 at EventuallyAdmitted, and 291 / 110 at
+NativeFailure records an authentic failed end after ReportWait on either wait
+generation. FailureOuterClose represents that segment's original positive
+terminal/outer closure, distinct from a resumable CloseWait. FailedWaitIsNotResumable
+keeps its native wait unconsumed and its node result absent. The closed failure
+can produce the causal Hold or finish an already running cancellation after job
+drain. An uncertain outer close still becomes sticky UNKNOWN. The V21failure
+selectors exercise these transitions through the actual Python proof owners.
+ClosedFailureDisposed checks eventual causal Hold while eligible, and eventual
+cancellation finish after authentic outer closure and all job terminal facts.
+Weak Hold/cancellation-finish fairness abstracts continued settlement service;
+it grants no closure to an uncertain native owner or unfinished job.
+
+The finite safe model has 579 generated / 225 distinct states (depth 19).
+The three negative configurations produce, respectively, 241 / 97 states at
+WaitIsNotNodeResult, 377 / 123 at EventuallyAdmitted, and 404 / 142 at
 SIDPairConsistent. Each completed in under one second with pinned TLC2.19 and
 Java 21.0.13.1 on 2026-12-08. Exact command/head/timing records are in the maker's
 task output; the configurations are independently rerun at the final head.

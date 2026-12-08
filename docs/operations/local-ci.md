@@ -5935,7 +5935,12 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --visit-jo
 ```
 
 Substitute one literal V01–V25 selector, including the separate V13a/b/c,
-V16a/b/c/d, V22dup/stop and V24a/b/c cases. Dispatch occurs before aggregate
+V16a/b/c/d, V22dup/stop and V24a/b/c cases. The separate V21failure,
+V21failure-rotated, V21failure-cancel and V21failure-rotated-cancel selectors
+exercise authentic native FAILURE after an accepted wait, on initial and rotated
+SIDs, through causal Hold or running cancellation. They require original
+terminal/outer proofs, job drain and no node result or visit resumption.
+Dispatch occurs before aggregate
 fixtures. There is no visit-jobs=all. Keep each focused check under about one
 minute; the full schema matrix remains a once-at-goal-end merged-main run by
 the ordinary initiator. Retired Python/Web units are NOT RUN, general integration

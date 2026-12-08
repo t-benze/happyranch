@@ -2117,3 +2117,10 @@ are not closure stalls. Cancellation includes parked closed-wait candidates,
 but completion after Held/terminal visits supplies no new execution or settlement.
 The [visit ownership contract](reusable-workflows.md#current-engine-2-visit-job-ownership)
 also defines preparation failure, immutable replay and queue publication.
+An accepted wait followed by an authentically contained failed native end uses
+the original terminal/outer failure proofs. The wait remains native evidence,
+with no node callback or resumable close receipt. Authenticated wait lineage is
+allowed when those proofs record no node callback; arbitrary native results are
+still refused. Positive outer closure produces the causal failure Hold, or
+finishes running cancellation only after original jobs and native owners drain.
+Missing or uncertain closure remains UNKNOWN, including on a rotated SID.

@@ -322,8 +322,9 @@ def generic_closed_visit(conn: sqlite3.Connection, *, run: dict, visit: dict, bu
         and native[0][2] in ('completed', 'failed', 'cancelled') and bool(native[0][3]), 'hold_unsettled')
     callback = terminal['callback']
     if callback is None:
-        _require(conn.execute('SELECT 1 FROM task_results WHERE task_id=? AND session_id=? LIMIT 1',
-            (visit['task_id'], visit['session_id'])).fetchone() is None, 'hold_callback_conflict')
+        # Native waits are not node callbacks; authenticate their full lineage.
+        from runtime.workflows.sequential_jobs import discover_result
+        _require(discover_result(conn, run, visit, budget) is None, 'hold_callback_conflict')
     else:
         _require(type(callback) is dict and callback.keys() == {'task_id', 'principal', 'session_id', 'result_id', 'status', 'carrier_digest'}
             and all(callback[key] == value for key, value in common.items()), 'hold_callback_conflict')
