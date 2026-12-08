@@ -140,6 +140,13 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
      are owned by the [sweeper contract](../../../../docs/specs/2026-10-15-nightly-disk-sweeper.md#output-leftovers-thr-307-seq461-item-1).
      It never removes a whole output folder or compresses output. Delivery
      grants no agent live-cleanup or operator manual-backlog authority.
+   - The same sweeper ruling may save verified working/staged patches and an
+     exact non-ignored untracked archive from an eligible dirty worktree after
+     60 days without payload/own-admin mtime changes, before non-force removal.
+     These daemon recovery saves and their small receipt are task evidence,
+     bounded to 50,000,000 combined stored bytes per worktree. This grants no
+     agent archival/cleanup authority or new retention rule; use the
+     [old-dirty contract](../../../../docs/specs/2026-10-15-nightly-disk-sweeper.md#old-dirty-worktrees-thr-307-seq461-item-2).
    - Retain command stdout/stderr as head/tail excerpts totaling at most 256 KB,
      plus each full stream's total byte count and SHA-256 digest.
    - The soft cap is 50 MB stored per task output directory. Before completion,

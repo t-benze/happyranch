@@ -84,6 +84,18 @@ See the linked sweeper contract for the founder-reserved name list and gates.
 This skill's own-workspace scope still excludes `output/`; it grants no manual
 fallback to that daemon phase.
 
+The same ruling adds a late nightly `dirty_worktree` exception for registered,
+known-owned dirty trees whose task/root ended, no lineage job is active, and
+newest payload/own-admin mtime is at least 60 days old. The daemon first saves
+and verifies working/staged binary patches, exact non-ignored untracked tar and
+receipt under task output (combined cap 50,000,000 bytes), then restores tracked
+files, cleans without `-x`, confirms clean status and uses plain non-force
+worktree removal. Save/verification/cap failures keep the tree with a named
+reason; submodules/nested repos remain protected. All existing native/ownership/
+registration/containment gates remain; no branch deletion or agent fallback is
+granted. This skill still never cleans/removes a dirty whole worktree. The
+sweeper contract owns the exception, deadline and unchanged completeness rule.
+
 ## Retained preparation and admission
 
 Shared Pause, native identity, retry budgets and cleanup ownership remain

@@ -4047,6 +4047,17 @@ def c24():
         # Explicit previously shipped deltas: seq445 socket scope and seq439 temp advisory.
         socket_scope = 'no general process check under THR307 seq117; root sockets use an own-network-namespace /proc/net/unix pathname veto only; ended possible owners and structural roots required; no process absence or authentication claim'
         expected['process_scope'] = expected['orgs'][0]['process_scope'] = socket_scope
+        def late_phase_fields(org, recent_dirty):
+            # Explicit seq461 additions; retain every pre-existing byte/value.
+            from collections import Counter
+            for name, values in org['phases'].items():
+                values['retained_reasons'] = dict(Counter(c['reason'].split(':', 1)[0]
+                    for c in org['candidates'] if c['phase'] == name and c['state'] == 'retained'))
+            org['phases']['output'] = dict(measured_allocated_bytes=0, removed_attributable_bytes=0,
+                attribution_unknown=False, retained_reasons={})
+            org['phases']['dirty_worktree'] = dict(measured_allocated_bytes=0, removed_attributable_bytes=0,
+                attribution_unknown=False, retained_reasons={}, recent_root_exclusions=recent_dirty)
+        late_phase_fields(expected['orgs'][0], 0)
         for current in (measured, failed):
             assert current['system_tmp']['root'] == str(private_tmp)
             assert current['system_tmp']['report_only'] is True
@@ -4071,6 +4082,7 @@ def c24():
         measured_preview = ds.sweep_org(f.org, deadline, mode='dry_run', now=NOW)
         assert row(legacy_preview, p)['state'] == 'eligible'
         legacy_preview['process_scope'] = socket_scope
+        late_phase_fields(legacy_preview, 1)
         assert encode(legacy_preview) == encode(measurement_legacy(measured_preview))
         # Production-shaped output: real measured dirty row and real org/counter
         # shape, 1,600 distinct paths of normal production length, 12 clones.
@@ -8138,6 +8150,9 @@ def c75() -> dict:
         root = output_fixture(f)
         (root / 'node_modules').mkdir(); (root / 'node_modules/blob').write_bytes(b'x' * 8192)
         (root / 'image.qcow2').write_bytes(b'x' * 8192)
+        allowed = ('.pytest_cache', 'venv', 'go-mod', '__pycache__', 'pytest-of-user', 'run-verification-tmp-1', 'extras/.venv')
+        for name in allowed:
+            (root / name).mkdir(parents=True); (root / name / 'blob').write_text('cache')
         mixed = root / 'evidence/build'; mixed.mkdir(parents=True)
         (mixed / 'report.json').write_text('{"keep":true}')
         (mixed / 'node_modules').mkdir(); (mixed / 'node_modules/blob').write_bytes(b'x' * 8192)
@@ -8152,16 +8167,17 @@ def c75() -> dict:
         retained(report, mixed, 'output_keep_class'); retained(report, protected, 'output_protected_evidence')
         assert (mixed / 'report.json').read_text() == '{"keep":true}' and (mixed / 'nested.qcow2').read_bytes() == b'keep'
         receipt = (root / 'PRUNED.txt').read_text()
-        assert receipt.startswith('prior night\n') and len(receipt.splitlines()) == 4, receipt
+        assert all(not (root / name).exists() for name in allowed), report
+        assert receipt.startswith('prior night\n') and len(receipt.splitlines()) == 4 + len(allowed), receipt
         assert 'evidence/build/node_modules' in receipt and 'image.qcow2' in receipt
         (root / '__pycache__').mkdir(); (root / '__pycache__/blob').write_text('cache')
         again = f.sweep()
-        assert (root / 'PRUNED.txt').read_text().startswith(receipt) and len((root / 'PRUNED.txt').read_text().splitlines()) == 5
+        assert (root / 'PRUNED.txt').read_text().startswith(receipt) and len((root / 'PRUNED.txt').read_text().splitlines()) == 5 + len(allowed)
         assert all((root / name / 'keep').read_text() == 'keep' for name in ('dist', '.next', 'target', '.cache', 'go-cache', 'pytest-assigned'))
         assert report['phases']['output']['removed_attributable_bytes'] > 0
         assert report['phases']['output']['retained_reasons']['output_keep_class'] == 1
         assert report['coverage']['complete'] and again['coverage']['complete'], (report, again)
-        return dict(removed=3, receipt_appended=True, guarded_evidence=True, reserved_names_only=True)
+        return dict(removed=3 + len(allowed), receipt_appended=True, guarded_evidence=True, reserved_names_only=True)
 
 
 def c76() -> list[dict]:
@@ -8190,7 +8206,7 @@ def c76() -> list[dict]:
 def c77() -> list[dict]:
     from runtime.daemon import _disk_sweep_output as output
     out = []
-    for variant in ('symlink', 'ancestor_symlink', 'other_fs', 'deadline'):
+    for variant in ('symlink', 'ancestor_symlink', 'nested_symlink', 'output_mount', 'unsafe_receipt', 'other_fs', 'deadline'):
         with fixture() as f:
             root = output_fixture(f)
             outside = f.base / 'outside'; outside.mkdir(); (outside / 'sentinel').write_text('keep')
@@ -8201,6 +8217,10 @@ def c77() -> list[dict]:
                 path = root / 'alias/node_modules'; (outside / 'node_modules').mkdir()
             else:
                 path.mkdir(); (path / 'blob').write_text('keep')
+            if variant == 'unsafe_receipt':
+                (root / 'PRUNED.txt').symlink_to(outside / 'sentinel')
+            if variant == 'nested_symlink':
+                (path / 'node_modules').symlink_to(outside, target_is_directory=True)
             original_stat = os.stat
             def stat_observation(name, *args, **kwargs):
                 value = original_stat(name, *args, **kwargs)
@@ -8212,17 +8232,21 @@ def c77() -> list[dict]:
             def expired(*args, **kwargs):
                 yield dict(path=str(path), output_root=str(root), output_identity=fs.identity(root.stat()), task_id=root.name, oldest=0)
                 raise ds.Expired('injected output discovery deadline')
-            with patch.object(output.os, 'stat', stat_observation), (patch.object(output, 'matches', expired) if variant == 'deadline' else ExitStack()):
+            with patch.object(output.os, 'stat', stat_observation), (patch.object(output, 'matches', expired) if variant == 'deadline' else ExitStack()), (patch.object(output, 'mounts', return_value={str(root.parent)}) if variant == 'output_mount' else ExitStack()):
                 report = {}
                 try:
                     ds.sweep_org(f.org, time.monotonic() + 12, mode='on', now=NOW, result=report)
                 except ds.Expired:
                     assert variant == 'deadline'
             assert (outside / 'sentinel').read_text() == 'keep' and (path.exists() or path.is_symlink()), report
-            assert not (root / 'PRUNED.txt').exists(), report
-            if variant == 'symlink':
+            if variant == 'unsafe_receipt':
+                assert (root / 'PRUNED.txt').is_symlink()
+                retained(report, path, 'unsafe_pruned_record')
+            else:
+                assert not (root / 'PRUNED.txt').exists(), report
+            if variant in ('symlink', 'nested_symlink'):
                 assert any(c.get('reason') == 'output_symlink' for c in report['candidates']), report
-            elif variant == 'other_fs':
+            elif variant in ('other_fs', 'output_mount'):
                 assert any('filesystem_boundary' in c['reason'] for c in report['discovery_scopes']), report
             elif variant == 'deadline':
                 assert report['known_unreached_count'] == 1 and report['coverage']['unreached'] is None and not report['coverage']['complete'], report
@@ -8230,12 +8254,216 @@ def c77() -> list[dict]:
     return out
 
 
+def dirty_fixture(f: Fixture, variant: str = 'both') -> tuple[Path, Path]:
+    repo, path = f.worktree('TASK-1')
+    if variant == 'binary':
+        (path / 'binary').write_bytes(b'\0initial binary\xff')
+        f.git(path, 'add', 'binary'); f.git(path, 'commit', '-qm', 'binary fixture')
+        (path / 'binary').write_bytes(b'\0staged binary\xfe'); f.git(path, 'add', 'binary')
+        (path / 'binary').write_bytes(b'\0working binary\xfd')
+    if variant != 'untracked_only':
+        (path / 'source').write_text('staged hidden version\n')
+        f.git(path, 'add', 'source')
+        (path / 'source').write_text('working version\n')
+        if variant == 'staged_hidden': (path / 'source').write_text('committed\n')
+    (path / 'untracked\n file').write_bytes(b'\0binary\xffpayload')
+    (path / 'untracked-link').symlink_to('untracked\n file')
+    (path / 'ignored').mkdir(); (path / 'ignored/disposable').write_text('cache')
+    return repo, path
+
+
+def c78() -> list[dict]:
+    import gzip
+    import tarfile
+    out = []
+    for variant in ('both', 'untracked_only', 'staged_hidden', 'binary'):
+        with fixture() as f:
+            repo, path = dirty_fixture(f, variant)
+            refs = f.git(repo, 'show-ref', '--heads')
+            original_git = ds.git
+            cleaned = []
+            def git_at_boundary(location, deadline, *args, **kwargs):
+                value = original_git(location, deadline, *args, **kwargs)
+                if args == ('clean', '-fd'):
+                    assert (path / 'ignored/disposable').read_text() == 'cache'
+                    assert not (path / 'untracked\n file').exists()
+                    cleaned.append(True)
+                return value
+            with patch.object(ds, 'git', git_at_boundary):
+                report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW + 61 * 86400)
+            assert not path.exists(), report
+            item = row(report, path)
+            assert item['state'] == 'removed' and item['phase'] == 'dirty_worktree' and cleaned == [True], item
+            assert f.git(repo, 'show-ref', '--heads') == refs
+            archive = item['archive']
+            assert archive['verified'] and 0 < archive['bytes'] <= 50_000_000 and len(archive['files']) == 4
+            for name, record in archive['files'].items():
+                saved = Path(name)
+                assert saved.stat().st_mode & stat.S_IWUSR and saved.stat().st_size == record['bytes'] > 0
+                assert hashlib.sha256(saved.read_bytes()).hexdigest() == record['sha256']
+            tracked = next(Path(name) for name in archive['files'] if name.endswith('-tracked.patch.gz'))
+            staged = next(Path(name) for name in archive['files'] if name.endswith('-staged.patch.gz'))
+            assert (b'+working version' in gzip.decompress(tracked.read_bytes())) == (variant in ('both', 'binary'))
+            assert (b'+staged hidden version' in gzip.decompress(staged.read_bytes())) == (variant != 'untracked_only')
+            assert (b'GIT binary patch' in gzip.decompress(tracked.read_bytes())) == (variant == 'binary')
+            tar = next(Path(name) for name in archive['files'] if name.endswith('.tar.gz'))
+            with tarfile.open(tar, 'r:gz') as saved:
+                assert saved.getnames() == ['untracked\n file', 'untracked-link']
+                assert saved.extractfile('untracked\n file').read() == b'\0binary\xffpayload'
+                assert saved.getmember('untracked-link').issym() and saved.getmember('untracked-link').linkname == 'untracked\n file'
+            assert report['phases']['dirty_worktree']['removed_attributable_bytes'] > 0 and report['coverage']['complete'], report
+            out.append(dict(variant=variant, verified_bytes=archive['bytes'], staged_version_saved=True, ignored_disposable=True))
+    return out
+
+
+def c79() -> list[dict]:
+    import gzip
+    from runtime.daemon import _disk_sweep_archive as archive
+    out = []
+    for variant in ('verify_fail', 'over_cap'):
+        with fixture() as f:
+            repo, path = dirty_fixture(f)
+            before = f.git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
+            refs = f.git(repo, 'show-ref', '--heads')
+            with (patch.object(gzip.GzipFile, 'read', side_effect=OSError('injected archive readback failure')) if variant == 'verify_fail' else patch.object(archive, 'ARCHIVE_CAP', 128)):
+                report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW + 61 * 86400)
+            assert path.is_dir() and (path / 'source').read_text() == 'working version\n', report
+            assert f.git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all') == before
+            assert f.git(repo, 'show-ref', '--heads') == refs
+            retained(report, path, 'dirty_archive_verify_failed' if variant == 'verify_fail' else 'dirty_archive_over_cap')
+            assert report['phases']['dirty_worktree']['removed_attributable_bytes'] == 0 and report['coverage']['complete'], report
+            assert not list((f.workspace / 'output/TASK-1').glob('dirty-*')), report
+            out.append(dict(variant=variant, unchanged=True, cap_injection=128 if variant == 'over_cap' else None))
+    return out
+
+
+def c80() -> list[dict]:
+    out = []
+    for variant in ('59_days', 'admin_59_days', 'dry_run', 'nested_repo', 'bare_repo', 'submodule', 'assume_unchanged', 'skip_worktree', 'shared_tracked', 'active_root', 'active_job'):
+        with fixture() as f:
+            repo, path = dirty_fixture(f)
+            if variant == 'admin_59_days':
+                stamp = NOW + 2 * 86400
+                os.utime(repo / '.git/worktrees/TASK-1/index', (stamp, stamp))
+            if variant == 'nested_repo':
+                (path / 'ignored/nested').mkdir(); (path / 'ignored/nested/.git').mkdir()
+            if variant == 'bare_repo':
+                (path / 'ignored/bare').mkdir(); f.git(path / 'ignored/bare', 'init', '--bare', '-q')
+            if variant == 'shared_tracked':
+                os.link(path / 'source', f.base / 'outside-shared-source')
+            if variant == 'submodule':
+                head = f.git(path, 'rev-parse', 'HEAD').strip()
+                f.git(path, 'update-index', '--add', '--cacheinfo', '160000', head, 'module')
+            if variant in ('assume_unchanged', 'skip_worktree'):
+                f.git(path, 'update-index', '--' + variant.replace('_', '-'), 'source')
+            if variant in ('active_root', 'active_job'):
+                f.task('TASK-2', status='in_progress' if variant == 'active_root' else 'completed')
+                f.db.execute("UPDATE tasks SET parent_task_id='TASK-2' WHERE id='TASK-1'")
+                if variant == 'active_job': f.db.execute("INSERT INTO jobs VALUES('TASK-2','running')")
+                f.db.commit()
+            before = f.git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
+            report = ds.sweep_org(f.org, time.monotonic() + 20, mode='dry_run' if variant == 'dry_run' else 'on',
+                                  now=NOW + (59 if variant == '59_days' else 61) * 86400)
+            assert path.is_dir() and f.git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all') == before, report
+            if variant not in ('assume_unchanged', 'skip_worktree', 'shared_tracked'):
+                assert not (f.workspace / 'output').exists(), report
+            else:
+                assert not list((f.workspace / 'output/TASK-1').iterdir()), report
+            if variant == 'dry_run':
+                assert row(report, path)['state'] == 'eligible' and report['mode'] == 'dry_run', report
+            else:
+                retained(report, path, {'59_days':'dirty_or_untracked', 'admin_59_days':'dirty_under_60_days',
+                    'nested_repo':'possible_nested_worktree', 'submodule':'dirty_archive_submodule',
+                    'bare_repo':'dirty_archive_nested_repository', 'shared_tracked':'dirty_archive_shared_tracked',
+                    'assume_unchanged':'dirty_archive_index_flags', 'skip_worktree':'dirty_archive_index_flags',
+                    'active_root':'task_or_root_not_terminal', 'active_job':'active_job'}[variant])
+                if variant == '59_days':
+                    assert report['phases']['dirty_worktree']['recent_root_exclusions'] == 1
+            out.append(dict(variant=variant, unchanged=True))
+    return out
+
+
+def c81() -> list[dict]:
+    from runtime.daemon import _disk_sweep_archive as archive
+    out = []
+    for variant in ('archive_changed', 'job_after_save'):
+        with fixture() as f:
+            repo, path = dirty_fixture(f)
+            before = f.git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
+            original = archive.save
+            def save(*args, **kwargs):
+                record = original(*args, **kwargs)
+                if variant == 'archive_changed':
+                    name = next(name for name in record['files'] if name.endswith('-tracked.patch.gz'))
+                    Path(name).write_bytes(b'corrupt after verified save')
+                else:
+                    f.db.execute("INSERT INTO jobs VALUES('TASK-1','running')"); f.db.commit()
+                return record
+            with patch.object(archive, 'save', save):
+                report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW + 61 * 86400)
+            assert path.is_dir() and f.git(path, 'status', '--porcelain=v1', '-z', '--untracked-files=all') == before, report
+            retained(report, path, 'dirty_archive_digest_mismatch' if variant == 'archive_changed' else 'active_job')
+            assert report['phases']['dirty_worktree']['removed_attributable_bytes'] == 0
+            out.append(dict(variant=variant, source_preserved=True))
+    return out
+
+
+def c82() -> dict:
+    """All orgs' original candidates finish before any late-phase inventory."""
+    with fixture() as f, fixture() as g:
+        first, second = f.scratch('TASK-1'), g.scratch('TASK-1')
+        root = output_fixture(f, 'TASK-2')
+        (root / 'node_modules').mkdir(); (root / 'node_modules/blob').write_bytes(b'x' * 8192)
+        original = ds._sweep_output
+        order = []
+        def late(*args, **kwargs):
+            assert not first.exists() and not second.exists(), 'late phase consumed time before old org candidates'
+            order.append(str(args[0]))
+            return original(*args, **kwargs)
+        summary = f.base / 'daemon/disk-sweep/global-order.json'
+        with patch.object(ds, '_sweep_output', late), patch.object(time, 'time', return_value=NOW):
+            report = ds.sweep([str(f.org), str(g.org)], time.monotonic() + 20, summary, dry_run=False,
+                              scheduled_date=None, revision='global-phase-order')
+        saved = json.loads(summary.read_text())
+        assert len(order) == 2 and all(item['coverage']['complete'] for item in saved['orgs']), saved
+        first_org = next(item for item in saved['orgs'] if any(c['path'] == str(root / 'node_modules') for c in item['candidates']))
+        assert first_org['phases']['output']['removed_attributable_bytes'] > 0
+        assert set(first_org['phases']) == {'scratch', 'worktree', 'output', 'dirty_worktree'}
+        audit = ds._audit_payload(report, first_org, summary)
+        assert audit['org']['phases']['output']['removed_attributable_bytes'] > 0
+        assert audit['night']['definition'] == 'thr307-review3-coverage' and not audit['night']['complete']
+        return dict(all_old_orgs_first=True, persisted_phase_attribution=True, preview_or_unscheduled_never_complete=True)
+
+
+def c83() -> dict:
+    """A new untracked write after restore must survive; no clean/remove follows."""
+    with fixture() as f:
+        repo, path = dirty_fixture(f)
+        original, effects = ds.git, []
+        def changed(location, deadline, *args, **kwargs):
+            if args[:2] in (('clean', '-fd'), ('worktree', 'remove')):
+                effects.append(args)
+            result = original(location, deadline, *args, **kwargs)
+            if args and args[0] == 'restore':
+                (path / 'untracked\n file').write_bytes(b'new unsaved content after archive')
+            return result
+        with patch.object(ds, 'git', changed):
+            report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW + 61 * 86400)
+        assert path.exists() and (path / 'untracked\n file').read_bytes() == b'new unsaved content after archive', report
+        item = row(report, path)
+        assert item['state'] == 'partial_or_unknown' and item['reason'] == 'dirty_restore_untracked_changed', item
+        assert item['archive']['verified'] and not effects and not report['coverage']['complete']
+        assert report['phases']['dirty_worktree']['removed_attributable_bytes'] == 0
+        assert (path / 'ignored/disposable').read_text() == 'cache'
+        return dict(saved_archive=True, unsaved_write_preserved=True, clean_remove_calls=0, complete=False)
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     selection=parser.add_mutually_exclusive_group()
     selection.add_argument('--corrections-only', action='store_true', help='THR307seq117/134: C1-C7, S1-S5 (8-12) and per-org settlement (13); no historical/isolation cases')
     selection.add_argument('--correction-cases', type=int, nargs='+', choices=range(1, 14), help='select finite cases within the corrections lane')
-    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,78))
+    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,84))
     selection.add_argument('--candidate-benchmark', action='store_true')
     parser.add_argument('--candidate-baseline', help='run selected cases against exact production commit')
     parser.add_argument('--benchmark-baseline', default='53391d91b0812a2ef6bd2e7126ea87c9d6991e7d')
@@ -8294,7 +8522,9 @@ if __name__=='__main__':
             purposes += ('Read-only temp inventory and public JSON', 'Temp inventory bounds and failure isolation')
             purposes += ('Root socket ownership A01-A07', 'Socket leaf safety A08-A11/A16', 'Endpoint table A12-A14', 'Fresh socket admission A17-A18', 'Proven own Git movement B01-B06', 'Uncertainty precedence B07-B12', 'Production-sized socket owners A19', 'Socket boundaries A20-A23')
             purposes += ('Output reserved names, evidence and append-only receipts', 'Output age/root/job gates and nonmutating preview', 'Output link/device/deadline safety')
-            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74,c75,c76,c77),purposes),1):
+            purposes += ('Verified staged/working/untracked archives and non-force removal', 'Archive readback/cap failures preserve source', 'Dirty age/admin/preview/nested/root/job gates', 'Fresh saved bytes and job checks before restore')
+            purposes += ('Global old-phase ordering and persisted new-phase attribution', 'Post-save unsaved write survives without clean/remove')
+            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74,c75,c76,c77,c78,c79,c80,c81,c82,c83),purposes),1):
                 if args.cases is None or number in args.cases:
                     if number in (3, 4):
                         RESULTS.append(dict(case=number, purpose=purpose, result='SUPERSEDED', reason='THR307 seq117 removed OS-process eligibility; historical source not executed'))

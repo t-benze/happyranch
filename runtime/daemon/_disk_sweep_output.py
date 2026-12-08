@@ -6,17 +6,20 @@ import json
 import os
 import stat
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
 from runtime.daemon._disk_sweep_fs import (
-    Retain, check, directory, identity, mounts, names, signature, snapshot,
+    Retain, check, directory, identity, mounts, names, snapshot,
 )
 
 PURE = frozenset(('node_modules', '.venv', 'venv', 'go-mod', '__pycache__', '.pytest_cache'))
 KEEP_SUFFIXES = frozenset(('.diff', '.patch', '.json', '.jsonl', '.log', '.md', '.txt',
                            '.db', '.sqlite', '.sqlite3', '.gz', '.png', '.jpg', '.jpeg',
-                           '.gif', '.webp', '.svg', '.pdf', '.bmp', '.tif', '.tiff'))
+                           '.gif', '.webp', '.svg', '.pdf', '.bmp', '.tif', '.tiff', '.ico',
+                           '.avif', '.heic', '.html', '.htm', '.xml', '.csv', '.tsv',
+                           '.out', '.stdout', '.stderr', '.receipt'))
 
 
 def guarded(name: str) -> bool:
@@ -48,6 +51,10 @@ def output_snapshot(path: Path, root: Path, root_identity: tuple, deadline: floa
             raise Retain('output_root_changed')
     device = root_identity[0]
     boundaries = mounts(deadline)
+    for base in (root.parent.parent, root.parent, root):
+        with directory(base, deadline) as fd:
+            if os.fstat(fd).st_dev != device or str(base) in boundaries:
+                raise Retain('filesystem_boundary')
     # Check every intermediate component, including same-device bind mounts.
     for parent in (path.parent, *path.parent.parents):
         if parent == root.parent:
@@ -67,6 +74,11 @@ def output_snapshot(path: Path, root: Path, root_identity: tuple, deadline: floa
     if not stat.S_ISDIR(info.st_mode) or not (path.name in PURE or guarded(path.name)):
         raise Retain('output_match_changed')
     tree = snapshot(path, deadline)
+    for relative, info in tree.items():
+        check(deadline)
+        name = Path(relative).name
+        if stat.S_ISLNK(info.st_mode) and (name in PURE or guarded(name) or name.endswith('.qcow2')):
+            raise Retain('output_symlink')
     if any(protected(relative) for relative in tree):
         raise Retain('output_protected_evidence')
     if guarded(path.name) and keep_class(tree, deadline):
@@ -79,6 +91,10 @@ def matches(root: Path, deadline: float) -> Iterator[dict]:
     with directory(root, deadline) as fd:
         root_identity = identity(os.fstat(fd))
     boundaries = mounts(deadline)
+    for base in (root.parent.parent, root.parent, root):
+        with directory(base, deadline) as fd:
+            if os.fstat(fd).st_dev != root_identity[0] or str(base) in boundaries:
+                raise Retain('filesystem_boundary')
 
     def walk(path: Path, pure_only: bool = False) -> Iterator[dict]:
         check(deadline)
@@ -120,24 +136,33 @@ def matches(root: Path, deadline: float) -> Iterator[dict]:
         yield candidate
 
 
-def pruned(root: Path, root_identity: tuple, removed: str, amount: int, deadline: float) -> None:
-    """Append one bounded line through the verified output fd, never replace history."""
+@contextmanager
+def pruned_record(root: Path, root_identity: tuple, deadline: float) -> Iterator[int]:
+    """Refuse an unsafe receipt before removal; retain its open append descriptor."""
     check(deadline)
     with directory(root, deadline) as parent:
         if identity(os.fstat(parent)) != root_identity:
             raise Retain('output_root_changed')
-        fd = os.open('PRUNED.txt', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
-                     0o600, dir_fd=parent)
+        try:
+            fd = os.open('PRUNED.txt', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK,
+                         0o600, dir_fd=parent)
+        except OSError as exc:
+            raise Retain('unsafe_pruned_record') from exc
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not info.st_mode & stat.S_IWUSR:
                 raise Retain('unsafe_pruned_record')
-            line = (f'{datetime.now().astimezone().isoformat()}\t{amount}\t{json.dumps(removed)}\n').encode()
-            check(deadline)
-            if os.write(fd, line) != len(line):
-                raise Retain('short_pruned_record')
-            os.fsync(fd)
+            yield fd
             if identity(os.stat('PRUNED.txt', dir_fd=parent, follow_symlinks=False)) != identity(info):
                 raise Retain('pruned_record_changed')
         finally:
             os.close(fd)
+
+
+def pruned(fd: int, removed: str, amount: int, deadline: float) -> None:
+    """Append one bounded line to the already admitted receipt, preserving history."""
+    line = (f'{datetime.now().astimezone().isoformat()}\t{amount}\t{json.dumps(removed)}\n').encode()
+    check(deadline)
+    if os.write(fd, line) != len(line):
+        raise Retain('short_pruned_record')
+    os.fsync(fd)

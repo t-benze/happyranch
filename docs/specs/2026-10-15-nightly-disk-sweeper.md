@@ -16,6 +16,9 @@ Only directories named `node_modules`, `.venv`, `venv`, `go-mod`, `__pycache__`,
 qualify. Nothing is compressed. Matched symlinks are retained as `output_symlink`
 and are never traversed. Every traversed component and snapshot stays on the
 output root's device and outside mountpoints, including same-device bind mounts.
+The workspace/output/task components must also share that device. A reserved-name
+symlink inside a matched tree retains its containing match rather than deleting
+that link as part of wholesale pruning.
 
 A mixed `build`, `pytest-of-*` or `*-verification-tmp*` container is retained as
 `output_keep_class` if it contains reports, diffs/patches, receipts/manifests,
@@ -46,6 +49,102 @@ Disposable driver C75–C77 exercise reserved names, mixed evidence, append-only
 receipts, task/root ages, active jobs, preview, links, injected device boundaries
 and interrupted late discovery. Use the existing command with task-owned TMPDIR:
 `.venv/bin/python -B scripts/verify_disk_sweeper.py --cases 75 76 77`.
+
+## Old dirty worktrees (THR-307 seq461, item 2)
+
+The late `dirty_worktree` phase considers only registered task worktrees retained
+as `dirty_or_untracked` by the existing phase, after old-phase processing in all
+orgs and output processing for this org. All existing task/root terminal,
+unfinished-job, native-writer/hold, guard, branch/HEAD reachability, reciprocal
+registration, no-follow/mount and nested/descendant protections remain. No new
+lineage evaluator is introduced. Dirty unknown-owner trees never qualify.
+
+The exact 60-day definition is `max(st_mtime)` over **every entry, including
+directories and symlinks, in the payload snapshot and its own Git admin-entry
+snapshot**. This excludes shared common Git metadata and atime. The existing
+one-hour mtime/ctime safety floor also applies before saving/restoring. A recent
+payload root is a cheap negative exclusion and keeps its original dirty reason;
+it never proves eligibility. Old roots require both full snapshots. Recent
+descendants/admin metadata retain as `dirty_under_60_days`. The phase reports
+`recent_root_exclusions` separately.
+
+Saving uses a private copy of the actual index: `git diff HEAD` can refresh the
+real index even with optional locks disabled. It writes a working-tree binary
+patch against HEAD, a separate staged binary patch against HEAD (preserving a
+staged version overwritten in the working tree), a tar of exactly
+`git ls-files --others --exclude-standard -z`, and a small JSON receipt with
+HEAD/branch and file byte counts/digests. Patches and tar are gzip files under
+`<workspace>/output/<TASK-ID>/dirty-<ns>-*`; creation is exclusive, owner-writable,
+and creates literal output/task directories when absent. The **combined stored
+cap is 50,000,000 bytes**, including the receipt. Empty changes still have
+nonempty gzip files and an empty tar; this handles untracked-only work correctly.
+Submodules, nested repos (including bare HEAD/objects/admin-marker layouts), nonordinary index flags (including assume-unchanged,
+skip-worktree and conflicts), and multiply linked modified tracked files retain
+conservatively. Ignored files are excluded from the save and remain disposable.
+
+Verification reads every saved file back, checks nonzero length and SHA-256,
+fully decodes gzip including CRC, compares each patch's `git apply --numstat -z`
+file list with the corresponding no-renames modified set, and runs
+`git apply --check --cached` against HEAD in an independent scratch index.
+Tar members must equal the untracked list exactly, with regular-file digests
+and symlink targets independently checked. The receipt is also read back.
+No extraction or symlink target traversal occurs. Private temporary staging is
+removed only within this invocation's exclusive directory; interrupted staging
+is left unknown, never used as evidence of a valid save.
+
+Before the first destructive action, all admission and original snapshot checks
+repeat and the published archives are freshly rehashed. Then the worker uses:
+
+```
+git restore --source=HEAD --staged --worktree -- .
+git clean -fd
+git worktree remove <exact-registered-path>
+```
+
+There is no `-x`, force, branch deletion or dirty-path permission retry. Between
+these commands it refreshes ownership, registration, archive hashes, clean
+tracked/index state, the precise untracked population and two payload snapshots.
+Only the verified own index write is rebaselined; pointers, HEAD/branch and other
+metadata cannot heal or change. Surviving files outside the saved modified and
+untracked sets must match the original snapshot; only affected ancestor directory
+timestamps may differ. Newly changed untracked contents are retained without
+cleaning. These narrowly proved own restore effects do not reset the original
+60-day age proof or exempt unrelated recent writes.
+
+Save/readback/cap failures before restore are final located dirty keeps with a
+named `dirty_archive_*` reason (including `dirty_archive_over_cap`). Shared/org
+uncertainty and timeouts retain their existing scope and completeness veto.
+After restore starts, failure/interruption is `partial_or_unknown`, with the
+verified save retained and no removal credit or successful recovery claim.
+Post-removal registration absence and branch preservation are verified as in the
+existing path. Removed-byte credit measures original exclusively attributable
+allocated payload, never physical freed space and never net of archive storage.
+Per-phase archive metadata, removed bytes and keep reasons flow through the
+existing JSON/org audit shape. Source revision covers both new helper modules.
+
+Preview creates no saves, staging, receipts or source changes. Its `eligible`
+state is only preview eligibility: `archive_preview` explicitly says save/cap/
+readback were not attempted and gives no removal authority. Live deletion still
+requires every verification above. The 1800-second deadline, stop admission,
+03:00 schedule and `thr307-review3-coverage` definition remain unchanged. Every
+unreached new candidate, unfinished inventory or partial effect prevents a
+complete scheduled night under that existing definition.
+
+Disposable C78–C83 cover staged/working/binary/untracked-only saves, ignored-file
+disposal, readback/cap keeps, 59-day and admin-age exclusions, preview, nested
+repos/submodules, fresh archive/job refusals, global phase order, persisted phase
+attribution and an unsaved post-restore write. Use the existing driver:
+`.venv/bin/python -B scripts/verify_disk_sweeper.py --cases 75 76 77 78 79 80 81 82 83`.
+
+Initial catch-up timing is an operational release concern. Task-owned disposable
+measurement confirmed twelve payload snapshots per archived worktree; live
+read-only samples and the Dec 7 1012-second complete night indicate that up to
+294 archives plus output catch-up do **not** fit the regular 30-minute window.
+The task's timing evidence gives the sample sizes, estimate and limitations.
+Do not activate on the assumption of a complete catch-up night. The existing
+operator-only `happyranch disk-sweep manual-backlog` is the authorized separate
+backlog entry after release and outside its exclusion window. Agents never run
+it or change the schedule/budget/completeness definition to hide unreached work.
 
 ## Temporary storage guidance and read-only visibility (THR-307 seq430)
 
@@ -734,7 +833,8 @@ unlocked/nonprunable registration, correct owning task branch or detached HEAD,
 exact common-dir and toplevel, clean porcelain status including every nonignored untracked file, and
 empty `git rev-list -n1 HEAD --not --branches --remotes`. These Git facts are
 re-read after slow common inspections. Dirty paths are reported. Unique detached
-commits remain. Local branches/remotes preserve committed work without GitHub
+commits remain. The separately authorized old-dirty save/restore phase above
+does not change this ordinary clean-tree path. Local branches/remotes preserve committed work without GitHub
 publication. Any different linked registration strictly beneath a candidate
 retains that containing worktree, including ignored paths, detached HEADs and
 nonmatching task-root names. Every proven canonical path in discovery's complete
