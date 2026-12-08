@@ -112,6 +112,18 @@ generations, exact operations both ways and restart equivalence; individual
 The named audit predicates now have observations; finite page/dependency/storage
 exhaustion still reports incomplete, never a complete audit certificate.
 
+D61 extends `--pr3=audit_retry` with two genuine eight-run Start@2 batches.
+The healthy 16-run page reaches the unchanged work meter while authenticating
+original native callbacks. Causal read exhaustion, including a SQLite progress
+interrupt, reports `incomplete_page_exhausted`, never `logical_page_invalid`.
+The same case executes real SQL through both row and event-page progress hooks
+until the existing SQL allowance refuses, without changing either meter.
+The existing unrecorded retry retains the exact captured range and unchanged
+cursor with zero run coverage and no integrity audit row; workflow rows stay unchanged.
+Genuine digest/projection/relation failures still report `logical_page_invalid`.
+The once-in-cycle retry, durable report before cursor movement, and retry ring
+ordering are unchanged; no read allowance or worker page budget is raised.
+
 ## PR3 focused Setup/settings/registration (TASK-20788)
 
 Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`

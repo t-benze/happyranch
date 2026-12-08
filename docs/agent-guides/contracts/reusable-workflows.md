@@ -3741,8 +3741,13 @@ finite read meter, fresh RO/query-only snapshot and exact schema recognition.
 Events use sequence ranges to a captured run CAS/event high-water, retaining
 sequence/digest/key marks and text-free reducer continuation. The addressed
 run's finite non-event closure is reacquired on each page's unchanged meter;
-the page length bounds event rows, not those dependency rows. Closure exhaustion
-is a report-only incomplete finding. Four run slots rotate within the event domain;
+the page length bounds event rows, not those dependency rows. Causal read-meter
+exhaustion in row validation or event replay, including SQLite progress refusal,
+reports `incomplete_page_exhausted` with outcome `incomplete`, not an integrity
+finding. It emits no integrity audit row, retains the captured range in the
+existing unrecorded retry path with its cursor unchanged, and credits zero coverage. Genuine integrity predicate failures remain `logical_page_invalid`.
+The durable audit report still precedes cursor movement; retry and checkpoint
+ordering are unchanged. Four run slots rotate within the event domain;
 domains rotate after each range. Changed CAS is `incomplete_run_changed`, never
 a clean observation. A bad range gets one fresh-snapshot retry; a durable
 `workflow_logical_integrity_finding` through the existing audit writer (empty
