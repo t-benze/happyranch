@@ -584,9 +584,20 @@ export interface OrgsListResponse {
   orgs: { slug: string; root: string }[];
 }
 
+export interface AllocationBytes {
+  current_bytes: number;
+  peak_bytes: number;
+}
+
+export interface AttachmentAllocations extends AllocationBytes {
+  domains: Record<string, AllocationBytes>;
+}
+
 export interface HealthResponse {
   status: string;
   active_runtime: string | null;
+  /** Optional diagnostic; null/absent on older daemons; peaks are process-lifetime byte high-water marks. */
+  attachment_allocations?: AttachmentAllocations | null;
   /** Advisory all-producer update observation; missing on older daemons. */
   update_busy?: UpdateBusy;
   /** Bounded, non-sensitive host-session health block (THR-207). Present only
