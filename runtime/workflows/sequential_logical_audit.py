@@ -9,6 +9,7 @@ from copy import deepcopy
 from itertools import islice
 import sqlite3
 
+from runtime.workflows._read_exhaustion import exhausted
 from runtime.workflows.sequential_history import (
     _ReadBudget, _bytes, _decode, _hashed, _pending_rows, _require, _sql_budget,
 )
@@ -219,7 +220,10 @@ def _events(conn: sqlite3.Connection, metadata: dict, position: dict,
         return job, position, len(rows)
     except PageFailure:
         raise
-    except (ValueError, sqlite3.Error, KeyError, TypeError):
+    except (ValueError, sqlite3.Error, KeyError, TypeError) as exc:
+        # SQL's causal link is attached by the enclosing _sql_budget on exit.
+        if exhausted(exc) or budget._sql_exhaustion is not None:
+            raise PageFailure(job, 'incomplete_page_exhausted') from None
         raise PageFailure(job, 'logical_page_invalid') from None
 
 
@@ -295,7 +299,10 @@ def check_page(conn: sqlite3.Connection, org: str, domain: str, position: dict,
             next_position = (initial_position(domain) if job['end'] == job['high'] else
                              dict(after=job['end'], high=job['high']))
             return job, next_position, len(rows)
-        except (ValueError, sqlite3.Error, KeyError, TypeError):
+        except (ValueError, sqlite3.Error, KeyError, TypeError) as exc:
+            # Keep this captured range in the existing incomplete retry path.
+            if exhausted(exc) or budget._sql_exhaustion is not None:
+                raise PageFailure(job, 'incomplete_page_exhausted') from None
             raise PageFailure(job, 'logical_page_invalid') from None
 
 

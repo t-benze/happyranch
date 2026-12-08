@@ -243,12 +243,15 @@ def _cycle(root: Path, org: str, parent: int, state: dict, deadline: float, *, c
             # A failed sink leaves THIS cursor intact, but other domains still
             # get their turns. The queue explicitly retains unrecorded ranges.
             recorded = False
-            try:
-                _finding(root, org, domain, job, failure, deadline)
-                recorded = True
-                state['findings'] += 1
-            except Exception:
-                pass
+            # Exhaustion proves no integrity defect. Keep the exact unrecorded
+            # retry/cursor custody, without emitting an integrity finding.
+            if failure != 'incomplete_page_exhausted':
+                try:
+                    _finding(root, org, domain, job, failure, deadline)
+                    recorded = True
+                    state['findings'] += 1
+                except Exception:
+                    pass
             entry = dict(domain=domain, job=job, reason=failure, recorded=recorded)
             if not retrying and entry not in state['retries']:
                 state['retries'].append(entry)

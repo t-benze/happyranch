@@ -823,6 +823,7 @@ def _retry(ns: dict) -> None:
             assert len(entries) == 1 and entries[0][0] == '', 'failed range advanced before durable finding'
             finding = json.loads(entries[0][1])
             assert finding['domain'] == 'runs' and finding['range'] == dict(after_key=0, through_key=bad)
+            assert finding['reason'] == 'logical_page_invalid' and finding['outcome'] == 'finding', finding
             saved = worker._load(parent)
             assert saved['retries'] and saved['positions']['runs']['after'] == bad
             assert 'visits' in result['visited'], 'one bad range starved later healthy domain'
@@ -851,6 +852,79 @@ def _retry(ns: dict) -> None:
                 worker._cycle(_root(f), 'scratch', parent, saved, time.monotonic() + 20)
                 assert saved['retries'][0]['domain'] == 'visits', 'first bad retry monopolized the ring'
             print('PASS audit retry once, durable empty-task finding, skip, later healthy range, sink ordering', flush=True)
+        finally:
+            os.close(parent)
+
+    # Both row checks and event replay can be interrupted before _sql_budget
+    # attaches its cause. Execute real bounded SQL, without replacing a meter.
+    from runtime.workflows import sequential_logical_replay as replay
+    from runtime.workflows._read_exhaustion import ReadExhaustion
+    failures = []
+    for domain, owner, name in (('runs', pages, '_row'), ('events', replay, 'replay_page')):
+        with ns['s5fixture'](admitted=False) as f:
+            _batch(ns, f, 'audit-sql-' + domain)
+            before = _table_digest(f.conn)
+            original = getattr(owner, name)
+            def interrupt(conn: sqlite3.Connection, *args: object, **kwargs: object) -> object:
+                result = original(conn, *args, **kwargs)
+                conn.execute('WITH RECURSIVE tally(n) AS (VALUES(0) UNION ALL '
+                    'SELECT n+1 FROM tally WHERE n<200000) SELECT sum(n) FROM tally').fetchone()
+                return result
+            with patch.object(owner, name, side_effect=interrupt):
+                try:
+                    _page(f, domain)
+                except pages.PageFailure as exc:
+                    if exc.reason != 'incomplete_page_exhausted':
+                        failures.append((domain, exc.reason))
+                    assert isinstance(exc.__cause__, ReadExhaustion) and exc.__cause__.dimension == 'sql'
+                    assert exc.__cause__.requested == 1000 and exc.__cause__.remaining == 0
+                else:
+                    raise AssertionError(domain + ' SQL page did not exhaust its original meter')
+            assert before == _table_digest(f.conn)
+            print('AUDIT_SQL_EXHAUSTION', domain, 'failures', failures, flush=True)
+    assert not failures, ('SQL exhaustion reported as integrity damage', failures)
+    print('PASS audit real SQL progress exhaustion incomplete runs/events', flush=True)
+
+    # D61: a healthy 16-run page can exhaust its original meter while
+    # authenticating original native batches. That is incomplete, not damage.
+    with ns['s5fixture'](admitted=False) as f, tempfile.TemporaryDirectory(prefix='audit-exhaustion-') as scratch:
+        remaining = f.remaining
+        f.remaining = tuple(remaining for _ in range(8))
+        for index in range(2):
+            _batch(ns, f, 'audit-exhaustion-' + str(index), count=8)
+            ns['s5release'](f)
+        f.remaining = remaining
+        before = _table_digest(f.conn)
+        try:
+            _page(f, 'runs')
+        except pages.PageFailure as exc:
+            assert exc.reason == 'incomplete_page_exhausted', ('healthy page exhaustion reported damage', exc.reason)
+            cause = exc
+            while not isinstance(cause, ReadExhaustion):
+                cause = cause.__cause__ or cause.__context__
+                assert cause is not None, 'missing causal work-meter refusal'
+            assert (cause.dimension, cause.requested, cause.remaining) == ('work', 1, 0)
+            assert cause.allowance.traversed == 65536
+            job = exc.job
+            assert (job['after'], job['end'], job['count']) == (0, 16, 16), job
+        else:
+            raise AssertionError('16-run page did not reach its original meter bound')
+        state = worker._initial()
+        state['next_domain'] = pages.DOMAINS.index('runs')
+        parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            result = worker._cycle(_root(f), 'scratch', parent, state, time.monotonic() + 20)
+            saved = worker._load(parent)
+            retry = next(entry for entry in saved['retries'] if entry['domain'] == 'runs')
+            assert retry == dict(domain='runs', job=job, reason='incomplete_page_exhausted', recorded=False), retry
+            assert saved['coverage']['runs'] == 0 and result['outcome'] == 'incomplete'
+            assert saved['positions']['runs'] == pages.initial_position('runs')
+            entries = [json.loads(row[0]) for row in f.conn.execute(
+                'SELECT payload FROM audit_log WHERE action=?', (worker.FINDING_ACTION,))]
+            assert not entries and saved['findings'] == 0, ('exhaustion emitted an integrity finding', entries)
+            assert result['unrecorded_ranges'] >= 1
+            assert before == _table_digest(f.conn), 'audit exhaustion changed workflow rows'
+            print('PASS audit real 16-run work exhaustion remains incomplete; exact retry range, zero coverage and workflow writes', flush=True)
         finally:
             os.close(parent)
 
