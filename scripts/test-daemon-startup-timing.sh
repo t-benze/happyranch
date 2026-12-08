@@ -253,7 +253,7 @@ async def snapshot_startup():
     with patch.object(entry.uvicorn.Server, 'startup', listener_return):
         await server.startup()
     metrics_expect(state.metrics_store.row_count() == 0, 'first-write-scheduled-after-startup-return')
-    await asyncio.sleep(0)
+    await state._metrics_startup_task
     metrics_expect(state.metrics_store.row_count() == 1, 'first-write-after-serving')
     # Freeze source/composition clocks while comparing the two real consumers.
     cache = state.metrics_registry.job_liveness
@@ -326,7 +326,9 @@ try:
             registry = state.metrics_registry
             with patch('runtime.daemon.metrics.datetime', wraps=datetime) as clock:
                 clock.now.return_value = fixed
-                registry.record_http_latency('GET /synthetic/{id}', .012)
+                # Reuse an installed route so this clock case does not add a
+                # synthetic label to the later fixed-cardinality cost fixture.
+                registry.record_http_latency('GET /api/v1/health', .012)
                 registry.record_loop_tick('dream_scheduler', 60, 200)
             with patch.object(metrics_module, 'datetime', wraps=datetime) as clock:
                 clock.now.return_value = fixed
@@ -735,7 +737,7 @@ try:
                 if n >= 5:
                     durations.append(duration)
                     sizes.append(size)
-            assert len(body['http']) - 1 == expected_labels
+            assert len(body['http']) - 1 == expected_labels, (fixture, expected_labels, len(body['http']) - 1)
             assert body['tasks']['pending_and_in_flight'] == sum(body['tasks']['states'].values()) == 8000
             assert body['jobs_in_flight'] == sum(body['jobs_liveness']['counts'].values()) == 4134
             ordered = sorted(durations)

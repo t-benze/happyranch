@@ -71,6 +71,7 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/daemon/app.py` | Lifespan orders startup recovery, worker admission, background reaping and shutdown. |
 | `runtime/daemon/state.py` | Constructs process-wide supervision, attaches orgs and binds cleanup recovery before admission. |
 | `runtime/daemon/org_state.py` | Loads each org's database and runtime owners, including startup recovery and held-org state. |
+| `runtime/daemon/metrics_store.py` | Startup and periodic sampler collection, DB-lock waits and pruning run off-loop; shutdown must join active collection. |
 | `runtime/daemon/coding_startup_validation.py` | Owns deadline-only coding degradation, bounded off-loop complete validation, and the original invalid-data hold. |
 | `runtime/daemon/lifetime_lock.py` | Holds daemon-home exclusion through process exit and supplies conservative previous-boot proof. |
 | `runtime/daemon/__main__.py` | Acquires the lifetime lock, builds state, runs startup sweeps and publishes serving/startup completion. |
@@ -242,9 +243,9 @@ unfinished-session scenario, measurement methods and these observations:
 | Observation | Required evidence / outcome |
 | --- | --- |
 | Boot time | Elapsed time from process start to startup complete (`Application startup complete` / `startup_total`). |
-| Org loading | Record loaded/held counts and `held_orgs`: each org slug, closed reason, and matching original startup diagnostics (step, source file/line and code-only stack). Missing attribution is explicit; exception text, SQL values and other frame locals are excluded. Counts and holds are observations; preserve inherited holds and target a non-held org for smoke. |
+| Org loading | Record loaded/held counts and `held_orgs`: each org slug, closed reason, and matching original startup diagnostics (step, source file/line and code-only stack). Missing attribution is explicit; exception text, SQL values and other frame locals are excluded. All configured orgs must load with none held on both boots, before and after deferred validation; preserve every hold on failure. |
 | Admission | Time from process start to admission open is **<= 60 s**. Export redacted `scope_blocks` at the admission wait boundary (including timeout) and after smoke: public counts by kind, registered reason codes and truncation/unavailable flags, without org/agent/session/record identities or generations. |
-| Event-loop responsiveness | Record and print the maximum observed gap during boot and the smoke actions. This is an observation, not a pass/fail threshold. |
+| Event-loop responsiveness | The maximum observed gap across both boots and smoke actions must be **<= 2 s**. Bounded freeze diagnostics retain source-relative code locations only, with no locals or copied values. |
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |
 | Unfinished session | Copy-only SIGKILL, original session identity retained, real restart-failure audit, recovery outcome and seconds recorded. |

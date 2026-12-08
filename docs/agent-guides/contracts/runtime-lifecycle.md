@@ -1544,12 +1544,29 @@ The older U3d-2 checkpoint below describes that original delivery. Its former
 blanket recovery limitation does not override this current original-owner closure
 and business-settlement distinction.
 
+## Startup metrics sampling
+
+After actual listener startup, the first metrics snapshot runs on a joined
+native worker. Work-hours and schedule-loop snapshots use the same native
+writer. A nonblocking per-state claim serializes collection, durable append,
+retention pruning and telemetry, preserving the existing successful-write
+throttle and failure clocks. Competing sampler calls leave the active writer
+in charge. DB-lock waits and pruning never run on the event loop. Shutdown
+stops new sampling, cancels and joins the startup sampler alongside scheduler
+runners before org DB closure; cancellation does not abandon a native read.
+This changes scheduling only, not metric payloads, retention or admission.
+
 ## Sequential closed-visit rediscovery (U2 hardening)
 
 Before task workers start, `discover_completed_workflow_handoffs` calls
 `sequential_settlement.sweep_sequential(publish=False)`: closed-visit settlement
-and stall observation stay before workers. Thread/main-loop attachment then runs
-`_rediscover_returned`, publishing continuation work once with fresh wake checks.
+and stall observation stay before workers. Thread/main-loop attachment then awaits
+`_rediscover_returned` on a joined native worker, publishing continuation work
+once with fresh wake checks. Its existing notification adapter marshals only
+raw task/thread insertion to the main loop and retains each insertion outcome.
+The original org runner lifetime encloses the native join and publication;
+cancellation joins that worker before propagating and never starts task workers.
+Normal task workers start only after all startup publication returns.
 No result or history certificate is cached across these functions; settlement
 writes and authority changes are followed by the original fresh validation.
 The reaper's blocking DB work runs on joined native workers: sequential page

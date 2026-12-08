@@ -22,6 +22,25 @@ the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
 input bytes are unchanged. Fresh-org tests use the current creator, and reopened
 knowledge fixtures use the complete read-only validator.
 
+## Focused startup publication and sampling responsiveness (#2079)
+
+```bash
+PYTHONPATH=$PWD python3 -B -m unittest scripts.test_database_lock_liveness.StartupSamplingLivenessTests -v
+PYTHONPATH=$PWD python3 -B -m unittest scripts.test_job_shutdown.ShutdownTests.test_lifespan_terms_before_runner_drain_and_joins_before_close -v
+```
+
+These supported standalone cases use synthetic orgs and held SQLite locks,
+without starting a daemon or provider. The loop heartbeat remains live while
+startup notification discovery and first metrics collection wait on native
+reads. Startup queue insertion precedes task-worker start; cancellation joins
+the original native publisher/sampler. Competing metrics writers produce one
+throttled durable append with its existing success/failure clocks. The shutdown
+keeper retains job TERM, runner-drain, finalizer and DB-close ordering; its
+existing patch automatically selects an awaitable mock for the async helper.
+The launcher-timing script awaits the actual startup sampler before
+its unchanged durable-write assertions. Real-history acceptance remains the
+separate private runtime-copy job.
+
 ## Focused startup audit action selection (#2079)
 
 ```bash

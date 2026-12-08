@@ -421,6 +421,19 @@ Small logs: `dev_agent/output/TASK-19067/tlc-{current,unsafe}.log`.
 
 ## Startup publication interval
 
+TASK-21010 extends this model with separate native publication and sampling
+retirement. `Wire` submits original discovery, `Published` retires it before
+`Serve`, and `Stop` preserves active work until its same worker completes.
+`Close` requires both publication and sampling retired (`NativeRetirement`).
+`Sample` is a single serialized sampler; no parallel writer is admitted.
+Cancellation permits no new serving or sampling; retained notifications may
+still publish before the native join returns. Discovery liveness is conditional
+on not stopping. Pinned TLC 2.19 / Java 21.0.13.1 explores 150 generated /
+80 distinct states (exit 0); removing the native-retirement close guards yields
+`NativeRetirement` violation (exit 12), then exact restoration passes. Logs:
+`dev_agent/output/TASK-21010/offloop-model*.log`. The model does not prove OS scheduling or Python/SQLite
+responsiveness; the focused heartbeat tests and private-copy run own those.
+
 `StartupPublication.tla` and `startup-publication.cfg` model pre-worker closed
 visit settlement, publication after wiring, and an initial normal reaper interval.
 A completion arriving after wiring remains durable and is eventually published by
