@@ -657,6 +657,29 @@ and skipped general integration; it adds no CI trigger or required gate.
 
 ## Focused S4a hold/control source
 
+D49 renews `document_history_refusal`, `document_variable_refusal` and every
+`document_history_sweep` branch in place. Growth uses staged own history +
+still-pending callback/original proofs + hold + cancel. The independent test
+arithmetic uses the pinned 1 MiB maximum for the next callback, eight carrier
+copies, 77 terminal/52 outer proof copies, fixed scalar/container and native
+identity bounds (including an unbound SID); full pending room for the small
+fixture identities is 15,637,824 bytes. Exactly two retries fit both the 960 KiB
+and 1 MiB prefixes; the next retry refuses `history_allowance_exhausted` with the
+full original snapshot unchanged. All final sizes exercise a genuine Held event
+whose added charge fits the earlier hold room, then unchanged cancellation and
+callback-tamper checks. Mixed prefixes derive their own N from each measured
+candidate charge, independently of the guard's answer; the small-document
+six-recovery branch retains its original recovery cap. No production constant
+changes. `--s4b=read_budget_rollback` retains the raw byte refusal and rollback.
+The native callback/proof writers and cancel never invoke the room check.
+D50 also renews `document_retry_history` from three 1 MiB retries to N=2:
+own(n)=11,936,849+(n-1)*11,564,378, plus the same pending/hold/cancel
+terms gives 60,431,339 at N and 71,995,717 at N+1 against 67,108,864.
+All original committed-history/counter/no-result assertions remain; retry N+1
+refuses exactly `history_allowance_exhausted` with the full snapshot unchanged.
+
+
+
 `start_replay_cancel_boundary` is calibrated for registered Coding v2, staged
 Coding v3 and Draft Review v1 with complete explicit role assignments. At the
 former 268,551-byte lower tail, admission is 30,965 bytes short of its unchanged
@@ -664,11 +687,31 @@ cancellation reservation. Reducing each tail by 2,904 document bytes (968 base64
 quanta / 30,976 history bytes) restores the boundary: the 265,647-byte lower tail
 consumes 50,300,405 bytes before its 16,808,448-byte reservation and leaves 11
 bytes; the next base64 quantum (265,650) refuses by 21 bytes. The 285,232-byte
-upper tail refuses by 161,300/208,917 bytes in Held/cancelled admission; its
-preceding hold leaves 95,487 bytes. Existing assertions retain full row/rowid
-rollback, replay and cancellation availability. These are fixture measurements,
-not changes to the 64 MiB allowance or 16 MiB + 128 × identity cancellation
-reservation.
+upper tail now admits in both Held/cancelled phases under per-run accounting:
+443,681 bytes, 32 rows and 1,243 work exactly match the same fixed original
+batch with zero sibling payload history. A true zero-sibling start costs
+367,907 bytes, 22 rows and 1,093 work; the 75,774-byte difference (historical
+SQL-meter difference 5,000) comes from immutable original-batch headers, bounded
+by 8 × (19,133 bytes, 65,536 SQL steps) for these fixture inputs. D52 traces the
+measured admission read on its normal connection: executed statement count and
+normalized statement sequence must match exactly with zero sibling payload and
+after one then three outside batches with the same source and distinct results,
+real 1 MiB callbacks/original proofs, hold and cancellation. Bytes/rows/work
+must stay exactly flat. D53 samples 12 admissions on unchanged data for a
+[min,max] SQL-meter band, then five each at one and three outside batches in
+the same process and fixture; every admission must succeed, median(three)
+must be <= max(band), and median(three) - median(one) <= max(band) - min(band).
+The case prints every reading, the band and both medians; cache-disabled
+evidence is supplementary diagnostic evidence only. This sampled meter guard
+is coarse; exact bytes/rows/work and executed statement count/sequence prove
+flat cost. The quantized SQL meter can vary by
+state on identical data, so a start near the SQL allowance edge may be admitted
+or refused depending on cache state; this predates this goal and is not changed
+here. The pending-proof term leaves own + pending + hold + cancel at 37,379,553
+bytes, below 67,108,864. Both new and tail runs remain cancellable and complete
+history readable; a private own-admission-too-small start still refuses whole
+with full schema/row/rowid rollback. Replay assertions remain. No allowance,
+meter or reservation constant changes.
 
 `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --s4a=all`
 (also Python 3.14; `--s4a=CASE` selects one named case) exercises the inactive

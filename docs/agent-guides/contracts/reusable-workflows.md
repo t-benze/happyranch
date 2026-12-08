@@ -4049,8 +4049,12 @@ outbox rows and journal copies do not survive. Other refusals keep their
 existing rollback and cause. Held retry/rebrief/reassign refuse whole with
 that cause and may succeed with shorter text; the run is not finished.
 
-Running growth leaves room for one hold and one covered cancel; a hold leaves
-cancel room. Proof ingress and cancel never check the allowance. Source delivery,
+Running growth checks the already-staged own read charge plus still-pending
+native callback/original-proof growth, one hold and one covered cancel, against
+a fresh capacity. A hold with settled originals has no pending proof charge and
+leaves cancel room. Bytes already read are not reserved again. The per-run check
+decides before the unchanged raw org reservation where both would refuse.
+Proof ingress and cancel never check the allowance. Source delivery,
 consumption and receipts are outside it. Shared root-journal charges are excluded
 from all four own-history counters, with their existing refusal behavior kept.
 The cancellation constants are unchanged. D33 uses each eligible run’s fresh
@@ -4068,6 +4072,22 @@ unchanged discriminator, plus only still-future native rows. Each new row adds
 its acquisition and metadata steps and page traversal; an already-arrived
 callback is not reserved again. Six JSON bytes per reason character cover
 escaped storage. All existing constants, parser and run limits stay unchanged.
+
+Pending proof room is derived before a growth write leaves a queued or running
+visit outstanding. The pinned 1 MiB document maximum bounds every generic output
+contract: base64 plus 16 KiB metadata is at most 1,414,488 carrier bytes, charged
+eight times by the callback reader. Terminal proof uses 77 copies of its 16 KiB
+maximum (three selected-row copies, two acquisition/24-copy decode passes, and
+one 24-copy native-metadata decode); outer uses 52 (3 + 1 + 24 + 24). Fixed
+receipt/scalar overhead adds 16 KiB, row/containers 64 KiB, and native identity
+checks 128 copies, including a future unbound SID at its original 16 KiB maximum.
+Once terminal is present, only its newly enabled 25-copy closed-visit pass and
+the missing outer proof remain. With both originals present, or a pristine Held
+visit that will not launch, pending proof room is zero. Fixed-shape ingress adds
+4096 work, 16 row acquisitions and 65536 SQL steps per outstanding visit; the
+document is not parsed and a generic callback has no decision metadata. None of
+these arithmetic terms changes a meter, the hold/cancel room or org H. The check
+uses this run's authenticated read set and never pre-reads a future callback.
 
 On the new layout, selected-layout validation builds its code-owned in-memory
 reference under a separate ordinary finite meter with the caller's deadline.
