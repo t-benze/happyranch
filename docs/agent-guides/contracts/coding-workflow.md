@@ -1,5 +1,25 @@
 # Coding workflow contracts
 
+Initial daemon attachment retains the cumulative five-second full-history read.
+A deadline-only sequential progress-handler `SQLITE_INTERRUPT` now loads the org
+with `coding_startup_validation_pending` after a separate bounded comparison of
+the entire existing structure. That comparison never counts as full validation.
+Only coding/sequential starts, queued launches, recovery and business settlement
+wait; ordinary task/thread services retain their own existing checks. Startup
+workflow installers, cutover advancement and preset registration are deferred
+without receiving an incomplete source result.
+
+One lifespan-owned worker completes full sequential and retained-Coding
+validation on a separate read-only connection, under a single 60-second budget
+with unchanged SQL/row/byte/work limits. The original cutover/preset startup
+writers then complete off the loop with their ordinary finite budgets. Success
+releases the coding/sequential gate; existing admission and cutover conditions remain mandatory. Real invalid
+or corrupt data applies the original org hold/reason. Exhaustion stays degraded
+as `coding_startup_validation_exhausted` and emits a visible
+`workflow_startup_validation` daemon-operation audit and named log, never a pass
+or an unbounded retry. Normal operation and initial startup deadlines stay at
+five seconds. See [startup attachment custody](runtime-lifecycle.md#a4-startup-attachment-custody).
+
 THR-336 cleanup B disconnects the old Coding start decision, callback,
 progression, cancellation and rediscovery mounts. Singular starts accept only
 `workflow-sequential-start@1`; unsupported formats refuse before persisting a

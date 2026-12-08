@@ -953,7 +953,9 @@ def inside() -> int:
                 write_json(run / "qualified.json", manifest)
                 daemon = subprocess.Popen([sys.executable, "/tmp/hr-source/scripts/qa/runtime_copy_daemon.py"],
                                           stdout=log, stderr=log, env=env)
-                deadline = time.monotonic() + 150
+                # Cover bounded admission, deferred validation and the smoke
+                # action without changing their separate acceptance limits.
+                deadline = time.monotonic() + 210
                 observations = run / "observations.json"
                 while daemon.poll() is None and time.monotonic() < deadline and not observations.exists():
                     time.sleep(0.2)

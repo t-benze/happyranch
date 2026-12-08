@@ -26,6 +26,7 @@ knowledge fixtures use the complete read-only validator.
 
 ```bash
 PYTHONPATH=$PWD python3 -m pytest scripts/test_startup_audit_actions.py -q --tb=short -p no:cacheprovider
+PYTHONPATH=$PWD python3 -m pytest scripts/test_coding_startup_validation.py -q --tb=short -p no:cacheprovider
 ```
 
 This standalone script selection runs no daemon or provider. Indexed synthetic
@@ -36,6 +37,13 @@ Nested, duplicate, escaped and malformed reserved members retain refusal, while
 prose mentions remain ordinary.
 Real-history startup, responsiveness and crash recovery are measured separately
 through the private runtime-copy harness.
+
+The startup-validation cases use synthetic SQLite databases and the real org
+loader without listeners/providers. They distinguish deadline progress interrupts
+from SQL exhaustion and unattributed interrupts, retain refusal for new workflow
+starts and queue admission while pending, and observe full validation, invalid-data
+holds and exhausted-budget audit rows. The separate 60-second background read
+uses its own read-only connection; ordinary reader budgets remain unchanged.
 
 ## Focused attachment readers (THR-413 P1)
 

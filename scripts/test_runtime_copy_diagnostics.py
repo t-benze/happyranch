@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib
+import hashlib
 import json
 from pathlib import Path
 import sqlite3
@@ -100,3 +101,38 @@ def test_held_org_evidence_keeps_each_identity_and_its_own_failure(
     ]
     assert "private-unclassified-value" not in json.dumps(record)
     assert "private-host-value" not in json.dumps(record)
+
+
+def test_unfinished_task_omits_attributes_and_records_degraded_validation(
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from runtime.daemon.coding_startup_validation import EXHAUSTED
+    owner = SimpleNamespace(reason=EXHAUSTED, seconds=.37, task=SimpleNamespace(done=lambda: True))
+    task = SimpleNamespace(current_session_id='synthetic-session', status=SimpleNamespace(value='in_progress'))
+    db = SimpleNamespace(_coding_startup_validation=owner, get_task=lambda task_id: task)
+    facts = {"host_blocked": False, "blocks": {}}
+    monkeypatch.setattr(probe, 'STATE', SimpleNamespace(
+        orgs_snapshot=lambda: {'family': SimpleNamespace(db=db)}, admission_health_snapshot=lambda: facts))
+    monkeypatch.setattr(probe, 'CGROUP_DIAGNOSTICS', [{'phase': 'native_probe_before_smoke', 'levels': []}])
+    marker = {'native_scope': 'synthetic-scope', 'stub_pid': 123,
+              'session_sha256': hashlib.sha256(task.current_session_id.encode()).hexdigest()}
+    (probe.RUN / 'TASK-synthetic.json').write_text(json.dumps(marker))
+    monkeypatch.setattr(probe.os, 'kill', lambda pid, signal: None)
+    calls = []
+
+    def http(manifest: dict, path: str, body: dict) -> tuple[int, dict]:
+        calls.append((path, body))
+        # This smoke org has no attribute definitions: unknown keys refuse.
+        return (422, {}) if body.get('attributes') else (200, {'task_id': 'TASK-synthetic'})
+
+    monkeypatch.setattr(probe, 'http', http)
+    captured = []
+    monkeypatch.setattr(probe, 'write_json', lambda path, value: captured.append(dict(value)))
+    probe.observe({'org': 'family', 'agent': 'wellness', 'nonce': 'synthetic', 'scenario_phase': 'unfinished'})
+    record, = captured
+    assert calls == [('orgs/family/tasks', {'owner': 'wellness', 'brief': 'synthetic'})]
+    assert record['unfinished_session']['started_in_copy'] is True
+    assert record['coding_startup_validation'] == [{'org': 'family', 'started_degraded': True,
+        'reason': EXHAUSTED, 'validation_seconds': .37, 'background_finished': True}]
+    assert record['orgs_loaded_after_validation'] == 1
+    assert record['orgs_held_after_validation'] == 0

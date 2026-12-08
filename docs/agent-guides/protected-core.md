@@ -49,6 +49,7 @@ The host supervisor listed above also owns host session supervision.
 | `runtime/daemon/app.py` | Lifespan orders startup recovery, worker admission, background reaping and shutdown. |
 | `runtime/daemon/state.py` | Constructs process-wide supervision, attaches orgs and binds cleanup recovery before admission. |
 | `runtime/daemon/org_state.py` | Loads each org's database and runtime owners, including startup recovery and held-org state. |
+| `runtime/daemon/coding_startup_validation.py` | Owns deadline-only coding degradation, bounded off-loop complete validation, and the original invalid-data hold. |
 | `runtime/daemon/lifetime_lock.py` | Holds daemon-home exclusion through process exit and supplies conservative previous-boot proof. |
 | `runtime/daemon/__main__.py` | Acquires the lifetime lock, builds state, runs startup sweeps and publishes serving/startup completion. |
 | `runtime/workflows/sequential_settlement.py` | Owns startup and periodic DB discovery, closed-visit settlement, publication and offloading; runs before workers and on every reaper sweep, where regressions can cause startup stalls or DB-lock freezes. |
@@ -201,8 +202,8 @@ in the operational copy. Authentic adapter bytes remain available for org
 attachment. No production code or settings are changed. Automation enablement
 is intentionally outside this harness's interface.
 
-The harness starts a scored synthetic task inside the private venue, observes
-its live native scope and original in-progress session, then force-kills only
+The harness starts a synthetic task without optional attributes inside the
+private venue, observes its live native scope and original in-progress session, then force-kills only
 its directly launched copied daemon through the existing containment check.
 The synthetic provider exits naturally after that daemon disappears. The exact
 candidate starts again in the same venue with the new native records and
@@ -210,6 +211,8 @@ lifetime-lock files intact. Evidence includes both boots, the crash exit code,
 and recovery of that same session to failed with its real daemon-restart audit.
 This exercises unfinished copied work; it does not certify recovery of inherited
 LIVE owners or change production admission scope (THR-416 D2).
+Each boot has a bounded 210-second observation window for admission, deferred
+validation and smoke actions; the separate admission acceptance remains <=60s.
 
 In the QA task's `output/<task_id>/` evidence, record the PR head SHA,
 unfinished-session scenario, measurement methods and these observations:

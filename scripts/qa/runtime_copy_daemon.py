@@ -60,7 +60,10 @@ def startup_failure_site(error: Exception) -> dict:
                 ("runtime/daemon/org_state.py", "_load_fenced"),
             }:
                 slug = frame.f_locals.get("slug")
-            elif (path, function) == ("runtime/daemon/__main__.py", "_initialize_runnable_startup"):
+            elif (path, function) in {
+                ("runtime/daemon/__main__.py", "_initialize_runnable_startup"),
+                ("runtime/daemon/coding_startup_validation.py", "run"),
+            }:
                 org = frame.f_locals.get("org")
                 if type(org).__module__ == "runtime.daemon.org_state" and type(org).__name__ == "OrgState":
                     slug = vars(org).get("slug")
@@ -216,10 +219,33 @@ def observe(manifest: dict) -> None:
         require(any(item.get("phase") == "native_probe_before_smoke" and "levels" in item
                     for item in CGROUP_DIAGNOSTICS), "pre_smoke_cgroup_diagnostic_unavailable")
         OBSERVATIONS["cgroup_diagnostics_before_smoke"] = len(CGROUP_DIAGNOSTICS)
+        validations = {slug: owner for slug, org in orgs.items()
+                       if (owner := getattr(org.db, '_coding_startup_validation', None)) is not None}
+        deadline = time.monotonic() + 65
+        while (any(owner.task is None or not owner.task.done() for owner in validations.values())
+               and time.monotonic() < deadline):
+            time.sleep(.1)
+        OBSERVATIONS["coding_startup_validation"] = [
+            {"org": slug, "started_degraded": True, "reason": owner.reason,
+             "validation_seconds": owner.seconds,
+             "background_finished": owner.task is not None and owner.task.done()}
+            for slug, owner in sorted(validations.items())]
+        # A later invalid-data hold must not disappear behind the initial count.
+        facts = STATE.admission_health_snapshot()
+        require(facts is not None, "org_admission_observation_unavailable")
+        OBSERVATIONS["orgs_loaded_after_validation"] = len(STATE.orgs_snapshot())
+        OBSERVATIONS["orgs_held_after_validation"] = len(
+            [key for key in facts["blocks"] if key.startswith("org_admission:")])
+        OBSERVATIONS["held_orgs_after_validation"] = [
+            {"org": key.removeprefix("org_admission:"),
+             "reason": block.get("cause") if block.get("cause") in allowed_causes else "unclassified_inherited_hold",
+             "startup_diagnostics": [record for record in ORG_STARTUP_DIAGNOSTICS
+                                     if record["org"] == key.removeprefix("org_admission:")]}
+            for key, block in sorted(facts["blocks"].items()) if key.startswith("org_admission:")]
         prefix = "orgs/" + manifest["org"] + "/"
         if manifest.get("scenario_phase") == "unfinished":
             status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"],
-                "brief": manifest["nonce"], "attributes": {"effort": 1, "complexity": 1}})
+                "brief": manifest["nonce"]})
             require(status == 200 and task.get("task_id"), "unfinished_task_create_failed")
             task_id = task["task_id"]
             deadline = time.monotonic() + 40
@@ -259,8 +285,7 @@ def observe(manifest: dict) -> None:
             "recipients": [manifest["agent"]], "body_markdown": "Private synthetic reply smoke."})
         OBSERVATIONS["thread_submit_http"] = status
         thread_id = thread.get("thread_id")
-        status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"], "brief": manifest["nonce"],
-            "attributes": {"effort": 1, "complexity": 1}})
+        status, task = http(manifest, prefix + "tasks", {"owner": manifest["agent"], "brief": manifest["nonce"]})
         OBSERVATIONS["task_submit_http"] = status
         task_id = task.get("task_id")
         OBSERVATIONS["thread_reply"] = "FAIL"

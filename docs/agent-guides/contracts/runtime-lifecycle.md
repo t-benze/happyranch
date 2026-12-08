@@ -208,7 +208,40 @@ their existing owners. Dormant builtin Coding v1 seed rows remain intact.
 `startup_total`, `normal_startup` and launcher-to-serving diagnostics include the
 whole ordinary startup interval; there is no upgrade-time subtraction or
 `workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded
-32M SQL, separate A/B/C and five-second complete readers remain unchanged.
+32M SQL, separate A/B/C and five-second startup complete readers remain unchanged.
+
+For the initial daemon attachment only, a `SQLITE_INTERRUPT` attributed to the
+sequential reader's own deadline progress handler loads the org with
+`coding_startup_validation_pending` instead of holding it. SQL/work/byte
+exhaustion, unattributed interrupts and invalid data keep their existing refusal.
+The loader separately compares the entire existing sequential structure before
+attaching ordinary task/thread services. This structural check is explicitly
+incomplete: it supplies no full-reader result or validation reuse certificate.
+Full-source startup installation, cutover advancement and preset registration
+are deferred; no schema is installed from incomplete evidence. Existing selected
+ordinary ownership, Pause, native-owner, authority and naming checks still run;
+naming refresh uses only its already-installed namespace.
+
+The lifespan owns one joined background read per degraded org, on a private
+read-only SQLite connection with a single **60-second** deadline. It executes
+the complete same-snapshot sequential/retained reader with unchanged SQL, data,
+byte and traversal limits. It does not hold the shared database lock or run on
+the event loop. Coding/sequential starts, queue admission, startup recovery,
+returned publication and periodic settlement wait with the named cause. Successful
+full validation and completion of the original deferred cutover/preset writers
+enable that surface; those writers keep their ordinary finite budgets and run
+off the event loop. Existing cutover/admission prerequisites
+still apply. Invalid/corrupt data enters the original per-org hold with the
+original closed reason. Any exhausted allowance stays degraded with
+`coding_startup_validation_exhausted`, without automatic retry or a pass.
+
+The diagnostic action `workflow_startup_validation` uses the established daemon
+operation shape (`task_id=''`, `agent='daemon'`) and records the org, outcome,
+named reason, 60-second budget and elapsed validation time. Logs also expose the
+named cause, including audit unavailability. Shutdown/detach retains the original
+runner until its worker and private connection have closed. The runtime-copy
+harness records which orgs started degraded and their validation durations on
+both boots; its synthetic tasks omit attributes the smoke org does not define.
 `bash scripts/test-daemon-startup-timing.sh --no-upgrade` drives the actual build
 on private bare, legacy and current orgs, observing unchanged workflow schema/rows
 and no upgrade artifacts without starting listeners, workers or providers. P11

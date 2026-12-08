@@ -63,6 +63,9 @@ def recover_owned_task(db: Any, queue: Any, slug: str, task_id: str, *, orchestr
     ownership = classify_task(db, task_id, org_slug=slug)
     if ownership.kind == "legacy":
         return False
+    from runtime.daemon.coding_startup_validation import reason
+    if reason(db) and (ownership.kind in SEQUENTIAL_HELD_KINDS or ownership.kind.startswith('coding_')):
+        return True  # Retain the original owner; never fall through to ordinary recovery.
     if ownership.kind == 'seq_visit':
         service = getattr(db, '_workflow_sequential_dispatch', None)
         if service is not None:
@@ -81,6 +84,9 @@ def rediscover_returned(sequential: Any, *, queue: Any = None) -> None:
     """Replay committed sequential caller notifications outside startup scans."""
     if not isinstance(sequential, SequentialDispatcher):
         raise ValueError('sequential_return_owner_required')
+    from runtime.daemon.coding_startup_validation import reason
+    if reason(sequential.org.db):
+        return
     from runtime.workflows.sequential_return import notify_returned, returned_run_ids
     for run_id in returned_run_ids(sequential):
         notify_returned(sequential, run_id, queue=queue)

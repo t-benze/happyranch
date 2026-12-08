@@ -147,6 +147,12 @@ async def _lifespan(app: FastAPI):
         # ensure_workers_started so a rapid terminal thread-dispatched task can
         # enqueue its TASK_FOLLOWUP via asyncio.run_coroutine_threadsafe.
         _main_loop = asyncio.get_running_loop()
+        coding_validation_tasks = set()
+        for org in state.orgs_snapshot().values():
+            validation = getattr(org.db, '_coding_startup_validation', None)
+            if validation is not None:
+                validation.start(state, org)
+                coding_validation_tasks.add(validation.task)
         from runtime.daemon.__main__ import discover_completed_workflow_handoffs
         with _startup_span('startup_workflow_handoffs'):
             await discover_completed_workflow_handoffs(state)
@@ -441,6 +447,7 @@ async def _lifespan(app: FastAPI):
             + [thread_breaker_scheduler_task, dream_scheduler_task,
                work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task, job_recovery_task]
         )
+        runner_tasks.update(coding_validation_tasks)
         for org in state.orgs_snapshot().values():
             runner_tasks.update(org._runner_tasks)
         for task in runner_tasks:
