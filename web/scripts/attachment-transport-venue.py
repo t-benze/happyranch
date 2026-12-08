@@ -1,6 +1,8 @@
 """Disposable daemon with synthetic thread attachments for attachment-transport-browser-cases.mjs.
 
 Usage (worktree root): python web/scripts/attachment-transport-venue.py SCRATCH DIST [MEDIA_DIR] [--shipping]
+  Add --run-group shipping|main|memory|slow --browser chrome|firefox --out DIR --tmp PROFILE
+  to run one group in this fresh venue and stop its daemon when the browser exits.
 
 SCRATCH must not exist yet. Starts the ordinary daemon on a private loopback
 port with its own home and runtime, writes fully materialized fixtures (never
@@ -10,6 +12,7 @@ then waits for the daemon. MEDIA_DIR may hold extra clips (*.mp4, *.webm, *.mp3)
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -50,10 +53,27 @@ def digest(path: pathlib.Path) -> str:
 
 
 def main() -> int:
-    args = [arg for arg in sys.argv[1:] if arg != "--shipping"]
-    shipping = "--shipping" in sys.argv[1:]
-    scratch, dist = pathlib.Path(args[0]).resolve(), pathlib.Path(args[1]).resolve()
-    media = pathlib.Path(args[2]).resolve() if len(args) > 2 else None
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scratch", type=pathlib.Path)
+    parser.add_argument("dist", type=pathlib.Path)
+    parser.add_argument("media", type=pathlib.Path, nargs="?")
+    parser.add_argument("--shipping", action="store_true")
+    parser.add_argument("--run-group", choices=("shipping", "main", "memory", "slow"))
+    parser.add_argument("--browser", choices=("chrome", "firefox"))
+    parser.add_argument("--out", type=pathlib.Path)
+    parser.add_argument("--tmp", type=pathlib.Path)
+    parser.add_argument("--cases")
+    args = parser.parse_args()
+    if args.run_group:
+        if not all((args.browser, args.out, args.tmp)):
+            parser.error("--run-group requires --browser, --out and --tmp")
+        if args.shipping and args.run_group != "shipping":
+            parser.error("transport groups require a fresh venue without --shipping")
+    elif any((args.browser, args.out, args.tmp, args.cases)):
+        parser.error("browser arguments require --run-group")
+    shipping = args.shipping or args.run_group == "shipping"
+    scratch, dist = args.scratch.resolve(), args.dist.resolve()
+    media = args.media.resolve() if args.media else None
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
     home.mkdir(mode=0o700)
@@ -159,8 +179,17 @@ def main() -> int:
                 raise SystemExit("shipping storage census not ready within 90s; see daemon.log")
         (scratch / "venue.json").write_text(json.dumps({
             "daemon": base.removesuffix("/api/v1"), "pid": daemon.pid, "org": ORG, "thread": THREAD,
-            "db": str(db), "files": files, "shipping": shipping, "shipping_inventory": inventory}, indent=1))
+            "db": str(db), "files": files, "shipping": shipping, "shipping_inventory": inventory,
+            "run_group": args.run_group}, indent=1))
         print("venue ready", flush=True)
+        if args.run_group:
+            command = ["node", str(pathlib.Path(__file__).with_name("attachment-transport-browser-cases.mjs")),
+                       "--venue", str(scratch / "venue.json"), "--browser", args.browser,
+                       "--out", str(args.out.resolve()), "--tmp", str(args.tmp.resolve()),
+                       "--group", args.run_group]
+            if args.cases:
+                command.extend(("--cases", args.cases))
+            return subprocess.call(command)
         return daemon.wait()
     finally:
         if daemon.poll() is None:

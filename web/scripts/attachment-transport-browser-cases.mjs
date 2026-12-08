@@ -41,6 +41,8 @@ const mutation = arg('mutate');
 const smoke = argv.includes('--smoke');
 const shippingGroup = arg('group', 'main') === 'shipping';
 if (shippingGroup && !venue.shipping) throw new Error('shipping needs a fresh venue started with --shipping (isolated synthetic config only)');
+if (!shippingGroup && venue.shipping) throw new Error('main/memory/slow need their own fresh venue without --shipping');
+if (venue.run_group && venue.run_group !== arg('group', 'main')) throw new Error('this fresh venue belongs to another group');
 if (mutation?.startsWith('shipping:') && (!shippingGroup || mutation !== 'shipping:hide-warning')) throw new Error('shipping:hide-warning is the shipping warning negative control');
 if (smoke && (arg('cases') || arg('group', 'main') !== 'main' || mutation)) throw new Error('--smoke runs only the unmutated main download_names case');
 const { build } = await import(join(WEB, 'node_modules/esbuild/lib/main.js'));

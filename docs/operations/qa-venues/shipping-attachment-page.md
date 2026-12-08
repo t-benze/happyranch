@@ -28,9 +28,13 @@ over the limit. This is a tiny-file UI fixture policy, not a production sizing
 recommendation. The daemon still has a new private HOME/runtime and ephemeral
 loopback port. No live config, runtime copy, enablement, deploy or restart is
 involved. Omitting `--shipping` preserves the existing off-by-default venue.
-The browser runner refuses `--group shipping` without this venue marker.
+The browser runner refuses `--group shipping` without this venue marker and
+refuses `main`, `memory` or `slow` in any shipping-enabled venue.
 
-Use a new SCRATCH and browser `--tmp` for every campaign; never reuse profiles.
+Use a new SCRATCH and browser `--tmp` for **every browser/group invocation**;
+never reuse profiles or a daemon/runtime between groups or browsers. Shipping
+gets its own venue. Each `main`, `memory` and `slow` venue has uploads off and
+has never run shipping. Fresh profiles alone do not isolate daemon state.
 The shipping venue waits up to 90 s for a completed scheduled storage census
 whose timestamp follows fixture seeding, recording it in `venue.json`. This
 avoids a legitimate `usage_unavailable` Begin refusal against the boot-time
@@ -82,9 +86,9 @@ dialog warning is counted inside the dialog, excluding the inert reply page.
 
 The bind cases wait 65 s after cancellation for the existing service census
 refresh before the next admission. No retry budget or product deadline is
-changed. Reload cases run last: they intentionally leave two Ready IDs per
-browser in this disposable runtime, below the existing five-live actor bound
-across the two browser runs. The venue teardown retires the synthetic runtime;
+changed. Reload cases run last: they intentionally leave two Ready IDs in this
+browser's disposable runtime, below the existing five-live actor bound.
+The venue teardown retires the synthetic runtime;
 no cancellation/cleanup claim is inferred from a tab closing.
 
 ## Commands and ownership
@@ -104,40 +108,51 @@ uv sync --frozen
 python3 scripts/qa/make-attachment-media-fixtures.py "$TMPDIR/shipping-media" --tools-dir "$TMPDIR/shipping-media-tools"
 ```
 
-The job's finite supervisor starts the following as its own process group,
-waits at most 150 s for `venue.json`, runs the browser commands, then sends INT
-only to that still-owned group in `finally` and waits at most 45 s for shutdown:
+The one-group launcher creates SCRATCH exclusively, seeds a fresh daemon/runtime,
+runs the unchanged browser runner with `--group`, propagates its exit code, and
+stops that daemon in `finally`. `--run-group shipping` selects the synthetic
+shipping configuration automatically; every other group keeps uploads off.
+The manifest records `run_group`, and the browser runner rejects a different
+group. The job's finite supervisor owns the launcher's process group and a
+bounded overall deadline. On interruption it sends INT only to that still-owned
+group and waits at most 45 s; never use live runtime PID files.
 
 ```bash
-.venv/bin/python web/scripts/attachment-transport-venue.py "$TMPDIR/shipping-venue" "$TMPDIR/shipping-dist" "$TMPDIR/shipping-media" --shipping
+.venv/bin/python web/scripts/attachment-transport-venue.py "$TMPDIR/chrome-r1-shipping-venue" "$TMPDIR/shipping-dist" "$TMPDIR/shipping-media" --run-group shipping --browser chrome --out /absolute/output/TASK-ID/chrome-r1-shipping --tmp "$TMPDIR/chrome-r1-shipping-profile"
+.venv/bin/python web/scripts/attachment-transport-venue.py "$TMPDIR/chrome-r1-main-venue" "$TMPDIR/shipping-dist" "$TMPDIR/shipping-media" --run-group main --browser chrome --out /absolute/output/TASK-ID/chrome-r1-main --tmp "$TMPDIR/chrome-r1-main-profile"
 ```
 
-With that owned venue running, run each browser (`chrome`, then `firefox`):
+For each browser (`chrome`, then `firefox`), run three repetitions of this
+shipping / main pair with distinct `r1`, `r2`, `r3` venue/profile/output paths,
+then `memory` once and `slow` once, each in another fresh venue. There are 16
+independent venues in total. The launcher also forwards `--cases` with
+comma-separated names for an explicitly bounded comparison, not full acceptance.
+Keep all case bodies/assertions, media fixtures, 120 s main / 900 s other
+per-case bounds and cleanup behavior unchanged. Allow a finite campaign deadline
+covering both slow groups (about 8 minutes each). Retain every nonzero result;
+never retry a failed main cell until it passes or label a timeout as NOT RUN.
+On a main failure, retain its per-case detail and, when the job's bounded plan
+allows, run the same named case once against the recorded integration base in
+another fresh main-only venue. A base failure is pre-existing evidence; a base
+pass leaves an open regression. Do not substitute that comparison for a required
+candidate cell. F01/F02 remain UNPROVEN/intermittent until evidence establishes
+otherwise; isolation is not a causal diagnosis or a product fix.
 
-```bash
-node web/scripts/attachment-transport-browser-cases.mjs --venue "$TMPDIR/shipping-venue/venue.json" --browser chrome --out /absolute/output/TASK-ID/chrome-shipping --tmp "$TMPDIR/chrome-shipping-profile" --group shipping
-node web/scripts/attachment-transport-browser-cases.mjs --venue "$TMPDIR/shipping-venue/venue.json" --browser firefox --out /absolute/output/TASK-ID/firefox-shipping --tmp "$TMPDIR/firefox-shipping-profile" --group shipping
-```
-
-The same syntax supports `--cases` with comma-separated names. Run existing
-`main`, `memory`, `slow` separately, with fresh profile/output paths for each
-browser/group. All their cases/assertions remain intact. Keep their existing
-media fixtures, 120 s main / 900 s other per-case bounds and cleanup behavior.
-Allow a finite campaign deadline covering both slow groups (about 8 minutes
-each). Retain every nonzero result; continue independent cells, never skip a
-failing assertion or label a timeout as NOT RUN.
-
-Maker warning sensitivity uses the existing proxy mutation mechanism:
+Maker warning sensitivity uses the existing proxy mutation mechanism in its own
+fresh, supervised `--shipping` venue. Start a new venue for each browser and
+each negative/restored invocation; none is shared with acceptance groups:
 
 ```bash
 node web/scripts/attachment-transport-browser-cases.mjs --venue "$TMPDIR/shipping-venue/venue.json" --browser chrome --out /absolute/output/TASK-ID/chrome-warning-mutant --tmp "$TMPDIR/chrome-warning-mutant-profile" --group shipping --cases shipping_read_reply_en,shipping_read_new_en --mutate shipping:hide-warning
 ```
 
-Repeat with Firefox and distinct paths. This serves the unchanged real index
+Repeat with Firefox and distinct venue/profile/output paths. This serves the
+unchanged real index
 with a CSS rule hiding the warning, a realistic visibility regression. Both
 named assertions must fail **at the warning visibility assertion**, exit 1;
 launch/selector/import errors do not count. Restore by invoking without
-`--mutate` in a new profile; no source or DIST file was edited. Independent QA
+`--mutate` in a new venue and profile; no source or DIST file was edited.
+Independent QA
 uses the unmutated command. This proves warning sensitivity only, not the
 separate request/ID/send/reload assertions' mutation sensitivity.
 
