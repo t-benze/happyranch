@@ -4057,6 +4057,9 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                                     side_effect=ValueError('synthetic visit encoding failure')) if visit_fault else nullcontext()):
                                 if visit_producer:
                                     from runtime.orchestrator.executors import ExecutorResult
+                                    # Fix enqueue metadata width without replacing the original request.
+                                    stack.enter_context(patch('runtime.orchestrator.orchestrator.time',
+                                        SimpleNamespace(monotonic=lambda: 0.0)))
                                     original_run = supervisor.run
                                     def producer_run(request: Any, **kwargs: Any) -> Any:
                                         native.running = dataclasses.replace(native.running, request_id=request.logical_id)
