@@ -72,6 +72,7 @@ class GenericSettingsView(Closed):
 
 
 class TaskLink(Closed):
+    # Stored native identity: ordinary counters and legacy TASK-SEQ forms.
     task_id: str
     relationship: Literal['source', 'carrier', 'visit']
     visit_id: str | None = None

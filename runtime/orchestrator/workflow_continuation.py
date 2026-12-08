@@ -143,6 +143,9 @@ class WorkflowContinuation:
     async def callback_admission(self, task_id: str, decision: dict | None,
                                  *, status: str = 'completed') -> AsyncIterator[None]:
         """File-backed control discovery happens before the native write fence."""
+        if decision is not None and decision.get('action') in ('workflow_start', 'workflow_control', 'workflow_wait'):
+            from runtime.daemon.coding_startup_validation import require_ready
+            require_ready(self.db)
         from contextlib import nullcontext
         from runtime.workflows.sequential_refusals import observe_refusals
         control = decision is not None and decision.get('action') == 'workflow_control'
@@ -296,7 +299,11 @@ class WorkflowContinuation:
             headroom = read_cancellation_headroom(conn, expected_org_slug=self.org.slug,
                 metadata=selected.metadata, budget=budget)
             runs, visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
-            for capture, command, compiled in members:
+            # Existing members above already use their stored task IDs, including
+            # legacy forms. Project only fresh members with the same counters
+            # admit_batch_uncommitted will allocate under this native writer.
+            first_task_number = int(self.db.next_task_id()[5:])
+            for index, (capture, command, compiled) in enumerate(members):
                 run_id = _identity('run', self.org.slug, task.assigned_agent, task_id, command.operation_key)
                 # Every fresh member starts with the definition's entry assignment.
                 resolved = json.loads(capture.snapshot_bytes)
@@ -304,8 +311,8 @@ class WorkflowContinuation:
                 visit_id = _identity('visit', run_id, '1')
                 runs.append(dict(engine_version=2, state='running', id=run_id, source_task_id=task_id,
                     source_principal=task.assigned_agent, source_session_id=task.current_session_id,
-                    carrier_task_id='TASK-SEQ-' + _identity('carrier', run_id), active_visit_id=visit_id))
-                visits.append(dict(id=visit_id, task_id='TASK-SEQ-' + _identity('first-task', run_id),
+                    carrier_task_id=f'TASK-{first_task_number + 2 * index:03d}', active_visit_id=visit_id))
+                visits.append(dict(id=visit_id, task_id=f'TASK-{first_task_number + 2 * index + 1:03d}',
                     principal=principal, session_id=None))
             _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), budget)
 
@@ -496,6 +503,9 @@ class WorkflowContinuation:
 
     def rediscover(self, *, queue: Any = None, diagnostics: bool = True) -> None:
         """Retry committed publication in bounded, independently fair pages."""
+        from runtime.daemon.coding_startup_validation import reason
+        if reason(self.db):
+            return
         import logging
         from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
         selected = queue or getattr(self.org.orchestrator, '_queue', None)
@@ -610,6 +620,9 @@ class WorkflowContinuation:
         Other callers retain the refusal, so Pause cannot acknowledge release.
         False means a queue refused delivery (possibly an already pending item).
         """
+        from runtime.daemon.coding_startup_validation import reason
+        if reason(self.db):
+            return None
         from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
         from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
         from runtime.workflows.sequential_refusals import RolledBackRefusal, report

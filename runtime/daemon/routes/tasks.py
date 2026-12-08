@@ -1373,6 +1373,17 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
     from runtime.workflows.recovery import SEQUENTIAL_HELD_KINDS, classify_task
     ownership = classify_task(org.db, task_id, org_slug=getattr(org, "slug", None))
     workflow_draft = ownership.kind == "seq_visit"
+    if workflow_draft and 'waiting_on_job_ids' in body.model_fields_set:
+        forbidden = {'decision', 'verdict', 'local_ci', 'manager_self_evaluation'} & body.model_fields_set
+        if forbidden:
+            raise HTTPException(status_code=400, detail={'code': 'workflow_job_wait_has_node_result',
+                'fields': sorted(forbidden)})
+        from runtime.workflows.sequential_jobs import job_ids
+        try:
+            job_ids(body.waiting_on_job_ids)
+        except ValueError:
+            raise HTTPException(status_code=400, detail={'code': 'workflow_job_wait_ids_invalid'}) from None
+
     workflow_owner = org.workflow_sequential_dispatch if workflow_draft else None
     if (ownership.kind in SEQUENTIAL_HELD_KINDS - {"seq_visit", "seq_source_waiting"}
             or ownership.kind not in {"legacy", "seq_visit", "seq_source_waiting", "seq_source_wait_set"}):
@@ -1645,6 +1656,18 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
     if ownership.kind == 'seq_source_waiting':
         raise HTTPException(status_code=409, detail={'code': 'sequential_start_operation_conflict'})
     if expected != body.session_id:
+        if workflow_draft:
+            try:
+                valid = org.workflow_sequential_dispatch.callback_replay(task_id=task_id, agent=body.agent,
+                    session_id=body.session_id, payload=dict(output_summary=body.output_summary,
+                        confidence_score=body.confidence, status=body.status, risks_flagged=body.risks_flagged,
+                        output_dir=body.output_dir, decision_json=_json.dumps(decision_payload) if decision_payload is not None else None,
+                        waiting_on_job_ids=sorted(set(body.waiting_on_job_ids)) if body.waiting_on_job_ids else None,
+                        verdict=body.verdict, local_ci_json=_json.dumps(body.local_ci) if body.local_ci is not None else None))
+            except (ValueError, sqlite3.Error):
+                valid = False
+            if valid:
+                return {'ok': True}
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "session_mismatch", "active": expected, "got": body.session_id},
@@ -2622,13 +2645,12 @@ async def revisit_from_notification(
                     "founder" if selection_changes is not None else predecessor.override_source,
                 )
                 await admit_async(org.root, founder_note, predecessor.brief, selection.get('model_override'))
-                new_id = org.db.next_task_id()
                 # Track family tasks closed during the db lock so tail handling
                 # (parent-wake, thread-followup) can be applied after release.
                 family_closed: list[str] = []
                 try:
-                    org.db.insert_revisit_task(TaskRecord(
-                        id=new_id,
+                    new_task = org.db.insert_revisit_task(lambda: TaskRecord(
+                        id=org.db.next_task_id(),
                         brief=predecessor.brief,
                         team=predecessor.team,
                         assigned_agent=predecessor.assigned_agent,
@@ -2645,6 +2667,7 @@ async def revisit_from_notification(
                         "existing_successor_task_id": exc.task_id,
                         "existing_successor_status": exc.status,
                     }) from exc
+                new_id = new_task.id
                 audit = AuditLogger(org.db)
                 audit.log_revisit_of(
                     task_id=new_id,
@@ -3019,7 +3042,10 @@ async def cancel_task(
         # Phase 4: kill persistent jobs owned by any cancelled task. Fire-and-
         # forget so the route response isn't blocked on the 5s SIGTERM grace.
         for tid in to_cancel:
-            _kill_jobs_for_terminating_task(org.orchestrator, tid)
+            # Sequential original owners drain their captured registrations and
+            # pending admissions; the ordinary row-only backstop is inapplicable.
+            if mixed_owners is None or tid not in set(cancellation.get('sequential_tasks', ())):
+                _kill_jobs_for_terminating_task(org.orchestrator, tid)
 
         if org.orchestrator is not None:
             from runtime.orchestrator.run_step import (

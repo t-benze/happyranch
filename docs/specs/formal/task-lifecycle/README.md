@@ -361,6 +361,34 @@ check is disabled deliberately, while temporal properties remain checked.
 
 ## Run TLC
 
+`ProducerRecovery.tla` / `producer-recovery.cfg` model the #2087 startup recovery
+owner: one complete validation precedes the lock-held per-source decisions;
+invalid history changes no source; all preserved occurrences remain owned.
+The original worker must finish before its caller retires or readiness opens,
+including when cancellation arrives during validation or updates. The finite
+three-source abstraction checks one scan, exact recovery, invalid-data retention,
+joined retirement and ordered readiness for both valid and invalid histories.
+It abstracts strict JSON/append validation, SQLite locking, GIL scheduling and
+real-time loop gaps; standalone regressions and private restart-copy QA cover
+those boundaries. Use the pinned command below with module `ProducerRecovery`,
+config `producer-recovery.cfg` and a fresh task-scratch metadir.
+Author check (TLC2.19 / Java21.0.13.1): exit 0, 48 generated / 30 distinct
+states, depth 9; all six invariants passed. This is finite model evidence.
+
+`CodingStartup.tla` / `coding-startup.cfg` model the #2079 startup consequence:
+the original five-second attempt either validates, refuses, or degrades only on
+its attributed deadline interrupt. The degraded org keeps ordinary services;
+coding/sequential readiness requires a complete successful background validation
+and the original deferred startup writers. Invalid data holds the org; exhausted
+background work stays degraded with an event and cannot retry itself. `elapsed`
+abstracts the separate 60-second budget. The model checks no uncertified ready
+state, invalid-data holding, visible exhaustion and bounded single-attempt work.
+It abstracts SQLite/GIL/I/O, exact audit persistence, cancellation and native
+writer implementation; the focused tests and private copy measure those parts.
+Use the pinned command below with module `CodingStartup`, config
+`coding-startup.cfg` and a fresh task-scratch metadir. Model checking is review
+evidence, never a CI gate.
+
 Use the existing `/usr/bin/java`; keep the jar and all TLC state directories
 outside the repo. The author used the pinned official
 [TLA+ tools v1.7.4 release](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4)
@@ -414,6 +442,19 @@ Both used one worker, fingerprint 0, seed 1 and task-scratch state directories.
 Small logs: `dev_agent/output/TASK-19067/tlc-{current,unsafe}.log`.
 
 ## Startup publication interval
+
+TASK-21010 extends this model with separate native publication and sampling
+retirement. `Wire` submits original discovery, `Published` retires it before
+`Serve`, and `Stop` preserves active work until its same worker completes.
+`Close` requires both publication and sampling retired (`NativeRetirement`).
+`Sample` is a single serialized sampler; no parallel writer is admitted.
+Cancellation permits no new serving or sampling; retained notifications may
+still publish before the native join returns. Discovery liveness is conditional
+on not stopping. Pinned TLC 2.19 / Java 21.0.13.1 explores 150 generated /
+80 distinct states (exit 0); removing the native-retirement close guards yields
+`NativeRetirement` violation (exit 12), then exact restoration passes. Logs:
+`dev_agent/output/TASK-21010/offloop-model*.log`. The model does not prove OS scheduling or Python/SQLite
+responsiveness; the focused heartbeat tests and private-copy run own those.
 
 `StartupPublication.tla` and `startup-publication.cfg` model pre-worker closed
 visit settlement, publication after wiring, and an initial normal reaper interval.

@@ -131,11 +131,11 @@ class RuntimeHealthMonitor:
         detail = mask_text(str(episode.details))[:1024]
         if action == 'cleared':
             logger.info('Runtime health cleared episode=%s duration=%.3fs details=%s',
-                        key, now - episode.since, detail)
+                        mask_text(key)[:1024], now - episode.since, detail)
         else:
             stack = self._loop_stack() if key == 'loop_freeze' else ''
             logger.warning('Runtime health WARNING episode=%s duration=%.3fs details=%s%s',
-                           key, now - episode.since, detail, stack)
+                           mask_text(key)[:1024], now - episode.since, detail, stack)
 
     def _loop_stack(self) -> str:
         frame = sys._current_frames().get(self._loop_thread)
@@ -160,13 +160,28 @@ class RuntimeHealthMonitor:
                      ADMISSION_SECONDS, now)
         if facts is not None:
             blocks = facts['blocks']
+            overflow = dict(facts.get('scope_overflow', {}))
+            with self._mutex:
+                tracked = {key for key in self._episodes if '_admission:' in key and not key.endswith(':overflow')}
             for key, details in blocks.items():
+                if key not in tracked and len(tracked) >= MAX_NOTICES:
+                    kind = key.split('_admission:', 1)[0]
+                    overflow[kind] = overflow.get(kind, 0) + 1
+                    continue
+                tracked.add(key)
                 self._update(key, details, ADMISSION_SECONDS, now)
+            for kind, count in overflow.items():
+                if count:
+                    self._update(kind + '_admission:overflow', {'kind': kind,
+                        'cause': 'scope_details_truncated', 'omitted_count': count}, ADMISSION_SECONDS, now)
             with self._mutex:
                 previous = tuple(self._episodes)
             for key in previous:
-                if key.startswith(('host_admission:', 'org_admission:')) and key not in blocks:
-                    self._update(key, None, 0, now)
+                if key.startswith(('host_admission:', 'org_admission:', 'agent_admission:', 'session_admission:')) and key not in blocks:
+                    # A capped list cannot positively observe an omitted scope's clearance.
+                    kind = key.split('_admission:', 1)[0]
+                    if not overflow.get(kind, 0):
+                        self._update(key, None, 0, now)
         if self._boot_complete:
             return
         serving = self._serving_at

@@ -84,6 +84,8 @@ def _selection(conn: sqlite3.Connection, *, org_slug: str, command: StartCommand
 
 def _require_runtime(org: Any) -> None:
     """Actual native engine attachments, independent of release/settings/marker."""
+    from runtime.daemon.coding_startup_validation import require_ready
+    require_ready(org.db)
     orch = org.orchestrator
     dispatcher = getattr(org, 'workflow_sequential_dispatch', None)
     _check(dispatcher is not None and getattr(dispatcher, 'org', None) is org
@@ -107,6 +109,8 @@ def _fresh_start(org: Any, command: StartCommand) -> CompiledDefinition | None:
 
 def precheck_start(org: Any, workflow: dict, *, source_task_id: str) -> None:
     """Fresh release/native or disposable observation, then coherent pin scope."""
+    from runtime.daemon.coding_startup_validation import require_ready
+    require_ready(org.db)
     budget = _ReadBudget()
     command = _parse(_bytes(workflow), parse_start, budget)
     release = _fresh_start(org, command)
@@ -341,10 +345,11 @@ def start_in_writer(conn: sqlite3.Connection, *, org: Any, claim: RetryClaim, de
         run_id = _identity('run', org.slug, claim.assigned_agent, command.operation_key)
         bound = _bound_agents(compiled, command, capture)
         node = next(n for n in compiled.definition.nodes if n.id == compiled.definition.entry_node)
-        carrier = TaskRecord(id='TASK-SEQ-' + hashlib.sha256(_bytes([run_id, 'carrier'])).hexdigest(),
+        first_task_number = int(org.db.next_task_id()[5:])
+        carrier = TaskRecord(id=f'TASK-{first_task_number:03d}',
             parent_task_id=claim.task_id, assigned_agent=claim.assigned_agent, team=claim.team,
             task_type='subtask', brief='Sequential structural carrier; no host execution.')
-        visit = TaskRecord(id='TASK-SEQ-' + hashlib.sha256(_bytes([run_id, 'visit', 1])).hexdigest(),
+        visit = TaskRecord(id=f'TASK-{first_task_number + 1:03d}',
             parent_task_id=carrier.id, assigned_agent=bound[node.role]['name'], team=bound[node.role]['team'],
             task_type='subtask', brief='Sequential node ' + node.id + '; follow only the bound node brief and domain supplement.')
         _source(conn, org, claim, invocation, capture, revise_limit, budget)
@@ -620,6 +625,8 @@ def prepare_generic_start(org: Any, *, start: bytes, source: Any) -> Any:
     admission writer. The existing authority/profile capture fences those
     declarations at the final SQL check. Replay keeps its original snapshot.
     """
+    from runtime.daemon.coding_startup_validation import require_ready
+    require_ready(org.db)
     from runtime.workflows.sequential_assignments import (
         AssignmentCapture, assignment_bytes, parse_assignment_start, resolve_assignments,
     )
@@ -791,6 +798,10 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
         prepared, total = [], dict(max_visits=0, max_events=0, max_recoveries=0)
         if isinstance(remaining, tuple):
             _check(len(remaining) == len(captures), 'workflow_seq_batch_allowance_unavailable')
+        # The batch is prepared before its rows are inserted. Reserve distinct
+        # prospective numbers under this same SQLite writer, then commit all
+        # task/visit/run/outbox rows together. No other writer can advance MAX.
+        first_task_number = int(db.next_task_id()[5:])
         for command_value, capture in zip(value['workflows'], captures, strict=True):
             raw = _bytes(command_value)
             command = _parse(raw, parse_assignment_start, budget)
@@ -801,10 +812,11 @@ def admit_batch_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str,
             resolved = _decode(capture.snapshot_bytes, budget)
             entry = next(node for node in resolved['nodes'] if node['node'] == compiled.definition.entry_node)
             run_id = _identity('run', org_slug, source.assigned_agent, source.task_id, command.operation_key)
-            carrier = TaskRecord(id='TASK-SEQ-' + _identity('carrier', run_id), parent_task_id=source.task_id,
+            task_number = first_task_number + 2 * len(prepared)
+            carrier = TaskRecord(id=f'TASK-{task_number:03d}', parent_task_id=source.task_id,
                 assigned_agent=source.assigned_agent, team=source.team, task_type='subtask',
                 brief='Sequential structural carrier; no host execution.')
-            visit = TaskRecord(id='TASK-SEQ-' + _identity('first-task', run_id), parent_task_id=carrier.id,
+            visit = TaskRecord(id=f'TASK-{task_number + 1:03d}', parent_task_id=carrier.id,
                 assigned_agent=entry['principal'], team=source.team, task_type='subtask', brief='Follow the bound generic node brief.')
             prepared.append(_prepare_generic_admission(conn, db, org_slug=org_slug, compiled=compiled,
                 settings_row=setting, start=raw, source=source, carrier_task=carrier, visit_task=visit,

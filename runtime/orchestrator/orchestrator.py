@@ -749,11 +749,9 @@ class Orchestrator:
         definition = load_agent(self._paths, owner)
         if definition is None or definition.team != team or definition.role != "manager":
             raise ValueError("unknown_owner")
-        task_id = self._db.next_task_id()
-        task = TaskRecord(id=task_id, brief=brief, team=team)
-        self._db.insert_task(task)
-        logger.info("Created task %s: %s", task_id, brief)
-        return task_id
+        task = self._db.insert_task(lambda: TaskRecord(id=self._db.next_task_id(), brief=brief, team=team))
+        logger.info("Created task %s: %s", task.id, brief)
+        return task.id
 
     def run_step(self, task_id: str, metadata: dict | None = None) -> None:
         """Advance a task one agent-subprocess worth.

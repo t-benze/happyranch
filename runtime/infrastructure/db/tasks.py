@@ -933,17 +933,18 @@ class TasksMixin:
 
     @_task_move_admission
     @_synchronized
-    def insert_revisit_task(self, task: TaskRecord) -> None:
+    def insert_revisit_task(self, task: TaskRecord | Callable[[], TaskRecord]) -> TaskRecord:
         """Admit one founder root revisit in the same write transaction as its insert.
 
         UNION deduplicates even corrupt cycles; both recursive edges use the
         existing idx_tasks_revisit_of. Terminal intermediates remain traversable.
         The connection lock also excludes in-process orchestrator writers.
         """
-        if task.parent_task_id is not None or task.revisit_of_task_id is None:
-            raise ValueError("founder revisit requires a root with a predecessor")
         self._conn.execute("BEGIN IMMEDIATE")
         try:
+            task = task() if callable(task) else task
+            if task.parent_task_id is not None or task.revisit_of_task_id is None:
+                raise ValueError("founder revisit requires a root with a predecessor")
             live = self._conn.execute(
                 """WITH RECURSIVE successors(id) AS (
                        SELECT id FROM tasks WHERE revisit_of_task_id = ?
@@ -960,19 +961,22 @@ class TasksMixin:
                 raise RevisitSuccessorLive(live["id"], live["status"])
             self._insert_task_uncommitted(task)
             self._conn.commit()
+            return task
         except BaseException:
             self._conn.rollback()
             raise
 
     @_task_move_admission
     @_synchronized
-    def insert_task(self, task: TaskRecord) -> None:
+    def insert_task(self, task: TaskRecord | Callable[[], TaskRecord]) -> TaskRecord:
         began = not self._conn.in_transaction
         if began:
             self._conn.execute("BEGIN IMMEDIATE")
         try:
+            task = task() if callable(task) else task
             self._insert_task_uncommitted(task)
             self._conn.commit()
+            return task
         except BaseException:
             if began:
                 self._conn.rollback()
@@ -3791,6 +3795,9 @@ class TasksMixin:
 
     @_synchronized
     def next_task_id(self) -> str:
+        # Allocation is a projection, not a reservation. Production callers
+        # allocate and insert under the same lock + BEGIN IMMEDIATE writer;
+        # ordinary insert factories and workflow graph writers share this rule.
         # MAX(numeric_suffix) over TASK-NNN-shaped rows. Robust to gaps and
         # foreign-shape rows that a COUNT(*)-based allocator would mis-count
         # and then collide with on the next insert.

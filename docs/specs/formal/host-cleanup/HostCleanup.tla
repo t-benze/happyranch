@@ -8,6 +8,21 @@ BrokenDrain == TRUE
 CorrectDrain == FALSE
 TaskWithoutClosure == FALSE
 BrokenTaskClosure == TRUE
+\* #2034: bounded pages progress through all frozen task history.
+\* Overrides are confined to the companion factored lookup scenario.
+LookupIgnoreAmbiguity == FALSE
+LookupLongPending == FALSE
+LookupLifetimeCeiling == FALSE
+BrokenLookup == TRUE
+BoundedLaunchProof(candidates, rows, complete, matches, beforeCutoff, latest) ==
+    /\ (LookupIgnoreAmbiguity \/ (candidates = 1 /\ matches = 1))
+    /\ complete /\ (~LookupLifetimeCeiling \/ rows <= 128) /\ beforeCutoff /\ latest
+LookupResult(cutoffCaptured, candidates, rows, complete, matches, beforeCutoff, latest) ==
+    IF ~cutoffCaptured \/ (candidates = 1 /\ ~complete) THEN "pending"
+    ELSE IF BoundedLaunchProof(candidates, rows, complete, matches, beforeCutoff, latest)
+         THEN "proven" ELSE "refused"
+EvidenceRetry(quiescent, result) ==
+    IF quiescent /\ result = "pending" /\ ~LookupLongPending THEN 1 ELSE 60
 Records == {1, 2, 3}
 ThreadRecords == {1, 2}
 Cap == 5

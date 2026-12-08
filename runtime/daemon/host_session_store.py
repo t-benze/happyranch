@@ -285,6 +285,11 @@ def compose_host_sessions_block(state: "DaemonState", *, public: bool = False) -
         # Non-sensitive public surface: counts and aggregates yes; per-receipt
         # detail, survivor identities, and backend probe evidence (raw
         # exception text on a failed probe) no.
+        scope = block["residue"].get("scope_blocks")
+        if scope is not None:
+            # Public projection has fixed count keys only: no scope or cause identities.
+            block["residue"]["scope_blocks"] = {"by_kind": scope["by_kind"],
+                "unavailable": scope["unavailable"]}
         block["residue"].pop("survivors", None)
         block["receipts"].pop("recent", None)
         block['receipts'].pop('observed_at', None)
@@ -327,6 +332,7 @@ def _empty_admission_block() -> dict[str, Any]:
 
 def _empty_residue_block() -> dict[str, Any]:
     return {
+        "scope_blocks": {"by_kind": None, "details": [], "overflow": {}, "truncated": False, "unavailable": True},
         "admission_blocked": False,
         "block_reason": None,
         "survivors_count": 0,

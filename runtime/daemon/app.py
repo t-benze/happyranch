@@ -83,7 +83,7 @@ def ensure_workers_started(state: DaemonState) -> None:
     state.queue.start_workers(dispatcher, n=settings.queue_workers)
 
 
-def _attach_thread_queue_wiring(state: DaemonState, loop) -> None:
+async def _attach_thread_queue_wiring(state: DaemonState, loop) -> None:
     """Wire each org's ThreadQueue + the daemon main loop into its Orchestrator.
 
     Called after the event loop is running (inside the lifespan) so that
@@ -91,11 +91,21 @@ def _attach_thread_queue_wiring(state: DaemonState, loop) -> None:
     ``asyncio.run_coroutine_threadsafe`` when enqueuing task-followup
     invocations. Mirrors ``_attach_org_runtime_wiring``'s decoupled pattern.
     """
+    from runtime.infrastructure.async_work import joined_thread
+    from runtime.daemon.queue import _AttachmentNotificationQueue
+
     for org in state.orgs_snapshot().values():
-        org.orchestrator.attach_thread_queue(org.thread_queue, loop)
+        org.orchestrator.attach_thread_queue(org.thread_queue, loop, rediscover=False)
+        # Same original publisher as dynamic attachment. Only raw queue puts
+        # run on the loop; its history reads and lock waits run natively.
+        queue = _AttachmentNotificationQueue(state.queue, loop, org.thread_queue)
+        with org._runner_lifetime() as admitted:
+            if admitted:
+                await joined_thread(org.orchestrator._rediscover_returned, queue=queue)
+                await queue.join_puts()
 
 
-def _wire_then_start_workers(state: DaemonState, loop) -> None:
+async def _wire_then_start_workers(state: DaemonState, loop) -> None:
     """Wire ThreadQueue + main loop into each Orchestrator, then start workers.
 
     Ordering is critical: the thread queue and main loop MUST be wired before
@@ -104,12 +114,33 @@ def _wire_then_start_workers(state: DaemonState, loop) -> None:
     ``enqueue_unavailable`` and stranding any TASK_FOLLOWUP invocation as
     permanently pending.
 
-    This helper is the single atomic call used by both ``_lifespan`` (the
+    This helper is the single awaited pre-worker owner used by ``_lifespan`` (the
     production startup path) and the THR-109 regression test, so the same
     ordering is exercised and verified in both contexts.
     """
-    _attach_thread_queue_wiring(state, loop)
+    await _attach_thread_queue_wiring(state, loop)
     ensure_workers_started(state)
+
+
+async def _recover_startup_sources(state: DaemonState) -> None:
+    """Finish stale source recovery before starting source workers or serving."""
+    from runtime.daemon.dream_scheduler import recover_running_dreams
+    from runtime.infrastructure.async_work import joined_thread
+
+    orgs = tuple(state.orgs_snapshot().values())
+
+    def recover() -> None:
+        for org in orgs:
+            recover_running_dreams(org)
+        for org in orgs:
+            org.db.work_hours.recover_running()
+        for org in orgs:
+            for schedule_id, agent_name in org.db.schedules.recover_firing():
+                org.db.insert_audit_log(task_id=schedule_id, agent=agent_name,
+                    action="schedule_failed", payload={"reason": "daemon_restart"})
+
+    # Cancellation joins this same worker before startup can retire its DBs.
+    await joined_thread(recover)
 
 
 @asynccontextmanager
@@ -147,11 +178,17 @@ async def _lifespan(app: FastAPI):
         # ensure_workers_started so a rapid terminal thread-dispatched task can
         # enqueue its TASK_FOLLOWUP via asyncio.run_coroutine_threadsafe.
         _main_loop = asyncio.get_running_loop()
+        coding_validation_tasks = set()
+        for org in state.orgs_snapshot().values():
+            validation = getattr(org.db, '_coding_startup_validation', None)
+            if validation is not None:
+                validation.start(state, org)
+                coding_validation_tasks.add(validation.task)
         from runtime.daemon.__main__ import discover_completed_workflow_handoffs
         with _startup_span('startup_workflow_handoffs'):
             await discover_completed_workflow_handoffs(state)
         with _startup_span('startup_wiring_and_workers'):
-            _wire_then_start_workers(state, _main_loop)
+            await _wire_then_start_workers(state, _main_loop)
 
         # Recover any jobs left in 'running' state from a previous daemon process.
         _now_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -290,6 +327,9 @@ async def _lifespan(app: FastAPI):
             for org in state.orgs_snapshot().values():
                 await sweep_resolved_threads(org)
 
+        with _startup_span('startup_source_recovery'):
+            await _recover_startup_sources(state)
+
         from runtime.daemon.__main__ import _startup_clock, _startup_log
         _scheduler_started = _startup_clock()
         thread_worker_tasks = [
@@ -301,14 +341,8 @@ async def _lifespan(app: FastAPI):
             thread_breaker_scheduler_loop(state)
         )
 
-        from runtime.daemon.dream_scheduler import (
-            dream_scheduler_loop,
-            recover_running_dreams,
-        )
+        from runtime.daemon.dream_scheduler import dream_scheduler_loop
         from runtime.daemon.dream_queue import dream_worker_loop
-
-        for org in state.orgs_snapshot().values():
-            recover_running_dreams(org)
 
         dream_worker_tasks = [
             asyncio.create_task(dream_worker_loop(state, state.settings))
@@ -319,11 +353,6 @@ async def _lifespan(app: FastAPI):
         from runtime.daemon.work_hours_scheduler import work_hours_scheduler_loop
         from runtime.daemon.wake_queue import wake_worker_loop
 
-        # Startup recovery: a wake left `running` when the daemon died can never
-        # receive its spawn callback, so mark it failed (mirrors recover_running_dreams).
-        for org in state.orgs_snapshot().values():
-            org.db.work_hours.recover_running()
-
         wake_worker_tasks = [
             asyncio.create_task(wake_worker_loop(state, state.settings))
             for _ in range(1)
@@ -333,18 +362,6 @@ async def _lifespan(app: FastAPI):
         # ── Schedule fire wiring (THR-105 Phase 3) ──
         from runtime.daemon.schedule_scheduler import schedule_scheduler_loop
         from runtime.daemon.schedule_queue import schedule_worker_loop
-
-        # Startup recovery: a schedule left `firing` when the daemon died can never
-        # receive its spawn callback, so mark it failed (mirrors recover_running).
-        for org in state.orgs_snapshot().values():
-            recovered = org.db.schedules.recover_firing()
-            for schedule_id, agent_name in recovered:
-                org.db.insert_audit_log(
-                    task_id=schedule_id,
-                    agent=agent_name,
-                    action="schedule_failed",
-                    payload={"reason": "daemon_restart"},
-                )
 
         schedule_worker_tasks = [
             asyncio.create_task(schedule_worker_loop(state, state.settings))
@@ -410,6 +427,7 @@ async def _lifespan(app: FastAPI):
         # attachment before the first shutdown await. Native owners remain live
         # through worker completion, effects unwind and their final settlement.
         state._stop_runner_admission()
+        state._metrics_serving = False
         from runtime.daemon.jobs_runner import begin_job_shutdown
         begin_job_shutdown()
         await state._drain_attachments()
@@ -441,6 +459,9 @@ async def _lifespan(app: FastAPI):
             + [thread_breaker_scheduler_task, dream_scheduler_task,
                work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task, job_recovery_task]
         )
+        runner_tasks.update(coding_validation_tasks)
+        if state._metrics_startup_task is not None:
+            runner_tasks.add(state._metrics_startup_task)
         for org in state.orgs_snapshot().values():
             runner_tasks.update(org._runner_tasks)
         for task in runner_tasks:

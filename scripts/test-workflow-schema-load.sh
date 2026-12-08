@@ -75,6 +75,15 @@ def dormant_coding_fixture(database, *, expected_org_slug):
         validate_workflow_schema(conn, expected_org_slug=expected_org_slug)
 
 
+# Dispatch visit-job selections before any aggregate fixture or suite execution.
+VISIT_JOBS_CASES = ('V01', 'V02', 'V03', 'V04', 'V05', 'V06', 'V07', 'V08', 'V09', 'V10', 'V11', 'V12', 'V13a', 'V13b', 'V13c', 'V14', 'V15', 'V16a', 'V16b', 'V16c', 'V16d', 'V17', 'V18', 'V19', 'V20', 'V21', 'V21failure', 'V21failure-rotated', 'V21failure-cancel', 'V21failure-rotated-cancel', 'V22', 'V22dup', 'V22stop', 'V23', 'V24a', 'V24b', 'V24c', 'V25')
+visit_jobs_case = None
+if len(sys.argv) == 2 and sys.argv[1].startswith('--visit-jobs='):
+    visit_jobs_case = sys.argv[1].split('=', 1)[1]
+    if visit_jobs_case not in VISIT_JOBS_CASES:
+        raise SystemExit('unknown visit jobs case: ' + visit_jobs_case)
+    sys.argv[1:] = ['--assignments']
+
 # A focused phase selects the same retained corruption rows/assertions. The
 # default/full matrix remains all four phases; no case is skipped or weakened.
 EXPECTED_REGISTERED_DEFINITIONS = (
@@ -88,7 +97,7 @@ EXPECTED_REGISTERED_DEFINITIONS = (
      '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
      'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'),
 )
-DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy')
+DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy', 'task_ids', 'task_id_race', 'legacy_task_ids')
 draft_review_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
@@ -2301,15 +2310,15 @@ if sys.argv[1:] in ([], ['--assignments']):
                         role['principal'] = aliases.get(role['principal'], role['principal'])
                     setting = dict(conn.execute("SELECT * FROM workflow_seq_settings WHERE id='s3-settings'").fetchone())
                     claim = RetryClaim.from_task(source, result_row_id=result)
-                    def admit(value, *, task_suffix='', source_result_id=None):
+                    def admit(value, *, task_suffix='', source_result_id=None, task_ids=None):
                         admission_claim = claim if source_result_id is None else RetryClaim.from_task(source, result_row_id=source_result_id)
                         raw = assignment_bytes(value)
                         # Task IDs/principal are prospective inputs. The writer
                         # independently resolves/validates all roles and nodes.
                         chosen = next((item['principal'] for item in value.get('role_overrides', []) if item['role']=='developer'), 's3_author')
-                        carrier = TaskRecord(id='s3-carrier' + task_suffix, parent_task_id=source.id, assigned_agent=source.assigned_agent,
+                        carrier = TaskRecord(id=task_ids[0] if task_ids else 's3-carrier' + task_suffix, parent_task_id=source.id, assigned_agent=source.assigned_agent,
                             team=source.team, task_type='subtask', brief='Private inert carrier')
-                        visit = TaskRecord(id='s3-visit-task' + task_suffix, parent_task_id=carrier.id, assigned_agent=chosen,
+                        visit = TaskRecord(id=task_ids[1] if task_ids else 's3-visit-task' + task_suffix, parent_task_id=carrier.id, assigned_agent=chosen,
                             team='other' if chosen == 's3_other' else 'engineering', task_type='subtask', brief='Private inert entry',
                             model_override=source.model_override, reasoning_effort_override=source.reasoning_effort_override, override_source='manager')
                         from runtime.orchestrator import task_selection
@@ -2375,7 +2384,882 @@ if sys.argv[1:] in ([], ['--assignments']):
         assert fixture.db.get_task('s3-source') == fixture.source, 'S3 changed the source before S5'
         return resolved, fixture.db.get_task(ids.visit_task_id)
 
-    for case in (() if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case else ASSIGNMENT_CASES):
+    @contextmanager
+    def visit_job_fixture(*, document=False):
+        from threading import Event, Thread
+        from runtime.orchestrator.task_pause import _invocation
+        with s5fixture(document=document) as f:
+            s5release(f)
+            while not f.queue._queue.empty():
+                f.queue._queue.get_nowait()
+            f.dispatcher = f.org.workflow_sequential_dispatch
+            f.task_id = f.ids.visit_task_id
+            f.loop = asyncio.new_event_loop()
+            started = Event()
+            def serve():
+                asyncio.set_event_loop(f.loop)
+                started.set()
+                f.loop.run_forever()
+            thread = Thread(target=serve, daemon=True)
+            thread.start()
+            assert started.wait(2)
+            f.org.orchestrator._main_loop = f.loop
+            f.org.orchestrator._sessions = f.org.sessions
+            def call(coro):
+                return asyncio.run_coroutine_threadsafe(coro, f.loop).result(20)
+            f.call = call
+            try:
+                owner = f.dispatcher.queue_started(f.task_id)
+                f.owner = owner
+                f.invocation = owner['invocation']
+                assert f.invocation is not None
+                def publish():
+                    return f.org.sessions._set_active_locked(f.task_id, f.invocation.agent,
+                        f.invocation.session_id, org_slug=f.org.slug, recovery=False)
+                f.invocation.publish_binding = publish
+                assert f.invocation.commit()
+                f.token = _invocation.set(f.invocation)
+                f.sid, f.agent = f.invocation.session_id, f.invocation.agent
+                f.pause_root = f.db._task_pause_store.root_uncommitted(f.task_id)['id']
+                (f.root / 'workspaces' / f.agent).mkdir(parents=True, exist_ok=True)
+                yield f
+            finally:
+                if hasattr(f, 'token'):
+                    _invocation.reset(f.token)
+                # Keep the synthetic host alive until every real postcommit
+                # wake has released the org runner lease it actually acquired.
+                for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                    future.result(12)
+                f.loop.call_soon_threadsafe(f.loop.stop)
+                thread.join(2)
+                f.loop.close()
+
+    def visit_job_submit(f, **changes):
+        from unittest.mock import AsyncMock
+        from runtime.daemon.routes import jobs as route
+        value = dict(task_id=f.task_id, session_id=f.sid, title='Synthetic visit job', rationale='',
+            script='exit 0', interpreter='bash', persistent=True, max_runtime_seconds=10)
+        value.update(changes)
+        with patch.object(route, '_run_job_core', new=AsyncMock(return_value=dict(status='pending'))):
+            return f.call(route.submit_job(f.org.slug, route.SubmitBody(**value), f.org))
+
+    def visit_job_finish(f, jid, *, exit_code=0, reason=None):
+        from runtime.daemon.routes import jobs as route
+        from runtime.daemon import jobs_runner
+        async def native(**kwargs):
+            registration = kwargs['registration']
+            owner = registration.owner
+            if owner is not None:
+                owner.executor = 'bash'
+                owner.before_fifo()
+                owner.commit()
+                registration.attempt = jobs_runner._attempt_identity(owner)
+                owner.on_started()
+            registration.observed = True  # Synthetic native host's positive receipt.
+            return jobs_runner.JobRunResult(status='failed' if reason else 'completed', exit_code=exit_code,
+                duration_ms=1, stdout_head='synthetic native output', stderr_head='', stdout_bytes=23,
+                stderr_bytes=0, truncated_stdout=False, truncated_stderr=False, reason=reason)
+        async def finish():
+            result = await route._run_job_core(f.org, job_id=jid, cwd_override=None, timeout_override=None,
+                trigger='agent', trigger_actor=f.agent, submit_session_id=f.sid)
+            registration = jobs_runner._RUNNER_TASKS.get((f.db, jid))
+            if registration is not None:
+                await asyncio.shield(registration.task)
+            return result
+        with patch.object(route, '_spawn_job', native), patch.object(route, 'confirm_job_processes_empty', return_value=True):
+            return f.call(finish())
+
+    @contextmanager
+    def visit_job_controlled(f, jid, *, auto_start=True):
+        from threading import Event
+        from runtime.daemon import jobs_runner
+        from runtime.daemon.routes import jobs as route
+        entered = Event()
+        signalled = Event()
+        finish = asyncio.Event()
+        saved = {}
+        signals = []
+        async def native(**kwargs):
+            registration = kwargs['registration']
+            owner = registration.owner
+            if owner is not None:
+                owner.executor = 'bash'; owner.before_fifo(); owner.commit()
+                registration.attempt = jobs_runner._attempt_identity(owner)
+                owner.on_started()
+            process = SimpleNamespace(pid=99999991, returncode=None)
+            registration.process = process
+            registration.original_group_session = (process.pid, process.pid)
+            jobs_runner._INFLIGHT[registration.key] = registration
+            saved.update(registration=registration, process=process)
+            entered.set()
+            await finish.wait()
+            process.returncode = -15 if registration.cause is not None else 0
+            registration.observed = True
+            return jobs_runner.JobRunResult(status='failed' if registration.cause is not None else 'completed',
+                exit_code=process.returncode, duration_ms=1, stdout_head='', stderr_head='', stdout_bytes=0,
+                stderr_bytes=0, truncated_stdout=False, truncated_stderr=False,
+                reason=None if registration.cause is None else registration.cause.reason)
+        def signal_group(pid, sig):
+            assert pid == saved['process'].pid, 'foreign process signalled'
+            signals.append((pid, sig))
+            signalled.set()
+        async def start():
+            return await route._run_job_core(f.org, job_id=jid, cwd_override=None, timeout_override=None,
+                trigger='agent', trigger_actor=f.agent, submit_session_id=f.sid)
+        def empty(registration):
+            assert registration is saved['registration'] and registration.observed
+            assert saved['process'].returncode is not None
+            return True
+        with patch.object(route, '_spawn_job', native), patch.object(route, 'confirm_job_processes_empty', empty), \
+                patch('os.killpg', signal_group):
+            if auto_start:
+                f.call(start())
+                assert entered.wait(2), 'real registered job did not reach synthetic native host'
+            saved['signals'], saved['finish'], saved['entered'] = signals, finish, entered
+            saved['signalled'] = signalled
+            try:
+                yield saved
+            finally:
+                f.loop.call_soon_threadsafe(finish.set)
+                async def join():
+                    await asyncio.shield(saved['registration'].task)
+                if 'registration' in saved:
+                    f.call(join())
+                for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                    future.result(12)
+
+    def visit_job_report(f, ids, **changes):
+        from runtime.daemon.routes.tasks import CompletionBody, submit_completion
+        value = dict(session_id=f.sid, agent=f.agent, status='blocked', output_summary='Waiting for actual owned jobs',
+            confidence=0, waiting_on_job_ids=ids)
+        value.update(changes)
+        return f.call(submit_completion(f.task_id, CompletionBody(**value), f.org))
+
+    def visit_job_close(f, *, terminal_reason=None):
+        from runtime.platform.session_backend import CleanupStatus, TerminalReason, Receipt
+        from runtime.orchestrator.host_supervisor import AdmissionRequest, SessionOutcome
+        from runtime.orchestrator.task_pause import release_live, settle_live
+        from runtime.orchestrator.team_move import _task_tail
+        invocation = f.invocation
+        request = AdmissionRequest(org=f.org.slug, invocation_kind='task', logical_id=invocation.draft_request_key,
+            executor_profile='synthetic-native', enqueued_at=1.0, agent_id=f.agent, retry_attempt=0)
+        invocation.coding_request = request
+        invocation.coding_running = SimpleNamespace(token='synthetic-native-handle-' + f.sid,
+            request_id=request.logical_id, backend='linux-systemd-cgroup-v2')
+        terminal_reason = terminal_reason or TerminalReason.SUCCESS
+        receipt = Receipt(backend='linux-systemd-cgroup-v2', terminal_reason=terminal_reason.value,
+            cleanup_status=CleanupStatus.CLEAN, cleanup_duration_seconds=0, quiescent=True, wall_time_seconds=0)
+        outcome = SessionOutcome(request=request, attempt=0, receipt=receipt,
+            terminal_reason=terminal_reason, cleanup_error=None)
+        assert f.dispatcher.terminal_proof_first(invocation, outcome, expected_request=request)
+        invocation.host_terminal(outcome)
+        f.org.sessions.clear_if_active_session(f.task_id, f.agent, f.sid)
+        tail = []
+        token = _task_tail.set(tail)
+        try:
+            release_live(invocation)
+        finally:
+            _task_tail.reset(token)
+        assert tail == [(invocation, False)]
+        settle_live(invocation, cleanup=SimpleNamespace(kind='safe', processes=(), reason='synthetic positive original cleanup'))
+        f.dispatcher.queue_finished(f.task_id, f.owner)
+
+    def visit_job_queue(f):
+        from runtime.daemon.queue import TaskQueue
+        queue = TaskQueue()
+        queue.bind_loop(f.loop)
+        f.org.orchestrator._queue = queue
+        return queue
+
+    def visit_job_resume(f, *, fault=False):
+        from runtime.orchestrator.task_pause import _invocation
+        queue = f.org.orchestrator._queue
+        assert any(item[:2] == (f.org.slug, f.task_id) for item in queue._queue._queue), 'closed visit wait lost its continuation item'
+        item = f.call(queue._queue.get())
+        while item[0:2] != (f.org.slug, f.task_id):
+            item = f.call(queue._queue.get())
+        old_sid = f.sid
+        before = f.db.get_task(f.task_id).orchestration_step_count
+        owner = f.dispatcher.queue_started(f.task_id)
+        f.owner, f.invocation = owner, owner['invocation']
+        f.invocation.publish_binding = lambda: f.org.sessions._set_active_locked(f.task_id, f.agent,
+            f.invocation.session_id, org_slug=f.org.slug, recovery=False)
+        if fault:
+            f.conn.set_authorizer(lambda action, table, *args: sqlite3.SQLITE_DENY
+                if action == sqlite3.SQLITE_UPDATE and table == 'workflow_seq_visits' else sqlite3.SQLITE_OK)
+            try:
+                try: f.invocation.commit()
+                except sqlite3.DatabaseError: pass
+                else: raise AssertionError('binding fault failed to reach the real transaction')
+            finally:
+                f.conn.set_authorizer(None)
+            assert f.db.get_task(f.task_id).current_session_id == old_sid
+            assert f.db.get_task(f.task_id).orchestration_step_count == before
+            assert f.conn.execute('SELECT session_id FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone()[0] == old_sid
+            assert f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='workflow_sequential_job_wait_resumed'", (f.task_id,)).fetchone()[0] == 0
+        assert f.invocation.commit()
+        _invocation.reset(f.token)
+        f.token = _invocation.set(f.invocation)
+        f.sid = f.invocation.session_id
+        task = f.db.get_task(f.task_id)
+        assert f.sid != old_sid and task.current_session_id == f.sid
+        assert f.conn.execute('SELECT session_id FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone()[0] == f.sid
+        assert task.orchestration_step_count == before + 1 and task.block_kind is None
+
+    def visit_job_node(f, *, outcome='ready'):
+        import base64
+        from runtime.daemon.routes.tasks import CompletionBody, submit_completion
+        summary = json.dumps(dict(format='workflow-sequential-callback@2', outcome=outcome,
+            content_base64=base64.b64encode(b'{}').decode() if outcome == 'ready' else '',
+            findings=[] if outcome == 'ready' else ['Synthetic business hold']), sort_keys=True, separators=(',', ':'))
+        return f.call(submit_completion(f.task_id, CompletionBody(session_id=f.sid, agent=f.agent,
+            status='completed', confidence=80, output_summary=summary), f.org))
+
+    @contextmanager
+    def visit_job_authority_drift(f):
+        from runtime.orchestrator.teams import TeamsRegistry
+        agent_path = f.root / 'org/agents' / (f.agent + '.md')
+        teams_path = f.root / 'org/teams.yaml'
+        original_agent, original_teams = agent_path.read_bytes(), teams_path.read_bytes()
+        original_registry = f.org.teams
+        changed = original_teams.decode().replace('workers: [s3_author, s3_alt, s3_review]',
+            'workers: [s3_alt, s3_review]').replace('workers: [s3_other]', 'workers: [s3_other, s3_author]')
+        with f.org.workflow_authority.supported_change(publisher='private-visit-jobs'):
+            agent_path.write_text(render_agent_text(replace(f.agents[f.agent], team='other')))
+            teams_path.write_text(changed)
+            f.org.teams = f.org.orchestrator._teams = f.org.workflow_authority._teams = TeamsRegistry.from_bytes(changed.encode(), root=f.root)
+        try:
+            yield
+        finally:
+            with f.org.workflow_authority.supported_change(publisher='private-visit-jobs-restore'):
+                agent_path.write_bytes(original_agent)
+                teams_path.write_bytes(original_teams)
+                f.org.teams = f.org.orchestrator._teams = f.org.workflow_authority._teams = original_registry
+
+    def visit_job_case(case):
+        from fastapi import HTTPException
+        with visit_job_fixture(document=case == 'V02') as f:
+            before = tuple(f.conn.execute('SELECT cas,visit_count,event_count FROM workflow_seq_runs').fetchone())
+            if case in ('V01', 'V02'):
+                result = visit_job_submit(f)
+                record = f.db.get_job(result['id'])
+                assert record.task_id == f.task_id and record.agent_name == f.agent
+                assert record.status.value == 'pending'
+                assert tuple(f.conn.execute('SELECT cas,visit_count,event_count FROM workflow_seq_runs').fetchone()) == before
+                assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 0
+                audit = json.loads(f.conn.execute("SELECT payload FROM audit_log WHERE task_id=? AND action='job_submitted'", (f.task_id,)).fetchone()[0])
+                assert audit['visit_admission']['origin_session_id'] == f.sid
+            elif case in ('V03', 'V04', 'V05', 'V06', 'V07'):
+                from runtime.daemon.routes import jobs as route
+                original_task = f.db.get_task(f.task_id)
+                def refuses(status, code, **body):
+                    count = f.conn.execute('SELECT count(*) FROM jobs').fetchone()[0]
+                    try:
+                        visit_job_submit(f, **body)
+                    except HTTPException as exc:
+                        assert (exc.status_code, exc.detail['code']) == (status, code), (case, exc.status_code, exc.detail)
+                    else:
+                        raise AssertionError(case + ': invalid job allocated')
+                    assert f.conn.execute('SELECT count(*) FROM jobs').fetchone()[0] == count
+                if case == 'V03':
+                    refuses(404, 'unknown_task', task_id='missing-task', title='')
+                    refuses(409, 'session_mismatch', session_id='replaced-sid', title='')
+                    f.conn.execute("UPDATE tasks SET status='failed' WHERE id=?", (f.task_id,)); f.conn.commit()
+                    refuses(400, 'task_not_active', title='')
+                    f.conn.execute("UPDATE tasks SET status='in_progress' WHERE id=?", (f.task_id,)); f.conn.commit()
+                    original_preflight = route._preflight_launch
+                    def replace_after_preflight(**kwargs):
+                        result = original_preflight(**kwargs)
+                        f.org.sessions.set_active(f.task_id, f.agent, 'new-sid', org_slug=f.org.slug)
+                        return result
+                    with patch.object(route, '_preflight_launch', replace_after_preflight):
+                        refuses(409, 'session_mismatch')
+                elif case == 'V04':
+                    f.org.sessions.register_recovery_session(f.task_id, f.agent, f.sid, org_slug=f.org.slug)
+                    refuses(403, 'recovery_purpose_forbidden', title='')
+                    f.org.sessions.set_active(f.task_id, f.agent, f.sid, org_slug=f.org.slug)
+                    original_preflight = route._preflight_launch
+                    def change_purpose(**kwargs):
+                        result = original_preflight(**kwargs)
+                        f.org.sessions.register_recovery_session(f.task_id, f.agent, f.sid, org_slug=f.org.slug)
+                        return result
+                    with patch.object(route, '_preflight_launch', change_purpose):
+                        refuses(403, 'recovery_purpose_forbidden')
+                elif case == 'V05':
+                    for key in (f.source.id, f.ids.carrier_task_id, f.task_id):
+                        f.conn.execute('UPDATE tasks SET cancelled_at=? WHERE id=?', ('2026-12-08T00:00:00+00:00', key)); f.conn.commit()
+                        refuses(403, 'workflow_document_only')
+                        f.conn.execute('UPDATE tasks SET cancelled_at=NULL WHERE id=?', (key,)); f.conn.commit()
+                    f.conn.execute("UPDATE workflow_seq_runs SET progress='cancelling' WHERE id=?", (f.ids.run_id,)); f.conn.commit()
+                    refuses(403, 'workflow_document_only')
+                elif case == 'V06':
+                    for key, agent in ((f.source.id, f.source.assigned_agent), (f.ids.carrier_task_id, f.source.assigned_agent)):
+                        f.org.sessions.set_active(key, agent, 'structural-sid', org_slug=f.org.slug)
+                        refuses(403, 'workflow_document_only', task_id=key, session_id='structural-sid')
+                    from runtime.daemon.sessions import SessionTracker
+                    with sequential_fixture(trace=False) as (retained_db, retained_root, _):
+                        populate_sequential(retained_db)
+                        retained_org = SimpleNamespace(db=retained_db, slug='scratch', root=retained_root,
+                            sessions=SessionTracker())
+                        retained_org.workflow_sequential_dispatch = SequentialDispatcher(retained_org)
+                        retained_db._workflow_sequential_dispatch = retained_org.workflow_sequential_dispatch
+                        for key, agent in (('source', 'synthetic-manager'), ('carrier', 'synthetic-manager'),
+                                ('visit-task', 'synthetic-author')):
+                            retained_org.sessions.set_active(key, agent, 'retained-sid', org_slug='scratch')
+                            try:
+                                asyncio.run(route.submit_job('scratch', route.SubmitBody(task_id=key,
+                                    session_id='retained-sid', title='Retained refusal', script='exit 0', interpreter='bash'), retained_org))
+                            except HTTPException as exc:
+                                assert exc.status_code == 403 and exc.detail['code'] == 'workflow_document_only'
+                            else:
+                                raise AssertionError('retained structural/@1 job admitted')
+                        assert retained_db._conn.execute('SELECT count(*) FROM jobs').fetchone()[0] == 0
+                    dispatcher = f.db._workflow_sequential_dispatch
+                    f.db._workflow_sequential_dispatch = None
+                    try: refuses(403, 'workflow_document_only')
+                    finally: f.db._workflow_sequential_dispatch = dispatcher
+                    legacy = TaskRecord(id='visit-jobs-legacy', assigned_agent=f.agent, team='engineering',
+                        task_type='subtask', status='in_progress', current_session_id='legacy-sid', brief='Synthetic ordinary control')
+                    f.db.insert_task(legacy)
+                    f.org.sessions.set_active(legacy.id, f.agent, 'legacy-sid', org_slug=f.org.slug)
+                    assert visit_job_submit(f, task_id=legacy.id, session_id='legacy-sid')['status'] == 'pending'
+                else:
+                    for status, code, values in ((422, 'empty_title', dict(title=' ')),
+                            (422, 'review_required_removed', dict(review_required=True)),
+                            (422, 'empty_script', dict(script=' ')),
+                            (422, 'unknown_interpreter', dict(interpreter='invalid-interpreter')),
+                            (422, 'invalid_timeout', dict(max_runtime_seconds=86401))):
+                        refuses(status, code, **values)
+                assert f.db.get_task(f.task_id).orchestration_step_count == original_task.orchestration_step_count
+            elif case in ('V16b', 'V16c'):
+                from runtime.daemon.routes.tasks import pause_task, resume_task, TaskPauseControlRequest
+                from runtime.daemon.routes.jobs import _prepare_job_run
+                queue = visit_job_queue(f)
+                jid = visit_job_submit(f)['id']
+                assert f.call(pause_task(f.pause_root, TaskPauseControlRequest(expected_generation=0), f.org))['changed']
+                deferred = _prepare_job_run(f.org, job_id=jid, cwd_override=None, timeout_override=None,
+                    trigger='agent', trigger_actor=f.agent, submit_session_id=f.sid)
+                assert deferred['deferred'] and deferred['code'] == 'root_paused'
+                visit_job_report(f, [jid]); visit_job_close(f)
+                assert f.org.sessions.get_active(f.task_id, f.agent) is None
+                assert not f.db._task_pause_store.live_for_task(f.task_id)
+                if case == 'V16c':
+                    audit = f.conn.execute("SELECT id,payload FROM audit_log WHERE task_id=? AND action='job_submitted'", (f.task_id,)).fetchone()
+                    payload = json.loads(audit[1]); payload['submission_digest'] = '0' * 64
+                    f.conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (json.dumps(payload), audit[0])); f.conn.commit()
+                with visit_job_controlled(f, jid, auto_start=False) as saved:
+                    assert f.call(resume_task(f.pause_root, TaskPauseControlRequest(expected_generation=1), f.org))['changed']
+                    if case == 'V16c':
+                        assert 'registration' not in saved and f.db.get_job(jid).status.value == 'pending'
+                        assert f.db.get_task(f.task_id).orchestration_step_count == 1
+                        deferred = _prepare_job_run(f.org, job_id=jid, cwd_override=None, timeout_override=None,
+                            trigger='agent', trigger_actor=f.agent, submit_session_id=f.sid)
+                        assert deferred['code'] == 'job_owner_unavailable' and deferred['deferred']
+                    else:
+                        assert saved['entered'].wait(2)
+                        assert f.db.get_job(jid).status.value == 'running'
+                if case == 'V16b':
+                    assert f.db.get_job(jid).status.value == 'completed'
+                    visit_job_resume(f)
+                    assert f.db.get_task(f.task_id).orchestration_step_count == 2
+            elif case in ('V16d', 'V19'):
+                from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                from runtime.daemon import jobs_runner
+                def held_late(g, origin=None, live=True):
+                    visit_job_queue(g)
+                    jid = visit_job_submit(g)['id'] if live else None
+                    with (visit_job_controlled(g, jid) if live else ExitStack()) as saved:
+                        assert visit_job_node(g, outcome='pause') == {'ok': True}
+                        visit_job_close(g)
+                        assert g.conn.execute('SELECT state FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone()[0] == 'held'
+                        if origin == 'founder':
+                            g.call(cancel_task(g.source.id, CancelBody(), g.org))
+                        elif origin == 'initiator':
+                            # Model the source's actual delivered-control turn,
+                            # as the existing control fixtures do after a wake.
+                            g.db.update_task(g.source.id, block_kind=None)
+                            g.actor = RetryClaim.from_task(g.db.get_task(g.source.id), result_row_id=g.actor.result_row_id)
+                            s4apply(g, s4command(g, 'cancel'))
+                        with g.db._lock:
+                            before_late = tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone())
+                            native_before = g.db.get_task(g.task_id)
+                            results_before = g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0]
+                        if origin:
+                            assert before_late[0:2] == ('finished', 'cancelled')
+                        if live:
+                            assert g.db.get_job(jid).status.value == 'running'
+                            g.loop.call_soon_threadsafe(saved['finish'].set)
+                    if live:
+                        jobs_runner.fire_resume_check_for_job(g.org, jid)
+                        jobs_runner.retry_terminal_job_waiter(g.org, g.task_id, json.dumps([jid]))
+                        assert g.db.get_job(jid).status.value in ('completed', 'failed')
+                    with g.db._lock:
+                        assert tuple(g.conn.execute('SELECT state,terminal_outcome,cas,event_count,visit_count FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone()) == before_late
+                        assert g.db.get_task(g.task_id) == native_before
+                        assert g.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (g.task_id,)).fetchone()[0] == results_before
+                    assert g.org.sessions.get_active(g.task_id, g.agent) is None
+                def held_stranded(origin):
+                    from runtime.daemon.routes.jobs import _prepare_job_run
+                    from runtime.daemon.job_recovery import JobRecovery, _Cursor
+                    from runtime.daemon.job_settlement import notify_settled_job
+                    with visit_job_fixture() as g:
+                        print('visit-jobs stranded Held case', origin, 'prepare', flush=True)
+                        queue = visit_job_queue(g)
+                        jid = visit_job_submit(g)['id']
+                        assert isinstance(_prepare_job_run(g.org, job_id=jid, cwd_override=None,
+                            timeout_override=None, trigger='agent', trigger_actor=g.agent,
+                            submit_session_id=g.sid), tuple)
+                        (g.root / 'jobs').mkdir(exist_ok=True)
+                        g.db.insert_audit_log(g.task_id, g.agent, 'task_scratch_report',
+                            {'boot_id': '00000000-0000-0000-0000-000000000001'})
+                        visit_job_node(g, outcome='pause'); visit_job_close(g)
+                        print('visit-jobs stranded Held case', origin, 'cancel', flush=True)
+                        if origin == 'founder':
+                            g.call(cancel_task(g.source.id, CancelBody(), g.org))
+                        elif origin == 'initiator':
+                            g.db.update_task(g.source.id, block_kind=None)
+                            g.actor = RetryClaim.from_task(g.db.get_task(g.source.id), result_row_id=g.actor.result_row_id)
+                            s4apply(g, s4command(g, 'cancel'))
+                        # Wake workers use this same connection under the DB
+                        # lock; test snapshots must obey that ownership too.
+                        with g.db._lock:
+                            before = s4snap(g)
+                        print('visit-jobs stranded Held case', origin, 'recover', flush=True)
+                        native = g.db.get_task(g.task_id)
+                        recovery = JobRecovery()
+                        with patch('os.killpg', side_effect=AssertionError('stranded job signalled a process')):
+                            recovered = recovery._candidate(g.org, _Cursor(), set(), time.monotonic() + 5)
+                            assert recovered == (jid, 'prior_boot_process_dead')
+                            g.call(notify_settled_job(g.org, jid, recovered[1], wake_waiters=False))
+                        for _ in range(2):
+                            recovery._retry_waiter(g.org, _Cursor())
+                            jobs_runner.fire_resume_check_for_job(g.org, jid)
+                        assert g.db.get_job(jid).status.value == 'failed'
+                        with g.db._lock:
+                            assert s4snap(g) == before, 'late retained job changed Held/terminal business state'
+                        assert g.db.get_task(g.task_id) == native
+                        assert not any(item[:2] == (g.org.slug, g.task_id) for item in queue._queue._queue)
+                        print('visit-jobs stranded Held case', origin, 'closed', flush=True)
+                if case == 'V16d':
+                    held_late(f)
+                    held_stranded(None)
+                else:
+                    held_late(f, 'founder')
+                    with visit_job_fixture() as other: held_late(other, 'initiator')
+                    with visit_job_fixture() as other: held_late(other, 'founder', live=False)
+                    with visit_job_fixture() as other: held_late(other, 'initiator', live=False)
+                    held_stranded('founder')
+                    held_stranded('initiator')
+            elif case == 'V17':
+                from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                from runtime.workflows.sequential_cancel_owners import CancelOwners
+                queue = visit_job_queue(f)
+                pending, running = visit_job_submit(f)['id'], visit_job_submit(f)['id']
+                owners = []
+                real_capture = CancelOwners.capture.__func__
+                def observe(cls, *args, **kwargs):
+                    result = real_capture(cls, *args, **kwargs); owners.append(result); return result
+                with visit_job_controlled(f, running) as saved:
+                    visit_job_report(f, [pending, running]); visit_job_close(f)
+                    with patch.object(CancelOwners, 'capture', classmethod(observe)):
+                        f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                    run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone())
+                    assert run['state'] == 'running' and run['progress'] == 'cancelling', 'run finished before authentic job drain'
+                    assert not f.dispatcher.queue_admission_allowed(f.task_id)
+                    assert saved['signalled'].wait(2), 'original running job did not receive cancellation'
+                    f.loop.call_soon_threadsafe(saved['finish'].set)
+                for owner in owners:
+                    if owner.job_drain_future is not None: owner.job_drain_future.result(12)
+                assert saved['signals'] and all(pid == saved['process'].pid for pid, _ in saved['signals'])
+                assert f.db.get_job(pending).status.value == 'rejected'
+                assert f.db.get_job(running).status.value == 'failed'
+                run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone())
+                assert run['state'] == 'finished' and run['terminal_outcome'] == 'cancelled'
+                assert f.conn.execute('SELECT result_id FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone()[0] is None
+            elif case == 'V18':
+                from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                from runtime.platform.session_backend import TerminalReason
+                from runtime.workflows.sequential_settlement import settle_closed_visits
+                def parked(g):
+                    visit_job_queue(g)
+                    jid = visit_job_submit(g)['id']
+                    visit_job_report(g, [jid]); visit_job_close(g)
+                    g.call(reject_job_from_notification(g.org, job_id=jid, reason='Synthetic terminal receipt'))
+                parked(f)
+                old_sid = f.sid
+                f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                assert not f.dispatcher.queue_admission_allowed(f.task_id)
+                f.call(settle_closed_visits(f.org, f.org.orchestrator._queue))
+                assert f.db.get_task(f.task_id).current_session_id == old_sid
+                with visit_job_fixture() as g:
+                    parked(g); visit_job_resume(g)
+                    new_sid = g.sid
+                    g.call(cancel_task(g.task_id, CancelBody(), g.org))
+                    visit_job_close(g, terminal_reason=TerminalReason.CANCELLED)
+                    assert g.db.get_task(g.task_id).current_session_id == new_sid
+                    assert g.conn.execute('SELECT terminal_outcome FROM workflow_seq_runs WHERE id=?', (g.ids.run_id,)).fetchone()[0] == 'cancelled'
+                    assert g.conn.execute('SELECT count(*) FROM workflow_seq_outputs').fetchone()[0] == 0
+            elif case == 'V23':
+                from runtime.daemon.job_settlement import recover_dead_retained_job
+                from runtime.daemon import jobs_runner
+                jid = visit_job_submit(f)['id']
+                with visit_job_controlled(f, jid) as saved:
+                    assert recover_dead_retained_job(f.org, f.db.get_job(jid), admission_deadline=time.monotonic()+5) is None
+                    assert f.db.get_job(jid).status.value == 'running' and not saved['signals']
+                    visit_job_report(f, [jid])
+                    assert not f.dispatcher.queue_admission_allowed(f.task_id)
+                    f.loop.call_soon_threadsafe(saved['finish'].set)
+                assert f.db.get_job(jid).status.value == 'completed'
+                assert f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='job_run_failed'", (f.task_id,)).fetchone()[0] == 0
+            elif case in ('V13b', 'V13c', 'V24a', 'V24b', 'V24c'):
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                from runtime.orchestrator.task_pause import TaskInvocation, release_live, settle_live
+                from runtime.orchestrator.team_move import _task_tail
+                from runtime.workflows.sequential_launch_failures import observe_failure
+                queue = visit_job_queue(f)
+                jid = visit_job_submit(f)['id']
+                visit_job_report(f, [jid]); visit_job_close(f)
+                f.call(reject_job_from_notification(f.org, job_id=jid, reason='Synthetic terminal receipt'))
+                old_sid = f.sid
+                if case == 'V13b':
+                    with patch.object(TaskInvocation, '_prepare', side_effect=RuntimeError('synthetic original P0 failure')):
+                        try: f.dispatcher.queue_started(f.task_id)
+                        except RuntimeError as exc: assert str(exc) == 'synthetic original P0 failure'
+                        else: raise AssertionError('P0 failure did not reach original owner')
+                elif case == 'V24a':
+                    with visit_job_authority_drift(f):
+                        for ordinal in range(3):
+                            owner = f.dispatcher.queue_started(f.task_id)
+                            assert owner['invocation'] is None and owner['preparation_free_refusal']
+                            f.dispatcher.queue_finished(f.task_id, owner)
+                elif case == 'V24b':
+                    owner = f.dispatcher.queue_started(f.task_id)
+                    invocation = owner['invocation']
+                    with visit_job_authority_drift(f):
+                        try: invocation.commit()
+                        except ValueError: pass
+                        else: raise AssertionError('changed authority consumed a wait')
+                        observe_failure(invocation)
+                        tail = []
+                        token = _task_tail.set(tail)
+                        try: release_live(invocation)
+                        finally: _task_tail.reset(token)
+                        assert tail == [(invocation, False)]
+                        settle_live(invocation, cleanup=SimpleNamespace(kind='safe', processes=(), reason='synthetic original P1 cleanup'))
+                    f.dispatcher.queue_finished(f.task_id, owner)
+                else:
+                    visit_job_resume(f)
+                    new_sid = f.sid
+                    observe_failure(f.invocation)
+                    settle_live(f.invocation, failed=True, cleanup=SimpleNamespace(kind='unknown', processes=(), reason='synthetic unavailable containment'))
+                    assert f.invocation.sequential_failure_retained
+                    assert f.invocation.store._live.get(f.invocation.identity) is f.invocation
+                    assert f.db.get_task(f.task_id).current_session_id == new_sid != old_sid
+                    assert f.db.get_task(f.task_id).orchestration_step_count == 2
+                    assert not f.dispatcher.queue_admission_allowed(f.task_id)
+                run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone())
+                if case in ('V13b', 'V24a', 'V24b'):
+                    assert run['state'] == 'held'
+                    assert f.db.get_task(f.task_id).current_session_id == old_sid
+                    assert f.db.get_task(f.task_id).orchestration_step_count == 1
+                    assert f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='workflow_sequential_job_wait_resumed'", (f.task_id,)).fetchone()[0] == 0
+                    assert not f.db._task_pause_store.live_for_task(f.task_id)
+                assert run['visit_count'] == 1
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs').fetchone()[0] == 0
+            elif case in ('V22', 'V22dup', 'V22stop'):
+                from runtime.daemon.routes.jobs import _prepare_job_run
+                from runtime.daemon.job_recovery import JobRecovery, _Cursor
+                from runtime.daemon.job_settlement import notify_settled_job
+                from runtime.daemon import jobs_runner
+                queue = visit_job_queue(f)
+                jid = visit_job_submit(f)['id']
+                prepared = _prepare_job_run(f.org, job_id=jid, cwd_override=None, timeout_override=None,
+                    trigger='agent', trigger_actor=f.agent, submit_session_id=f.sid)
+                assert isinstance(prepared, tuple) and f.db.get_job(jid).status.value == 'running'
+                (f.root / 'jobs').mkdir(exist_ok=True)
+                f.db.insert_audit_log(f.task_id, f.agent, 'task_scratch_report',
+                    {'boot_id': '00000000-0000-0000-0000-000000000001'})
+                visit_job_report(f, [jid])
+                visit_job_close(f)
+                assert queue._queue.empty()
+                recovery, cursor = JobRecovery(), _Cursor()
+                with patch('os.killpg', side_effect=AssertionError('retained recovery signalled a process')), \
+                        patch.object(jobs_runner, 'fire_resume_check_for_job', side_effect=AssertionError('terminal hint was not suppressed')):
+                    recovered = recovery._candidate(f.org, cursor, set(), time.monotonic() + 5)
+                    assert recovered == (jid, 'prior_boot_process_dead'), recovered
+                    f.call(notify_settled_job(f.org, jid, recovered[1], wake_waiters=False))
+                assert f.db.get_job(jid).status.value == 'failed' and f.db.get_job(jid).exit_code is None
+                assert f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='job_run_failed'", (f.task_id,)).fetchone()[0] == 1
+                queue = visit_job_queue(f)  # All volatile hints/queue state are lost.
+                if case == 'V22stop': queue._stopping = True
+                recovery._retry_waiter(f.org, _Cursor())
+                if case == 'V22stop':
+                    assert queue._queue.empty() and f.db.get_task(f.task_id).orchestration_step_count == 1
+                    queue = visit_job_queue(f)
+                    recovery._retry_waiter(f.org, _Cursor())
+                if case == 'V22dup':
+                    from threading import Thread
+                    ports = [lambda: recovery._retry_waiter(f.org, _Cursor()),
+                        lambda: jobs_runner.fire_resume_check_for_job(f.org, jid),
+                        lambda: f.dispatcher.notify_queued(f.task_id, queue)]
+                    threads = [Thread(target=port) for port in ports]
+                    for thread in threads: thread.start()
+                    for thread in threads: thread.join(3); assert not thread.is_alive()
+                assert queue._queue.qsize() == 1, 'independent waiter lost or duplicated its real queue item'
+                visit_job_resume(f)
+                assert visit_job_node(f) == {'ok': True}
+                visit_job_close(f)
+                assert f.conn.execute('SELECT visit_count,event_count FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone()[:] == (2, 2)
+            elif case.startswith('V21failure'):
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                from runtime.daemon.routes.tasks import cancel_task, CancelBody
+                from runtime.platform.session_backend import TerminalReason
+                from runtime.workflows.sequential_settlement import settle_closed_visits
+                queue = visit_job_queue(f)
+                rotated = 'rotated' in case
+                cancelling = case.endswith('-cancel')
+                if rotated:
+                    prior = visit_job_submit(f)['id']
+                    visit_job_report(f, [prior]); visit_job_close(f)
+                    f.call(reject_job_from_notification(f.org, job_id=prior, reason='Synthetic completed predecessor'))
+                    visit_job_resume(f)
+                jid = visit_job_submit(f)['id']
+                visit_job_report(f, [jid])
+                sid = f.sid
+                count = f.db.get_task(f.task_id).orchestration_step_count
+                if cancelling:
+                    f.call(cancel_task(f.task_id, CancelBody(), f.org))
+                visit_job_close(f, terminal_reason=TerminalReason.FAILURE)
+                for future in tuple(getattr(f.org, '_sequential_job_wakes', ())):
+                    future.result(12)
+                f.call(settle_closed_visits(f.org, queue))
+                with f.db._lock:
+                    proofs = {row[0]: json.loads(row[1]) for row in f.conn.execute(
+                        "SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=? AND kind IN ('terminal','outer')",
+                        (f.ids.visit_id,))}
+                    assert set(proofs) == {'terminal', 'outer'}, 'accepted wait suppressed authentic native failure/outer closure'
+                    assert proofs['terminal']['receipt']['terminal_reason'] == 'failure'
+                    assert proofs['terminal']['callback'] is None and proofs['outer']['callback'] is None
+                    run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone())
+                    visit = dict(f.conn.execute('SELECT * FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone())
+                    assert visit['result_id'] is None and visit['session_id'] == sid
+                    assert f.db.get_task(f.task_id).current_session_id == sid
+                    assert f.db.get_task(f.task_id).orchestration_step_count == count
+                    assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs WHERE visit_id=?', (f.ids.visit_id,)).fetchone()[0] == 0
+                    assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 1 + int(rotated)
+                    assert f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='workflow_sequential_job_wait_closed'",
+                        (f.task_id,)).fetchone()[0] == int(rotated), 'failed segment acquired resumable wait closure'
+                    assert run['visit_count'] == 1
+                    assert not any(item[:2] == (f.org.slug, f.task_id) for item in queue._queue._queue), 'failed wait resumed its visit'
+                    assert f.db.get_job(jid).status.value in ('completed', 'failed', 'rejected')
+                    if cancelling:
+                        assert run['state'] == 'finished' and run['terminal_outcome'] == 'cancelled', run
+                    else:
+                        assert run['state'] == visit['state'] == 'held', run
+                        held = json.loads(f.conn.execute('SELECT event_bytes FROM workflow_seq_events WHERE id=?',
+                            (run['held_event_id'],)).fetchone()[0])
+                        assert held['cause'] == 'task_failed_without_result', held
+                    read_sequential_history(f.conn, expected_org_slug=f.org.slug)
+                print('PASS accepted-wait native failure', 'rotated' if rotated else 'initial',
+                    'cancelled' if cancelling else 'causal Hold', flush=True)
+            elif case in ('V12', 'V13a', 'V14', 'V16a', 'V20', 'V21'):
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                queue = visit_job_queue(f)
+                jid = visit_job_submit(f)['id']
+                if case == 'V12':
+                    visit_job_finish(f, jid)
+                visit_job_report(f, [jid])
+                if case == 'V21':
+                    f.org.sessions.clear_if_active_session(f.task_id, f.agent, f.sid)
+                    assert not f.dispatcher.queue_admission_allowed(f.task_id), 'unclosed wait adopted'
+                    from runtime.workflows.recovery import recover_owned_task
+                    assert recover_owned_task(f.db, queue, f.org.slug, f.task_id, orchestrator=f.org.orchestrator)
+                    assert queue._queue.empty() and f.db.get_task(f.task_id).orchestration_step_count == 1
+                else:
+                    visit_job_close(f)
+                    if case == 'V12':
+                        assert queue._queue.qsize() == 1, 'terminal-before-park lost its immediate wake'
+                    if case == 'V16a':
+                        from runtime.daemon.routes.tasks import pause_task, resume_task, TaskPauseControlRequest
+                        assert f.call(pause_task(f.pause_root, TaskPauseControlRequest(expected_generation=0), f.org))['changed']
+                    if case == 'V22stop':
+                        queue._stopping = True
+                    if case != 'V12':
+                        f.call(reject_job_from_notification(f.org, job_id=jid, reason='Synthetic terminal receipt'))
+                    if case == 'V16a':
+                        assert queue._queue.empty(), 'paused closed wait resumed'
+                        assert f.call(resume_task(f.pause_root, TaskPauseControlRequest(expected_generation=1), f.org))['changed']
+                    if case in ('V20', 'V22stop'):
+                        if case == 'V22stop':
+                            assert queue._queue.empty() and f.db.get_task(f.task_id).orchestration_step_count == 1
+                        queue = visit_job_queue(f)
+                        from runtime.workflows.recovery import recover_owned_task
+                        assert recover_owned_task(f.db, queue, f.org.slug, f.task_id, orchestrator=f.org.orchestrator)
+                    if case in ('V12', 'V22dup'):
+                        from threading import Thread
+                        threads = [Thread(target=f.dispatcher.notify_queued, args=(f.task_id, queue)) for _ in range(2)]
+                        for thread in threads: thread.start()
+                        for thread in threads: thread.join(3); assert not thread.is_alive()
+                        assert queue._queue.qsize() == 1, 'duplicate wake did not coalesce'
+                    visit_job_resume(f, fault=case == 'V13a')
+                    if case == 'V14':
+                        second = visit_job_submit(f)['id']
+                        visit_job_report(f, [second])
+                        visit_job_close(f)
+                        visit_job_finish(f, second)
+                        from runtime.workflows import sequential_jobs
+                        from runtime.workflows.sequential_history import _ReadBudget
+                        assert f.dispatcher.queue_admission_allowed(f.task_id)
+                        before_budget = f.db.get_task(f.task_id)
+                        # Exercise the production receipt reader's actual
+                        # deadline refusal while this closed wait is ready.
+                        with patch.object(sequential_jobs, '_ReadBudget',
+                                return_value=_ReadBudget(deadline=time.monotonic() - 1)):
+                            assert not f.dispatcher.queue_admission_allowed(f.task_id)
+                        assert f.db.get_task(f.task_id) == before_budget
+                        assert f.dispatcher.queue_admission_allowed(f.task_id)
+                        visit_job_resume(f)
+                        assert f.db.get_task(f.task_id).orchestration_step_count == 3
+                        assert f.conn.execute('SELECT visit_count,event_count FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone()[:] == (1, 1)
+            elif case == 'V25':
+                assert visit_job_node(f) == {'ok': True}
+                visit_job_close(f)
+                assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 1
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs WHERE visit_id=?', (f.ids.visit_id,)).fetchone()[0] == 1
+                assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug=f.org.slug).run_ids
+            elif case == 'V15':
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                queue = visit_job_queue(f)
+                ids = []
+                for exit_code, reason in ((7, None), (None, 'timeout')):
+                    jid = visit_job_submit(f)['id']
+                    ids.append(jid)
+                    visit_job_finish(f, jid, exit_code=exit_code, reason=reason)
+                    record = f.db.get_job(jid)
+                    assert record.status.value == ('failed' if reason else 'completed')
+                    assert record.exit_code == exit_code and record.reason == reason
+                    assert f.conn.execute('SELECT result_id FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone()[0] is None
+                rejected = visit_job_submit(f)['id']
+                ids.append(rejected)
+                f.call(reject_job_from_notification(f.org, job_id=rejected, reason='Synthetic rejected receipt'))
+                visit_job_report(f, ids); visit_job_close(f)
+                assert queue._queue.qsize() == 1
+                visit_job_resume(f)
+                instruction = f.invocation.sequential_instruction
+                assert 'partial effects' in instruction and 'do not automatically resubmit' in instruction
+                rendered = json.loads(instruction.rsplit('\n', 1)[1])['jobs']
+                assert [(row['id'], row['status'], row['exit_code'], row['reason']) for row in rendered] == [
+                    (ids[0], 'completed', 7, None), (ids[1], 'failed', None, 'timeout'),
+                    (rejected, 'rejected', None, None)]
+            elif case == 'V11':
+                from runtime.daemon.queue import TaskQueue
+                from runtime.daemon.routes.jobs import reject_job_from_notification
+                queue = TaskQueue()
+                queue.bind_loop(f.loop)
+                f.org.orchestrator._queue = queue
+                first, second = visit_job_submit(f)['id'], visit_job_submit(f)['id']
+                visit_job_report(f, [first, second])
+                visit_job_close(f)
+                assert queue._queue.empty(), 'live jobs resumed visit'
+                f.call(reject_job_from_notification(f.org, job_id=first, reason='Synthetic rejection one'))
+                assert queue._queue.empty(), 'first terminal job resumed visit'
+                f.call(reject_job_from_notification(f.org, job_id=second, reason='Synthetic rejection two'))
+                assert queue._queue.qsize() == 1, 'terminal jobs did not publish one visit continuation'
+                visit_job_resume(f)
+                assert visit_job_node(f) == {'ok': True}
+                visit_job_close(f)
+                run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (f.ids.run_id,)).fetchone())
+                assert run['visit_count'] == 2 and run['event_count'] == 2
+                old_visit = dict(f.conn.execute('SELECT * FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone())
+                assert old_visit['state'] == 'completed' and old_visit['result_id'] is not None
+                assert f.conn.execute('SELECT waiting_on_job_ids FROM task_results WHERE id=?', (old_visit['result_id'],)).fetchone()[0] is None
+                assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 2
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs WHERE visit_id=?', (f.ids.visit_id,)).fetchone()[0] == 1
+            elif case in ('V08', 'V10'):
+                jid = visit_job_submit(f)['id']
+                assert visit_job_report(f, [jid]) == {'ok': True}
+                assert f.db.get_task(f.task_id).block_kind is None, 'park preceded original native closure'
+                assert f.conn.execute('SELECT result_id FROM workflow_seq_visits WHERE id=?', (f.ids.visit_id,)).fetchone()[0] is None
+                assert not f.conn.execute('SELECT 1 FROM workflow_seq_outputs').fetchall()
+                assert not f.conn.execute("SELECT 1 FROM workflow_seq_evidence WHERE visit_id=?", (f.ids.visit_id,)).fetchall()
+                visit_job_close(f)
+                task = f.db.get_task(f.task_id)
+                assert task.status.value == 'in_progress' and task.block_kind.value == 'blocked_on_job'
+                assert task.completed_at is None and json.loads(task.blocked_on_job_ids) == [jid]
+                assert f.db.get_job(jid).status.value == 'pending', 'wait ended the actual job'
+                if case == 'V10':
+                    changes = f.conn.total_changes
+                    assert visit_job_report(f, [jid]) == {'ok': True}
+                    assert f.conn.total_changes == changes, 'exact wait replay wrote'
+                    f.org.sessions.set_active(f.task_id, f.agent, 'replacement-session', org_slug=f.org.slug)
+                    assert visit_job_report(f, [jid]) == {'ok': True}
+                    try:
+                        visit_job_report(f, [jid], output_summary='Changed old-SID payload')
+                    except HTTPException as exc:
+                        assert exc.status_code == 409
+                    else:
+                        raise AssertionError('changed old SID wait accepted')
+                    assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 1
+                    old_sid = f.sid
+                    f.org.sessions.clear_if_active_session(f.task_id, f.agent, 'replacement-session')
+                    from runtime.daemon.routes.jobs import reject_job_from_notification
+                    f.call(reject_job_from_notification(f.org, job_id=jid, reason='Synthetic continuation'))
+                    visit_job_resume(f)
+                    changes = f.conn.total_changes
+                    assert visit_job_report(f, [jid], session_id=old_sid) == {'ok': True}
+                    assert f.conn.total_changes == changes, 'old accepted SID replay wrote after real rotation'
+                    try:
+                        visit_job_report(f, [jid], session_id=old_sid, status='completed')
+                    except HTTPException as exc:
+                        assert exc.status_code in (400, 409)
+                    else:
+                        raise AssertionError('old SID supplied a final result after continuation')
+                    assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == 1
+            elif case == 'V09':
+                jid = visit_job_submit(f)['id']
+                for ids, changes in (([], {}), ([jid], dict(status='completed')), (['missing-job'], {}),
+                        (['x'*129], {}), ([str(i) for i in range(65)], {}),
+                        *[([jid], {key: None}) for key in ('decision', 'verdict', 'local_ci', 'manager_self_evaluation')]):
+                    count = f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0]
+                    try:
+                        visit_job_report(f, ids, **changes)
+                    except HTTPException as exc:
+                        assert exc.status_code in (400, 404), (ids, changes, exc.status_code, exc.detail)
+                    else:
+                        raise AssertionError('invalid native wait accepted: ' + str(changes))
+                    assert f.conn.execute('SELECT count(*) FROM task_results WHERE task_id=?', (f.task_id,)).fetchone()[0] == count
+                from cli.commands.tasks import _completion_payload_from_file
+                from runtime.daemon.routes.tasks import CompletionBody, submit_completion
+                from fastapi import FastAPI, Request
+                import httpx
+                app = FastAPI()
+                @app.post('/api/v1/orgs/{slug}/tasks/{task_id}/completion')
+                async def completion_transport(slug: str, task_id: str, body: CompletionBody, request: Request):
+                    return await submit_completion(task_id, body, f.org, request)
+                data = dict(task_id=f.task_id, session_id=f.sid, agent=f.agent, status='blocked',
+                    summary='CLI plain job wait', waiting_on_job_ids=[jid])
+                path = f.root / 'private-completion.json'
+                path.write_text(json.dumps(data))
+                _, omitted = _completion_payload_from_file(str(path))
+                async def send(body):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://private') as client:
+                        return await client.post('/api/v1/orgs/scratch/tasks/' + f.task_id + '/completion', json=body)
+                for key in ('decision', 'verdict', 'local_ci'):
+                    path.write_text(json.dumps(dict(data, **{key: None})))
+                    task_id, wire = _completion_payload_from_file(str(path))
+                    assert task_id == f.task_id and wire == omitted, 'CLI null normalization changed'
+                    response = f.call(send(wire))
+                    assert response.status_code == 200 and response.json() == {'ok': True}, response.text
+                path.write_text(json.dumps(dict(data, manager_self_evaluation=None)))
+                _, wire = _completion_payload_from_file(str(path))
+                assert 'manager_self_evaluation' in wire
+                assert f.call(send(wire)).status_code == 400
+            else:
+                raise AssertionError('Unimplemented visit jobs case: ' + case)
+        print('PASS visit-jobs', case, flush=True)
+
+    for case in (() if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case else ASSIGNMENT_CASES):
         if assignment_case not in (None, 'all', case):
             continue
         if case == 'required_roles':
@@ -2514,10 +3398,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                     f.org.workflow_authority.publish_current(publisher='private-s3-executor-drift')
                     s3_refuse(f, command, 'invalid_selection', 'develop')
         print('PASS S3', case, 'real authority/selection/native rows; provider NOT RUN; launch recheck UNMOUNTED', flush=True)
-    if sys.argv[1:] == ['--assignments'] and not s4a_case and not s4b_case and not s5_case and not s6a_case and not s6b_case and not s7a_case and not s8b_case and not setup_admission_case and not start2_case and not draft_review_case:
+    if sys.argv[1:] == ['--assignments'] and visit_jobs_case is None and not s4a_case and not s4b_case and not s5_case and not s6a_case and not s6b_case and not s7a_case and not s8b_case and not setup_admission_case and not start2_case and not draft_review_case:
         raise SystemExit(0)
 
-if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case or not sys.argv[1:]:
+if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case or not sys.argv[1:]:
     import base64
     from threading import Barrier, Event, Thread
     from runtime.workflows.sequential_business_hold import hold_generic_uncommitted
@@ -3174,7 +4058,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 capture, seq_history._ReadBudget())
 
 
-    for case in (() if s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case else S4A_CASES):
+    for case in (() if visit_jobs_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case else S4A_CASES):
         if s4a_case not in (None, 'all', case):
             continue
         if case.startswith('start_replay_'):
@@ -4524,8 +5408,11 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False):
         definition = s3_definition()
+        if document:
+            for node in definition['nodes']:
+                node['output_contract']['type'] = 'immutable-document@1'
         if recoveries:
             definition['limits']['max_recoveries'] = recoveries
             for node in definition['nodes']:
@@ -4856,6 +5743,13 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             record['seconds'] = round(time.monotonic()-started,2)
             print(json.dumps(record))
         sys.exit(0 if record['status'] == 'PASS private-copy done-test' else 2 if record['status'] == 'NOT RUN' else 1)
+
+    if visit_jobs_case is not None:
+        visit_job_case(visit_jobs_case)
+        raise SystemExit(0)
+    if not sys.argv[1:]:
+        for visit_jobs_default_case in VISIT_JOBS_CASES:
+            visit_job_case(visit_jobs_default_case)
 
     for case in (S5_CASES if s5_case or not sys.argv[1:] else ()):
         if s5_case not in (None, 'all', case):
@@ -7524,7 +8418,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     run = s4row(f, 'workflow_seq_runs', ids.run_id)
                     terminal = json.loads(f.conn.execute("SELECT evidence_bytes FROM workflow_seq_evidence WHERE visit_id=? AND kind='terminal'", (ids.visit_id,)).fetchone()[0])
                     invocation = SimpleNamespace(task=f.db.get_task(visit['task_id']), agent=visit['principal'],
-                        session_id=visit['session_id'], identity=terminal['invocation_id'])
+                        session_id=visit['session_id'], identity=terminal['invocation_id'], store=f.db._task_pause_store)
                     before_visits = f.conn.execute('SELECT count(*) FROM workflow_seq_visits').fetchone()[0]
                     reached = []
                     def lose_source_after_outer(run_id, *, visit_id):
@@ -12306,6 +13200,91 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
         from dataclasses import replace
         from runtime.workflows import sequential_release as release
         from runtime.workflows.sequential_builtin import SequentialBuiltinStore, preset_catalog
+        if case == 'task_ids':
+            import re
+            async with dr_fixture() as f:
+                f.db.insert_task(TaskRecord(id='TASK-9999', brief='Existing ordinary counter'))
+                runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
+                allocated = [value for ids in f.batch_ids for value in (ids.carrier_task_id, ids.visit_task_id)]
+                assert set(allocated) == {'TASK-10000', 'TASK-10001', 'TASK-10002', 'TASK-10003'}, allocated
+                assert all(re.fullmatch(r'TASK-[0-9]+', value) for value in allocated), allocated
+                row, body, decision, receipt = f.original_callback
+                before = tuple(f.conn.iterdump())
+                response = await f.client.post('/api/v1/orgs/scratch/tasks/' + f.source.id + '/completion', headers=f.auth, json=body)
+                assert response.status_code == 200, response.text
+                assert tuple(f.conn.iterdump()) == before, 'start replay allocated new IDs or rows'
+                run = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == DR_IDENTITY)
+                first = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
+                from runtime.workflows.sequential_views import read_projection_v2
+                view = await read_projection_v2(f.org, kind='run', selected=run['id'])
+                assert {link.task_id for link in view.run.tasks} == {f.source.id, run['carrier_task_id'], first['task_id']}
+                await dr_visit(f, run['id'], 'produced')
+                second = s4row(f, 'workflow_seq_visits', dr_select(f, run['id'])['active_visit_id'])
+                assert second['task_id'] == 'TASK-10004', second
+                assert second['id'] != second['task_id'] and first['id'] != first['task_id']
+                before = tuple(f.conn.iterdump())
+                s4baccept(f, first['id'])
+                assert tuple(f.conn.iterdump()) == before, 'advance replay allocated a duplicate visit/task'
+                assert f.db.next_task_id() == 'TASK-10005', 'workflow IDs not counted by ordinary allocator'
+            return
+        if case == 'task_id_race':
+            import copy
+            import threading
+            from concurrent.futures import ThreadPoolExecutor
+            from runtime.workflows import sequential_engine
+            async with dr_fixture() as f:
+                f.db.insert_task(TaskRecord(id='TASK-9999', brief='Existing ordinary counter'))
+                other = Database(f.db.path)
+                install_task_ownership(other, org_slug='scratch')
+                entered, allocated = threading.Event(), threading.Event()
+                sql = []
+                orch = copy.copy(f.org.orchestrator)
+                orch._db = other
+                def ordinary():
+                    entered.set()
+                    return orch.create_task('Concurrent ordinary task', team='engineering')
+                def trace(value):
+                    sql.append(value)
+                    if 'MAX(CAST(SUBSTR(id, 6)' in value:
+                        allocated.set()
+                real_write = sequential_engine._write_generic_admission
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    pending = []
+                    def interleave(conn, db, prepared):
+                        assert conn.in_transaction
+                        if not pending:
+                            pending.append(pool.submit(ordinary))
+                            assert entered.wait(2)
+                            assert not allocated.wait(0.1), 'ordinary allocator ran before acquiring its SQLite writer'
+                        return real_write(conn, db, prepared)
+                    try:
+                        with other.observe_trace(trace), patch.object(sequential_engine, '_write_generic_admission', side_effect=interleave):
+                            run = (await dr_start(f))[0]
+                            task_id = await asyncio.to_thread(pending[0].result, 5)
+                        assert task_id == 'TASK-10002', task_id
+                        assert (f.ids.carrier_task_id, f.ids.visit_task_id) == ('TASK-10000', 'TASK-10001')
+                        assert next(i for i, value in enumerate(sql) if value == 'BEGIN IMMEDIATE') < next(
+                            i for i, value in enumerate(sql) if 'MAX(CAST(SUBSTR(id, 6)' in value), sql
+                        assert f.db.get_task(task_id).brief == 'Concurrent ordinary task'
+                    finally:
+                        other.close()
+            return
+        if case == 'legacy_task_ids':
+            from runtime.workflows.sequential_history import read_sequential_history
+            from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
+            for kind in ('carrier', 'first-task', 'visit'):
+                with s3_fixture() as f:
+                    legacy = ('TASK-SEQ-' + 'a' * 64, 'TASK-SEQ-seq-' + kind + '-' + 'b' * 64)
+                    ids = f.admit(f.command, task_ids=legacy)
+                    assert (ids.carrier_task_id, ids.visit_task_id) == legacy
+                    assert ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
+                    with f.db.coherent_read_view() as conn:
+                        validate_selected_run_uncommitted(conn, org_slug='scratch', run_id=ids.run_id, scope='admission')
+                    from runtime.workflows.sequential_views import read_projection_v2
+                    view = await read_projection_v2(f.org, kind='run', selected=ids.run_id)
+                    assert set(legacy) <= {link.task_id for link in view.run.tasks}
+                    assert f.db.get_task(legacy[0]) is not None and f.db.get_task(legacy[1]) is not None
+            return
         if case=='caller_ledger':
             from runtime.workflows.coding_authority_history import _Budget
             from runtime.workflows.sequential_history import _ReadBudget
@@ -13092,7 +14071,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                         second = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
                         task_id = second['task_id']
                         assert first['node_id'] == 'draft' and second['node_id'] == 'review'
-                        assert task_id.startswith('TASK-SEQ-seq-visit-') and task_id != first_id
+                        assert task_id.startswith('TASK-') and task_id[5:].isdigit() and task_id != first_id
                         assert (run['progress'], second['state'], second['session_id']) == ('queued', 'queued', None)
                         assert s6queue(f) == [task_id], ('successor not published after original settlement', s6queue(f))
                         workspace = f.root / 'workspaces' / second['principal']
@@ -13302,9 +14281,9 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
             await dr_visit(f, run['id'], 'produced')
             second = s4row(f, 'workflow_seq_visits', dr_select(f, run['id'])['active_visit_id'])['task_id']
             ids = (run['carrier_task_id'], first, second)
-            assert [value.rsplit('-', 1)[0] for value in ids] == [
-                'TASK-SEQ-seq-carrier', 'TASK-SEQ-seq-first-task', 'TASK-SEQ-seq-visit']
-            # Original-engine advance (:856) uses a bare SHA256 suffix.
+            assert all(value.startswith('TASK-') and value[5:].isdigit() for value in ids), ids
+            # Retain every persisted sequential form alongside new counter IDs.
+            ids += tuple('TASK-SEQ-seq-' + kind + '-' + 'a' * 64 for kind in ('carrier', 'first-task', 'visit'))
             ids += ('TASK-SEQ-' + hashlib.sha256(b'private original advance').hexdigest(),)
             workspace = f.root / 'workspaces' / 's3_author'
             workspace.mkdir(parents=True, exist_ok=True)
@@ -13320,7 +14299,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                 assert buckets.get('.happyranch/task-tmp/' + task_id) == 'canonical_regenerable', (task_id, coverage)
             reports = report_registered_agent_task_scratch(db=f.db, sessions=f.org.sessions,
                 agent='s3_author', workspace=workspace)
-            assert len(reports) == 4, reports
+            assert len(reports) == 7, reports
             assert {row.payload.get('root') for row in reports} == {
                 str(workspace / '.happyranch/task-tmp' / task_id) for task_id in ids}
             assert all(row.payload.get('manifest_status') == 'ok' and row.payload.get('candidate_identity')
@@ -13342,7 +14321,7 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     agent='s3_author', workspace=workspace, source='teardown', observation_id='private-invalid-id')
                 assert 'canonical_boundary_invalid' in report.reasons, (task_id, report)
             print('PASS scratch_ids: generated carrier/first-task/second-visit prepared and manifested; '
-                  'plus original advance form; coverage canonical; report discovery attributed all four; eight malformed IDs refused', flush=True)
+                  'plus all four legacy forms; coverage canonical; report discovery attributed all seven; eight malformed IDs refused', flush=True)
 
     async def dr_render_tuples():
         from runtime.workflows.sequential_dispatch import SequentialRefusal

@@ -72,6 +72,8 @@ class DaemonState:
     _last_metrics_snapshot_at: float = 0.0
     # Telemetry starts only after actual ASGI/listener startup returns.
     _metrics_serving: bool = False
+    _metrics_startup_task: asyncio.Task | None = field(default=None, repr=False)
+    _metrics_persist_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # Daemon-wide HostSessionSupervisor (THR-207 real-caller wiring): task,
     # schedule, thread, dream, and wake producers run through it; the app
     # lifespan drain calls its ``shutdown()`` before producer workers are
@@ -141,12 +143,27 @@ class DaemonState:
                       for slug, reason in held.items()}
         finally:
             self._org_map_lock.release()
-        if host["reason"] is not None:
-            blocks["host_admission:host"] = {"cause": str(host.get("cause") or host["reason"])[:200],
-                "reason": str(host["reason"])[:200],
+        import json
+        projection = host.get("scope_blocks")
+        if projection is not None and projection.get("unavailable"):
+            return None
+        if projection is not None:
+            for detail in projection["details"]:
+                kind = detail["kind"]
+                identity = (detail.get("org"), detail.get("agent_id"), detail.get("logical_id"))
+                key = kind + "_admission:" + json.dumps(identity, ensure_ascii=True, separators=(",", ":"))
+                if key not in blocks:
+                    blocks[key] = dict(detail, causes=[])
+                blocks[key]["causes"].append({name: detail[name] for name in ("cause", "cause_id", "generation")})
+        global_reason = host.get("global_reason") if projection is not None else host["reason"]
+        if global_reason is not None:
+            blocks["host_admission:host"] = {"kind": "host", "cause": str(global_reason)[:200],
+                "reason": str(global_reason)[:200],
                 "record_id": str(host["record_id"])[:200] if host["record_id"] is not None else None,
                 "oldest_wait_seconds": round(host["oldest_wait_seconds"], 3)}
-        return {"blocks": blocks, "org_held": bool(held), "host_blocked": host["reason"] is not None}
+        host_blocked = global_reason is not None or bool(projection and projection["by_kind"]["host"])
+        return {"blocks": blocks, "org_held": bool(held), "host_blocked": host_blocked,
+                "scope_blocks": projection, "scope_overflow": projection.get("overflow", {}) if projection else {}}
 
     def orgs_snapshot(self) -> dict[str, OrgState]:
         """Membership only; existing runner admission still owns execution."""

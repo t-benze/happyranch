@@ -716,17 +716,25 @@ or foreign terminal proof grants no fast path; prelaunch uncertainty keeps its
 original unknown disposition and creates no successful session or visit proof.
 Retained engine-1 failure handling and no-launch dispositions remain unchanged.
 
-Run identity stays U3b's identity of org/source principal/operation key. Carrier
-and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
-`[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
+Run and visit identities retain their deterministic hashes. Newly created
+carriers, first visits and later visits use ordinary `TASK-NNN` counter IDs from
+`Database.next_task_id`, allocated under the same lock and `BEGIN IMMEDIATE`
+transaction that inserts task/visit/run/outbox rows. Batch starts assign distinct
+consecutive numbers before their atomic insert; ordinary task insert factories
+also allocate after acquiring the SQLite writer, including across connections.
+Existing visit-ID primary keys, run/ordinal and predecessor-event uniqueness,
+start-operation keys and replay checks prevent duplicate allocation. Persisted
+`TASK-SEQ-<64 lowercase hex>` and `TASK-SEQ-seq-(carrier|first-task|visit)-<64 lowercase hex>`
+identities remain valid without migration. Readers and links use stored task IDs.
+The single business COMMIT
 parks the original source by changing only `block_kind=delegated`,
 `note=sequential-owned:<run_id>` and aware `updated_at`; its status, principal,
 SID, result, step and revision remain. Carrier/visit have no invented SID/result.
 Initial exact admission replay returns original IDs; conflict or later lifecycle
 admission replay holds.
 
-Native task scratch accepts these exact `TASK-SEQ-` identities with 64 lowercase
-hex digits in addition to its existing task-ID grammar. If scratch preparation
+Native task scratch accepts ordinary counter IDs and both exact legacy
+`TASK-SEQ-` forms in addition to its existing task-ID grammar. If scratch preparation
 refuses a sequential held task, the native launch seam records the existing
 `task_scratch_containment_failed` audit and returns its failed `ExecutorResult`
 without a generic task-note write. The sequential task row and its mutation

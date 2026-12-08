@@ -6076,6 +6076,16 @@ def _maybe_resume_blocked_task(
     import json as _json
 
     db = orch._db
+    from runtime.workflows.recovery import classify_task
+    ownership = classify_task(db, task_id, org_slug=orch._slug)
+    if ownership.kind == 'seq_visit':
+        sequential = getattr(orch, '_workflow_sequential_dispatch', None)
+        if sequential is None:
+            return False
+        from runtime.workflows.sequential_jobs import notify
+        return notify(sequential, task_id, orch._queue)
+    if ownership.kind != 'legacy':
+        return False
     audit = orch._audit
     task = db.get_task(task_id)
     if task is None:
