@@ -176,7 +176,8 @@ const proxy = createServer(async (req, res) => {
     up.on('error', () => res.destroy());
     up.on('aborted', () => res.destroy());
   });
-  if (watched && record.range !== 'bytes=0-0') { // Not the identity read, whose connection may close late.
+  // Count payload reads only: the worker script shares the /attachment-stream prefix.
+  if ((isFile(path) || path.startsWith('/attachment-stream/')) && record.range !== 'bytes=0-0') { // Not the identity read, whose connection may close late.
     state.open += 1;
     state.maxOpen = Math.max(state.maxOpen, state.open);
     upstream.once('close', () => { state.open -= 1; });

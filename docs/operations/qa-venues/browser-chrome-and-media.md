@@ -67,6 +67,14 @@ per-file wait times and the browser HOME/download paths. On a disk-wait failure,
 Firefox's effective download preferences/target paths/states/errors. Preserve
 that failure; a later successful run does not establish its cause or erase it.
 
+The sequential-slice counter includes attachment/artifact payload routes and
+`/attachment-stream/` responses, excluding the `bytes=0-0` identity probe. The
+worker script `/attachment-stream-worker.js` is not a payload read: its update
+check can overlap a real slice. Keep the exact one-open-payload assertion,
+2 MiB slice limit, contiguous range coverage and complete size/SHA-256 checks.
+A sensitivity control must overlap two actual payload responses; overlapping
+only a worker-script request does not demonstrate a slice-concurrency defect.
+
 ## Media labels
 
 `attachment-transport-venue.py` imports `.mp4`, `.webm`, `.mp3` files using their
