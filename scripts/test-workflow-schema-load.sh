@@ -1075,7 +1075,11 @@ def returned_tail_cases(selected):
                     with db.coherent_read_view() as conn, _sql_budget(conn, budget):
                         source, ancestor, seen = _ordinary_source(conn, org, 'ordinary', budget)
                     assert source['id'] == 'ordinary' and len(seen) == (2 if case == 'thread_ancestor' else 1)
-                    assert ancestor['dispatched_from_thread_id'] == 'THR-original'
+                    expected_ancestor = 'ordinary-parent' if case == 'thread_ancestor' else 'ordinary'
+                    assert ancestor['id'] == expected_ancestor
+                    assert db._conn.execute(
+                        'SELECT dispatched_from_thread_id FROM tasks WHERE id=?',
+                        (expected_ancestor,)).fetchone()[0] == 'THR-original'
                     # Direct thread invocation is not ordinary task-session authority.
                     org.sessions = SessionTracker()
                     org.sessions.set_active('THR-original', 'synthetic-manager', 'thread-session', org_slug='scratch')
