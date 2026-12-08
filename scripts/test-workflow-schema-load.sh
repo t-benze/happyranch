@@ -166,7 +166,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'selection_missing', 'selection_cross_root', 'targeted_planning',
     'targeted_old_layout', 'targeted_discovery_parity', 'targeted_discovery_mislinked', 'targeted_discovery_cost',
     'targeted_discovery_cost_one', 'targeted_discovery_cost_two',
-    'targeted_deadlines', 'targeted_status', 'targeted_atomic',
+    'targeted_deadlines', 'targeted_status', 'targeted_atomic', 'targeted_recognition_budget',
     'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
@@ -7769,6 +7769,64 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert not inside and reply['ok']
                         assert f.conn.execute('SELECT owner_id FROM workflow_task_ownership WHERE task_id=?', (task.id,)).fetchone()[0] == 'foreign-owner'
                     print('PASS targeted damaged ownership ' + ('inside refuses' if inside else 'outside unaffected'), flush=True)
+        elif case == 'targeted_recognition_budget':
+            from runtime.workflows._read_exhaustion import ReadExhaustion
+            from runtime.workflows.sequential_cancel_selection import planning_scope, select_cancel
+            from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+            from runtime.workflows.sequential_refusals import HistoryRefusal, RefusalCause, diagnostic
+            with s6fixture(hold=False) as f:
+                before = f.conn.serialize()
+                changes = f.conn.total_changes
+                # A selected source can share an original meter already spent
+                # on its family walk. Keep the original limit, not a mock meter.
+                for prior_work in (0, 60000):
+                    budget = _ReadBudget(traversed=prior_work)
+                    error = None
+                    try:
+                        with f.db.coherent_read_view() as conn, _sql_budget(conn, budget), planning_scope(conn, budget):
+                            selected = select_cancel(conn, org_slug='scratch', task_id=f.source.id,
+                                cascade=True, budget=budget)
+                            assert selected is not None and len(selected.runs) == 2
+                    except ValueError as exc:
+                        error = exc
+                    assert f.conn.total_changes == changes and f.conn.serialize() == before
+                    if not prior_work:
+                        assert error is None, str(error)
+                    else:
+                        assert isinstance(error, HistoryRefusal), (type(error).__name__, str(error))
+                        assert error.code == 'read_work_exhausted', str(error)
+                        cause = error.__cause__
+                        assert isinstance(cause, ReadExhaustion) and cause.allowance is budget
+                        assert (cause.dimension, cause.requested, cause.remaining) == ('work', 1, 0)
+                        # Attribute this to recognition, not earlier acquisition.
+                        assert cause.code == 'not a closed sequential callback', str(cause)
+                        assert budget.traversed == 65536
+                        assert diagnostic(error).cause == RefusalCause.CALL_BUDGET_EXHAUSTED
+                    print('PASS targeted recognition prior work', prior_work,
+                        'typed exhaustion' if error else 'fits', flush=True)
+                row = f.conn.execute('SELECT id,decision_json FROM task_results '
+                    'WHERE decision_json IS NOT NULL ORDER BY id LIMIT 1').fetchone()
+                tampered = json.loads(row['decision_json'])
+                tampered['workflows'][0]['definition']['version'] += 1
+                for raw in (s4bytes(tampered).decode(), '{"action":"coding_unknown"}'):
+                    f.conn.execute('SAVEPOINT recognition_negative')
+                    try:
+                        f.conn.execute('UPDATE task_results SET decision_json=? WHERE id=?', (raw, row['id']))
+                        negative_budget = _ReadBudget()
+                        try:
+                            with _sql_budget(f.conn, negative_budget), planning_scope(f.conn, negative_budget):
+                                select_cancel(f.conn, org_slug='scratch', task_id=f.source.id,
+                                    cascade=True, budget=negative_budget)
+                        except ValueError as exc:
+                            assert str(exc) == 'workflow_coding_data_unsupported: task_results.decision_json; complete family reader required'
+                            assert diagnostic(exc) is None
+                        else:
+                            raise AssertionError('cancel accepted unrecognized saved callback')
+                    finally:
+                        f.conn.execute('ROLLBACK TO recognition_negative')
+                        f.conn.execute('RELEASE recognition_negative')
+                    assert f.conn.serialize() == before
+                print('PASS targeted recognition unknown/tampered metadata still unsupported', flush=True)
         elif case == 'targeted_planning':
             from runtime.workflows.sequential_cancel_selection import planning_scope, select_cancel
             from runtime.workflows.sequential_history import _ReadBudget, _sql_budget

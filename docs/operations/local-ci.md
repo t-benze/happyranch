@@ -6153,6 +6153,19 @@ acknowledgment; those keepers remain required on the final head.
 `--s6b=targeted_member` refuses global original-invocation enumeration, captures
 only the addressed run's genuine object/control, preserves source/sibling rows,
 and checks rollback and index removal.
+`--s6b=targeted_recognition_budget` drives selected cancellation on a genuine
+two-run Start@2 callback, first with a fresh ledger and then with 60000 prior
+work units on the unchanged 65536-work ledger. Recognition exhaustion must
+escape as `HistoryRefusal(read_work_exhausted)` with its original meter's
+`ReadExhaustion(work, requested=1, remaining=0)`, yielding
+`call_budget_exhausted` rather than unsupported Coding data. Both reads leave
+the database byte-identical. Tampered definition pins and unknown Coding
+callbacks still refuse as unsupported on a fresh ledger. No recognizer predicate,
+limit or complete-reader behavior changes; the targeted cancel owner alone
+translates its own causal exhaustion. The real 24-run private acceptance shape
+provides the naturally consumed-work regression; PR2's older summed admission
+reservation cannot admit that population, so this focused keeper supplies the
+prior work explicitly without replacing a meter or a successful reader.
 `NativeTerminalSettlementTests.test_member_stop_keeps_original_proofs_and_other_members`
 drives the real private provider body through the Founder member-stop route
 before native exit, with callback-before and callback-after cases. Original
