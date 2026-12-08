@@ -24,8 +24,9 @@ def probe(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> ModuleType:
 
 
 @pytest.mark.parametrize("slug", ["happyranch", "invalid/private-value"])
+@pytest.mark.parametrize("stale_seconds", [1.25, 3.0])
 def test_startup_error_evidence_names_original_site_without_values(
-    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, slug: str,
+    probe: ModuleType, monkeypatch: pytest.MonkeyPatch, slug: str, stale_seconds: float,
 ) -> None:
     from runtime.daemon import __main__ as daemon, state
     from runtime.daemon.runtime_health import RuntimeHealthMonitor
@@ -51,7 +52,7 @@ def test_startup_error_evidence_names_original_site_without_values(
     def classify(*args: object) -> int:
         monitor = RuntimeHealthMonitor()
         monitor._loop_thread = probe.threading.get_ident()
-        monitor._heartbeat_at = probe.time.monotonic() - 3
+        monitor._heartbeat_at = probe.time.monotonic() - stale_seconds
         namespace['observe_freeze'] = monitor.sample
         try:
             namespace["from_runtime"](slug)
@@ -82,8 +83,9 @@ def test_startup_error_evidence_names_original_site_without_values(
     assert "private-frame-value" not in encoded
     assert "invalid/private-value" not in encoded
     assert str(source) not in encoded
+    assert probe.OBSERVATIONS.get('loop_freeze_diagnostics'), 'stale heartbeat diagnostic missing'
     freeze, = probe.OBSERVATIONS['loop_freeze_diagnostics']
-    assert freeze['stale_seconds'] >= 3
+    assert freeze['stale_seconds'] >= stale_seconds
     loop_stack, = [stack for stack in freeze['stacks'] if stack['event_loop']]
     assert {'file': 'runtime/daemon/state.py', 'function': 'from_runtime', 'line': 3} in loop_stack['stack']
     encoded_freeze = json.dumps(freeze)
@@ -91,6 +93,17 @@ def test_startup_error_evidence_names_original_site_without_values(
     assert 'private-sql-value' not in encoded_freeze
     assert str(source) not in encoded_freeze
     assert all(set(stack) == {'event_loop', 'stack'} for stack in freeze['stacks'])
+    # Earlier warnings must not consume the bounded evidence slots before a
+    # longer block occurs; retain the worst observations without copied data.
+    monitor = RuntimeHealthMonitor()
+    monitor._loop_thread = probe.threading.get_ident()
+    for age in range(2, 12):
+        monitor._heartbeat_at = probe.time.monotonic() - age
+        monitor.sample()
+    records = probe.OBSERVATIONS['loop_freeze_diagnostics']
+    assert len(records) == 8
+    assert records[0]['stale_seconds'] >= 11
+    assert records[-1]['stale_seconds'] >= 4
 
 
 def test_held_org_evidence_keeps_each_identity_and_its_own_failure(

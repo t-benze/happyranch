@@ -398,11 +398,15 @@ def main() -> int:
     def record_freeze(self) -> None:
         heartbeat = self._heartbeat_at
         stale = time.monotonic() - heartbeat if heartbeat is not None else 0
-        if stale > 2:
+        # Capture before the acceptance boundary: the production heartbeat
+        # and watchdog have different phases from the 50ms QA gap clock.
+        # Waiting for a two-second-stale heartbeat can miss a borderline gap.
+        if stale > 1:
             records = OBSERVATIONS.setdefault('loop_freeze_diagnostics', [])
-            if len(records) < 8:
-                records.append({'stale_seconds': round(stale, 6),
-                                'stacks': loop_freeze_stacks(self._loop_thread)})
+            records.append({'stale_seconds': round(stale, 6),
+                            'stacks': loop_freeze_stacks(self._loop_thread)})
+            records.sort(key=lambda record: record['stale_seconds'], reverse=True)
+            del records[8:]
         sample(self)
 
     def watch_loop(self, loop) -> None:

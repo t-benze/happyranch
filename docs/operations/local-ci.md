@@ -3150,8 +3150,11 @@ The runtime-copy harness's sanitized diagnostic fields have a focused check:
 Use the installed project Python environment. These cases serialize synthetic
 SQLite failures and admission observations; they start no daemon and read no
 live runtime. They cover held-org identity, original startup source sites and
-redaction of copied values, including bounded code-only loop-freeze stacks,
-without selecting the retired Python suite. The full private harness refuses
+redaction of copied values, including bounded code-only loop-freeze stacks
+captured after one second of stale heartbeat, with the eight stalest retained.
+This earlier diagnostic threshold does not relax acceptance and covers the
+watchdog's sampling window near the two-second limit, without selecting the
+retired Python suite. The full private harness refuses
 success for a loop gap over two seconds, admission over sixty seconds on either
 boot, or any unloaded/held org before or after deferred validation. A failed
 run preserves its private runtime and logs for diagnosis under the existing
