@@ -1,11 +1,12 @@
 """Disposable daemon with synthetic thread attachments for attachment-transport-browser-cases.mjs.
 
-Usage (worktree root): python web/scripts/attachment-transport-venue.py SCRATCH DIST [MEDIA_DIR]
+Usage (worktree root): python web/scripts/attachment-transport-venue.py SCRATCH DIST [MEDIA_DIR] [--shipping]
 
 SCRATCH must not exist yet. Starts the ordinary daemon on a private loopback
 port with its own home and runtime, writes fully materialized fixtures (never
 touched again after the first read), records them in SCRATCH/venue.json and
 then waits for the daemon. MEDIA_DIR may hold extra clips (*.mp4, *.webm, *.mp3).
+--shipping enables uploads ONLY in this new synthetic org's file configuration.
 """
 from __future__ import annotations
 
@@ -49,8 +50,10 @@ def digest(path: pathlib.Path) -> str:
 
 
 def main() -> int:
-    scratch, dist = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
-    media = pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
+    args = [arg for arg in sys.argv[1:] if arg != "--shipping"]
+    shipping = "--shipping" in sys.argv[1:]
+    scratch, dist = pathlib.Path(args[0]).resolve(), pathlib.Path(args[1]).resolve()
+    media = pathlib.Path(args[2]).resolve() if len(args) > 2 else None
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
     home.mkdir(mode=0o700)
@@ -83,7 +86,19 @@ def main() -> int:
                     time.sleep(0.1)
 
         call("/runtime", {"path": str(scratch / "rt")})
-        call("/orgs", {"slug": ORG})
+        org_body = {"slug": ORG}
+        if shipping:
+            # Use ordinary fresh-org creation. No live config, reload or restart.
+            example = scratch / "example"
+            (example / "org" / "agents" / "_pending").mkdir(parents=True)
+            (example / "org" / "teams.yaml").write_text("teams: {}\n")
+            (example / "org" / "config.yaml").write_text(
+                "reviewer_agents: []\nlarge_thread_uploads_enabled: true\n"
+                "private_thread_storage:\n  limit_bytes: 20000000000\n"
+                "  warning_bytes: 19000000000\n  over_limit_policy: refuse_all_new_files\n"
+                "private_thread_free_disk_floor_bytes: 4096\n")
+            org_body["from_example"] = str(example)
+        call("/orgs", org_body)
         org_root = scratch / "rt" / "orgs" / ORG
         folder = org_root / "threads" / THREAD / "attachments"
         folder.mkdir(parents=True)
@@ -125,7 +140,8 @@ def main() -> int:
             headers={"Authorization": f"Bearer {bearer}", "Content-Type": f"multipart/form-data; boundary={boundary}"}))
         files["shared"] = {"id": "shared.txt", "name": "shared.txt", "size": len(shared), "sha256": hashlib.sha256(shared).hexdigest()}
         (scratch / "venue.json").write_text(json.dumps({
-            "daemon": base.removesuffix("/api/v1"), "pid": daemon.pid, "org": ORG, "thread": THREAD, "db": str(db), "files": files}, indent=1))
+            "daemon": base.removesuffix("/api/v1"), "pid": daemon.pid, "org": ORG, "thread": THREAD,
+            "db": str(db), "files": files, "shipping": shipping}, indent=1))
         print("venue ready", flush=True)
         return daemon.wait()
     finally:

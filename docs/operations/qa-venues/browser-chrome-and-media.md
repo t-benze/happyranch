@@ -6,6 +6,11 @@ It records decoder availability but does not qualify playback, seeking, shipping
 or the combined acceptance campaign. QA TASK-20894's Chrome receipts failed before
 cases at `DevToolsActivePort`; its twelve Firefox media-dependent rows lacked fixtures.
 
+The separate [shipping-page group](shipping-attachment-page.md) reuses this
+browser/codec setup to drive actual composers and the viewer. Only that group's
+explicit `--shipping` venue option enables uploads in the disposable synthetic
+org; this smoke recipe and the venue's default remain off.
+
 ## Prerequisites and isolation
 
 - A guarded task worktree at the candidate integration SHA, Node **24**, `npm`,

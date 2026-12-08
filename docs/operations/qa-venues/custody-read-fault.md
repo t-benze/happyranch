@@ -1,5 +1,9 @@
 # Custody journal read-fault venue (B05 / P11c)
 
+For rendered composers, real HTTP admission, Send/viewer and reload assertions,
+use the [shipping-page browser group](shipping-attachment-page.md). That group
+is separate from this diagnostic; its existence is not an executed PASS.
+
 This is route (a): bundle the production custody module and its imports with
 the existing locked Vite toolchain, then load that bundle in a fresh Node
 process with a throwing storage stub. It avoids Node type stripping's
@@ -165,7 +169,8 @@ node "$VENUE_DIR/launch.mjs" "$PWD" --observe-after-write
 QA must inspect that `sessionStorage` actually received `setItem` before
 interpreting the second status. The synthetic record stays in the in-process
 stub only. This recipe supplies no rendered-warning or HTTP-admission proof;
-those cells remain NOT RUN until qualified actual-app browser execution.
+those cells remain NOT RUN for this Node probe. The shipping-page group provides
+the real-app execution path; retain its own per-case receipts.
 Large uploads remain OFF in every live org. Do not start/restart a live daemon,
 change its configuration, run Product E2E ad hoc, or post to THR-413 for this probe.
 
