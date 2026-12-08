@@ -4,21 +4,22 @@
  *
  * Drives the installed Chrome (CDP) or Firefox (geckodriver) with a disposable
  * profile against a disposable daemon from attachment-transport-venue.py. The
- * page is the ordinary production build; the real transport module is bundled
- * beside it because nothing in the app calls it until P9. A loopback proxy in
+ * page is the ordinary production build. The main/memory/slow groups bundle
+ * the transport module beside it; shipping uses only the app's own composers
+ * and viewer, without importing or mounting any module in the page. A loopback proxy in
  * this process observes daemon requests and injects the faults the daemon
  * cannot produce. It never records headers other than Range and Content-Range.
  *
  *   node web/scripts/attachment-transport-browser-cases.mjs --venue SCRATCH/venue.json \
  *     --browser chrome|firefox --out DIR --tmp "$TMPDIR/browser-profile" \
- *     [--smoke | --cases a,b | --group main|memory|slow] [--mutate NAME]
+ *     [--smoke | --cases a,b | --group main|memory|slow|shipping] [--mutate NAME]
  *
  * --tmp must not exist: it holds the profile and downloads and is removed.
  * --smoke checks the required media labels, then runs only download_names in main.
  * --mutate serves a deliberately broken worker, to prove that a case can fail.
  * Join names with a comma to remove two protections that cover for each other.
  */
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, request as httpRequest } from 'node:http';
@@ -38,12 +39,17 @@ const out = resolve(arg('out'));
 const tmp = resolve(arg('tmp'));
 const mutation = arg('mutate');
 const smoke = argv.includes('--smoke');
+const shippingGroup = arg('group', 'main') === 'shipping';
+if (shippingGroup && !venue.shipping) throw new Error('shipping needs a fresh venue started with --shipping (isolated synthetic config only)');
+if (!shippingGroup && venue.shipping) throw new Error('main/memory/slow need their own fresh venue without --shipping');
+if (venue.run_group && venue.run_group !== arg('group', 'main')) throw new Error('this fresh venue belongs to another group');
+if (mutation?.startsWith('shipping:') && (!shippingGroup || mutation !== 'shipping:hide-warning')) throw new Error('shipping:hide-warning is the shipping warning negative control');
 if (smoke && (arg('cases') || arg('group', 'main') !== 'main' || mutation)) throw new Error('--smoke runs only the unmutated main download_names case');
 const { build } = await import(join(WEB, 'node_modules/esbuild/lib/main.js'));
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const MIB = 1024 * 1024;
 
-const bundled = (await build({
+const bundled = shippingGroup ? '' : (await build({
   entryPoints: [join(WEB, 'src/lib/attachmentTransport.ts')], bundle: true, format: 'esm', write: false, logLevel: 'error',
 })).outputFiles[0].text;
 const workerSource = readFileSync(join(WEB, 'public/attachment-stream-worker.js'), 'utf8');
@@ -84,7 +90,7 @@ const MUTATIONS = {
 };
 function mutated(source, page = false) {
   let text = source;
-  for (const name of mutation?.split(',').filter((n) => page === n.startsWith('page:')) ?? []) {
+  for (const name of mutation?.split(',').filter((n) => !n.startsWith('shipping:') && page === n.startsWith('page:')) ?? []) {
     const [from, to] = MUTATIONS[name];
     if (!text.includes(from)) throw new Error(`mutation ${name} does not apply`);
     text = text.replace(from, () => to);
@@ -93,6 +99,10 @@ function mutated(source, page = false) {
 }
 
 const bundle = mutated(bundled, true);
+// Existing proxy mutation venue: a realistic CSS regression hides the real
+// warning while all storage/admission behavior remains intact. Never edits dist.
+const hiddenWarningIndex = mutation === 'shipping:hide-warning'
+  ? (await (await fetch(`${venue.daemon}/`)).text()).replace('</head>', '<style>[data-testid="upload-custody-refused"]{display:none!important}</style></head>') : null;
 
 // ---------------------------------------------------------------- proxy
 
@@ -110,12 +120,14 @@ function sendWorker(res) {
 
 const proxy = createServer(async (req, res) => {
   const path = req.url.split('?')[0];
+  if (hiddenWarningIndex && !path.startsWith('/api/') && req.headers.accept?.includes('text/html')) return void res.writeHead(200, { 'Content-Type': 'text/html' }).end(hiddenWarningIndex);
   if (path === '/assets/ev-transport.js') return void res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(bundle);
   if (path === '/evil.html') return void res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>evil</title>');
   if (path === '/attachment-stream-worker.js' && (state.worker !== null || mutation)) return sendWorker(res);
   if (path === '/' && state.index) return void res.writeHead(200, { 'Content-Type': 'text/html' }).end(state.index);
-  const watched = isFile(path) || path.startsWith('/attachment-stream');
-  const record = { t: Date.now(), method: req.method, path: path.startsWith('/attachment-stream/') ? '/attachment-stream/…' : path.split('/').slice(-1)[0], range: req.headers.range ?? null, status: null, contentRange: null, sent: 0, finished: false };
+  const watched = isFile(path) || path.startsWith('/attachment-stream') || (shippingGroup && path.startsWith('/api/'));
+  // Shipping records route/method/status only: never bodies, proof or auth headers.
+  const record = { t: Date.now(), method: req.method, path: path.startsWith('/attachment-stream/') ? '/attachment-stream/…' : shippingGroup ? path : path.split('/').slice(-1)[0], range: req.headers.range ?? null, status: null, contentRange: null, sent: 0, finished: false };
   if (watched) state.records.push(record);
   const rule = watched && !path.startsWith('/attachment-stream') ? state.rules.find((r) => r.when(record)) : null;
   const act = rule?.act(record) ?? {};
@@ -166,7 +178,8 @@ const proxy = createServer(async (req, res) => {
     up.on('error', () => res.destroy());
     up.on('aborted', () => res.destroy());
   });
-  if (watched && record.range !== 'bytes=0-0') { // Not the identity read, whose connection may close late.
+  // Count payload reads only: the worker script shares the /attachment-stream prefix.
+  if ((isFile(path) || path.startsWith('/attachment-stream/')) && record.range !== 'bytes=0-0') { // Not the identity read, whose connection may close late.
     state.open += 1;
     state.maxOpen = Math.max(state.maxOpen, state.open);
     upstream.once('close', () => { state.open -= 1; });
@@ -239,7 +252,7 @@ async function chrome() {
     socket.send(JSON.stringify({ id, method, params, sessionId }));
   });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads, eventsEnabled: true });
-  const open = async (url) => {
+  const open = async (url, preload = null) => {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     const page = {
@@ -261,6 +274,10 @@ async function chrome() {
         return r.result.value;
       },
       front: () => send('Target.activateTarget', { targetId }),
+      screenshot: async (path) => {
+        const { data } = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false }, sessionId);
+        writeFileSync(path, Buffer.from(data, 'base64'));
+      },
       close: () => send('Target.closeTarget', { targetId }),
       stopWorker: async () => {
         await send('ServiceWorker.enable', {}, sessionId);
@@ -269,6 +286,11 @@ async function chrome() {
         await sleep(500);
       },
     };
+    if (preload) {
+      await send('Page.enable', {}, sessionId);
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false }, sessionId);
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `(${preload})()` }, sessionId);
+    }
     await page.goto(url);
     return page;
   };
@@ -300,7 +322,7 @@ async function firefox() {
     if (await http('GET', '/status').catch(() => null)) break;
     await sleep(100);
   }
-  const session = await http('POST', '/session', { capabilities: { alwaysMatch: { 'moz:firefoxOptions': {
+  const session = await http('POST', '/session', { capabilities: { alwaysMatch: { ...(shippingGroup ? { webSocketUrl: true } : {}), 'moz:firefoxOptions': {
     binary, args: ['-headless'],
     prefs: {
       'browser.download.folderList': 2, 'browser.download.dir': downloads, 'browser.download.useDownloadDir': true,
@@ -310,6 +332,23 @@ async function firefox() {
     },
   } } } });
   const base = `/session/${session.sessionId}`;
+  const bidiSocket = shippingGroup ? new WebSocket(session.capabilities.webSocketUrl) : null;
+  if (bidiSocket) await new Promise((ok, no) => { bidiSocket.onopen = ok; bidiSocket.onerror = no; });
+  let bidiId = 0;
+  const bidiPending = new Map();
+  if (bidiSocket) bidiSocket.onmessage = ({ data }) => {
+    const message = JSON.parse(data);
+    const pending = bidiPending.get(message.id);
+    if (!pending) return;
+    bidiPending.delete(message.id);
+    if (message.type === 'error') pending.no(new Error(`${message.error}: ${message.message}`));
+    else pending.ok(message.result);
+  };
+  const bidi = (method, params) => new Promise((ok, no) => {
+    bidiId += 1;
+    bidiPending.set(bidiId, { ok, no });
+    bidiSocket.send(JSON.stringify({ id: bidiId, method, params }));
+  });
   await http('POST', `${base}/timeouts`, { script: 900_000, pageLoad: 60_000 });
   const keep = await http('GET', `${base}/window`);
   let queue = Promise.resolve();
@@ -335,7 +374,7 @@ async function firefox() {
     return result;
   };
   const LIST = "const { Downloads } = ChromeUtils.importESModule('resource://gre/modules/Downloads.sys.mjs'); const all = await (await Downloads.getList(Downloads.ALL)).getAll();";
-  const open = async (url) => {
+  const open = async (url, preload = null) => {
     const { handle } = await inWindow(keep, () => http('POST', `${base}/window/new`, { type: 'tab' }));
     const page = {
       goto: (to) => inWindow(handle, () => http('POST', `${base}/url`, { url: to })),
@@ -351,6 +390,7 @@ async function firefox() {
         }
       },
       front: () => inWindow(handle, () => undefined),
+      screenshot: async (path) => writeFileSync(path, Buffer.from(await inWindow(handle, () => http('GET', `${base}/screenshot`)), 'base64')),
       close: () => inWindow(handle, () => http('DELETE', `${base}/window`)),
       stopWorker: async () => {
         const stopped = await system(`const manager = Cc['@mozilla.org/serviceworkers/manager;1'].getService(Ci.nsIServiceWorkerManager);
@@ -361,6 +401,10 @@ async function firefox() {
         await sleep(500);
       },
     };
+    if (preload) {
+      await bidi('browsingContext.setViewport', { context: handle, viewport: { width: 1440, height: 900 }, devicePixelRatio: 1 });
+      await bidi('script.addPreloadScript', { functionDeclaration: preload.toString(), contexts: [handle] });
+    }
     await page.goto(url);
     return page;
   };
@@ -1302,8 +1346,345 @@ async function measured(label) {
   return result;
 }
 
+// ---------------------------------------------------------------- shipping app
+
+const warningCopy = {
+  en: 'This tab can’t save upload recovery details. Don’t reload or close it: unresolved uploads would lose Check status. New uploads and sending files are paused until saving works again.',
+  'zh-CN': '此标签页无法保存上传恢复信息。请不要刷新或关闭此页面，否则尚未确认的上传将无法再检查状态。在恢复保存之前，新的上传和发送文件将暂停。',
+};
+
+/** Runs in the MAIN realm at document start, before the built app's modules. */
+function shippingPreload(locale, mode) {
+  const key = 'happyranch.threadUploadCustody.v1';
+  localStorage.setItem('happyranch.ui.locale', locale);
+  const get = Storage.prototype.getItem;
+  const set = Storage.prototype.setItem;
+  const remove = Storage.prototype.removeItem;
+  const fault = window.__shippingFault = { mode, installedReadyState: document.readyState, reads: 0, writes: [], blocked: false, keep: [] };
+  fault.actual = () => get.call(sessionStorage, key);
+  Storage.prototype.getItem = function (name) {
+    if (this === sessionStorage && name === key) {
+      fault.reads += 1;
+      if (fault.mode === 'read') throw new DOMException('synthetic custody read refusal', 'SecurityError');
+    }
+    return get.call(this, name);
+  };
+  Storage.prototype.setItem = function (name, value) {
+    if (this === sessionStorage && name === key) {
+      const rows = JSON.parse(value).flatMap((record) => record.rows);
+      const ids = rows.map((row) => row.operationId);
+      // The first refused write MUST already contain a newly bound op ID.
+      // Later writes stay refused until the harness restores storage.
+      if (fault.mode === 'bind' && ids.some((id) => !fault.keep.includes(id))) fault.blocked = true;
+      const refused = fault.mode === 'bind' && fault.blocked;
+      fault.writes.push({ method: 'setItem', ids, refused });
+      if (refused) throw new DOMException('synthetic custody quota refusal', 'QuotaExceededError');
+    }
+    return set.call(this, name, value);
+  };
+  Storage.prototype.removeItem = function (name) {
+    if (this === sessionStorage && name === key) {
+      const refused = fault.mode === 'bind' && fault.blocked;
+      fault.writes.push({ method: 'removeItem', ids: [], refused });
+      if (refused) throw new DOMException('synthetic custody quota refusal', 'QuotaExceededError');
+    }
+    return remove.call(this, name);
+  };
+}
+
+function shippingDb(sql, ...params) {
+  const db = new DatabaseSync(venue.db, { readOnly: true });
+  try { return db.prepare(sql).all(...params); } finally { db.close(); }
+}
+const uploadRequests = (records) => records.filter((r) => /\/thread-file-operations\//.test(r.path));
+const beginRequests = (records) => records.filter((r) => r.method === 'PUT' && /\/thread-file-operations\/[^/]+$/.test(r.path));
+const sendRequests = (records) => records.filter((r) => r.method === 'POST' && /\/threads(?:\/[^/]+\/send)?$/.test(r.path));
+const shippingRows = (page, scope) => page.run((kind) => {
+  const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
+  return [...root.querySelectorAll('[data-testid="upload-row"]')].map((row) => ({
+    name: row.innerText, state: row.dataset.state, failure: row.dataset.failure ?? null,
+    buttons: [...row.querySelectorAll('button')].map((button) => ({ text: button.innerText, disabled: button.disabled })),
+  }));
+}, scope);
+const shippingJournal = (page) => page.run(() => JSON.parse(window.__shippingFault.actual() ?? '[]'));
+const rowOperations = (records) => records.flatMap((record) => record.rows.map((row) => row.operationId));
+
+async function shippingClick(page, scope, text, rowName = null) {
+  await page.run((kind, label, filename) => {
+    const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
+    const row = filename ? [...root.querySelectorAll('[data-testid="upload-row"]')].find((node) => node.textContent.includes(filename)) : root;
+    const button = [...row.querySelectorAll('button')].find((node) => node.textContent.trim() === label || node.getAttribute('aria-label') === label);
+    if (!button || button.disabled) throw new Error(`missing or disabled action: ${label}`);
+    button.click();
+  }, scope, text, rowName);
+}
+
+async function shippingDraft(page, scope, locale, text) {
+  await page.run((kind, language, body) => {
+    const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
+    const change = (element, value) => {
+      if (!element || element.disabled) throw new Error('draft control missing or disabled');
+      const type = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement : HTMLInputElement;
+      Object.getOwnPropertyDescriptor(type.prototype, 'value').set.call(element, value);
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    if (kind === 'new') {
+      const byLabel = (label) => document.getElementById([...root.querySelectorAll('label')].find((node) => node.textContent.trim() === label)?.htmlFor);
+      change(byLabel(language === 'en' ? 'Subject' : '主题'), `Synthetic shipping ${body}`);
+      change(byLabel(language === 'en' ? 'Recipients (comma-separated agent names)' : '收件人（以逗号分隔的智能体名称）'), '@founder');
+    }
+    change(kind === 'new' ? root.querySelector('textarea') : root.querySelector(`textarea[aria-label="${language === 'en' ? 'Compose follow-up' : '撰写跟进消息'}"]`), body);
+  }, scope, locale, text);
+}
+
+async function shippingOpenDialog(page, locale) {
+  await until('New thread inbox action', () => page.run((label) => Boolean(document.querySelector(`button[aria-label="${label}"]`)), locale === 'en' ? 'New thread' : '新建会话'));
+  await page.run((label) => {
+    const button = document.querySelector(`button[aria-label="${label}"]`);
+    if (!button || button.disabled) throw new Error('New thread action unavailable');
+    button.click();
+  }, locale === 'en' ? 'New thread' : '新建会话');
+  await until('shipping New thread queue', () => page.run(() => Boolean(document.querySelector('[role="dialog"] [data-testid="upload-queue"]'))));
+}
+
+async function shippingPage(scope, locale = 'en', mode = 'ok') {
+  const preload = `() => (${shippingPreload.toString()})(${JSON.stringify(locale)}, ${JSON.stringify(mode)})`;
+  // The detail view intentionally omits the inbox and its New thread action.
+  const page = await app.open(`${ORIGIN}/orgs/${venue.org}/threads${scope === 'reply' ? `/${venue.thread}` : ''}`, preload);
+  try {
+    if (scope === 'new') await shippingOpenDialog(page, locale);
+    else await until('shipping reply queue (real capabilities)', () => page.run(() => Boolean(document.querySelector('textarea') && document.querySelector('[data-testid="upload-queue"]'))));
+    const environment = await page.run(() => ({ lang: document.documentElement.lang, preload: window.__shippingFault?.installedReadyState, transportProbe: Boolean(window.T), width: innerWidth, height: innerHeight }));
+    must(environment.lang === locale && environment.preload === 'loading' && !environment.transportProbe, `not a document-start shipping page: ${JSON.stringify(environment)}`);
+    return page;
+  } catch (error) {
+    await shippingFailure(page, `open-${scope}-${locale}-${mode}`, error);
+    await page.close();
+    throw error;
+  }
+}
+
+async function shippingFailure(page, label, error) {
+  try {
+    const diagnostic = await page.run(() => ({ path: location.pathname, lang: document.documentElement.lang,
+      text: document.body.innerText.slice(-12000), fault: window.__shippingFault ? {
+        installedReadyState: window.__shippingFault.installedReadyState, reads: window.__shippingFault.reads,
+        writes: window.__shippingFault.writes, mode: window.__shippingFault.mode,
+      } : null }));
+    writeFileSync(join(out, `${browserName}-shipping-${label}-failure.json`), JSON.stringify({ error: error.message, ...diagnostic }, null, 1));
+    await page.screenshot(join(out, `${browserName}-shipping-${label}-failure.png`));
+  } catch { /* Preserve the original assertion/venue failure. */ }
+}
+
+async function shippingSelect(page, scope, locale, name) {
+  return page.run((kind, language, filename) => {
+    const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
+    const input = root.querySelector(`input[type="file"][aria-label="${language === 'en' ? 'Attach files' : '添加附件'}"]`);
+    if (!input || input.disabled) throw new Error('shipping file input unavailable');
+    const bytes = `Synthetic shipping-page attachment: ${filename}\n`;
+    const selection = new DataTransfer();
+    selection.items.add(new File([bytes], filename, { type: 'text/plain' }));
+    input.files = selection.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+    return { name: filename, bytes, size: new TextEncoder().encode(bytes).length };
+  }, scope, locale, name);
+}
+
+async function shippingShot(page, name, scope = 'reply') {
+  const target = scope === 'new' ? '[role="dialog"] [data-testid="upload-queue"]' : '[data-testid="upload-queue"]';
+  await page.run((selector) => document.querySelector(selector)?.scrollIntoView({ block: 'center' }), target);
+  const filename = `${browserName}-${name}.png`;
+  await page.screenshot(join(out, filename));
+  return filename;
+}
+
+async function shippingWarning(page, scope, locale) {
+  const result = await page.run((kind) => {
+    const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
+    return [...root.querySelectorAll('[data-testid="upload-custody-refused"]')].map((node) => {
+      const rect = node.getBoundingClientRect();
+      return { text: node.textContent, state: node.dataset.custody, visible: rect.width > 0 && rect.height > 0 && getComputedStyle(node).visibility === 'visible' };
+    });
+  }, scope);
+  must(result.length === 1 && result[0].visible && result[0].state === 'unsaved' && result[0].text === warningCopy[locale], `warning must be visible exactly once: ${JSON.stringify(result)}`);
+  return result;
+}
+
+async function shippingAttemptBlockedSend(page, scope, locale, requireDisabled = true) {
+  const result = await page.run((kind, language) => {
+    const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
+    const label = language === 'en' ? 'Send' : '发送';
+    const button = [...root.querySelectorAll('button')].find((node) => node.textContent.trim() === label || node.getAttribute('aria-label') === label);
+    if (!button) throw new Error('Send button missing');
+    const disabled = button.disabled;
+    button.click();
+    root.querySelector('textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }));
+    return { disabled, attempted: ['click', 'Enter'] };
+  }, scope, locale);
+  // New thread validates an empty/file-refused draft when clicked; the reply
+  // composer disables Send. A Ready file plus unsaved custody must disable both.
+  if (requireDisabled) must(result.disabled, 'file Send was enabled with unsaved custody');
+  await sleep(500);
+  return result;
+}
+
+async function shippingReadFault(scope, locale) {
+  const page = await shippingPage(scope, locale, 'read');
+  try {
+    // File-only draft: a refused file cannot become a text-only legacy send.
+    await shippingDraft(page, scope, locale, '');
+    const before = state.records.length;
+    const file = await shippingSelect(page, scope, locale, `read-${scope}-${locale}.txt`);
+    await until('Not started row', async () => (await shippingRows(page, scope)).some((row) => row.failure === 'custodyRefused'));
+    const rows = await shippingRows(page, scope);
+    must(rows.length === 1 && rows[0].state === 'failed' && rows[0].buttons.some((button) => button.text === (locale === 'en' ? 'Retry upload' : '重试上传') && !button.disabled), JSON.stringify(rows));
+    const warning = await shippingWarning(page, scope, locale);
+    const send = await shippingAttemptBlockedSend(page, scope, locale, scope === 'reply');
+    const requests = state.records.slice(before);
+    must(uploadRequests(requests).length === 0 && sendRequests(requests).length === 0, `unsaved custody issued requests: ${JSON.stringify(requests)}`);
+    const fault = await page.run(() => {
+      // A successful storage write cannot repair the earlier unreadable journal.
+      sessionStorage.setItem('happyranch.threadUploadCustody.v1', '[]');
+      return { reads: window.__shippingFault.reads, writes: window.__shippingFault.writes, actual: window.__shippingFault.actual() };
+    });
+    must(fault.reads > 0 && fault.writes.some((write) => !write.refused) && fault.actual === '[]', 'preload did not exercise the real sessionStorage boundary');
+    await shippingWarning(page, scope, locale);
+    return { file, rows, warning, send, fault, noBegin: true, noFileSend: true, requests,
+      screenshot: await shippingShot(page, `shipping-read-${scope}-${locale}`, scope) };
+  } catch (error) {
+    await shippingFailure(page, `read-${scope}-${locale}`, error);
+    throw error;
+  } finally { await page.close(); }
+}
+
+async function shippingBindFault(scope) {
+  const page = await shippingPage(scope);
+  try {
+    await shippingDraft(page, scope, 'en', `bind-fault-${scope}`);
+    // Keep one genuinely uploaded file so a subsequent UI cancellation makes a
+    // changed journal write after recovery. No direct call to product internals.
+    const keeper = await shippingSelect(page, scope, 'en', `keeper-${scope}.txt`);
+    await until('keeper Ready', async () => (await shippingRows(page, scope)).some((row) => row.state === 'ready'));
+    const keep = rowOperations(await shippingJournal(page));
+    must(keep.length === 1, 'keeper operation not journaled');
+    await page.run((ids) => { window.__shippingFault.keep = ids; window.__shippingFault.mode = 'bind'; }, keep);
+    const before = state.records.length;
+    const file = await shippingSelect(page, scope, 'en', `bind-${scope}.txt`);
+    await until('bound ID withdrawn', async () => (await shippingRows(page, scope)).some((row) => row.failure === 'custodyRefused'));
+    const rows = await shippingRows(page, scope);
+    const refused = rows.find((row) => row.name.includes(file.name));
+    must(refused?.state === 'failed' && refused.buttons.some((button) => button.text === 'Retry upload' && !button.disabled) && refused.name.includes('Not started'), JSON.stringify(rows));
+    const warning = await shippingWarning(page, scope, 'en');
+    const send = await shippingAttemptBlockedSend(page, scope, 'en');
+    const fault = await page.run(() => ({ writes: window.__shippingFault.writes, blocked: window.__shippingFault.blocked }));
+    const firstFailure = fault.writes.find((write) => write.refused);
+    const withdrawn = firstFailure?.ids.filter((id) => !keep.includes(id)) ?? [];
+    must(fault.blocked && withdrawn.length === 1, 'fault did not happen after new operation-ID binding');
+    must(fault.writes.at(-1).ids.join() === keep.join(), 'last product journal attempt retained the withdrawn operation ID');
+    must(rowOperations(await shippingJournal(page)).join() === keep.join(), 'failed operation leaked into saved custody');
+    must(shippingDb('SELECT operation_id FROM thread_file_operations_v1 WHERE operation_id=?', withdrawn[0]).length === 0, 'withdrawn ID reached daemon');
+    const requests = state.records.slice(before);
+    must(beginRequests(requests).length === 0 && sendRequests(requests).length === 0, `requests before storage recovery: ${JSON.stringify(requests)}`);
+    const screenshots = [await shippingShot(page, `shipping-bind-${scope}-unsaved-en`, scope)];
+    await page.run(() => { window.__shippingFault.mode = 'ok'; });
+    await shippingClick(page, scope, 'Remove file', keeper.name);
+    await until('real write clears unsaved warning', () => page.run((kind) => !(kind === 'new' ? document.querySelector('[role="dialog"]') : document).querySelector('[data-testid="upload-custody-refused"]'), scope));
+    await until('keeper cancellation', async () => (await shippingRows(page, scope)).some((row) => row.name.includes(keeper.name) && row.state === 'cancelled'));
+    const recovered = await page.run(() => window.__shippingFault.writes);
+    const failedAt = recovered.findIndex((write) => write.refused);
+    must(recovered.slice(failedAt + 1).some((write) => !write.refused), 'no successful product journal write after restoration');
+    must(!rowOperations(await shippingJournal(page)).includes(withdrawn[0]), 'withdrawn ID survived recovery');
+    screenshots.push(await shippingShot(page, `shipping-bind-${scope}-saved-en`, scope));
+    // Cancellation dirties the real service census. Its existing minute refresh
+    // is deliberate; let it finish before the next independent admission case.
+    await sleep(65_000);
+    const retryMark = state.records.length;
+    await shippingClick(page, scope, 'Retry upload', file.name);
+    await until('Retry uses a fresh operation', async () => (await shippingRows(page, scope)).some((row) => row.name.includes(file.name) && row.state === 'ready'));
+    const retried = rowOperations(await shippingJournal(page));
+    const retryRequests = state.records.slice(retryMark);
+    must(retried.length === 1 && retried[0] !== withdrawn[0] && beginRequests(retryRequests).length === 1, 'Retry did not bind exactly one fresh ID');
+    // A failed row retaining operationId would POST status on it before Retry.
+    // Observe that independent boundary rather than a private React field.
+    must(!retryRequests.some((record) => record.path.includes(withdrawn[0])), 'Not started row retained its withdrawn operationId');
+    screenshots.push(await shippingShot(page, `shipping-bind-${scope}-retry-ready-en`, scope));
+    await shippingClick(page, scope, 'Send');
+    await until('retried file committed', () => shippingDb('SELECT state FROM thread_file_operations_v1 WHERE operation_id=?', retried[0])[0]?.state === 'bound');
+    return { keeper, file, rows, warning, send, withdrawnOperationId: withdrawn[0], savedOperationIds: keep,
+      noBegin: true, noFileSend: true, requests, recoveredWrites: recovered,
+      retryOperationId: retried[0], retryRequests, noRetainedOperationId: true, screenshots };
+  } catch (error) {
+    await shippingFailure(page, `bind-${scope}-en`, error);
+    throw error;
+  } finally { await page.close(); }
+}
+
+async function shippingJourney(scope, reload = false) {
+  const page = await shippingPage(scope);
+  try {
+    const name = `shipping-${scope}-${reload ? 'reload' : 'send'}-${browserName}.txt`;
+    const text = `Synthetic message ${name}`;
+    await shippingDraft(page, scope, 'en', text);
+    const before = state.records.length;
+    const file = await shippingSelect(page, scope, 'en', name);
+    await until('shipping Ready', async () => (await shippingRows(page, scope)).some((row) => row.name.includes(name) && row.state === 'ready'));
+    const records = await shippingJournal(page);
+    const ids = rowOperations(records);
+    must(ids.length === 1, `original ID not saved: ${JSON.stringify(records)}`);
+    const operation = shippingDb('SELECT operation_id,state FROM thread_file_operations_v1 WHERE operation_id=?', ids[0]);
+    must(operation[0]?.state === 'ready' && beginRequests(state.records.slice(before)).length === 1, 'UI Ready was not one real daemon upload');
+    const screenshots = [await shippingShot(page, `shipping-${scope}-${reload ? 'reload' : 'send'}-ready-en`, scope)];
+    if (reload) {
+      const mark = state.records.length;
+      await page.goto(`${ORIGIN}/orgs/${venue.org}/threads${scope === 'reply' ? `/${venue.thread}` : ''}`);
+      if (scope === 'new') await shippingOpenDialog(page, 'en');
+      await until('original custody restored', () => page.run(() => Boolean(document.querySelector('[data-testid="upload-custody-entry"]'))));
+      await sleep(1500); // Observe a settled app, including initial effects.
+      const restored = await shippingJournal(page);
+      const rows = await shippingRows(page, scope);
+      must(rowOperations(restored).join() === ids.join() && rows.some((row) => row.name.includes(name) && row.state === 'unknown'), `original ID/unknown row not restored: ${JSON.stringify({ restored, rows })}`);
+      const requests = state.records.slice(mark);
+      must(uploadRequests(requests).length === 0 && sendRequests(requests).length === 0, `reload automatically queried/uploaded/sent: ${JSON.stringify(requests)}`);
+      must(shippingDb('SELECT state FROM thread_file_operations_v1 WHERE operation_id=?', ids[0])[0]?.state === 'ready', 'reload changed daemon operation');
+      screenshots.push(await shippingShot(page, `shipping-${scope}-restored-en`, scope));
+      return { file, originalOperationId: ids[0], restored, rows, noAutomaticBeginUploadStatusSend: true, requests, screenshots };
+    }
+    await shippingClick(page, scope, 'Send');
+    const message = await until('one committed daemon message with attachment', () => {
+      const rows = shippingDb('SELECT m.thread_id,m.seq,a.thread_attachment_id,a.display_name,a.size_bytes FROM thread_messages m JOIN thread_message_attachments a ON a.thread_id=m.thread_id AND a.message_seq=m.seq WHERE m.body_markdown=?', text);
+      return rows.length > 0 && rows;
+    });
+    must(message.length === 1 && message[0].display_name === name && message[0].size_bytes === file.size, `message/attachment mismatch: ${JSON.stringify(message)}`);
+    must(shippingDb('SELECT state FROM thread_file_operations_v1 WHERE operation_id=?', ids[0])[0]?.state === 'bound', 'send did not bind original upload');
+    await until('message rendered with attachment', () => page.run((body, filename) => document.body.innerText.includes(body) && [...document.querySelectorAll('button[aria-haspopup="dialog"]')].some((node) => node.textContent.includes(filename)), text, name));
+    screenshots.push(await shippingShot(page, `shipping-${scope}-sent-en`));
+    await page.run((filename) => [...document.querySelectorAll('button[aria-haspopup="dialog"]')].find((node) => node.textContent.includes(filename)).click(), name);
+    await until('shipping viewer renders original bytes', () => page.run((filename, bytes) => [...document.querySelectorAll('[role="dialog"]')].some((node) => node.textContent.includes(filename) && node.textContent.includes(bytes.trim())), name, file.bytes));
+    screenshots.push(await shippingShot(page, `shipping-${scope}-viewer-en`));
+    must(beginRequests(state.records.slice(before)).length === 1 && sendRequests(state.records.slice(before)).length === 1, `expected one upload and one Send: ${JSON.stringify(state.records.slice(before))}`);
+    return { file, originalOperationId: ids[0], message, viewer: 'actual text bytes rendered', requests: state.records.slice(before), screenshots };
+  } catch (error) {
+    await shippingFailure(page, `${scope}-${reload ? 'reload' : 'send'}-en`, error);
+    throw error;
+  } finally { await page.close(); }
+}
+
+const shipping = {
+  shipping_read_reply_en: () => shippingReadFault('reply', 'en'),
+  shipping_read_new_en: () => shippingReadFault('new', 'en'),
+  shipping_read_reply_zh: () => shippingReadFault('reply', 'zh-CN'),
+  shipping_read_new_zh: () => shippingReadFault('new', 'zh-CN'),
+  shipping_bind_reply_en: () => shippingBindFault('reply'),
+  shipping_bind_new_en: () => shippingBindFault('new'),
+  shipping_send_reply_en: () => shippingJourney('reply'),
+  shipping_send_new_en: () => shippingJourney('new'),
+  shipping_reload_reply_en: () => shippingJourney('reply', true),
+  shipping_reload_new_en: () => shippingJourney('new', true),
+};
+
 const groups = {
   main,
+  shipping,
   memory: {
     warm_up: () => measured('small'),
     memory_mid: () => measured('mid'),
@@ -1338,7 +1719,10 @@ const groups = {
 
 const group = groups[arg('group', 'main')];
 const names = smoke ? ['download_names'] : arg('cases')?.split(',') ?? Object.keys(group);
-const receipt = { browser: null, mutation, smoke, started: new Date().toISOString(), worker: createHash('sha256').update(mutated(workerSource)).digest('hex'), page: createHash('sha256').update(bundle).digest('hex'), cases: {} };
+const receipt = { browser: null, group: arg('group', 'main'), mutation, smoke,
+  head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: WEB, encoding: 'utf8' }).trim(),
+  node: { path: process.execPath, version: process.version },
+  started: new Date().toISOString(), worker: createHash('sha256').update(mutated(workerSource)).digest('hex'), page: createHash('sha256').update(bundle).digest('hex'), cases: {} };
 let failed = 0;
 let finalizing;
 const finalize = () => finalizing ??= (async () => {

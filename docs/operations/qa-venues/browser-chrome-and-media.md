@@ -6,6 +6,23 @@ It records decoder availability but does not qualify playback, seeking, shipping
 or the combined acceptance campaign. QA TASK-20894's Chrome receipts failed before
 cases at `DevToolsActivePort`; its twelve Firefox media-dependent rows lacked fixtures.
 
+The separate [shipping-page group](shipping-attachment-page.md) reuses this
+browser/codec setup to drive actual composers and the viewer. Only that group's
+explicit `--shipping` (or `--run-group shipping`) venue option enables uploads in the disposable synthetic
+org; this smoke recipe and the venue's default remain off.
+
+For combined acceptance, use the [one-group launcher and finite matrix](shipping-attachment-page.md#commands-and-ownership):
+`attachment-transport-venue.py SCRATCH DIST MEDIA_DIR --run-group GROUP --browser BROWSER --out OUT --tmp PROFILE`.
+Each invocation creates its own fresh synthetic venue and stops it after that
+browser/group exits. For each browser, run three shipping / main pairs, then
+memory once and slow once, with 16 distinct venues in total. Shipping never
+touches a main/memory/slow runtime; those groups keep uploads off. The browser
+runner rejects transport groups in a shipping-enabled venue and any group that
+differs from the launcher's manifest marker. New profiles on an old shipping
+daemon do not satisfy isolation. Preserve per-case failures and the bounded
+base-comparison disposition; never retry until pass. F01/F02 remain
+UNPROVEN/intermittent, and this isolation makes no claim about their cause.
+
 ## Prerequisites and isolation
 
 - A guarded task worktree at the candidate integration SHA, Node **24**, `npm`,
@@ -61,6 +78,14 @@ per-file wait times and the browser HOME/download paths. On a disk-wait failure,
 `downloadWait` records the label, expected size, bounded directory listing and
 Firefox's effective download preferences/target paths/states/errors. Preserve
 that failure; a later successful run does not establish its cause or erase it.
+
+The sequential-slice counter includes attachment/artifact payload routes and
+`/attachment-stream/` responses, excluding the `bytes=0-0` identity probe. The
+worker script `/attachment-stream-worker.js` is not a payload read: its update
+check can overlap a real slice. Keep the exact one-open-payload assertion,
+2 MiB slice limit, contiguous range coverage and complete size/SHA-256 checks.
+A sensitivity control must overlap two actual payload responses; overlapping
+only a worker-script request does not demonstrate a slice-concurrency defect.
 
 ## Media labels
 
