@@ -6217,7 +6217,8 @@ if s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_ca
                     native = (s4bytes(dict(children_ids=[sibling.id, child.id], children_details=[], width=2,
                         manager_agent=p.assigned_agent, status='spawned')).decode() if join == 'fanout' else
                         s4bytes(dict(legs=[dict(agent='s3_manager', prompt='Manager then leg'),
-                            dict(agent='s3_review', prompt='After manager terminal')], step_index=1, step_audit_id=1)).decode())
+                            dict(agent='s3_review', prompt='After manager terminal')], step_index=1, step_audit_id=1,
+                            current_child_id=child.id)).decode())
                     if join == 'fanout':
                         f.db.update_task_active_fanout(p.id, native)
                         assert not fanout_join_ready(f.org.orchestrator, f.db.get_task(p.id)), label + ': early fanout join'
