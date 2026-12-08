@@ -9,11 +9,13 @@ from dataclasses import dataclass, field
 from runtime.infrastructure.workflow_schema import _structure_cells
 from runtime.infrastructure.workflow_task_ownership import selected_binding_predicate, selected_owner
 from runtime.models import BlockKind, TaskStatus
+from runtime.workflows._read_exhaustion import ReadExhaustion
 from runtime.workflows.coding_source_history import _TASK_COLUMNS, _TASK_TYPES
 from runtime.workflows.sequential_cancel import _check, _closure, _KINDS, _TERMINAL
 from runtime.workflows.sequential_engine import _engine_rows
 from runtime.workflows.sequential_history import _ReadBudget, read_sequential_layout
 from runtime.workflows.sequential_mixed_history import MixedTaskHistory, _rows
+from runtime.workflows.sequential_refusals import HistoryRefusal
 
 
 @contextmanager
@@ -316,8 +318,23 @@ def select_cancel(conn: sqlite3.Connection, *, org_slug: str, task_id: str,
                     for row in _engine_rows(conn, table, budget, 'id=?', (identity,))]
             data['workflow_seq_source_memberships'] = [row for run in source_runs
                 for row in _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run['id'],))]
-            _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget,
-                result_id=result_id, sequential=data)
+            try:
+                _refuse_coding_metadata(raw, location='task_results.decision_json', budget=budget,
+                    result_id=result_id, sequential=data)
+            except ValueError as exc:
+                # The discriminator retains its original unsupported error when
+                # recognition runs out of room. This cancel owner must expose
+                # that original meter's typed refusal to the rollback adapter.
+                if type(exc) is not ValueError:
+                    raise
+                cause, seen = exc.__cause__, set()
+                while cause is not None and id(cause) not in seen:
+                    seen.add(id(cause))
+                    if (isinstance(cause, ReadExhaustion) and cause.allowance is budget
+                            and cause.dimension in ('rows', 'bytes', 'work', 'sql', 'deadline')):
+                        raise HistoryRefusal('read_' + cause.dimension + '_exhausted') from cause
+                    cause = cause.__cause__
+                raise
     history = MixedTaskHistory(task_id, tuple(sorted(set(selected_roots.values()))), _TASK_COLUMNS,
         tuple(tuple(selected[key][column] for column in _TASK_COLUMNS) for key in sorted(selected)),
         tuple((key, *bindings[key]) for key in sorted(selected)), (), ())
