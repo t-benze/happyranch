@@ -60,6 +60,10 @@ def _visit(conn: Any, dispatcher: Any, invocation: Any, *, require_active: bool 
 
 def _callback(conn: Any, visit: dict) -> dict | None:
     from runtime.workflows.sequential_dispatch import CARRIER_LIMIT, _RESULT_COLUMNS, _check
+    if visit.get('engine_version', 1) == 2:
+        from runtime.workflows.sequential_dispatch import _discover_result, _callback_identity
+        full = dict(conn.execute('SELECT * FROM workflow_seq_visits WHERE id=?', (visit['id'],)).fetchone())
+        return _callback_identity(_discover_result(conn, full))
     ids = conn.execute('SELECT id FROM task_results WHERE task_id=? AND agent=? ORDER BY id DESC LIMIT 2',
         (visit['task_id'], visit['principal'])).fetchall()
     _check(len(ids) <= 1)

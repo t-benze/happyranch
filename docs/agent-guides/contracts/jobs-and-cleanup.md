@@ -879,3 +879,15 @@ resumed prompt names the job/output paths and says the outcome is unknown and
 to read on-disk results before rerunning. The optional guardian exit record is
 follow-up work. This source change grants no live settlement, deploy or restart
 authority.
+
+### Sequential visit waiters
+
+Current engine-2/@2 visits may submit and natively wait on their own jobs.
+Independent retained-job waiter rediscovery classifies ownership before taking
+its ordinary reservation: visits call sequential notify directly, which owns
+exactly one TaskQueue reservation. A closed wait and all-terminal jobs are only
+readiness evidence; native consume rechecks pins/eligibility and atomically
+rotates both SIDs for the same visit. PR2013 job death proof/CAS and ordinary
+waiters remain unchanged. Held/cancelled/terminal visit completions are quiet
+no-op wakes. Running cancellation requires authentic original job/native drain.
+See [visit ownership](reusable-workflows.md#current-engine-2-visit-job-ownership).

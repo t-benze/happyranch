@@ -147,7 +147,7 @@ findings in the callback array too so the engine can attribute them downstream.
 Keep actual task/agent/SID, preserve genuine failed/blocked causes, and use the
 final callback above. A completed negative assessment can carry its matching
 review/QA verdict; an execution failure must stay a failure. Omit `decision`,
-`manager_self_evaluation` (even null), and `waiting_on_job_ids` from a node result,
+`manager_self_evaluation` (even null), and `waiting_on_job_ids` from a final node result,
 including Final. Add no capability_claims, result/run/visit IDs or invented
 references to callback@2. After transport uncertainty preserve the exact body;
 do not automatically retry or borrow another SID. Summary has ordinary task-result visibility; do not put
@@ -302,3 +302,19 @@ and [Coding contract](../../../../docs/agent-guides/contracts/coding-workflow.md
 Keep generic task lifecycle and final callback ordering in [start-task](../start-task/SKILL.md).
 then/fanout retirement, setup/Allow changes, deployment, restart and live pilots
 remain separately authorized operations; PR1252 stays held.
+
+## Wait on a current visit's jobs
+
+A live selected engine-2/@2 visit may submit its authorized background work using
+the jobs skill. To wait, return a native blocked completion with a plain summary
+and actual owned waiting_on_job_ids; omit decision, verdict, local_ci and
+manager_self_evaluation. Do not encode callback@2 in this wait. The positive
+original native outer closure parks the task; job completion alone never
+settles a visit/run or creates a node result. After all jobs terminate, native
+continuation preserves task/visit/run/principal/inputs and rotates the SID.
+Inspect real job receipts, then report the declared node outcome through the
+ordinary final callback@2 using the new current binding. No successor, ordinary
+decision, merge, retry budget or recovery authority follows from a wait.
+Retained engine-1/@1 visits cannot submit or wait on jobs. Pause and business
+Held retain their own guards; post-Held/cancelled/terminal completion is a no-op
+wake. Running cancellation joins the actual original job/native drain.
