@@ -1259,9 +1259,16 @@ Founder THR-413 seq60 authorized four further runs, rows 7–10. Row 7, build
 #120, compiled every target and passed Save XCTest 8/8 (including APFS disk-full
 and FAT32 refusal), other XCTest 108/108 and Swift Testing 585/585. Its media
 receipt was INCONCLUSIVE: readyState 4/play resolved/time zero in a hidden,
-occluded, inactive window. P3-A merged at `f8aec974`; three P3-B runs remain,
-owned by the manager. [PR #2023](https://github.com/t-benze/happyranch/pull/2023)
-is the complete pinned ledger; no run is started by this change.
+occluded, inactive window. P3-A merged at `f8aec974`.
+
+| Row | Jenkins build | Observed result |
+| --- | --- | --- |
+| 8 | #121 (454 s), d0d06e90 | FAILURE: all targets compiled; Save XCTest PASS; Swift Testing 585/585; other XCTest crashed with SIGPIPE (signal 13) in HomePipeTransportTests.testMixedProtocolVersionRefusesAdmission (passed run 7), later cases NOT RUN; npm ci ECONNRESET, app-scheme page checks NOT RUN; media INCONCLUSIVE/HOST_VISIBILITY_UNAVAILABLE with HOST_WINDOW_NOT_VISIBLE at 8 s, zero media facts observed |
+
+Rows 9–10 remain manager-owned; 10 is the last P3 run. The two feature-root
+final-QA runs remain separate. [PR #2023](https://github.com/t-benze/happyranch/pull/2023)
+and [PR #2100](https://github.com/t-benze/happyranch/pull/2100) retain the pinned
+ledgers; no run is started by this change.
 
 ### P3-B bounded media path
 
@@ -1280,10 +1287,22 @@ display wake, with launch/exit recorded as `display_wake_assertion`; it is termi
 at phase exit. This is no system setting, install or live job-config change.
 The app activates/orders its qualification window and waits at most eight
 seconds for active/key/visible occlusion plus visible page. Missing visibility
-is recorded as named host fact `HOST_WINDOW_NOT_VISIBLE` and classified
-`HOST_VISIBILITY_UNAVAILABLE`, never a qualified media negative. Runs 4/5 played
-while hidden and run 7 retained their scheduling policy but stalled; the cause
-is not proven. No visibility or playback result is fabricated.
+records `HOST_WINDOW_NOT_VISIBLE` but no longer ends the media phase: every
+case is attempted under the unchanged 210-second child/220-second phase bounds.
+Page visibility and native active/key/visible/occlusion state are recorded at
+activation and each case start/end (including abandonment and error paths).
+The receipt labels `hidden_page_observations`. Qualification stays strict:
+only observed facts count, unobserved facts stay in `missing_facts`, and the host
+deadline still holds `HOST_VISIBILITY_UNAVAILABLE` with no qualified negative.
+Runs 4/5 played while hidden; 3/7 stalled, and 8 stopped before playing.
+Display/session scheduling is a hypothesis, not a proven cause.
+
+Shipping HomePipeTransport already sets F_SETNOSIGPIPE on its write descriptor.
+The test peer now protects its opposite reply writer the same way, returning
+EPIPE on closed-reader writes; protocol refusal assertions remain. Run 8's npm
+ECONNRESET is transient. npm ci retains its 240-second bound and npm fetch retries;
+no whole-command retry (which could replay lifecycle scripts), Mac change or
+Jenkins job/configuration change is added.
 
 Current cases add paused 10/50% positions before 90%, two rapid paused seeks,
 preload demand at the latest position, real page reload, truthful unsupported

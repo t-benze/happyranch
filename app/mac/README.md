@@ -3179,9 +3179,10 @@ python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.ma
 ```
 
 Mac run ledger: all six original slice runs were spent under THR-413 seq45.
-Founder seq60 authorized four additional runs, rows 7–10; run 7 used one,
-leaving rows 8–10 for manager-owned P3-B work. Full receipts and pinned heads
-are in [PR #2023](https://github.com/t-benze/happyranch/pull/2023).
+Founder seq60 authorized four additional runs, rows 7–10; runs 7 and 8 used two,
+leaving rows 9–10 for manager-owned P3-B work (10 is the last P3 run). Full receipts
+and pinned heads are in [PR #2023](https://github.com/t-benze/happyranch/pull/2023)
+and [PR #2100](https://github.com/t-benze/happyranch/pull/2100).
 
 | Row | Jenkins build | Observed result |
 | --- | --- | --- |
@@ -3192,6 +3193,7 @@ are in [PR #2023](https://github.com/t-benze/happyranch/pull/2023).
 | 5 | #118 | One FAT32 Save failure; media played; both WAV 90% fetches passed; rapid paused fetch unobserved |
 | 6 | #119 | Production Darwin integer compile error; nothing ran |
 | 7 | #120 | All targets compiled; Save XCTest 8/8 (APFS disk-full and FAT32 refusal), other XCTest 108/108, Swift Testing 585/585; hidden/time-zero media INCONCLUSIVE |
+| 8 | #121 (454 s) | FAILURE at d0d06e90: all targets compiled; Save XCTest PASS; Swift Testing 585/585; other XCTest process crashed with SIGPIPE (signal 13) in HomePipeTransportTests.testMixedProtocolVersionRefusesAdmission (passed run 7), later cases NOT RUN; npm ci ECONNRESET, app-scheme page checks NOT RUN; media INCONCLUSIVE/HOST_VISIBILITY_UNAVAILABLE, HOST_WINDOW_NOT_VISIBLE at 8 s, zero media facts observed |
 
 P3-A merged into integration as `f8aec974`; Save's run-7 evidence is native
 PASS. Media has no qualified negative. The manager selected the bounded
@@ -3280,10 +3282,27 @@ rapid-seek position. Explicit-play follow-up bytes cannot qualify a rapid
 
 Run comparison: run 4 added inactive scheduling `.none`/front ordering and played;
 run 7 retained them but stalled. Runs 4/5 also reported hidden/inactive windows,
-so visibility alone is not an established cause. The working host-state hypothesis
-is tested by an eight-second activation/key/occlusion/page-visible prerequisite.
-Failure records `HOST_WINDOW_NOT_VISIBLE` and classifier result
-`HOST_VISIBILITY_UNAVAILABLE`, a host fact with no qualified media negative.
+so visibility alone is not an established cause. Display/session scheduling is
+still a hypothesis: run 8 stopped at the visibility gate and observed no media.
+The harness requests activation/key/front and yields the AppKit loop for at most
+eight seconds, then attempts every media case even if visibility is unavailable.
+It records page visibility and native active/key/visible/occlusion facts at activation
+and each case start/end, including abandonment and errors. Hidden observations
+are labelled in receipt `hidden_page_observations`; only actual play/seek/bytes,
+decoder, cancellation and measured memory facts count. Missing facts stay missing.
+`HOST_WINDOW_NOT_VISIBLE` still holds the overall result at
+`HOST_VISIBILITY_UNAVAILABLE`, with no qualified media negative. The 210-second
+child watchdog and 220-second outer phase limit are unchanged.
+
+Run 8's SIGPIPE came from the test peer's unprotected reply writer. Shipping
+`HomePipeTransport` already sets `F_SETNOSIGPIPE` on its write fd; the test peer
+now matches that protection. Fragmented writes report POSIX EPIPE when refusal
+closes the reader; the mixed-version case accepts only that expected write race
+and still requires failed admission/inactive transport. A deterministic closed-peer
+case checks EPIPE. No shipping transport change was needed. `npm ci` ECONNRESET
+is treated as transient: the existing 240-second command uses npm's fetch retries;
+no whole-install retry is added because it can replay lifecycle scripts. No Mac
+or Jenkins configuration changes accompany these repairs.
 The media phase alone requests `/usr/bin/caffeinate -u -t 220`, then terminates
 that owned assertion. It cannot unlock the session and changes no system setting,
 Mac installation or Jenkins configuration. Private process getters, probe transport,

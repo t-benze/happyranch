@@ -97,14 +97,33 @@ console.log(JSON.stringify(rows));
 
     def test_host_visibility_deadline_records_host_fact_without_media_negative(self) -> None:
         events, samples = evidence()
+        for row in events:
+            if row.get('event') == 'case':
+                row.update(visibilityState='hidden', play=True)
         events.append(dict(event='host', fact='HOST_WINDOW_NOT_VISIBLE', appActive=False,
-                           windowKey=False, windowOcclusionVisible=False, deadlineSeconds=8))
+                           windowKey=False, windowOcclusionVisible=False, deadlineSeconds=8,
+                           visibilityState='hidden', phase='initial', step='activation'))
         result = assess(events, samples, 0)
         self.assertEqual(result['result'], 'HOST_VISIBILITY_UNAVAILABLE')
         self.assertEqual(result['status'], 'INCONCLUSIVE')
         self.assertEqual(result['decision'], 'undecided')
         self.assertEqual(result['qualified_negatives'], [])
         self.assertEqual(result['host_facts'][0]['fact'], 'HOST_WINDOW_NOT_VISIBLE')
+        self.assertIn('hidden_page_observations', result)
+        self.assertEqual(len(result['hidden_page_observations']), 9)
+        self.assertEqual(result['hidden_page_observations'][-1]['step'], 'activation')
+        self.assertTrue(all(row['visibilityState'] == 'hidden' for row in result['hidden_page_observations']))
+        # A host deadline keeps qualification strict without discarding actual facts.
+        observed = result['cases']['wav:large-b.wav']
+        self.assertTrue(observed['play_seek_pause'])
+        self.assertTrue(observed['direct_seek'])
+        self.assertTrue(observed['slices_bounded'])
+        self.assertTrue(result['abandoned'])
+        self.assertTrue(result['memory']['plateau'])
+        events = [row for row in events if row.get('phase') != 'wav:large-b.wav']
+        missing = assess(events, samples, 0)
+        self.assertIn('wav:large-b.wav:play/seek/pause', missing['missing_facts'])
+        self.assertIn('wav:large-b.wav:slice observations', missing['missing_facts'])
 
     def test_production_receipt_requires_positions_reload_unsupported_error_and_drained_reader(self) -> None:
         events, samples = evidence()

@@ -144,7 +144,7 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         try await withCheckedThrowingContinuation { continuation in
             navigation = continuation; view.loadFileURL(html, allowingReadAccessTo: root)
         }
-        guard await visibleHost() else { return }
+        await visibleHost()
         media.observe = { [weak self] event, fields in
             guard let self else { return }
             var row = fields; row["phase"] = phase
@@ -177,7 +177,7 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         try await withCheckedThrowingContinuation { continuation in
             navigation = continuation; view.reload()
         }
-        guard await visibleHost() else { return }
+        await visibleHost()
         fixture = root.appendingPathComponent("large-a.wav")
         try await mediaCase(codec: "wav", mode: "reload", source: "attachment-probe://media/slice")
         log.write("reload", ["phase": phase])
@@ -187,15 +187,18 @@ final class AttachmentMediaQualification: NSObject, WKURLSchemeHandler, WKNaviga
         try await mediaCase(codec: "unsupported", mode: "track", source: "attachment-probe://media/slice")
         fixture = root.appendingPathComponent("large-b.wav")
         phase = "abandon"; log.write("phase", ["phase": phase])
+        await recordHost("case_start")
         let stalled = try registerFixture(stall: true)
         _ = try await view.callAsyncJavaScript("const m=document.getElementById('media');m.preload='auto';m.src=source;m.load();await new Promise(r=>setTimeout(r,300));m.removeAttribute('src');m.load();await new Promise(r=>setTimeout(r,500));return true;", arguments: ["source": stalled], in: nil, contentWorld: .page)
         log.write("abandoned", media.qualificationSnapshot())
+        await recordHost("case_end")
         media.retireAll(.documentChanged)
         _ = loader // Keep its delegate alive through the bounded observation.
     }
     private func mediaCase(codec: String, mode: String, source: String) async throws {
         media.retireAll(.documentChanged); registration = nil
         phase = codec + ":" + mode; requests = 0; seek = 0; requestSeeks.removeAll()
+        await recordHost("case_start")
         let selectedSource: String
         if source.hasPrefix("attachment-probe:") { selectedSource = try registerFixture() }
         else { selectedSource = source }
@@ -279,6 +282,7 @@ try {
             log.write("case", ["phase": phase, "status": "INCONCLUSIVE", "errorName": String(failure.domain.prefix(128)),
                 "errorMessage": String(failure.localizedDescription.prefix(512)), "errorCode": failure.code])
         }
+        await recordHost("case_end")
         _ = try? await view.callAsyncJavaScript("const m=document.getElementById('media');m.pause();m.removeAttribute('src');m.load();", arguments: [:], in: nil, contentWorld: .page)
     }
     // These checked SPI getters exist in WebKit's own MiniBrowser. Never use
@@ -325,22 +329,35 @@ try {
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { self.navigation?.resume(); self.navigation = nil }
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { self.navigation?.resume(throwing: error); self.navigation = nil }
-    private func visibleHost() async -> Bool {
+    private func hostState() async -> [String: Any] {
+        let page = (try? await view.callAsyncJavaScript("return document.visibilityState;", arguments: [:], in: nil, contentWorld: .page)) as? String
+        return ["phase": phase, "appActive": NSApp.isActive, "windowKey": window.isKeyWindow,
+            "windowVisible": window.isVisible, "windowOcclusionVisible": window.occlusionState.contains(.visible),
+            "visibilityState": page ?? "unknown"]
+    }
+    private func recordHost(_ step: String) async {
+        var row = await hostState(); row["fact"] = "HOST_STATE"; row["step"] = step
+        log.write("host", row)
+    }
+    private func visibleHost() async {
         let deadline = ProcessInfo.processInfo.systemUptime + 8
+        await recordHost("activation_start")
         repeat {
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil); window.orderFrontRegardless()
-            let page = (try? await view.callAsyncJavaScript("return document.visibilityState;", arguments: [:], in: nil, contentWorld: .page)) as? String
-            if NSApp.isActive && window.isKeyWindow && window.occlusionState.contains(.visible) && page == "visible" {
-                log.write("host", ["fact": "HOST_WINDOW_VISIBLE", "appActive": true, "windowKey": true,
-                    "windowOcclusionVisible": true, "visibilityState": page!]); return true
+            var row = await hostState()
+            if row["appActive"] as? Bool == true && row["windowKey"] as? Bool == true &&
+                row["windowOcclusionVisible"] as? Bool == true && row["visibilityState"] as? String == "visible" {
+                row["fact"] = "HOST_WINDOW_VISIBLE"; row["step"] = "activation_end"
+                log.write("host", row); return
             }
             try? await Task.sleep(for: .milliseconds(100))
         } while ProcessInfo.processInfo.systemUptime < deadline
-        log.write("host", ["fact": "HOST_WINDOW_NOT_VISIBLE", "deadlineSeconds": 8,
-            "appActive": NSApp.isActive, "windowKey": window.isKeyWindow,
-            "windowVisible": window.isVisible, "windowOcclusionVisible": window.occlusionState.contains(.visible)])
-        return false
+        var row = await hostState()
+        row["fact"] = "HOST_WINDOW_NOT_VISIBLE"; row["deadlineSeconds"] = 8; row["step"] = "activation_end"
+        log.write("host", row)
+        // Hidden pages have played in prior runs. Preserve the host fact and
+        // attempt every media case within the unchanged phase watchdog.
     }
     private func registerFixture(stall: Bool = false) throws -> String {
         guard let fixture else { throw AttachmentFailure.invalidRequest }

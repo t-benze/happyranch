@@ -238,7 +238,10 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
                else 'HOST_VISIBILITY_UNAVAILABLE' if visibility_missing else 'HOST_OR_HARNESS_CANNOT_PLAY_MEDIA' if host_failures else 'MISSING_FACTS',
         decision='bounded scheme' if scheme else 'AVPlayer with AVAssetResourceLoaderDelegate' if qualified_negative else 'undecided',
         decision_limit='Only a qualified negative selects AVPlayer; P3-B must implement and qualify the selected player.',
-        host_facts=host_facts, missing_facts=missing, qualified_negatives=negatives, complete=complete, controls=controls, cases=outcomes,
+        host_facts=host_facts,
+        hidden_page_observations=[dict(event=row['event'], phase=row.get('phase'), step=row.get('step'), **diagnostics(row))
+                                  for row in events if row.get('event') in ('host', 'case') and row.get('visibilityState') == 'hidden'],
+        missing_facts=missing, qualified_negatives=negatives, complete=complete, controls=controls, cases=outcomes,
         control_diagnostics=control_diagnostics, host_or_harness_failures=host_failures,
         abandoned=abandoned, memory=memory, av_loader=[row for row in events if row.get('event') == 'av_loader'])
 
