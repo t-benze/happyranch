@@ -876,17 +876,26 @@ uv run --frozen python -B -m unittest scripts.test_thread_startup_release.Native
 The proof-cost keeper compares statements, expanded SQL bytes and stored proof
 bytes at 1 and 8 visits, 1 and 3 admitted runs, and 1 and 256 genuine journal
 entries. Separate cases isolate sibling count and journal occupancy. Its
-reachable-history comparison uses 1 and 24 visits with ordinary result IDs of
+reachable-history comparison uses 1 and 22 visits with ordinary result IDs of
 equal decimal width; real closed failures and later source callbacks create
 every retry. D43 extends that same keeper to 200 genuinely admitted same-source
 runs through original native source sessions and the existing real batch writer,
 with synthetic result payloads and batches of at most eight.
-It isolates 1/200 siblings, empty/full (1/256-entry) journal and 1/24 visits with
+It isolates 1/200 siblings, empty/full (1/256-entry) journal and 1/22 visits with
 fixed-width result IDs, asserting identical terminal/outer statement counts,
-expanded SQL bytes and stored proof bytes. The recorded genuine next-visit
-refusal is at 25 (`history_allowance_exhausted`): 64 is not reachable with the
-unchanged per-run allowance. Unrelated ordinary result writers establish that fixed width,
+expanded SQL bytes and stored proof bytes. Before pending-proof reservation,
+the recorded genuine next-visit refusal was at 25 (`history_allowance_exhausted`);
+the current boundary is below. Unrelated ordinary result writers establish that fixed width,
 without creating workflow history or proofs or changing any product limit.
+For this fixture, 22 is the largest history admitted by the real retry writer.
+Retry 22 proposes visit 23 and refuses with `history_allowance_exhausted`:
+own work 53,713 plus pending proof 4,096, hold 4,096 and cancel 4,097 totals
+66,002 against 65,536. Its byte total 61,499,096 still fits 67,108,864.
+At 22 visits the corresponding work total is 63,696. This boundary was
+introduced by pending-proof reservation commit `199765fe1`; its parent admits
+24 visits, while both sides of main merge `8f2077039e` refuse visit 23.
+The padded input follows that genuine boundary; every proof-cost equality and
+the three-digit result-ID assertion remain unchanged, as do the unpadded cases.
 
 The focused `scripts/test_task_cancel.py` keepers drive all four Founder
 reconciliation catches with journal, other-read and unlisted failures, retaining
