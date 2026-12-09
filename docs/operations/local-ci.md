@@ -880,11 +880,11 @@ equal decimal width; real closed failures and later source callbacks create
 every retry. D43 extends that same keeper to 200 genuinely admitted same-source
 runs through original native source sessions and the existing real batch writer,
 with synthetic result payloads and batches of at most eight.
-It isolates 1/200 siblings, empty/full (1/256-entry) journal and 1/24 visits with
+It isolates 1/200 siblings, empty/full (1/256-entry) journal and 1/22 visits with
 fixed-width result IDs, asserting identical terminal/outer statement counts,
-expanded SQL bytes and stored proof bytes. The recorded genuine next-visit
-refusal is at 25 (`history_allowance_exhausted`): 64 is not reachable with the
-unchanged per-run allowance. Unrelated ordinary result writers establish that fixed width,
+expanded SQL bytes and stored proof bytes. Before pending-proof reservation,
+the recorded genuine next-visit refusal was at 25 (`history_allowance_exhausted`);
+the current boundary is below. Unrelated ordinary result writers establish that fixed width,
 without creating workflow history or proofs or changing any product limit.
 For this fixture, 22 is the largest history admitted by the real retry writer.
 Retry 22 proposes visit 23 and refuses with `history_allowance_exhausted`:
