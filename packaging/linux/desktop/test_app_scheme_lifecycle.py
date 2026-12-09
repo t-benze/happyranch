@@ -153,7 +153,7 @@ class LifecycleBridgeTests(unittest.TestCase):
                                     return subprocess.CompletedProcess(argv, 0, "", "")
                                 return service_fixture.run_command(argv, **kwargs)
                             service_fixture.service.runner = run_command
-                            service_fixture.state["UnitFileState"] = "enabled" if keep == "on" else "disabled"
+                            service_fixture.installation(keep == "on")
                             service_fixture.linger = "yes" if keep == "on" else "no"
                             service_fixture.start()
                             self.app.daemon = (native.LocalDaemon(43127) if target == "local" else

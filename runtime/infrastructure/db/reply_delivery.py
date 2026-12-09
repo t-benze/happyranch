@@ -1627,6 +1627,47 @@ class ReplyDeliveryMixin:
         _addresses: MessageAddresses | None = None,
         guest_token: str | None = None,
     ) -> tuple[int, list[ThreadReplyArrival]]:
+        """Own the legacy transaction; the _in variant joins publication."""
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            result = self.record_conversational_arrival_in(self._conn,
+                thread_id=thread_id,
+                speaker=speaker,
+                kind=kind,
+                body_markdown=body_markdown,
+                attachments=attachments,
+                sent_from_task_id=sent_from_task_id,
+                recipients=recipients,
+                resolve=resolve,
+                resolution_next_owner=resolution_next_owner,
+                resolution_teams=resolution_teams,
+                resolution_agents=resolution_agents,
+                _addresses=_addresses,
+                guest_token=guest_token,
+            )
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return result
+
+    def record_conversational_arrival_in(
+        self, conn: Any,
+        *,
+        thread_id: str,
+        speaker: str,
+        kind: ThreadMessageKind,
+        body_markdown: str | None = None,
+        attachments: list[ThreadAttachment] | None = None,
+        sent_from_task_id: str | None = None,
+        recipients: list[str],
+        resolve: bool = False,
+        resolution_next_owner: str | None = None,
+        resolution_teams: TeamsRegistry | None = None,
+        resolution_agents: set[str] | None = None,
+        _addresses: MessageAddresses | None = None,
+        guest_token: str | None = None,
+    ) -> tuple[int, list[ThreadReplyArrival]]:
         """Atomic conversational-arrival: append the message, raise the
         obligation watermark for EVERY recipient (U0 — full-recipient
         obligations), and mint/coalesce exactly one queued REPLY for the
@@ -1641,100 +1682,95 @@ class ReplyDeliveryMixin:
         transaction commits.
         """
         arrivals: list[ThreadReplyArrival] = []
-        try:
-            self._conn.execute("BEGIN IMMEDIATE")
-            if guest_token is not None:
-                self._admit_thread_guest_post_uncommitted(guest_token, thread_id, speaker, body_markdown, recipients, attachments)
-            self.validate_thread_message(_addresses)
-            if resolve:
-                if not body_markdown or not body_markdown.strip():
-                    from runtime.infrastructure.db.threads import ThreadResolutionError
-                    raise ThreadResolutionError(422, "resolution_body_required")
-                self._validate_thread_resolution_uncommitted(
-                    thread_id, speaker, founder_addressed=bool(_addresses and _addresses.founder_addressed),
-                    next_owner=resolution_next_owner, teams=resolution_teams, known_agents=resolution_agents,
-                )
-            mentions = self._derive_conversational_mentions(
-                thread_id, speaker, kind, body_markdown, addresses=_addresses,
+        if conn is not self._conn or not conn.in_transaction or not self._lock._is_owned():
+            raise RuntimeError("thread_publication_requires_transaction")
+        if guest_token is not None:
+            self._admit_thread_guest_post_uncommitted(guest_token, thread_id, speaker, body_markdown, recipients, attachments)
+        self.validate_thread_message(_addresses)
+        if resolve:
+            if not body_markdown or not body_markdown.strip():
+                from runtime.infrastructure.db.threads import ThreadResolutionError
+                raise ThreadResolutionError(422, "resolution_body_required")
+            self._validate_thread_resolution_uncommitted(
+                thread_id, speaker, founder_addressed=bool(_addresses and _addresses.founder_addressed),
+                next_owner=resolution_next_owner, teams=resolution_teams, known_agents=resolution_agents,
             )
-            founder_only = bool(_addresses and _addresses.founder_only)
-            # Prior committed catch-up is independent of this message's wake
-            # selection. Validate former names BEFORE any stale-close effect.
-            if not resolve:
-                arrivals.extend(self._evaluate_exchange_closure(thread_id))
-            seq = self._append_thread_message_uncommitted(
+        mentions = self._derive_conversational_mentions(
+            thread_id, speaker, kind, body_markdown, addresses=_addresses,
+        )
+        founder_only = bool(_addresses and _addresses.founder_only)
+        # Prior committed catch-up is independent of this message's wake
+        # selection. Validate former names BEFORE any stale-close effect.
+        if not resolve:
+            arrivals.extend(self._evaluate_exchange_closure(thread_id))
+        seq = self._append_thread_message_uncommitted(
+            thread_id=thread_id,
+            speaker=speaker,
+            kind=kind,
+            body_markdown=body_markdown,
+            attachments=attachments,
+            sent_from_task_id=sent_from_task_id,
+            mentions=mentions,
+            addresses_founder=bool(_addresses and _addresses.founder_addressed),
+        )
+        if resolve:
+            self._resolve_thread_uncommitted(
+                thread_id, seq=seq, speaker=speaker, task_id=sent_from_task_id,
+                next_owner=resolution_next_owner,
+            )
+            # The substantive decision record has no acknowledgement round,
+            # including due exchange catch-up. Existing obligations remain.
+            return seq, []
+        open_exchange = self._get_open_exchange_uncommitted(thread_id)
+        if open_exchange is not None and seq > int(open_exchange["open_seq"]):
+            # Inside E: strict-hold resolution (U2).
+            wake_set = self._resolve_exchange_wake_set(
                 thread_id=thread_id,
-                speaker=speaker,
-                kind=kind,
-                body_markdown=body_markdown,
-                attachments=attachments,
-                sent_from_task_id=sent_from_task_id,
-                mentions=mentions,
-                addresses_founder=bool(_addresses and _addresses.founder_addressed),
+                mentions=mentions or [],
+                recipients=recipients,
+                open_exchange=open_exchange,
+                founder_only=founder_only,
             )
-            if resolve:
-                self._resolve_thread_uncommitted(
-                    thread_id, seq=seq, speaker=speaker, task_id=sent_from_task_id,
-                    next_owner=resolution_next_owner,
-                )
-                # The substantive decision record has no acknowledgement round,
-                # including due exchange catch-up. Existing obligations remain.
-                self._conn.commit()
-                return seq, []
-            open_exchange = self._get_open_exchange_uncommitted(thread_id)
-            if open_exchange is not None and seq > int(open_exchange["open_seq"]):
-                # Inside E: strict-hold resolution (U2).
-                wake_set = self._resolve_exchange_wake_set(
+            if kind is ThreadMessageKind.MESSAGE:
+                self._extend_reply_exchange_uncommitted(thread_id, seq)
+        else:
+            # Outside E (or the opening message itself): unconditional
+            # Phase-2 mention routing (valid mentions → exactly that
+            # set; zero valid mentions → broadcast).
+            wake_set = resolve_wake_set(
+                mentions or [], recipients, speaker, founder_only=founder_only,
+            )
+        # U0: wake-set members mint/coalesce exactly one queued REPLY.
+        for name in wake_set:
+            arrivals.append(
+                self._apply_arrival_uncommitted(thread_id, name, seq)
+            )
+        # U0: every OTHER recipient gets the obligation-only raise
+        # (full-recipient obligations — I4 totality; no token, no wake
+        # audit; watermarks stay contiguous and monotonic).
+        for name in recipients:
+            if name not in wake_set:
+                self._raise_required_uncommitted(thread_id, name, seq)
+        # TASK-5966: a founder-authored MESSAGE with a non-empty valid
+        # mention set and a non-empty deferred set OPENS a new exchange
+        # (only when none is open after the stale-close above). The
+        # opening message's own wake set is the mention set (priority
+        # mints); D members were obligation-raised above and are now held.
+        if (
+            self._get_open_exchange_uncommitted(thread_id) is None
+            and kind is ThreadMessageKind.MESSAGE
+            and speaker == "founder"
+            and mentions
+        ):
+            deferred = [r for r in recipients if r not in mentions]
+            if deferred:
+                self._open_reply_exchange_uncommitted(
                     thread_id=thread_id,
-                    mentions=mentions or [],
+                    open_seq=seq,
+                    speaker=speaker,
+                    mentions=mentions,
                     recipients=recipients,
-                    open_exchange=open_exchange,
-                    founder_only=founder_only,
                 )
-                if kind is ThreadMessageKind.MESSAGE:
-                    self._extend_reply_exchange_uncommitted(thread_id, seq)
-            else:
-                # Outside E (or the opening message itself): unconditional
-                # Phase-2 mention routing (valid mentions → exactly that
-                # set; zero valid mentions → broadcast).
-                wake_set = resolve_wake_set(
-                    mentions or [], recipients, speaker, founder_only=founder_only,
-                )
-            # U0: wake-set members mint/coalesce exactly one queued REPLY.
-            for name in wake_set:
-                arrivals.append(
-                    self._apply_arrival_uncommitted(thread_id, name, seq)
-                )
-            # U0: every OTHER recipient gets the obligation-only raise
-            # (full-recipient obligations — I4 totality; no token, no wake
-            # audit; watermarks stay contiguous and monotonic).
-            for name in recipients:
-                if name not in wake_set:
-                    self._raise_required_uncommitted(thread_id, name, seq)
-            # TASK-5966: a founder-authored MESSAGE with a non-empty valid
-            # mention set and a non-empty deferred set OPENS a new exchange
-            # (only when none is open after the stale-close above). The
-            # opening message's own wake set is the mention set (priority
-            # mints); D members were obligation-raised above and are now held.
-            if (
-                self._get_open_exchange_uncommitted(thread_id) is None
-                and kind is ThreadMessageKind.MESSAGE
-                and speaker == "founder"
-                and mentions
-            ):
-                deferred = [r for r in recipients if r not in mentions]
-                if deferred:
-                    self._open_reply_exchange_uncommitted(
-                        thread_id=thread_id,
-                        open_seq=seq,
-                        speaker=speaker,
-                        mentions=mentions,
-                        recipients=recipients,
-                    )
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
         return seq, arrivals
 
     def _settle_reply_uncommitted(
@@ -2191,6 +2227,43 @@ class ReplyDeliveryMixin:
         resolution_agents: set[str] | None = None,
         _addresses: MessageAddresses | None = None,
     ) -> tuple[int, ThreadReplySettlement | None, list[ThreadReplyArrival]]:
+        """Own the legacy transaction; the _in variant joins publication."""
+        try:
+            self._conn.execute("BEGIN IMMEDIATE")
+            result = self.reply_conversational_in(self._conn,
+                thread_id=thread_id,
+                speaker=speaker,
+                body_markdown=body_markdown,
+                attachments=attachments,
+                token=token,
+                token_purpose=token_purpose,
+                resolve=resolve,
+                resolution_next_owner=resolution_next_owner,
+                resolution_teams=resolution_teams,
+                resolution_agents=resolution_agents,
+                _addresses=_addresses,
+            )
+            self._conn.commit()
+        except Exception:
+            self._conn.rollback()
+            raise
+        return result
+
+    def reply_conversational_in(
+        self, conn: Any,
+        *,
+        thread_id: str,
+        speaker: str,
+        body_markdown: str | None,
+        attachments: list[ThreadAttachment] | None,
+        token: str,
+        token_purpose: ThreadInvocationPurpose,
+        resolve: bool = False,
+        resolution_next_owner: str | None = None,
+        resolution_teams: TeamsRegistry | None = None,
+        resolution_agents: set[str] | None = None,
+        _addresses: MessageAddresses | None = None,
+    ) -> tuple[int, ThreadReplySettlement | None, list[ThreadReplyArrival]]:
         """Atomic reply: append the reply message, settle the held token, and
         broadcast to every OTHER participant, unless explicitly resolving.
 
@@ -2204,72 +2277,57 @@ class ReplyDeliveryMixin:
         now = _now().isoformat()
         arrivals: list[ThreadReplyArrival] = []
         settlement: ThreadReplySettlement | None = None
-        try:
-            self._conn.execute("BEGIN IMMEDIATE")
-            move = getattr(self, "_team_move_coordinator", None)
-            if move is not None:
-                move.threads.callback_uncommitted(token)
-            self.validate_thread_message(_addresses)
-            inv = None
-            if resolve:
-                from runtime.infrastructure.db.threads import ThreadResolutionError
-                if not body_markdown or not body_markdown.strip():
-                    raise ThreadResolutionError(422, "resolution_body_required")
-                inv = self._validate_invocation_resolution_uncommitted(
-                    thread_id, speaker, token,
-                    founder_addressed=bool(_addresses and _addresses.founder_addressed),
-                    next_owner=resolution_next_owner, teams=resolution_teams, known_agents=resolution_agents,
-                )
-                token_purpose = inv.purpose
-            participants = [
-                p["agent_name"] for p in self._conn.execute(
-                    "SELECT agent_name FROM thread_participants WHERE thread_id = ?",
-                    (thread_id,),
-                ).fetchall()
-            ]
-            mentions = valid_mentions(
-                list(_addresses.agents), participants, speaker,
+        if conn is not self._conn or not conn.in_transaction or not self._lock._is_owned():
+            raise RuntimeError("thread_publication_requires_transaction")
+        move = getattr(self, "_team_move_coordinator", None)
+        if move is not None:
+            move.threads.callback_uncommitted(token)
+        self.validate_thread_message(_addresses)
+        inv = None
+        if resolve:
+            from runtime.infrastructure.db.threads import ThreadResolutionError
+            if not body_markdown or not body_markdown.strip():
+                raise ThreadResolutionError(422, "resolution_body_required")
+            inv = self._validate_invocation_resolution_uncommitted(
+                thread_id, speaker, token,
+                founder_addressed=bool(_addresses and _addresses.founder_addressed),
+                next_owner=resolution_next_owner, teams=resolution_teams, known_agents=resolution_agents,
             )
-            # Refusal above precedes closure AND consumption/settlement. Due
-            # catch-up remains enqueued even for a founder-only current reply.
-            if not resolve:
-                arrivals.extend(self._evaluate_exchange_closure(thread_id))
-            seq = self._append_thread_message_uncommitted(
-                thread_id=thread_id,
-                speaker=speaker,
-                kind=ThreadMessageKind.MESSAGE,
-                body_markdown=body_markdown,
-                attachments=attachments,
-                mentions=mentions,
-                addresses_founder=bool(_addresses and _addresses.founder_addressed),
+            token_purpose = inv.purpose
+        participants = [
+            p["agent_name"] for p in self._conn.execute(
+                "SELECT agent_name FROM thread_participants WHERE thread_id = ?",
+                (thread_id,),
+            ).fetchall()
+        ]
+        mentions = valid_mentions(
+            list(_addresses.agents), participants, speaker,
+        )
+        # Refusal above precedes closure AND consumption/settlement. Due
+        # catch-up remains enqueued even for a founder-only current reply.
+        if not resolve:
+            arrivals.extend(self._evaluate_exchange_closure(thread_id))
+        seq = self._append_thread_message_uncommitted(
+            thread_id=thread_id,
+            speaker=speaker,
+            kind=ThreadMessageKind.MESSAGE,
+            body_markdown=body_markdown,
+            attachments=attachments,
+            mentions=mentions,
+            addresses_founder=bool(_addresses and _addresses.founder_addressed),
+        )
+        if token_purpose is ThreadInvocationPurpose.REPLY:
+            settlement = self._settle_reply_uncommitted(
+                token,
+                outcome="reply",
+                reply_message_seq=seq,
+                reply_thread_id=thread_id,
+                reply_agent_name=speaker,
+                allow_follow_on=not resolve,
             )
-            if token_purpose is ThreadInvocationPurpose.REPLY:
-                settlement = self._settle_reply_uncommitted(
-                    token,
-                    outcome="reply",
-                    reply_message_seq=seq,
-                    reply_thread_id=thread_id,
-                    reply_agent_name=speaker,
-                    allow_follow_on=not resolve,
-                )
-                if settlement is None:
-                    # Legacy/stale pending REPLY not owned by delivery state:
-                    # fall back to the legacy consume transition.
-                    terminal = self._conn.execute(
-                        "UPDATE thread_invocations SET status = 'consumed', "
-                        "consumed_at = ? WHERE invocation_token = ? "
-                        "AND status = 'pending'",
-                        (now, token),
-                    )
-                    if terminal.rowcount == 1:
-                        self._conn.execute(
-                            "UPDATE thread_invocations SET reply_message_seq = ? "
-                            "WHERE invocation_token = ? AND thread_id = ? "
-                            "AND agent_name = ? AND purpose = 'reply' "
-                            "AND status = 'consumed' AND reply_message_seq IS NULL",
-                            (seq, token, thread_id, speaker),
-                        )
-            else:
+            if settlement is None:
+                # Legacy/stale pending REPLY not owned by delivery state:
+                # fall back to the legacy consume transition.
                 terminal = self._conn.execute(
                     "UPDATE thread_invocations SET status = 'consumed', "
                     "consumed_at = ? WHERE invocation_token = ? "
@@ -2280,62 +2338,72 @@ class ReplyDeliveryMixin:
                     self._conn.execute(
                         "UPDATE thread_invocations SET reply_message_seq = ? "
                         "WHERE invocation_token = ? AND thread_id = ? "
-                        "AND agent_name = ? AND purpose = ? "
+                        "AND agent_name = ? AND purpose = 'reply' "
                         "AND status = 'consumed' AND reply_message_seq IS NULL",
-                        (seq, token, thread_id, speaker, token_purpose.value),
+                        (seq, token, thread_id, speaker),
                     )
-            if resolve:
-                self._resolve_thread_uncommitted(
-                    thread_id, seq=seq, speaker=speaker, task_id=None,
-                    next_owner=resolution_next_owner, via="reply", invocation=inv,
+        else:
+            terminal = self._conn.execute(
+                "UPDATE thread_invocations SET status = 'consumed', "
+                "consumed_at = ? WHERE invocation_token = ? "
+                "AND status = 'pending'",
+                (now, token),
+            )
+            if terminal.rowcount == 1:
+                self._conn.execute(
+                    "UPDATE thread_invocations SET reply_message_seq = ? "
+                    "WHERE invocation_token = ? AND thread_id = ? "
+                    "AND agent_name = ? AND purpose = ? "
+                    "AND status = 'consumed' AND reply_message_seq IS NULL",
+                    (seq, token, thread_id, speaker, token_purpose.value),
                 )
-                # No acknowledgement round or exchange catch-up. Existing
-                # residual delivery obligations remain visible to archive admission.
-                self._conn.commit()
-                return seq, settlement, []
-            recipients = [name for name in participants if name != speaker]
-            # Phase-2 mention routing (THR-198, Slice B): REPLY tokens resolve
-            # the broadcast at write time from the persisted structured
-            # mention signal + the thread setting. TASK_FOLLOWUP and BOOTSTRAP
-            # are ISOLATED — they keep the full participants-minus-speaker
-            # broadcast and are never mention-routed (documented pierce source
-            # inside an exchange).
-            if token_purpose is ThreadInvocationPurpose.REPLY:
-                open_exchange = self._get_open_exchange_uncommitted(thread_id)
-                if open_exchange is not None and seq > int(
-                    open_exchange["open_seq"],
-                ):
-                    # Inside E: strict-hold resolution (U2) — mention-pierce
-                    # or cohort-only; every other recipient is held
-                    # (obligation-only raise below).
-                    wake_set = self._resolve_exchange_wake_set(
-                        thread_id=thread_id,
-                        mentions=mentions,
-                        recipients=recipients,
-                        open_exchange=open_exchange,
-                        founder_only=_addresses.founder_only,
-                    )
-                    self._extend_reply_exchange_uncommitted(thread_id, seq)
-                else:
-                    # Outside E: unconditional Phase-2 mention routing.
-                    wake_set = resolve_wake_set(
-                        mentions, recipients, speaker, founder_only=_addresses.founder_only,
-                    )
+        if resolve:
+            self._resolve_thread_uncommitted(
+                thread_id, seq=seq, speaker=speaker, task_id=None,
+                next_owner=resolution_next_owner, via="reply", invocation=inv,
+            )
+            # No acknowledgement round or exchange catch-up. Existing
+            # residual delivery obligations remain visible to archive admission.
+            return seq, settlement, []
+        recipients = [name for name in participants if name != speaker]
+        # Phase-2 mention routing (THR-198, Slice B): REPLY tokens resolve
+        # the broadcast at write time from the persisted structured
+        # mention signal + the thread setting. TASK_FOLLOWUP and BOOTSTRAP
+        # are ISOLATED — they keep the full participants-minus-speaker
+        # broadcast and are never mention-routed (documented pierce source
+        # inside an exchange).
+        if token_purpose is ThreadInvocationPurpose.REPLY:
+            open_exchange = self._get_open_exchange_uncommitted(thread_id)
+            if open_exchange is not None and seq > int(
+                open_exchange["open_seq"],
+            ):
+                # Inside E: strict-hold resolution (U2) — mention-pierce
+                # or cohort-only; every other recipient is held
+                # (obligation-only raise below).
+                wake_set = self._resolve_exchange_wake_set(
+                    thread_id=thread_id,
+                    mentions=mentions,
+                    recipients=recipients,
+                    open_exchange=open_exchange,
+                    founder_only=_addresses.founder_only,
+                )
+                self._extend_reply_exchange_uncommitted(thread_id, seq)
             else:
-                wake_set = recipients
-            # U0: wake-set members mint/coalesce; every other recipient gets
-            # the obligation-only raise (full-recipient obligations).
-            for name in wake_set:
-                arrivals.append(
-                    self._apply_arrival_uncommitted(thread_id, name, seq)
+                # Outside E: unconditional Phase-2 mention routing.
+                wake_set = resolve_wake_set(
+                    mentions, recipients, speaker, founder_only=_addresses.founder_only,
                 )
-            for name in recipients:
-                if name not in wake_set:
-                    self._raise_required_uncommitted(thread_id, name, seq)
-            self._conn.commit()
-        except Exception:
-            self._conn.rollback()
-            raise
+        else:
+            wake_set = recipients
+        # U0: wake-set members mint/coalesce; every other recipient gets
+        # the obligation-only raise (full-recipient obligations).
+        for name in wake_set:
+            arrivals.append(
+                self._apply_arrival_uncommitted(thread_id, name, seq)
+            )
+        for name in recipients:
+            if name not in wake_set:
+                self._raise_required_uncommitted(thread_id, name, seq)
         return seq, settlement, arrivals
 
     @_synchronized

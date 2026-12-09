@@ -119,9 +119,10 @@ public final class ClientBridge: @unchecked Sendable {
     /// internal dispatch queue.
     private let credentialLock = NSLock()
     private var storedDeviceCredential: String?
+    private var attachmentEpoch = UUID()
     public var deviceCredential: String? {
         get { credentialLock.withLock { storedDeviceCredential } }
-        set { credentialLock.withLock { storedDeviceCredential = newValue } }
+        set { credentialLock.withLock { storedDeviceCredential = newValue; attachmentEpoch = UUID() } }
     }
 
     /// Explicit selection; DIY preserves the existing system-Tailscale path.
@@ -511,6 +512,7 @@ public final class ClientBridge: @unchecked Sendable {
 
     /// Stop listening and drop all active connections.
     public func stop() {
+        credentialLock.withLock { attachmentEpoch = UUID() }
         cancelManagedNetwork()
         queue.sync {
             clients.values.forEach { $0.cancel() }
@@ -1518,25 +1520,46 @@ extension ClientBridge: AppAPITransport {
         } catch { return .unreachable }
         return .unreachable
     }
+    public func attachmentTarget() -> any AppAPITransport {
+        let captured = credentialLock.withLock { (attachmentEpoch, storedDeviceCredential) }
+        let attempt = Self.tsnetLock.withLock { managedAttempt }
+        return PinnedAttachmentTransport { [self] target, headers, empty, admission in
+            request(method: "GET", target: target, headers: headers, body: Data(), attachmentEmpty: empty,
+                    expectedAttachment: (captured.0, captured.1, attempt), admission: admission)
+        }
+    }
     public func appRequest(method: String, target: String, headers: [String: String], body: Data) -> AppAPITransfer {
-        let transfer = AppAPITransfer()
+        request(method: method, target: target, headers: headers, body: body, attachmentEmpty: nil)
+    }
+    public func attachmentRequest(target: String, headers: [String: String], empty: Bool, admission: @escaping @Sendable () -> Bool) -> AppAPITransfer {
+        request(method: "GET", target: target, headers: headers, body: Data(), attachmentEmpty: empty, admission: admission)
+    }
+    private func request(method: String, target: String, headers: [String: String], body: Data, attachmentEmpty: Bool?, expectedAttachment: (UUID, String?, UUID?)? = nil, admission: @escaping @Sendable () -> Bool = { true }) -> AppAPITransfer {
+        let transfer = AppAPITransfer(attachment: attachmentEmpty != nil, admission: admission)
+        guard admission() else { transfer.cancel(); return transfer }
         guard ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].contains(method),
               target.hasPrefix("/api/v1/"), !target.contains("\r"), !target.contains("\n"),
               body.count <= 67108864, let credential = deviceCredential,
               !credential.isEmpty, credential.utf8.allSatisfy({ (33...126).contains($0) }) else {
             transfer.finish(AppAPIError.notSent); return transfer
         }
-        let kept = AppAPIHeaders.filtered(headers, allowed: AppAPIHeaders.request)
+        if let expectedAttachment {
+            guard credentialLock.withLock({ attachmentEpoch == expectedAttachment.0 && credential == expectedAttachment.1 }),
+                  lane != .managed || Self.tsnetLock.withLock({ managedAttempt == expectedAttachment.2 }) else {
+                transfer.finish(AttachmentFailure.targetChanged); return transfer
+            }
+        }
+        let kept = AppAPIHeaders.request(headers, method: method, target: target)
         var text = "\(method) \(target) HTTP/1.1\r\nHost: \(homeConnectorHost):\(homeConnectorPort)\r\n"
         for (key, value) in kept { text += "\(key): \(value)\r\n" }
         text += "X-HappyRanch-Device-Credential: \(credential)\r\nAccept-Encoding: identity\r\nConnection: close\r\nContent-Length: \(body.count)\r\n\r\n"
-        var encoded = Data(text.utf8); encoded.append(body)
-        let request = encoded
-        let reader = AppRemoteReader(transfer, head: method == "HEAD")
+        let request = Data(text.utf8)
+        let reader = AppRemoteReader(transfer, head: method == "HEAD", attachmentEmpty: attachmentEmpty)
         DispatchQueue.global().asyncAfter(deadline: .now() + 3600) { [weak transfer] in transfer?.cancel() }
         if lane == .managed {
             let attempt: UUID? = Self.tsnetLock.withLock {
-                guard managedReady, managedPaired, let attempt = managedAttempt else { return nil }
+                guard managedReady, managedPaired, let attempt = managedAttempt,
+                      expectedAttachment == nil || expectedAttachment?.2 == attempt else { return nil }
                 managedDials.enter()
                 return attempt
             }
@@ -1554,13 +1577,14 @@ extension ClientBridge: AppAPITransport {
                     if current { closeManagedHandle(handle) }
                 }
                 guard transfer.beginRequest() else { return }
-                let sent = writeAll(request, handle: handle)
+                let headSent = writeAll(request, handle: handle)
+                let sent = headSent == 0 ? writeAll(body, handle: handle) : headSent
                 guard sent == 0 else {
                     if sent == -18 { cancelManagedNetwork(preserving: nil, failure: .peerChanged, expectedAttempt: attempt) }
                     transfer.finish(AppAPIError.unavailable); return
                 }
                 var buffer = [CChar](repeating: 0, count: 65536)
-                while !transfer.isCancelled {
+                while transfer.waitForReadCapacity(), !transfer.isCancelled {
                     let count = readManaged(handle, &buffer, Int32(buffer.count))
                     guard count >= 0 else { transfer.finish(AppAPIError.unavailable); return }
                     reader.receive(count == 0 ? Data() : buffer.withUnsafeBytes { Data($0.prefix(Int(count))) }, eof: count == 0)
@@ -1577,7 +1601,13 @@ extension ClientBridge: AppAPITransport {
                     guard transfer.beginRequest() else { return }
                     connection.send(content: request, completion: .contentProcessed { error in
                         if error != nil { transfer.finish(AppAPIError.unavailable) }
-                        else { reader.receive(from: connection) }
+                        else if body.isEmpty { reader.receive(from: connection) }
+                        else {
+                            connection.send(content: body, completion: .contentProcessed { error in
+                                if error != nil { transfer.finish(AppAPIError.unavailable) }
+                                else { reader.receive(from: connection) }
+                            })
+                        }
                     })
                 case .failed: transfer.connectionFailed()
                 default: break
@@ -1592,20 +1622,22 @@ extension ClientBridge: AppAPITransport {
 private final class AppRemoteReader: @unchecked Sendable {
     private var parser: AppHTTPResponseParser
     private let transfer: AppAPITransfer
-    init(_ transfer: AppAPITransfer, head: Bool) { self.transfer = transfer; parser = AppHTTPResponseParser(head: head) }
+    init(_ transfer: AppAPITransfer, head: Bool, attachmentEmpty: Bool? = nil) { self.transfer = transfer; parser = AppHTTPResponseParser(head: head, attachmentEmpty: attachmentEmpty) }
     func receive(_ data: Data, eof: Bool) {
         guard !transfer.isCancelled else { return }
         do {
             for event in try parser.receive(data, eof: eof) { transfer.emit(event) }
             if parser.complete { transfer.finish() }
-        } catch { transfer.finish(AppAPIError.invalidResponse) }
+        } catch { transfer.finish((error as? AttachmentFailure).map { $0 as Error } ?? AppAPIError.invalidResponse) }
     }
     func receive(from connection: NWConnection) {
-        guard !transfer.isCancelled else { return }
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, complete, error in
+        transfer.whenReadReady { [self] ready in
+            guard ready, !transfer.isCancelled else { return }
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [self] data, _, complete, error in
             if error != nil { transfer.finish(AppAPIError.unavailable); return }
             receive(data ?? Data(), eof: complete)
             if !transfer.isCancelled { receive(from: connection) }
+            }
         }
     }
 }

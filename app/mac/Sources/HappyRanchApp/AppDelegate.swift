@@ -336,6 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ObservableObject, SPUU
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        AttachmentSaveWorkers.shared.shutdownAndWait()
         admittedTermination = nil
         terminating = true
         updateTask?.cancel()

@@ -482,6 +482,17 @@ System Assistant is retired (THR-294): no dock, settings, API domain or Cmd/Ctrl
 binding. Legacy files remain inert. Shared Composer and TypingBubble remain for
 ordinary threads.
 
+## Attachment transport ownership (THR-413)
+
+`src/lib/attachmentTransport.ts` is the only entry for streaming a thread attachment to a media
+element or a Download. Features never register the service worker, build an
+`/attachment-stream/` address or hold file-sized Blobs for it. Transfers belong to the page, not
+to the component that started them: a feature subscribes to a handle, retires its media address on
+unmount, and leaves Downloads running. `public/attachment-stream-worker.js` is plain JavaScript
+served as is; its protocol number must change together with `attachmentTransportBrowser.ts`.
+Desktop shells install their own adapter and never register the worker. See the
+[browser delivery contract](../docs/agent-guides/browser-attachment-delivery.md).
+
 ## Thread list cache ownership (THR-289)
 
 `useThreadsInfiniteList` observes committed page data under each provider's existing thread-list key family; legacy `useThreadsList` remains available. Real keys include org/status/page size, and the prototype uses its isolated provider client/module store. Shared request ownership is scoped to the QueryClient/key and survives multiple mounted consumers. Refresh stages to prior depth outside the query cache and commits the replacement together. Optimistic pin retains shape and metadata and fences paging until authoritative reconciliation. No change to transcript queries or other domain caches.

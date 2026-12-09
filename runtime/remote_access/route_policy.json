@@ -2,7 +2,7 @@
   "version": "1",
   "name": "managed-remote-access-route-policy",
   "status": "normative-contract",
-  "description": "Explicit allow-by-method+normalized-template remote-surface policy for the supervised home connector. The allow list is the browser-consumed daemon surface (route-classification.json 'included') expressed as explicit method+template entries, MINUS routes the contract forbids remotely even though the local SPA consumes them (auth bootstrap/registration and THR-327 R1 v1 remote exclusions). Every other daemon route is denied by default. This is the structural correction to the legacy Swift deny-list SurfaceAllowList, which canonized 'deny known-bad, allow the rest'.",
+  "description": "Explicit allow-by-method+normalized-template remote-surface policy for the supervised home connector. The allow list is the browser-consumed daemon surface (route-classification.json 'included') expressed as explicit method+template entries, MINUS routes the contract forbids remotely even though the local SPA consumes them (auth bootstrap/registration and THR-327 R1 v1 remote exclusions). THR-413 P4 also admits eight founder native file-operation method/templates plus the founder send-status template; agent file proofs remain denied at the gateway. Every other daemon route is denied by default. This is the structural correction to the legacy Swift deny-list SurfaceAllowList, which canonized 'deny known-bad, allow the rest'.",
   "decision_order": [
     "authenticate",
     "bind",
@@ -651,6 +651,42 @@
     {
       "method": "PUT",
       "path_template": "/api/v1/orgs/{slug}/settings/teams"
+    },
+    {
+      "method": "GET",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-capabilities"
+    },
+    {
+      "method": "PUT",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}"
+    },
+    {
+      "method": "PUT",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/check/{index}"
+    },
+    {
+      "method": "POST",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/checked"
+    },
+    {
+      "method": "PUT",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/store/{index}"
+    },
+    {
+      "method": "POST",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/finalize"
+    },
+    {
+      "method": "POST",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/status"
+    },
+    {
+      "method": "POST",
+      "path_template": "/api/v1/orgs/{slug}/thread-file-operations/{operation_id}/cancel"
+    },
+    {
+      "method": "POST",
+      "path_template": "/api/v1/orgs/{slug}/thread-message-operations/{send_id}/status"
     }
   ]
 }
