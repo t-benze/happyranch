@@ -1786,6 +1786,55 @@ class CreationTests(unittest.IsolatedAsyncioTestCase):
     change = RouteTests.change
     interleave = RouteTests.interleave
 
+    async def test_system_cleanup_empty_admission_and_atomic_failure(self):
+        from runtime.daemon import workspace_cleanup_scheduler as cleanup
+        queued = []
+        snapshot = cleanup.WorkspaceContextSnapshot(workspaces_bytes=2 * 1024**3)
+        for keys in ((), ("risk", "ready")):
+            for key in keys:
+                await self.create(key)
+            with patch.object(cleanup, "measure_workspace_context", return_value=snapshot):
+                task_id = await cleanup.trigger_cleanup(self.org, agent="worker",
+                    enqueue=lambda slug, task: queued.append((slug, task)))
+            self.assertIsNotNone(task_id)
+            self.assertEqual(queued[-1], ("alpha", task_id))
+            admission = self.org.db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (task_id,)).fetchone()
+            self.assertIsNotNone(admission)
+            self.assertEqual(tuple(admission), ("daemon", "system"))
+            response = await self.client.get(self.base + f"/tasks/{task_id}/attributes")
+            self.assertEqual(response.status_code, 200, response.text)
+            for field in response.json()["attributes"]:
+                self.assertEqual(field["admission"]["state"], "recorded")
+                self.assertEqual(field["provenance"], "not_supplied_before_dispatch")
+                self.assertFalse(field["current"]["present"])
+            self.assertEqual(self.org.db.execute("SELECT COUNT(*) FROM task_attribute_initial_values WHERE task_id=?", (task_id,)).fetchone()[0], 0)
+            self.org.db.update_task(task_id, status=TaskStatus.COMPLETED)
+        before = {table: [tuple(r) for r in self.org.db.execute(f"SELECT * FROM {table}")]
+                  for table in ("tasks", "workflow_task_ownership", "task_attribute_admissions")}
+        self.org.db.execute("CREATE TEMP TRIGGER refuse_system_admission BEFORE INSERT ON task_attribute_admissions BEGIN SELECT RAISE(ABORT, 'synthetic admission failure'); END")
+        with patch.object(cleanup, "measure_workspace_context", return_value=snapshot):
+            with self.assertLogs(cleanup.logger, level="ERROR"):
+                self.assertIsNone(await cleanup.trigger_cleanup(self.org, agent="worker",
+                    enqueue=lambda slug, task: queued.append((slug, task))))
+        self.assertEqual(len(queued), 2)
+        self.assertEqual(before, {table: [tuple(r) for r in self.org.db.execute(f"SELECT * FROM {table}")] for table in before})
+
+    async def test_internal_root_admission_binding_and_legacy_unchanged(self):
+        from runtime.daemon.routes.tasks import SubmitTask, persist_root_task
+        d = await self.create("risk")
+        legacy = self.org.db.get_task_attribute("TASK-target", d["definition_id"])
+        task = persist_root_task(self.org, SubmitTask(owner="worker", brief="Synthetic internal binding"))
+        field = self.org.db.get_task_attribute(task.id, d["definition_id"])
+        self.assertEqual(field["admission"]["state"], "recorded")
+        self.assertEqual(field["provenance"], "not_supplied_before_dispatch")
+        self.assertEqual(self.org.db.get_task_attribute("TASK-target", d["definition_id"]), legacy)
+        before = self.inventory()
+        def refuse_binding(task):
+            raise ValueError("synthetic binding failure")
+        with self.assertRaisesRegex(ValueError, "synthetic binding failure"):
+            persist_root_task(self.org, SubmitTask(owner="worker", brief="Synthetic refused binding"), bind=refuse_binding)
+        self.assertEqual(self.inventory(), before)
+
     def inventory(self):
         path = self.org.db.execute("PRAGMA database_list").fetchone()[2]
         # Open/close twice: neither a writer-local read nor a retained snapshot
@@ -2040,7 +2089,13 @@ class CreationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.org.db._conn.rollback()
         task = persist_root_task(self.org, body, bind=lambda task: self.org.db.insert_audit_log_uncommitted(task.id, "worker", "synthetic_binding", {}))
-        self.assertEqual(self.org.db.execute("SELECT COUNT(*) FROM task_attribute_admissions WHERE task_id=?", (task.id,)).fetchone()[0], 0)
+        admission = self.org.db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (task.id,)).fetchone()
+        self.assertIsNotNone(admission)
+        self.assertEqual(tuple(admission), ("daemon", "system"))
+        field = self.org.db.get_task_attributes(task.id)[0]
+        self.assertEqual(field["admission"]["state"], "recorded")
+        self.assertEqual(field["provenance"], "not_supplied_before_dispatch")
+        self.assertFalse(field["current"]["present"])
         self.assertEqual(self.org.db.get_audit_logs(task.id)[0]["action"], "synthetic_binding")
 
     async def test_r09_precommit_failure_and_r08_concurrent_claim(self):
@@ -3425,27 +3480,56 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.queue(), [])
 
     async def test_d21_legacy_and_missing_provenance(self):
-        from runtime.models import ChainLeg
         from runtime.orchestrator.chain import ChainState
-        from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
-        await self.create()
-        for explicit in (False, True):
-            with self.subTest(explicit=explicit):
+        d = await self.create()
+        db = self.org.db
+        for explicit, admission_fault in ((False, False), (True, False), (False, True)):
+            with self.subTest(explicit=explicit, admission_fault=admission_fault):
                 owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [
                     {"agent": "sibling", "prompt": "Later", **({"attributes": {"effort": 4}} if explicit else {})}]})
-                first = self.org.db.get_children(owner)[0]
-                raw = json.loads(self.org.db.get_task(owner).active_chain)
+                first = db.get_children(owner)[0]
+                raw = json.loads(db.get_task(owner).active_chain)
                 raw.pop("attributes_actor_id")
-                self.org.db.update_task_active_chain(owner, json.dumps(raw))
+                saved = json.dumps(raw)
+                db.update_task_active_chain(owner, saved)
+                existing = {tid: db.get_task_attribute(tid, d["definition_id"]) for tid in (owner, first)}
                 self.queue()
+                if admission_fault:
+                    before = self.inventory()
+                    chain = ChainState.deserialize(saved)
+                    chain.step_index = 1
+                    db.execute("CREATE TEMP TRIGGER refuse_legacy_admission BEFORE INSERT ON task_attribute_admissions BEGIN SELECT RAISE(ABORT, 'synthetic admission failure'); END")
+                    try:
+                        advanced = db.try_advance_chain(owner, chain.serialize(),
+                            lambda: TaskRecord(id=db.next_task_id(), parent_task_id=owner,
+                                assigned_agent="sibling", team="retiring", brief="Later", task_type="subtask"),
+                            expected_active_chain_json=saved)
+                    finally:
+                        db.execute("DROP TRIGGER refuse_legacy_admission")
+                    self.assertFalse(advanced)
+                    self.assertFalse(db._conn.in_transaction)
+                    self.assertEqual(self.inventory(), before)
+                    self.assertEqual(self.queue(), [])
+                    continue
                 self.finish(first)
-                children = self.org.db.get_children(owner)
+                children = db.get_children(owner)
                 if explicit:
                     self.assertEqual(children, [first])
-                    self.assertIn("missing_provenance", self.org.db.get_task(owner).note)
+                    self.assertIn("missing_provenance", db.get_task(owner).note)
                 else:
                     self.assertEqual(len(children), 2)
-                    self.assertEqual(self.org.db.execute("SELECT COUNT(*) FROM task_attribute_admissions WHERE task_id=?", (children[-1],)).fetchone()[0], 0)
+                    child = children[-1]
+                    admission = db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (child,)).fetchone()
+                    self.assertIsNotNone(admission)
+                    self.assertEqual(tuple(admission), ("daemon", "system"))
+                    field = db.get_task_attribute(child, d["definition_id"])
+                    self.assertEqual((field["admission"]["state"], field["provenance"], field["initial"]["state"]),
+                                     ("recorded", "not_supplied_before_dispatch", "unset"))
+                    self.assertFalse(field["current"]["present"])
+                    self.assertEqual(field["history"]["events"], [])
+                    self.assertFalse(any(a["action"] == "task_attribute_set" for a in db.get_audit_logs(child)))
+                    self.assertEqual(self.queue(), [child])
+                self.assertEqual({tid: db.get_task_attribute(tid, d["definition_id"]) for tid in existing}, existing)
                 self.queue()
 
     async def test_d22_model_presence_native_material_and_saved_roundtrip(self):

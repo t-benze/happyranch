@@ -621,7 +621,7 @@ sent.
   allows). One row per server item: display name, mono key chip, Archived badge
   when archived, the value (Not set / number / True·False / text, or
   Empty string `""`), the provenance badge (Supplied before dispatch, Not
-  supplied before dispatch, Definition added later, Timing unknown (legacy)),
+  supplied before dispatch, Definition added later); `timing_unknown` has no badge,
   "Original {value}" when the admission value differs from the current one, the
   latest actor · time, and a Rubric disclosure. Footer scope note. States:
   loading skeleton (`aria-busy`), isolated fetch error with Retry, no
@@ -641,4 +641,5 @@ sent.
   Old, New with optional Note, Rubric version with "now v… " subline). Under
   640 px the tables become labelled stacked cells. Legacy tasks read "History
   unavailable…"; tasks with events but no admission note that earlier history
-  was not recorded.
+  was not recorded. For `timing_unknown`, also show “We can't confirm whether this
+  value was supplied before the task was dispatched.” through the en/zh-CN catalog.
