@@ -932,12 +932,26 @@ Exact outer repeats after real Held/Finished transitions quietly preserve every
 snapshot row and the journal. These tests use genuine invocations and write no
 proofs by hand.
 
-The exhausted shared-journal keeper accepts two real document outputs (1,048,576
-and 800,000 bytes) before three original closed launch failures. It then prepares
-ordinary sibling sessions through their native writer. The independent replay
-and terminal-source fence probes record actual acquisition charges, preserve the
-original terminal/outer proofs on refusal, and finish exactly once after the
-original siblings close. Product meters and journal limits stay unchanged.
+The exhausted shared-journal keeper uses the existing `_classic_fixture` only
+for its `document_history=True` opt-in. After PR 2, new-layout writes read only
+their own run; genuine shared-root journal exhaustion remains reachable on
+retained pre-pending (classic) storage, which live orgs keep until the
+Founder-reserved migration runs. It accepts two real document outputs
+(1,048,576 and 800,000 bytes) before three original closed launch failures,
+retaining six visits, then prepares ordinary sibling sessions through their
+native writer. The independent replay and terminal-source fence probes record
+real `journal_charge` reservation arguments, including legacy closed-failure
+reads, on the refusing meter. They preserve the original terminal/outer proofs
+on refusal and finish exactly once after the original siblings close. Product
+meters and journal limits stay unchanged.
+
+For this keeper's one-run helper/history shape, the new-layout reservation
+leaves at most 30,188,352 own-history bytes. One shared root acquisition costs at
+most 28,314,550 bytes at the unchanged 1 MiB raw journal cap; allowing 6.7 MB for
+the measured fixed selected-schema/replay delta gives a byte envelope of
+65,202,902, below 67,108,864. This bounded argument applies to that source and
+identity shape. It does not prove every new-layout refusal unreachable across
+arbitrary document graphs, source batches, SQL/row/work dimensions or timing.
 
 The selection also checks terminal-before-diagnostic and independently committed
 terminal/outer evidence when the later fence or definition read is faulted, plus
