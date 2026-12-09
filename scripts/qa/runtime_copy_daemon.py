@@ -387,6 +387,9 @@ def main() -> int:
     def capture_state(*args: object, **kwargs: object):
         global STATE
         STATE = build(*args, **kwargs)
+        pending = sum(bool(getattr(org, '_workflow_light_audit_pending', False))
+                      for org in STATE.orgs_snapshot().values())
+        print(f'private_integrity_org_load_complete pending={pending}', flush=True)
         return STATE
 
     daemon._build_state = capture_state

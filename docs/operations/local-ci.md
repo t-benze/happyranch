@@ -6759,7 +6759,14 @@ zero full/FK reads (D38). Classic compatibility retains the nine complete seams.
 No cap/reservation change or new execution venue is introduced.
 `--pr3=audit_attach` checks one asynchronous bounded report-only handoff per
 real light load, duplicate suppression, daily-date independence and failure
-containment. Its direct callers retain `--pr3=audit_cadence`, `--daily-integrity`
+containment. It also observes exactly one INFO `workflow_logical_audit_attached`
+after the task is registered. This means successful report-only scheduling,
+not completed audit coverage. The lifespan shutdown keeper above observes
+`workflow_integrity_monitor_closed cleared=True` after the monitor's close
+returns, before database close. The existing copy harness separately measures
+these events around actual org loading and final daemon shutdown; see
+[protected-core evidence](../agent-guides/protected-core.md).
+Its direct callers retain `--pr3=audit_cadence`, `--daily-integrity`
 and startup-isolation post_load/main_restore. Audit predicates/checkpoint format
 are unchanged by this scheduling hook.
 

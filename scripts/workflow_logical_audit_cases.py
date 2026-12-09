@@ -7,6 +7,7 @@ from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import sqlite3
@@ -1009,13 +1010,30 @@ async def _attach(ns: dict) -> None:
             calls.append((kind, request))
             return dict(outcome='incomplete', reason='logical_audit_unavailable')
 
-        with patch.object(owner, 'invoke', side_effect=unavailable):
-            owner.launch_light_attach(f.org)
-            owner.launch_light_attach(f.org)
-            assert not calls, 'attach synchronously awaited audit'
-            await asyncio.gather(*tuple(owner.tasks))
-            owner.launch_light_attach(f.org)
-            owner.launch_light_attach(SimpleNamespace(_workflow_light_audit_pending=False))
+        records = []
+
+        class Capture(logging.Handler):
+            def emit(self, record: logging.LogRecord) -> None:
+                if record.msg == 'workflow_logical_audit_attached org=%s':
+                    assert owner.tasks and not f.org._workflow_light_audit_pending
+                records.append(record.getMessage())
+
+        log = logging.getLogger('runtime.daemon.org_integrity_monitor')
+        handler, level = Capture(), log.level
+        log.addHandler(handler)
+        log.setLevel(logging.INFO)
+        try:
+            with patch.object(owner, 'invoke', side_effect=unavailable):
+                owner.launch_light_attach(f.org)
+                owner.launch_light_attach(f.org)
+                assert not calls, 'attach synchronously awaited audit'
+                await asyncio.gather(*tuple(owner.tasks))
+                owner.launch_light_attach(f.org)
+                owner.launch_light_attach(SimpleNamespace(_workflow_light_audit_pending=False))
+        finally:
+            log.removeHandler(handler)
+            log.setLevel(level)
+        assert records.count('workflow_logical_audit_attached org=scratch') == 1, records
         assert len(calls) == 1 and calls[0][0] == 'logical', 'attach audit not scheduled exactly once'
         request = calls[0][1]
         assert request['root'] == str(f.root) and request['org'] == 'scratch'

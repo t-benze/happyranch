@@ -57,6 +57,10 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleN
         module.write_json(launched_root / "results/bwrap-launch.private.json", {
             "bwrap_exit_code": 0, "bwrap_reaped": True})
         module.write_json(launched_root / "results/launch.private.json", {"scope_child_reaped": True})
+        (launched_root / 'results/private.log').write_text(
+            'private_integrity_org_load_complete pending=1\n'
+            'workflow_logical_audit_attached org=family\n' * 2
+            + 'workflow_integrity_monitor_closed cleared=True\nApplication shutdown complete.\n')
         return subprocess.CompletedProcess(argv, 0)
 
     def query(argv: list[str], timeout: float = 15) -> subprocess.CompletedProcess:
@@ -89,6 +93,34 @@ def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[SimpleN
         for directory in [Path(parent), *(Path(parent) / name for name in dirs)]:
             if not directory.is_symlink():
                 directory.chmod(stat.S_IMODE(directory.stat().st_mode) | 0o700)
+
+
+@pytest.mark.parametrize('regression', ['none', 'missing_attach', 'attach_before_load',
+    'missing_close', 'uncleared', 'close_after_shutdown', 'duplicate_attach'])
+def test_integrity_lifecycle_requires_observed_order(tmp_path: Path, regression: str) -> None:
+    module = importlib.import_module('scripts.qa.runtime_copy')
+    load = 'private_integrity_org_load_complete pending=1'
+    attach = 'workflow_logical_audit_attached org=family'
+    close = 'workflow_integrity_monitor_closed cleared=True'
+    shutdown = 'Application shutdown complete.'
+    lines = [load, attach, load, attach, close, shutdown]
+    if regression == 'missing_attach':
+        lines.pop(3)
+    elif regression == 'attach_before_load':
+        lines[0], lines[1] = lines[1], lines[0]
+    elif regression == 'missing_close':
+        lines.remove(close)
+    elif regression == 'uncleared':
+        lines[4] = close.replace('True', 'False')
+    elif regression == 'close_after_shutdown':
+        lines[4], lines[5] = lines[5], lines[4]
+    elif regression == 'duplicate_attach':
+        lines.insert(4, attach)
+    path = tmp_path / 'private.log'
+    path.write_text('\n'.join(lines) + '\n')
+    observed = module.observe_integrity_lifecycle(path)
+    assert observed['status'] == ('PASS' if regression == 'none' else 'FAIL'), observed
+    assert observed['raw_log_exported'] is False
 
 
 @pytest.mark.parametrize("flags", [(), ("--delete",)])

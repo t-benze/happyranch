@@ -387,6 +387,7 @@ class OrgIntegrityMonitor:
         org._workflow_light_audit_pending = False
         self.tasks.add(task)
         task.add_done_callback(self._finished)
+        LOG.info('workflow_logical_audit_attached org=%s', org.slug)
 
     async def _light_attach(self, slug: str, root: Path) -> None:
         from runtime.runtime import daemon_home

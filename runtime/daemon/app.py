@@ -489,6 +489,7 @@ async def _lifespan(app: FastAPI):
             disk_sweeper_task.cancel()
             state._workflow_integrity_monitor = None
             await integrity_monitor.close()
+            logger.info('workflow_integrity_monitor_closed cleared=%s', state._workflow_integrity_monitor is None)
             await asyncio.gather(disk_sweeper_task, return_exceptions=True)
             direct_connect_projection_sweep_task.cancel()
             workspace_cleanup_scheduler_task.cancel()

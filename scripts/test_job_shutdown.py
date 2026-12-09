@@ -162,7 +162,18 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                 async def close() -> None:
                     events.append("close")
                     self.assertTrue(registration.task.done())
+                    self.assertIsNone(state._workflow_integrity_monitor)
+                    self.assertIn('integrity-closed', events)
                     await real_close()
+
+                monitor = None
+
+                def observed_info(message: str, *args: object) -> None:
+                    if message == 'workflow_integrity_monitor_closed cleared=%s':
+                        self.assertEqual(args, (True,))
+                        self.assertIsNone(state._workflow_integrity_monitor)
+                        self.assertTrue(monitor.closed)
+                        events.append('integrity-closed')
 
                 loops = (
                     "thread_queue.thread_worker_loop", "dream_queue.dream_worker_loop",
@@ -183,7 +194,9 @@ class ShutdownTests(unittest.IsolatedAsyncioTestCase):
                     stack.enter_context(patch.object(jobs_runner, "terminate_all_inflight", side_effect=finish))
                     stack.enter_context(patch.object(os, "killpg", side_effect=signal_job))
                     stack.enter_context(patch.object(state, "close_all", side_effect=close))
+                    stack.enter_context(patch.object(daemon_app.logger, "info", side_effect=observed_info))
                     async with daemon_app._lifespan(SimpleNamespace(state=SimpleNamespace(daemon=state))):
+                        monitor = state._workflow_integrity_monitor
                         await asyncio.sleep(0)  # Start only the controlled producer stand-ins.
                 self.assertLess(events.index("TERM"), events.index("runner-drain"), events)
                 self.assertLess(events.index("runner-drain"), events.index("final-phase"), events)
