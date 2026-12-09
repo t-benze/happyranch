@@ -5,7 +5,11 @@ on these models.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from runtime.remote_access.thread_uploads import UploadBody
 
 
 @dataclass(frozen=True)
@@ -34,6 +38,7 @@ class RemoteRequest:
     headers: tuple[Header, ...] = ()
     body: bytes | None = None
     stream_type: str = "http"
+    upload_body: UploadBody | None = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -72,7 +77,9 @@ class Decision:
     """The gateway's decision for one request/stream.
 
     For an allowed HTTP request ``response`` is set; for an allowed
-    SSE/WebSocket stream ``stream`` is set. Denials carry ``denied``.
+    SSE/WebSocket stream ``stream`` is set. Guarded attachment HTTP responses
+    also retain their registry-owned exchange in ``stream`` until delivery or
+    drop; they never enter the SSE pump. Denials carry ``denied``.
     """
 
     allowed: bool

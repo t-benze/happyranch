@@ -4,7 +4,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { deriveConnectionMenuState, type AppState, type ConnectionMenuState } from './appStatus';
 import { getNativeNotice, subscribeNativeNotice, type NativeNoticeKind } from './notices';
-import { currentGeneration, getAppStatus, getPromptBaseUrl, subscribeAppStatus } from './target';
+import { currentGeneration, currentTargetIdentity, getAppStatus, getPromptBaseUrl, subscribeAppStatus } from './target';
 
 /** Latest native `app.status` (desktop), or null (browser / not yet known). */
 export function useNativeAppStatus(): AppState | null {
@@ -14,6 +14,11 @@ export function useNativeAppStatus(): AppState | null {
 /** Current generation: `browser` without a bridge, null while unknown. */
 export function useTargetGeneration(): string | null {
   return useSyncExternalStore(subscribeAppStatus, currentGeneration, currentGeneration);
+}
+
+/** Stable target identity (`browser`, or desktop `kind:id`); see `currentTargetIdentity`. */
+export function useTargetIdentity(): string | null {
+  return useSyncExternalStore(subscribeAppStatus, currentTargetIdentity, currentTargetIdentity);
 }
 
 /** app.status-derived connection/settings menu state (desktop only). */

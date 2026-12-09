@@ -624,8 +624,11 @@ class GuestMcpTests(unittest.IsolatedAsyncioTestCase):
 
         fault = RefuseUploadCommit()
         with patch.object(self.db, "_conn", fault):
-            with self.assertRaisesRegex(sqlite3.OperationalError, "synthetic final upload COMMIT failure"):
-                self.db.upload_thread_guest_attachment(joined["guest_token"], source.name)
+            from runtime.infrastructure.thread_file_capacity import UploadError, UploadCode
+            with self.assertRaises(UploadError) as caught:
+                self.db.upload_thread_guest_attachment(joined["guest_token"], source.name,
+                                                      file_service=self.org.thread_file_uploads)
+            self.assertEqual(caught.exception.code, UploadCode.HELD)
         self.assertTrue(fault.refused, "fault must reach staged metadata at the final COMMIT")
         self.assertTrue(source.exists(), "failed publication must preserve the source")
         self.assertEqual(source.read_bytes(), content)

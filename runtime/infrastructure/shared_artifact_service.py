@@ -6,6 +6,12 @@ writer owner; filesystem publication is journaled before replacing public bytes.
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Any, Iterator
+
+from runtime.infrastructure.attachment_reader import AttachmentReader, source_directory
 import json
 import os
 import stat
@@ -26,6 +32,25 @@ RECOVERY_DAYS = 7
 PROVISIONAL_HOURS = 24
 SCAN_SECONDS = 60
 SCAN_ENTRIES = 100_000
+
+
+@dataclass
+class FrozenSharedBinding:
+    """Request-local descriptor and SQL selection; never a persistent credential."""
+    name: str
+    generation: int | None
+    row: dict | None
+    reader: AttachmentReader
+    sha256: str | None = None
+
+
+_BINDINGS: ContextVar[tuple[object, list[FrozenSharedBinding]] | None] = ContextVar("shared_send_bindings", default=None)
+
+
+def binding_service(db: Any, fallback: Any) -> Any:
+    """Select this request's frozen owner even if the ordinary cache changes."""
+    frozen = _BINDINGS.get()
+    return frozen[0] if frozen is not None and frozen[0].db is db else fallback
 
 
 class SharedArtifactError(ValueError):
@@ -566,6 +591,56 @@ class SharedArtifactService:
             self._event(row,'artifact_attribution_timeout','daemon',source='system',outcome='routing_pending')
         return row
 
+    def select_for_bind(self, name: str, generation: int | None) -> FrozenSharedBinding:
+        """No discovery, expiry, hashing or attribution effects before admission."""
+        path = self.store.path_for(name)
+        with self.db._lock:
+            row = self._row(self.db._conn, name, generation)
+        if row is None and generation is not None:
+            raise SharedArtifactError(404, 'artifact_not_found')
+        parts = path.relative_to(self.store.root).parts
+        with source_directory(self.store.root, parts) as directory:
+            size = os.stat(parts[-1], dir_fd=directory, follow_symlinks=False).st_size
+        reader = AttachmentReader.open(self.store.root, parts, size=size)
+        return FrozenSharedBinding(name, generation, row, reader)
+
+    def validate_frozen_bind(self, conn: Any, selected: FrozenSharedBinding) -> None:
+        """Exact SQL lifecycle/generation and descriptor CAS; never hash here."""
+        selected.reader.verify()
+        current = self._row(conn, selected.name, selected.generation)
+        # Compare all lifecycle fields as well as revision/hash. A floating
+        # selection remains floating for this check, even after a pin is minted.
+        if current != selected.row or selected.sha256 is None:
+            raise SharedArtifactError(409, 'source_changed')
+        if current is not None:
+            if ((current['sha256'], current['size_bytes']) != (selected.sha256, selected.reader.size)
+                    or current['state'] not in ('active', 'pending-attribution', 'legacy_unclassified')):
+                raise SharedArtifactError(409, 'source_changed')
+            self._lookup_row_in(conn, current)
+            selected.row = self._row(conn, selected.name, selected.generation)
+        if conn.execute("SELECT 1 FROM shared_artifact_operations WHERE name=? AND phase NOT IN ('committed','aborted')",
+                        (selected.name,)).fetchone():
+            raise SharedArtifactError(409, 'source_changed')
+
+    @contextmanager
+    def frozen_bindings(self, selected: list[FrozenSharedBinding]) -> Iterator[None]:
+        """Carry checked descriptor selections through the existing bind owner."""
+        token = _BINDINGS.set((self, selected))
+        try:
+            yield
+        finally:
+            _BINDINGS.reset(token)
+
+    def _frozen_lookup_in(self, conn: Any, selected: FrozenSharedBinding) -> dict:
+        self.validate_frozen_bind(conn, selected)
+        if selected.row is None:
+            self._insert(conn, 'shared_artifacts', dict(name=selected.name, current_generation=1, revision=1))
+            self._insert(conn, 'shared_artifact_generations', dict(name=selected.name, generation=1,
+                state='legacy_unclassified', size_bytes=selected.reader.size, sha256=selected.sha256,
+                reason='discovered_without_committed_metadata'))
+            selected.row = self._row(conn, selected.name)
+        return dict(selected.row)
+
     def lookup(self, name: str, generation: int | None = None, *, conn: object | None = None) -> dict:
         self.store.validate_name(name)
         if conn is None:
@@ -599,6 +674,21 @@ class SharedArtifactService:
             row = self._row(conn,name)
             if not row:
                 raise SharedArtifactError(404,'artifact_not_found',name=name)
+        row = self._lookup_row_in(conn, row)
+        try:
+            identity = self.identity(self.store.path_for(name))
+        except FileNotFoundError as exc:
+            raise SharedArtifactError(410,'artifact_unavailable',**{**self.projection(row),'state':'storage_missing','reason':'storage_missing','can_restore':False}) from exc
+        if (identity['sha256'],identity['size_bytes']) != (row['sha256'],row['size_bytes']):
+            raise SharedArtifactError(503,'artifact_unavailable',**{**self.projection(row),'state':'reconciliation_pending','reason':'known_bytes_changed'})
+        row['_filesystem_identity'] = identity
+        # A does not activate expiry. B owns mode/reference-fenced transitions.
+        # A date alone never creates an unrecorded unavailable/recovery interval.
+        return row
+
+    def _lookup_row_in(self, conn: Any, row: dict) -> dict:
+        """Existing lifecycle/eligibility effects, without byte lookup or hashing."""
+        name, generation = row['name'], row['generation']
         if row['state'] not in ('active','recoverable','deleted','pending-attribution','legacy_unclassified'):
             raise SharedArtifactError(503,'artifact_unavailable',name=name,state='reconciliation_pending',reason='unknown_metadata_state')
         row = self._timeout(conn,row)
@@ -623,15 +713,6 @@ class SharedArtifactService:
             row = self._row(conn,name,generation)
         if row['state'] in ('recoverable','deleted'):
             raise SharedArtifactError(410,'artifact_unavailable',**self.projection(row))
-        try:
-            identity = self.identity(self.store.path_for(name))
-        except FileNotFoundError as exc:
-            raise SharedArtifactError(410,'artifact_unavailable',**{**self.projection(row),'state':'storage_missing','reason':'storage_missing','can_restore':False}) from exc
-        if (identity['sha256'],identity['size_bytes']) != (row['sha256'],row['size_bytes']):
-            raise SharedArtifactError(503,'artifact_unavailable',**{**self.projection(row),'state':'reconciliation_pending','reason':'known_bytes_changed'})
-        row['_filesystem_identity'] = identity
-        # A does not activate expiry. B owns mode/reference-fenced transitions.
-        # A date alone never creates an unrecorded unavailable/recovery interval.
         return row
 
     def open_download(self, name: str, generation: int | None = None) -> tuple[BinaryIO,dict]:
@@ -663,7 +744,14 @@ class SharedArtifactService:
         return stream,metadata
 
     def bind_uncommitted(self, conn: object, *, name: str, generation: int | None, thread_id: str) -> dict:
-        row = self.lookup(name,generation,conn=conn)
+        frozen = _BINDINGS.get()
+        selected = next((item for item in frozen[1] if item.name == name), None) if frozen and frozen[0] is self else None
+        row = self._frozen_lookup_in(conn, selected) if selected is not None else self.lookup(name,generation,conn=conn)
+        return self._bind_row_in(conn, row, thread_id=thread_id, selected=selected)
+
+    def _bind_row_in(self, conn: Any, row: dict, *, thread_id: str,
+                     selected: FrozenSharedBinding | None = None) -> dict:
+        name = row['name']
         if row['state'] != 'pending-attribution':
             return row
         if row['expires_at'] and self.clock() >= _date(row['expires_at']):
@@ -676,6 +764,8 @@ class SharedArtifactService:
         conn.execute("UPDATE shared_artifact_generations SET origin_thread_id=?,purpose=?,state='active',retention_class='default',reference_reason=NULL,attribution_status='bound',bound_at=?,owner_agent_id=?,expires_at=? WHERE name=? AND generation=?",(thread_id,row['purpose'],now,manager,row['expires_at'],name,row['generation']))
         conn.execute('UPDATE shared_artifacts SET revision=revision+1 WHERE name=?',(name,))
         self._event(row,'artifact_attribution_bound','founder',before_state='pending-attribution',after_state='active')
+        if selected is not None:
+            selected.row = self._row(conn, name, selected.generation)
         return row
 
     def renew(self, name: str, *, agent: str, continuing_use: str, expires_at: str,

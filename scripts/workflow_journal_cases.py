@@ -136,7 +136,8 @@ def _fresh(ns: dict[str, Any], *, once: bool = False) -> None:
             print('PASS PR2 journal freshness', change, 'journal_bytes', budget._journal_bytes, flush=True)
 
 
-def _cancel(ns: dict[str, Any], *, history: bool = False, unknown: bool = False) -> None:
+def _cancel(ns: dict[str, Any], *, history: bool = False, unknown: bool = False,
+            pending: bool = False) -> None:
     from scripts.workflow_run_baseline import observe_meters, _totals
     from fastapi import HTTPException
     from runtime.workflows.sequential_control import native_cancel_fence_uncommitted, validate_control_write
@@ -148,7 +149,33 @@ def _cancel(ns: dict[str, Any], *, history: bool = False, unknown: bool = False)
 
     with _served_fixture(ns, history) as f:
         if history:
-            for ordinal, size in enumerate((1048576, 800000)):
+            for ordinal, size in enumerate((1048576, 245760 if pending else 800000)):
+                if pending and ordinal == 1:
+                    import sqlite3
+                    from runtime.workflows.sequential_dispatch import SequentialDispatcher
+                    from runtime.workflows.sequential_history_allowance import HistoryAllowanceExhausted
+                    # Exercise the same real candidate writer beneath s4baccept.
+                    # Its dispatcher wrapper deliberately converts refusal to Held;
+                    # here the original admission transaction must roll back whole.
+                    with sqlite3.connect(':memory:') as checkpoint:
+                        f.conn.backup(checkpoint)
+                        ns['s4closed'](f, f.ids.visit_id,
+                            summary=ns['s4bsummary']('ready', content=b'x' * 800000), terminal='success')
+                        f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE confidence_score IS NULL')
+                        f.conn.commit()
+                        before = ns['storage_snapshot'](f.conn)
+                        capture = f.org.workflow_authority.capture_admission()
+                        try:
+                            with f.org.workflow_authority.admission_writer(capture) as writer:
+                                SequentialDispatcher(f.org)._accept_generic_candidate(writer,
+                                    run_id=f.ids.run_id, visit_id=f.ids.visit_id, capture=capture)
+                        except HistoryAllowanceExhausted as exc:
+                            assert diagnostic(exc).cause.value == 'history_allowance_exhausted'
+                        else:
+                            raise AssertionError('pending reservation admitted original 800000 second seed')
+                        assert ns['storage_snapshot'](f.conn) == before, 'refused history candidate changed storage or row counts'
+                        checkpoint.backup(f.conn)
+                    print('PASS PR2 journal pending original second seed refused whole', flush=True)
                 print('PR2_JOURNAL_HISTORY_SEED', ordinal, size, flush=True)
                 ns['s4closed'](f, f.ids.visit_id,
                     summary=ns['s4bsummary']('ready', content=b'x' * size), terminal='success')
@@ -226,8 +253,12 @@ def _cancel(ns: dict[str, Any], *, history: bool = False, unknown: bool = False)
                 break
             largest = len(raw.encode())
         print('PR2_JOURNAL_LARGEST_FITTING', largest, flush=True)
-        if not history:
+        if not history or pending:
             assert not refused and largest == MAX_JOURNAL_BYTES
+            if pending:
+                assert _route(f) is not None
+                assert ns['s4row'](f, 'workflow_seq_runs', f.ids.run_id)['terminal_outcome'] == 'cancelled'
+                print('PASS PR2 journal pending history reservation fits maximum and commits', flush=True)
             return
         assert refused, 'genuine run history plus full journal did not demonstrate exhaustion'
         if unknown:
@@ -275,4 +306,12 @@ def run_journal_cases(ns: dict[str, Any], selected: str) -> None:
     if selected in ('journal-fresh', 'journal-once'):
         _fresh(ns, once=selected == 'journal-once')
     else:
-        _cancel(ns, history=selected in ('journal-exhausted', 'journal-unknown'), unknown=selected == 'journal-unknown')
+        history = selected in ('journal-exhausted', 'journal-unknown')
+        unknown = selected == 'journal-unknown'
+        if history and not ns['pr2_classic']:
+            _cancel(ns, history=True, unknown=unknown, pending=True)
+            from scripts.workflow_pending_layout_cases import _classic_fixture
+            with patch.dict(ns, {'initialize_fresh_org_database': _classic_fixture}):
+                _cancel(ns, history=True, unknown=unknown)
+        else:
+            _cancel(ns, history=history, unknown=unknown)

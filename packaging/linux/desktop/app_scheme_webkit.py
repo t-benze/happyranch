@@ -30,6 +30,12 @@ RemoteDaemon, RemoteError = _transport.RemoteDaemon, _transport.RemoteError
 _spec = importlib.util.spec_from_file_location("connection_contract", Path(__file__).with_name("connection_contract.py"))
 _contract = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_contract)
+_spec = importlib.util.spec_from_file_location("attachment_save", Path(__file__).with_name("attachment_save.py"))
+_attachment_save = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_attachment_save)
+_spec = importlib.util.spec_from_file_location("attachment_media", Path(__file__).with_name("attachment_media.py"))
+_attachment_media = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_attachment_media)
 # Reconstructed views and the launcher share one installation-owned session.
 _locale = sys.modules.get("_happyranch_app_locale")
 if _locale is None:
@@ -197,7 +203,8 @@ APP_PAGE = r"""(() => {
   let active = true, sequence = 0;
   const pending = new Map(), listeners = new Map([
     ['app.stateChanged', new Set()], ['app.dialogRequested', new Set()],
-    ['app.lifecycleRequested', new Set()], ['host.stateChanged', new Set()], ['host.enableFinished', new Set()]]);
+    ['app.lifecycleRequested', new Set()], ['host.stateChanged', new Set()], ['host.enableFinished', new Set()],
+    ['attachment.saveProgress', new Set()], ['attachment.media.state', new Set()]]);
   const clearListeners = () => { for (const handlers of listeners.values()) handlers.clear(); };
   const fail = code => JSON.stringify({code, effect:'none', recovery:'refresh'});
   const retired = command => {
@@ -233,14 +240,15 @@ APP_PAGE = r"""(() => {
     // Native owns closed parsing, including duplicate-key detection. Preserve
     // the original string; JSON.parse here would erase duplicate keys.
     const locale = command === 'app.locale.set';
+    const attachment = ['attachment.save','attachment.cancelSave','attachment.media.register','attachment.media.play','attachment.media.pause','attachment.media.seek','attachment.media.volume','attachment.media.surface','attachment.media.retire'].includes(command);
     const local = ['local.status','local.start','local.stop','local.restart','local.keepRunning.set',
       'local.repair','local.turnOff','local.update.status'].includes(command);
     // Keep invalid arguments inside the native envelope's existing byte bound;
     // escape expansion must not turn a locale refusal into a generic error.
-    if ((locale || local) && (typeof data !== 'string' || new TextEncoder().encode(JSON.stringify(data)).length > 3072))
+    if ((locale || local || attachment) && (typeof data !== 'string' || new TextEncoder().encode(JSON.stringify(data)).length > 3072))
       return reject(JSON.stringify({code:'invalidRequest',effect:'none',recovery:'none'}));
     try { args = JSON.parse(data); } catch {
-      if (!locale && !local) return reject(fail('unsupportedCommand'));
+      if (!locale && !local && !attachment) return reject(fail('unsupportedCommand'));
     }
     const saved = ['client.connectSaved','client.removeSaved'].includes(command) && args && !Array.isArray(args)
       && Object.keys(args).length === 1 && typeof args.computerRef === 'string'
@@ -251,7 +259,7 @@ APP_PAGE = r"""(() => {
       && counts && !Array.isArray(counts) && Object.keys(counts).sort().join(',') === 'dirty,failed,pending,unknown'
       && Object.values(counts).every(n=>Number.isInteger(n) && n >= 0 && n <= 255)
       && args.blocking === (counts.pending || counts.unknown ? 'hold' : counts.dirty || counts.failed ? 'prompt' : 'none');
-    if (!(empty.includes(command) && data === '{}') && !saved && !owners && !locale && !local) return reject(fail('unsupportedCommand'));
+    if (!(empty.includes(command) && data === '{}') && !saved && !owners && !locale && !local && !attachment) return reject(fail('unsupportedCommand'));
     if (pending.size >= 8) return reject(fail('busy'));
     const id = 'r' + (++sequence);
     pending.set(id, {resolve, reject, command});
@@ -331,7 +339,7 @@ APP_RELAY = r"""(() => {
       if (epoch < hostObservation) return;
       hostObservation = epoch;
     }
-    if (active && admitted && ['app.stateChanged','app.dialogRequested','app.lifecycleRequested','host.stateChanged','host.enableFinished'].includes(event))
+    if (active && admitted && ['app.stateChanged','app.dialogRequested','app.lifecycleRequested','host.stateChanged','host.enableFinished','attachment.saveProgress','attachment.media.state'].includes(event))
       window.postMessage({channel:'hr-app-event', event, raw}, location.origin);
   }});
   const revoke = () => {
@@ -354,7 +362,7 @@ APP_RELAY = r"""(() => {
   addEventListener('message', async event => {
     if (!active || event.source !== window || event.origin !== 'happyranch-app://app') return;
     const item = event.data;
-    if (item?.channel === 'hr-app-subscribe' && ['app.stateChanged','app.dialogRequested','app.lifecycleRequested','host.stateChanged','host.enableFinished'].includes(item.event)
+    if (item?.channel === 'hr-app-subscribe' && ['app.stateChanged','app.dialogRequested','app.lifecycleRequested','host.stateChanged','host.enableFinished','attachment.saveProgress','attachment.media.state'].includes(item.event)
         && typeof item.enabled === 'boolean') {
       if (item.event === 'host.enableFinished' && !item.enabled) {
         enableEpoch++; enableReplies.length = 0;
@@ -371,7 +379,7 @@ APP_RELAY = r"""(() => {
         'host.cancelInvite','host.retryPolicyRenewal','host.recoverInvite','host.replaceFailed','host.refreshHomeAddress',
         'host.nextDevice','host.revokeDevice','app.ownersChanged','app.locale.set',
         'local.status','local.start','local.stop','local.restart','local.keepRunning.set',
-        'local.repair','local.turnOff','local.update.status'].includes(item.command) || typeof item.data !== 'string'
+        'local.repair','local.turnOff','local.update.status','attachment.save','attachment.cancelSave','attachment.media.register','attachment.media.play','attachment.media.pause','attachment.media.seek','attachment.media.volume','attachment.media.surface','attachment.media.retire'].includes(item.command) || typeof item.data !== 'string'
         || typeof item.id !== 'string' || !/^r[0-9]{1,16}$/.test(item.id)) return;
     let raw, ok = true, delivery, enableDelivery;
     const mainHost = mainHostActions.includes(item.command);
@@ -404,6 +412,10 @@ APP_RELAY = r"""(() => {
         effect:['none','unknown','confirmed'].includes(detail?.effect) ? detail.effect : 'unknown',
         recovery:['none','refresh','explicitRetry','newInviteOnHost','nativeRecovery','nativePermission','operatorRecovery'].includes(detail?.recovery)
           ? detail.recovery : 'nativeRecovery'};
+      if (item.command.startsWith('attachment.media.') && result.code === 'unavailable'
+          && Object.keys(detail).sort().join(',') === 'code,effect,reason,recovery'
+          && detail.effect === 'none' && ['bindingsMissing','typelibMissing','elementsMissing','seekUnavailable'].includes(detail.reason))
+        result.reason = detail.reason;
       if (result.code === 'incompatible' && ['host','app','unknown'].includes(detail.side)) result.side = detail.side;
       if (result.code === 'hostStateUnrecognized') result.category =
         ['residue','owner','provenance','custody','inventory','quiescence','timeout','status_unavailable','invite_rate_limited','unknown','unverified','not_applicable'].includes(detail.category)
@@ -512,7 +524,7 @@ class AppScheme:
     """One trusted Main document, native status, and target-bound transfers."""
 
     def __init__(self, bundle: Path, verified_port: int | None, data: Path,
-                 *, local_mode: str = "service") -> None:
+                 *, local_mode: str = "service", attachment_save: bool = False, attachment_media: bool = False) -> None:
         import gi
         gi.require_version("Gtk", "3.0")
         gi.require_version("WebKit2", "4.1")
@@ -527,6 +539,8 @@ class AppScheme:
         self.bundle = Bundle(bundle)
         self.daemon = LocalDaemon(verified_port) if verified_port is not None else None
         self.closed = False
+        self.attachment_save_enabled = attachment_save is True
+        self.attachment_media_enabled = attachment_media is True
         self.initialize_state(local_mode)
         self.transfers: dict[str, Transfer] = {}
         self.cancelled: dict[str, float] = {}
@@ -553,6 +567,7 @@ class AppScheme:
         controller.add_script(WebKit2.UserScript.new(FETCH_BYTES, WebKit2.UserContentInjectedFrames.TOP_FRAME,
                                                      WebKit2.UserScriptInjectionTime.START, None, None))
         self.view = WebKit2.WebView(web_context=self.context, user_content_manager=controller)
+        self.container = self.attachment_media.attach() if self.attachment_media_enabled else self.view
         self.view.connect("destroy", lambda *_: self.close())
         self.view.connect("web-process-terminated", lambda *_: self.invalidate_document())
         self.view.connect("load-changed", self.load_changed)
@@ -577,6 +592,8 @@ class AppScheme:
         self.owners = None
         self.owner_uncertain = False
         self.owners_unresolved = False
+        self.attachment_saves = _attachment_save.SaveBridge(self)
+        self.attachment_media = _attachment_media.MediaBridge(self)
         self.status_refresh = None
         self.status_stop = None
         self.local_dispatch = None
@@ -613,7 +630,9 @@ class AppScheme:
                     local["prompt_base_url"] = f"http://127.0.0.1:{daemon.port}/api/v1"
             return {"schema": 2, "generation": self.generation, "target": target, "state": state,
                     "incompatible": incompatible, "local": local, "candidate": self.candidate,
-                    "access_unsaved": self.access_unsaved, "locale": _locale.current(), "app_relaunch": True}
+                    "access_unsaved": self.access_unsaved, "locale": _locale.current(), "app_relaunch": True,
+                    **({"attachment_save_version": 1} if getattr(self, "attachment_save_enabled", False) else {}),
+                    **({"attachment_media": self.attachment_media.status()} if getattr(self, "attachment_media_enabled", False) else {})}
 
     def next_locale(self) -> None:
         """GTK-context FIFO: write -> reply -> delivered publication -> next write."""
@@ -705,6 +724,12 @@ class AppScheme:
                 if self.status_stop is not None:
                     self.status_stop.set()
                 self.status_refresh = None
+                active_save = self.attachment_saves.active
+                if active_save is not None and active_save["reader"].target is local:
+                    self.attachment_saves.retire("targetChanged")
+                player = self.attachment_media.active
+                if player is not None and player.target is local:
+                    self.attachment_media.retire("targetChanged", document=False)
                 if local is not None:
                     local.reset()
                 for transfer in self.transfers.values():
@@ -739,6 +764,8 @@ class AppScheme:
     def _replace_target(self, target: LocalDaemon | RemoteDaemon | None) -> None:
         # The same lock fences first-send admission against this atomic swap.
         with self.target_lock:
+            self.attachment_saves.retire("targetChanged")
+            self.attachment_media.retire("targetChanged", document=False)
             old, generation = self.daemon, self.generation
             self.daemon, self.generation = target, new_generation()
             if self.host_adapter is not None and self.enable_subscribed:
@@ -782,6 +809,8 @@ class AppScheme:
         threading.Thread(target=work, daemon=True, name="app-status-admission").start()
 
     def invalidate_document(self) -> None:
+        self.attachment_saves.retire("documentChanged")
+        self.attachment_media.retire("documentChanged")
         self.retire_owners()
         self.stop_host(retire=True)
         self.document += 1
@@ -854,12 +883,14 @@ class AppScheme:
             "if (globalThis.hrAppBridge?.token === token) globalThis.hrAppBridge.setContext(context);",
             -1, args, WORLD, ORIGIN + "/", None, None, None)
 
-    def emit_event(self, event: str, raw: str) -> bool:
+    def emit_event(self, event: str, raw: str, finished: object = None, cancellable: object = None) -> bool:
         subscribed = (self.subscribed if event == "app.stateChanged" else
                       self.dialog_subscribed if event == "app.dialogRequested" else
                       self.lifecycle_subscribed if event == "app.lifecycleRequested" else
                       self.host_subscribed if event == "host.stateChanged" else
-                      self.enable_subscribed if event == "host.enableFinished" else False)
+                      self.enable_subscribed if event == "host.enableFinished" else
+                      self.attachment_saves.subscribed if event == "attachment.saveProgress" else
+                      self.attachment_media.subscribed if event == _attachment_media.EVENT else False)
         if not subscribed or self.bridge_token is None or self.closed:
             return False
         if event == "host.enableFinished":
@@ -881,7 +912,7 @@ class AppScheme:
         args = self.GLib.Variant("a{sv}", fields)
         self.view.call_async_javascript_function(
             script,
-            -1, args, WORLD, ORIGIN + "/", None, None, None)
+            -1, args, WORLD, ORIGIN + "/", cancellable, finished, None)
         return True
 
     def bridge_message(self, manager: object, value: object, reply: object) -> bool:
@@ -897,6 +928,12 @@ class AppScheme:
             item = _contract.parse_json(value.to_string(), 4096)
             if type(item) is not dict or item.get("token") != self.bridge_token:
                 raise ValueError("stale document")
+            if item.get("command") in _attachment_media.COMMANDS:
+                self.attachment_media.command(item, value, reply)
+                return True
+            if item.get("command") in _attachment_save.COMMANDS:
+                self.attachment_saves.command(item, value, reply, _contract.parse_json)
+                return True
             if item.get("command") in _contract.MAIN_HOST_ACTIONS:
                 if (set(item) != {"token", "command", "data"} or type(item["data"]) is not str
                         or type(_contract.parse_json(item["data"], 1024)) is not dict or item["data"] != "{}"):
@@ -1117,8 +1154,16 @@ class AppScheme:
                     self.client_dispatch(item["command"], document, finish)
                 return True
             elif (set(item) == {"token", "event", "enabled"}
-                  and item["event"] in ("app.stateChanged", "app.dialogRequested", "app.lifecycleRequested", "host.stateChanged", "host.enableFinished") and type(item["enabled"]) is bool):
-                if item["event"] == "app.stateChanged":
+                  and item["event"] in ("app.stateChanged", "app.dialogRequested", "app.lifecycleRequested", "host.stateChanged", "host.enableFinished", "attachment.saveProgress", _attachment_media.EVENT) and type(item["enabled"]) is bool):
+                if item["event"] == _attachment_media.EVENT:
+                    if not getattr(self, "attachment_media_enabled", False):
+                        raise ValueError("media unavailable")
+                    self.attachment_media.subscribed = item["enabled"]
+                elif item["event"] == "attachment.saveProgress":
+                    if not getattr(self, "attachment_save_enabled", False):
+                        raise ValueError("Save unavailable")
+                    self.attachment_saves.subscribed = item["enabled"]
+                elif item["event"] == "app.stateChanged":
                     self.subscribed = item["enabled"]
                 elif item["event"] == "app.dialogRequested":
                     self.dialog_subscribed = item["enabled"]
@@ -1208,6 +1253,8 @@ class AppScheme:
     def close(self) -> None:
         if self.closed:
             return
+        self.attachment_saves.retire("appClosed")
+        self.attachment_media.retire("appClosed")
         self.retire_owners()
         self.stop_host(retire=True)
         self.closed = True

@@ -2950,6 +2950,93 @@ Built-in tokens follow the shared grammar above; approved custom input-v2 declar
 
 Positive integers only. `<= 0` or non-int raises at parse time. The `agent_name` argument is unused but kept for call-site symmetry. Legacy `session_timeout_seconds` in agent frontmatter is silently ignored.
 
+## Thread upload file settings (P4 B1, P10)
+
+The org's `org/config.yaml` has three file-only top-level keys:
+`private_thread_storage`, `private_thread_free_disk_floor_bytes`, and
+`large_thread_uploads_enabled`. All must be explicitly present and strictly
+valid. Missing, partial, invalid or unreadable upload settings leave the service
+unconfigured, without preventing org attachment. Invalid values produce a
+content-free warning. Read once when the org loads; edits apply on its next load.
+These keys have no settings API/page, environment override or `org_settings`
+seed. Other settings saves preserve them. Unconfigured orgs perform no upload
+inventory walk. Configured orgs refresh the persisted usage epoch even while
+large uploads are off, because legacy small files also reserve capacity.
+
+Founder ruling **THR-413 seq45** ships the following policy through the existing
+fresh-org skeleton initializer (`orgs init`), in **decimal bytes**:
+
+```yaml
+private_thread_storage:
+  limit_bytes: 50000000000
+  warning_bytes: 40000000000
+  over_limit_policy: refuse_files_over_10_mib
+private_thread_free_disk_floor_bytes: 10000000000
+large_thread_uploads_enabled: false
+```
+
+New skeletons, including examples with no upload keys, receive this complete
+block. An example with any explicit upload key preserves its entire block,
+including partial/invalid values. Existing org attachment never seeds these
+values or rewrites a deployed config. Existing orgs need an explicit operator
+file change under the activation precautions below; this source change makes
+no live config change. All-or-none validation remains intentional: do not
+silently complete a partial policy or replace invalid values with defaults.
+Missing/invalid policy refuses large admission as `capacity_unconfigured`;
+legacy/guest files through 10,485,760 bytes keep their unconfigured behavior.
+The new upload protocol requires configured policy and the enabled switch for
+every size; the shipped false switch still returns `large_uploads_disabled`.
+
+The 50 GB total applies to incoming files **over 10 MiB (10,485,760 bytes)**:
+`used + reserved + incoming <= 50,000,000,000` admits, including equality.
+Larger totals refuse new large files; files at/below 10 MiB may cross the total
+but still need disk and inode headroom. Reads continue. At/above 40 GB,
+`used + reserved >= 40,000,000,000` warns on selection/status. A warning never
+refuses an otherwise admissible file. Quotas are per org; filesystem headroom
+also accounts for other orgs' outstanding allocations without exposing their
+usage in the current org's response.
+
+### Private thread storage operations
+
+There is no separate private-storage operations contract outside the
+P6-owned upload contract, so this section owns P10 operations guidance.
+The **10,000,000,000-byte free-disk floor** follows the spec recommendation;
+the founder approved the low-disk behavior without choosing a number. It is a
+starting safety margin, **not a provisioned storage guarantee**. Reserve it
+once per filesystem (the maximum applicable floor), not once per org.
+`available - outstanding_unmaterialized - new_disk_reservation >= floor`
+admits at equality; one byte below refuses every configured writer, including
+legacy/guest files at or below 10 MiB. The small-file exception applies only
+to the org total, never to the free-disk floor or inode headroom. The disk
+reservation includes the rounded copy and bounded journal/block/inode
+overhead. External writers can still exhaust the filesystem.
+
+After a complete inventory refresh the existing daemon operations log emits
+`Private thread storage warning` at/above the warning threshold, with only
+the current org slug, used bytes, reserved bytes and warning threshold.
+The values come from `capacity.usage()` over the persisted
+`thread_file_usage_v1` epoch, not a new directory scan or a zero fallback.
+Refresh runs off-loop in bounded slices and then on the existing minute timer.
+No filenames, authored metadata or another org's usage appear in the warning.
+Incomplete/unsafe inventory remains `usage_unavailable`, never healthy zero.
+
+Before explicitly installing policy on an existing org, establish the P5
+org-wide writer/publication drain and fresh-inventory barrier described in the
+upload contract. After uninstrumented/uncertain writes, unrecorded legacy
+custody or restart uncertainty, keep configured admission and cached-epoch
+trust disabled until writers are drained/proven dead, safe storage/locks are
+restored and `inventory(restart=True)` completes under that barrier. A timeout
+or old complete epoch does not prove a drain. This PR neither activates an
+existing org nor authorizes a deploy/restart. No retention, expiry or automatic
+deletion of sent private files is introduced; existing files are never evicted
+to fit the total. The existing temporary staging lifecycle is unchanged.
+
+P5 reserves/materializes/releases through the same publication seam for
+standalone, multipart/private-compose and guest writers. See the
+[upload lifecycle contract](contracts/thread-file-uploads.md#b1-daemon-lifecycle-and-file-only-settings)
+for storage shape, actual lock-proof recovery, two P5 hooks, the later-loaded-org
+limit, off-loop minute refresh/expiry and joined close order.
+
 ## Org Settings Storage (THR-095)
 
 The 5 settings-API-writable operational knobs — `dreaming`, `threads`, `session_timeout_seconds`,

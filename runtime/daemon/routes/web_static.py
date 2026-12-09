@@ -75,6 +75,10 @@ def _is_spa_route(path: str) -> bool:
         return False
     if path.startswith("/assets/"):
         return False
+    # Answered only by the browser's attachment worker; without it, a plain 404
+    # (never the app page in place of file bytes).
+    if path.startswith("/attachment-stream/"):
+        return False
     return True
 
 

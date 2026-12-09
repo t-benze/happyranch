@@ -1,6 +1,7 @@
 """HTTP client used by CLI commands and agent callbacks."""
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Iterator
 
@@ -288,6 +289,10 @@ class OpcClient:
         )
         r.raise_for_status()
         return r.content
+
+    def attachment_stream(self, path: str, **kwargs: object) -> AbstractContextManager[httpx.Response]:
+        """Open a response without buffering attachment bytes in memory."""
+        return self._client.stream("GET", path, **kwargs)
 
     def stream(self, method: str, path: str, **kwargs) -> Iterator[str]:
         """Yield server-sent event payload lines (data: ... only)."""

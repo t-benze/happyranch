@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from runtime.infrastructure.thread_file_upload_service import ThreadFileUploads
+    from runtime.daemon.thread_file_lifecycle import ThreadFileLifecycle
     from runtime.infrastructure.org_access_fence import OrgAccessFence
     from runtime.infrastructure.memory_collection import CollectionObserver
     from runtime.daemon.cleanup_diagnostics import _Attachment
@@ -98,6 +100,9 @@ class OrgState:
     schedule_queue: ScheduleQueue = field(default_factory=ScheduleQueue)
     event_bus: EventBus = field(init=False)
     thread_store: ThreadStore = field(init=False)
+    thread_file_uploads: ThreadFileUploads | None = field(init=False, default=None)
+    _thread_file_lifecycle: ThreadFileLifecycle | None = field(init=False, default=None, repr=False)
+    _thread_file_startup_proof: Any = field(init=False, default=None, repr=False)
     # Dashboard projection: per-org durable last-known-good cache, refreshed
     # every 10s by a coalesced asyncio scheduler. The HTTP route reads ONLY
     # from this projection; it never calls compose_dashboard_summary directly.
@@ -454,6 +459,7 @@ class OrgState:
             db._org_access_fence = access_fence
         if attachment_owner is not None:
             attachment_owner["load_db"] = db
+        state = None
         try:
             with org_load_validation(db, org_slug=slug) as validation:
                 from runtime.daemon.coding_startup_validation import CodingStartupValidation, deadline_interrupt
@@ -496,6 +502,9 @@ class OrgState:
                         # ownership layout. Every ordinary task still authenticates
                         # its persisted selected binding; no mark is installed.
                         db._task_ownership_org = slug
+                with _startup_span("org_thread_file_schema", org=slug):
+                    from runtime.infrastructure.thread_file_operations import install_thread_file_schema
+                    install_thread_file_schema(db)
                 with _startup_span("org_teams_load", org=slug):
                     teams = TeamsRegistry.load(root)
                 # THR-095: one-shot seed — copy the 4 web-writable knobs from
@@ -558,6 +567,12 @@ class OrgState:
                     )
                 if attachment_owner is not None:
                     attachment_owner["org"] = state
+                from runtime.daemon.thread_file_lifecycle import read_configuration, reference_check_for
+                from runtime.infrastructure.thread_file_upload_service import ThreadFileUploads
+                state.thread_file_uploads = ThreadFileUploads(
+                    root.parent.parent, root, db, read_configuration(paths.org_config_path),
+                    reference_check=reference_check_for(state))
+                state._thread_file_startup_proof = startup_lock_proof
                 from runtime.identities.registry import read_name_metadata, load_names
                 # Binding reads current validated org metadata at prompt construction;
                 # no cached snapshot, reconciliation or new launch/readiness gate.
@@ -633,6 +648,8 @@ class OrgState:
                     attachment_owner["org"]._runner_admission_closed = True
             # Unpublished construction has no queue/runner admission yet.
             try:
+                if state is not None and state.thread_file_uploads is not None:
+                    state.thread_file_uploads.close()
                 db.close()
                 if attachment_owner is not None:
                     attachment_owner["load_db_closed"] = True
@@ -653,6 +670,13 @@ class OrgState:
         self._assert_cleanup_diagnostics_idle()
         self._assert_runners_idle()
         self._runner_admission_closed = True
+        # Runtime swap uses this synchronous close path too. Retire its idle
+        # dashboard timer so lifespan cannot later join an endless old owner.
+        self.dashboard_projection.cancel_scheduler()
+        if self._thread_file_lifecycle is not None:
+            self._thread_file_lifecycle.close_idle()
+        if self.thread_file_uploads is not None:
+            self.thread_file_uploads.close()
         try:
             self.db.close()
         except BaseException as exc:
