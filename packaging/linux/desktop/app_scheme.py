@@ -72,9 +72,10 @@ def route(uri: str) -> tuple[str, str]:
         raise SchemeError(400, "invalid_path") from None
 
 
-def request_headers(headers: dict[str, str]) -> dict[str, str]:
+def request_headers(headers: dict[str, str], method: str = "", target: str = "") -> dict[str, str]:
     connection = {s.strip().lower() for s in headers.get("connection", "").split(",")}
-    kept = {k: v for k, v in headers.items() if k.lower() in REQUEST_HEADERS
+    allowed = REQUEST_HEADERS | _runtime.attachment_headers(method, target)
+    kept = {k: v for k, v in headers.items() if k.lower() in allowed
             and k.lower() not in connection}
     if any("\r" in v or "\n" in v for v in kept.values()):
         raise SchemeError(400, "invalid_headers")
@@ -172,6 +173,12 @@ class _SendSocket:
 
 class _LocalConnection(http.client.HTTPConnection):
     before_send: Callable[[], None] | None = None
+    before_connect: Callable[[], None] | None = None
+
+    def connect(self) -> None:
+        if self.before_connect is not None:
+            self.before_connect()
+        super().connect()
 
     def send(self, data: bytes) -> None:
         # Connection refusal is pre-forward. Fence only after connect succeeds.
@@ -239,7 +246,7 @@ class _Target:
                     # Shutdown wakes the reader; its owner closes in finally.
                     if not isinstance(connection, http.client.HTTPConnection):
                         connection.close()
-                    return
+                    # Keep watching if cancellation precedes socket creation.
 
         watcher = threading.Thread(target=interrupt, daemon=True, name="app-scheme-admission")
         watcher.start()
@@ -247,6 +254,11 @@ class _Target:
             self._check(stop, epoch)
             if time.monotonic() >= deadline:
                 raise ValueError
+            def check_connect() -> None:
+                self._check(stop, epoch)
+                if time.monotonic() >= deadline:
+                    raise ValueError
+            connection.before_connect = connection.before_send = check_connect
             if isinstance(connection, http.client.HTTPConnection):
                 connection.timeout = max(0.001, deadline - time.monotonic())
                 connection.connect()
@@ -299,10 +311,11 @@ class _Target:
                 response.close()
             connection.close()
 
-    def bootstrap(self, stop: threading.Event | None = None) -> None:
+    def bootstrap(self, stop: threading.Event | None = None, *, deadline: float | None = None) -> None:
         with self._state:
             epoch = self._epoch
-        deadline = time.monotonic() + HEALTH_TIMEOUT
+        request_deadline = deadline
+        deadline = min(deadline, time.monotonic() + HEALTH_TIMEOUT) if deadline is not None else time.monotonic() + HEALTH_TIMEOUT
         self._check(stop, epoch)
         while not self._lock.acquire(timeout=0.02):
             self._check(stop, epoch)
@@ -350,7 +363,7 @@ class _Target:
                 raise SchemeError(503, "incompatible", side)
             if self.busy:
                 raise SchemeError(503, "busy")
-            self._prepare(stop, epoch)
+            self._prepare(stop, epoch, request_deadline)
             with self._state:
                 self._check(stop, epoch)
                 self.state = "ready"
@@ -363,7 +376,7 @@ class _Target:
         finally:
             self._lock.release()
 
-    def _prepare(self, stop: threading.Event | None, epoch: threading.Event) -> None:
+    def _prepare(self, stop: threading.Event | None, epoch: threading.Event, deadline: float | None) -> None:
         pass
 
     def _admitted(self) -> None:
@@ -390,11 +403,12 @@ class LocalDaemon(_Target):
     def connection(self) -> http.client.HTTPConnection:
         return _LocalConnection("127.0.0.1", self.port, timeout=5)
 
-    def _prepare(self, stop: threading.Event | None, epoch: threading.Event) -> None:
+    def _prepare(self, stop: threading.Event | None, epoch: threading.Event, deadline: float | None) -> None:
         with self._state:
             if self._bearer is not None:
                 return
-        value = self._json("/api/v1/auth/bootstrap", 16384, time.monotonic() + 10, stop, epoch)
+        deadline = min(deadline, time.monotonic() + 10) if deadline is not None else time.monotonic() + 10
+        value = self._json("/api/v1/auth/bootstrap", 16384, deadline, stop, epoch)
         token = value.get("token") if isinstance(value, dict) else None
         if (not isinstance(token, str) or not token or len(token) > 4096
                 or not token.isascii() or any(ord(c) < 33 or ord(c) > 126 for c in token)):
@@ -404,7 +418,7 @@ class LocalDaemon(_Target):
             self._bearer = token
 
     def send(self, connection: http.client.HTTPConnection, method: str, target: str,
-             headers: dict[str, str], body: bytes) -> http.client.HTTPResponse:
+             headers: dict[str, str], body: bytes, *, header_timeout: float = 10, deadline: float | None = None) -> http.client.HTTPResponse:
         with self._state:
             epoch, bearer = self._epoch, self._bearer
         self._admitted()
@@ -417,10 +431,18 @@ class LocalDaemon(_Target):
             raise SchemeError(413, "body_too_large")
         if bearer is None:
             raise SchemeError(503, "target_unreachable")
-        kept = request_headers({k.lower(): v for k, v in headers.items()})
+        kept = request_headers({k.lower(): v for k, v in headers.items()}, method, checked_target)
+        if "if-range" in _runtime.attachment_headers(method, checked_target):
+            connection.timeout = min(120, max(0.001, header_timeout))
         kept.update({"Authorization": "Bearer " + bearer,
                      "Connection": "close", "Accept-Encoding": "identity"})
         connection.request(method, checked_target, body=body, headers=kept)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError
+            if connection.sock is not None:
+                connection.sock.settimeout(remaining)
         response = connection.getresponse()
         if response.status == 401:
             # Invalidate native admission for the NEXT request. Never replay a
@@ -460,25 +482,27 @@ class RemoteDaemon(_Target):
             self.reset()
         self._ready = value
 
-    def bootstrap(self, stop: threading.Event | None = None) -> None:
+    def bootstrap(self, stop: threading.Event | None = None, *, deadline: float | None = None) -> None:
         if not self.ready:
             raise SchemeError(503, "target_starting")
-        super().bootstrap(stop)
+        super().bootstrap(stop, deadline=deadline)
 
     def connection(self) -> object:
         call = None
         def dial(deadline: float, acquire: object) -> object:
+            if call.before_connect is not None:
+                call.before_connect()
             stream = self.session.dial(deadline, acquire)
             # RemoteCall retains/releases the original socket through acquire;
             # only its HTTP writer uses this transparent send fence.
             before_send = call.before_send
             return _SendSocket(stream, before_send) if before_send is not None else stream
         call = _runtime.RemoteCall(dial, self.session.release, self.session._credential)
-        call.before_send = None
+        call.before_connect = call.before_send = None
         return call
 
     def send(self, connection: object, method: str, target: str,
-             headers: dict[str, str], body: bytes) -> object:
+             headers: dict[str, str], body: bytes, *, header_timeout: float = 10, deadline: float | None = None) -> object:
         self._admitted()
         path, checked = route(ORIGIN + target)
         if not path.startswith("/api/v1/") or method not in METHODS:
@@ -488,7 +512,7 @@ class RemoteDaemon(_Target):
         if len(body) > MAX_BODY:
             raise SchemeError(413, "body_too_large")
         # The scheme owns pre/post-forward classification via its send fence.
-        response = connection.send(method, checked, headers, body)
+        response = connection.send(method, checked, headers, body, header_timeout=header_timeout, deadline=deadline)
         if 300 <= response.status < 400 and response.status != 304:
             response.close()
             raise SchemeError(502, "upstream_redirect")

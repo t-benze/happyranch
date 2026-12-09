@@ -38,6 +38,7 @@ from runtime.daemon.routes import (
     task_attributes,
     teams,
     threads,
+    thread_files,
     tokens,
     usage,
     workflow_cutover,
@@ -77,6 +78,7 @@ def ensure_workers_started(state: DaemonState) -> None:
     if state.is_idle:
         return
     _attach_org_runtime_wiring(state)
+    state.start_thread_file_lifecycles()
     if state.queue.is_running():
         return
     dispatcher = Dispatcher(state)
@@ -423,89 +425,102 @@ async def _lifespan(app: FastAPI):
     finally:
         if state.runtime_health is not None:
             state.runtime_health.stop()
-        # Fence runner starts (including stale OrgState references) and new org
-        # attachment before the first shutdown await. Native owners remain live
-        # through worker completion, effects unwind and their final settlement.
+        # Fence synchronously before even scheduling the joined shutdown child.
         state._stop_runner_admission()
         state._metrics_serving = False
         from runtime.daemon.jobs_runner import begin_job_shutdown
         begin_job_shutdown()
-        await state._drain_attachments()
-        # C native work/outer retirement must be positively idle before host
-        # shutdown. Revoke or drain failure forbids every close fallthrough.
-        await state._drain_thread_releases()
-        state._revoke_cleanup_diagnostics()
-        # ── Host-session drain (THR-207 Slice A real-caller wiring) ──
-        # Stop admission, cancel queued, and finish every owned attempt with a
-        # durable SHUTDOWN winner BEFORE the producer workers are cancelled, so
-        # a schedule fire already past admission observes the frozen reason at
-        # its next gate and never launches uncontained; its run loop releases
-        # the lease exactly once.
-        if state.host_supervisor is not None:
-            state.host_supervisor.shutdown()
-        # ── Dashboard projection cleanup ──────────────────────────────
-        # Cancel FIRST (before any await) so a refresh stuck in its
-        # to_thread/warm path doesn't make daemon shutdown wait for
-        # cooperative stop observation. Then reap to collect outcomes
-        # with return_exceptions — never leave unowned task exceptions.
-        for org in state.orgs_snapshot().values():
-            org.dashboard_projection.cancel_scheduler()
-        if _dashboard_tasks:
-            await asyncio.gather(*_dashboard_tasks, return_exceptions=True)
-        for org in state.orgs_snapshot().values():
-            await org.dashboard_projection.reap_scheduler()
-        runner_tasks = set(
-            thread_worker_tasks + dream_worker_tasks + wake_worker_tasks + schedule_worker_tasks
-            + [thread_breaker_scheduler_task, dream_scheduler_task,
-               work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task, job_recovery_task]
-        )
-        runner_tasks.update(coding_validation_tasks)
-        if state._metrics_startup_task is not None:
-            runner_tasks.add(state._metrics_startup_task)
-        for org in state.orgs_snapshot().values():
-            runner_tasks.update(org._runner_tasks)
-        for task in runner_tasks:
-            task.cancel()
-        # Shield the join itself against repeated shutdown cancellation. The
-        # refresh helper joins its private executor Future; these callers also
-        # have to finish their native finally blocks before any DB can close.
-        runners_done = asyncio.gather(*runner_tasks, return_exceptions=True)
-        shutdown_cancellation = None
-        while True:
+
+        async def shutdown() -> None:
+            await state._drain_attachments()
+            await state.stop_thread_file_lifecycles()
+            # C native work/outer retirement must be positively idle before host
+            # shutdown. Revoke or drain failure forbids every close fallthrough.
+            await state._drain_thread_releases()
+            state._revoke_cleanup_diagnostics()
+            # ── Host-session drain (THR-207 Slice A real-caller wiring) ──
+            # Stop admission, cancel queued, and finish every owned attempt with a
+            # durable SHUTDOWN winner BEFORE the producer workers are cancelled, so
+            # a schedule fire already past admission observes the frozen reason at
+            # its next gate and never launches uncontained; its run loop releases
+            # the lease exactly once.
+            if state.host_supervisor is not None:
+                state.host_supervisor.shutdown()
+            # ── Dashboard projection cleanup ──────────────────────────────
+            # Cancel FIRST (before any await) so a refresh stuck in its
+            # to_thread/warm path doesn't make daemon shutdown wait for
+            # cooperative stop observation. Then reap to collect outcomes
+            # with return_exceptions — never leave unowned task exceptions.
+            for org in state.orgs_snapshot().values():
+                org.dashboard_projection.cancel_scheduler()
+            if _dashboard_tasks:
+                await asyncio.gather(*_dashboard_tasks, return_exceptions=True)
+            for org in state.orgs_snapshot().values():
+                await org.dashboard_projection.reap_scheduler()
+            runner_tasks = set(
+                thread_worker_tasks + dream_worker_tasks + wake_worker_tasks + schedule_worker_tasks
+                + [thread_breaker_scheduler_task, dream_scheduler_task,
+                   work_hours_scheduler_task, schedule_scheduler_task, zombie_reaper_task, job_recovery_task]
+            )
+            runner_tasks.update(coding_validation_tasks)
+            if state._metrics_startup_task is not None:
+                runner_tasks.add(state._metrics_startup_task)
+            for org in state.orgs_snapshot().values():
+                runner_tasks.update(org._runner_tasks)
+            for task in runner_tasks:
+                task.cancel()
+            # Shield the join itself against repeated shutdown cancellation. The
+            # refresh helper joins its private executor Future; these callers also
+            # have to finish their native finally blocks before any DB can close.
+            runners_done = asyncio.gather(*runner_tasks, return_exceptions=True)
+            shutdown_cancellation = None
+            while True:
+                try:
+                    await asyncio.shield(runners_done)
+                    break
+                except asyncio.CancelledError as exc:
+                    shutdown_cancellation = shutdown_cancellation or exc
+            for outcome in runners_done.result():
+                if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
+                    logger.error("Native runner shutdown failed: %r", outcome)
+            disk_sweeper_task.cancel()
+            await integrity_monitor.close()
+            await asyncio.gather(disk_sweeper_task, return_exceptions=True)
+            direct_connect_projection_sweep_task.cancel()
+            workspace_cleanup_scheduler_task.cancel()
+            shared_artifacts_scheduler_task.cancel()
+            await asyncio.gather(shared_artifacts_scheduler_task, return_exceptions=True)
+            # Finish the existing task-consumer/native drain before the final job
+            # KILL and finalizer wait. Early job TERM already fenced resume hooks.
             try:
-                await asyncio.shield(runners_done)
-                break
+                await state.queue.stop()
             except asyncio.CancelledError as exc:
+                # stop delays caller cancellation until its owned join completed.
+                # Renew the predicate before proceeding; canceled native futures
+                # or failed retirement must never reach close_all.
+                state.queue.assert_native_idle()
                 shutdown_cancellation = shutdown_cancellation or exc
-        for outcome in runners_done.result():
-            if isinstance(outcome, BaseException) and not isinstance(outcome, asyncio.CancelledError):
-                logger.error("Native runner shutdown failed: %r", outcome)
-        disk_sweeper_task.cancel()
-        await integrity_monitor.close()
-        await asyncio.gather(disk_sweeper_task, return_exceptions=True)
-        direct_connect_projection_sweep_task.cancel()
-        workspace_cleanup_scheduler_task.cancel()
-        shared_artifacts_scheduler_task.cancel()
-        await asyncio.gather(shared_artifacts_scheduler_task, return_exceptions=True)
-        # Finish the existing task-consumer/native drain before the final job
-        # KILL and finalizer wait. Early job TERM already fenced resume hooks.
-        try:
-            await state.queue.stop()
-        except asyncio.CancelledError as exc:
-            # stop delays caller cancellation until its owned join completed.
-            # Renew the predicate before proceeding; canceled native futures
-            # or failed retirement must never reach close_all.
-            state.queue.assert_native_idle()
-            shutdown_cancellation = shutdown_cancellation or exc
-        except Exception:
-            logger.exception("Task drain incomplete; org databases remain open")
-            raise
-        from runtime.daemon.jobs_runner import terminate_all_inflight
-        await terminate_all_inflight(grace_seconds=30)
-        await state._drain_cleanup_diagnostics()
-        await state.close_all()
-        if shutdown_cancellation is not None:
-            raise shutdown_cancellation
+            except Exception:
+                logger.exception("Task drain incomplete; org databases remain open")
+                raise
+            from runtime.daemon.jobs_runner import terminate_all_inflight
+            await terminate_all_inflight(grace_seconds=30)
+            await state._drain_cleanup_diagnostics()
+            await state.close_all()
+            if shutdown_cancellation is not None:
+                raise shutdown_cancellation
+
+        shutdown_task = asyncio.create_task(shutdown(), name="daemon-lifespan-shutdown")
+        cancellation = None
+        while not shutdown_task.done():
+            try:
+                await asyncio.shield(shutdown_task)
+            except asyncio.CancelledError as exc:
+                cancellation = cancellation or exc
+        shutdown_task.result()
+        if cancellation is not None:
+            raise cancellation
+
 
 
 async def metrics_timing_middleware(request: Request, call_next):
@@ -602,6 +617,7 @@ def create_app(state: DaemonState) -> FastAPI:
     from runtime.daemon.routes import guests
     app.include_router(guests.router, prefix="/api/v1/orgs/{slug}", tags=["guests"])
     app.include_router(threads.router, prefix="/api/v1/orgs/{slug}", tags=["threads"])
+    app.include_router(thread_files.router, prefix="/api/v1/orgs/{slug}", tags=["thread-files"])
     app.include_router(dreams.router, prefix="/api/v1/orgs/{slug}", tags=["dreams"])
     app.include_router(work_hours.router, prefix="/api/v1/orgs/{slug}", tags=["work-hours"])
     app.include_router(schedules.router, prefix="/api/v1/orgs/{slug}", tags=["schedules"])

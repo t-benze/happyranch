@@ -36,7 +36,10 @@ deadlock.
 from __future__ import annotations
 
 import threading
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
+
+if TYPE_CHECKING:
+    from http.server import BaseHTTPRequestHandler
 
 
 class StreamClosed(Exception):
@@ -155,6 +158,22 @@ class _TrackedStream:
     @property
     def headers(self):
         return getattr(self._inner, "headers", None)
+
+    @property
+    def guarded_attachment(self) -> bool:
+        return bool(getattr(self._inner, "guarded_attachment", False))
+
+    def collect_response(self) -> None:
+        if self._sealed:
+            raise StreamClosed(self.stream_id)
+        self._inner.collect_response()
+        if self._sealed:
+            raise StreamClosed(self.stream_id)
+
+    def serve_response(self, handler: BaseHTTPRequestHandler) -> None:
+        if self._sealed:
+            raise StreamClosed(self.stream_id)
+        self._inner.serve_response(handler)
 
     # ── registry-owned transitions ───────────────────────────────────────
 

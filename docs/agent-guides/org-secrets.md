@@ -313,6 +313,12 @@ unsent draft for correction; do not report a successful save or replay it
 automatically. Fixed protocol text and the redaction marker are constants;
 single-character values may also occur incidentally in those constants.
 
+The B2 thread-file operation routes retain this exact refusal envelope and
+no-store header for metadata and streaming file admission. Their request-only
+handlers own strict 64 KiB JSON and bounded raw chunk ingress; they bypass the
+legacy multipart/generic-validation adapter, never the secret matcher. One
+snapshot remains pinned across both passes. See [B2 wire contract](contracts/thread-file-uploads.md#b2-http-routes-and-wire-types).
+
 A refused change may still leave the normal per-change lock bookkeeping
 record, never the content. Authored request content is checked before the
 native-writer reservation. A retained-source refusal inside an existing
@@ -350,7 +356,17 @@ workflow base64 document carriers are decoded at their native admission boundary
 that schema-defined content is checked without changing canonical bytes/digests.
 Multipart uploads stage at most five 10MiB files in RAM before any disk spool,
 attachment allocation or shared-artifact lookup. Attachment bytes are checked
-regardless of MIME. An authorized download of already
+regardless of MIME. The dormant P4 [upload foundations](contracts/thread-file-uploads.md)
+add a RAM-only whole-file checker under one immutable snapshot, with carry across
+2 MiB network chunks and matcher windows. It admits no persisted file metadata,
+manifest, attachment ID or file bytes before clean EOF, and produces a compact
+length/hash receipt so pass-2 chunks can be verified before writes. The usable
+retained-key and genuinely locked policies above remain unchanged. This is not
+yet an HTTP upload protocol: the synchronous A2 domain service now implements
+durable custody, byte/custody deadlines and live-process cleanup. HTTP entry
+points and restart recovery are pending, and large uploads stay off. A new send still
+requires its own fresh current snapshot; an old upload receipt is not send
+admission. An authorized download of already
 accepted private or shared bytes does not rescan secrets, acquire upload
 admission, rewrite historical metadata or infer expiry/deletion from a later
 secret match. The [attachment reader floor](contracts/threads-and-naming.md#attachment-reader-floor-thr-413-p1)
