@@ -234,6 +234,29 @@ export function isStaleTarget(captured: string): boolean {
   return currentGeneration() !== captured;
 }
 
+/**
+ * Stable identity of the current target (THR-413 P8 custody): browser mode
+ * is the constant `browser`; desktop is native's `target` {kind, id}. Unlike
+ * the generation (a fresh epoch on every switch/reconnect), it is equal again
+ * when the same Host becomes current. Null while desktop has no target.
+ */
+export function currentTargetIdentity(): string | null {
+  if (!isNativeTarget()) return BROWSER_GENERATION;
+  const target = status?.target;
+  return target ? `${target.kind}:${target.id}` : null;
+}
+
+/**
+ * Source-verified repin for idempotent by-ID recovery calls (THR-413 P8):
+ * the current generation, only when the current target identity equals
+ * `identity` and the app state is ready; otherwise null (nothing may be sent).
+ */
+export function verifiedRepin(identity: string): string | null {
+  if (currentTargetIdentity() !== identity) return null;
+  if (!isNativeTarget()) return BROWSER_GENERATION;
+  return status?.state === 'ready' ? status.generation : null;
+}
+
 /** The target header for a captured generation (none in browser mode). */
 export function targetHeaders(captured: string): Record<string, string> {
   return isNativeTarget() ? { [TARGET_HEADER]: captured } : {};

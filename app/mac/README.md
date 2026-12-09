@@ -527,8 +527,9 @@ and the handler is MainActor-owned, but build 62 did not retain expected length,
 page read/parse/emit state or finish/stop facts. No speculative framing or
 buffering change is made. After independent review
 APPROVE at the exact head, the existing Jenkins job accepts `SUITE=app-scheme`.
-It compiles the product and runs **all tests in both app/mac test targets** in
-two separate unfiltered `swift test -c release` commands, then launches that same
+It first builds the product and runs the separately receipted P3-A media qualifier
+(described below), then runs **all tests in both app/mac test targets** in two
+separate unfiltered `swift test -c release` commands, then launches that same
 product's explicit `--qualify-app-scheme` entry against a synthetic daemon, then
 uses the production loader/adapter and built SPA. The full tests reuse the
 supervisor suite's disposable, unlocked login Keychain inside scratch HOME for
@@ -539,8 +540,9 @@ and any fixture/cleanup discrepancy fails the suite. The real user's Keychain
 preferences are never set. No real daemon, helper, signing or production data
 is used. The synthetic local venue uses the
 SwiftPM development tsnet stubs; live managed/DIY traffic needs separate QA.
-The internal qualification entry is explicitly commissioned by MAC-1 and is the
-only test-only app entry added; ordinary app startup never selects it.
+The internal app-scheme qualification entry is explicitly commissioned by MAC-1;
+ordinary app startup never selects it. P3-A's media entry below is separately
+excluded from shipping builds by its compilation definition.
 
 Both commands enable testable imports and use `--no-parallel` for invocation
 attribution. XCTest uses `--enable-xctest --disable-swift-testing`; Swift Testing
@@ -2844,3 +2846,476 @@ in the unchanged unfiltered app-scheme XCTest and Swift Testing venues. Native
 compile/execution, real sheets/focus/VoiceOver, built-SPA EN/ZH/200% screenshots
 and exact-head Mac build/QA are NOT RUN on the Linux maker. No Mac/Jenkins build
 is triggered before independent review APPROVE at the exact head.
+
+
+### P3-A: gated attachment Save and transport
+
+P3-A follows `docs/specs/linux-attachment-bridge-v1.md` on PR #2020: the same
+`attachment.save`, `attachment.cancelSave`, `attachment.saveProgress`, v1 fields,
+terminal results/error codes, private path/UUID/name/size limits, and conditional
+`attachment_save_version:1` status capability. The existing
+`happyranchConnection.call(command, JSON-string)` facade and current Main
+context admit calls. `AppScheme`'s `attachmentSaveEnabled` defaults false; no
+shipping constructor or launcher enables it. Disabled calls return
+`unsupportedCommand`; no capability is added to ordinary status. No web adapter
+or product media path is implemented by this slice.
+
+Mac differences from Linux:
+
+- NSSavePanel keeps its system replacement prompt. That prompt returns a URL,
+  not the inode/mode/size/mtime it inspected. After it returns, a worker opens the
+  selected directory once, follows a directory symlink once, and snapshots the
+  final component without following it. An existing regular single-link file
+  needs a **second native question**, bound solely to this snapshot. Keep existing
+  file is the default, in English and Chinese. Declining returns to the chooser
+  and takes a fresh snapshot. No GET, partial or filesystem probe precedes
+  consent. A new arrival at an initially free name is preserved.
+- The same retained folder descriptor survives folder rename/move and linked
+  Downloads. Darwin `renameatx_np(RENAME_EXCL/RENAME_SWAP)` is exercised with owned
+  empty siblings before the first GET. There is no weaker rename/overwrite
+  fallback. Unsupported filesystems return `filesystemUnsupported`; uncertain
+  random siblings may remain rather than deleting an unproven entry.
+  HFS+ and FAT destinations are refused before download with `filesystemUnsupported`.
+  Before creating any file, `fgetattrlist` on the retained directory requires valid
+  persistent-object-ID, exclusive-rename and swap-rename capability bits. Missing,
+  unknown or unreadable capabilities refuse without a partial or probe file.
+  If creation succeeds but the initial descriptor identity read fails, Save
+  closes that descriptor and reports `cleanupUncertain` without unlinking an
+  unproven path.
+  The existing live rename/identity probe remains a second check; any failure to
+  clean its owned files reports `cleanupUncertain` even if preflight already failed.
+  The [Apple SDK declarations](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/attr.h)
+  define the capability/valid arrays and these bits; Apple's
+  [APFS guide](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/ToolsandAPIs/ToolsandAPIs.html)
+  documents the safe-Save rename APIs. The
+  [LP64 libc declaration](https://github.com/apple-oss-distributions/Libc/blob/main/include/unistd.h)
+  takes the descriptor, attribute-list/buffer pointers, size and UInt32 options.
+  APFS is expected to advertise all
+  three requirements, HFS+ persistent IDs without swap, and msdos neither
+  persistent IDs nor swap. These are capability assumptions, not new-head Mac
+  observations; admission always uses actual valid bits and the live probe.
+- Completed bytes are checked against SHA-256 both during transfer and by a
+  bounded reread of the destination descriptor. Full completed identity includes
+  device, inode, type/mode, single link, size and mtime. It is retained before
+  reread/sync and checked through publication, displaced-file disposal, rollback,
+  cleanup and the final directory sync. File sync uses `F_FULLFSYNC`, with `fsync`
+  only for unsupported-operation errors; directory sync uses `fsync`. A failed
+  publication sync or ambiguous rollback is never Saved. Disposal moves to an
+  exclusive random quarantine name, verifies there, then unlinks. No uncertain
+  entry is removed. The same-user race limits in the Linux contract apply.
+- Scoped local reads use a raw Network.framework loopback connection. URLSession
+  folds duplicate headers and hides trailing bytes beyond Content-Length, so it
+  cannot certify exact EOF. Ordinary local API requests retain URLSession.
+  Scoped raw local/remote framing accepts repeated identical `Connection: close`
+  only; duplicate representation/framing fields remain invalid. Actual length,
+  encoding, range and ETag reach the reader; ordinary SSE framing stays filtered.
+- Save is a native worker independent of viewer lifetime or subscriptions.
+  Cancel/committed target replacement/local service change/navigation/close end
+  it; candidate changes and viewer close do not. Every decision wait is settled
+  directly by cancellation before optional UI dismissal. No worker awaits a
+  MainActor hop. Filesystem snapshot/open/probe/write/rehash/sync/publish/cleanup
+  run on one dedicated serial Dispatch queue per Save; the async coordinator
+  never runs those blocking calls on Swift's cooperative executor. A stalled
+  disk does not occupy the executor needed for timeouts, other Saves or native
+  cancellation. Application termination cancels all workers before joining
+  their native completion group; publishing that already won finishes disk
+  reconciliation. An outstanding kernel filesystem call must return before its
+  original worker can close its descriptors; shutdown does not abandon custody.
+  Panel/question adapters are fakeable without display. IDs remain remembered
+  across target/service/connection retirement (256 per document); only document
+  retirement/app close resets them. Terminal completion clears/dismisses only
+  its exact state object, while its original terminal reply remains independent.
+  Cancel and retirement both release a prepublication operation immediately;
+  both retain a publishing winner until reconciliation completes.
+
+The first complete 206 fixes size and exact SHA-256 ETag; later slices send
+If-Range. Maximum slice is 2 MiB; known empty alone uses zero-byte 200; no HEAD.
+The reader captures its selected transport, including remote credential/attempt
+identity and the local credential from its first authenticated health response.
+Credential rotation refuses the Save; it never adopts a restarted service token.
+Ordinary document startup stays `target_starting` until selected-transport health
+admission completes; Save before then rejects with bridge `stateChanged`.
+`localServiceWillChange` retires old Saves with terminal `targetChanged` and
+sets `localInterrupted`; Save during restart rejects `stateChanged`. The new
+transport is health-probed before `localServiceDidChange` can publish ready.
+At the raw reader boundary, a target captured before any health pin fails
+`ownerChanged` without a credential lookup or GET. A token differing from its
+captured pin fails `targetChanged`; credential lookup failure and HTTP 401 give
+`authenticationRequired`. A later health call cannot upgrade an already captured
+target. These closed failures never replay to the new service. Scoped reads return a
+cancellable transfer before token-file lookup on a blocking Dispatch worker.
+The original read deadline includes lookup; cancel/retirement/timeout frees the
+Save and read slot without waiting for that worker. A late lookup rechecks
+cancellation, admission/deadline and equality with the captured pin before dial.
+A blocked token-file syscall may outlive the Save; it retains no destination or
+Save worker. Ordinary health/token lookup behavior is unchanged.
+The final send admission also checks cancellation and the absolute retry deadline. It never retries on another target. Headers allow If-Range only for
+private attachment GET and file proof only for private attachment/capability GET
+and operation check/store PUT. No idempotency header is invented.
+
+Only exact 429 `attachment_stream_busy` plus Retry-After 1, and exact 503
+`attachment_reads_busy`, retry: four attempts at most, one second apart, inside
+one original 15-second deadline. The initial hash/header allowance is 120s;
+late busy replies have already spent the retry deadline. 502 does not loop.
+Four process-wide reader slots refuse a fifth immediately and release before
+backoff. Ordinary 128 MiB response, 64 MiB request and SSE policies remain.
+
+Application buffer accounting: each yielded event is at most 64 KiB. Ordinary
+traffic retains 32 queued items and **2 MiB queued byte credit**, releasing credit
+when dequeued; its current consumer may separately hold one 64 KiB piece.
+Scoped attachments count both queued and currently consumed events in **1 MiB**,
+including header strings. Local/DIY Network.framework readers park their next
+receive until there is room for two events/128 KiB (one receive's maximum header
+and body output); the managed blocking reader waits on the same byte/item
+condition. Dequeue releases credit; cancel/app close directly wake callback and
+condition waiters. No main run loop or later UI callback is required. Retry wait
+also uses a cancellable native decision, independent of an installed Save task.
+Overflow/dropped events remain a final failure guard and ordinary traffic keeps
+that failure behavior. Peak credit is exposed by `AppAPITransfer`.
+
+A Save holds one reserved 2 MiB assembled slice. The queue/current event budget
+is 1 MiB; raw receive, managed C buffer, parser pending storage, parser event
+and forced owned event copy together allow a conservative 512 KiB. Disk reread
+uses a 64 KiB array plus 64 KiB Data; hashing/writing the slice borrows its Data
+storage. Even conservatively counting assembly and reread at once gives 3.625 MiB
+of application byte storage per Save, leaving 4.375 MiB inside the 8 MiB limit.
+Remote PUT sends header and existing body separately rather than copying a 2 MiB
+body into a second encoded request. Framework allocation/RSS and Mac URLSession
+behavior still require native measurement; static accounting is not that proof.
+
+P3-A coverage additions include a full 2 MiB slice emitted in 4 KiB pieces to a
+deliberately slow file consumer, the ordinary 32×64 KiB allowance, direct wake of
+both credit waits, cancellation/target/document/app retirement in every native
+prepublication state, real reader retry-wait cancellation, publishing-winner
+reconciliation, local health/credential admission, consented replacement and
+changed-destination rollback. A real facade test removes the viewer DOM and
+unsubscribes progress while Save remains in flight; it asserts saved bytes and
+no delivered progress. Its native panel uses the brief-authorized fake UI adapter.
+Round 5 isolates `AttachmentSaveBridgeTests` in a fresh XCTest process, then
+runs the complementary remainder in another process (`swift test` with
+`--enable-xctest --disable-swift-testing --no-parallel`, first
+`--filter HappyRanchAppTests.AttachmentSaveBridgeTests`, then the matching
+`--skip`). Every inventoried case must still start and pass exactly once; no
+case is omitted. Both selections share the original 570-second XCTest budget,
+and Swift Testing runs independently after either failure. Per-selection
+stdout/stderr, command and timeout diagnostics stay in `mac-native-xctest.json`
+under `invocations`; `library_exit_code` covers both, while legacy top-level
+command/stream fields describe the latest invocation. Production workers remain
+closed after real app termination. The earlier real-quit fixture had closed
+that process-wide registry before the Save suite in run 3. The facade test also
+retains a bounded promise rejection and panel count if it fails before GET.
+
+The app-scheme suite creates its own 128 MiB APFS image under job scratch,
+mounts it there with `hdiutil -nobrowse -noautoopen` and runs a 64 MiB native Save.
+A bounded, actually written filler leaves 4–16 MiB free (recorded before/after),
+less than the 64 MiB transfer while leaving room for preflight. The native test
+also asserts free space is below the transfer size. It requires `diskFull` (or truthful `saveUncertain`/`cleanupUncertain`), never Saved,
+an unchanged existing file and no owned partial. A second 64 MiB FAT32 image
+checks `filesystemUnsupported`, no GET and no overwrite. Run 4 exposed the old HFS+ preflight refusal and FAT EACCES fixture defects;
+run 5 passed the APFS disk-full case but FAT returned cleanupUncertain and left
+an owned file. Rename-unstable identity is a source-supported inference; the
+exact failing inode comparison was not logged. The new capability preflight
+and strengthened no-allocation assertion remain NOT RUN on Mac; missing fixtures fail the suite while
+the ordinary test libraries still run. Outside this suite, that fixture test
+reports an explicit environmental skip. No sudo, Finder or install is used.
+Cleanup reconciles even a failed attach by exact image path, detaches only its
+own devices and deletes the image after verified detach, including after a test
+failure. Failed detach preserves the image/scratch inside the suite and fails
+cleanup; suite scratch deletion never crosses an outstanding mount. The job's
+outer EXIT trap still removes its scratch, so this is not job-level preservation.
+
+Images use blank read/write `-type UDIF`, `-layout GPTSPUD -fs APFS`
+for APFS and `-layout NONE -fs FAT32` for FAT, and DOS-safe label `HRSAVEPROBE`. The 64 MiB FAT32 image exceeds
+Apple's 32.5 MiB minimum for forced FAT32. Attach explicitly requests
+`-readwrite -owners off`; the private mountpoint is created with mode 0700.
+Owners-off avoids enforcing FAT's synthetic ownership against the Jenkins user.
+After attach, `attachment_volumes` records effective uid/gid, mountpoint uid/gid/mode,
+Darwin `statfs` filesystem/flags/read-only/free bytes, and create/remove probe
+outcome/errno. A wrong filesystem, read-only mount or failed probe fails fixture
+setup with these facts retained. The old receipt cannot identify its mounted owner.
+Apple documents [APFS disk image creation](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/APFS_Guide/ToolsandAPIs/ToolsandAPIs.html);
+the Apple `hdiutil(1)` manual documents UDIF, GPTSPUD, sizes and owners-off.
+Each create/attach/info/detach receipt
+records argv, nullable exit code, 30-second timeout and at most 4096 stderr bytes;
+a failed first image does not prevent trying the second. Exact-image info plist
+validation and verified detach still gate deletion. Compiler receipts additionally
+archive every captured `error:` line as gzip+base64, independent of the bounded
+human-readable context; existing command/artifact limits remain unchanged.
+
+### P3-A: first short-206 media qualification
+
+The existing `SUITE=app-scheme` builds with the scratch-only
+`ATTACHMENT_MEDIA_QUALIFICATION` definition and immediately invokes
+`--qualify-attachment-media`, **before either test library**. Shipping builds omit
+this definition: qualification classes do not compile in, and the argument
+exits 2. The probe has no real bearer, remote origin, daemon or web adapter;
+P3-B exercises the gated production media owner with synthetic transport. The original unfiltered XCTest and Swift Testing workloads still run
+when this qualifier reports a failure. No Jenkins configuration/trigger changes.
+
+`attachment-media-receipt.json` is written independently and refreshed while the
+child runs. It survives later tests/builds/timeouts. It records individual
+ordered native request IDs, raw requested bounds, capped slice bounds, served
+byte counts, acknowledged seek/reached markers, play, direct 90% seek, rapid
+paused seeks, deliberately
+stalled/abandoned requests, system-encoder availability, and process-tree RSS
+samples with attributed WebContent, GPU and Networking PIDs at 16/160 MiB. WAV PCM zeros and MP3 zero
+granules are generated without a dependency; H.264/AAC MP4 is generated by the
+system encoders. Each codec has a full file-URL control. A failed control means
+codec/fixture/venue is inconclusive about slices, never a sliced-media failure.
+MP3 fixture decodability and MP4 generation are NOT RUN on this Linux host.
+
+Round 4 diagnostics retain bounded exception name (128 characters), message
+(512 characters), the `play()` promise outcome (`not-called`, `pending`,
+`resolved`, `rejected`) and its rejection, ready/network state, current time,
+finite duration or null plus its original state, and `canPlayType` for every
+fixture MIME (including the H.264/AAC codec string). Snapshots precede failure
+cleanup, so `paused` describes the failed observation. A pending play promise
+has a seven-second deadline; late settlements change only that case's locals.
+The classifier retains these fields for each control and scheme case.
+
+The qualification-only app requests regular activation, centers and makes its
+window key/front, and records actual visibility, occlusion, key and active state.
+Activation is a request, not proof of visibility. The existing `loadFileURL`
+directory read grant already covers sibling controls and stays unchanged. Each
+source explicitly sets muted/defaultMuted and uses a visible inline element;
+metadata preload and the no-user-gesture configuration stay enabled.
+These remove plausible harness causes, not establish run 2's missing cause.
+See Apple's [window ordering](https://developer.apple.com/documentation/appkit/nswindow/makekeyandorderfront(_:)),
+[file read grant](https://developer.apple.com/documentation/webkit/wkwebview/loadfileurl(_:allowingreadaccessto:))
+and WebKit's [autoplay guidance](https://webkit.org/blog/7734/auto-play-policy-changes-for-macos/).
+
+Round 5 additionally sets the public macOS 14
+[`inactiveSchedulingPolicy`](https://developer.apple.com/documentation/webkit/wkpreferences/inactiveschedulingpolicy-swift.property)
+to [`.none`](https://developer.apple.com/documentation/webkit/wkpreferences/inactiveschedulingpolicy-swift.enum/none)
+before creating the qualification view. WebKit's
+[implementation](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKPreferences.mm)
+disables background RunningBoard throttling and retains the near-suspended
+assertion for this policy. This controls scheduling; it does not promise visible
+media playback on an occluded desktop. The qualification window also calls
+[`orderFrontRegardless()`](https://developer.apple.com/documentation/appkit/nswindow/orderfrontregardless()),
+which orders it front even while its app is inactive, without making it key.
+The receipt records the requested policy/order operation, reads back the actual
+policy per case, and retains actual document/window visibility, occlusion, key
+and activation. No synthetic visibility override is used. Run 3 reached ready
+state 4 and resolved `play()` in every control/case, but time stayed zero while
+the document was hidden and the window occluded. Whether these public controls
+restore playback on that host remains NOT RUN; continued hidden/occluded
+playback failure stays `HOST_OR_HARNESS_CANNOT_PLAY_MEDIA`, INCONCLUSIVE and
+undecided, never a qualified WKWebView negative. Shipping code and the player
+choice rules are unchanged.
+
+The first 206 supplies at most 64 KiB, then at most 2 MiB, so crossing one second
+of PCM playback requires continuation. Scheme PASS requires all codec controls,
+play/seek/pause cases, WAV continuation at both sizes, initial reads <=8 MiB,
+bounded slices, direct late ranges without scanning preceding bytes, and abandoned
+request stop with no pending owner. Memory needs >=2 samples at each size,
+at least two samples containing all three attributed WebKit roles, and <=32 MiB
+peak RSS growth for the tenfold size increase. The compile-gated probe uses
+checked `pid_t` Objective-C getters on its own WKWebView and nonpersistent data
+store, matching WebKit's [MiniBrowser](https://github.com/WebKit/WebKit/blob/main/Tools/MiniBrowser/mac/WK2BrowserWindowController.m).
+It checks selector existence, argument count and return encoding before calling;
+no KVC or private key exception is used. Missing/zero/changed SPI means not observed.
+Sampling cross-checks exact reported PIDs against same-user `com.apple.WebKit.*`
+processes absent before launch and gone after exit (including start identity),
+never another app's merely contemporaneous WebKit process. Raw PID candidates,
+baseline, teardown snapshot and samples remain in the receipt for reassessment.
+Private selectors/classes are entirely inside the qualification compilation gate;
+Linux parsing and stub typechecks do not establish macOS 14 SPI availability.
+
+Each large-WAV seek has an acknowledged intent, ordered requests/deliveries,
+`reached` (including readyState/paused) and `seek_end` marker. Reached alone
+never closes the fetch window. After each seek the probe waits up to two seconds
+while paused for a target fetch; either seek then has an explicitly labelled
+`play_after_seek` of at most three seconds before pausing again (five seconds
+maximum fetch observation per seek). Each reached marker requires the real
+`seeked` event (within the existing seven-second seek deadline), records `seeked:true`
+and the actual paused state. Rapid seeks must remain paused through completion
+and the passive two-second window; the separate play window cannot erase a
+pause failure. `preload=auto` requests data while paused, with metadata preload
+restored for each new case. No fetch at an uncached target remains inconclusive.
+The first seek ends before rapid paused seeks begin. Count requested capped
+bytes through the first fetch covering or within 5% of the target, and retain
+served/raw requested bytes. More than 8 MiB scanned first is a qualified negative;
+a target fetch within budget passes. No target fetch within the bound and no
+observed over-budget scan is inconclusive. Later buffering cannot turn an already
+direct fetch into a negative.
+A target already covered by prior delivery, a small file or no observed uncached
+request makes that seek INCONCLUSIVE, never an engine negative. Short small-file
+cases still prove codec/slice playback; both large WAV cases must independently
+supply uncached first and rapid-seek observations to select the scheme.
+
+Only a complete positive receipt selects the bounded scheme. A codec-qualified slice or measured memory/cancellation
+negative is FAIL; missing controls, process evidence, child exit or completion
+is INCONCLUSIVE: the choice stays `undecided`, with explicit `missing_facts`.
+Only a qualified negative selects AVPlayer with AVAssetResourceLoaderDelegate
+for P3-B to implement and qualify. The ordered raw events remain independent of
+the current classifier so a later review can reassess the same run. The same probe records the first custom-scheme
+AVAsset resource-loader offset/length/all-to-end request, then deliberately
+refuses it; this is an API fact, not AVPlayer playback evidence.
+
+The additive `result` distinguishes `SCHEME_QUALIFIED`,
+`WKWEBVIEW_QUALIFIED_NEGATIVE`, `HOST_OR_HARNESS_CANNOT_PLAY_MEDIA` and
+`MISSING_FACTS`. Observed controls that cannot play, policy rejection or hidden/
+occluded windows without observed playback yield the host/harness result with INCONCLUSIVE/undecided,
+unless another codec has an independently qualified negative. Missing controls
+or a control that played but could not seek remain missing facts.
+Visibility/occlusion remain diagnostics and cannot invalidate actual playback.
+`play: true` requires currentTime to advance by more than one second; the receipt
+also records playStartTime/playEndTime and bounded play-after-seek promise/errors. Run-4 replay still stays undecided because
+its large-WAV seeks observed no new fetch, despite successful hidden playback.
+The exact run-5 event/sample replay also stays MISSING_FACTS/undecided: both
+large-WAV seek90 observations pass, but both rapid paused seeks have zero new
+requests. Both fixtures retain every original event and sample; the run-5 fixture
+also records the source receipt SHA-256. No failed
+control qualifies its codec's sliced-media negative.
+
+Portable receipt checks (Python and the existing Node runtime; no Mac evidence).
+The embedded case JS runs against a synthetic browser boundary for ordinary
+sequences, rejection/timeout diagnostics and late play settlements across source
+replacement. This does not execute native media:
+
+```sh
+python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.mac_native.test_app_scheme -q
+```
+
+Mac run ledger: all six original slice runs were spent under THR-413 seq45.
+Founder seq60 authorized four additional runs, rows 7–10; runs 7 and 8 used two,
+leaving rows 9–10 for manager-owned P3-B work (10 is the last P3 run). Full receipts
+and pinned heads are in [PR #2023](https://github.com/t-benze/happyranch/pull/2023)
+and [PR #2100](https://github.com/t-benze/happyranch/pull/2100).
+
+| Row | Jenkins build | Observed result |
+| --- | --- | --- |
+| 1 | #114 | Production compile error; volume fixture fault |
+| 2 | #115 | Test-target compile error; no native test ran; media could not play |
+| 3 | #116 | Seven Save-bridge failures; hidden/time-zero media INCONCLUSIVE |
+| 4 | #117 | One Save volume failure; media played; late fetch unobserved |
+| 5 | #118 | One FAT32 Save failure; media played; both WAV 90% fetches passed; rapid paused fetch unobserved |
+| 6 | #119 | Production Darwin integer compile error; nothing ran |
+| 7 | #120 | All targets compiled; Save XCTest 8/8 (APFS disk-full and FAT32 refusal), other XCTest 108/108, Swift Testing 585/585; hidden/time-zero media INCONCLUSIVE |
+| 8 | #121 (454 s) | FAILURE at d0d06e90: all targets compiled; Save XCTest PASS; Swift Testing 585/585; other XCTest process crashed with SIGPIPE (signal 13) in HomePipeTransportTests.testMixedProtocolVersionRefusesAdmission (passed run 7), later cases NOT RUN; npm ci ECONNRESET, app-scheme page checks NOT RUN; media INCONCLUSIVE/HOST_VISIBILITY_UNAVAILABLE, HOST_WINDOW_NOT_VISIBLE at 8 s, zero media facts observed |
+
+P3-A merged into integration as `f8aec974`; Save's run-7 evidence is native
+PASS. Media has no qualified negative. The manager selected the bounded
+WKWebView P3-B path using the positive run-5 evidence; qualification gaps stay
+explicit. This authoring change starts no Mac run.
+
+1. Reviewed P3-A head, `SUITE=app-scheme`: first media decision/own receipt,
+   product compilation, then every XCTest/Swift Testing case and existing
+   app-scheme workload. A compile failure needs source correction; a negative
+   media receipt chooses the named P3-B fallback; missing evidence stays
+   inconclusive. Test failures retain media evidence and need focused repair.
+2. Combined reviewed P3-A/P3-B head, same suite with selected media qualification:
+   play/paused-seek/retirement plus direct/connector >128 MiB Saves below 256 MiB,
+   checksums, real folders/dialogs, memory/slots and source/access faults. Failure
+   means the selected path is not qualified; fix its bounded ownership/codec path.
+3. Only if needed within the remaining allowance, same suite for concrete remaining
+   failures plus installed-shell/filesystem/full-disk cases. No automatic rerun.
+
+The job keeps `ulimit -f 262144` (256 MiB per file). A full
+1,000,000,000-byte Save on a Mac is **NOT RUN** in this venue; the limit must
+not be changed for this plan.
+
+The bounded lifecycle model is `app/mac/Models/AttachmentSave.tla`; the task file
+boundary places it here instead of the generic `docs/specs/formal` location.
+Pinned TLC 2.19 completed with exit 0 (182 generated / 112 distinct states,
+depth 15); the model README records the recipe and receipt. Its logical
+invariants are not filesystem or timing proof.
+
+All Darwin/AppKit/WebKit/URLSession-on-Mac execution, native tests, real dialogs,
+filesystem capability/durability/rollback, 130 MiB generated Save and media/memory
+observations are **NOT RUN** in the P3-A Linux authoring session. General integration
+is SKIPPED (THR-243 seq42); retired units and Product E2E are not run.
+
+### P3-B: gated bounded WKWebView media resources
+
+`AttachmentMediaBridge` serves `happyranch-app://app/_attachment-media/<opaque-id>`
+through `AppScheme`. The existing `attachmentSaveEnabled` gate defaults false
+in shipping initializers and gates both media commands and resource requests.
+No new capability or large-upload admission is advertised.
+
+Admitted Main calls `attachment.registerMedia` with a closed version-1 JSON
+object: `targetGeneration`, exact private attachment `path`, strong `etag`,
+`sizeBytes` and `mime`. The reply contains `version`, `registration` and `url`.
+The existing relay forwards it only after document admission. Native binds the
+registration to the current webview/document/target generations and pins the
+transport once. Subsequent media requests need no invented frame field or JS
+credentials. The bare attachment API keeps its existing target/request-ID checks.
+The native adapter does not claim support for a codec just because its MIME is
+accepted; actual decoder errors remain errors, unknown duration disables seek,
+and play remains an explicit page intent.
+
+`attachment.mediaIntent` accepts exactly `version`, `registration`, `intent`
+(`play`, `pause`, `seek`, `retire`). The page controls its media element and sends
+intent before play/seek and on pause/abandon. Native never calls play on a read
+completion. Pause/seek cancel obsolete reads with Foundation's URL cancellation
+error (so WebKit distinguishes cancellation from a general network failure);
+page play-promise completions must
+also belong to its current intent. Reload/navigation, target/service retirement,
+connection loss and close retire every resource and pending callback.
+
+Responses reuse `AttachmentRangeReader`, expected size/ETag, pinned native
+credentials, the existing four process read slots, 32-item credit and 64 KiB
+events. GET responds with exact short 206/Content-Range/length/ETag, at most
+512 KiB (64 KiB at sniff offsets), including for open-ended Range. Suffix ranges,
+repeat reads, If-Range and HEAD are supported; HEAD uses registered metadata and
+makes no remote HEAD. Invalid/multipart ranges, changed identities and full-200
+fallbacks fail. No whole-file stream, Blob or preceding-prefix seek is used.
+
+Four registration slots include retired workers until they drain. Each has one
+read plus one replaceable pending request, no waiting-reader queue. Completed
+slices are handed once to WebKit; the owner caches no body. At most 2 MiB of
+media slice bodies plus the existing four 1 MiB transport queues leave room for
+raw 64 KiB receive buffers inside the 8 MiB application budget. Metadata admission
+stops at 8 MiB before an explicit play/seek intent. WebKit decoder/cache memory
+is separately measured; didReceive is not consumer credit or eviction proof.
+
+The qualifier now exercises this production media owner/reader with synthetic
+file-backed bounded transport, while retaining file-URL codec controls and
+16/160 MiB WAV process sampling (WebContent/GPU/Networking included). It observes
+paused 10/50/90% positions, two rapid paused seeks, bounded post-intent requests,
+actual page reload, abandonment and an unsupported track's decoder error.
+Round-9 seeked/reached and two-second paused/follow-up explicit-play observation
+remain. A preload metadata→auto transition requests paused data at the latest
+rapid-seek position. Explicit-play follow-up bytes cannot qualify a rapid
+**paused** fetch; absent paused bytes remain INCONCLUSIVE.
+
+Run comparison: run 4 added inactive scheduling `.none`/front ordering and played;
+run 7 retained them but stalled. Runs 4/5 also reported hidden/inactive windows,
+so visibility alone is not an established cause. Display/session scheduling is
+still a hypothesis: run 8 stopped at the visibility gate and observed no media.
+The harness requests activation/key/front and yields the AppKit loop for at most
+eight seconds, then attempts every media case even if visibility is unavailable.
+It records page visibility and native active/key/visible/occlusion facts at activation
+and each case start/end, including abandonment and errors. Hidden observations
+are labelled in receipt `hidden_page_observations`; only actual play/seek/bytes,
+decoder, cancellation and measured memory facts count. Missing facts stay missing.
+`HOST_WINDOW_NOT_VISIBLE` still holds the overall result at
+`HOST_VISIBILITY_UNAVAILABLE`, with no qualified media negative. The 210-second
+child watchdog and 220-second outer phase limit are unchanged.
+
+Run 8's SIGPIPE came from the test peer's unprotected reply writer. Shipping
+`HomePipeTransport` already sets `F_SETNOSIGPIPE` on its write fd; the test peer
+now matches that protection. Fragmented writes report POSIX EPIPE when refusal
+closes the reader; the mixed-version case accepts only that expected write race
+and still requires failed admission/inactive transport. A deterministic closed-peer
+case checks EPIPE. No shipping transport change was needed. `npm ci` ECONNRESET
+is treated as transient: the existing 240-second command uses npm's fetch retries;
+no whole-install retry is added because it can replay lifecycle scripts. No Mac
+or Jenkins configuration changes accompany these repairs.
+The media phase alone requests `/usr/bin/caffeinate -u -t 220`, then terminates
+that owned assertion. It cannot unlock the session and changes no system setting,
+Mac installation or Jenkins configuration. Private process getters, probe transport,
+observers and snapshots compile only under `ATTACHMENT_MEDIA_QUALIFICATION`.
+
+Native XCTest additions cover bounded exact slices/repeats/HEAD, pinned identity,
+foreign webview/stale document, four registration slots, the initial metadata
+ceiling, a stalled/latest-only queue, cancellation/retirement and no late callback.
+`Models/AttachmentMedia.tla` models bounded owner draining and generation fencing.
+All new native compile/runtime, codec, memory and filesystem observations are
+**NOT RUN** by this Linux author. The next manager-owned Mac run must qualify
+them before any enabling decision. MP4 fast-start/tail-moov, MP3 VBR, WebM/Opus
+and real local/remote connector codec matrices beyond the existing synthetic
+WAV/CBR MP3/H.264-AAC fixtures remain **NOT RUN**; no codec qualification is
+inferred from MIME acceptance. The 256 MiB per-file job limit and 1 GB Save gap
+remain unchanged.

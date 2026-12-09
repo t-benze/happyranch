@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import XCTest
 @testable import HappyRanchSupervisor
 
@@ -8,6 +9,11 @@ final class HomePipeTransportTests: XCTestCase {
         let transport: HomePipeTransport
 
         init() throws {
+            // Match the shipping transport's descriptor-local protection on
+            // the peer's opposite write end; refusal may close it mid-frame.
+            guard fcntl(replies.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             transport = try HomePipeTransport(input: commands.fileHandleForWriting,
                                               output: replies.fileHandleForReading)
             transport.start()
@@ -22,7 +28,13 @@ final class HomePipeTransportTests: XCTestCase {
             }
             bytes.append(body)
             // Exercise a real inherited pipe with fragmented frames.
-            for byte in bytes { try replies.fileHandleForWriting.write(contentsOf: Data([byte])) }
+            for byte in bytes {
+                var fragment = byte
+                let count = withUnsafeBytes(of: &fragment) {
+                    Darwin.write(replies.fileHandleForWriting.fileDescriptor, $0.baseAddress!, $0.count)
+                }
+                guard count == 1 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            }
         }
 
         func exact(_ count: Int) throws -> Data {
@@ -45,9 +57,21 @@ final class HomePipeTransportTests: XCTestCase {
     func testMixedProtocolVersionRefusesAdmission() throws {
         let peer = try Peer()
         defer { peer.stop() }
-        try peer.frame(2, body: Data([0, 0, 0, 0]) + Data("node".utf8), version: "HRP0")
+        do { try peer.frame(2, body: Data([0, 0, 0, 0]) + Data("node".utf8), version: "HRP0") }
+        catch let error as POSIXError where error.code == .EPIPE {
+            // The receiver can reject the header before the fragmented body.
+        }
         XCTAssertThrowsError(try peer.transport.ready())
         XCTAssertFalse(peer.transport.active)
+    }
+
+    func testClosedPeerWriteReturnsEPIPE() throws {
+        let peer = try Peer()
+        defer { peer.stop() }
+        peer.transport.stop() // Close the reply reader before the first byte.
+        XCTAssertThrowsError(try peer.frame(2, body: Data([0, 0, 0, 0]))) { error in
+            XCTAssertEqual((error as? POSIXError)?.code, .EPIPE)
+        }
     }
 
     func testBinaryBytesPrecedeStreamCloseAndParentEOFStopsOwner() throws {

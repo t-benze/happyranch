@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import contextlib
 import io
+import importlib.machinery
+import importlib.util
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
@@ -21,6 +23,27 @@ import unittest
 from unittest.mock import patch
 
 import happyranch_window as window
+
+
+class AcceptingDialog:
+    """Native consent double; detailed dialog/default coverage lives below."""
+
+    def __init__(self, **_kwargs: object) -> None:
+        pass
+
+    def get_message_area(self) -> object:
+        return SimpleNamespace(get_children=lambda: [])
+
+    def run(self) -> int:
+        return 1
+
+    def __getattr__(self, _name: str) -> Callable:
+        return lambda *_args: None
+
+
+def dialog_types() -> dict:
+    return {"MessageDialog": AcceptingDialog, "MessageType": SimpleNamespace(WARNING=0),
+            "ButtonsType": SimpleNamespace(NONE=0), "ResponseType": SimpleNamespace(CANCEL=0, OK=1)}
 
 
 class LifecycleTests(unittest.TestCase):
@@ -561,7 +584,7 @@ class ServiceTests(unittest.TestCase):
             if enabled and (target == "default.target") == old:
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.parent.chmod(0o700)
-                link.symlink_to(window.ServiceMode.fragment)
+                link.symlink_to(self.service.fragment)
         self.refresh_graph()
 
     def health(self, port: int, timeout: float) -> bool:
@@ -711,7 +734,7 @@ class ServiceTests(unittest.TestCase):
                 if case in {"custom", "global", "runtime"}:
                     link = root / "custom.target.wants/happyranch-daemon.service"
                     link.parent.mkdir()
-                    link.symlink_to(window.ServiceMode.fragment)
+                    link.symlink_to(self.service.fragment)
                 elif case == "alias":
                     (root / "alias.service").symlink_to(window.ServiceMode.fragment)
                 elif case in {"foreign", "regular"}:
@@ -878,6 +901,9 @@ class ServiceTests(unittest.TestCase):
                                       NeedDaemonReload=reload)
                     self.assertFalse(self.service.update_installed(prefix))  # Not owned yet.
                     self.start()
+                    # start() consumes NeedDaemonReload; model a subsequent
+                    # package update before observing its update signal.
+                    self.state["NeedDaemonReload"] = reload
                     self.assertEqual(self.service.update_installed(prefix), expected)
                     self.service.close()
             self.start()
@@ -993,6 +1019,9 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual(self.verbs().count("stop"), stops+2)
 
     def test_gui_switch_partial_actions_fallback_and_restart(self) -> None:
+        # S7-L2 moved the native strip into Main Settings. Drive the shell's
+        # installed-module wiring and real supervisor queue; only display and
+        # connection presentation are doubles. No service policy is simulated.
         for scenario in ("off", "on", "partial-repair", "partial-off", "denied", "fallback", "restart",
                          "reload-error", "reload-timeout", "restart-error", "restart-timeout",
                          "start-reload-error-en", "start-reload-error-zh",
@@ -1002,17 +1031,13 @@ class ServiceTests(unittest.TestCase):
                 restart_error = scenario in {"reload-error", "reload-timeout", "restart-error", "restart-timeout"}
                 startup_error = scenario.startswith("start-")
                 chinese = scenario.endswith("-zh")
-                callbacks = queue.Queue()
-                widgets = []
-                urls = []
+                callbacks, urls, mains, changes = queue.Queue(), [], [], []
                 self.calls.clear()
                 self.probes.clear()
                 self.service.attached = self.service.shutdown_pending = False
                 self.service.desktop_config.unlink(missing_ok=True)
-                self.installation(bool(restart_error or scenario in {"on", "partial-repair", "partial-off"}))
-                self.state.update(UnitFileState="enabled" if restart_error or scenario in {"on", "partial-repair", "partial-off"} else "disabled",
-                                  NeedDaemonReload="yes" if startup_error or scenario == "restart" else "no",
-                                  ExecMainStartTimestamp="1")
+                self.installation(restart_error or scenario in {"on", "partial-repair", "partial-off"})
+                self.state.update(NeedDaemonReload="yes" if startup_error else "no", ExecMainStartTimestamp="1")
                 self.linger = "yes" if restart_error or scenario == "on" else "no"
                 self.manager = (1, "offline") if scenario == "fallback" else (0, "running")
                 prefix = self.user_home / "payload"
@@ -1022,37 +1047,53 @@ class ServiceTests(unittest.TestCase):
                 class Widget:
                     def __init__(self, **kwargs: object) -> None:
                         self.children, self.signals = [], {}
-                        self.orientation = kwargs.get("orientation")
-                        self.packing = {}
+                        self.parent = None
                         self.label = kwargs.get("label")
-                        self.active, self.sensitive = False, True
-                        widgets.append(self)
+                        self.packing = {}
                     def connect(self, name: str, callback: object) -> None:
                         self.signals[name] = callback
                     def get_children(self) -> list:
                         return self.children[:]
+                    def get_child(self) -> object:
+                        return self.children[0] if self.children else None
+                    def get_parent(self) -> object:
+                        return self.parent
                     def add(self, child: object) -> None:
+                        child.parent = self
                         self.children.append(child)
                     def pack_start(self, child: object, *args: object) -> None:
                         self.packing[child] = args
                         self.add(child)
                     def remove(self, child: object) -> None:
                         self.children.remove(child)
-                    def set_active(self, active: bool) -> None:
-                        self.active = active
-                    def set_sensitive(self, sensitive: bool) -> None:
-                        self.sensitive = sensitive
+                        child.parent = None
                     def load_uri(self, url: str) -> None:
                         urls.append(url)
-                    def __getattr__(self, _name: str) -> object:
+                    def __getattr__(self, _name: str) -> Callable:
                         return lambda *_args: None
 
-                class Switch(Widget):
-                    pass
+                class Main:
+                    def __init__(self, web: Path, port: int, cache: Path, *, local_mode: str) -> None:
+                        self.view, self.closed, self.access_unsaved = Widget(), False, False
+                        self.document, self.bridge_token = 1, "fixture-document"
+                        self.lifecycle_pending = None
+                        self.port, self.mode = port, local_mode
+                        mains.append(self)
+                    def local_service_changed(self, running: str, url: str | None = None,
+                                              recheck: bool = False, cancel: object = None) -> dict:
+                        changes.append((running, url, recheck))
+                        return {"state": "ready", "incompatible": None}
+                    def request_lifecycle(self, *_args: object) -> bool:
+                        return False  # No page owner: exercise native recovery consent.
+                    def status(self) -> dict:
+                        return {"target": {"kind": "local", "name": "This computer"}}
+                    def close(self) -> None:
+                        self.closed = True
+
                 shell, app = Widget(), Widget()
                 app.quit_called = False
-                def quit_app() -> None:
-                    app.quit_called = True
+                app.quit = lambda: setattr(app, "quit_called", True)
+
                 def pump(predicate: Callable[[], bool]) -> None:
                     for _ in range(80):
                         if predicate():
@@ -1063,23 +1104,30 @@ class ServiceTests(unittest.TestCase):
                             continue
                         callback(*args)
                     self.fail("GUI did not reach expected state")
+
                 def current() -> list:
-                    root = shell.get_children()
                     def descendants(widget: Widget) -> list:
                         return [child for item in widget.children for child in [item, *descendants(item)]]
-                    return descendants(root[0]) if root else []
-                def switch() -> Switch | None:
-                    return next((w for w in current() if isinstance(w, Switch)), None)
+                    return descendants(shell)
+
                 def click(label: str) -> None:
                     button = next(w for w in current() if w.label == label)
                     button.signals["clicked"](button)
+
+                def request(command: str, args: dict | None = None) -> tuple:
+                    replies = []
+                    mains[-1].local_dispatch(command, args or {}, lambda result, error=None: replies.append((result, error)),
+                                             lambda: True, lambda _begin=False: None)
+                    pump(lambda: bool(replies))
+                    return replies[-1]
+
                 def linger(enabled: bool) -> None:
                     if scenario == "denied":
                         raise window.LaunchError("A local polkit rule denied keeping HappyRanch running while logged out.")
                     self.linger = "yes" if enabled else "no"
-                runner = self.service.runner
-                fail_stop = restart_error
-                fail_start = startup_error
+
+                runner, start = self.service.runner, self.service.start
+                fail_stop, fail_start = False, startup_error
                 def run(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
                     result = runner(argv, **kwargs)
                     failure = "daemon-reload" if scenario.startswith(("reload-", "start-reload-")) else "restart"
@@ -1089,16 +1137,15 @@ class ServiceTests(unittest.TestCase):
                         result.returncode = 1
                     if argv[2] == "stop" and fail_stop:
                         result.returncode = 1
-                    if argv[2] == "daemon-reload":
-                        self.state["NeedDaemonReload"] = "no"
-                    if argv[2] == "restart":
+                    if argv[2] == "restart" and result.returncode == 0:
                         self.state["ExecMainStartTimestamp"] = str(int((window.time.time()+1)*1_000_000))
                     return result
-                start = self.service.start
+
                 def start_service(cancel: threading.Event, **kwargs: object) -> str | None:
                     if startup_error:
                         kwargs["timeout"] = 0
                     return start(cancel, **kwargs)
+
                 def run_app(_args: list) -> int:
                     nonlocal fail_stop, fail_start
                     app.signals["activate"](app)
@@ -1106,13 +1153,13 @@ class ServiceTests(unittest.TestCase):
                         if startup_error:
                             retry_label = "重试" if chinese else "Retry"
                             heading = "HappyRanch 无法运行" if chinese else "HappyRanch could not run"
-                            pump(lambda: switch() is not None or any(w.label == heading for w in current()))
-                            self.assertTrue(any(w.label == retry_label for w in current()), "startup error needs Retry")
+                            pump(lambda: any(w.label == heading for w in current()))
                             detail = (("无法重新加载用户服务管理器。" if chinese else "Could not reload the user manager.")
                                       if "reload" in scenario else
                                       ("连接 HappyRanch 超时。" if chinese else "Timed out waiting to connect to HappyRanch."))
                             self.assertEqual(sum(w.label == heading for w in current()), 1)
                             self.assertTrue(any(w.label and detail in w.label for w in current()))
+                            self.assertTrue(any(w.label == retry_label for w in current()))
                             self.assertEqual(urls, [])
                             self.assertFalse(self.service.attached)
                             self.assertFalse(self.service.shutdown_pending)
@@ -1120,95 +1167,118 @@ class ServiceTests(unittest.TestCase):
                             self.assertEqual(self.verbs().count("stop"), 0 if "reload" in scenario else 1)
                             self.assertFalse(app.quit_called)
                             self.assertIsNone(window.acquire_lock(self.home))
-                            fail_start = False
-                            self.healthy = True
+                            fail_start, self.healthy = False, True
                             click(retry_label)
-                        pump(lambda: switch() is not None)
+                        pump(lambda: bool(urls))
+                        main = mains[-1]
+                        self.assertEqual(main.port, 12345 if scenario == "fallback" else 43127)
+                        self.assertEqual(main.mode, "foreground" if scenario == "fallback" else "service")
+                        self.assertEqual(urls, ["happyranch-app://app/"])
+                        # Main owns the full content: notice + expanding view,
+                        # without the removed native service-control strip.
+                        self.assertEqual(shell.get_child().children[-1], main.view)
+                        self.assertEqual(shell.get_child().packing[main.view], (True, True, 0))
+                        self.assertEqual(len(shell.get_child().children), 2)
+                        result, error = request("local.status")
+                        self.assertIsNone(error)
+                        expected_keep = ("unknown" if scenario == "fallback" else "on" if restart_error or scenario == "on"
+                                         else "partial" if scenario.startswith("partial") else "off")
+                        self.assertEqual(result["service"]["keepRunning"], expected_keep)
+                        self.assertEqual(result["service"]["supported"], scenario != "fallback")
                         if startup_error:
-                            self.assertEqual(urls, ["http://127.0.0.1:43127/"])
                             self.assertIn("reset-failed", self.verbs())
-                            shell.signals["delete-event"]()
-                            pump(lambda: app.quit_called)
-                            return 0
-                        setting_row = shell.children[0].children[0].children[0]
-                        self.assertEqual(setting_row.orientation, 1, "setting must be a horizontal row")
-                        self.assertIn(switch(), setting_row.children)
-                        self.assertEqual(setting_row.packing[switch()], (False, False, 0))
-                        for child in current():
-                            if child.label in {"Repair", "Turn off", "Restart HappyRanch"}:
-                                self.assertTrue(any(row.orientation == 1 and child in row.children
-                                                    and row.packing[child] == (False, False, 0)
-                                                    for row in shell.children[0].children[0].children),
-                                                "action must share a horizontal row without stretching")
-                        self.assertTrue(any(w.label == "Keep HappyRanch running when I'm logged out" for w in current()))
-                        self.assertEqual(switch().active, restart_error or scenario == "on")
-                        if scenario == "fallback":
-                            self.assertFalse(switch().sensitive)
-                            self.assertTrue(any(w.label and "no systemd user manager" in w.label for w in current()))
+                        elif scenario == "fallback":
+                            self.assertEqual(request("local.keepRunning.set", {"enabled": True})[1]["code"], "unavailable")
                         elif scenario.startswith("partial"):
-                            self.assertTrue(any(w.label == "Partly on - click to repair/turn off" for w in current()))
-                            self.assertTrue(any(w.label == "Repair" for w in current()))
-                            self.assertTrue(any(w.label == "Turn off" for w in current()))
-                            click("Repair" if scenario == "partial-repair" else "Turn off")
-                            pump(lambda: switch() is not None and switch().active == (scenario == "partial-repair")
-                                 and not any(w.label == "Partly on - click to repair/turn off" for w in current()))
+                            result, error = request("local.repair" if scenario == "partial-repair" else "local.turnOff")
+                            self.assertIsNone(error)
+                            self.assertEqual(result["service"]["keepRunning"], "on" if scenario == "partial-repair" else "off")
                         elif scenario == "denied":
-                            switch().signals["state-set"](switch(), True)
-                            pump(lambda: any(w.label and "local polkit rule denied" in w.label for w in current()))
-                            self.assertFalse(switch().active)
+                            self.assertEqual(request("local.keepRunning.set", {"enabled": True})[1],
+                                             {"code": "outcomeUnknown", "effect": "unknown", "recovery": "nativeRecovery"})
                             self.assertNotIn("enable", self.verbs())
-                        elif restart_error:
-                            pump(lambda: any(w.label == "Update installed - restart HappyRanch" for w in current()))
+                            self.assertEqual(request("local.status")[0]["service"]["keepRunning"], "off")
+                        elif restart_error or scenario == "restart":
+                            # A package changes after initial startup, which
+                            # already consumed its earlier daemon-reload flag.
+                            self.assertEqual(request("local.update.status")[0]["update"], "restart_required")
                             self.state["NeedDaemonReload"] = "yes"
-                            self.assertTrue(self.service.attached)
-                            click("Restart HappyRanch")
-                            pump(lambda: any(w.label and "shutdown failed" in w.label for w in widgets))
+                            result, error = request("local.restart")
+                            if restart_error:
+                                self.assertEqual(error, {"code": "outcomeUnknown", "effect": "unknown", "recovery": "nativeRecovery"})
+                                self.assertTrue(self.service.shutdown_pending)
+                                self.assertFalse(app.quit_called)
+                                self.assertIsNone(window.acquire_lock(self.home))
+                                # Unknown effects hold exit until explicit
+                                # inspection. Then choose Off and test the
+                                # existing bounded stop retry on window close.
+                                shell.signals["delete-event"]()
+                                self.assertFalse(app.quit_called)
+                                self.assertEqual(request("local.status")[0]["service"]["keepRunning"], "on")
+                                self.installation(False)
+                                self.linger, fail_stop = "no", True
+                            else:
+                                self.assertIsNone(error)
+                                self.assertEqual(result["readmission"]["state"], "ready")
+                                self.assertIn(("running", "http://127.0.0.1:43127/", True), changes)
+                                self.assertIn("daemon-reload", self.verbs())
+                                self.assertIn("restart", self.verbs())
+                                self.assertEqual(urls, ["happyranch-app://app/"], "service restart must retain Main")
+                        elif scenario == "on":
+                            self.installation(False)
+                            self.linger = "no"
+                        shell.signals["delete-event"]()
+                        if restart_error:
+                            pump(lambda: any(w.label and "shutdown failed" in w.label for w in current()))
                             self.assertTrue(self.service.shutdown_pending)
                             self.assertFalse(app.quit_called)
                             self.assertIsNone(window.acquire_lock(self.home))
-                            self.assertTrue(any(t.name == "desktop-daemon" and t.is_alive()
-                                                for t in threading.enumerate()))
+                            self.assertTrue(any(t.name == "desktop-daemon" and t.is_alive() for t in threading.enumerate()))
                             self.assertEqual(self.verbs().count("stop"), 1)
-                            self.assertEqual(len(urls), 1)
                             fail_stop = False
-                        elif scenario == "restart":
-                            pump(lambda: any(w.label == "Update installed - restart HappyRanch" for w in current()))
-                            click("Restart HappyRanch")
-                            pump(lambda: len(urls) == 2 and switch() is not None)
-                            self.assertEqual(urls, ["http://127.0.0.1:43127/"] * 2)
-                            self.assertIn("daemon-reload", self.verbs())
-                            self.assertIn("restart", self.verbs())
-                        elif scenario == "on":
-                            # Change the external state after rendering, before close.
-                            self.installation(False)
-                            self.state["UnitFileState"], self.linger = "disabled", "no"
-                        shell.signals["delete-event"]()
+                            shell.signals["delete-event"]()
                         pump(lambda: app.quit_called)
-                        self.assertEqual(self.verbs().count("stop"), 2 if restart_error else
-                                         0 if scenario in {"partial-repair", "fallback"} else 1)
+                        expected_stops = (2 if restart_error else 0 if scenario in {"partial-repair", "fallback"}
+                                          else 2 if scenario.startswith("start-attach") else 1)
+                        self.assertEqual(self.verbs().count("stop"), expected_stops)
                         self.assertFalse(self.service.shutdown_pending)
                         return 0
                     finally:
                         fail_stop = False
-                        shell.signals["delete-event"]()
-                        pump(lambda: app.quit_called)
-                app.run, app.quit = run_app, quit_app
+
+                app.run = run_app
                 gi, repository = ModuleType("gi"), ModuleType("gi.repository")
                 gi.require_version = lambda *_args: None
                 repository.Gio = SimpleNamespace(ApplicationFlags=SimpleNamespace(FLAGS_NONE=0),
-                    SimpleAction=SimpleNamespace(new=lambda *_args: Widget()),
-                    Cancellable=lambda: SimpleNamespace(cancel=lambda: None))
+                    SimpleAction=SimpleNamespace(new=lambda *_args: Widget()))
                 repository.GLib = SimpleNamespace(set_prgname=lambda *_args: None, PRIORITY_DEFAULT=0,
-                    unix_signal_add=lambda *_args: None,
+                    unix_signal_add=lambda *_args: None, timeout_add=lambda *_args: 1,
+                    source_remove=lambda *_args: None,
                     idle_add=lambda callback, *args: callbacks.put((callback, args)))
                 repository.Gtk = SimpleNamespace(Application=lambda **_kwargs: app,
                     ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget,
-                    Switch=Switch, Separator=Widget, Orientation=SimpleNamespace(VERTICAL=0, HORIZONTAL=1),
-                    Align=SimpleNamespace(CENTER=0))
-                repository.WebKit2 = SimpleNamespace(WebView=Widget)
+                    **dialog_types(), Orientation=SimpleNamespace(VERTICAL=0))
+                modules = {
+                    "app_scheme_webkit": {"AppScheme": Main, "ORIGIN": "happyranch-app://app"},
+                    "client_ui": {"ClientUI": lambda *_args: SimpleNamespace(
+                        model=SimpleNamespace(saving=False, storage_busy=False, startup_selection_saved=True),
+                        attach_main=lambda *_args: None, shutdown=lambda: None)},
+                    "host_bridge": {"shared_bridge": lambda *_args: SimpleNamespace(protocol=object())}}
+                original_spec = importlib.util.spec_from_file_location
+                def module_spec(name: str, path: Path) -> object:
+                    if name not in modules:
+                        return original_spec(name, path)
+                    loader = SimpleNamespace(create_module=lambda _spec: None,
+                        exec_module=lambda module: module.__dict__.update(modules[name]))
+                    return importlib.machinery.ModuleSpec(name, loader)
                 child = SimpleNamespace(poll=lambda: None)
-                with patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}), \
-                        patch.dict(os.environ, {"LANG": "zh_CN.UTF-8" if chinese else "en_US.UTF-8"}), \
+                with tempfile.TemporaryDirectory() as config, \
+                        patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}), \
+                        patch.dict(os.environ, {"LANG": "zh_CN.UTF-8" if chinese else "en_US.UTF-8", "XDG_CONFIG_HOME": config}), \
+                        patch.object(window._locale, "_state", None), \
+                        patch.object(window._startup, "_state", None), \
+                        patch.object(importlib.util, "spec_from_file_location", side_effect=module_spec), \
+                        patch.object(window, "RemoteAccessPanel", return_value=SimpleNamespace(box=Widget(), close=lambda: None)), \
                         patch.object(window, "ServiceMode", return_value=self.service), \
                         patch.object(self.service, "start", side_effect=start_service), \
                         patch.object(self.service, "set_linger", side_effect=linger), \
@@ -1677,6 +1747,7 @@ class ServiceTests(unittest.TestCase):
         started = threading.Event()
         fail_stop = True
         self.healthy = False
+        self.state["ActiveState"] = "activating"
         runner = self.service.runner
 
         def run_command(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
@@ -1778,6 +1849,7 @@ class ServiceTests(unittest.TestCase):
         repository.Gtk = SimpleNamespace(Application=lambda **_kwargs: app,
                                          ApplicationWindow=lambda **_kwargs: shell,
                                          Box=Widget, Label=Widget, Button=Widget,
+                                         **dialog_types(),
                                          Orientation=SimpleNamespace(VERTICAL=0))
         repository.WebKit2 = SimpleNamespace()
         with patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}), \
@@ -1864,7 +1936,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_unknown_legacy_unit_never_modified(self) -> None:
         path = self.service.legacy_unit
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"synthetic user-owned unit\n")
         for operation in (self.start, self.service.remove_legacy):
             with self.assertRaisesRegex(window.LaunchError, "different hand-written") as caught:
@@ -1881,7 +1953,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_known_legacy_offers_removal_only_on_explicit_action(self) -> None:
         path = self.service.legacy_unit
-        path.parent.mkdir(parents=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         content = b"synthetic known old unit\n"
         path.write_bytes(content)
         self.assertEqual(self.service.legacy_sha,
@@ -2081,6 +2153,7 @@ class RemoteAccessTests(unittest.TestCase):
         repository.Gtk = SimpleNamespace(Application=lambda **_kwargs: app,
             ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget,
             ScrolledWindow=Widget, Separator=Widget, Orientation=SimpleNamespace(VERTICAL=0, HORIZONTAL=1),
+            **dialog_types(),
             PolicyType=SimpleNamespace(NEVER=0, AUTOMATIC=1))
         repository.WebKit2 = SimpleNamespace()
         # Startup remains idle: these checks own remote UI, not daemon lifecycle.
@@ -2088,6 +2161,9 @@ class RemoteAccessTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch, \
                 patch.dict(sys.modules, {"gi": gi, "gi.repository": repository}), \
                 patch.dict(os.environ, {"LANG": "zh_CN.UTF-8" if chinese else "en_US.UTF-8"}), \
+                patch.dict(os.environ, {"XDG_CONFIG_HOME": scratch}), \
+                patch.object(window._locale, "_state", None), \
+                patch.object(window._startup, "_state", None), \
                 patch.object(window.threading, "Thread", return_value=thread), \
                 patch.object(window, "ServiceMode"), \
                 patch("socket.gethostname", return_value=hostname):

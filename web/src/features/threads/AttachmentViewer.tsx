@@ -24,8 +24,15 @@
  *   - Work budgets run before rendering/decoding: Markdown code-point/line and
  *     node caps, the highlighting line guard, image header dimensions/frames
  *     and a bounded static-SVG inspection.
+ *   - Large files (THR-413 P9, above `STREAM_THRESHOLD_BYTES`, 10 MiB) use the
+ *     attachment transport (`@/lib/attachmentTransport`) instead of a Blob:
+ *     media plays from a registered address with bounded Range reads, and
+ *     Download streams through the browser. The Download handle lives in a
+ *     page-level store outside this component, so closing the viewer keeps
+ *     it; leaving the page, the target or the org retires it. Contract:
+ *     `docs/agent-guides/browser-attachment-delivery.md`.
  */
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Ban,
   CircleHelp,
@@ -70,10 +77,23 @@ import {
   PREVIEW_BUDGETS,
   previewFamily,
   renderMimeType,
+  streamReasonOf,
+  streamReasonRetryable,
+  usesStreamTransport,
   type AccessFailure,
   type PartialLimit,
   type PreviewFamily,
+  type StreamReason,
 } from '@/lib/attachmentPreview';
+import {
+  attachmentTransport,
+  AttachmentTransportError,
+  type AttachmentDownload,
+  type AttachmentIdentity,
+  type AttachmentMedia,
+  type AttachmentSource,
+  type DownloadSnapshot,
+} from '@/lib/attachmentTransport';
 import { formatAttachmentSizeFor, formatCountFor, type MessageKey } from '@/lib/i18n';
 import { useTranslation } from '@/hooks/i18n';
 import type { AttachmentPdfLabels, PdfFailure } from './AttachmentPdfView';
@@ -93,7 +113,13 @@ type ViewState =
   | { kind: 'text'; text: string; lineCount: number; partial: PartialLimit | null }
   | { kind: 'image'; url: string; svg: boolean; width: number | null; height: number | null }
   | { kind: 'pdf'; data: Uint8Array }
-  | { kind: 'media'; url: string; video: boolean; mime: string };
+  | { kind: 'media'; url: string; video: boolean; mime: string }
+  /** Large media: reading the identity (the daemon may hash the whole file first). */
+  | { kind: 'preparing' }
+  /** Large media: a registered transport address, read in bounded ranges. */
+  | { kind: 'stream'; media: AttachmentMedia; video: boolean; mime: string }
+  /** Large media: the transport is unavailable or refused. */
+  | { kind: 'streamFailed'; reason: StreamReason };
 
 type DownloadState = 'idle' | 'starting' | 'started' | 'failed';
 
@@ -296,6 +322,186 @@ async function loadPreview(
     default:
       return { kind: 'notice', notice: 'unsupported' };
   }
+}
+
+// ------------------------------------------------------------ large files (P9)
+
+/** The transport source for one attachment, bound to the org/thread it was opened under. */
+function sourceOf(slug: string, threadId: string, attachment: ThreadAttachment): AttachmentSource {
+  return attachment.thread_attachment_id
+    ? { kind: 'thread', org: slug, threadId, attachmentId: attachment.thread_attachment_id }
+    : { kind: 'shared', org: slug, name: attachment.artifact_name, generation: null };
+}
+
+function transferKeyOf(slug: string, threadId: string, attachment: ThreadAttachment): string {
+  return `${slug}|${threadId}|${attachment.thread_attachment_id ?? `artifact:${attachment.artifact_name}`}`;
+}
+
+/**
+ * Page-level Download custody: the latest streamed Download per attachment.
+ * It lives outside the viewer so closing (and reopening) the viewer neither
+ * cancels nor forgets a Download; leaving the org retires them all. The org
+ * observer is {@link useAttachmentOrgOwner}, mounted by the app shell.
+ */
+const transfers = new Map<string, AttachmentDownload>();
+const transferListeners = new Set<() => void>();
+let transferOrg: string | null = null;
+
+function subscribeTransfers(listener: () => void): () => void {
+  transferListeners.add(listener);
+  return () => transferListeners.delete(listener);
+}
+
+function setTransfer(key: string, download: AttachmentDownload): void {
+  transfers.set(key, download);
+  for (const listener of transferListeners) listener();
+}
+
+/**
+ * The active org is now `org` (`null`: no org route is shown). Leaving an org,
+ * for another org or for an org-less route, stops every Download (also one
+ * still preparing) and media address of this page.
+ */
+function retireTransfersFor(org: string | null): void {
+  if (org === transferOrg) return;
+  const left = transferOrg !== null;
+  transferOrg = org;
+  if (!left) return;
+  attachmentTransport().retireAll();
+  transfers.clear();
+  for (const listener of transferListeners) listener();
+}
+
+/**
+ * The org-departure owner for large-file transfers (P9). Mounted once by the
+ * app shell (`AppShell` in `routes.tsx`), which stays mounted across every
+ * org page AND the org-less routes (`/`, `/onboarding`, `/settings`, not
+ * found); `routeOrg` is the `/orgs/:slug` match of the current URL, else
+ * `null`. Any change away from an org (`/orgs/A` -> `/orgs/B`, or -> an
+ * org-less route) retires that org's Downloads and media; re-entering the
+ * same org later starts clean. Closing the viewer, moving between pages of
+ * the same org, and an `OrgLayout` re-render or remount for the same org
+ * change nothing, because this owner sits above `OrgLayout` and only reacts
+ * to the URL's org. The owner itself unmounting (the shell going away) is a
+ * departure too; React StrictMode's dev double-mount of the shell happens
+ * before any Download can exist, and the re-run sets the org again.
+ */
+export function useAttachmentOrgOwner(routeOrg: string | null): void {
+  // Layout effect: retire before the new route's page effects issue requests.
+  useLayoutEffect(() => retireTransfersFor(routeOrg), [routeOrg]);
+  useLayoutEffect(() => () => retireTransfersFor(null), []);
+}
+
+/** A refusal reported by the transport, as the existing access states. */
+function transportRefusal(code: string | null): AccessFailure | null {
+  switch (code) {
+    case 'unauthorized':
+      return 'signIn';
+    case 'access_denied':
+      return 'denied';
+    case 'not_found':
+      return 'missing';
+    default:
+      return null;
+  }
+}
+
+const TRANSFER_ACTIVE = new Set<DownloadSnapshot['state']>(['preparing', 'started']);
+
+function useTransfer(key: string): AttachmentDownload | null {
+  return useSyncExternalStore(subscribeTransfers, () => transfers.get(key) ?? null, () => null);
+}
+
+const IDLE_TRANSFER: DownloadSnapshot = { state: 'cancelled', bytes: 0, size: null, error: null };
+const noSubscription = () => () => undefined;
+
+function useTransferSnapshot(download: AttachmentDownload | null): DownloadSnapshot | null {
+  const snapshot = useSyncExternalStore(
+    download ? download.subscribe : noSubscription,
+    download ? download.snapshot : () => IDLE_TRANSFER,
+    download ? download.snapshot : () => IDLE_TRANSFER,
+  );
+  return download ? snapshot : null;
+}
+
+/** Busy identity reads: the transport retries 429 itself; the viewer adds two more spaced tries. */
+const STREAM_BUSY_RETRY_MS = [2_000, 4_000];
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(resolve, ms);
+    signal.addEventListener('abort', () => {
+      window.clearTimeout(timer);
+      reject(new DOMException('Preview load cancelled', 'AbortError'));
+    }, { once: true });
+  });
+}
+
+/** A refusal of the identity read shown as the existing access states (V-states). */
+function streamAccessFailure(error: AttachmentTransportError): AccessFailure | null {
+  return transportRefusal(error.code) ?? (error.status === 410 ? 'expired' : null);
+}
+
+/**
+ * Large audio/video: identify (slow on a first read while the daemon hashes),
+ * then register a media address. No body is fetched here; the player reads
+ * bounded ranges itself. `onMedia` receives the registration so the caller can
+ * retire it; a registration that arrives after cancellation is retired here.
+ */
+async function loadStream(
+  source: AttachmentSource,
+  attachment: ThreadAttachment,
+  family: 'audio' | 'video',
+  signal: AbortSignal,
+  onPreparing: () => void,
+  onIdentity: (identity: AttachmentIdentity) => void,
+  onMedia: (media: AttachmentMedia) => void,
+): Promise<ViewState> {
+  const transport = attachmentTransport();
+  const availability = await transport.availability();
+  fence(signal);
+  if (!availability.available) return { kind: 'streamFailed', reason: streamReasonOf(availability.reason) };
+  onPreparing();
+  let identity: AttachmentIdentity;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      identity = await transport.identify(source, signal);
+      break;
+    } catch (error) {
+      fence(signal);
+      if (!(error instanceof AttachmentTransportError)) return { kind: 'streamFailed', reason: 'connection' };
+      if (error.code === 'retired') throw new DOMException('Preview load cancelled', 'AbortError');
+      const access = streamAccessFailure(error);
+      if (access) return { kind: 'access', reason: access };
+      const reason = streamReasonOf(error.code);
+      const delay = STREAM_BUSY_RETRY_MS[attempt];
+      if (reason !== 'busy' || delay === undefined) return { kind: 'streamFailed', reason };
+      await pause(delay, signal);
+    }
+  }
+  fence(signal);
+  onIdentity(identity);
+  let media: AttachmentMedia;
+  try {
+    media = await transport.registerMedia(source, identity);
+  } catch (error) {
+    fence(signal);
+    if (error instanceof AttachmentTransportError && error.code === 'retired') {
+      throw new DOMException('Preview load cancelled', 'AbortError');
+    }
+    return { kind: 'streamFailed', reason: streamReasonOf(error instanceof AttachmentTransportError ? error.code : null) };
+  }
+  if (signal.aborted) {
+    media.retire();
+    throw new DOMException('Preview load cancelled', 'AbortError');
+  }
+  onMedia(media);
+  return {
+    kind: 'stream',
+    media,
+    video: family === 'video',
+    mime: renderMimeType(attachment.display_name, attachment.content_type, family),
+  };
 }
 
 const NOTICE_COPY: Record<Notice, { title: string; detail?: string; icon: LucideIcon; tone: 'neutral' | 'bad' | 'warn'; retry?: boolean }> = {
@@ -532,6 +738,201 @@ function MediaPreview({
   );
 }
 
+/**
+ * Large audio/video from a transport address (P9). `preload="metadata"`: the
+ * browser reads only bounded ranges, and a seek reads near its offset. Nothing
+ * here calls play(): playback starts only from the user's Play, so seeking or
+ * Try again while paused stays paused. A failed read shows the reason with
+ * Try again, which reloads the element at the same position; the transport
+ * returns to `ready` after the next successful read.
+ */
+function StreamMediaPreview({
+  media,
+  video,
+  mime,
+  onFailure,
+  onRefused,
+}: {
+  media: AttachmentMedia;
+  video: boolean;
+  mime: string;
+  onFailure: (next: ViewState) => void;
+  /** A read was refused (sign-in, denied, missing): the parent ends the access generation. */
+  onRefused: (reason: AccessFailure) => void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const snapshot = useSyncExternalStore(media.subscribe, media.snapshot, media.snapshot);
+  const refusal = snapshot.state === 'error' ? transportRefusal(snapshot.error) : null;
+  useEffect(() => {
+    if (refusal) onRefused(refusal);
+    // onRefused is a fresh closure each render; only a new refusal matters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refusal]);
+  const element = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  const [failed, setFailed] = useState<StreamReason | null>(null);
+  const resumeAt = useRef<number | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const onError = (target: HTMLMediaElement) => {
+    // The transport's error state may land just after the element's event.
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => {
+      const read = media.snapshot();
+      if (read.state === 'retired') return;
+      if (read.state === 'error') {
+        const refused = transportRefusal(read.error);
+        if (refused) onRefused(refused);
+        else setFailed(streamReasonOf(read.error));
+        return;
+      }
+      const code = target.error?.code;
+      if (code === MediaError.MEDIA_ERR_DECODE) onFailure({ kind: 'notice', notice: 'decode' });
+      else if (code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED || target.canPlayType(mime) === '') {
+        onFailure({ kind: 'notice', notice: 'codec' });
+      } else setFailed('connection');
+    }, 0);
+  };
+
+  const tryAgain = () => {
+    const el = element.current;
+    if (!el) return;
+    const at = el.currentTime;
+    resumeAt.current = Number.isFinite(at) && at > 0 ? at : null;
+    setFailed(null);
+    // A fresh load starts paused; the position is restored once metadata is back.
+    el.load();
+  };
+
+  const onLoadedMetadata = (target: HTMLMediaElement) => {
+    const at = resumeAt.current;
+    resumeAt.current = null;
+    if (at !== null && Number.isFinite(target.duration) && at < target.duration) target.currentTime = at;
+  };
+
+  const reason = failed ?? (snapshot.state === 'error' ? streamReasonOf(snapshot.error) : null);
+  const common = {
+    ref: element,
+    src: media.url,
+    controls: true,
+    preload: 'metadata' as const,
+    onError: (event: React.SyntheticEvent<HTMLMediaElement>) => onError(event.currentTarget),
+    onLoadedMetadata: (event: React.SyntheticEvent<HTMLMediaElement>) => onLoadedMetadata(event.currentTarget),
+  };
+  return (
+    <>
+      {video ? (
+        <div className="bg-surface-sunken aspect-video w-full max-w-4xl">
+          <video {...common} playsInline className="size-full object-contain" />
+        </div>
+      ) : (
+        <audio {...common} className="w-full max-w-xl" />
+      )}
+      {reason && (
+        <div role="alert" className="border-danger bg-danger-soft text-body-sm text-text-primary flex max-w-xl flex-wrap items-center gap-3 rounded-md border px-3 py-2">
+          <TriangleAlert aria-hidden="true" className="text-danger size-4 shrink-0" />
+          <p className="min-w-0 flex-1">
+            <span className="font-semibold">{t(K('media.error'))}</span> {t(K(`stream.${reason}`))}
+          </p>
+          {streamReasonRetryable(reason) && (
+            <Button variant="outline" size="sm" className="min-h-11 sm:min-h-0" onClick={tryAgain}>
+              <RotateCcw aria-hidden="true" />
+              {t(K('tryAgain'))}
+            </Button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * Status of a streamed Download (P9). Says "started" only at `started`;
+ * `delivered` is a hand-over to the browser, never "Saved"; `retired` (the
+ * user left) shows nothing.
+ */
+function TransferStatus({
+  download,
+  onRetry,
+}: {
+  download: AttachmentDownload;
+  /** Absent while access is refused: Download is disabled, so no retry button. */
+  onRetry?: () => void;
+}): JSX.Element | null {
+  const { t, locale } = useTranslation();
+  const snap = useSyncExternalStore(download.subscribe, download.snapshot, download.snapshot);
+  if (snap.error === 'retired') return null;
+  const size = (n: number) => formatAttachmentSizeFor(locale, n) ?? formatCountFor(locale, n);
+  let text: string;
+  let live: string;
+  let tone: 'muted' | 'bad' | 'warn' = 'muted';
+  let action: 'cancel' | 'retry' | 'again' | null = null;
+  switch (snap.state) {
+    case 'preparing':
+      text = live = t(K('transfer.preparing'));
+      action = 'cancel';
+      break;
+    case 'started':
+      live = t(K('transfer.startedLive'));
+      text = snap.size !== null
+        ? t(K('transfer.started'), { bytes: size(snap.bytes), size: size(snap.size) })
+        : t(K('transfer.startedNoSize'), { bytes: size(snap.bytes) });
+      action = 'cancel';
+      break;
+    case 'delivered':
+      text = live = t(K('transfer.delivered'));
+      break;
+    case 'saved':
+      text = live = t(K('transfer.saved'));
+      break;
+    case 'cancelled':
+      text = live = t(K('transfer.cancelled'));
+      break;
+    case 'interrupted':
+      text = live = t(K('transfer.interrupted'));
+      tone = 'bad';
+      action = 'again';
+      break;
+    case 'unknown':
+      text = live = snap.size !== null
+        ? t(K('transfer.unknown'), { size: formatCountFor(locale, snap.size) })
+        : t(K('transfer.unknownNoSize'));
+      tone = 'warn';
+      action = 'again';
+      break;
+    case 'failed': {
+      if (snap.error === 'save_dismissed') {
+        text = live = t(K('transfer.cancelled'));
+        break;
+      }
+      const reason = streamReasonOf(snap.error);
+      text = live = t(K('transfer.failed'), { reason: t(K(`stream.${reason}`)) });
+      tone = 'bad';
+      action = streamReasonRetryable(reason) ? 'retry' : null;
+      break;
+    }
+  }
+  const color = tone === 'bad' ? 'text-danger' : tone === 'warn' ? 'text-attention-text' : 'text-text-secondary';
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1" data-transfer-state={snap.state}>
+      <p className={`text-caption tabular-nums ${color}`}>{text}</p>
+      {action === 'cancel' && (
+        <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-0" onClick={() => void download.cancel()}>
+          <X aria-hidden="true" />
+          {t(K('transfer.cancel'))}
+        </Button>
+      )}
+      {onRetry && (action === 'retry' || action === 'again') && (
+        <Button variant="outline" size="sm" className="min-h-11 sm:min-h-0" onClick={onRetry}>
+          <RotateCcw aria-hidden="true" />
+          {t(K(action === 'retry' ? 'tryAgain' : 'transfer.downloadAgain'))}
+        </Button>
+      )}
+      <span className="sr-only" aria-live={tone === 'muted' ? 'polite' : 'assertive'} aria-atomic="true">{live}</span>
+    </div>
+  );
+}
+
 function SourceText({ text, lineCount, name }: { text: string; lineCount: number; name: string }): JSX.Element {
   const { t } = useTranslation();
   const gutter = useMemo(() => Array.from({ length: Math.max(1, lineCount) }, (_, i) => i + 1).join('\n'), [lineCount]);
@@ -592,6 +993,14 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   const surfaceRef = useRef<HTMLDivElement>(null);
   const openerRef = useRef<Element | null>(typeof document === 'undefined' ? null : document.activeElement);
   const helpId = useId();
+  const streamed = usesStreamTransport(attachment.size_bytes);
+  const source = useMemo(() => sourceOf(slug, threadId, attachment), [slug, threadId, attachment]);
+  const transferKey = transferKeyOf(slug, threadId, attachment);
+  const transfer = useTransfer(transferKey);
+  const transferSnap = useTransferSnapshot(transfer);
+  const transferActive = transferSnap !== null && TRANSFER_ACTIVE.has(transferSnap.state);
+  /** Identity from the media load, handed to Download so it is not read twice. */
+  const identity = useRef<AttachmentIdentity | null>(null);
   const mounted = useRef(true);
   useEffect(() => () => { mounted.current = false; }, []);
   // Access generation (see the module comment). `generation.current` is the
@@ -599,6 +1008,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   // renderer callbacks created for it are dropped once it has ended.
   const generation = useRef(0);
   const previewController = useRef<AbortController | null>(null);
+  /** The live generation's registered media address, retired by a refusal. */
+  const liveMedia = useRef<AttachmentMedia | null>(null);
   const [viewGeneration, setViewGeneration] = useState(0);
 
   /** Apply a preview/renderer outcome only if its generation is still live. */
@@ -618,7 +1029,22 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     setAccessKnown(false);
     setDimensions(null);
     const granted = () => { if (generation.current === gen) setAccessKnown(true); };
-    loadPreview(slug, threadId, attachment, family, controller.signal, urls, granted, prefersReducedMotion()).then(
+    let registered: AttachmentMedia | null = null;
+    const load = streamed && (family === 'audio' || family === 'video')
+      ? loadStream(
+        source,
+        attachment,
+        family,
+        controller.signal,
+        () => { if (generation.current === gen) setState({ kind: 'preparing' }); },
+        (found) => { identity.current = found; granted(); },
+        (media) => {
+          registered = media;
+          if (generation.current === gen) liveMedia.current = media;
+        },
+      )
+      : loadPreview(slug, threadId, attachment, family, controller.signal, urls, granted, prefersReducedMotion());
+    load.then(
       (next) => {
         if (generation.current !== gen) return;
         if (next.kind === 'image' && next.width !== null && next.height !== null) {
@@ -638,12 +1064,15 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
       if (generation.current === gen) generation.current += 1;
       controller.abort();
       urls.revokeAll();
+      // Unmount, source change or Retry: the media address stops answering.
+      (registered as AttachmentMedia | null)?.retire();
+      if (liveMedia.current === registered) liveMedia.current = null;
     };
-  }, [slug, threadId, attachment, family, attempt]);
+  }, [slug, threadId, attachment, family, attempt, streamed, source]);
 
   const access = state.kind === 'access' ? state.reason : null;
   const showMetadata = access !== 'signIn' && access !== 'denied';
-  const checkingAccess = state.kind === 'loading' && !accessKnown;
+  const checkingAccess = (state.kind === 'loading' || state.kind === 'preparing') && !accessKnown;
   // Retry is a deliberate fresh access attempt: the only way out of a refusal.
   const retry = () => setAttempt((n) => n + 1);
 
@@ -651,13 +1080,41 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   const refuseAccess = (reason: AccessFailure) => {
     generation.current += 1;
     previewController.current?.abort();
+    // A registered media address stops answering at once (no further reads).
+    liveMedia.current?.retire();
+    liveMedia.current = null;
     setViewGeneration(generation.current);
     setDimensions(null);
     setState({ kind: 'access', reason });
   };
 
   const onDownload = () => {
-    if (download === 'starting' || access !== null || checkingAccess) return;
+    if (access !== null || checkingAccess) return;
+    if (streamed) {
+      // Large file: hand over from this click. The handle is page-owned, so
+      // closing the viewer keeps the Download going.
+      if (transferActive) return;
+      // The org this viewer was opened under is not the active one: never start for it.
+      if (transferOrg !== slug) return;
+      const gen = generation.current;
+      const known = identity.current;
+      const handle = attachmentTransport().startDownload(source, {
+        filename: attachment.display_name,
+        ...(known ? { identity: known } : {}),
+      });
+      setTransfer(transferKey, handle);
+      // Like the small-file branch: a refusal for the generation the Download
+      // was launched in ends that generation (pending preview aborted, its
+      // late body dropped, media retired) and shows the access state. One
+      // superseded by Try again or a source change, or arriving after the
+      // viewer closed, is dropped; the page-owned Download keeps its own state.
+      void handle.done.then((final) => {
+        const reason = final.state === 'failed' || final.state === 'interrupted' ? transportRefusal(final.error) : null;
+        if (reason && mounted.current && generation.current === gen) refuseAccess(reason);
+      });
+      return;
+    }
+    if (download === 'starting') return;
     const gen = generation.current;
     setDownload('starting');
     const run = attachment.thread_attachment_id
@@ -696,6 +1153,9 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
   let polite = '';
   let assertive = '';
   if (state.kind === 'loading') polite = t(K('loading'));
+  else if (state.kind === 'preparing') polite = t(K('media.preparing'));
+  else if (state.kind === 'stream') polite = t(K('mediaHint'));
+  else if (state.kind === 'streamFailed') assertive = t(K(`stream.${state.reason}`));
   else if (state.kind === 'empty') polite = t(K('empty'));
   else if (state.kind === 'text' && state.partial) polite = t(K('partialTitle'));
   else if (state.kind === 'media') polite = t(K('mediaHint'));
@@ -823,6 +1283,35 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         </Suspense>
       );
       break;
+    case 'preparing':
+      body = <StatePanel icon={LoaderCircle} tone="neutral" title={t(K('media.preparing'))} />;
+      break;
+    case 'streamFailed':
+      body = (
+        <StatePanel icon={TriangleAlert} tone={state.reason === 'busy' ? 'warn' : 'neutral'} title={t(K('stream.unavailableTitle'))} detail={t(K(`stream.${state.reason}`))}>
+          {streamReasonRetryable(state.reason) && (
+            <Button variant="outline" className={touch} onClick={retry}>
+              <RotateCcw aria-hidden="true" />
+              {t(K('tryAgain'))}
+            </Button>
+          )}
+        </StatePanel>
+      );
+      break;
+    case 'stream':
+      body = (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 sm:p-6">
+          <p className="text-body-sm text-text-secondary">{t(K('mediaHint'))}</p>
+          <StreamMediaPreview
+            media={state.media}
+            video={state.video}
+            mime={state.mime}
+            onFailure={(next) => settle(viewGeneration, next)}
+            onRefused={(reason) => { if (mounted.current && generation.current === viewGeneration) refuseAccess(reason); }}
+          />
+        </div>
+      );
+      break;
     case 'media':
       body = (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-4 sm:p-6">
@@ -900,8 +1389,8 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
                 variant="outline"
                 className={touch}
                 onClick={onDownload}
-                disabled={access !== null || checkingAccess}
-                loading={download === 'starting'}
+                disabled={access !== null || checkingAccess || transferActive}
+                loading={download === 'starting' || transferSnap?.state === 'preparing'}
               >
                 <Download aria-hidden="true" />
                 {t(K('download'))}
@@ -925,7 +1414,11 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
               </Button>
             </DialogClose>
           </div>
-          {(download === 'started' || download === 'failed' || download === 'starting') && !access && (
+          {/* Under a refusal only the incomplete-file guidance stays (delete and download again). */}
+          {streamed && transfer && (!access || transferSnap?.state === 'interrupted') && (
+            <TransferStatus download={transfer} onRetry={access ? undefined : onDownload} />
+          )}
+          {!streamed && (download === 'started' || download === 'failed' || download === 'starting') && !access && (
             <p className={`text-caption mt-2 ${download === 'failed' ? 'text-danger' : 'text-text-secondary'}`}>
               {download === 'starting' ? t(K('dlStarting')) : download === 'started' ? t(K('dlStarted')) : t(K('dlFailed'))}
             </p>
