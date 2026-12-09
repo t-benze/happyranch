@@ -5450,8 +5450,8 @@ def _advance_chain_for_completed_child(
         from runtime.orchestrator.fanout import FanoutState
         prefix = f"children[{FanoutState.deserialize(outer.active_fanout).children_ids.index(parent.id)}]."
     path = f"{prefix}then[{action.next_step_index - 1}].attributes"
-    # Old unmarked/no-map chains remain unsupported. Explicit material without
-    # trusted provenance must fail closed instead of inventing an actor.
+    # Old unmarked/no-map chains create the next child with empty system
+    # admission. Explicit material without trusted provenance must fail closed.
     supports_attributes = chain.attributes_actor_id is not None or any(
         "attributes" in leg.model_fields_set for leg in chain.legs)
     attribute_targets = ([(path, action.next_leg.attributes

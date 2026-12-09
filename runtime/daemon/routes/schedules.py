@@ -543,7 +543,7 @@ async def spawn_schedule(
                 brief=schedule.normalized_brief,
                 team=team,
                 assigned_agent=agent,
-            ))
+            ), record_empty_admission=True)
             task_id = task.id
             created.append(task_id)
         except DeferredTeamMove:

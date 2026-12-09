@@ -39,11 +39,11 @@ export function refusalKey(code: string | null | undefined): MessageKey {
 export const showsAgentNote = (code: string | null | undefined): boolean =>
   refusalKey(code) === 'tasks.attributes.refusal.readonly';
 
-export const PROVENANCE_KEY: Record<TaskAttributeRead['provenance'], MessageKey> = {
+export const PROVENANCE_KEY: Record<TaskAttributeRead['provenance'], MessageKey | null> = {
   supplied_at_admission: 'tasks.attributes.prov.supplied',
   not_supplied_before_dispatch: 'tasks.attributes.prov.notSupplied',
   definition_added_later: 'tasks.attributes.prov.addedLater',
-  timing_unknown: 'tasks.attributes.prov.unknown',
+  timing_unknown: null,
 };
 
 export const isArchivedField = (a: TaskAttributeRead): boolean =>

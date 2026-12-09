@@ -7,7 +7,8 @@ Both phases read current definitions; no cached match is admission authority.
 Caller rolls back the whole operation on any failure, commits once after other
 bindings, then enqueues. This adapter never awaits, commits, enqueues, derives
 parent/default values or decides which producers support admission. {} records
-positive empty admission; legacy/internal producers must explicitly stay out.
+positive empty admission; system producers pass {} in their creation writer.
+Existing legacy rows are never admitted retroactively.
 """
 from __future__ import annotations
 

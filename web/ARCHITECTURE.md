@@ -601,7 +601,8 @@ history; the separate history endpoint is not used.
   definitions, plus archived ones the server includes because they have
   evidence. Unset rows read "Not set" with the server `provenance`
   (`definition_added_later` is never relabelled "not supplied before
-  dispatch"). An empty list reads "This org has no task attributes."
+  dispatch"). `timing_unknown` has no badge and leaves the saved value visible.
+  An empty list reads "This org has no task attributes."
 - **Authority is server-reported only** (`model.ts`). The task-level and
   per-field `editability` decide every control; refusal copy is keyed only by
   `refusal_reason.code` and is the same on the card, at editor entry and after
@@ -630,7 +631,9 @@ history; the separate history endpoint is not used.
 - **History.** Per-field append-only events (When, Who, Attribute, Old, New,
   Rubric version, optional Note), the admission ("Before first dispatch")
   table and Original/Current pairs. Who uses `identity(actor_id, kind)` with
-  the kind and the "(Founder)" suffix taken only from `actor_kind`.
+  the kind and the "(Founder)" suffix taken only from `actor_kind`. For
+  `timing_unknown`, the en/zh-CN catalog explains that the value's timing before
+  dispatch cannot be confirmed, including unavailable-history states.
 
 ### Sequential run list pages (D34)
 
