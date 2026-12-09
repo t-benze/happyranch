@@ -95,7 +95,10 @@ PR1880's manager-branch barrier and terminal readers remain in force.
 Old chains without the runtime `attributes_actor_id` marker and without explicit
 maps remain unsupported with no invented admission. Explicit saved maps without
 trusted provenance refuse. Generic/internal insertion and workflow-engine
-sequential nodes do not opt into this producer contract.
+sequential nodes do not use this manager-supplied-map contract. Supported system
+producers, including sequential carriers/visits, instead record empty system
+admission in their creation transaction; see the
+[custom task attributes spec](../../specs/2026-11-25-custom-task-attributes.md).
 
 ## Manager model and effort handoffs (THR-356)
 
