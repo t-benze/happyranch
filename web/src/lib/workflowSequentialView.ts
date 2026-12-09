@@ -121,10 +121,18 @@ export function parseSetupDefinition(text: string): SetupDefView | null {
       output: { slot: str(n.output_contract.slot), type: str(n.output_contract.type) }, checks: [], outcomes });
   }
   if (!roles.length || !nodes.length || nodes.some(n => !roles.some(r => r.name === n.role))) return null;
+  // Per-step revision limits: the definition-level map when present, else each node's own `limits.revisions`.
+  const stepRevisions: Record<string, number> = {};
+  for (const n of raw.nodes as Record<string, unknown>[]) {
+    const r = isObj(n.limits) ? n.limits.revisions : undefined;
+    if (typeof r === 'number' && Number.isSafeInteger(r) && r >= 0 && r <= 63) stepRevisions[n.id as string] = r;
+  }
+  const nodeRevisions = limits.node_revisions !== undefined ? limits.node_revisions as Record<string, number>
+    : Object.keys(stepRevisions).length ? stepRevisions : undefined;
   return { identity: raw.identity, version: raw.version as number, description: str(raw.description), entry: str(raw.entry_node),
     roles, nodes, limits: { max_visits: limits.max_visits as number, max_events: limits.max_events as number,
       max_recoveries: limits.max_recoveries as number,
-      ...(limits.node_revisions !== undefined ? { node_revisions: limits.node_revisions as Record<string, number> } : {}) },
+      ...(nodeRevisions !== undefined ? { node_revisions: nodeRevisions } : {}) },
     inputs: Array.isArray(raw.required_inputs) ? raw.required_inputs.filter(isObj).map(i => ({ name: str(i.name), contract: str(i.contract), required: i.required !== false })) : [],
     terminals: isObj(raw.terminal_conditions) ? Object.entries(raw.terminal_conditions).map(([name, c]) => ({ name, output: isObj(c) ? str(c.output) : '', requires: [] })) : [] };
 }

@@ -27,20 +27,24 @@ definition keeps the derived process/exhaustion/assessments with a warning whose
 Refresh refetches the definition, and any other definition error explains that the
 original admitted definition is unavailable. No run control is mounted.
 
-U8b adds `features/workflows/SequentialSetup` (Setup tab): it edits only the current
-repo-free default agents through the U7b `useSequentialSettingsActions` /
-`useSequentialSettingsFence` provider custody, keeps drafts and lookup outcomes in a
-per-QueryClient per-org memory (never persisted). R2 unit (a) adds separate
+`features/workflows/SequentialSetup` (Setup tab) manages fresh-run admission
+through `useSequentialSettingsActions` / `useSequentialSettingsFence` provider
+custody. Admission receipts and lookup outcomes stay in per-QueryClient memory
+per org and workflow (never persisted). Setup offers a
+Coding | Draft → Review choice (`?workflow=draft-review`, absent = Coding) and picks the
+latest version of that workflow; the provider keeps one send fence per org, so the other
+workflow shows a lock notice with an Open button, and a result is filed under the sent
+command's identity. R2 unit (a) adds separate
 Founder-authenticated Allow new runs / Disable new runs controls for fresh admission.
-Save never starts work and preserves current admission (first Save initializes Disabled);
+Limits are read-only on Setup; optional cap Save is API-only, starts no work
+and preserves current admission (first Save initializes Disabled);
 Disable affects only fresh admission and preserves already-admitted runs' immutable pins.
-No repository or run control is mounted; public Start@2 and Draft→Review remain
-unavailable. See the
+No repository, start or run control is mounted. See the
 [R2 setup/admission contract](../docs/agent-guides/contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
 The shared sequential read treats the settings read's 404
-`sequential_settings_not_found` as "nothing saved yet" (no org fence); the original-save
-lookup runs under the same org admission generation/abort/refusal policy, and the Setup
-editor never rehydrates from a read older than its own committed generation, nor adopts
+`sequential_settings_not_found` as "nothing saved yet" (no org fence); original-operation
+lookup runs under the same org admission generation/abort/refusal policy, and Setup
+never adopts a read older than its own committed generation, nor adopts
 a conflict read below the known committed generation. For `generation_stale` the
 read must be strictly newer than the refused basis; for `operation_conflict` it
 may equal that basis (both also respect the committed floor). The former
