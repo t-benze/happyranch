@@ -3909,7 +3909,13 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
         from runtime.orchestrator.task_pause import TaskInvocation, release_live, settle_live
         from runtime.platform.session_backend import CapabilityReport, LaunchSpec, PendingHandle
         observations = HostCleanupObservationTests()
-        with observations.native() as native, tempfile.TemporaryDirectory() as scratch:
+        with observations.native() as native, tempfile.TemporaryDirectory() as scratch, ExitStack() as layout:
+            if document_history:
+                # The real new-layout allowance bounds a shared journal read.
+                # Retained classic orgs still need the original refusal keeper.
+                from scripts.workflow_pending_layout_cases import _classic_fixture
+                layout.enter_context(patch('scripts.test_agent_retirement.initialize_fresh_org_database',
+                    _classic_fixture))
             async with fixture(Path(scratch)/'org') as (org, _):
                 org.orchestrator._main_loop = asyncio.get_running_loop()
                 org.db.insert_task(TaskRecord(id='TASK-terminal', assigned_agent='manager', team='retiring',
@@ -4752,20 +4758,48 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         read_journal = task_pause_journal.read_journal
                         acquisitions: dict = {}
                         charged_acquisitions: dict = {}
+                        from runtime.workflows import _read_exhaustion
+                        journal_charge = _read_exhaustion.journal_charge
+                        reserve = _ReadBudget.reserve
+                        charging: dict = {}
+                        refusing: set = set()
+                        @contextmanager
+                        def observed_charge(budget: Any) -> Any:
+                            key = id(budget)
+                            before = charged_acquisitions.get(key, 0)
+                            charging[key] = charging.get(key, 0) + 1
+                            try:
+                                with journal_charge(budget) as result:
+                                    yield result
+                            finally:
+                                charging[key] -= 1
+                                if not charging[key] and charged_acquisitions.get(key, 0) > before:
+                                    acquisitions[key] = acquisitions.get(key, 0) + 1
+                        def observed_reserve(budget: Any, size: int) -> Any:
+                            key = id(budget)
+                            try:
+                                result = reserve(budget, size)
+                            except Exception as exc:
+                                cause = exc.__cause__
+                                if not isinstance(cause, _read_exhaustion.ReadExhaustion) or cause.dimension != 'bytes':
+                                    raise
+                                refusing.add(key)
+                                if charging.get(key):
+                                    charged_acquisitions[key] = charged_acquisitions.get(key, 0) + size
+                                raise
+                            else:
+                                if charging.get(key):
+                                    charged_acquisitions[key] = charged_acquisitions.get(key, 0) + size
+                                return result
+                        stack.enter_context(patch.object(_read_exhaustion, 'journal_charge', side_effect=observed_charge))
+                        stack.enter_context(patch.object(_ReadBudget, 'reserve', observed_reserve))
                         def observed_journal(conn: Any, root_id: str, budget: Any = None) -> Any:
                             scope = task_pause_journal._scope(conn, budget)
                             self.assertIsNotNone(scope)
                             meter = scope.meter
                             if meter not in budgets:
                                 budgets.append(meter)
-                            before = getattr(meter, '_journal_bytes', 0)
-                            try:
-                                return read_journal(conn, root_id, budget)
-                            finally:
-                                delta = getattr(meter, '_journal_bytes', 0) - before
-                                charged_acquisitions[id(meter)] = charged_acquisitions.get(id(meter), 0) + delta
-                                if delta:
-                                    acquisitions[id(meter)] = acquisitions.get(id(meter), 0) + 1
+                            return read_journal(conn, root_id, budget)
                         def meter(*args: Any, **kwargs: Any) -> Any:
                             result = _ReadBudget(*args, **kwargs)
                             budgets.append(result)
@@ -4792,7 +4826,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
                         observed['meters'] = [dict(bytes=b.consumed, rows=b.accepted_rows, work=b.traversed,
                             sql_steps=b.sql_steps, journal_bytes=getattr(b, '_journal_bytes', 0),
                             native_absence_journal_reads=acquisitions.get(id(b), 0),
-                            native_absence_journal_charge=charged_acquisitions.get(id(b), 0)) for b in budgets]
+                            native_absence_journal_charge=charged_acquisitions.get(id(b), 0)) for b in budgets if id(b) in refusing]
                         self.assertEqual(snapshot(), observed['before'], route + ' independent refusal must roll back everything')
                     elif phase == 'settled':
                         settled = snapshot()
