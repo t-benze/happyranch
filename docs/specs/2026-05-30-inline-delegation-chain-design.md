@@ -313,3 +313,19 @@ remains a HARD REJECT; only explicit APPROVE releases downstream, including
 historical omitted-expectation chains and fanout carriers. B1 retains the old
 global omitted YAML/dataclass default pending B2. No chain/snapshot history is
 rewritten. See maintained runtime/configuration and orchestrator contracts.
+
+
+PR2 chain joins (D14): `ChainState.current_child_id` is an optional native
+JSON member, omitted when absent. Child creation and this pointer commit in
+one transaction, including fan-out carrier chains and auto-advance; existing
+CAS predicates compare the actual stored text. Every ordinary task insertion
+under an active chain maintains main's newest ordinary child (created_at,
+then rowid), and the explicit chain setter reconciles it too. Sequential
+carriers do not replace that pointer. Pause/resume, cancellation, lineage and
+verdict behavior remain unchanged. On the eligible pending layout a reader
+proves the pointer by primary key, parent and non-carrier identity on every
+use; damaged IDs refuse `initiator_dependency_missing`, without fallback.
+Pre-version chains lacking the key retain main's historical query and its
+history cost until rewritten or completed. Every classic-layout chain uses
+that query. The previous version ignores the new key and drops it on its
+next chain write; a subsequent new reader therefore uses the legacy fallback.

@@ -24,6 +24,17 @@ and the existing CLI error display. No exception text, exception class name or
 authority code is emitted. This diagnostic changes no catch, rollback, control
 publication or containment permission. Code-only clients remain compatible.
 
+Keep a cancel reason to 512 characters or fewer; a longer one can be refused,
+then send a shorter one in a new source session or use Founder cancellation.
+The parser still accepts up to 16,384 characters. Longer reasons work when the
+existing native read ledger has room; exhaustion refuses the whole cancel with
+`call_budget_exhausted`, changes nothing and preserves every proof. The native
+32,768-step / 16 MiB ledger is cumulative over the original start batch and
+this run's earlier result-owned controls, reasons and supplements. This is an
+existing limit, not a new parser restriction. The eligible per-run allowance
+leaves covered-cancel room against run-owned growth. The shared journal, clock,
+invalid history and authority can still refuse a cancel whole.
+
 On positively recognized owner-indexed F+Coding schema2/ownership2 storage,
 pure engine-2 cancellation and its original-owner tail use the same targeted
 selection as J. Other layouts and retained owners keep the complete reader.
@@ -108,6 +119,70 @@ A/B/C row, byte, traversal and SQL allowances, cumulative retained L allowance,
 five-second deadline and ten-second all-org startup envelope. Selected catalog
 and fresh-creation readers keep their separately documented original contracts.
 No old operational grammar is reconstructed or accepted as empty.
+
+The pending storage layout is a second exact layout under the unchanged marker `2`.
+Fresh creation includes the key-only `workflow_seq_pending` table, two inbox /
+consumption triggers, unfinished-run indexes, run-leading evidence/output/outbox/
+inbox indexes and a retained-kind ownership index. `SequentialLayout.pending`
+reports successful recognition of the complete new shape; any partial, extra or
+altered workflow object refuses. Existing tables and row meanings are unchanged.
+All installed readers recognize the old and new shapes without installing either.
+The pending primary key is `(initiator_task_id, notification_id)`, WITHOUT ROWID,
+with a composite inbox FK. Plain inbox INSERT adds a key; plain consumption INSERT
+deletes exactly one key and aborts if it is missing. Rollback includes both tables.
+Complete validation requires pending = inbox minus consumption in both directions;
+retained readers without a complete enrolled inventory check the key differences
+directly. The immutable inbox, delivery, consumption and receipt rows retain custody.
+Cutover and downgrade blockers count that immutable history; derived pending keys
+add no second obligation or blocker.
+No workflow index is added to native `tasks` by generic startup. Existing UNIQUE/
+primary keys supply engine-1 lookup and list keysets; live-child lookup can be driven
+from the bounded join ids.
+
+PR2's per-run core selects the new reading only on the exact pending layout
+after two indexed operational questions exclude engine-1 runs and retained or
+unsupported work. Admission and dispatch share that choice only within the
+original transaction; the next transaction asks again. A refusal never selects
+another reader. Explicit run-owned
+writes replay the addressed run in full, validate its original 1–8-command batch
+separately, and read every original batch command's pinned definition, settings and receipt. Native metadata
+discrimination keeps its original checks and limits over that run and batch.
+Controls replay the addressed run once at the end of their transaction; any
+refusal rolls back the whole control. Before overwriting running progress,
+active unbound visit state/selection or a replacement visit counter, narrow
+checks preserve the damaged-column refusal that final replay would otherwise
+lose. Immutable history remains visible to that final replay.
+Each own inbox row has point consumption/pending equivalence checks; source
+delivery, consumption and receipt history is outside run replay. Other runs'
+events and old settings generations no longer veto that run's write. Complete
+org/task/mixed readers and settings SAVE/registration retain their existing
+validators. Eligible source delivery validates its complete page of at most 32
+notifications; consumption and receipt replay validate the complete delivered
+page and consumed set by exact keys, across runs. They have no cancellation
+reservation. Pending keys are checked against inbox and consumption before
+delivery; disagreement emits a source-specific workflow_pending_integrity log
+event and refuses that delivery. Source-outer publication validates only the
+current original result batch. Eligible source questions now use unfinished
+members, addressed members and the bounded pending/delivered notification page. Eligible SQL-meter scopes share native journal data by root and exact
+stored text on one connection and open transaction. Closure, ancestry, current
+native identity, receipts and owner checks still execute at each reference.
+The native control-row SQL writer invalidates all positive and negative copies
+before journal Save, control creation/update or release-marker update; the next
+reference acquires, decodes and charges again. Native editable rows receive a
+private copy. Scopes without an elected eligible meter retain independent reads;
+complete/retained readers keep their original accounting. Shared acquisition
+preserves type/length gates for every native control cell. A large journal can
+still refuse a cancel whole, with proofs and all rows preserved; only original
+clean closure can make that retry fit, and unknown entries may prevent it forever.
+Flat source questions and the per-run history allowance are delivered on the
+eligible pending layout. Cap removal remains PR3. No budget or reservation
+constant changes; run-owned writers retain the org-wide reservation until PR3.
+The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
+checks without writing by default. Apply creates only the literal suffix and
+backfills its keys in one transaction, proving both key differences empty and
+all foreign keys valid before exact target recognition and commit. Existing
+rows, engine-1 and retained behavior remain unchanged; a rerun verifies without
+writes. No automatic upgrade or live migration is authorized.
 
 Generic install-time physical integrity primitives and daily I1b advisory checks
 remain with their current owners; inline physical checks stay removed under
@@ -992,13 +1067,14 @@ The 64-visit cost comparison remains unverified. Closed-launch-failure native
 absence checks attribute their existing journal reservations to
 `root_journal_exhausted` with the integer charged bytes. The remaining refusal
 surfaces now carry the same categorical diagnostics. Targeted family cancellation
-is described below; run-owned replay remains source-wide until PR2.
+is described below; eligible run-owned replay now uses the per-run core above.
 Consumption still requires actual SID delivery; held/returned wakes and original
 receipt/result replay remain unchanged. The native start callback now stays on
 scoped validation through its initiator tail. Earlier phase timings do not
 certify full callback latency. THR-404 group 4 scopes direct controls, native
 cancel fence, positive-closure finish and never-launched close to their actual
-run/source, including all sibling members, historical proofs and settings chains.
+run/source. Complete readers retain sibling members and settings chains;
+eligible run-owned writers retain their own proofs, original batch and pins.
 Exact original control replay now authenticates affected history before returning
 its original receipt; actor/result/key/body and CAS/Held-event checks remain.
 Replacement controls retain all-unfinished H; cancellation and inert receipt
@@ -2262,7 +2338,7 @@ For a genuinely bound visit, the existing completion file's summary is a STRING
 containing canonical `workflow-sequential-callback@1`, exactly `format`, `outcome`,
 `content_base64`, `findings` and `capability_claims`. Sorted compact UTF8 JSON,
 strict padded standard base64, no duplicate/extra keys, floats or trailing newline.
-Findings are at most32 own nonblank UTF8 strings; at most8 distinct declared-order
+Findings are at most 32 own nonblank UTF8 strings; at most8 distinct declared-order
 check/digest claims are unsigned references. No agent identity/recipient/OutputRef
 or operation key is admitted inside the carrier. Metadata with empty base64 is
 at most16384 bytes; summary at most1414488 bytes; other native metadata in
@@ -3013,8 +3089,9 @@ ceiling is absent only on the pure engine-2 path; all finite meters remain.
 This gives up the whole-family integrity check on unrelated rows and the single
 five-second deadline for a family request. Unrelated damage is no longer found
 by that cancel, and a multi-run request can hold the writer longer than five
-seconds. Each run's fence still replays its source's history until PR2; fence
-cost is not flat. The unfinished-run cap, native journal bounds and compatibility
+seconds. Eligible run fences now replay the addressed run and its own batch;
+source-session page/receipt writers and current-result publication are bounded.
+Eligible source questions use indexed membership/page custody; journal data is acquired once per stored version per call. The unfinished-run cap, native journal bounds and compatibility
 readers remain unchanged. Member-only capture uses the same selected-task owner
 lookup for exactly its carrier and visits, excluding the source, siblings and
 ordinary descendants from its captured native set.
@@ -3623,6 +3700,147 @@ structured decisions and legacy JSON in `output_summary` when `decision_json`
 is absent; owned live work or unavailable evidence
 prevents early parent release. Ordinary final-done status lag remains THR-211.
 
+
+PR2 pending shape includes `workflow_seq_live_children`, the partial native
+`tasks(parent_task_id,created_at)` index excluding all four terminal states.
+Fresh initialization and the explicit offline pending migration alone create
+it. Existing org startup never adds it. Exact complete, selected and retained
+layout readers include its DDL; missing/changed/extra shapes refuse. Native
+canonical reference projections include its required columns without changing
+org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
+classic generic reopen; migration equality, byte preservation and rollback
+keepers cover this same complete target. There is no supported intermediate
+pending shape that omits this index.
+
+
+PR2 flat source questions (D14–D17) apply only after exact pending-layout
+recognition and the unchanged engine-1/retained discriminator. Source identity
+uses fixed native columns. Unfinished runs use fixed-column headers and
+membership by key, without replaying events or acquiring Start/snapshot payloads; any explicitly named control/wait run is matched by key,
+including finished members, with the existing answer. Pending keys and the
+current immutable delivered page retain their order, 32-row page size and
+cursor. Each page notification is checked against its inbox and consumption
+rows and memberships; damage refuses, never means no outstanding work. The
+current-result receipt retains its exact page/consumed-set proof.
+
+Clause(c), explicitly changed text: consumed finished source runs are no longer
+replayed or listed by readiness, prompt, done/control/wait. They belong to the
+audit. The prompt still names every run whose notification it delivers, even
+if that run has finished; it lists unfinished runs too. Historical source
+session receipts outside the addressed page/result are no longer a source
+question's veto (clause(b)); current-page/current-result custody remains strict.
+Classic, engine-1 and retained paths keep complete source validation.
+
+`workflow_seq_source_session_results` on native
+`task_results(task_id,agent,session_id)` preserves the exact current-session
+result predicate at flat cost. Like the live-child index it is created only
+by fresh pending-layout initialization or the explicit offline migration,
+with no generic startup installation, column/key change or intermediate
+shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+terminal-source outer fence uses unfinished runs and live native carriers,
+and the native cancellation source-status proof projects only its used cell.
+The pending-only `workflow_seq_runs_last_event(last_event_id)` index also bounds
+SQLite's deferred run-to-event lookup when an event is inserted. The
+`workflow_seq_visits_predecessor(predecessor_event_id)` index bounds its visit-to-event
+lookup under the admission writer's deferred-foreign-key mode. Both change no
+foreign-key, row, or history check and follow the same offline installation rule.
+The pending-only `workflow_seq_headroom_runs(engine_version)` partial index
+for Running and Held rows supports the headroom reader's actual rowid keyset
+order, including the empty terminal page after the last unfinished run. Finished
+history is excluded by the index; the existing org-wide reservation and every
+selected-row validation remain unchanged. It follows the same installation rule.
+Task-leading indexes on controls, outbox, evidence, outputs and consumption
+receipts also bound SQLite's implicit reverse foreign-key checks when admission
+inserts a native task with deferred foreign keys. They preserve every foreign
+key and row check and use the same fresh-only or explicitly authorized offline
+installation; existing orgs never receive these indexes automatically.
+Native decision claims still compare all existing claim fields; legacy @1
+fingerprint/ownership checks retain the brief/note values they actually use.
+
+D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
+done, control/wait observation or original source-outer publication. The run's
+own next write still replays it and refuses; the control writer replays once
+before commit and rolls the entire transaction back on refusal. Source identity,
+wait set, membership and page custody still refuse damage. The prompt names each unfinished run as one small row; cost is linear
+in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
+PR3 audit. Delivery/consumption/receipt already validate exact page keys;
+source-outer publication now validates only its original proof and membership.
+
+
+### PR2 per-run history allowance
+
+`history_allowance_exhausted` means the next step would leave too little room
+to hold and cancel this run safely. The run keeps its original result. The
+initiator can leave it Held, cancel with a reason of 512 characters or fewer,
+or try shorter retry/rebrief text. A longer cancel reason may be refused whole;
+all proofs survive, and a shorter reason can be sent in a new session.
+
+Only new-layout engine-2 run-owned growth checks its authenticated cancellation
+read set against a fresh finite meter. Start checks each run separately and
+refuses a failing batch whole. Acceptance tries the exact proposed transition
+under a savepoint; only `history_allowance_exhausted` rolls it back and writes
+one Held event and source wake instead. Abandoned outputs, counters, tasks,
+outbox rows and journal copies do not survive. Other refusals keep their
+existing rollback and cause. Held retry/rebrief/reassign refuse whole with
+that cause and may succeed with shorter text; the run is not finished.
+
+Running growth checks the already-staged own read charge plus still-pending
+native callback/original-proof growth, one hold and one covered cancel, against
+a fresh capacity. A hold with settled originals has no pending proof charge and
+leaves cancel room. Bytes already read are not reserved again. The per-run check
+decides before the unchanged raw org reservation where both would refuse.
+Proof ingress and cancel never check the allowance. Source delivery,
+consumption and receipts are outside it. Shared root-journal charges are excluded
+from all four own-history counters, with their existing refusal behavior kept.
+The org-wide cancellation sum is unchanged and remains PR3 work.
+
+The unchanged cancel room is 16 MiB + 128 identity copies, 4097 work (including
+the reservation step), 32 rows and 65536 SQL steps. Separate hold room is
+52 × 48 KiB event + 64 × 16 KiB inbox + 48 × 16 KiB closure + 64 KiB containers
++ 128 identity copies; 4096 work, 32 rows, 65536 SQL steps. It is never added
+to the org-wide sum. The event term covers three acquisition/materialization
+copies, two 24-copy decode passes (replay and wake derivation), and one canonical
+reconstruction copy. The narrower native 16 MiB/32768-work ledger also leaves
+room for a 128-character key and 512-character cancel reason, measured by the
+unchanged discriminator, plus only still-future native rows. Each new row adds
+its acquisition and metadata steps and page traversal; an already-arrived
+callback is not reserved again. Six JSON bytes per reason character cover
+escaped storage. All existing constants, parser and run limits stay unchanged.
+
+Pending proof room is derived before a growth write leaves a queued or running
+visit outstanding. The pinned 1 MiB document maximum bounds every generic output
+contract: base64 plus 16 KiB metadata is at most 1,414,488 carrier bytes, charged
+eight times by the callback reader. Terminal proof uses 77 copies of its 16 KiB
+maximum (three selected-row copies, two acquisition/24-copy decode passes, and
+one 24-copy native-metadata decode); outer uses 52 (3 + 1 + 24 + 24). Fixed
+receipt/scalar overhead adds 16 KiB, row/containers 64 KiB, and native identity
+checks 128 copies, including a future unbound SID at its original 16 KiB maximum.
+Once terminal is present, only its newly enabled 25-copy closed-visit pass and
+the missing outer proof remain. With both originals present, or a pristine Held
+visit that will not launch, pending proof room is zero. Fixed-shape ingress adds
+4096 work, 16 row acquisitions and 65536 SQL steps per outstanding visit; the
+document is not parsed and a generic callback has no decision metadata. None of
+these arithmetic terms changes a meter, the hold/cancel room or org H. The check
+uses this run's authenticated read set and never pre-reads a future callback.
+
+On the new layout, selected-layout validation builds its code-owned in-memory
+reference under a separate ordinary finite meter with the caller's deadline.
+Actual org schema, exact comparison and native contract remain caller-charged;
+comparison runs every call, with no cache. This provides about 5 MB more usable
+caller room. Old-layout selected validation keeps its original charging exactly.
+
+
+PR2 checks a queued visit's own allowance before rendering, choosing a SID or
+creating TaskInvocation. Arithmetic exhaustion writes one Held event with
+`history_allowance_exhausted`, closure `{kind: pristine, result_id: null}` and
+its initiator notification in the same transaction. It authenticates unbound
+native task state, no callback/failure disposition and no journal entry for the
+visit along its native ancestry; no preparation or refusal receipt is invented.
+A prepared or commit-entered original remains outstanding under its existing
+owner. The three-genuine-receipt rendering hold is unchanged. Saved pristine
+holds replay through the same native-absence check and can cancel immediately.
+API/OpenAPI GenericHoldView, CLI's machine cause, Web type and bilingual banner
+all carry the same cause.
 ## Current engine-2 visit job ownership
 
 `sequential_jobs.py` owns current @2 job admission pins, native wait receipts,

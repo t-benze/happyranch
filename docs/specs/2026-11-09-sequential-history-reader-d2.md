@@ -356,3 +356,64 @@ replay remain unchanged. The mixed terminal-source fence still uses group 7b;
 historical @1 source settlement, all-run discovery, full views and STOP-1 global
 certifications retain their existing paths. No lock/order, budget, transaction,
 authority, audit or modeled lifecycle transition changes follow.
+
+## PR2 current control and source scope
+
+The delivered pending-layout path supersedes the original Group A whole-source
+replay described above: source questions and original publication authenticate
+fixed run headers, keyed memberships and their exact page/result custody.
+Damaged unfinished sibling events belong to that sibling's own next write and
+the PR3 audit. Direct controls replay the addressed run once before COMMIT;
+refusal rolls back the whole transaction. Narrow pre-overwrite checks retain
+progress, unbound visit state/selection and replacement counter validation.
+
+Keep a cancel reason to 512 characters or fewer; a longer one can be refused,
+then send a shorter one in a new session or use Founder cancellation. The parser
+still accepts 16,384 characters. A fitting longer reason works as before; a
+native-ledger exhaustion returns `call_budget_exhausted` with the database and
+proofs unchanged. This is an existing native limit. Its 32,768-step / 16 MiB
+ledger is cumulative over the start batch and this run's earlier controls,
+reasons and supplements. A short reason alone does not guarantee room after
+that history has grown on the compatibility path. Eligible pending-layout
+growth now leaves covered-cancel room in both the main and native ledgers.
+`history_allowance_exhausted` means the next step would leave too little room
+to hold and cancel the run. The run keeps its result; the initiator can leave
+it Held, cancel with a reason of 512 characters or fewer, or try shorter retry
+or rebrief text. Other refusal causes keep their existing behavior.
+The pristine queue hold is delivered; all existing meter/reservation
+constants and the run limit stay unchanged.
+
+
+PR2 allowance uses the same cancellation selection as every run writer and
+cancel, excluding attributed shared-journal bytes, work, rows and SQL. Running
+reserves hold plus cancel, Held reserves cancel. Start refuses the batch whole;
+Held controls refuse without append and shorter text may fit. Acceptance uses
+a savepoint for its exact candidate, discards candidate state and journal copies,
+and writes Held plus wake only on allowance arithmetic. Proof ingress, cancel,
+source delivery and consumption are never allowance-gated. The unchanged native
+discriminator's cumulative ledger reserves the covered cancel command and only
+future callback/control rows. Code-owned selected-layout reference acquisition
+uses a separate finite ledger on the same deadline for new layouts only; actual
+schema, comparison and native ABI checks retain the caller's meter and old-layout
+charging is byte-identical. No schema comparison is cached.
+
+
+PR2 checks a queued visit's own allowance before rendering, choosing a SID or
+creating TaskInvocation. Arithmetic exhaustion writes one Held event with
+`history_allowance_exhausted`, closure `{kind: pristine, result_id: null}` and
+its initiator notification in the same transaction. It authenticates unbound
+native task state, no callback/failure disposition and no journal entry for the
+visit along its native ancestry; no preparation or refusal receipt is invented.
+A prepared or commit-entered original remains outstanding under its existing
+owner. The three-genuine-receipt rendering hold is unchanged. Saved pristine
+holds replay through the same native-absence check and can cancel immediately.
+API/OpenAPI GenericHoldView, CLI's machine cause, Web type and bilingual banner
+all carry the same cause.
+
+The pending-only last-event and visit-predecessor indexes bound SQLite's implicit
+reverse foreign-key lookups during event insertion in both ordinary and deferred
+foreign-key modes; the FKs and all row validation stay unchanged.
+Task-leading indexes on controls, outbox, evidence, outputs and consumption
+receipts likewise bound native task INSERTs under admission's deferred FKs.
+These indexes belong to the complete fresh/offline pending layout only; existing
+orgs retain their exact installed shape until a separately authorized migration.

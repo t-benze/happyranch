@@ -3367,6 +3367,57 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(seen), 5 if location in ("nested", "both") else 6)
                 self.assertEqual(seen[-1], {})
 
+    async def test_current_chain_child_native_writers(self):
+        from runtime.infrastructure.db.tasks import RetryClaim, Committed
+        from runtime.orchestrator.chain import ChainState
+        db = self.org.db
+        for fanout in (False, True):
+            with self.subTest(fanout=fanout):
+                decision = {"action": "delegate", "agent": "worker", "prompt": "First",
+                    "then": [{"agent": "sibling", "prompt": "Second"}]}
+                if fanout:
+                    decision = {"action": "fanout", "width_cap_ack": 2, "children": [
+                        {"agent": "worker", "prompt": "First", "then": decision["then"]},
+                        {"agent": "sibling", "prompt": "Independent"}]}
+                outer = self.consume(decision)
+                owner = db.get_children(outer)[0] if fanout else outer
+                first = db.get_children(owner)[0]
+                raw = db.get_task(owner).active_chain
+                self.assertEqual(json.loads(raw).get("current_child_id"), first)
+                self.assertEqual(ChainState.deserialize(raw).serialize(), raw)
+                self.queue()
+                self.finish(first)
+                last = db.get_children(owner)[-1]
+                self.assertNotEqual(first, last)
+                self.assertEqual(json.loads(db.get_task(owner).active_chain).get("current_child_id"), last)
+                self.queue()
+                self.finish(last)
+                self.assertIsNone(db.get_task(owner).active_chain)
+        owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First",
+            "then": [{"agent": "sibling", "prompt": "Second"}]})
+        first = db.get_children(owner)[0]
+        raw = db.get_task(owner).active_chain
+        legacy = json.loads(raw)
+        legacy.pop("current_child_id")
+        # A setter on an active chain, and a plain delegate on an event wake,
+        # must keep main's newest ordinary dependency, in the same writer.
+        db.update_task_active_chain(owner, json.dumps(legacy))
+        self.assertEqual(json.loads(db.get_task(owner).active_chain).get("current_child_id"), first)
+        db.update_task(first, status=TaskStatus.COMPLETED)
+        child = TaskRecord(id="TASK-event-wake-child", assigned_agent="sibling", team="retiring",
+            parent_task_id=owner, task_type="subtask", brief="Event-wake ordinary delegate")
+        db.update_task(owner, block_kind=None)
+        outcome = db.try_delegate(owner, child, parent_note="event wake",
+            expected_claim=RetryClaim.from_task(db.get_task(owner)))
+        self.assertIsInstance(outcome, Committed)
+        self.assertEqual(json.loads(db.get_task(owner).active_chain).get("current_child_id"), child.id)
+        db.update_task(child.id, parent_task_id="other-parent")
+        self.assertEqual(db.get_task(child.id).parent_task_id, owner)
+        # The generic insertion primitive covers native retries/recovery too.
+        later = child.model_copy(update={"id": "TASK-recovery-child", "created_at": datetime.now(timezone.utc)})
+        db.insert_task(later)
+        self.assertEqual(json.loads(db.get_task(owner).active_chain).get("current_child_id"), later.id)
+
     async def test_d11_saved_legs_revalidate_current_version(self):
         d = await self.create()
         owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [

@@ -133,7 +133,6 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     from runtime.workflows.sequential_cancel_owners import CancelOwners
     from runtime.workflows.sequential_cancel_selection import planning_scope
     from runtime.workflows.sequential_control import native_cancel_fence_uncommitted, validate_control_write
-    from runtime.workflows.sequential_definition import compile_generic_definition
 
     selected, runs, history = selection.tasks, selection.runs, selection.history
     live = {key: row for key, row in selected.items() if row['status'] not in _TERMINAL}
@@ -145,13 +144,15 @@ def _cancel_targeted(org: Any, conn: sqlite3.Connection, selection: Any, *, task
     _check(cascade or kinds[task_id] not in ('seq_source_waiting', 'seq_carrier') or set(live) == {task_id})
     fresh, controls = [], []
     with _sql_budget(conn, budget), planning_scope(conn, budget):
+        from runtime.infrastructure.task_pause_journal import enable_journal_sharing
+        selection.pin_acquisition.check(conn, budget)
+        enable_journal_sharing(conn)
         budget.reserve(24 * (len(actor.encode('utf8')) + len(rationale.encode('utf8'))) + 512)
         for run_id in sorted(runs):
             run = runs[run_id]
-            pins = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))
+            pins = selection.pin_acquisition.acquire(run['definition_id'])
             _check(len(pins) == 1)
-            budget.reserve(24 * len(pins[0]['definition_bytes']) + 512)
-            compiled = compile_generic_definition(pins[0]['definition_bytes'], source_digest=pins[0]['source_digest'])
+            compiled = selection.pin_acquisition.compile(pins[0], multiplier=24)
             pending = False
             if run['active_visit_id'] is not None:
                 visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))
@@ -387,22 +388,38 @@ def fence_terminal_source(org: Any, task_id: str, *, settlement: bool = False) -
     with observe_refusals(org.db, 'terminal_source_fence', source_task_id=task_id):
         from runtime.infrastructure.workflow_task_ownership import selected_owner
         from runtime.orchestrator.run_step import _RootWorktreeTransitions
-        with org.db.coherent_read_view() as conn:
-            task = org.db.get_task(task_id)
-            if task is None or task.status not in ('failed', 'cancelled', 'superseded'):
+        budget = _ReadBudget()
+        with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
+            from runtime.workflows.sequential_source_history import session_mode
+            from runtime.workflows.sequential_engine import _engine_rows
+            task = _engine_rows(conn, 'tasks', budget, 'id=?', (task_id,),
+                columns=('id', 'status', 'assigned_agent'))
+            if not task or task[0]['status'] not in ('failed', 'cancelled', 'superseded'):
                 return False
-            if selected_owner(conn, task_id, org.slug)[0] != 'seq_source_wait_set':
+            _, narrow = session_mode(conn, budget)
+            if selected_owner(conn, task_id, org.slug, targeted=narrow)[0] != 'seq_source_wait_set':
                 return False
-            outstanding = conn.execute("SELECT 1 FROM workflow_seq_runs r JOIN tasks c ON c.id=r.carrier_task_id "
-                "WHERE r.source_task_id=? AND r.engine_version=2 AND ((r.state!='finished' AND r.progress IS NOT 'cancelling') "
-                "OR (r.terminal_outcome='cancelled' AND c.status='pending')) LIMIT 1", (task_id,)).fetchone()
+            if narrow:
+                outstanding = conn.execute("SELECT 1 FROM workflow_seq_runs r WHERE r.source_task_id=? "
+                    "AND r.state IN ('running','held') AND r.engine_version=2 AND r.progress IS NOT 'cancelling' LIMIT 1",
+                    (task_id,)).fetchone()
+                if outstanding is None:
+                    outstanding = conn.execute("SELECT 1 FROM tasks c INDEXED BY workflow_seq_live_children "
+                        "CROSS JOIN workflow_seq_runs r ON r.carrier_task_id=c.id "
+                        "WHERE c.parent_task_id=? AND c.status NOT IN ('completed','failed','cancelled','superseded') "
+                        "AND c.status='pending' AND r.engine_version=2 "
+                        "AND r.terminal_outcome='cancelled' LIMIT 1", (task_id,)).fetchone()
+            else:
+                outstanding = conn.execute("SELECT 1 FROM workflow_seq_runs r JOIN tasks c ON c.id=r.carrier_task_id "
+                    "WHERE r.source_task_id=? AND r.engine_version=2 AND ((r.state!='finished' AND r.progress IS NOT 'cancelling') "
+                    "OR (r.terminal_outcome='cancelled' AND c.status='pending')) LIMIT 1", (task_id,)).fetchone()
             if outstanding is None:
                 return True
         budget = _ReadBudget()
         from runtime.workflows.sequential_refusals import capture_admission
         capture = (capture_admission(org.workflow_authority) if settlement else
             org.workflow_authority.capture_admission())
-        result = _cancel_captured(org, task_id, cascade=True, actor=task.assigned_agent,
+        result = _cancel_captured(org, task_id, cascade=True, actor=task[0]['assigned_agent'],
             rationale='initiator_terminal', transitions=_RootWorktreeTransitions(), capture=capture, budget=budget, source_terminal=True, settlement=settlement)
     failed = False
     try:

@@ -96,6 +96,9 @@ def diagnostic(error: BaseException) -> RefusalDiagnostic | None:
             return RefusalDiagnostic(cause, current.journal_bytes)
         if current.__cause__ is not None:
             pending.append(current.__cause__)
+    from runtime.workflows.sequential_history_allowance import HistoryAllowanceExhausted
+    if isinstance(error, HistoryAllowanceExhausted):
+        return RefusalDiagnostic(RefusalCause.HISTORY_ALLOWANCE_EXHAUSTED)
     if isinstance(error, HistoryRefusal):
         if error.code in ('read_deadline_exhausted',):
             return RefusalDiagnostic(RefusalCause.CALL_DEADLINE_EXCEEDED)

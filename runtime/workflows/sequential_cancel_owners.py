@@ -86,11 +86,19 @@ class CancelOwners:
         roots = history.root_task_ids
         if store is not None:
             for root in roots:
-                for pause in _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (root,)):
-                    from runtime.workflows._read_exhaustion import journal_charge
-                    with journal_charge(budget):
-                        budget.reserve(24 * len(pause['admission_journal_json'].encode('utf8')) + 512)
-                    for entry in decode_journal(pause['admission_journal_json'])['entries']:
+                from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+                if sharing_journal(conn, budget):
+                    acquired = read_journal(conn, root, budget)
+                    decoded = [] if acquired is None else [acquired[1]]
+                else:
+                    decoded = []
+                    for pause in _engine_rows(conn, 'task_pause_controls', budget, 'root_task_id=?', (root,)):
+                        from runtime.workflows._read_exhaustion import journal_charge
+                        with journal_charge(budget):
+                            budget.reserve(24 * len(pause['admission_journal_json'].encode('utf8')) + 512)
+                        decoded.append(decode_journal(pause['admission_journal_json']))
+                for journal in decoded:
+                    for entry in journal['entries']:
                         budget.step()
                         if entry['task_id'] in tasks:
                             _check(entry['id'] not in journals and (targeted or len(journals) < 512))

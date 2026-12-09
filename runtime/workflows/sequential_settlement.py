@@ -122,15 +122,23 @@ def _require_no_obligation(conn: Any, task_id: str) -> None:
             budget.step()
             _require(current not in seen and len(seen) < 256, 'settlement_native_conflict')
             seen.add(current)
-            pause = conn.execute("SELECT CASE WHEN typeof(admission_journal_json)='text' AND "
-                "length(CAST(admission_journal_json AS BLOB))<=? THEN admission_journal_json END "
-                'FROM task_pause_controls WHERE root_task_id=?', (MAX_JOURNAL_BYTES, current)).fetchone()
-            if pause is not None:
-                _require(type(pause[0]) is str, 'settlement_native_conflict')
-                from runtime.workflows._read_exhaustion import journal_charge
-                with journal_charge(budget):
-                    budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
-                _require(not any(entry['task_id'] == task_id for entry in decode_journal(pause[0])['entries']),
+            from runtime.infrastructure.task_pause_journal import read_journal, sharing_journal
+            if sharing_journal(conn, budget):
+                acquired = read_journal(conn, current, budget)
+                journal = acquired[1] if acquired is not None else None
+            else:
+                pause = conn.execute("SELECT CASE WHEN typeof(admission_journal_json)='text' AND "
+                    "length(CAST(admission_journal_json AS BLOB))<=? THEN admission_journal_json END "
+                    'FROM task_pause_controls WHERE root_task_id=?', (MAX_JOURNAL_BYTES, current)).fetchone()
+                journal = None
+                if pause is not None:
+                    _require(type(pause[0]) is str, 'settlement_native_conflict')
+                    from runtime.workflows._read_exhaustion import journal_charge
+                    with journal_charge(budget):
+                        budget.reserve(24 * len(pause[0].encode('utf8')) + 512)
+                    journal = decode_journal(pause[0])
+            if journal is not None:
+                _require(not any(entry['task_id'] == task_id for entry in journal['entries']),
                     'settlement_native_unsettled')
             parent = conn.execute("SELECT CASE WHEN typeof(parent_task_id)='text' AND "
                 'length(CAST(parent_task_id AS BLOB))<=256 THEN parent_task_id END, '

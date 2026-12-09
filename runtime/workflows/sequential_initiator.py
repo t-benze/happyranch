@@ -21,7 +21,8 @@ TABLES = ('workflow_seq_source_wait_sets', 'workflow_seq_source_memberships',
     'workflow_seq_consumption_receipts', 'workflow_seq_consumed_notifications')
 
 
-def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str) -> dict | None:
+def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str, *,
+                         addressed_run_ids: tuple[str, ...] = ()) -> dict | None:
     """Read dependencies in the caller's snapshot, without installing storage.
 
     Selected qualification retains its existing budgets; indexed observations
@@ -35,25 +36,38 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str) -> dic
     if conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workflow_task_ownership'").fetchone() is None:
         return None
     org_slug = getattr(db, '_task_ownership_org', None)
-    owner = selected_owner(conn, task_id, org_slug)
-    if owner[0] != 'seq_source_wait_set':
-        return None
     budget = _ReadBudget()
-    validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
-        run_ids=frozenset(), source_ids=frozenset((task_id,)))
     with _sql_budget(conn, budget):
-        tasks = _rows(conn, 'tasks', budget, 'id=?', (task_id,))
+        from runtime.workflows.sequential_source_history import session_mode
+        from runtime.workflows.sequential_source_questions import source_rows, pending_runs, member_runs, SOURCE_COLUMNS
+        metadata, narrow = session_mode(conn, budget)
+        owner = selected_owner(conn, task_id, org_slug, targeted=narrow)
+        if owner[0] != 'seq_source_wait_set':
+            return None
+        if not narrow:
+            validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
+                run_ids=frozenset(), source_ids=frozenset((task_id,)))
+        tasks = source_rows(conn, task_id, budget) if narrow else _rows(conn, 'tasks', budget, 'id=?', (task_id,))
         _require(len(tasks) == 1, 'initiator_identity_conflict')
         task = tasks[0]
         _ordinary_dependencies(task, budget)
-        members = _rows(conn, 'workflow_seq_source_memberships', budget, 'wait_set_id=?', (owner[1],))
-        _require(bool(members), 'initiator_membership_missing')
-        runs = []
-        for member in members:
-            selected = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (member['run_id'],))
-            _require(len(selected) == 1 and selected[0]['source_task_id'] == task_id,
-                     'initiator_membership_conflict')
-            runs.extend(selected)
+        if narrow:
+            waits = _rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (owner[1],))
+            _require(len(waits) == 1 and waits[0]['source_task_id'] == task_id
+                and waits[0]['source_principal'] == task['assigned_agent']
+                and waits[0]['org_slug'] == org_slug, 'initiator_wait_set_conflict')
+            runs, pending = pending_runs(conn, task_id, task['current_session_id'], owner[1], budget, metadata)
+            addressed = member_runs(conn, task_id, owner[1], addressed_run_ids, budget)
+        else:
+            members = _rows(conn, 'workflow_seq_source_memberships', budget, 'wait_set_id=?', (owner[1],))
+            _require(bool(members), 'initiator_membership_missing')
+            runs = []
+            for member in members:
+                selected = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (member['run_id'],))
+                _require(len(selected) == 1 and selected[0]['source_task_id'] == task_id,
+                         'initiator_membership_conflict')
+                runs.extend(selected)
+            addressed = runs
         carriers = {run['carrier_task_id'] for run in runs}
         # Native joins retain only their current members. Historical settled
         # children and structural carriers are never a lifetime veto.
@@ -67,21 +81,42 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str) -> dic
                 and all(type(key) is str and 0 < len(key.encode('utf8')) <= 128
                     and '\x00' not in key for key in join_ids), 'initiator_dependency_bounds')
         elif task['active_chain'] is not None:
-            join_ids = [row[0] for row in conn.execute(
-                'SELECT id FROM tasks WHERE parent_task_id=? AND NOT EXISTS '
-                '(SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) '
-                'ORDER BY created_at DESC,rowid DESC LIMIT 1', (task_id,))]
+            from runtime.workflows.sequential_source_questions import chain_join_ids
+            join_ids = chain_join_ids(conn, task, budget, narrow=narrow)
         # Fetch bounded cells for cap+1 active rows only. Overflow is
         # unavailable until work settles, never a permanent history veto.
         placeholders = ','.join('?' for _ in join_ids) or 'NULL'
-        children = _rows(conn, 'tasks', budget, 'id IN (SELECT id FROM tasks WHERE '
-            "parent_task_id=? AND (status NOT IN ('completed','failed','cancelled','superseded') "
-            f'OR id IN ({placeholders})) AND NOT EXISTS '
-            '(SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) LIMIT 257)',
-            (task_id, *join_ids))
+        if narrow:
+            from runtime.workflows.sequential_engine import _engine_rows
+            children = _engine_rows(conn, 'tasks', budget, 'id IN (SELECT id FROM tasks INDEXED BY workflow_seq_live_children WHERE '
+                "parent_task_id=? AND status NOT IN ('completed','failed','cancelled','superseded') "
+                'AND NOT EXISTS (SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) LIMIT 257)',
+                (task_id,), columns=SOURCE_COLUMNS)
+            for key in join_ids:
+                child = source_rows(conn, key, budget)
+                _require(len(child) == 1 and child[0]['parent_task_id'] == task_id
+                    and conn.execute('SELECT 1 FROM workflow_seq_runs WHERE carrier_task_id=?', (key,)).fetchone() is None,
+                    'initiator_dependency_missing')
+                if key not in {row['id'] for row in children}:
+                    children.extend(child)
+            from runtime.workflows.coding_authority_history import _bounded_rows
+            order = {}
+            for child in children:
+                row = list(_bounded_rows(conn, 'tasks', ('rowid',), (('integer',),), budget,
+                    where='id=?', args=(child['id'],), maximum=1))
+                _require(len(row) == 1, 'initiator_dependency_missing')
+                order[child['id']] = row[0][0]
+            children.sort(key=lambda child: (child['created_at'], order[child['id']]))
+        else:
+            children = _rows(conn, 'tasks', budget, 'id IN (SELECT id FROM tasks WHERE '
+                "parent_task_id=? AND (status NOT IN ('completed','failed','cancelled','superseded') "
+                f'OR id IN ({placeholders})) AND NOT EXISTS '
+                '(SELECT 1 FROM workflow_seq_runs r WHERE r.carrier_task_id=tasks.id) LIMIT 257)',
+                (task_id, *join_ids))
         _require(len(children) <= 256, 'initiator_dependency_bounds')
         _require(set(join_ids) <= {child['id'] for child in children}, 'initiator_dependency_missing')
-        children.sort(key=lambda child: child['created_at'])
+        if not narrow:
+            children.sort(key=lambda child: child['created_at'])
         terminal = {'completed', 'failed', 'cancelled', 'superseded'}
         ordinary = [child['id'] for child in children if child['id'] not in carriers
             and child['status'] not in terminal]
@@ -89,22 +124,32 @@ def observe_dependencies(conn: sqlite3.Connection, db: Any, task_id: str) -> dic
         # current leg just landed; an event wake must retain that barrier.
         if task['active_chain'] is not None:
             ordinary.append(task_id)
-        inbox = _rows(conn, 'workflow_seq_inbox', budget, 'initiator_task_id=? AND NOT EXISTS '
-            '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
-            'c.initiator_task_id=workflow_seq_inbox.initiator_task_id '
-            'AND c.notification_id=workflow_seq_inbox.notification_id)', (task_id,))
+        if not narrow:
+            inbox = _rows(conn, 'workflow_seq_inbox', budget, 'initiator_task_id=? AND NOT EXISTS '
+                '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
+                'c.initiator_task_id=workflow_seq_inbox.initiator_task_id '
+                'AND c.notification_id=workflow_seq_inbox.notification_id)', (task_id,))
+            pending = bool(inbox)
         unfinished = [run['id'] for run in runs if run['state'] != 'finished']
         final_result = None
         if not unfinished and not ordinary and task['current_session_id']:
-            results = _rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
-                (task_id, task['assigned_agent'], task['current_session_id']))
+            from runtime.workflows.sequential_engine import _engine_rows
+            results = _engine_rows(conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
+                (task_id, task['assigned_agent'], task['current_session_id']), columns=('id', 'decision_json')) if narrow else _rows(
+                    conn, 'task_results', budget, 'task_id=? AND agent=? AND session_id=?',
+                    (task_id, task['assigned_agent'], task['current_session_id']))
             if len(results) == 1:
-                receipts = _rows(conn, 'workflow_seq_consumption_receipts', budget, 'result_id=?', (results[0]['id'],))
+                receipts = _engine_rows(conn, 'workflow_seq_consumption_receipts', budget, 'result_id=?',
+                    (results[0]['id'],), columns=('id',)) if narrow else _rows(
+                        conn, 'workflow_seq_consumption_receipts', budget, 'result_id=?', (results[0]['id'],))
+                if narrow and receipts:
+                    from runtime.workflows.sequential_source_history import validate_session
+                    validate_session(conn, metadata, org_slug, task_id, task['current_session_id'], budget, result_id=results[0]['id'])
                 decision = results[0]['decision_json']
                 if receipts and decision and native_decision(decision.encode(), budget).get('action') in ('workflow_control', 'workflow_wait'):
                     final_result = results[0]['id']
-        return dict(run_ids=[run['id'] for run in runs], unfinished_runs=unfinished,
-            ordinary_outstanding=ordinary, pending=bool(inbox) or final_result is not None,
+        return dict(run_ids=list(dict.fromkeys(run['id'] for run in [*runs, *addressed])), unfinished_runs=unfinished,
+            ordinary_outstanding=ordinary, pending=pending or final_result is not None,
             ordinary_join_outstanding=task['active_chain'] is not None or any(
                 child['id'] in join_ids and child['status'] not in terminal for child in children),
             continuation_result_id=final_result, carrier_task_ids=sorted(carriers),
@@ -127,10 +172,11 @@ def _id(kind: str, *parts: str) -> str:
 
 
 def _audience(conn: sqlite3.Connection, task_id: str, principal: str, session_id: str,
-              budget: _ReadBudget, *, current: bool) -> dict:
+              budget: _ReadBudget, *, current: bool, targeted: bool = False) -> dict:
     _require(conn.in_transaction and all(type(value) is str and value and '\x00' not in value
         for value in (task_id, principal, session_id)), 'initiator_identity_invalid')
-    tasks = _rows(conn, 'tasks', budget, 'id=?', (task_id,))
+    from runtime.workflows.sequential_source_questions import source_rows
+    tasks = source_rows(conn, task_id, budget) if targeted else _rows(conn, 'tasks', budget, 'id=?', (task_id,))
     _require(len(tasks) == 1 and tasks[0]['assigned_agent'] == principal, 'initiator_identity_conflict')
     task = tasks[0]
     if current:
@@ -138,7 +184,7 @@ def _audience(conn: sqlite3.Connection, task_id: str, principal: str, session_id
             and task['cancelled_at'] is None and task['completed_at'] is None, 'initiator_session_conflict')
     wait = _rows(conn, 'workflow_seq_source_wait_sets', budget, 'source_task_id=?', (task_id,))
     _require(len(wait) == 1 and wait[0]['source_principal'] == principal
-        and selected_owner(conn, task_id, wait[0]['org_slug']) == ('seq_source_wait_set', wait[0]['id'], None),
+        and selected_owner(conn, task_id, wait[0]['org_slug'], targeted=targeted) == ('seq_source_wait_set', wait[0]['id'], None),
         'initiator_wait_set_conflict')
     return wait[0]
 
@@ -162,7 +208,11 @@ def delivered_page(conn: sqlite3.Connection, initiator_task_id: str, principal: 
     """Read ONLY the actual SID's stored deliveries, including an empty page."""
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
-        _audience(conn, initiator_task_id, principal, session_id, budget, current=True)
+        from runtime.workflows.sequential_source_history import session_mode, validate_session
+        metadata, narrow = session_mode(conn, budget)
+        audience = _audience(conn, initiator_task_id, principal, session_id, budget, current=True, targeted=narrow)
+        if narrow:
+            validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget)
         return _page(conn, initiator_task_id, session_id, budget)
 
 
@@ -177,31 +227,64 @@ def snapshot_delivery(conn: sqlite3.Connection, initiator_task_id: str, principa
     """
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
-        audience = _audience(conn, initiator_task_id, principal, session_id, budget, current=True)
+        from runtime.workflows.sequential_source_history import session_mode, validate_session
+        metadata, narrow = session_mode(conn, budget)
+        audience = _audience(conn, initiator_task_id, principal, session_id, budget, current=True, targeted=narrow)
         _require(cursor is None or (type(cursor) is str and cursor and '\x00' not in cursor), 'initiator_cursor_invalid')
         page = _page(conn, initiator_task_id, session_id, budget)
         if page['notifications']:
+            if narrow:
+                validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget)
             return page
         # Indexed ascending notification order. The bounded acquisition retains
         # its original row/byte/SQL ledger; no unbounded page is fetched.
         from runtime.workflows.coding_authority_history import _bounded_rows
-        keys = list(_bounded_rows(conn, 'workflow_seq_inbox', ('notification_id',), (('text',),), budget,
-            where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_inbox i '
-                'WHERE i.initiator_task_id=? AND (? IS NULL OR i.notification_id>?) AND NOT EXISTS '
-                '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
-                'c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id) '
-                'ORDER BY i.notification_id LIMIT 32)', args=(initiator_task_id, initiator_task_id, cursor, cursor), maximum=32))
+        if narrow:
+            from runtime.workflows.sequential_run_validation import _read_selected
+            pending = _read_selected(conn, metadata, 'workflow_seq_pending', budget,
+                where='initiator_task_id=? AND notification_id IN (SELECT notification_id FROM workflow_seq_pending '
+                    'WHERE initiator_task_id=? AND (? IS NULL OR notification_id>?) ORDER BY notification_id LIMIT 32)',
+                args=(initiator_task_id, initiator_task_id, cursor, cursor))
+            keys = [(row['notification_id'],) for row in pending]
+            _require(len(keys) <= 32, 'initiator_page_bounds')
+            from runtime.workflows.sequential_source_history import pending_key
+            for (key,) in keys:
+                pending_key(conn, metadata, initiator_task_id, key, budget)
+        else:
+            keys = list(_bounded_rows(conn, 'workflow_seq_inbox', ('notification_id',), (('text',),), budget,
+                where='initiator_task_id=? AND notification_id IN (SELECT i.notification_id FROM workflow_seq_inbox i '
+                    'WHERE i.initiator_task_id=? AND (? IS NULL OR i.notification_id>?) AND NOT EXISTS '
+                    '(SELECT 1 FROM workflow_seq_consumed_notifications c WHERE '
+                    'c.initiator_task_id=i.initiator_task_id AND c.notification_id=i.notification_id) '
+                    'ORDER BY i.notification_id LIMIT 32)', args=(initiator_task_id, initiator_task_id, cursor, cursor), maximum=32))
         for row in keys:
             conn.execute('INSERT INTO workflow_seq_inbox_deliveries VALUES (?,?,?)',
                          (initiator_task_id, session_id, row[0]))
-        _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id)
+        if narrow:
+            validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget)
+        else:
+            _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id)
         return _page(conn, initiator_task_id, session_id, budget)
 
 
 def _validate_write(conn: sqlite3.Connection, org_slug: str, budget: _ReadBudget,
-                    *, source_id: str | None = None) -> None:
-    """Replay the full source closure for delivery, consumption and outer settlement."""
+                    *, source_id: str | None = None, batch_runs: tuple[str, ...] | None = None) -> None:
+    """Validate an eligible original publication batch or the complete fallback."""
     from runtime.workflows.sequential_control import validate_control_write
+    if batch_runs is not None:
+        from runtime.workflows.sequential_source_questions import member_runs
+        waits = _rows(conn, 'workflow_seq_source_wait_sets', budget, 'source_task_id=?', (source_id,))
+        _require(len(waits) == 1, 'initiator_wait_set_conflict')
+        runs = member_runs(conn, source_id, waits[0]['id'], batch_runs, budget)
+        _require({run['id'] for run in runs} == set(batch_runs), 'initiator_membership_conflict')
+        from runtime.workflows.sequential_dispatch import _evidence_id
+        for run in runs:
+            proofs = _rows(conn, 'workflow_seq_evidence', budget, 'id=?',
+                (_evidence_id(run['id'], None, 'outer'),))
+            _require(len(proofs) == 1, 'initiator_source_outer_conflict')
+            # Source publication owns its original proof, never visit history.
+            validate_source_outer(conn, run, proofs, budget, targeted=True)
+        return
     validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline, reserve_cancellation=True,
         run_ids=None if source_id is None else frozenset(),
         source_ids=frozenset() if source_id is None else frozenset((source_id,)))
@@ -247,6 +330,8 @@ def consume_decision_uncommitted(conn: sqlite3.Connection, *, initiator_task_id:
         'initiator_requires_owned_writer')
     budget = _ReadBudget()
     with _sql_budget(conn, budget):
+        from runtime.workflows.sequential_source_history import session_mode, validate_session
+        metadata, narrow = session_mode(conn, budget)
         value = _decision(conn, initiator_task_id, principal, session_id, result_id, decision, budget)
         prior = _rows(conn, 'workflow_seq_consumption_receipts', budget, 'result_id=?', (result_id,))
         if prior:
@@ -254,8 +339,12 @@ def consume_decision_uncommitted(conn: sqlite3.Connection, *, initiator_task_id:
             _require((row['initiator_task_id'], row['principal'], row['session_id'], row['decision_bytes']) ==
                 (initiator_task_id, principal, session_id, decision), 'initiator_receipt_conflict')
             _hashed(row['decision_bytes'], row['decision_digest'])
+            if narrow:
+                validate_session(conn, metadata, _audience(
+                    conn, initiator_task_id, principal, session_id, budget, current=False, targeted=True)['org_slug'],
+                    initiator_task_id, session_id, budget, result_id=result_id)
             return _hashed(row['receipt_bytes'], row['receipt_digest'])
-        audience = _audience(conn, initiator_task_id, principal, session_id, budget, current=True)
+        audience = _audience(conn, initiator_task_id, principal, session_id, budget, current=True, targeted=narrow)
         delivered = _rows(conn, 'workflow_seq_inbox_deliveries', budget,
             'initiator_task_id=? AND session_id=?', (initiator_task_id, session_id))
         ids = sorted(row['notification_id'] for row in delivered)
@@ -279,7 +368,10 @@ def consume_decision_uncommitted(conn: sqlite3.Connection, *, initiator_task_id:
         for notification in consumed:
             conn.execute('INSERT INTO workflow_seq_consumed_notifications VALUES (?,?,?,?)',
                          (initiator_task_id, notification, session_id, key))
-        _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id)
+        if narrow:
+            validate_session(conn, metadata, audience['org_slug'], initiator_task_id, session_id, budget, result_id=result_id)
+        else:
+            _validate_write(conn, audience['org_slug'], budget, source_id=initiator_task_id)
         return raw
 
 
@@ -336,7 +428,8 @@ def wake_uncommitted(conn: sqlite3.Connection, run: dict, event: dict, compiled:
 
 def hold_and_wake_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: str, run_id: str,
                               visit_id: str, expected_cas: int, compiled: Any, authority: Any,
-                              capture: Any, unavailable: bool = False, launch_refused: bool = False) -> str:
+                              capture: Any, unavailable: bool = False, launch_refused: bool = False,
+                              allowance_exhausted: bool = False) -> str:
     """S5 member hold wrapper: deferred event FK and wake share one COMMIT."""
     from runtime.workflows.sequential_business_hold import generic_hold_cause, hold_generic_uncommitted
     budget = _ReadBudget()
@@ -345,7 +438,8 @@ def hold_and_wake_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: st
         if _rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (run_id,)):
             visit = _rows(conn, 'workflow_seq_visits', budget, 'id=?', (visit_id,))[0]
             cause, proof = generic_hold_cause(conn, run=run, visit=visit, compiled=compiled,
-                budget=budget, unavailable=unavailable, launch_refused=launch_refused)
+                budget=budget, unavailable=unavailable, launch_refused=launch_refused,
+                allowance_exhausted=allowance_exhausted)
             event_id = _id('event', run_id, str(run['event_count'] + 1))
             event_raw = _bytes(dict(cause=cause))
             event = dict(id=event_id, kind='held', sequence=run['event_count'] + 1,
@@ -355,12 +449,13 @@ def hold_and_wake_uncommitted(conn: sqlite3.Connection, db: Any, *, org_slug: st
             wake_uncommitted(conn, run, event, compiled, {visit_id: visit}, budget)
         return hold_generic_uncommitted(conn, db, org_slug=org_slug, run_id=run_id,
             visit_id=visit_id, expected_cas=expected_cas, compiled=compiled, authority=authority,
-            capture=capture, unavailable=unavailable, launch_refused=launch_refused)
+            capture=capture, unavailable=unavailable, launch_refused=launch_refused,
+            allowance_exhausted=allowance_exhausted)
 
 
-def source_owner(conn: sqlite3.Connection, run: dict) -> bool:
+def source_owner(conn: sqlite3.Connection, run: dict, *, targeted: bool = False) -> bool:
     """Version-selected source relation; a wait set never selects one member."""
-    owner = selected_owner(conn, run['source_task_id'], run['org_slug'])
+    owner = selected_owner(conn, run['source_task_id'], run['org_slug'], targeted=targeted)
     if owner == ('legacy', None, None):
         return True  # Retained unmounted S3/S4 singleton histories.
     if owner[0] != 'seq_source_wait_set':
@@ -370,16 +465,16 @@ def source_owner(conn: sqlite3.Connection, run: dict) -> bool:
     return row is not None and tuple(row) == (run['source_task_id'], run['source_result_id'], run['start_operation_key'])
 
 
-def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict, visits: dict,
-                               events: dict, definitions: dict, budget: _ReadBudget, org_slug: str) -> None:
-    """Authenticate S5 normalized rows on the original complete-read budget."""
+def validate_batch_history(conn: sqlite3.Connection, data: dict, runs: dict,
+                           budget: _ReadBudget, org_slug: str, *, targeted: bool = False) -> None:
+    """Original wait-set and complete original-batch predicates, unchanged."""
     waits = {row['id']: row for row in data['workflow_seq_source_wait_sets']}
     members = {row['run_id']: row for row in data['workflow_seq_source_memberships']}
     groups: dict[tuple[str, int], list[dict]] = {}
     for wait in waits.values():
         budget.step()
         _require(wait['org_slug'] == org_slug and wait['id'] == _id('wait-set', org_slug, wait['source_task_id'])
-            and selected_owner(conn, wait['source_task_id'], org_slug) == ('seq_source_wait_set', wait['id'], None),
+            and selected_owner(conn, wait['source_task_id'], org_slug, targeted=targeted) == ('seq_source_wait_set', wait['id'], None),
             'initiator_wait_set_conflict')
         _require(any(row['wait_set_id'] == wait['id'] for row in members.values()), 'initiator_membership_missing')
     for row in members.values():
@@ -408,6 +503,12 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
             originals = {run['start_bytes'] for run in group}
             _require(len(originals) == len(group) and {_bytes(item) for item in value['workflows']} == originals,
                 'initiator_batch_result_conflict')
+
+
+def validate_run_inbox(data: dict, runs: dict, visits: dict, events: dict,
+                       definitions: dict, budget: _ReadBudget) -> dict:
+    """Original event/wake equality, scoped to the selected runs."""
+    members = {row['run_id']: row for row in data['workflow_seq_source_memberships']}
     expected = {}
     for event in events.values():
         with budget.record():
@@ -434,6 +535,40 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
             budget.keep(24 * len(row['notification_bytes']) + 512)
             actual[row['notification_id']] = body
     _require(actual.keys() == expected.keys(), 'initiator_wake_missing')
+    return actual
+
+
+def validate_run_pending(conn: sqlite3.Connection, data: dict, budget: _ReadBudget) -> None:
+    """Only existence facts for each own inbox key; no session-history replay."""
+    for row in data['workflow_seq_inbox']:
+        key = (row['initiator_task_id'], row['notification_id'])
+        budget.step()
+        consumed = conn.execute('SELECT 1 FROM workflow_seq_consumed_notifications '
+            'WHERE initiator_task_id=? AND notification_id=?', key).fetchone() is not None
+        budget.step()
+        pending = conn.execute('SELECT 1 FROM workflow_seq_pending '
+            'WHERE initiator_task_id=? AND notification_id=?', key).fetchone() is not None
+        budget.reserve(64)
+        _require(pending == (not consumed), 'initiator_pending_conflict')
+
+
+def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict, visits: dict,
+                               events: dict, definitions: dict, budget: _ReadBudget, org_slug: str) -> None:
+    """Authenticate S5 normalized rows on the original complete-read budget."""
+    validate_batch_history(conn, data, runs, budget, org_slug)
+    actual = validate_run_inbox(data, runs, visits, events, definitions, budget)
+    expected_consumed = validate_session_history(conn, data, actual, budget)
+    if 'workflow_seq_pending' in data:
+        budget.work(len(data['workflow_seq_pending']) + len(data['workflow_seq_inbox']) + len(expected_consumed))
+        pending = {(row['initiator_task_id'], row['notification_id']) for row in data['workflow_seq_pending']}
+        inbox = {(row['initiator_task_id'], row['notification_id']) for row in data['workflow_seq_inbox']}
+        consumed = {(task, notification) for task, notification, _, _ in expected_consumed}
+        _require(pending == inbox - consumed, 'initiator_pending_conflict')
+
+
+def validate_session_history(conn: sqlite3.Connection, data: dict, actual: dict,
+                             budget: _ReadBudget) -> set[tuple]:
+    """Shared unchanged delivery/receipt predicates for complete or exact pages."""
     deliveries = set()
     pages: dict[tuple[str, str], list[str]] = {}
     for row in data['workflow_seq_inbox_deliveries']:
@@ -467,9 +602,11 @@ def validate_initiator_history(conn: sqlite3.Connection, data: dict, runs: dict,
                 expected_consumed.add((row['initiator_task_id'], key, row['session_id'], row['id']))
     _require({tuple(row[key] for key in ('initiator_task_id', 'notification_id', 'session_id', 'receipt_id'))
         for row in data['workflow_seq_consumed_notifications']} == expected_consumed, 'initiator_consumption_conflict')
+    return expected_consumed
 
 
-def validate_source_outer(conn: sqlite3.Connection, run: dict, rows: list[dict], budget: _ReadBudget) -> None:
+def validate_source_outer(conn: sqlite3.Connection, run: dict, rows: list[dict], budget: _ReadBudget, *,
+                          targeted: bool = False) -> None:
     """A source outer record retains its native source meaning, never a SID page."""
     _require(len(rows) <= 1, 'initiator_source_outer_conflict')
     for row in rows:
@@ -482,7 +619,7 @@ def validate_source_outer(conn: sqlite3.Connection, run: dict, rows: list[dict],
             and type(value['invocation_id']) is str and bool(value['invocation_id'])
             and type(value['positive']) is bool and value['cause'] == (None if value['positive'] else 'source_outer_unsettled')
             and _bytes(value) == row['evidence_bytes'], 'initiator_source_outer_conflict')
-        _require(source_owner(conn, run), 'initiator_source_outer_conflict')
+        _require(source_owner(conn, run, targeted=targeted), 'initiator_source_outer_conflict')
 
 
 def source_released(conn: sqlite3.Connection, run: dict) -> bool:
@@ -512,10 +649,15 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
             budget = _ReadBudget()
             ready = []
             with rollback_refusals(org.db, dispatcher._writer()) as conn, _sql_budget(conn, budget):
-                _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=False)
+                from runtime.workflows.sequential_source_history import session_mode
+                _, narrow = session_mode(conn, budget)
+                _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=False, targeted=narrow)
                 positive = False
+                from runtime.workflows.sequential_source_questions import RUN_COLUMNS
+                from runtime.workflows.sequential_engine import _engine_rows
                 for run_id in selected:
-                    runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,))
+                    runs = (_engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,), columns=RUN_COLUMNS)
+                        if narrow else _rows(conn, 'workflow_seq_runs', budget, 'id=?', (run_id,)))
                     _require(len(runs) == 1, 'initiator_source_outer_conflict')
                     run = runs[0]
                     _result(conn, run['source_result_id'], invocation.task.id, invocation.agent, invocation.session_id, budget)
@@ -527,8 +669,9 @@ def settle_source_runs(dispatcher: Any, invocation: Any, *, failed: bool, cleanu
                         _require(visit['state'] == 'queued' and visit['session_id'] is None, 'initiator_source_outer_conflict')
                         ready.append(visit['task_id'])
                 if positive:
-                    _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=True)
-                _validate_write(conn, org.slug, budget, source_id=invocation.task.id)
+                    _audience(conn, invocation.task.id, invocation.agent, invocation.session_id, budget, current=True, targeted=narrow)
+                _validate_write(conn, org.slug, budget, source_id=invocation.task.id,
+                    batch_runs=selected if narrow else None)
         except RolledBackRefusal as exc:
             report(exc, db=org.db, run_ids=selected)
             return

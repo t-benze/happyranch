@@ -40,6 +40,14 @@ finite abstraction results, not proof of SQLite execution, native cleanup or
 production deployment; no CI gate is added. Author receipts are in
 `dev_agent/output/TASK-20503/terminal-source-layout*.log`.
 
+## Sequential per-run allowance (PR2 Stage2C)
+
+`SequentialAllowance.tla` covers pristine and acceptance holds, native owner
+uncertainty, original proofs, cancel room and two competing queue workers.
+The safe and two deliberate unsafe configurations, action mapping, commands,
+states and limits are recorded in [RESULTS.md](RESULTS.md). This is finite
+design evidence, not a CI gate or proof of actual meter charges.
+
 ## Independent sequential visit proofs (PR1 Stage1A)
 
 `SequentialProof.tla` composes the original visit lifecycle with

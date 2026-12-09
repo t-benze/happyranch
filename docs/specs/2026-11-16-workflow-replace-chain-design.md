@@ -692,3 +692,35 @@ legacy run. Removed providers no longer appear as required runtime files.
 | `runtime/workflows/sequential_views.py` | Keep generic owner, with explicit @1 historical dispatch; remove any Coding-specific branch from the @2 path. |
 
 Appendix inventory is a design disposition, not authorization to edit every listed file in one unit. Closed unit sets control implementation. Original receipts remain in task output; no logs or DB images are committed in the documentation PR.
+
+
+PR2 flat source questions (D14–D17) apply only after exact pending-layout
+recognition and the unchanged engine-1/retained discriminator. Source identity
+uses fixed native columns. Unfinished runs use fixed-column headers and
+membership by key, without acquiring Start/snapshot payloads or replaying their events; any explicitly named control/wait run is matched by key,
+including finished members, with the existing answer. Pending keys and the
+current immutable delivered page retain their order, 32-row page size and
+cursor. Each page notification is checked against its inbox and consumption
+rows and memberships; damage refuses, never means no outstanding work. The
+current-result receipt retains its exact page/consumed-set proof.
+
+Clause(c), explicitly changed text: consumed finished source runs are no longer
+replayed or listed by readiness, prompt, done/control/wait. They belong to the
+audit. The prompt still names every run whose notification it delivers, even
+if that run has finished; it lists unfinished runs too. Historical source
+session receipts outside the addressed page/result are no longer a source
+question's veto (clause(b)); current-page/current-result custody remains strict.
+Classic, engine-1 and retained paths keep complete source validation.
+
+`workflow_seq_source_session_results` on native
+`task_results(task_id,agent,session_id)` preserves the exact current-session
+result predicate at flat cost. Like the live-child index it is created only
+by fresh pending-layout initialization or the explicit offline migration,
+with no generic startup installation, column/key change or intermediate
+shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+terminal-source outer fence uses unfinished runs and live native carriers,
+and the native cancellation source-status proof projects only its used cell.
+Native decision claims still compare all existing claim fields; legacy @1
+fingerprint/ownership checks retain the brief/note values they actually use.
+
+D17 clause(c): unfinished event damage belongs to the run writer and PR3 audit, not source questions. D25 controls perform narrow pre-overwrite checks, then fully replay the affected run before COMMIT; any refusal rolls back the whole transaction. Source-outer publication validates its keyed original proof and membership; source identity, wait set and notification custody remain strict. The prompt names one small row per unfinished run; PR3 owns paging that list.
