@@ -211,6 +211,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
     private let attachmentSaveEnabled: Bool
     // The native panel/question adapter is replaceable in display-free tests.
     let attachmentSaves = AttachmentSaveBridge()
+    private let attachmentMedia = AttachmentMediaBridge()
     private var targetID: String?
     private var candidate: [String: Any]?
     var candidateSnapshot: (() -> [String: Any]?)?
@@ -308,6 +309,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
     }
 
     func attach(_ view: WKWebView, load url: URL) {
+        if self.view !== view { attachmentMedia.retireAll(.documentChanged) }
         self.view = view
         // Independent resource boundary in addition to CSP/navigation policy.
         let rules: [[String: Any]] = [
@@ -328,6 +330,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
 
     func close() {
         attachmentSaves.retire(.appClosed)
+        attachmentMedia.retireAll(.appClosed)
         documentDidStart()
         for key in Array(owners.keys) { stop(key, closing: true) }
         admission?.cancel(); admission = nil
@@ -408,6 +411,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
 
     private func advanceGeneration() {
         attachmentSaves.retire(.targetChanged)
+        attachmentMedia.retireAll(.targetChanged)
         let old = generation
         localAdmissionBusy = false
         generation = UUID().uuidString.replacingOccurrences(of: "-", with: "")
@@ -450,6 +454,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
     }
     func documentDidStart(url: URL? = nil) {
         attachmentSaves.retire(.documentChanged)
+        attachmentMedia.retireAll(.documentChanged)
         connectionApp?.appLifetime.retire(self)
         subscriptions.removeAll()
         connectionCommands?.invalidate(showNotice: false); connectionCommands = nil
@@ -537,6 +542,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
     func selectedUnavailable() {
         guard targetID != nil, state != "unreachable" else { return }
         attachmentSaves.retire(.connectionLost)
+        attachmentMedia.retireAll(.connectionLost)
         state = "unreachable"; readinessRevision = UUID()
         admission?.cancel(); admission = nil; emitStatus()
     }
@@ -547,6 +553,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
     func localServiceWillChange(starting: Bool) -> UUID? {
         guard hasLocalTarget else { return nil }
         attachmentSaves.retire(.targetChanged)
+        attachmentMedia.retireAll(.targetChanged)
         localInterrupted = true; readinessRevision = UUID()
         localAdmissionBusy = false
         admission?.cancel(); admission = nil; hostContract = nil
@@ -581,6 +588,12 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
         do {
             guard webView === view, let url = urlSchemeTask.request.url else { throw AppAPIError.unavailable }
             let route = try AppSchemeRoute(url), method = urlSchemeTask.request.httpMethod ?? "GET"
+            if route.path.hasPrefix("/_attachment-media/") {
+                guard attachmentSaveEnabled, documentContext != nil, state == "ready", !localInterrupted else {
+                    throw AppAPIError.unavailable
+                }
+                attachmentMedia.start(webView, task: urlSchemeTask); return
+            }
             if !route.path.hasPrefix("/api/") && route.path != "/api" {
                 guard method == "GET" || method == "HEAD" else { reply(urlSchemeTask, status: 405, code: "method_not_allowed"); return }
                 let name = String(route.path.dropFirst())
@@ -638,6 +651,7 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
     }
 
     func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {
+        if attachmentMedia.stop(urlSchemeTask) { return }
         stop(ObjectIdentifier(urlSchemeTask))
     }
     private func stop(_ key: ObjectIdentifier, closing: Bool = false) {
@@ -829,6 +843,30 @@ final class AppScheme: NSObject, WKURLSchemeHandler, WKScriptMessageHandlerWithR
               (try? AppSchemeRoute(url)) != nil, let item = message.body as? [String: Any],
               let context = documentContext, item["context"] as? String == context else {
             replyHandler(nil, "unavailable"); return
+        }
+        if let command = item["command"] as? String, ["attachment.registerMedia", "attachment.mediaIntent"].contains(command) {
+            guard attachmentSaveEnabled else { replyHandler(nil, MacLocalControls.error("unsupportedCommand", recovery: "none")); return }
+            do {
+                guard Set(item.keys) == ["context", "command", "data"], let raw = item["data"] as? String else { throw AttachmentFailure.invalidRequest }
+                if command == "attachment.mediaIntent" {
+                    let (id, intent) = try AttachmentMediaRequest.control(raw)
+                    try attachmentMedia.intent(id, intent); replyHandler("{\"version\":1}", nil); return
+                }
+                let request = try AttachmentMediaRequest(raw)
+                guard request.generation == generation, let transport, let view, state == "ready", !localInterrupted else {
+                    throw AttachmentFailure.targetChanged
+                }
+                let identity = document
+                let registered = try attachmentMedia.register(request, transport: transport, view: view, current: { [weak self, weak view] in
+                    self?.document == identity && self?.documentContext == context && self?.generation == request.generation
+                        && view != nil && self?.view === view
+                })
+                let value: [String: Any] = ["version": 1, "registration": registered.id, "url": registered.url]
+                replyHandler(String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self), nil)
+            } catch {
+                replyHandler(nil, MacLocalControls.error(error as? AttachmentFailure == .busy ? "busy" : "invalidRequest", recovery: "none"))
+            }
+            return
         }
         if let command = item["command"] as? String, ["attachment.save", "attachment.cancelSave"].contains(command) {
             guard attachmentSaveEnabled else { replyHandler(nil, MacLocalControls.error("unsupportedCommand", recovery: "none")); return }

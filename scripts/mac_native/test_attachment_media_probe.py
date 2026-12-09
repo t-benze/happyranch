@@ -73,7 +73,7 @@ for(mode of ['pass','load','reject','pending','pass','stall','pass','no-seek-eve
  assert.equal(row.muted,true);assert.equal(row.readyState,4);assert.equal(row.networkState,1);
  assert.deepEqual(row.canPlayType,{'audio/wav':'probably','audio/mpeg':'probably','video/mp4':'maybe',
   'video/mp4; codecs="avc1.42E01E, mp4a.40.2"':'probably'});
- if(mode==='pass'){assert.equal(row.status,'PASS');assert.equal(row.playPromise,'resolved');assert.equal(row.paused,true);assert.equal(row.errorName,'');assert.ok(row.playEndTime>row.playStartTime+1);
+ if(mode==='pass'){assert.equal(row.seek10,true);assert.equal(row.seek50,true);assert.deepEqual(markers.filter(r=>r.event==='position_intent').map(r=>r.target),[.1,.5]);assert.equal(row.status,'PASS');assert.equal(row.playPromise,'resolved');assert.equal(row.paused,true);assert.equal(row.errorName,'');assert.ok(row.playEndTime>row.playStartTime+1);
   const reached=markers.filter(r=>r.event==='reached');assert.equal(reached.length,2);assert.ok(reached.every(r=>r.paused&&r.readyState===4));
   assert.equal(markers.filter(r=>r.event==='seek_end').length,2);assert.deepEqual(markers.filter(r=>r.event==='play_after_seek').map(r=>r.seek),[1,2]);assert.equal(row.seekPlayPromise,'resolved');
   assert.ok(reached.every(r=>r.seeked===true));
@@ -82,7 +82,7 @@ for(mode of ['pass','load','reject','pending','pass','stall','pass','no-seek-eve
    const end=markers.find(r=>r.event==='seek_end'&&r.seek===number);assert.equal(end.paused,true);assert.equal(end.boundMs,5000);}
   assert.equal(seekListener,undefined,'listeners retire before the next case');}
  else {assert.equal(row.status,'FAIL');assert.equal(row.play,mode==='no-seek-event');if(mode!=='no-seek-event')assert.equal(row.currentTime,0);}
- if(mode==='no-seek-event'){assert.equal(row.stage,'seek90');assert.equal(row.errorName,'TimeoutError');assert.equal(markers.filter(r=>r.event==='reached').length,0);assert.equal(seekListener,undefined);}
+ if(mode==='no-seek-event'){assert.equal(row.stage,'seek10');assert.equal(row.errorName,'TimeoutError');assert.equal(markers.filter(r=>r.event==='reached').length,0);assert.equal(seekListener,undefined);}
  if(mode==='load'){assert.equal(row.duration,null);assert.equal(row.durationState,'NaN');assert.equal(row.stage,'load');assert.equal(row.playPromise,'not-called');}
  if(mode==='reject'){assert.equal(row.errorName,'NotAllowedError');assert.equal(row.playErrorName,'NotAllowedError');assert.equal(row.playPromise,'rejected');assert.equal(row.errorMessage.length,512);assert.equal(row.playErrorMessage.length,512);}
  if(mode==='pending'){assert.equal(row.playPromise,'pending');assert.equal(row.stage,'playPromise');assert.equal(row.errorName,'TimeoutError');}
@@ -94,6 +94,73 @@ console.log(JSON.stringify(rows));
         result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr.decode(errors='replace'))
         self.assertEqual(len(json.loads(result.stdout)), 8)
+
+    def test_host_visibility_deadline_records_host_fact_without_media_negative(self) -> None:
+        events, samples = evidence()
+        for row in events:
+            if row.get('event') == 'case':
+                row.update(visibilityState='hidden', play=True)
+        events.append(dict(event='host', fact='HOST_WINDOW_NOT_VISIBLE', appActive=False,
+                           windowKey=False, windowOcclusionVisible=False, deadlineSeconds=8,
+                           visibilityState='hidden', phase='initial', step='activation'))
+        result = assess(events, samples, 0)
+        self.assertEqual(result['result'], 'HOST_VISIBILITY_UNAVAILABLE')
+        self.assertEqual(result['status'], 'INCONCLUSIVE')
+        self.assertEqual(result['decision'], 'undecided')
+        self.assertEqual(result['qualified_negatives'], [])
+        self.assertEqual(result['host_facts'][0]['fact'], 'HOST_WINDOW_NOT_VISIBLE')
+        self.assertIn('hidden_page_observations', result)
+        self.assertEqual(len(result['hidden_page_observations']), 9)
+        self.assertEqual(result['hidden_page_observations'][-1]['step'], 'activation')
+        self.assertTrue(all(row['visibilityState'] == 'hidden' for row in result['hidden_page_observations']))
+        # A host deadline keeps qualification strict without discarding actual facts.
+        observed = result['cases']['wav:large-b.wav']
+        self.assertTrue(observed['play_seek_pause'])
+        self.assertTrue(observed['direct_seek'])
+        self.assertTrue(observed['slices_bounded'])
+        self.assertTrue(result['abandoned'])
+        self.assertTrue(result['memory']['plateau'])
+        events = [row for row in events if row.get('phase') != 'wav:large-b.wav']
+        missing = assess(events, samples, 0)
+        self.assertIn('wav:large-b.wav:play/seek/pause', missing['missing_facts'])
+        self.assertIn('wav:large-b.wav:slice observations', missing['missing_facts'])
+
+    def test_production_receipt_requires_positions_reload_unsupported_error_and_drained_reader(self) -> None:
+        events, samples = evidence()
+        events.append(dict(event='harness', path='P3-B bounded media owner'))
+        for row in events:
+            if row.get('event') == 'case':
+                row.update(seek10=True, seek50=True)
+            if row.get('event') == 'abandoned':
+                row['workers'] = 0
+            if row.get('event') in ('stalled', 'stop'):
+                row['phase'] = 'abandon'
+        events.append(dict(event='request', phase='abandon'))
+        events += [dict(event='case', phase='wav:reload', status='PASS', seek10=True, seek50=True),
+                   dict(event='case', phase='unsupported:track', play=False, mediaError=4)]
+        self.assertEqual(assess(events, samples, 0)['status'], 'PASS')
+        for phase, key in [('wav:large-a.wav', 'seek10'), ('wav:large-b.wav', 'seek50'),
+                           ('wav:reload', 'status'), ('unsupported:track', 'mediaError'), (None, 'workers')]:
+            with self.subTest(phase=phase, key=key):
+                copied = [dict(row) for row in events]
+                target = next(row for row in copied if row.get('phase') == phase and key in row)
+                del target[key]
+                result = assess(copied, samples, 0)
+                self.assertEqual(result['status'], 'INCONCLUSIVE')
+                self.assertTrue(result['missing_facts'])
+
+    def test_explicit_play_fetch_cannot_qualify_a_rapid_paused_seek(self) -> None:
+        fields = dict(seek=2, offset=134217728, end=134283263, total=167772160)
+        rows = [dict(event='intent', seek=2, step='rapidPausedSeek', target=.8),
+                dict(event='reached', seek=2, paused=True),
+                dict(event='play_after_seek', seek=2, paused=True),
+                dict(fields, event='request'), dict(fields, event='served', bytes=65536),
+                dict(event='seek_end', seek=2)]
+        observed = seek_observations(rows, 167772160)[0]
+        self.assertEqual(observed['status'], 'INCONCLUSIVE')
+        self.assertEqual(observed['requested_bytes_before_target'], 0)
+        rows.pop(2)  # The same fetch while paused is attributable positive evidence.
+        self.assertEqual(seek_observations(rows, 167772160)[0]['status'], 'PASS')
 
     def test_run4_and_run5_replays_keep_unobserved_seeks_undecided(self) -> None:
         for run in (4, 5):

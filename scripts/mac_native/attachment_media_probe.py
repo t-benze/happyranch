@@ -87,6 +87,10 @@ def seek_observations(rows: list[dict[str, Any]], total: int) -> list[dict[str, 
         stop = next((i for i in range(index + 1, len(rows))
                      if rows[i].get('event') in ('intent', 'case', 'seek_end')), len(rows))
         window = rows[index + 1:stop]
+        if marker.get('step') == 'rapidPausedSeek':
+            # An explicit play can diagnose deferred reads but cannot prove a paused fetch.
+            play = next((i for i, row in enumerate(window) if row.get('event') == 'play_after_seek'), len(window))
+            window = window[:play]
         reached_row = next((row for row in window if row.get('event') == 'reached' and row.get('seek') == number), {})
         reached = bool(reached_row)
         cached = any(row.get('event') == 'served' and row['offset'] <= target <= row['end'] for row in rows[:index])
@@ -120,6 +124,8 @@ def seek_observations(rows: list[dict[str, Any]], total: int) -> list[dict[str, 
 
 def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: int | None) -> dict[str, Any]:
     """Only observed codec-qualified negatives choose fallback; gaps stay undecided."""
+    host_facts = [row for row in events if row.get('event') == 'host']
+    visibility_missing = any(row.get('fact') == 'HOST_WINDOW_NOT_VISIBLE' for row in host_facts)
     complete = code == 0 and any(row.get('event') == 'complete' for row in events)
     cases = {row['phase']: row for row in events if row.get('event') == 'case'}
     diagnostic_keys = ('status', 'stage', 'play', 'errorName', 'errorMessage', 'playPromise', 'playErrorName',
@@ -140,11 +146,13 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
         or cases.get(codec + ':control', {}).get('status') == 'FAIL'
         and cases[codec + ':control'].get('play') is False]
     outcomes, missing = {}, []
+    if any(row.get('event') == 'probe_limit' for row in events):
+        missing.append('bounded probe marker capacity exhausted')
     negatives = []
     for phase in ('wav:short', 'mp3:short', 'h264-aac:short', 'wav:large-a.wav', 'wav:large-b.wav'):
         rows = [row for row in events if row.get('phase') == phase]
         slices = [row for row in rows if row.get('event') == 'slice']
-        first = next((i for i, row in enumerate(rows) if row.get('event') == 'intent'), len(rows))
+        first = next((i for i, row in enumerate(rows) if row.get('event') in ('intent', 'position_intent')), len(rows))
         total = slices[0]['total'] if slices else 0
         initial = sum(row['bytes'] for row in rows[:first] if row.get('event') == 'served')
         continuation = any(row['offset'] >= 65536 and any(part.get('event') == 'slice' and part.get('offset') == row['offset'] and part.get('end') == row['end'] for part in rows[:first]) for row in rows[:first] if row.get('event') == 'served')
@@ -205,13 +213,34 @@ def assess(events: list[dict[str, Any]], samples: list[dict[str, Any]], code: in
     missing += [codec + ':codec control' for codec, good in controls.items() if not good]
     if not complete:
         missing.append('successful child completion')
-    qualified_negative = complete and bool(negatives)
+    product = any(row.get('event') == 'harness' and row.get('path') == 'P3-B bounded media owner' for row in events)
+    if product:
+        abandonment = {row.get('event') for row in events if row.get('phase') == 'abandon'}
+        if not {'request', 'stalled', 'stop'} <= abandonment:
+            missing.append('actual admitted stalled production read and stop')
+        if not any(row.get('event') == 'abandoned' and row.get('workers') == 0 for row in events):
+            missing.append('abandoned production reader drained')
+        for phase in ('wav:short', 'mp3:short', 'h264-aac:short', 'wav:large-a.wav', 'wav:large-b.wav', 'wav:reload'):
+            case = cases.get(phase, {})
+            if not (case.get('seek10') is True and case.get('seek50') is True):
+                missing.append(phase + ':10/50 percent paused seeks')
+        if cases.get('wav:reload', {}).get('status') != 'PASS':
+            missing.append('reload of production media path')
+        unsupported = cases.get('unsupported:track', {})
+        if unsupported.get('play') is not False or unsupported.get('mediaError') not in (3, 4):
+            missing.append('truthful unsupported track error')
+    if visibility_missing:
+        missing.append('HOST_WINDOW_NOT_VISIBLE: bounded activation/occlusion deadline')
+    qualified_negative = complete and bool(negatives) and not visibility_missing
     scheme = complete and not missing and not negatives
     return dict(status='PASS' if scheme else 'FAIL' if qualified_negative else 'INCONCLUSIVE',
         result='SCHEME_QUALIFIED' if scheme else 'WKWEBVIEW_QUALIFIED_NEGATIVE' if qualified_negative
-               else 'HOST_OR_HARNESS_CANNOT_PLAY_MEDIA' if host_failures else 'MISSING_FACTS',
+               else 'HOST_VISIBILITY_UNAVAILABLE' if visibility_missing else 'HOST_OR_HARNESS_CANNOT_PLAY_MEDIA' if host_failures else 'MISSING_FACTS',
         decision='bounded scheme' if scheme else 'AVPlayer with AVAssetResourceLoaderDelegate' if qualified_negative else 'undecided',
         decision_limit='Only a qualified negative selects AVPlayer; P3-B must implement and qualify the selected player.',
+        host_facts=host_facts,
+        hidden_page_observations=[dict(event=row['event'], phase=row.get('phase'), step=row.get('step'), **diagnostics(row))
+                                  for row in events if row.get('event') in ('host', 'case') and row.get('visibilityState') == 'hidden'],
         missing_facts=missing, qualified_negatives=negatives, complete=complete, controls=controls, cases=outcomes,
         control_diagnostics=control_diagnostics, host_or_harness_failures=host_failures,
         abandoned=abandoned, memory=memory, av_loader=[row for row in events if row.get('event') == 'av_loader'])
@@ -229,7 +258,7 @@ def run(binary: Path, env: dict[str, str], scratch: Path, artifact_dir: Path, de
     root = scratch / 'attachment-media'
     fixtures(root)
     event_path = scratch / 'attachment-media.jsonl'
-    end = min(deadline, time.monotonic() + 180)
+    end = min(deadline, time.monotonic() + 220)
     baseline: dict[int, dict[str, Any]] | None = None
     try:
         try:

@@ -28,7 +28,7 @@ public struct AttachmentSaveRequest: Sendable {
 
 /// The attachment wire object is flat. Decode each scalar only AFTER preserving
 /// its key boundaries, so Foundation cannot silently discard duplicate fields.
-private enum AttachmentFlatJSON: Equatable {
+enum AttachmentFlatJSON: Equatable {
     case string(String), integer(Int64)
     var string: String? { if case .string(let value) = self { return value }; return nil }
     var integer: Int64? { if case .integer(let value) = self { return value }; return nil }

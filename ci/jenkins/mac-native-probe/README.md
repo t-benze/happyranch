@@ -1252,14 +1252,72 @@ Mac README. Shipping behavior and qualification decision rules are unchanged.
 Full rules, buffer accounting, Mac-specific replacement consent and the proposed
 three-run plan are in [the Mac README](../../../app/mac/README.md#p3-a-first-short-206-media-qualification).
 
-THR-413 seq45 authorizes at most six Mac runs across P3-A/P3-B. Runs 1/2/3/4/5
-(Jenkins #114/#115/#116/#117/#118) used five; one remains for manager submission. Run 2 compiled
-both production targets but stopped at an async semaphore wait in the test
-target; no native case ran. Its file controls failed without recorded causes,
-so the media choice remains undecided. Owned HFS+/FAT32 images mounted,
-detached and were deleted. This correction runs no Mac workload. Native test execution,
-fixture decoding, process-tree plateau and real Save are NOT RUN. Portable
-receipt tests do not qualify any of them.
+The six original THR-413 seq45 slice runs are exhausted: rows 1–6 are Jenkins
+#114–#119 (compile/fixture failure; test-target compile failure; seven Save
+failures; one volume failure; one FAT32 failure; Darwin compile failure).
+Founder THR-413 seq60 authorized four further runs, rows 7–10. Row 7, build
+#120, compiled every target and passed Save XCTest 8/8 (including APFS disk-full
+and FAT32 refusal), other XCTest 108/108 and Swift Testing 585/585. Its media
+receipt was INCONCLUSIVE: readyState 4/play resolved/time zero in a hidden,
+occluded, inactive window. P3-A merged at `f8aec974`.
+
+| Row | Jenkins build | Observed result |
+| --- | --- | --- |
+| 8 | #121 (454 s), d0d06e90 | FAILURE: all targets compiled; Save XCTest PASS; Swift Testing 585/585; other XCTest crashed with SIGPIPE (signal 13) in HomePipeTransportTests.testMixedProtocolVersionRefusesAdmission (passed run 7), later cases NOT RUN; npm ci ECONNRESET, app-scheme page checks NOT RUN; media INCONCLUSIVE/HOST_VISIBILITY_UNAVAILABLE with HOST_WINDOW_NOT_VISIBLE at 8 s, zero media facts observed |
+
+Rows 9–10 remain manager-owned; 10 is the last P3 run. The two feature-root
+final-QA runs remain separate. [PR #2023](https://github.com/t-benze/happyranch/pull/2023)
+and [PR #2100](https://github.com/t-benze/happyranch/pull/2100) retain the pinned
+ledgers; no run is started by this change.
+
+### P3-B bounded media path
+
+The manager selected WKWebView using run-5 playback/direct-seek evidence and
+no qualified negative. `SUITE=app-scheme` now routes synthetic codec cases
+through the production `AttachmentMediaBridge` and `AttachmentRangeReader`:
+64 KiB sniff, at most 512 KiB per 206, four native read slots, four registered
+owners, one active plus one replaceable pending request each, exact size/ETag,
+8 MiB initial metadata limit, cancellation and registration retirement. File-URL
+controls remain independent. The product gate remains OFF and large uploads
+remain OFF. The original native workloads still run after an inconclusive
+media phase.
+
+Before media, an owned `/usr/bin/caffeinate -u -t 220` process requests bounded
+display wake, with launch/exit recorded as `display_wake_assertion`; it is terminated
+at phase exit. This is no system setting, install or live job-config change.
+The app activates/orders its qualification window and waits at most eight
+seconds for active/key/visible occlusion plus visible page. Missing visibility
+records `HOST_WINDOW_NOT_VISIBLE` but no longer ends the media phase: every
+case is attempted under the unchanged 210-second child/220-second phase bounds.
+Page visibility and native active/key/visible/occlusion state are recorded at
+activation and each case start/end (including abandonment and error paths).
+The receipt labels `hidden_page_observations`. Qualification stays strict:
+only observed facts count, unobserved facts stay in `missing_facts`, and the host
+deadline still holds `HOST_VISIBILITY_UNAVAILABLE` with no qualified negative.
+Runs 4/5 played while hidden; 3/7 stalled, and 8 stopped before playing.
+Display/session scheduling is a hypothesis, not a proven cause.
+
+Shipping HomePipeTransport already sets F_SETNOSIGPIPE on its write descriptor.
+The test peer now protects its opposite reply writer the same way, returning
+EPIPE on closed-reader writes; protocol refusal assertions remain. Run 8's npm
+ECONNRESET is transient. npm ci retains its 240-second bound and npm fetch retries;
+no whole-command retry (which could replay lifecycle scripts), Mac change or
+Jenkins job/configuration change is added.
+
+Current cases add paused 10/50% positions before 90%, two rapid paused seeks,
+preload demand at the latest position, real page reload, truthful unsupported
+track error, stalled abandonment and 16/160 MiB memory through the production
+owner. The round-9 fetch observation remains; an explicit-play follow-up cannot
+satisfy a rapid **paused** fetch. Missing post-intent bytes remain INCONCLUSIVE.
+All three WebKit process roles must still be attributed and the plateau measured.
+Probe-only transport, selectors and observers remain compile-gated out of shipping.
+See [the Mac path contract](../../../app/mac/README.md#p3-b-gated-bounded-wkwebview-media-resources)
+for wire objects, queue/byte accounting and native case boundaries.
+
+New native compilation/execution and memory/codec qualification are **NOT RUN**
+in the Linux authoring task. Wider MP4/MP3 VBR/WebM and real connector matrices
+remain NOT RUN. Portable tests are receipt/JS evidence, not playback proof.
+The job's per-file limit remains 256 MiB; full 1 GB native Save remains NOT RUN.
 
 The native workload also creates two small job-owned images with system
 `/usr/bin/hdiutil`: 128 MiB APFS with bounded allocated filler leaving 4–16 MiB
