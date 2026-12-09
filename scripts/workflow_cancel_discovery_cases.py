@@ -2,12 +2,31 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 import json
+from typing import Any
 from unittest.mock import patch
 
 from runtime.workflows import sequential_cancel_selection as selection
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
+
+
+@contextmanager
+def _unchanged_admission(f: Any) -> Iterator[None]:
+    """Observe business rollback before the separate lease DELETE commits."""
+    transaction = f.org.workflow_authority._admission_transaction
+    @contextmanager
+    def observed() -> Iterator[Any]:
+        before = f.conn.serialize()
+        try:
+            with transaction() as conn:
+                yield conn
+        finally:
+            assert f.conn.serialize() == before, 'refused public cancel changed database bytes'
+    with patch.object(f.org.workflow_authority, '_admission_transaction', side_effect=observed) as writer:
+        yield
+    assert writer.call_count == 1, 'refused public cancel bypassed observed admission'
 
 
 def _select(f, target, cascade, *, selector=None):
@@ -35,13 +54,16 @@ def parity_cases(ns):
                 f.conn.commit()
             target = f.batch_ids[1]
             if operation == 'member':
-                before = f.conn.serialize()
                 capture = f.org.workflow_authority.capture_admission()
                 with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures, \
                         patch.object(CancelOwners, 'capture', wraps=CancelOwners.capture) as captured:
+                    # Admission owns an INSERT/DELETE lease outside capture;
+                    # secure_delete=OFF retains its deleted token's bytes.
+                    before, changes = conn.serialize(), conn.total_changes
                     capture_member_cancel(f.org, conn, target.run_id, captures)
                     assert set(captured.call_args.args[2]) == {target.carrier_task_id, target.visit_task_id}
-                assert f.conn.serialize() == before, 'member capture changed database bytes'
+                    assert conn.serialize() == before, 'member capture changed database bytes'
+                    assert conn.total_changes == changes, 'member capture wrote rows'
             else:
                 source = operation != 'point'
                 value = _select(f, f.source.id if source else target.visit_task_id, source)
@@ -78,16 +100,18 @@ def mislinked_cases(ns):
                 assert set(value.tasks) == {f.source.id, f.batch_ids[1].carrier_task_id, f.batch_ids[1].visit_task_id}
             assert f.conn.serialize() == before
             displaced_rows = tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (displaced.run_id,)))
-            try:
-                reply = asyncio.run(cancel_task(f.source.id, CancelBody(cascade=True), f.org))
-            except HTTPException as exc:
-                assert not finished and exc.status_code == 409
-                assert exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
-                assert f.conn.serialize() == before, 'refused public cancel changed database bytes'
-            else:
-                assert finished and reply['ok'], 'D41 finished displaced carrier still blocks public cancel'
-                assert f.db.get_task(f.source.id).status == 'cancelled'
-                assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (displaced.run_id,))) == displaced_rows
+            with ExitStack() as observations:
+                if not finished:
+                    observations.enter_context(_unchanged_admission(f))
+                try:
+                    reply = asyncio.run(cancel_task(f.source.id, CancelBody(cascade=True), f.org))
+                except HTTPException as exc:
+                    assert not finished and exc.status_code == 409
+                    assert exc.detail['code'] == 'sequential_cancellation_reconciliation_required'
+                else:
+                    assert finished and reply['ok'], 'D41 finished displaced carrier still blocks public cancel'
+                    assert f.db.get_task(f.source.id).status == 'cancelled'
+                    assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (displaced.run_id,))) == displaced_rows
             print('PASS D41 displaced ' + state + ' ' + ('excluded; public cancel succeeds' if finished else 'native conflict; byte-identical refusal'), flush=True)
 
 
@@ -146,13 +170,14 @@ def cost_cases(ns, *, unfinished_counts=(1, 2)):
                         return value
                     def call():
                         if operation == 'member':
-                            before = f.conn.serialize()
                             capture = f.org.workflow_authority.capture_admission()
                             with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures, \
                                     patch.object(CancelOwners, 'capture', wraps=CancelOwners.capture) as captured:
+                                before, changes = conn.serialize(), conn.total_changes
                                 capture_member_cancel(f.org, conn, target.run_id, captures)
                                 assert set(captured.call_args.args[2]) == {target.carrier_task_id, target.visit_task_id}
-                            assert f.conn.serialize() == before
+                                assert conn.serialize() == before, 'member capture changed database bytes'
+                                assert conn.total_changes == changes, 'member capture wrote rows'
                         elif operation == 'source_fence':
                             assert fence_terminal_source(f.org, f.source.id)
                         else:
@@ -250,34 +275,33 @@ def old_layout_cases(ns):
                 assert actual == original, (operation, 'D42 base selection/refusal bytes differ')
                 print('BASE_PARITY D42', operation, len(actual), hashlib.sha256(actual).hexdigest(), flush=True)
             if operation == 'member':
-                before = f.conn.serialize()
                 capture = f.org.workflow_authority.capture_admission()
                 with f.org.workflow_authority.admission_writer(capture) as conn, ExitStack() as captures, \
                         patch.object(CancelOwners, 'capture', wraps=CancelOwners.capture) as captured:
+                    before, changes = conn.serialize(), conn.total_changes
                     capture_member_cancel(f.org, conn, target.run_id, captures)
                     assert set(captured.call_args.args[2]) == {target.carrier_task_id, target.visit_task_id}
-                assert f.conn.serialize() == before
+                    assert conn.serialize() == before, 'member capture changed database bytes'
+                    assert conn.total_changes == changes, 'member capture wrote rows'
                 key, cascade = target.carrier_task_id, True
-            before = f.conn.serialize()
             if operation == 'displaced_finished':
                 from fastapi import HTTPException
-                try:
-                    asyncio.run(cancel_task(key, CancelBody(cascade=cascade), f.org))
-                except HTTPException as exc:
-                    assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required', (operation, exc.detail)
-                    refused = _bytes(dict(status=exc.status_code, detail=exc.detail))
-                else:
-                    raise AssertionError('D42 compatibility refusal lost: ' + operation)
-                assert f.conn.serialize() == before
+                with _unchanged_admission(f):
+                    try:
+                        asyncio.run(cancel_task(key, CancelBody(cascade=cascade), f.org))
+                    except HTTPException as exc:
+                        assert exc.status_code == 409 and exc.detail['code'] == 'sequential_cancellation_reconciliation_required', (operation, exc.detail)
+                        refused = _bytes(dict(status=exc.status_code, detail=exc.detail))
+                    else:
+                        raise AssertionError('D42 compatibility refusal lost: ' + operation)
                 if baseline:
-                    with patch.object(selection, 'select_cancel', baseline.select_cancel):
+                    with patch.object(selection, 'select_cancel', baseline.select_cancel), _unchanged_admission(f):
                         try:
                             asyncio.run(cancel_task(key, CancelBody(cascade=cascade), f.org))
                         except HTTPException as exc:
                             assert refused == _bytes(dict(status=exc.status_code, detail=exc.detail))
                         else:
                             raise AssertionError('archived base lost compatibility refusal')
-                    assert f.conn.serialize() == before
             else:
                 reply = asyncio.run(cancel_task(key, CancelBody(cascade=cascade), f.org))
                 assert reply['ok'] and f.db.get_task(key).status == 'cancelled'

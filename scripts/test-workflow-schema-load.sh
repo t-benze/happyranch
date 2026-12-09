@@ -15565,17 +15565,25 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                         hold_startup=state._hold_startup_orgs, org_roots=runtime.iter_org_roots)
                     request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(daemon=state)))
                     root = runtime.orgs_dir / 'scratch'
+                    async def remove_idle_attachment(slug: str) -> None:
+                        # Attach starts the original thread-file lifecycle pass.
+                        # Removal must still refuse while that reader is active.
+                        lifecycle = state.orgs[slug]._thread_file_lifecycle
+                        if lifecycle is not None and lifecycle.task is not None:
+                            async with asyncio.timeout(30):
+                                await asyncio.shield(lifecycle.task)
+                        await state.remove_org(slug)
                     try:
                         result = await init_org(InitOrgBody(slug='scratch'), request)
                         assert result == {'slug': 'scratch', 'root': str(root)}, result
                         assert state.orgs['scratch'].root == root and (root / 'happyranch.db').is_file()
                         assert not acquire_ex(root), 'A1 original created attachment must retain SH'
-                        await state.remove_org('scratch')
+                        await remove_idle_attachment('scratch')
                         assert acquire_ex(root), 'A1 removed original attachment did not close'
                         org = await state.add_org('scratch')
                         assert state.orgs['scratch'] is org and not acquire_ex(root)
                         print('PASS A1 original empty-org create and existing on-disk attachment publish successfully', flush=True)
-                        await state.remove_org('scratch')
+                        await remove_idle_attachment('scratch')
                         # The pending candidate is legitimate; this OTHER unloaded
                         # consumer must still prevent publication, with no profile effect.
                         _seed_skeleton(runtime.orgs_dir / 'unrelated', from_example=None)
@@ -15593,7 +15601,7 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                         print('PASS A1 original attachment still rejects unrelated unloaded consumer before publication/profile effect', flush=True)
                     finally:
                         for slug in tuple(state.orgs):
-                            await state.remove_org(slug)
+                            await remove_idle_attachment(slug)
                         state.metrics_store.close()
                         state.direct_connect_authority_store.close()
         asyncio.run(attachment_boundary_case())

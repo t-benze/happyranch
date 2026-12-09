@@ -6852,6 +6852,17 @@ production selector and the public refusal body. Export the archived file with
 and set `WORKFLOW_CANCEL_BASE="$TMPDIR/cancel_selection_base.py"` for the selector.
 No migration or installed-org DDL is used.
 
+Member-capture byte and row-change assertions in the old-layout, parity and cost
+cases bracket capture inside the admission writer. The writer's separate
+publication-lease INSERT/DELETE can retain deleted token bytes when SQLite's
+`secure_delete` default is OFF; those writes are not capture. No bytes are masked,
+and `total_changes` also rejects writes that leave the same row values. The
+displaced-carrier refusal cases compare exact bytes around the real business
+transaction's rollback, while its publication lease is still held; both the
+current and optional archived selector retain the same HTTP refusal assertions.
+The `--org-access-profile` attachment boundary case awaits the original thread-file
+lifecycle task before successful removal; active readers still refuse removal.
+
 The focused `--start-context=unavailable_causes` keeper retains the real HTTP200
 `sequential_storage_unavailable` oracle. Its absent-storage fixture removes named
 sequential indexes on native tables as well as sequential tables/views/triggers;
