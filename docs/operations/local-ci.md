@@ -124,6 +124,34 @@ carrier repeat keeps unchanged main's409 and exact storage. Source questions
 and the history allowance use their separate selectors below. Run the
 complete final selector union and local CI through the durable jobs contract.
 
+The two history selectors split their inputs by storage layout. The pending
+half accepts a real 1,048,576-byte document, then attempts the original
+800,000-byte second document through the same candidate writer beneath the
+dispatcher. It requires `history_allowance_exhausted` and an identical complete
+schema/typed-row snapshot (including row counts) after transaction rollback.
+SQLite backup restores the pre-callback fixture before the accepted 245,760-byte
+second document; all 18 journal sizes through 1 MiB must fit and the final served
+cancel must commit. The classic half uses the existing `_classic_fixture` with
+the original 1,048,576/800,000 inputs and every original exhaustion, refusal,
+clean-close/exactly-once or unknown retry/sweep assertion. `--pr2-classic`
+continues to select only that classic half.
+
+This is a bounded argument for this unchanged three-node ready-prefix family,
+which admits at most two document outputs before the final node. At the second
+advance, the unchanged 67,108,864-byte allowance reserves 15,637,824 pending
+proof bytes, 4,485,760 hold bytes and 16,806,528 cancel bytes, leaving 30,178,752
+own bytes. With the first document fixed at 1 MiB, second size `s` costs
+`24,852,604 + 11*s + 32*ceil(s/3)` own bytes. The largest integer is 245,821;
+the largest whole-KiB input is 245,760, leaving 1,348 bytes. For this control
+shape, a full shared journal costs at most 28,314,550 bytes; adding the real
+603,059-byte closed-failure delta and a conservative 6.7 MB fixed selected-read
+envelope gives 65,796,361 bytes, below the unchanged allowance. Individual
+observed ledgers also fit work/row/SQL limits; aggregate observer totals sum
+separate ledgers and cannot be compared with one allowance. This establishes
+neither universal non-exhaustion nor a limit for other definitions, recovery
+graphs, identities, SQL plans, row/work-heavy histories or timing. The classic
+input separately demonstrates genuine `root_journal_exhausted`.
+
 The existing `--pr2-layout=plans` keeper also captures the actual bounded
 cancellation-headroom cursor and checks its `workflow_seq_headroom_runs` index.
 It measures identical query answers and VM/byte counts across 100, 1,000 and
