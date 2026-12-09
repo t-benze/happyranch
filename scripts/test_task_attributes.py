@@ -2089,7 +2089,13 @@ class CreationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             self.org.db._conn.rollback()
         task = persist_root_task(self.org, body, bind=lambda task: self.org.db.insert_audit_log_uncommitted(task.id, "worker", "synthetic_binding", {}))
-        self.assertEqual(self.org.db.execute("SELECT COUNT(*) FROM task_attribute_admissions WHERE task_id=?", (task.id,)).fetchone()[0], 0)
+        admission = self.org.db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (task.id,)).fetchone()
+        self.assertIsNotNone(admission)
+        self.assertEqual(tuple(admission), ("daemon", "system"))
+        field = self.org.db.get_task_attributes(task.id)[0]
+        self.assertEqual(field["admission"]["state"], "recorded")
+        self.assertEqual(field["provenance"], "not_supplied_before_dispatch")
+        self.assertFalse(field["current"]["present"])
         self.assertEqual(self.org.db.get_audit_logs(task.id)[0]["action"], "synthetic_binding")
 
     async def test_r09_precommit_failure_and_r08_concurrent_claim(self):
