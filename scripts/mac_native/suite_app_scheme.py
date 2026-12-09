@@ -752,7 +752,28 @@ def run(report: dict[str, Any], artifact_dir: Path) -> None:
             media_binary = Path(command('media_bin_path', media_build + ['--show-bin-path']).decode().strip()) / 'HappyRanchApp'
             if not media_binary.is_file() or not media_binary.resolve().is_relative_to(scratch):
                 raise RuntimeError('media product binary not in scratch')
-            section['attachment_media'] = attachment_media_probe.run(media_binary, env, scratch, artifact_dir, deadline)
+            # A bounded process assertion wakes the display for this phase only.
+            # It changes no host setting and cannot unlock an unavailable session.
+            wake = None
+            wake_fact: dict[str, Any] = {'requested': True, 'seconds': 220}
+            try:
+                try:
+                    wake = subprocess.Popen(['/usr/bin/caffeinate', '-u', '-t', '220'], env=env,
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    wake_fact['started'] = True
+                except OSError as error:
+                    wake_fact.update(started=False, error=type(error).__name__)
+                section['attachment_media'] = attachment_media_probe.run(media_binary, env, scratch, artifact_dir, deadline)
+            finally:
+                if wake is not None:
+                    wake.terminate()
+                    try:
+                        wake.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        wake.kill(); wake.wait(timeout=3)
+                    wake_fact['exit_code'] = wake.returncode
+            section['attachment_media']['display_wake_assertion'] = wake_fact
+            media_receipt.write_text(json.dumps(section['attachment_media']) + '\n')
         except (OSError, ValueError, TimeoutError, RuntimeError, subprocess.TimeoutExpired) as error:
             if media_receipt.is_file() and media_receipt.stat().st_size <= 1024 * 1024:
                 section['attachment_media'] = json.loads(media_receipt.read_text())

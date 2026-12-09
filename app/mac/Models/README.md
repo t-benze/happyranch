@@ -40,6 +40,20 @@ Pinned TLC 2.19, one worker/fp 0/seed 1/512 MiB: exit 0, all four
 invariants checked, 2678 generated / 1292 distinct states, depth 10.
 Receipt: dev_agent `output/TASK-20616/tlc-bridge.txt`. Logical model only.
 
+## P3-B media ownership
+
+`AttachmentMedia.tla` explores two representative registration slots, one read
+and one replaceable pending request per slot, two document/target generations,
+retirement and draining before reuse. Retired workers keep their slots until
+drained. It checks bounded ownership, no queued retired request and no stale
+delivery. Production uses four slots. This is a finite logical model, not proof
+of WebKit callbacks, network cancellation or memory eviction. Use the same pinned
+command with `AttachmentMedia.cfg AttachmentMedia`; native acceptance remains
+the manager's app-scheme run. It also explores two per-owner seek revisions;
+a read from an older intent drains without delivering. Pinned TLC 2.19,
+one worker/fp 0/seed 1/512 MiB: exit 0, 20,274 generated / 5,138 distinct states,
+depth 17, no error. Receipt: dev_agent `output/TASK-21133/tlc.json`.
+
 The updated `AttachmentSave.tla` also includes a cancellable pre-GET bootstrap
 phase. Blocked lookup cannot require a UI callback to end the Save. Pinned TLC
 with the same options: exit 0, all four invariants plus ShutdownEnds checked,

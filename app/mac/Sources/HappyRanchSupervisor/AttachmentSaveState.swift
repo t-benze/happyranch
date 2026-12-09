@@ -97,9 +97,10 @@ public final class AttachmentRangeReader: @unchecked Sendable {
     private let readLock = NSLock()
     private var reading = false
     public private(set) var identity: AttachmentSlice?
-    public init(transport: any AppAPITransport, path: String, state: AttachmentSaveState) throws {
+    public init(transport: any AppAPITransport, path: String, state: AttachmentSaveState, identity: AttachmentSlice? = nil) throws {
         guard AttachmentPolicy.privatePath(path) else { throw AttachmentFailure.invalidRequest }
         self.transport = transport.attachmentTarget(); self.path = path; self.state = state
+        self.identity = identity
     }
     public func read(offset: Int, size: Int = AttachmentPolicy.sliceBytes, empty: Bool = false) async throws -> Data {
         let admitted = readLock.withLock { if reading { return false }; reading = true; return true }

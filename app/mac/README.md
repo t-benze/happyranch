@@ -3047,9 +3047,9 @@ human-readable context; existing command/artifact limits remain unchanged.
 The existing `SUITE=app-scheme` builds with the scratch-only
 `ATTACHMENT_MEDIA_QUALIFICATION` definition and immediately invokes
 `--qualify-attachment-media`, **before either test library**. Shipping builds omit
-this definition: the probe classes/scheme do not compile in, and the argument
-exits 2. The probe has no bearer, remote origin, daemon, web adapter or product
-player. The original unfiltered XCTest and Swift Testing workloads still run
+this definition: qualification classes do not compile in, and the argument
+exits 2. The probe has no real bearer, remote origin, daemon or web adapter;
+P3-B exercises the gated production media owner with synthetic transport. The original unfiltered XCTest and Swift Testing workloads still run
 when this qualifier reports a failure. No Jenkins configuration/trigger changes.
 
 `attachment-media-receipt.json` is written independently and refreshed while the
@@ -3178,12 +3178,25 @@ replacement. This does not execute native media:
 python3 -B -m unittest scripts.mac_native.test_attachment_media_probe scripts.mac_native.test_app_scheme -q
 ```
 
-Mac run plan: THR-413 seq45 authorizes at most six runs across P3-A/P3-B;
-runs 1/2/3/4/5 (Jenkins #114/#115/#116/#117/#118) used five, leaving one. Run 2 compiled both
-production targets but no test ran because an async test called semaphore wait.
-Its three file controls failed without diagnostic causes; the player is still
-undecided. Both owned images mounted, detached and were deleted. The manager
-submits further runs; this correction executes none.
+Mac run ledger: all six original slice runs were spent under THR-413 seq45.
+Founder seq60 authorized four additional runs, rows 7–10; run 7 used one,
+leaving rows 8–10 for manager-owned P3-B work. Full receipts and pinned heads
+are in [PR #2023](https://github.com/t-benze/happyranch/pull/2023).
+
+| Row | Jenkins build | Observed result |
+| --- | --- | --- |
+| 1 | #114 | Production compile error; volume fixture fault |
+| 2 | #115 | Test-target compile error; no native test ran; media could not play |
+| 3 | #116 | Seven Save-bridge failures; hidden/time-zero media INCONCLUSIVE |
+| 4 | #117 | One Save volume failure; media played; late fetch unobserved |
+| 5 | #118 | One FAT32 Save failure; media played; both WAV 90% fetches passed; rapid paused fetch unobserved |
+| 6 | #119 | Production Darwin integer compile error; nothing ran |
+| 7 | #120 | All targets compiled; Save XCTest 8/8 (APFS disk-full and FAT32 refusal), other XCTest 108/108, Swift Testing 585/585; hidden/time-zero media INCONCLUSIVE |
+
+P3-A merged into integration as `f8aec974`; Save's run-7 evidence is native
+PASS. Media has no qualified negative. The manager selected the bounded
+WKWebView P3-B path using the positive run-5 evidence; qualification gaps stay
+explicit. This authoring change starts no Mac run.
 
 1. Reviewed P3-A head, `SUITE=app-scheme`: first media decision/own receipt,
    product compilation, then every XCTest/Swift Testing case and existing
@@ -3211,3 +3224,77 @@ All Darwin/AppKit/WebKit/URLSession-on-Mac execution, native tests, real dialogs
 filesystem capability/durability/rollback, 130 MiB generated Save and media/memory
 observations are **NOT RUN** in the P3-A Linux authoring session. General integration
 is SKIPPED (THR-243 seq42); retired units and Product E2E are not run.
+
+### P3-B: gated bounded WKWebView media resources
+
+`AttachmentMediaBridge` serves `happyranch-app://app/_attachment-media/<opaque-id>`
+through `AppScheme`. The existing `attachmentSaveEnabled` gate defaults false
+in shipping initializers and gates both media commands and resource requests.
+No new capability or large-upload admission is advertised.
+
+Admitted Main calls `attachment.registerMedia` with a closed version-1 JSON
+object: `targetGeneration`, exact private attachment `path`, strong `etag`,
+`sizeBytes` and `mime`. The reply contains `version`, `registration` and `url`.
+The existing relay forwards it only after document admission. Native binds the
+registration to the current webview/document/target generations and pins the
+transport once. Subsequent media requests need no invented frame field or JS
+credentials. The bare attachment API keeps its existing target/request-ID checks.
+The native adapter does not claim support for a codec just because its MIME is
+accepted; actual decoder errors remain errors, unknown duration disables seek,
+and play remains an explicit page intent.
+
+`attachment.mediaIntent` accepts exactly `version`, `registration`, `intent`
+(`play`, `pause`, `seek`, `retire`). The page controls its media element and sends
+intent before play/seek and on pause/abandon. Native never calls play on a read
+completion. Pause/seek cancel obsolete reads; page play-promise completions must
+also belong to its current intent. Reload/navigation, target/service retirement,
+connection loss and close retire every resource and pending callback.
+
+Responses reuse `AttachmentRangeReader`, expected size/ETag, pinned native
+credentials, the existing four process read slots, 32-item credit and 64 KiB
+events. GET responds with exact short 206/Content-Range/length/ETag, at most
+512 KiB (64 KiB at sniff offsets), including for open-ended Range. Suffix ranges,
+repeat reads, If-Range and HEAD are supported; HEAD uses registered metadata and
+makes no remote HEAD. Invalid/multipart ranges, changed identities and full-200
+fallbacks fail. No whole-file stream, Blob or preceding-prefix seek is used.
+
+Four registration slots include retired workers until they drain. Each has one
+read plus one replaceable pending request, no waiting-reader queue. Completed
+slices are handed once to WebKit; the owner caches no body. At most 2 MiB of
+media slice bodies plus the existing four 1 MiB transport queues leave room for
+raw 64 KiB receive buffers inside the 8 MiB application budget. Metadata admission
+stops at 8 MiB before an explicit play/seek intent. WebKit decoder/cache memory
+is separately measured; didReceive is not consumer credit or eviction proof.
+
+The qualifier now exercises this production media owner/reader with synthetic
+file-backed bounded transport, while retaining file-URL codec controls and
+16/160 MiB WAV process sampling (WebContent/GPU/Networking included). It observes
+paused 10/50/90% positions, two rapid paused seeks, bounded post-intent requests,
+actual page reload, abandonment and an unsupported track's decoder error.
+Round-9 seeked/reached and two-second paused/follow-up explicit-play observation
+remain. A preload metadata→auto transition requests paused data at the latest
+rapid-seek position. Explicit-play follow-up bytes cannot qualify a rapid
+**paused** fetch; absent paused bytes remain INCONCLUSIVE.
+
+Run comparison: run 4 added inactive scheduling `.none`/front ordering and played;
+run 7 retained them but stalled. Runs 4/5 also reported hidden/inactive windows,
+so visibility alone is not an established cause. The working host-state hypothesis
+is tested by an eight-second activation/key/occlusion/page-visible prerequisite.
+Failure records `HOST_WINDOW_NOT_VISIBLE` and classifier result
+`HOST_VISIBILITY_UNAVAILABLE`, a host fact with no qualified media negative.
+The media phase alone requests `/usr/bin/caffeinate -u -t 220`, then terminates
+that owned assertion. It cannot unlock the session and changes no system setting,
+Mac installation or Jenkins configuration. Private process getters, probe transport,
+observers and snapshots compile only under `ATTACHMENT_MEDIA_QUALIFICATION`.
+
+Native XCTest additions cover bounded exact slices/repeats/HEAD, pinned identity,
+foreign webview/stale document, four registration slots, the initial metadata
+ceiling, a stalled/latest-only queue, cancellation/retirement and no late callback.
+`Models/AttachmentMedia.tla` models bounded owner draining and generation fencing.
+All new native compile/runtime, codec, memory and filesystem observations are
+**NOT RUN** by this Linux author. The next manager-owned Mac run must qualify
+them before any enabling decision. MP4 fast-start/tail-moov, MP3 VBR, WebM/Opus
+and real local/remote connector codec matrices beyond the existing synthetic
+WAV/CBR MP3/H.264-AAC fixtures remain **NOT RUN**; no codec qualification is
+inferred from MIME acceptance. The 256 MiB per-file job limit and 1 GB Save gap
+remain unchanged.
