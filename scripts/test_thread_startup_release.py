@@ -4944,7 +4944,7 @@ class NativeTerminalSettlementTests(unittest.IsolatedAsyncioTestCase):
             content_base64='eyJ4IjoxfQ==', findings=[]), sort_keys=True, separators=(',', ':'))
         measured_groups = []
         for padding, cases in ((0, ((1, 0, 1), (3, 255, 1), (1, 0, 8), (3, 0, 1), (1, 255, 1))),
-                               (100, ((1, 0, 1), (200, 0, 1), (1, 255, 1), (1, 0, 24)))):
+                               (100, ((1, 0, 1), (200, 0, 1), (1, 255, 1), (1, 0, 22)))):
             measured = []
             for batches, count, visits in cases:
                 observed, obligations = dict(visits=visits, batches=batches, result_padding=padding), []
