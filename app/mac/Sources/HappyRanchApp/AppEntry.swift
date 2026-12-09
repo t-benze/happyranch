@@ -9,6 +9,14 @@ public enum AppEntry {
     @MainActor
     public static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.first?.hasPrefix("--qualify-attachment-media") == true {
+#if ATTACHMENT_MEDIA_QUALIFICATION
+            guard arguments.first == "--qualify-attachment-media" else { exit(2) }
+            AttachmentMediaQualification.run(arguments)
+#else
+            exit(2)
+#endif
+        }
         if arguments.first?.hasPrefix("--qualify-app-scheme") == true {
             guard arguments.first == "--qualify-app-scheme" else { exit(2) }
             AppSchemeQualification.run(arguments)
