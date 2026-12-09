@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 import WebKit
 import HappyRanchSupervisor
@@ -101,9 +102,11 @@ final class AttachmentMediaBridgeTests: XCTestCase {
             let next = MediaTask(registration.url, range: "bytes=150000000-")
             bridge.start(view, task: next)
             XCTAssertEqual(active.completions, 1)
+            XCTAssertEqual((active.failure as? URLError)?.code, .cancelled)
             bridge.retireAll(reason)
             let nextCompleted = try await next.done.wait()
             XCTAssertFalse(nextCompleted)
+            XCTAssertEqual((next.failure as? URLError)?.code, .cancelled)
             let old = MediaTask(registration.url)
             bridge.start(view, task: old)
             XCTAssertNotNil(old.failure)

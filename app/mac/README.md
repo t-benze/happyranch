@@ -3246,7 +3246,9 @@ and play remains an explicit page intent.
 `attachment.mediaIntent` accepts exactly `version`, `registration`, `intent`
 (`play`, `pause`, `seek`, `retire`). The page controls its media element and sends
 intent before play/seek and on pause/abandon. Native never calls play on a read
-completion. Pause/seek cancel obsolete reads; page play-promise completions must
+completion. Pause/seek cancel obsolete reads with Foundation's URL cancellation
+error (so WebKit distinguishes cancellation from a general network failure);
+page play-promise completions must
 also belong to its current intent. Reload/navigation, target/service retirement,
 connection loss and close retire every resource and pending callback.
 

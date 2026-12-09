@@ -67,7 +67,8 @@ final class AttachmentMediaBridge {
         let tasks = [entry.active, entry.pending].compactMap { $0 }
         entry.active = nil; entry.pending = nil
         entry.state?.cancel(reason)
-        for task in tasks { task.didFailWithError(reason) }
+        // WebKit classifies custom Swift errors as general network failures.
+        for task in tasks { task.didFailWithError(URLError(.cancelled)) }
     }
     func start(_ view: WKWebView, task: any WKURLSchemeTask) {
         do {
@@ -86,10 +87,10 @@ final class AttachmentMediaBridge {
             }
             // No unbounded task queue: keep only the newest pending engine
             // request; its predecessor must drain before the next read starts.
-            if let pending = entry.pending { pending.didFailWithError(AttachmentFailure.cancelled) }
+            if let pending = entry.pending { pending.didFailWithError(URLError(.cancelled)) }
             entry.pending = task
             if let active = entry.active {
-                entry.active = nil; entry.state?.cancel(); active.didFailWithError(AttachmentFailure.cancelled)
+                entry.active = nil; entry.state?.cancel(); active.didFailWithError(URLError(.cancelled))
             }
             launch(entry)
         } catch { task.didFailWithError(error) }
