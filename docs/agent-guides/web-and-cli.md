@@ -1,5 +1,31 @@
 # Web And CLI
 
+## File send receipt and reconciliation (P5-A)
+
+JSON thread compose/compose-as-agent/reply/send may include closed
+`file_commit={version:1,send_id:UUID,operation_ids:[UUID...]}` for selected Ready
+uploads (1–5 distinct IDs; at most five total including existing refs).
+Successful opt-in sends retain the endpoint's ordinary result and add
+`send_id` and `message_seq`. Existing clients without this opt-in retain their
+ordinary behavior; multipart does not accept new operation commits. Legacy
+private multipart/standalone and guest uploads reserve before writing and join
+accounting to publication; existing limits and response/error envelopes remain.
+Unconfigured legacy uploads continue without a reservation row. Shared artifact
+accounting is separate. See the thread-file upload contract for crash custody.
+
+After a lost response, POST Control `{version:1,proof}` to
+`/api/v1/orgs/{slug}/thread-message-operations/{send_id}/status` with the existing
+bearer and identical base64url Control in `X-HappyRanch-File-Proof`. The exact
+response is `{version:1,send_id,state,thread_id,message_seq,error}`. Only committed
+has thread/sequence values. Unknown original IDs return not_started; wrong
+ownership is 404. Checking/committing/held must remain unresolved in clients;
+status performs no send. Confirmed failed attempts require a new send ID.
+For a pre-admission terminal failure, matching controls replay the original
+content-free failure even if the edited text differs. After admission, different
+payload conflicts with 409 operation_conflict. No upload/UI activation follows
+from this server interface; client transfer orchestration remains separate.
+
+
 Org-secret [saved-output masking](org-secrets.md#saved-output-masking-d2) covers
 runtime job/transcript/diagnostic projections. The local sequential Final adapter
 constructs closed diagnostics before its first receipt write, then derives its
@@ -231,6 +257,205 @@ requires review. See [local lifecycle semantics](../operations/linux-release-han
 
 Streaming large thread attachments to media elements and Downloads on the loopback origin:
 [browser attachment delivery](browser-attachment-delivery.md).
+
+## Composer upload queue (THR-413 P8)
+
+The reply composer and the New thread dialog use the P4 upload protocol and the
+P5 `file_commit` send **only** when `GET /thread-file-capabilities` reports
+`large_uploads_enabled` and `capacity_configured` both true. While that answer is
+loading, false, refused or the route is absent (older server), both composers keep
+the previous small-file flow (local chips, artifact upload at Send) unchanged. No
+server default changes; the switch stays off unless an org's file config enables it.
+
+Owners: `web/src/lib/api/threadFiles.ts` (route wrappers over the generated
+`threadFiles.generated.ts`; founder Control proof in `X-HappyRanch-File-Proof`, sent
+once, never a query parameter), `web/src/lib/sha256.ts` (incremental SHA-256 for the
+EndCheck), `web/src/shared/threads/threadUploadController.ts` (queue and send
+custody per composer instance) and `web/src/shared/threads/ThreadUploadQueue.tsx`
+(rows, capability gate hook, unresolved-operations panel) and
+`web/src/shared/threads/unresolvedUploadCustody.ts` (page-level custody of detached
+uncertain work). `request()` gained a `rawBody` option for `application/octet-stream`
+chunks and a `pinnedTarget` option: a non-GET pinned to an earlier native target
+generation is Not sent after a target switch instead of being repinned.
+
+Behaviour:
+
+- One transfer at a time per composer. A row is uploaded when selected: Begin,
+  check pass (hashing), `checked`, store pass, `finalize`. Progress is
+  server-confirmed `check_bytes + store_bytes` over 2 × size, labelled Pass 1/2;
+  finalize shows indeterminate *Checking file*. Only a `ready` Status enables Send.
+- `upload_busy` 429 is resent after 1 s (positive non-admission), up to 30 times.
+  The busy budget is not raised: the actor's five live operations include Ready
+  files held by other drafts and unresolved entries, which waiting cannot free.
+  Exhaustion shows *Too many uploads are open at once…* (send or remove prepared
+  files, or resolve earlier uploads, then Retry). A Begin refused with 503
+  `usage_unavailable` (usage being reconciled, e.g. after a cancellation, until the
+  per-org minute refresh) shows *Storage usage is being rechecked. Wait about a
+  minute, then retry*; neither is retried automatically.
+  A definite refusal of Begin means nothing was admitted. A definite refusal of a
+  later chunk, `checked` or `finalize` (including exhausted 429 and closed 503
+  codes) is **not** terminal for the operation: the row reads Status on the
+  original ID, cancels it if still live and shows *failed* only once a terminal
+  answer is confirmed; otherwise it stays unresolved (*Couldn't confirm
+  cancellation*, Check status) and keeps Send and recipients locked. Any other lost
+  or ambiguous response marks the row *unknown*; only **Check status** (POST status
+  on the original operation ID) is offered. Retry first confirms the original is
+  terminal (status, then cancel if still live) and then starts a new operation UUID
+  at byte 0. Quota (U10), secret refusal (U12r), over-maximum (U08) and
+  large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
+  with a message*, never as Ready.
+- Each composer instance is pinned to the native target generation captured when it
+  was created; every Begin/chunk/status/cancel/send-status call carries that pin,
+  and so does the send/compose request itself: the pin rides through the TanStack
+  mutation variables and the thread API wrappers into `request(... pinnedTarget)`,
+  for the first send and any same-ID reissue. A changed generation is Not sent
+  before anything is forwarded, including a paused mutation that resumes later;
+  the controller keeps that send in custody as not sent (same `send_id`, never a
+  fresh ID). After a target switch no further call reaches the replacement target,
+  the row stays unresolved for the original target, and the capability answer and
+  Ready refs are not reused (desktop behaviour is source-traced and probe-checked;
+  desktop not run).
+- Status `capacity.warning` (at or above the configured warning bytes) shows
+  *Attachment storage is nearly full (used of limit bytes used)* above the queue,
+  separately from a row's 413 quota refusal.
+- Files over 1,000,000,000 bytes are listed under *Not added* with their exact size
+  and never begin. A selection that would exceed five refs in total is refused as
+  a whole; existing rows stay.
+- Only a message with at least one Ready file uses `file_commit`/`send_id`. A
+  text-only message (no Ready rows) uses the existing legacy send path and gets no
+  send-ID recovery.
+- The draft is frozen from the first async boundary (naming preflight): text,
+  Subject, recipients, attach/remove and Ready-row selection are disabled until the
+  outcome is known. Send freezes one snapshot with one `send_id` and the complete
+  payload. A definite 4xx keeps the draft and Ready rows; the next Send uses a new
+  `send_id` with the same operation IDs (no re-upload). A lost response shows
+  *Check message status* on the original `send_id`. A `committed` answer, direct or
+  recovered, runs the same success path: the reply draft is cleared only if it
+  still equals the submitted text (in the mounted composer and the stored draft).
+  New thread navigation to the thread and close apply only to the original
+  dialog that sent it, while it is still open and still owns the send; a closed
+  dialog's send is recovered detached, through the draft settlement below and the
+  unresolved-operations row (*Message sent*), and never navigates, closes or
+  clears a reopened replacement dialog. `not_started`
+  keeps every control locked and offers **Send again**, which resends the
+  identical frozen payload under the **same** `send_id`; edited content is never
+  sent under that ID. Draft clearing on `committed` goes through a settlement
+  channel owned with the custody (keyed by org and thread or `new`), not through
+  the page that sent it: the Composer or New thread dialog mounted now (or the
+  next one to mount) clears its draft only if it still equals the submitted text,
+  and Send in that scope stays blocked until the settlement is applied. A later
+  edit or a replacement draft is kept.
+- If capabilities turn true while a draft already holds small-file chips, that
+  draft keeps the small-file flow until it is sent or cleared; the queue takes over
+  only for a draft with no legacy selection, so a selection is never dropped.
+- New thread binds each row to the recipients resolved when it was selected.
+  Recipients are locked while files are preparing or unresolved. If the resolved
+  audience differs at Send, Ready rows are released and the user is asked to choose
+  the files again; a row is removed only after its cancel is confirmed terminal, and
+  a lost or failed cancel keeps it unresolved and recipients locked. Uncertain
+  uploads are never transplanted.
+- Closing the dialog, leaving the thread or a native target switch disposes the
+  instance: the transfer is aborted and late results cannot clear a reopened or new
+  draft. Ready and in-progress rows not in a send are cancelled on their original
+  IDs. Anything not positively resolved (unknown/cancel-unknown uploads, a lost
+  cancel, an unknown or not-started send) moves with its original IDs to a separate
+  **Unresolved from an earlier draft** panel held above the composer (Threads page
+  reply area and the New thread dialog), keyed by the stable target identity
+  (desktop: native `target` kind and id; browser: a constant), org and thread (or
+  `new`) — not by generation, so it is shown again whenever the same Host is
+  current, under any generation. On detach the entry releases its File objects,
+  hashing state and page closures and keeps only the original IDs, display
+  metadata and the frozen send payload (text, recipients, operation IDs).
+  Detached rows offer Check status / Cancel upload / Check message status / Send
+  again, never Retry (reselect the file after resolution), and Dismiss only after
+  positive resolution. When the entry's generation is stale, these by-ID calls run
+  under the current generation only after verifying the current target identity
+  equals the original and the app state is ready; Send again first confirms
+  `not_started` by the original `send_id` that way. Nothing is resent
+  automatically and no chunk is re-uploaded under a new generation. Entries for a
+  Host that is not current are retained (IDs only) until it is current again.
+- Reload (T17): every controller that still owns unresolved work (a live
+  composer or a detached entry) mirrors the minimum needed to re-query status to
+  `sessionStorage` key `happyranch.threadUploadCustody.v1`: org slug, scope,
+  stable target identity, original upload operation IDs with file name, size,
+  last state and immutable destination, and an unresolved send's `send_id` with
+  its operation IDs. No file bytes, message text, subject, proof or token is
+  stored; the record is deleted as soon as nothing is unresolved. `sessionStorage`
+  survives a reload of the same tab only and is not shared with another tab.
+  Unresolved records are never evicted (review F1): 50 records is an admission
+  bound, not a cap. At the bound a composer with no record of its own does not
+  start a new upload (row: *Not started…*, with Retry, no server operation), and
+  if a journal write fails (quota, storage blocked or unavailable) the previous
+  stored value is kept, new uploads and file sends are refused (an upload or send
+  whose new ID could not be saved is withdrawn before Begin or the send is
+  issued; the upload row reads *Not started…* with Retry and no operation ID),
+  and the queue says the tab cannot save recovery details and must not be
+  reloaded. That warning also shows in the **Unresolved from an earlier draft**
+  panel when no live composer queue is showing it (review F3). Both states clear
+  once earlier entries are resolved or a write succeeds, except a read failure stays `unsaved` for the page lifetime. After
+  a reload the entries reappear in the same **Unresolved from an earlier draft**
+  panel, pinned to a generation that is never current, so every Check status /
+  Cancel upload / Check message status runs on the original target identity
+  through the verified repin above; nothing is checked or sent on its own, and the
+  restored entry blocks Send in its scope while its send is unresolved. Rows read
+  as unknown (a Ready file in the unresolved send stays Ready). Because no text was
+  kept, a restored send cannot be reissued: if it reads `not_started`, its files
+  are cancelled on their original IDs so a delayed original request cannot commit,
+  and only when every cancel is confirmed terminal does the row read *This message
+  wasn't sent… its files were released* (Dismiss); a `bound` answer or an
+  unconfirmed cancel keeps the send unknown. A restored send that reads
+  `committed` shows *Message sent* but clears no draft (no text to compare).
+  The panel and the Send block are rendered independently of the capability read
+  (loading, failed or off) and of whether a queue exists, and the reply and New
+  thread submit handlers refuse while a detached send in that scope is unresolved
+  (legacy small-file path included), so reopening cannot resubmit the same
+  content under fresh IDs. Drafts with no outstanding custody keep the legacy
+  fallback unchanged.
+- Connector 502 `attachment_response_too_large` and 503 `attachment_reads_busy`
+  on read/Download already map to localized viewer copy (P7/P9,
+  `lib/attachmentPreview.ts`); P8 adds no other read surface.
+
+Frontend acceptance mapping (states from the spec's *Web state mapping*):
+
+| State | Where | Evidence (TASK-20739 output) |
+| --- | --- | --- |
+| U01 limit helper | `ThreadUploadQueue` (no rows) | `U01-empty-reply-composer.png` |
+| U02 queued, U03 two-pass progress | controller `transfer`, `rowProgress` | `U02-U03-uploading-and-queued.png`, `U03-pass2-progress.png` |
+| U04 unmeasurable | `rowView` indeterminate when size is null | N/A in browsers: `File.size` is always known |
+| U05 checking, U06 ready | finalize → `applyStatus` | `U05-checking.png`, `U06-ready.png`, `U06-ready-390.png` |
+| U07/U14 retry at byte 0, new UUID | `retry` | `U07-U14-retry-ready.png` + DB readback |
+| U08 over maximum, U09 sixth file | `addFiles` | `U08-over-1gb-not-added.png`, `U09-sixth-refused-five-kept.png` |
+| U10 quota 413 (7 fields) | `capacityErrorOf` | `U10-quota-refused.png` (real 413) |
+| U11 disk, U12t unavailable, U12r secret | `failureKindOf` | proxy-injected refusals: `U11-*.png`, `U12t-*.png`, `U12r-*.png` |
+| U13 cancelling, U15 cancel uncertain | `cancel`, `checkStatus` | `U13-cancelling.png`, `U15-cancel-unknown.png` |
+| U16 upload unknown | lost finalize response | `U16-upload-unknown.png`, `U16-check-status-ready.png` |
+| U17 sending, U20 sent | `send`, `issue` | `U17-sending.png`, `U20-sent.png` (1 request, 1 message) |
+| U18 send failed, retry without re-upload | `issue` 4xx | `U18-send-failed.png` (0 store chunks on retry) |
+| U19 send unknown | `checkSendStatus` | `U19-send-unknown.png`, `U19-check-status-committed.png` |
+| Capability off | `useLargeUploadsEnabled` | `cap-off-small-file-chip.png`, `cap-off-after-send.png` |
+
+Fix round (review TASK-20742 F1–F8), evidence in TASK-20743 output (Chrome unless noted):
+
+| State | Where | Evidence (TASK-20743 output) |
+| --- | --- | --- |
+| U19 recovered commit clears the draft (F1) | `checkSendStatus` → `commit` → `onCommitted` | `chrome/shots/U19-recovered-committed-draft-cleared.png` |
+| Unknown upload / unknown send kept after leaving the thread (F2) | `dispose` → `unresolvedCustody`, `UnresolvedUploadsPanel` | `chrome/shots/F2-custody-*.png` |
+| Exhausted 429 reconciled before failed (F3) | `reconcileRefused` | `chrome/shots/F3-busy-exhausted-reconciled.png` (server op cancelled) |
+| Late capabilities keep a legacy chip (F5) | ThreadsPage queue latch | Console result line recorded in TASK-20743 `handoff.md` (queue stayed off, chip kept, message sent, 0 new file operations). The run's screenshots and `results.json` were overwritten by a later rerun and are not retained; no retained screenshot backs this row. |
+| Text-only send uses the legacy path (F7) | `onSendFollowUp` | `chrome/shots/F7-text-only-legacy.png` (request has no `file_commit`) |
+| Capacity warning en/zh-CN (F8) | `ThreadUploadQueue` | `chrome/shots/F8-capacity-warning-*.png` |
+| Firefox five files | controller pump | `firefox/shots/FF-5-files*.png` (0 Begin 429) |
+
+P11a (THR-413 TASK-20826): unresolved-operations row across New thread close and
+page reload (T17), A2 busy/usage copy. Evidence in TASK-20826 output.
+
+| State | Where | Evidence (TASK-20826 output) |
+| --- | --- | --- |
+| Unknown send/upload → close New thread → reopen → row → Check → resolved | `dispose`, `UnresolvedUploadsPanel` | `chrome/`, `firefox/` screenshots listed in `handoff.md` |
+| Same after page reload | `custodyJournal`, `ThreadUploadController.restore` | `chrome/`, `firefox/` reload screenshots |
+| Late result never clears a replacement draft | `commit` settlement guard | replacement-draft screenshots |
+| Busy exhausted / usage being rechecked | `failureKindOf` `busy`, `usageRefresh` | A2 screenshots |
+| Journal at its bound / cannot be saved: no eviction, new custody refused | `custodyJournal.admits`, `custodyRefused` | `TASK-20875` output (probe + screenshot) |
 
 ## Native recovery states and compatibility page (THR-387 S1b-A)
 
@@ -778,6 +1003,16 @@ page change (owners of the page being left), and every in-app navigation
 through a router blocker that is mounted only while some owner is not clean
 (Main owners when the path or query changes; Settings owners too when the org
 changes, so an org switch gathers Main AND Settings owners into one prompt).
+Path, query and org compare the page Main actually shows: while a Health URL
+is current that is the System health panel's background page
+(`lib/healthPanelLocation.ts`, THR-408), so opening or closing the panel over
+an editor (button, Esc/close/overlay, Back/Forward) and Health-only `?evidence=`
+replacements affect no owner and never prompt or hold, while a link out of the
+panel or Back/Forward to a different page still asks the gate. The editors'
+own leave guards (`useOwnNavigationBlocker`: Capacity, the team escalation
+policy page) use the same comparison (`mainPageChanged` in
+`lib/owners/ownerTransitions.ts`), so their private dialog never opens for
+the panel either; every router blocker goes through it.
 Opening a dialog over a Main editor is not consent: while an owner is not
 clean, desktop Main navigation to a Settings route opens the dialog in place
 instead of unmounting Main's page. Outcomes: nothing affected → the
@@ -795,7 +1030,9 @@ old-org draft is never shown or saved under another org, which each editor
 proves individually rather than by assuming an unmount: the desktop Settings
 dialog panes and the browser Settings page panels (Capacity, Organization,
 Executors) are keyed by org; the Main custom-skill create/detail routes remount
-on an org/skill change (`KeyedByParams` in `routes.tsx`); the team escalation
+on an org/skill change (`KeyedByParams` in `routes.tsx`, keyed on the route's own
+params, not the root router's real-URL splat, so the Health panel opening over
+them does not remount them); the team escalation
 policy card is keyed by org/agent; and every draft-holding owner resets its
 draft on Discard (`onDiscard`: Organization, Executors binary path, Capacity,
 custom-skill create/metadata/version/eligibility, agent detail including the
@@ -6494,14 +6731,23 @@ mutation. Current server definitions remain authoritative. Absent attributes
 and `{}` record positive empty admission; explicit null/non-object input
 refuses. Any invalid field refuses the whole create with field-keyed reasons
 and no task row. There is no inheritance, automatic scoring or default value.
-Delegate/fanout/then and other producers remain outside PR3.
+Delegate/fanout/then also support their own initial maps; thread dispatch accepts
+`attributes` in its `--from-file` JSON and repeatable `--attr KEY=VALUE` with
+the same parser as `run`. Distinct keys merge; duplicates across file/flags
+refuse. No attribute keys are special.
 
 Task, ownership, attachment links, initial values, admission/history and success
 audits commit jointly before enqueue. Original estimates remain immutable when
 later set/clear commands append events. Set/clear use a fresh read's definition
 version and value revision, send once and exit nonzero on refusal or uncertainty.
 No conflict or lost reply is automatically replayed. Read back before issuing a
-new command. Session proof is forwarded unchanged to PR2 routes and never
+new command. In a thread turn, get/set/clear/history use all of
+`--thread-id THR-ID --invocation-token TOKEN --as-agent PERMANENT_AGENT_ID`
+instead of `--session-id`. The API receives query `thread_id`, `invocation_token`,
+`agent`. Partial/mixed proof refuses with 422. The pending token is validated
+without consumption, the same owner/owning-manager roster authority applies,
+and history records the agent; bearer remains required. Existing history rows
+are not rewritten. Session proof is forwarded unchanged to PR2 routes and never
 retried as Founder. Definition writes remain Founder-only; task edit authority
 is unchanged. A plain create retains its existing trusted Founder attribution;
 its optional SID is for discovery and introduces no new create authority.
@@ -6509,6 +6755,35 @@ its optional SID is for discovery and introduces no new create authority.
 The reusable creation adapter is `runtime/task_attribute_admission.py`; its
 caller-owned writer contract is recorded in the PR3 spec. Internal knowledge
 distillation retains its prior binding transaction and legacy provenance.
+
+## Health entry point — System health panel (THR-408 seq65/seq68)
+
+Health is daemon-wide, so it is not an org sidebar item. The AppShell passes a
+global "System health" / "系统运行状况" button into the AppBar
+(`globalControls`, before language and theme; prototypes and stories render
+the AppBar without it). It opens `features/health/HealthPanel.tsx`, a
+near-full-screen Radix dialog (inset 24px from `md`, full screen below) whose
+header holds the title, the scope line "Shared across organisations on this
+daemon" / "本守护进程上的所有组织共享", the live chip and the close control;
+the Health view scrolls below it inside its own localized error boundary.
+
+Routing uses the react-router background-location pattern
+(`features/health/healthPanelRoute.ts`): the button pushes `/orgs/:slug/health`
+with `history.state.healthBackground`; `AppRoutes` renders the main tree at
+that background (the page underneath stays mounted with its scroll and drafts)
+and a second tree renders the panel. Back, Esc, the close control or an overlay
+click close it and return focus to the button. A direct load has no saved
+background and shows the panel over the org Home; closing replaces the Health
+entry with Home. Health's own `?evidence=` replace-navigation carries
+`location.state` so the background survives. The contextual owner gate
+classifies these transitions by that background page (see the owner gate
+section), so a dirty or pending editor underneath stays mounted with its draft
+and no Unsaved changes prompt appears. The dialog sets `aria-modal="true"`. The button's attention dot uses
+`liveWarnings` (the panel's snapshot-derived warnings) from the existing
+`useMetrics` read: its observer polls at 15s only while the panel is closed
+(`useMetrics({ poll: false })` while open), so a tab keeps one 15s `/metrics`
+poll. The dot is never colour alone: the accessible name becomes
+"System health — needs attention" / "系统运行状况 — 需要关注".
 
 ## Health cleanup notice (#1944 C12)
 

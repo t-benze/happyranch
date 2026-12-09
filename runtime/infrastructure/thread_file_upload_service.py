@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from runtime.infrastructure.attachment_allocation_gauge import gauge
+
 from runtime.infrastructure.thread_file_capacity import (
     AbsenceProof, CapacityResult, FileAllocation, ThreadFileCapacity, UploadCode,
     UploadConfiguration, UploadError,
@@ -56,6 +58,14 @@ def _uuid(value: str) -> None:
             raise ValueError
     except (ValueError, TypeError, AttributeError):
         raise UploadError(UploadCode.INVALID_REQUEST) from None
+
+
+class _ManifestRow(dict):
+    """Own Python BLOB copies returned by SQLite for this attachment row."""
+    def __init__(self, values: Any) -> None:
+        super().__init__(values)
+        self._allocation = gauge.lease("bookkeeping")
+        self._allocation.buffers(*(value for value in self.values() if isinstance(value, bytes)))
 
 
 class _Draining(UploadError):
@@ -231,6 +241,26 @@ class UnpinProof:
     issuer: object
 
 
+@dataclass(repr=False)
+class UnpinPreparation:
+    operation_id: str
+    send_id: str
+    revision: int
+    stage: StagingFile
+    size_bytes: int
+    sha256: str
+    issuer: object
+    needs_hash: bool
+    offset: int = 0
+    digest: Any = field(default_factory=hashlib.sha256)
+    closed: bool = False
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.stage.close()
+
+
 @dataclass(frozen=True)
 class BoundReceipt:
     operation_id: str
@@ -275,7 +305,7 @@ class ThreadFileUploads:
             cursor = db._conn.execute("SELECT * FROM thread_file_operations_v1 "
                                      "WHERE state NOT IN ('failed','cancelled','expired','bound')")
             columns = [d[0] for d in cursor.description]
-            rows = [dict(zip(columns, row)) for row in cursor]
+            rows = [_ManifestRow(zip(columns, row)) for row in cursor]
         self._recovery = deque(row["operation_id"] for row in rows)
         self._recovery_lock = threading.Lock()
         self._recovery_counts = dict(settled=0, held=0, pinned=0)
@@ -427,10 +457,25 @@ class ThreadFileUploads:
 
     @_closed
     def prepare_unpin(self, operation_id: str, send_id: str) -> UnpinProof:
-        """Prove return at Ready, hashing only a ctime change, outside all writer custody.
+        """Original blocking wrapper; P5 startup uses the same proof in slices."""
+        work = self.begin_unpin(operation_id, send_id)
+        try:
+            if work.needs_hash:
+                size, digest = work.stage.digest(lambda: None)
+                if size != work.size_bytes or digest != work.sha256:
+                    raise UploadError(UploadCode.HELD)
+            receipt = work.stage.receipt
+        finally:
+            work.close()
+        return UnpinProof(operation_id, send_id, work.revision, receipt, self._unpin_issuer)
+
+    @_closed
+    def begin_unpin(self, operation_id: str, send_id: str) -> UnpinPreparation:
+        """Hold the returned Ready descriptor outside all writer custody.
 
         No live session or local-process ownership is required. P5 serializes
-        its send settlement; unpin_in rejects a stale revision/stat proof.
+        settlement and must close this cursor. unpin_in still rejects stale
+        revisions/stat proofs; this cursor alone grants no SQL authority.
         """
         if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
                 or self.db._conn.in_transaction):
@@ -443,14 +488,49 @@ class ThreadFileUploads:
         stage = StagingFile(self.capacity, operation_id)
         try:
             stage.open_returned(self._receipt(row))
-            if stage.receipt != self._receipt(row):
-                size, digest = stage.digest(lambda: None)
-                if size != row["size_bytes"] or digest != row["sha256"]:
-                    raise UploadError(UploadCode.HELD)
-            receipt = stage.receipt
-        finally:
+            return UnpinPreparation(operation_id, send_id, row["revision"], stage,
+                row["size_bytes"], row["sha256"], self._unpin_issuer, stage.receipt != self._receipt(row))
+        except BaseException:
             stage.close()
-        return UnpinProof(operation_id, send_id, row["revision"], receipt, self._unpin_issuer)
+            raise
+
+    @_closed
+    def step_unpin(self, work: UnpinPreparation, *, max_seconds: float = 1.0,
+                   max_bytes: int = CHUNK_BYTES) -> UnpinProof | None:
+        """Bounded cooperative proof hashing, with progress retained in RAM.
+
+        Every slice permits one bounded pread. Individual native calls cannot
+        be preempted. A crash discards only this cursor, never file ownership.
+        """
+        if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
+                or self.db._conn.in_transaction or type(work) is not UnpinPreparation
+                or work.issuer is not self._unpin_issuer or work.closed
+                or type(max_bytes) is not int or not 1 <= max_bytes <= CHUNK_BYTES
+                or type(max_seconds) not in (int, float) or not 0 <= max_seconds <= 10):
+            raise UploadError(UploadCode.CONFLICT)
+        work.stage.verify()
+        deadline = time.monotonic() + max_seconds
+        remaining = max_bytes
+        if work.needs_hash:
+            while remaining:
+                with gauge.lease("upload_processing") as allocation:
+                    block = os.pread(work.stage.fd, min(65_536, remaining), work.offset)
+                    allocation.buffers(block)
+                    if not block:
+                        work.stage.verify()
+                        if work.offset != work.size_bytes or work.digest.hexdigest() != work.sha256:
+                            raise UploadError(UploadCode.HELD)
+                        work.needs_hash = False
+                        break
+                    work.offset += len(block)
+                    remaining -= len(block)
+                    work.digest.update(block)
+                    del block
+                if time.monotonic() >= deadline:
+                    return None
+            if work.needs_hash:
+                return None
+        return UnpinProof(work.operation_id, work.send_id, work.revision, work.stage.receipt, self._unpin_issuer)
 
     @_closed
     def unpin_in(self, conn: sqlite3.Connection, operation_id: str, send_id: str,
@@ -732,32 +812,35 @@ class ThreadFileUploads:
         while True:
             if advanced and deadline is not None and time.monotonic() >= deadline:
                 return False
-            block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
-            if not block:
-                break
-            if cleanup and op.cleanup_bytes < row["store_bytes"]:
-                # Read boundaries are smaller than protocol chunks. Hash each
-                # fully receipted chunk independently against its clean manifest.
-                start = 0
-                while start < len(block) and op.cleanup_bytes + start < row["store_bytes"]:
-                    offset = op.cleanup_chunk_index * 36
-                    length = struct.unpack_from(">I", row["manifest"], offset)[0]
-                    take = min(len(block) - start, length - op.cleanup_chunk_bytes,
-                               row["store_bytes"] - op.cleanup_bytes - start)
-                    if take <= 0:
-                        raise UploadError(UploadCode.HELD)
-                    op.cleanup_chunk_hash.update(block[start:start + take])
-                    op.cleanup_chunk_bytes += take
-                    start += take
-                    if op.cleanup_chunk_bytes == length:
-                        if op.cleanup_chunk_hash.digest() != row["manifest"][offset + 4:offset + 36]:
+            with gauge.lease("upload_processing") as allocation:
+                block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
+                allocation.buffers(block)
+                if not block:
+                    break
+                if cleanup and op.cleanup_bytes < row["store_bytes"]:
+                    # Read boundaries are smaller than protocol chunks. Hash each
+                    # fully receipted chunk independently against its clean manifest.
+                    start = 0
+                    while start < len(block) and op.cleanup_bytes + start < row["store_bytes"]:
+                        offset = op.cleanup_chunk_index * 36
+                        length = struct.unpack_from(">I", row["manifest"], offset)[0]
+                        take = min(len(block) - start, length - op.cleanup_chunk_bytes,
+                                   row["store_bytes"] - op.cleanup_bytes - start)
+                        if take <= 0:
                             raise UploadError(UploadCode.HELD)
-                        op.cleanup_chunk_hash = hashlib.sha256()
-                        op.cleanup_chunk_bytes = 0
-                        op.cleanup_chunk_index += 1
-            op.cleanup_hash.update(block)
-            op.cleanup_bytes += len(block)
-            advanced = True
+                        op.cleanup_chunk_hash.update(memoryview(block)[start:start + take])
+                        op.cleanup_chunk_bytes += take
+                        start += take
+                        if op.cleanup_chunk_bytes == length:
+                            if op.cleanup_chunk_hash.digest() != row["manifest"][offset + 4:offset + 36]:
+                                raise UploadError(UploadCode.HELD)
+                            op.cleanup_chunk_hash = hashlib.sha256()
+                            op.cleanup_chunk_bytes = 0
+                            op.cleanup_chunk_index += 1
+                op.cleanup_hash.update(block)
+                op.cleanup_bytes += len(block)
+                advanced = True
+                del block
         stage.verify()
         if op.cleanup_bytes != stage.receipt[2]:
             raise UploadError(UploadCode.HELD)
@@ -805,7 +888,7 @@ class ThreadFileUploads:
         row = cursor.fetchone()
         if row is None:
             raise UploadError(UploadCode.NOT_FOUND)
-        return dict(zip((d[0] for d in cursor.description), row))
+        return _ManifestRow(zip((d[0] for d in cursor.description), row))
 
     def _row(self, operation_id: str) -> dict[str, Any]:
         with self.db._lock:
@@ -1503,12 +1586,17 @@ class ThreadFileUploads:
                         # so a disk read slower than a tick still makes progress.
                         if advanced and deadline is not None and time.monotonic() >= deadline:
                             return
-                        block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
-                        if not block:
-                            break
-                        op.cleanup_hash.update(block)
-                        op.cleanup_bytes += len(block)
-                        advanced = True
+                        with gauge.lease("upload_processing") as allocation:
+                            block = os.pread(stage.fd, 64 * 1024, op.cleanup_bytes)
+                            allocation.buffers(block)
+                            try:
+                                if not block:
+                                    break
+                                op.cleanup_hash.update(block)
+                                op.cleanup_bytes += len(block)
+                                advanced = True
+                            finally:
+                                del block
                     stage.verify()
                     size, digest = op.cleanup_bytes, op.cleanup_hash.hexdigest()
                     expected = row["sha256"] if row["state"] == "ready" else op.written_hash.hexdigest()

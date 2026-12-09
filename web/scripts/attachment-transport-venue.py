@@ -1,14 +1,18 @@
 """Disposable daemon with synthetic thread attachments for attachment-transport-browser-cases.mjs.
 
-Usage (worktree root): python web/scripts/attachment-transport-venue.py SCRATCH DIST [MEDIA_DIR]
+Usage (worktree root): python web/scripts/attachment-transport-venue.py SCRATCH DIST [MEDIA_DIR] [--shipping]
+  Add --run-group shipping|main|memory|slow --browser chrome|firefox --out DIR --tmp PROFILE
+  to run one group in this fresh venue and stop its daemon when the browser exits.
 
 SCRATCH must not exist yet. Starts the ordinary daemon on a private loopback
 port with its own home and runtime, writes fully materialized fixtures (never
 touched again after the first read), records them in SCRATCH/venue.json and
 then waits for the daemon. MEDIA_DIR may hold extra clips (*.mp4, *.webm, *.mp3).
+--shipping enables uploads ONLY in this new synthetic org's file configuration.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -49,8 +53,27 @@ def digest(path: pathlib.Path) -> str:
 
 
 def main() -> int:
-    scratch, dist = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
-    media = pathlib.Path(sys.argv[3]).resolve() if len(sys.argv) > 3 else None
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scratch", type=pathlib.Path)
+    parser.add_argument("dist", type=pathlib.Path)
+    parser.add_argument("media", type=pathlib.Path, nargs="?")
+    parser.add_argument("--shipping", action="store_true")
+    parser.add_argument("--run-group", choices=("shipping", "main", "memory", "slow"))
+    parser.add_argument("--browser", choices=("chrome", "firefox"))
+    parser.add_argument("--out", type=pathlib.Path)
+    parser.add_argument("--tmp", type=pathlib.Path)
+    parser.add_argument("--cases")
+    args = parser.parse_args()
+    if args.run_group:
+        if not all((args.browser, args.out, args.tmp)):
+            parser.error("--run-group requires --browser, --out and --tmp")
+        if args.shipping and args.run_group != "shipping":
+            parser.error("transport groups require a fresh venue without --shipping")
+    elif any((args.browser, args.out, args.tmp, args.cases)):
+        parser.error("browser arguments require --run-group")
+    shipping = args.shipping or args.run_group == "shipping"
+    scratch, dist = args.scratch.resolve(), args.dist.resolve()
+    media = args.media.resolve() if args.media else None
     scratch.mkdir(mode=0o700)
     home = scratch / "home"
     home.mkdir(mode=0o700)
@@ -83,7 +106,19 @@ def main() -> int:
                     time.sleep(0.1)
 
         call("/runtime", {"path": str(scratch / "rt")})
-        call("/orgs", {"slug": ORG})
+        org_body = {"slug": ORG}
+        if shipping:
+            # Use ordinary fresh-org creation. No live config, reload or restart.
+            example = scratch / "example"
+            (example / "org" / "agents" / "_pending").mkdir(parents=True)
+            (example / "org" / "teams.yaml").write_text("teams: {}\n")
+            (example / "org" / "config.yaml").write_text(
+                "reviewer_agents: []\nlarge_thread_uploads_enabled: true\n"
+                "private_thread_storage:\n  limit_bytes: 20000000000\n"
+                "  warning_bytes: 19000000000\n  over_limit_policy: refuse_all_new_files\n"
+                "private_thread_free_disk_floor_bytes: 4096\n")
+            org_body["from_example"] = str(example)
+        call("/orgs", org_body)
         org_root = scratch / "rt" / "orgs" / ORG
         folder = org_root / "threads" / THREAD / "attachments"
         folder.mkdir(parents=True)
@@ -124,9 +159,37 @@ def main() -> int:
             f"{base}/orgs/{ORG}/artifacts?agent=founder&name=shared.txt", data=body, method="POST",
             headers={"Authorization": f"Bearer {bearer}", "Content-Type": f"multipart/form-data; boundary={boundary}"}))
         files["shared"] = {"id": "shared.txt", "name": "shared.txt", "size": len(shared), "sha256": hashlib.sha256(shared).hexdigest()}
+        inventory = None
+        if shipping:
+            # Seeding ordinary attachments invalidates the boot-time census.
+            # Observe the daemon's next scheduled refresh; never repair its DB
+            # or bypass the real Begin admission gate to make a UI case pass.
+            seeded_at = time.time()
+            for _ in range(360):
+                if daemon.poll() is not None:
+                    raise SystemExit("daemon exited during shipping inventory readiness")
+                with sqlite3.connect(db, timeout=30) as conn:
+                    inventory = conn.execute(
+                        "SELECT complete,updated_at FROM thread_file_usage_v1 WHERE usage_id='@inventory'"
+                    ).fetchone()
+                if inventory and inventory[0] == 1 and inventory[1] >= seeded_at:
+                    break
+                time.sleep(0.25)
+            else:
+                raise SystemExit("shipping storage census not ready within 90s; see daemon.log")
         (scratch / "venue.json").write_text(json.dumps({
-            "daemon": base.removesuffix("/api/v1"), "pid": daemon.pid, "org": ORG, "thread": THREAD, "db": str(db), "files": files}, indent=1))
+            "daemon": base.removesuffix("/api/v1"), "pid": daemon.pid, "org": ORG, "thread": THREAD,
+            "db": str(db), "files": files, "shipping": shipping, "shipping_inventory": inventory,
+            "run_group": args.run_group}, indent=1))
         print("venue ready", flush=True)
+        if args.run_group:
+            command = ["node", str(pathlib.Path(__file__).with_name("attachment-transport-browser-cases.mjs")),
+                       "--venue", str(scratch / "venue.json"), "--browser", args.browser,
+                       "--out", str(args.out.resolve()), "--tmp", str(args.tmp.resolve()),
+                       "--group", args.run_group]
+            if args.cases:
+                command.extend(("--cases", args.cases))
+            return subprocess.call(command)
         return daemon.wait()
     finally:
         if daemon.poll() is None:

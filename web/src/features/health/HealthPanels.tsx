@@ -319,8 +319,17 @@ export function ContextBand({ live, history, windowLabel, clock, windowControl, 
 /*  Warnings — partial/unknown/stale before content                    */
 /* ------------------------------------------------------------------ */
 
-export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<MetricsSnapshot>; history: MetricsQuery<BucketedMetricsHistory>; clock: LiveClock }): JSX.Element | null {
-  const { t } = useTranslation();
+/**
+ * Warnings derived from the live snapshot alone (transport, legacy shape,
+ * stale/unavailable sources, collector, unknown jobs). Shared by the panel's
+ * warnings list and the top-right System health attention dot, so both use
+ * one definition of "stale or needs attention".
+ */
+const SCOPE_LABEL = {
+  host: 'health.scope.host', org: 'health.scope.org', agent: 'health.scope.agent', session: 'health.scope.session',
+} as const;
+
+export function liveWarnings(live: MetricsQuery<MetricsSnapshot>, clock: LiveClock, t: Translate): string[] {
   const snapshot = live.data;
   const items: string[] = [];
   if (live.isError) items.push(t('health.warn.transport'));
@@ -333,11 +342,25 @@ export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<Me
       const f = deriveFreshness(p.status, liveAge(p.last_success_at, clock), HISTORY_STALE_AFTER_S);
       if (f !== 'fresh') items.push(t('health.warn.collector', { status: t(FRESHNESS_KEY[f]) }));
     }
+    const blocks = snapshot.host_sessions?.residue.scope_blocks;
+    if (!blocks?.unavailable && blocks?.by_kind) {
+      for (const kind of ['host', 'org', 'agent', 'session'] as const) {
+        if (blocks.by_kind[kind] > 0) items.push(t('health.scope.warning', {
+          scope: t(SCOPE_LABEL[kind]), count: fmtInt(blocks.by_kind[kind]),
+        }));
+      }
+    }
     const jl = snapshot.jobs_liveness;
     if (jl?.counts && jl.population && jl.counts.unknown > 0) {
       items.push(t('health.warn.jobs', { unknown: fmtInt(jl.counts.unknown), total: fmtInt(jl.population) }));
     }
   }
+  return items;
+}
+
+export function HealthWarnings({ live, history, clock }: { live: MetricsQuery<MetricsSnapshot>; history: MetricsQuery<BucketedMetricsHistory>; clock: LiveClock }): JSX.Element | null {
+  const { t } = useTranslation();
+  const items = liveWarnings(live, clock, t);
   if (history.data?.coverage.status === 'partial') items.push(t('health.warn.historyPartial'));
   if (history.isError) items.push(t('health.warn.history'));
   if (items.length === 0) return null;
@@ -440,6 +463,23 @@ export function WorkNowPanel({ snapshot, loading, clock }: { snapshot: MetricsSn
                 survivors: fmtInt(residue.survivors_count),
               })}</span>
               {residue.block_reason && <span className="text-text-muted block font-mono">{residue.block_reason}</span>}
+              {residue.scope_blocks && (
+                <div className="mt-2 space-y-1 break-words">
+                  <p>{t('health.scope.title')}</p>
+                  {residue.scope_blocks.unavailable || !residue.scope_blocks.by_kind ? <p>{t('health.scope.unavailable')}</p> : (
+                    <p>{(['host', 'org', 'agent', 'session'] as const).map((kind) =>
+                      `${t(SCOPE_LABEL[kind])}: ${fmtInt(residue.scope_blocks!.by_kind![kind])}`).join(' · ')}</p>
+                  )}
+                  {residue.scope_blocks.details?.map((block) => (
+                    <p key={`${block.cause_id}:${block.generation}`} className="text-text-secondary">
+                      {t(SCOPE_LABEL[block.kind])}{block.org && ` · ${block.org}`}{block.agent_id && ` / ${block.agent_id}`}{block.logical_id && ` / ${block.logical_id}`}
+                      {' · '}<span className="font-mono">{block.cause}</span>
+                      {' · '}{t('health.scope.queued', { count: fmtInt(block.affected_queued_count), age: fmtAge(block.oldest_affected_seconds, t) })}
+                    </p>
+                  ))}
+                  {residue.scope_blocks.truncated && <p>{t('health.scope.truncated')}</p>}
+                </div>
+              )}
             </>
           ) : !pending && <span className="text-text-muted block">{noAdmission}</span>}
         </Row>

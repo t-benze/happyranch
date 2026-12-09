@@ -115,6 +115,14 @@ positive original source closure. Preserve original input, composed decision,
 pins and keys after refusal or uncertainty; never silently repin or replay an
 ended callback. Disable affects only fresh starts, not admitted pins.
 
+## Native task identities
+
+New workflow carriers and visits receive ordinary `TASK-NNN` counter task IDs.
+Run and visit identities remain deterministic internal IDs. Use the stored task
+ID from delivered context or run views; never derive a task ID from a run/visit
+hash or infer ownership from its prefix. Persisted `TASK-SEQ-*` task IDs remain
+valid and readable without migration.
+
 ## Return a node result
 
 Put a canonical UTF-8 **JSON string** in the completion file's `summary` with
@@ -147,7 +155,7 @@ findings in the callback array too so the engine can attribute them downstream.
 Keep actual task/agent/SID, preserve genuine failed/blocked causes, and use the
 final callback above. A completed negative assessment can carry its matching
 review/QA verdict; an execution failure must stay a failure. Omit `decision`,
-`manager_self_evaluation` (even null), and `waiting_on_job_ids` from a node result,
+`manager_self_evaluation` (even null), and `waiting_on_job_ids` from a final node result,
 including Final. Add no capability_claims, result/run/visit IDs or invented
 references to callback@2. After transport uncertainty preserve the exact body;
 do not automatically retry or borrow another SID. Summary has ordinary task-result visibility; do not put
@@ -160,6 +168,29 @@ and settlement checks do not verify repository effects or semantic truth.
 | Reviewer | `APPROVE`, `REQUEST_CHANGES`, `BLOCK`. Fetch the selected exact head yourself; check contributor independence; report repository/base/head/PR, verdict, contributors, independence, findings, evidence and limits. |
 | QA | `PASS`, `REVISE`, `BLOCK`. Fetch that same head yourself; run supported checks; report repository/base/head/PR, verdict, commands/exits, evidence and evidence_limits. Missing checks are NOT RUN. |
 | Final manager | `merged`, `held`, `uncertain`. Compare repository/base/head/PR across all reports, independent APPROVE and same-head PASS. Require successful literal **Source Boundary Lint** and **Web Lint (Node 24)** at that head. Use the existing authorized non-admin merge guarded by expected head; separately observe remote MERGED, full merge commit and timezone-aware observation time. Report repository/base/head/PR, evidence, heads, lints, original command/receipt and remote observation. Preserve uncertainty; never reissue an uncertain Final or re-merge. |
+
+### Coding role duties
+
+Developers commit and push to their task branch early and often, at least after
+each coherent slice. Well before the step time limit (currently 60 minutes),
+reserve time to commit, push and return `BLOCK` if work remains. In that BLOCK's
+causal findings, name the repository, branch, full pushed head, PR (if any), and
+remaining work and verification. Do not let the step time out with unpushed work.
+Follow normal hooks; if publication fails, report the failure and exact local
+worktree/head and remaining edits without claiming they were pushed.
+
+QA has the same preservation and pre-limit BLOCK duties whenever it writes
+files: commit and push repository changes to its task branch, and keep task-only
+evidence in authorized task output with its paths in the handoff. Preservation
+does not make incomplete checks PASS or waive independent review/QA at a new head.
+
+When a retry/recovery supplement names a predecessor repository, branch, full
+pushed head and PR (if any), the developer fetches and verifies those references
+and continues from that head, keeping the existing PR where practical. Report
+the exact head used as the starting point. Follow make-worktree ownership rules
+when continuing an existing worktree or creating the new task's worktree from
+that head. If references cannot be verified or ownership prevents continuation,
+return BLOCK with the conflict; do not silently restart from main.
 
 The Final manager follows the [existing guarded merge tools](../jobs/SKILL.md#pr-ci-and-guarded-merge):
 `runtime.daemon.pr_ci_waiter` observes CI only; `runtime.daemon.pr_ci_merge`
@@ -197,6 +228,16 @@ synthetic values with the observed context):
   occurrence, not all future occurrences or Setup. It may include a supplement.
 - `cancel` has no supplement, target, model or effort fields. Running cancel
   requires null expected_held_event_id; Held cancel uses its exact event ID.
+
+Before retry/rebrief/reassign of a held develop step, the initiator locates the
+predecessor's pushed work through authorized task evidence and repository/PR
+reads. Name the repository, branch, full pushed head and PR (if any) in a rebrief
+supplement, or a reassign supplement when changing the developer. Use retry only
+when its retained supplement already names those exact predecessor references;
+retry cannot add a supplement. Recovery creates a new task ID, and trusted
+lineage supplies predecessor visit IDs, not the predecessor task or Git branch.
+Do not derive a branch from the new task ID. If predecessor work cannot be
+located or verified, leave the step Held and report what is missing.
 
 Controls retain original per-run limits and spent visits/events/recoveries,
 node attempts/revisions, history budgets and wider-goal allowances. There is no
@@ -302,3 +343,19 @@ and [Coding contract](../../../../docs/agent-guides/contracts/coding-workflow.md
 Keep generic task lifecycle and final callback ordering in [start-task](../start-task/SKILL.md).
 then/fanout retirement, setup/Allow changes, deployment, restart and live pilots
 remain separately authorized operations; PR1252 stays held.
+
+## Wait on a current visit's jobs
+
+A live selected engine-2/@2 visit may submit its authorized background work using
+the jobs skill. To wait, return a native blocked completion with a plain summary
+and actual owned waiting_on_job_ids; omit decision, verdict, local_ci and
+manager_self_evaluation. Do not encode callback@2 in this wait. The positive
+original native outer closure parks the task; job completion alone never
+settles a visit/run or creates a node result. After all jobs terminate, native
+continuation preserves task/visit/run/principal/inputs and rotates the SID.
+Inspect real job receipts, then report the declared node outcome through the
+ordinary final callback@2 using the new current binding. No successor, ordinary
+decision, merge, retry budget or recovery authority follows from a wait.
+Retained engine-1/@1 visits cannot submit or wait on jobs. Pause and business
+Held retain their own guards; post-Held/cancelled/terminal completion is a no-op
+wake. Running cancellation joins the actual original job/native drain.

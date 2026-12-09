@@ -25,6 +25,21 @@ binding and pending child request; it never invents a provider attempt.
 Each independent cleanup/sampling cause retains its own generation. Fresh native
 proof clears only covered generations through the scoped re-probe path.
 
+If `HostCleanupRecovery.bind` fails, it retains the generation returned by
+`note_measurement_failure("cleanup_binding_unavailable", cause_id=record_id)`.
+After `finished` proves quiescence with complete remembered-identity coverage,
+the original `returned` tail first successfully retires the record, then calls
+`handle_successful_reprobe` for that record's cause and the saved bind generation.
+This compare-clear reopens admission when no other obligation or cause remains;
+a later generation of the same cause remains blocked. If post-commit native or
+store proof fails after `finished` installs `retiring`, the supervisor raises a
+newer publication cause. `returned` preserves the record and schedules recovery
+instead of unlinking it with only the stale bind token. The cause stays
+host-wide until recovery obtains fresh exact-target/store proof, then follows
+the normal evidence-publication, retirement and generation-checked clear path.
+A retirement exception clears nothing. An unclean finish also retains the cause
+under recovery ownership.
+
 Parent-resolution failure keeps the durable preparation scheduled. Only the
 original supervisor terminal tail can persist `prelaunch_closed`, after positively
 excluding launch and confirming its original abandon. Recovery retries parent
@@ -39,7 +54,11 @@ to retiring. Fresh native absence is still required before retirement; failed
 abandon or a missing acknowledgement stays blocked.
 
 Outstanding records are all due immediately on construction/startup, and retry
-forever with 1,2,5,10,30,60,60… second backoff. Discovery advances beyond 64 entries,
+forever with 1,2,5,10,30,60,60… second backoff. Only a fresh, complete quiescent
+native observation with DB evidence still pending (cutoff capture or a task-history
+page) caps that record's next retry at one second, including retirement revalidation.
+Definitive refusals and live/unknown/incomplete native observations retain ordinary
+backoff. Discovery advances beyond 64 entries,
 retaining global uncertainty until a complete stable inventory; corrupt entries
 do not hide later valid records. Live/unreadable/changed-generation targets retain
 the daemon-wide block. Exact observation grants no authority to signal a replacement.
@@ -101,24 +120,37 @@ Discovery/composition remain read-only; no UI or thread/wake/dream authority is 
 ### Prior-boot task host-cleanup closure (#1993)
 
 Initial orgs retain genuine `LockProof.proven is True` custody and freeze one
-`audit_log` high-water ID before current-boot admission. A dedicated daemon-wide
-capture cause stays closed until every initial org has that boundary. An
-unavailable scalar read keeps its publisher installed and retries at most one
-pending org per turn, still before admission; dynamic attachments gain no custody.
+`audit_log` high-water ID before that org's current-boot admission. A dedicated
+host-wide inventory cause clears once every initial org has its own capture
+token and the org inventory is complete. Each org token clears only after that
+org captures its boundary; an unavailable scalar read keeps its publisher and
+org-scoped block installed and retries at most one pending org per turn. Other
+orgs can admit once their own boundaries are captured. Incomplete inventory
+retains the host-wide cause; dynamic attachments gain no prior-boot custody.
 Legacy v1 cleanup owners lack a task ID: only the exact agent/session/preparation/
 attempt tuple in a strict `task_native_launch_boundary` started row supplies the
 task audit scope. Unit names and retained historical Health launch observations (with separate
 UUIDs; recorder removed under THR-408 seq58 on 2026-12-03) supply none.
 
-For each outstanding task owner, lookup scans the indexed launch stream only to
-that frozen ID, retaining one in-progress cursor and at most 64 completed owner
-results. Each call consumes at most 1024 rows/2 MiB and yields between rows after
-100 ms. There is no lifetime-history ceiling: later turns resume at the last
-validated row, and no match grants authority until the entire frozen history has
-excluded duplicate exact owners. A failed page retains its cursor and the global
-block for retry. Missing/ambiguous/corrupt history and unproven boots gain no
-closure authority. The completed cache may evict results, but never the active
-cursor; rotating more than 64 records cannot restart an unfinished scan.
+Lookup first rechecks current agent/session custody with `tasks LIMIT 2` through
+the existing `idx_cleanup_tasks_agent_created_id`; exactly one candidate is
+required. It then pages only that task's audit rows at or before the frozen ID,
+descending through the existing `idx_audit_log_task_id`. Each call consumes at
+most 128 rows and 2 MiB of launch payloads, with a 16-KiB per-payload guard and a
+100-ms yield between rows. Paging all task audit rows bounds traversal even when
+launch rows are sparse. One active cursor retains progress across turns; at most
+64 completed task/owner results are cached against the immutable pre-cutoff rows.
+There is no lifetime launch-history ceiling: a match grants no authority until
+all frozen candidate-task rows exclude duplicate exact owners. Failed queries
+retain the cursor and global block for retry; absent/ambiguous/corrupt evidence
+refuses. Cache eviction never evicts the active cursor. The exact latest boundary
+ID and digest are freshly rechecked before publication and retirement, so later
+attempts and post-cutoff launches still refuse. No index or schema is added.
+
+The normal launch writer binds fresh session/preparation/attempt identities to
+the current task. The lookup excludes multiple current task claimants and
+duplicates within the candidate task; an arbitrarily injected historical same-key
+row under another task that no longer claims the session is outside this proof.
 
 `task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
 to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,
@@ -185,7 +217,42 @@ their existing owners. Dormant builtin Coding v1 seed rows remain intact.
 `startup_total`, `normal_startup` and launcher-to-serving diagnostics include the
 whole ordinary startup interval; there is no upgrade-time subtraction or
 `workflow_upgrade` partition. The ordinary <=10s load/listener target and bounded
-32M SQL, separate A/B/C and five-second complete readers remain unchanged.
+32M SQL, separate A/B/C and five-second startup complete readers remain unchanged.
+
+For the initial daemon attachment only, a `SQLITE_INTERRUPT` attributed to the
+sequential reader's own deadline progress handler loads the org with
+`coding_startup_validation_pending` instead of holding it. SQL/work/byte
+exhaustion, unattributed interrupts and invalid data keep their existing refusal.
+The loader separately compares the entire existing sequential structure before
+attaching ordinary task/thread services. This structural check is explicitly
+incomplete: it supplies no full-reader result or validation reuse certificate.
+Full-source startup installation, cutover advancement and preset registration
+are deferred; no schema is installed from incomplete evidence. Existing selected
+ordinary ownership, Pause, native-owner, authority and naming checks still run;
+naming refresh uses only its already-installed namespace.
+
+The lifespan owns one joined background read per degraded org, on a private
+read-only SQLite connection with a single **60-second** deadline. It executes
+the complete same-snapshot sequential/retained reader with unchanged SQL, data,
+byte and traversal limits. It does not hold the shared database lock or run on
+the event loop. Coding/sequential starts, queue admission, startup recovery,
+returned publication and periodic settlement wait with the named cause. Successful
+full validation and completion of the original deferred cutover/preset writers
+enable that surface; those writers keep their ordinary finite budgets and run
+off the event loop. Success also replays the original startup notification discovery
+through the existing task/thread queues under the same joined runner lifetime,
+including retained returned-run obligations skipped while pending. Existing cutover/admission prerequisites
+still apply. Invalid/corrupt data enters the original per-org hold with the
+original closed reason. Any exhausted allowance stays degraded with
+`coding_startup_validation_exhausted`, without automatic retry or a pass.
+
+The diagnostic action `workflow_startup_validation` uses the established daemon
+operation shape (`task_id=''`, `agent='daemon'`) and records the org, outcome,
+named reason, 60-second budget and elapsed validation time. Logs also expose the
+named cause, including audit unavailability. Shutdown/detach retains the original
+runner until its worker and private connection have closed. The runtime-copy
+harness records which orgs started degraded and their validation durations on
+both boots; its synthetic tasks omit attributes the smoke org does not define.
 `bash scripts/test-daemon-startup-timing.sh --no-upgrade` drives the actual build
 on private bare, legacy and current orgs, observing unchanged workflow schema/rows
 and no upgrade artifacts without starting listeners, workers or providers. P11
@@ -202,6 +269,29 @@ Profile discovery keeps its existing conservative dependency closure; an
 unexpected classification failure marks the whole unknown scope held and
 returns without aborting the listener. Process cancellation, KeyboardInterrupt
 and SystemExit still propagate through the original cleanup boundary.
+
+
+Initial failed loads with no usable returned attachment are recorded separately
+as exact slug/root pairs in the active coordinator's monotonic
+`_startup_missing_orgs` map before the first reconciliation. Those known absences
+alone do not hold coherent healthy orgs: both startup passes may synchronize
+only their local dependency mirrors/publication, acquiring the exact discovered
+org fences in sorted order, then profile flocks, then publisher/DB gates. Root
+membership and effective inputs are revalidated before effects. Returned-held
+attachments, malformed/unrecognized group membership and incomplete inventory
+still retain the conservative unknown hold. Every unfinished operation group
+stays held while any initial org is missing; no missing member supplies consent.
+
+A nonempty map refuses every global register/rebind/remove (including future
+names, empty spans and Direct Connect), consumer writer and dynamic attachment
+before writer reservation. Healthy serving and admission remain available.
+Repair, removal and repeated reads cannot clear this process-lifetime veto.
+Both runtime POST endpoints, including same-root registration/use, refuse with
+409 `profile_consumer_unloaded` at `_begin_attachment_swap`, before the pending
+barrier, registry/activation/directory or attachment-close effects. The active
+coordinator and original healthy attachments remain in custody. Only a separate
+process startup after repair can reconstruct an empty map. Ordinary shutdown and
+`close_all` remain enabled; shared load-idle and admission guards carry no veto.
 
 All initial org release populations are captured first under the proven lifetime
 lock, before any contained per-org startup tail runs.
@@ -240,6 +330,10 @@ profile errors and failure to acquire the profile inventory itself. A4-C4's
 `main_success` and `main_restore` rows extend the same table through the actual
 entry tail. They observe native SQLite denial, original handle/error retention, later real tails,
 zero startup busy waiting, serving-time restoration and process cancellation.
+Goal B adds real corrupt-DB and retained-history refusal with healthy authenticated
+org serving/custom-profile admission; same/different-root runtime register/use
+refusal before effects (including an absent target), retained registry/attachment
+identity and veto, and original-connection shutdown exactly once.
 Unknown classification never retries that failed reader. Cold/listener timing
 remains unverified by these cases. The following A4 checkpoint descriptions are
 historical; P02 removes their startup caller and private daemon helper entry.
@@ -1366,13 +1460,15 @@ sequential call follows Coding with the same exception/add_note preservation.
 Other owners are a no-op.
 
 Evidence carries bounded JSON proof with NULL SQL native identity columns and PK
-reads only; imported check_evidence_size bounds each body to16384 bytes. Original
+reads only; imported check_evidence_size bounds each body to16384 bytes. Retained no-wait
 callback discovery uses the existing indexed task/agent LIMIT2, then exact PK;
 no latest/foreign adoption. Safe receipt alone is distinct from completed native
 callback and positive original outer cleanup/close/release. Absent or unsafe proof
 never advances; F-1 option(i) leaves sequential active/running after session ended
 meaning stalled, with cancellation as exit, without fabricating held/result/event.
-Restart has no native recovery authorization. A retained carrier is evidence only.
+Restart has no reconstruction authority for an unclosed native invocation. Current
+engine-2 authenticated closed job waits may admit a new same-visit segment; a
+retained carrier alone remains evidence only.
 
 Fresh sequential accept, transition and terminal return share one atomic writer;
 notification is after COMMIT. Original-source stable transition/return keys are
@@ -1450,12 +1546,29 @@ The older U3d-2 checkpoint below describes that original delivery. Its former
 blanket recovery limitation does not override this current original-owner closure
 and business-settlement distinction.
 
+## Startup metrics sampling
+
+After actual listener startup, the first metrics snapshot runs on a joined
+native worker. Work-hours and schedule-loop snapshots use the same native
+writer. A nonblocking per-state claim serializes collection, durable append,
+retention pruning and telemetry, preserving the existing successful-write
+throttle and failure clocks. Competing sampler calls leave the active writer
+in charge. DB-lock waits and pruning never run on the event loop. Shutdown
+stops new sampling, cancels and joins the startup sampler alongside scheduler
+runners before org DB closure; cancellation does not abandon a native read.
+This changes scheduling only, not metric payloads, retention or admission.
+
 ## Sequential closed-visit rediscovery (U2 hardening)
 
 Before task workers start, `discover_completed_workflow_handoffs` calls
 `sequential_settlement.sweep_sequential(publish=False)`: closed-visit settlement
-and stall observation stay before workers. Thread/main-loop attachment then runs
-`_rediscover_returned`, publishing continuation work once with fresh wake checks.
+and stall observation stay before workers. Thread/main-loop attachment then awaits
+`_rediscover_returned` on a joined native worker, publishing continuation work
+once with fresh wake checks. Its existing notification adapter marshals only
+raw task/thread insertion to the main loop and retains each insertion outcome.
+The original org runner lifetime encloses the native join and publication;
+cancellation joins that worker before propagating and never starts task workers.
+Normal task workers start only after all startup publication returns.
 No result or history certificate is cached across these functions; settlement
 writes and authority changes are followed by the original fresh validation.
 The reaper's blocking DB work runs on joined native workers: sequential page
@@ -1756,9 +1869,17 @@ or foreign terminal proof grants no fast path; prelaunch uncertainty keeps its
 original unknown disposition and creates no successful session or visit proof.
 Retained engine-1 failure handling and no-launch dispositions remain unchanged.
 
-Run identity stays U3b's identity of org/source principal/operation key. Carrier
-and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
-`[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
+Run and visit identities retain their deterministic hashes. Newly created
+carriers, first visits and later visits use ordinary `TASK-NNN` counter IDs from
+`Database.next_task_id`, allocated under the same lock and `BEGIN IMMEDIATE`
+transaction that inserts task/visit/run/outbox rows. Batch starts assign distinct
+consecutive numbers before their atomic insert; ordinary task insert factories
+also allocate after acquiring the SQLite writer, including across connections.
+Existing visit-ID primary keys, run/ordinal and predecessor-event uniqueness,
+start-operation keys and replay checks prevent duplicate allocation. Persisted
+`TASK-SEQ-<64 lowercase hex>` and `TASK-SEQ-seq-(carrier|first-task|visit)-<64 lowercase hex>`
+identities remain valid without migration. Readers and links use stored task IDs.
+The single business COMMIT
 parks the original source by changing only `block_kind=delegated`,
 `note=sequential-owned:<run_id>` and aware `updated_at`; its status, principal,
 SID, result, step and revision remain. Carrier/visit have no invented SID/result.
@@ -1804,8 +1925,16 @@ of another task or agent cost one traversal step and are skipped before any byte
 reservation, so unrelated starts do not multiply each audit's byte charge. Native
 self-evaluation and every non-decision member retain their residual marker checks.
 Matched audits still pass full typed row equality; failed matches remain for the
-original discriminator and its first refusal, with all charges retained on the
-same budget. There is no general audit-location exemption or synthesized audit
+original discriminator and its first refusal. During an explicit startup read,
+transient parse/comparison bytes and traversal settle after each record or run;
+raw acquired rows, native sources, compiled definitions/settings, callback caches
+and queued audit keys remain charged. Every record still fits the original
+remaining allowance; exhaustion is sticky and keeps its typed cause through
+settlement. The retained ledger folds only its settled totals into C. Rows, SQL,
+per-value bounds and the original five-second deadline remain cumulative.
+Runtime reads retain cumulative accounting and the existing cancellation reserve;
+startup accounting cannot be requested with a cancellation reservation. There is
+no general audit-location exemption or synthesized audit
 field. Coding returned-only discovery composes `read_org_layout` on its original
 connection/budget with the original legacy fallback, before selecting any returns;
 notification ownership, routing and queues are unchanged. Successful recognition
@@ -2057,3 +2186,24 @@ Historical native launch observations remain visible in Audit and informational
 for human failed-leaf recovery. Native `task_native_launch_boundary` and
 `TaskInvocation._begin_launch_attempt` remain unchanged Pause/refusal protection.
 See [retained audit history](observability.md#retained-native-launch-audit-history).
+
+### Closed engine-2 job waits at startup
+
+Ownership classification precedes ordinary Branch 3. A current engine-2 closed
+job wait routes to sequential notification; live jobs remain parked and all
+terminal jobs may publish one native continuation hint. Indexed bounded
+multi-segment lineage replaces single-result LIMIT2 only for authenticated @2
+waits. Native and visit SIDs rotate atomically at consume; positive original
+closure is required, never inferred from a missing PID/tracker/live object.
+Retained @1 and no-wait history keep their original rules. Healthy parked waits
+are not closure stalls. Cancellation includes parked closed-wait candidates,
+but completion after Held/terminal visits supplies no new execution or settlement.
+The [visit ownership contract](reusable-workflows.md#current-engine-2-visit-job-ownership)
+also defines preparation failure, immutable replay and queue publication.
+An accepted wait followed by an authentically contained failed native end uses
+the original terminal/outer failure proofs. The wait remains native evidence,
+with no node callback or resumable close receipt. Authenticated wait lineage is
+allowed when those proofs record no node callback; arbitrary native results are
+still refused. Positive outer closure produces the causal failure Hold, or
+finishes running cancellation only after original jobs and native owners drain.
+Missing or uncertain closure remains UNKNOWN, including on a rotated SID.

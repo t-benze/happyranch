@@ -10,6 +10,8 @@ import sys
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
+from runtime.infrastructure.attachment_allocation_gauge import gauge
+
 from runtime.infrastructure.thread_file_capacity import UploadCode, UploadError
 
 
@@ -311,11 +313,14 @@ class StagingFile:
             if offset >= next_checkpoint:
                 checkpoint()
                 next_checkpoint = offset + 2 * 1024 * 1024
-            block = os.pread(self.fd, 64 * 1024, offset)
-            if not block:
-                break
-            offset += len(block)
-            digest.update(block)
+            with gauge.lease("upload_processing") as allocation:
+                block = os.pread(self.fd, 64 * 1024, offset)
+                allocation.buffers(block)
+                if not block:
+                    break
+                offset += len(block)
+                digest.update(block)
+                del block
         checkpoint()
         self.verify()
         return offset, digest.hexdigest()

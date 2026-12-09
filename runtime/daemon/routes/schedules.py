@@ -538,13 +538,13 @@ async def spawn_schedule(
         # Create exactly one root task from the stored normalized_brief.
         # The payload cannot choose the agent, team, or brief.
         try:
-            task_id = org.db.next_task_id()
-            org.db.insert_task(TaskRecord(
-                id=task_id,
+            task = org.db.insert_task(lambda: TaskRecord(
+                id=org.db.next_task_id(),
                 brief=schedule.normalized_brief,
                 team=team,
                 assigned_agent=agent,
             ))
+            task_id = task.id
             created.append(task_id)
         except DeferredTeamMove:
             raise

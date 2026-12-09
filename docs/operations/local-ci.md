@@ -22,6 +22,58 @@ the old fresh-install/reopen API is removed. Their SQL shape and stored workflow
 input bytes are unchanged. Fresh-org tests use the current creator, and reopened
 knowledge fixtures use the complete read-only validator.
 
+## Focused startup publication and sampling responsiveness (#2079)
+
+```bash
+PYTHONPATH=$PWD python3 -B -m unittest scripts.test_database_lock_liveness.StartupSamplingLivenessTests -v
+PYTHONPATH=$PWD python3 -B -m unittest scripts.test_job_shutdown.ShutdownTests.test_lifespan_terms_before_runner_drain_and_joins_before_close -v
+```
+
+These supported standalone cases use synthetic orgs and held SQLite locks,
+without starting a daemon or provider. The loop heartbeat remains live while
+startup notification discovery and first metrics collection wait on native
+reads. Startup queue insertion precedes task-worker start; cancellation joins
+the original native publisher/sampler. Competing metrics writers produce one
+throttled durable append with its existing success/failure clocks. The shutdown
+keeper retains job TERM, runner-drain, finalizer and DB-close ordering; its
+existing patch automatically selects an awaitable mock for the async helper.
+The launcher-timing script awaits the actual startup sampler before
+its unchanged durable-write assertions. Real-history acceptance remains the
+separate private runtime-copy job.
+
+The same standalone class covers stale dream/wake/schedule recovery (#2087):
+six running sources over 2,059 synthetic producer rows retain the original
+per-source decisions while requiring one exhaustive scan per nonempty pass.
+An unrelated malformed tail refuses without changing retained source rows.
+Held-lock heartbeat and cancellation cases exercise the shipping joined startup
+recovery owner, including its persisted failures and schedule audit. These
+cases start no daemon, listener or provider. The companion
+`docs/specs/formal/task-lifecycle/ProducerRecovery.tla` uses the existing pinned
+TLC recipe with `producer-recovery.cfg`; neither check adds a CI gate.
+
+## Focused startup audit action selection (#2079)
+
+```bash
+PYTHONPATH=$PWD python3 -m pytest scripts/test_startup_audit_actions.py -q --tb=short -p no:cacheprovider
+PYTHONPATH=$PWD python3 -m pytest scripts/test_coding_startup_validation.py -q --tb=short -p no:cacheprovider
+```
+
+This standalone script selection runs no daemon or provider. Indexed synthetic
+history with 500,000 repeated ordinary actions must validate within the shipping
+progress handler's default SQL allowance. Mixed-case Coding actions and reserved
+completion/config metadata still refuse with caller transaction and rows intact.
+Nested, duplicate, escaped and malformed reserved members retain refusal, while
+prose mentions remain ordinary.
+Real-history startup, responsiveness and crash recovery are measured separately
+through the private runtime-copy harness.
+
+The startup-validation cases use synthetic SQLite databases and the real org
+loader without listeners/providers. They distinguish deadline progress interrupts
+from SQL exhaustion and unattributed interrupts, retain refusal for new workflow
+starts and queue admission while pending, and observe full validation, invalid-data
+holds and exhausted-budget audit rows. The separate 60-second background read
+uses its own read-only connection; ordinary reader budgets remain unchanged.
+
 ## Focused attachment readers (THR-413 P1)
 
 ```bash
@@ -104,6 +156,7 @@ new CI trigger is run. Existing active-task/root/job keepers remain unchanged.
 
 ```bash
 uv run --frozen python -B -m unittest scripts.test_task_attributes -v
+uv run --frozen pytest scripts/test_task_attributes.py::ThreadAttributeTests -q --tb=short
 ```
 
 Runs accepted C01–C18 pure-validation and real disposable SQLite cases, including
@@ -131,6 +184,13 @@ transaction faults and outer sibling barrier cases. The accepted design's case
 25 is a separate independent disposable CLI/API transcript; in-process or static
 checks do not substitute for it. No new lane or trigger is added.
 No daemon lifespan, provider or live state in the focused in-process cases.
+T01–T07 extend that same standalone attribute venue for thread dispatch native
+scalar admission, empty-org/container/semantic refusals before allocation,
+agent provenance, ordinary/follow-up transaction rollback and replay; task
+attribute thread-proof identity, unchanged roster authority, Founder attribution,
+wrong/consumed proof denials, and real CLI parser/ASGI transport forwarding.
+The targeted pytest selection above imports no retired tests and starts no
+listener or provider. Existing plain/delegate/fanout/then cases stay in this venue.
 OpenAPI generation remains
 `uv run --frozen python scripts/generate_openapi_snapshot.py --write`, followed
 by the same command with `--check`; full body/response models are checked in
@@ -280,9 +340,9 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | C23–C26 | Actual manager/worker and node briefs; two real identities' generations/CAS/global operation keys and admitted pins; unchanged Coding Setup list/export; exact documented Founder API sequence. |
 | C27 | Real TaskQueue → Dispatcher → run_step → SequentialDispatcher → _run_agent → node_instruction → launch COMMIT → subprocess boundary. Only the provider `_run_command` is stubbed; the real scratch preparation and launch COMMIT must succeed. Set absolute `WORKFLOW_QUEUED_DB` to export the actual refused DB on first invocation, then restore it into a fresh private runtime on a later invocation; no live DB is used. |
 | C28 | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
-| C29 | Generated engine-v2 carrier, first-task and second-visit IDs and the exact original-engine bare-hash advance form pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
+| C29 | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
 | C30 | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like C27's Draft export. |
-| C31 | Draft → Review successor through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second `TASK-SEQ-seq-visit-…` launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
+| C31 | Draft → Review successor through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second ordinary `TASK-NNN` visit launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
 | C32 | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
 | C33 | Both released graphs through real queue: five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. Positive launch C27/C30 and successor C31 remain the keepers for launch/outer behavior. |
 | C34 | Human-only never-launched cancellation: both released graphs, exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. |
@@ -1125,7 +1185,7 @@ lint/static only; no test/build trigger is added.
 
 Founder THR-291 seq659 slice 3 uses standard per-case JUnit and explicit
 failure-only trace/screenshot/log artifacts with GitHub default retention.
-The Python3.14 baseline lane must report the exact69 once. Both launcher
+The Python3.14 baseline lane must report the exact70 once. Both launcher
 diagnostics and all setup/cleanup checks must pass. Health checks reports and identity only; former
 aggregate product predicates run privately in-lane before data deletion.
 Controller SQL/state JSON and completed-case publication are removed. Product
@@ -1353,6 +1413,30 @@ backend fields, pre-import clock placement and Bash's portable clock fallback.
 It starts no serving daemon or worker, adds no CI trigger/check, and does not
 restore the retired Python unit selection or execute general integration/E2E.
 
+### Scoped admission evidence (D2, THR-416)
+
+The focused standalone script drives real AdmissionController, ResidueAccountant
+and HostCleanupRecovery objects with private SQLite/spool state. Only native
+observation and explicit persistence failures are synthetic; eligibility is real.
+It covers #2047 bind retirement/generation, #2034 pending original publication,
+#1944 independent sample and durable predecessor veto, host unknowns, the scope
+matrix/shared survivors/global threshold, eligible FIFO/cancel/shutdown/races,
+and scoped Health episodes/public redaction/overflow/busy observers.
+The known-held-org regression includes a persisted mismatched native observation,
+fresh proof before per-record narrowing, actual unrelated leases, unknown-host
+and unaccounted-inventory controls. The copy-observer case verifies public count
+and registered-reason export without identities, including unavailable reads.
+
+```bash
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_scoped_admission.py -v --tb=short
+PYTHONPATH=$PWD uv run --frozen pytest scripts/test_host_supervisor_outcomes.py -v --tb=short
+```
+
+These commands add no required CI lane and do not restore retired Python or Web
+unit suites. Native containment and restart-on-copy QA remain separate evidence;
+this synthetic venue does not establish either. Apply the test-authoring gate to
+changes, including intended failure, exact restoration and passing evidence.
+
 ### Bounded Health history observation
 
 The same disposable SQLite/ASGI venue has focused persistence/history and
@@ -1485,6 +1569,9 @@ its operational reader. The separate `workflow_task_results` metadata scan is
 also observed by its exact table and connection. `--sequential-freshness` selects
 the retained freshness, cumulative-counter, refusal and transaction-custody table
 plus these load cases, without the separate fault/corruption matrices.
+After external ownership/schema repair, its complete-outcome comparison uses
+the explicit startup reader, including the retained ledger, while still requiring
+changed data_version, unchanged total_changes and fresh validation without a hit.
 For short focused runs, `--retained-corruption-phase=first`, `=local`, `=external`
 and `=uncommitted` partition the same retained corruption table into its four
 original phases; running all four covers the unchanged full table.
@@ -1509,6 +1596,12 @@ and pinned-snapshot races, native writer fencing and borrowed/changed-target
 deadline expiry. It compares actual complete-reader
 outcomes, forbids uncertified hits and preserves caller transactions. Named
 assertion failures accumulate and fail the selection; no failed case is skipped.
+Complete-outcome equality includes the retained inventory ledger: metadata
+denial, restored/changed native configuration, autocommit True and additional
+attachment reads compare the explicit startup mode introduced by #2028. Valid
+borrowed writer-fence/pinned-snapshot hits compare their primed startup inventory;
+autocommit False keeps the ordinary caller-transaction fallback. Runtime readers
+remain cumulative; no ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
 twelve cases from the same fault keeper: each original A/B/C2M and L32M native
@@ -1583,6 +1676,12 @@ schema entry before reading. In all four phases the explicit I1 full checker
 refuses both with failed/full_integrity_not_ok, while logical wrapper and public
 complete readers agree on the retained result and preserve native transaction
 custody. This records I2's loss of load-time physical-only defect detection.
+The retained inventory includes its accounting ledger. Following PR #2028's
+startup settlement contract, the direct-reader oracle uses startup accounting
+for the first, between-local and between-external phases; the caller-owned
+uncommitted transaction keeps cumulative accounting through the ordinary fallback.
+The complete inventory equality, both physical refusals and transaction checks
+remain required in every phase.
 Uncommitted rollback restores the index/table relationship and requires a fresh
 complete check. Full, `--sequential-reuse` and `--sequential-corruption` include
 these cases. No live database, raw page write or production hook is involved.
@@ -1954,7 +2053,7 @@ remain outside this no-launch observation.
 
 J1 adds seven KB/artifact variants after the preserved56 prefix: 63 cases per lane before J2. It covers real agent CLI writes, exact API and KB browser content, a thread artifact attachment and its byte-identical browser Download, bearer denials and beta-org isolation. See [the J1 contract](../../e2e/README.md#j1-agent-kb-and-shared-artifacts-thr-343). Historical56-case run/source records below remain attributed to their original heads.
 
-J2 appends six custom-skill cases: **69 product cases on Python3.14**. It covers genuine session CLI creation, default-hidden visibility, refused nonfounder eligibility writes, founder If-Match eligibility, exact next-session materialized marker reads and the founder Skills card. See the J2 section in the same E2E contract.
+J2 appends six custom-skill cases after the original63. It covers genuine session CLI creation, default-hidden visibility, refused nonfounder eligibility writes, founder If-Match eligibility, exact next-session materialized marker reads and the founder Skills card. See the J2 section in the same E2E contract. Upgrade-restart appends `Upgrade.restart` for **70 product cases on Python3.14**: old-code unfinished session, same-runtime new-code all-org admission within60s, one completed task and one persisted thread reply. See the upgrade-restart section there for ref selection, locked-build reuse and local-evidence limits.
 
 Fresh Product E2E keeps the daily `0 19 * * *` schedule (19:00 UTC /
 03:00 Asia/Shanghai) on immutable default-branch `github.sha`. Founder
@@ -1964,7 +2063,7 @@ on demand after concrete reviewed corrections, without per-run approval or a
 nightly wait. Reconcile active owners/runs first; no blind same-source retry loop.
 Manual admission requires actual `refs/heads/main`, default branch `main`, and
 matching repository/workflow/run/source identity. Historical seq247's ONE-run
-allocation to TASK-11897 and its receipts remain history. Baseline69 variants
+allocation to TASK-11897 and its receipts remain history. Baseline70 variants
 on Python3.14 plus TERM3.14/INT3.14 retain
 exactly three execution artifacts (`e2e-3.14`, `e2e-cancel-TERM`,
 `e2e-cancel-INT`) and the original bounds. `Daily Product E2E
@@ -2327,9 +2426,61 @@ consistency check, private operator endpoint lint, and bounded standalone synthe
 validation; `all` runs the same lane before Web and propagates its nonzero exit. Local lint requires Python
 3.12+ on PATH and only stdlib; it needs
 no dependency installation. The unconditional `Source Boundary Lint` hosted job
-in `ci.yml` runs these scripts via `uv run --no-project --python 3.14 python ...`
+in `ci.yml` runs its source-only scripts via `uv run --no-project --python 3.14 python ...`
 on every PR and push to main, without project dependency sync. `Web Lint (Node 24)` is the other unconditional required check. Retained
 canonical/callback sources are not automated merge requirements.
+
+The hosted job also runs these stdlib-only stability guards and their isolated
+synthetic CLI companions (THR-416). Run them locally in addition to `boundary-lint`;
+the local wrapper retains its existing command set:
+
+```bash
+uv run --no-project --python 3.14 python scripts/check_admission_causes.py
+uv run --no-project --python 3.14 python scripts/validate_admission_causes.py
+uv run --no-project --python 3.14 python scripts/check_lock_loop.py
+uv run --no-project --python 3.14 python scripts/validate_lock_loop.py
+uv run --no-project --python 3.14 python scripts/check_bounded_history.py
+uv run --no-project --python 3.14 python scripts/validate_bounded_history.py
+```
+
+All three accept `--root` for repository-shaped synthetic/historical sources;
+lock/loop and history also accept `--allowlist` for a separate JSON exception
+file. They return 0 for clean sources, 1 for violations and 2 for incomplete
+scans. No product source is imported or executed. The admission registry in
+`runtime/daemon/admission_causes.py` declares each cause's clearer, clear-call
+contract, conditional duration and scope policy. The accountant reads the policy
+at construction. The checker also requires allowed scopes, attribution and fresh
+narrowing-proof owners, host fallback and explicit literal or exactly declared
+dynamic scopes at producers. Legacy/sample identities declare independent clearers;
+all existing reason, clearer and captured bind-generation checks remain. Unknown native
+identity has no safe wall-clock expiry. Clearer existence/call shape does not
+prove reachability or eventual recovery.
+
+The lock/loop rule scopes top-level daemon/orchestrator modules and DB lock
+owners, expands one level of local/self helpers, and explicitly recognizes the
+DB-held TaskQueue publication boundary from #2033. It catches synchronous SQLite
+execute/connect and bounded-page helpers directly in async owners, synchronous
+DB locks on the loop, and future result waits under DB ownership. Arbitrary
+implicit DB methods, routes/subpackages and dynamic callbacks remain outside
+this bounded rule (#2042). Existing bounded publication waits remain explicitly
+allowlisted; their timeout safety is not inferred from a `.result()` call.
+
+The history script enumerates startup/recovery/cleanup/admission modules and
+history tables, reconstructs literal SQL, requires LIMIT plus a filter on a
+schema CREATE INDEX leading column or declared primary key, and flags unbounded
+paging across loops/turns even with per-page LIMIT. It does not run EXPLAIN,
+resolve dynamic table names or certify runtime budgets. A full-page predicate
+such as `while len(rows) == 1024` (or `>= 1024`) is not a total page bound.
+Finite loop shapes are an unshadowed `range` call with 1–3 integer literal
+arguments and nonzero step, or a local `while counter < N` / `<= N` with an
+immediately preceding nonnegative integer literal initializer and an unconditional
+final `counter += K` (`N` and `K` positive integer literals). Other counter writes,
+shared counters and `continue` prevent that exemption; other iteration shapes
+are conservatively reported. A nested unbounded loop still fails. Function-key JSON
+allowlists document existing debt, including #2034's history cursor and #2027's
+retained Coding discriminators; removing an entry exposes that debt. Their
+companions exercise the actual CLI with good/bad sources and schema changes;
+they are static lint validation, not Product E2E or runtime liveness evidence.
 
 The policy check reads `runtime/remote_access/route_policy.json` without product
 imports. It checks forbidden-class IDs against the runtime's independent lock,
@@ -3048,6 +3199,30 @@ raw command output and configuration are never exported by this observation.
 Historical unit controls are retired; actual resource absence still requires
 disposable execution.
 
+
+## Focused runtime-copy diagnostics
+
+The runtime-copy harness's sanitized diagnostic fields have a focused check:
+`PYTHONPATH=$PWD python3 -m pytest scripts/test_runtime_copy_diagnostics.py -q --tb=short`.
+Use the installed project Python environment. These cases serialize synthetic
+SQLite failures and admission observations; they start no daemon and read no
+live runtime. They cover held-org identity, original startup source sites and
+redaction of copied values, including bounded code-only loop-freeze stacks
+captured after one second of stale heartbeat, with the eight stalest retained.
+This earlier diagnostic threshold does not relax acceptance and covers the
+watchdog's sampling window near the two-second limit, without selecting the
+retired Python suite. The full private harness refuses
+success for a loop gap over two seconds, admission over sixty seconds on either
+boot, or any unloaded/held org before or after deferred validation. The same
+focused command covers real synthetic-file capture and teardown through the
+harness CLI: deletion on failed runs and by default, read-only directories,
+symlink safety, `/tmp` target refusal, explicit diagnosis retention, missing
+process-reap proofs, malformed private receipts and nested-mount refusal. Only
+native launch/observations are isolated; no live runtime is read or started.
+Safe teardown deletes the owned QA root on every run, pass or fail. Intentional
+retention requires `--retain-for-diagnosis` with a written manager hold and an
+active disposal task; it reports FAIL/incomplete. See
+[restart-on-copy teardown](../agent-guides/protected-core.md#required-qa-restart-on-a-runtime-copy).
 
 ## Per-run pytest scratch lifecycle
 
@@ -4972,6 +5147,21 @@ This is outside retired Python units, skipped general integration, Product E2E
 and required CI. The [bounded TLA+ companion](../specs/formal/profile-rebind/README.md)
 is review evidence only.
 
+Goal B focused additions use `WORKFLOW_SCHEMA_PYTHON=3.14 bash
+scripts/test-workflow-schema-load.sh --startup-isolation` (or
+`--startup-isolation=database`, `=history`, `=runtime_swap`). They exercise real
+failed loads, healthy routes/custom-profile admission, both runtime endpoints
+against same/different roots and an absent registration target, registry/original
+attachment preservation, and shutdown with a retained missing-org map.
+`uv run --frozen pytest scripts/test_profile_rebind.py -q --tb=short -k unloaded`
+selects wildcard register/rebind/remove (ordinary/Direct Connect, known/future/empty
+names), consumer/dynamic refusal after private directory removal, held pending
+groups versus malformed-members global holds, both real flock contention orders,
+discovery/effective-input movement, and repair/retry versus fresh construction.
+Use focused `-k` selections for these contracts; this does not run a workflow,
+listener, provider, retired unit or general integration suite. The full workflow
+schema suite remains the manager's once-at-goal-end merged-main check.
+
 ## History
 
 Citations removed from the body, with the section they supported:
@@ -5835,3 +6025,103 @@ exhausts the unchanged complete-reader allowance. Membership damage and native
 row drift roll back; a point stop refuses a live foreign child. Replay preserves
 the original unknown journal and proofs. Completion-audit exhaustion retains its
 causal meter for both complete and absence-reader callers.
+
+
+## Startup history accounting (#2027 part 1)
+
+Use the existing private schema-shell selector:
+
+```bash
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=history_accounting
+```
+
+The default generates four finished single-visit generic runs through the real
+admission and cancellation writers, with original result and completion audit.
+`WORKFLOW_HISTORY_STARTS=25` or `100` emits the 4/25/100 curve of the reader's
+actual byte/work/row/SQL ledgers and wall time. These pristine cancellations are
+smaller than a real 74-row/5499-step multi-visit run; report that limitation.
+`WORKFLOW_HISTORY_ORG` selects a synthetic org slug. `WORKFLOW_HISTORY_EXPORT`
+exports the synthetic database only to a new file under task TMPDIR using the
+SQLite backup API. No listener, provider or live home is used. Long selections
+use the jobs boundary; no full schema matrix or live workflow start is implied.
+
+An unselected full run (`bash scripts/test-workflow-schema-load.sh` with no
+arguments) self-provisions the fixture when `WORKFLOW_HISTORY_DAMAGE` is unset:
+`history_accounting` generates 100 finished runs and exports a fresh synthetic
+database inside the runner's private temporary directory under TMPDIR. It then
+sets `WORKFLOW_HISTORY_DAMAGE` for the later `history_damage` and `history_limits`
+cases. The temporary directory is cleaned up when the runner exits. The automatic
+provisioning temporarily overrides `WORKFLOW_HISTORY_STARTS` and
+`WORKFLOW_HISTORY_EXPORT` for that accounting case; its `CASE_SECONDS` output
+includes generation and export time. Explicit selectors (including `--s6b=all`)
+keep their existing fixture requirements, and a caller-supplied
+`WORKFLOW_HISTORY_DAMAGE` is used unchanged.
+
+To append the generated history to an existing read-only-backup copy, supply
+`WORKFLOW_HISTORY_ORG=happyranch` and `WORKFLOW_HISTORY_OVERLAY=/absolute/task/tmp/copy.db`.
+The overlay accepts only a resolved existing file below the current task TMPDIR,
+uses new synthetic native INTEGER IDs above 1e9, and refuses differing primary-key
+collisions. It appends only the selected new tasks/results/audits, ownership/Pause
+rows and referenced sequential rows; it never replaces existing rows. Curves are
+measured at 4, 25 and 100 additions on that same copy. Obtain the original copy
+with SQLite backup from a `mode=ro` source, and delete private copies after use.
+No live path, listener, daemon restart or process signal is authorized.
+
+`--s6b=history_damage` with `WORKFLOW_HISTORY_DAMAGE` pointing to an exported
+100-run synthetic database exercises corrupt, mismatched, duplicate-key and
+oversized decisions/audits/sequential JSON at positions 0/50/99. Each mutation
+is inside a rolled-back savepoint; sequential guards are restored before reads.
+`--s6b=history_limits` on that file checks both retained callers' typed byte, row
+and deadline refusals, plus unchanged nominal 0–4-run cancellation reservations.
+`--s6b=history_ledger` is the short sticky-exhaustion/settlement selector.
+These are supplemental reader observations; they do not establish baseline
+cause parity for every damaged case or full runtime admission/cancel acceptance.
+
+## Focused visit job cases
+
+Run each finite private schema selection independently:
+
+```bash
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --visit-jobs=V01
+```
+
+Substitute one literal V01–V25 selector, including the separate V13a/b/c,
+V16a/b/c/d, V22dup/stop and V24a/b/c cases. The separate V21failure,
+V21failure-rotated, V21failure-cancel and V21failure-rotated-cancel selectors
+exercise authentic native FAILURE after an accepted wait, on initial and rotated
+SIDs, through causal Hold or running cancellation. They require original
+terminal/outer proofs, job drain and no node result or visit resumption.
+Dispatch occurs before aggregate
+fixtures. There is no visit-jobs=all. Keep each focused check under about one
+minute; the full schema matrix remains a once-at-goal-end merged-main run by
+the ordinary initiator. Retired Python/Web units are NOT RUN, general integration
+is SKIPPED under THR-243 seq42, and Product E2E is NOT RUN for this branch.
+
+Run each [VisitJobWait TLC configuration](../specs/formal/job-settlement/README.md#visit-job-waits)
+separately with the pinned preavailable jar and distinct metadir. Formal results
+are review evidence, never a new CI gate. The protected sequential_settlement.py
+edit also requires V28: exact reviewed head on an isolated founder-machine
+runtime copy, unfinished session, all orgs loaded, admission <=60 s, no event-loop
+gap >2 s, one thread reply and one task launch. Workflow QA returns the planned
+V28 BLOCK after short checks are green; ordinary independent QA supplies that
+head-bound evidence before the same-head workflow verdict. No live restart is
+authorized. Required hosted checks remain Source Boundary Lint and Web Lint
+(Node 24), plus independent review/QA and guarded manager merge.
+
+## Workflow counter task IDs (THR-336)
+
+Use the existing private schema-load venue with Python 3.12 or 3.14:
+
+```bash
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=task_ids
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=task_id_race
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=legacy_task_ids
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=C29
+```
+
+These observe atomic batch and successor counter allocation, start/advance
+replay, an interleaved ordinary task on a second SQLite connection, retained
+legacy-ID history/validation, and scratch/report coverage of numeric IDs plus
+all four old `TASK-SEQ-*` forms. Existing start2 rollback/replay and C31 native
+launch cases retain their distinct boundaries. Only focused cases run per PR;
+no full suite, live DB, deployment, retired unit lane or Product E2E is implied.

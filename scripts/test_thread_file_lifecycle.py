@@ -388,30 +388,44 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
 
     async def test_p5_hook_runs_off_loop_before_recovery_only_with_startup_proof(self) -> None:
+        from runtime.daemon.thread_file_lifecycle import settle_sends_before_recovery
         v = self.venue
+        await v.start()
+        await v.idle()
+        await ready(v)
+        await ready(v)
+        await v.stop()
         events = []
         loop_thread = threading.get_ident()
         original = service_module.ThreadFileUploads.recover
-        def settled(org: Any, proof: Any) -> None:
+        original_expire = service_module.ThreadFileUploads.expire_due
+        def settled(org: Any, proof: Any) -> int:
             self.assertIs(proof, v.lock.proof)
             self.assertNotEqual(threading.get_ident(), loop_thread)
             events.append("settle")
+            return settle_sends_before_recovery(org, proof)
         def recovered(service: Any, proof: Any, **kwargs: Any) -> Any:
             self.assertNotEqual(threading.get_ident(), loop_thread)
             events.append("recover")
+            kwargs['max_operations'] = 1  # real persisted rows require two native slices
             return original(service, proof, **kwargs)
+        def expired(service: Any, **kwargs: Any) -> Any:
+            self.assertNotEqual(threading.get_ident(), loop_thread)
+            events.append("expire")
+            return original_expire(service, **kwargs)
         with patch("runtime.daemon.thread_file_lifecycle.settle_sends_before_recovery", settled), patch.object(
-            service_module.ThreadFileUploads, "recover", recovered):
+            service_module.ThreadFileUploads, "recover", recovered), patch.object(
+            service_module.ThreadFileUploads, "expire_due", expired):
             await v.start()
             await v.idle()
-            self.assertEqual(events[:2], ["settle", "recover"])
+            self.assertEqual(events[:4], ["settle", "recover", "recover", "expire"])
             self.assertEqual(events.count("settle"), 1)
             await v.state.remove_org("alpha")
             await v.state.add_org("alpha")
             await v.idle()
             self.assertEqual(events.count("settle"), 1, "later attachment borrowed startup proof")
 
-    async def test_settings_strict_projection_and_no_inventory_when_off(self) -> None:
+    async def test_settings_strict_projection_and_no_inventory_when_unconfigured(self) -> None:
         path = self.venue.runtime.orgs_dir / "alpha" / "org" / "config.yaml"
         invalid = [{key: value for key, value in CONFIG.items() if key != missing} for missing in CONFIG]
         invalid += [{**CONFIG, key: value} for key, values in (
@@ -440,19 +454,143 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("runtime.daemon.thread_file_lifecycle", level="WARNING") as logs:
                 self.assertIsNone(read_configuration(path).private_thread_storage)
             self.assertNotIn("private-value", logs.output[0])
-        for raw in ({}, {**CONFIG, "large_thread_uploads_enabled": False}, invalid[-1]):
+        for raw in ({}, invalid[-1]):
             path.write_text(yaml.safe_dump(raw))
             with patch.object(ThreadFileCapacity, "inventory", side_effect=AssertionError("must not inventory")) as inventory:
                 await self.venue.start()
                 org = await self.venue.idle()
                 self.assertEqual(inventory.call_count, 0)
-                self.assertIsNone(org.thread_file_uploads.reference_check)
+                self.assertIsNotNone(org.thread_file_uploads.reference_check)
+                self.assertIs(org.thread_file_uploads.reference_check.__self__, org.db._thread_message_operations)
+                with org.db._lock:
+                    self.assertFalse(org.thread_file_uploads.reference_check(org.db._conn, str(uuid4()), None))
                 await self.venue.stop()
         path.unlink()
         with patch.object(ThreadFileCapacity, "inventory", side_effect=AssertionError("missing config walks disk")) as inventory:
             await self.venue.start()
             await self.venue.idle()
             self.assertEqual(inventory.call_count, 0)
+
+    async def test_fresh_org_shipped_policy_preserves_explicit_examples(self) -> None:
+        from runtime.daemon.routes.orgs import _seed_skeleton
+        from scripts.test_thread_file_capacity import SHIPPED_POLICY
+        from runtime.orchestrator.org_config import initialize_fresh_thread_file_policy
+
+        root = self.venue.root / "fresh"
+        _seed_skeleton(root, from_example=None)
+        path = OrgPaths(root).org_config_path
+        self.assertTrue(path.is_file(), "fresh org must ship explicit file policy")
+        self.assertEqual(yaml.safe_load(path.read_text()), SHIPPED_POLICY)
+        config = read_configuration(path)
+        self.assertEqual(config.private_thread_storage.limit_bytes, 50_000_000_000)
+        self.assertFalse(config.large_thread_uploads_enabled)
+        with self.assertRaises(UploadError) as caught:
+            config.require_begin()
+        self.assertEqual(caught.exception.code, "large_uploads_disabled")
+
+        example = self.venue.root / "example"
+        (example / "org").mkdir(parents=True)
+        (example / "org" / "teams.yaml").write_text("teams: {}\n")
+        example_config = example / "org" / "config.yaml"
+        example_config.write_text("timezone: UTC\n")
+        copied = self.venue.root / "copied"
+        _seed_skeleton(copied, from_example=example)
+        self.assertEqual(yaml.safe_load(OrgPaths(copied).org_config_path.read_text()),
+                         {"timezone": "UTC", **SHIPPED_POLICY})
+        for raw in ({"private_thread_storage": {"limit_bytes": 1}}, CONFIG):
+            path.write_text(yaml.safe_dump(raw))
+            before = path.read_bytes()
+            initialize_fresh_thread_file_policy(OrgPaths(root))
+            self.assertEqual(path.read_bytes(), before)
+        # Ordinary existing-org admission never calls the fresh initializer.
+        existing = OrgPaths(self.venue.runtime.orgs_dir / "alpha").org_config_path
+        existing.write_text("timezone: UTC\n")
+        await self.venue.start()
+        org = await self.venue.idle()
+        self.assertIsNone(org.thread_file_uploads.configuration.private_thread_storage)
+        self.assertNotIn("private_thread_storage", yaml.safe_load(existing.read_text()))
+
+    async def test_configured_off_inventory_and_content_free_operations_warning(self) -> None:
+        from scripts.test_thread_file_capacity import SHIPPED_POLICY
+        v = self.venue
+        alpha = v.runtime.orgs_dir / "alpha"
+        OrgPaths(alpha).org_config_path.write_text(yaml.safe_dump(SHIPPED_POLICY))
+        seed(v.runtime, "beta", SHIPPED_POLICY)
+        (alpha / "threads").mkdir(exist_ok=True)
+        private_name = "synthetic-private-filename-never-log"
+        with (alpha / "threads" / private_name).open("wb") as stream:
+            stream.truncate(40_000_000_000)
+        with self.assertLogs("runtime.daemon.thread_file_lifecycle", level="WARNING") as logs:
+            await v.start()
+            org = await v.idle()
+            beta = await v.idle("beta")
+        warnings = [line for line in logs.output if "Private thread storage warning;" in line]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("org=alpha used_bytes=40000000000 reserved_bytes=0 warning_bytes=40000000000", warnings[0])
+        self.assertNotIn(private_name, "\n".join(logs.output))
+        self.assertNotIn("org=beta", "\n".join(warnings))
+        service = org.thread_file_uploads
+        self.assertTrue(service.capacity.usage(service.configuration).warning)
+        self.assertFalse(beta.thread_file_uploads.capacity.usage(beta.thread_file_uploads.configuration).warning)
+        self.assertFalse(service.configuration.large_thread_uploads_enabled)
+        with self.assertRaises(UploadError) as caught:
+            await asyncio.to_thread(service.begin, str(uuid4()), OWNER, DEST, lambda: True,
+                                    display_name="synthetic.bin", content_type=None, size_bytes=10_485_761)
+        self.assertEqual(caught.exception.code, "large_uploads_disabled")
+        off = service.configuration
+        service.configuration = off.model_copy(update={"large_thread_uploads_enabled": True})
+        receipt = await ready(v, size=0)
+        service.configuration = off
+        status = await asyncio.to_thread(service.status, receipt["operation_id"], OWNER, lambda: True)
+        self.assertEqual(status["capacity"], dict(used_bytes=40_000_000_000, reserved_bytes=0,
+            limit_bytes=50_000_000_000, warning_bytes=40_000_000_000, warning=True))
+        result = await asyncio.to_thread(service.capacity.reserve, "synthetic-small", 10_485_760,
+                                        service.configuration, protocol=False)
+        self.assertTrue(result.enforced)
+
+    async def test_configured_off_legacy_http_and_periodic_accounting(self) -> None:
+        from base64 import urlsafe_b64encode
+        from runtime.models import ThreadRecord
+
+        v = self.venue
+        off = {**CONFIG, "large_thread_uploads_enabled": False}
+        OrgPaths(v.runtime.orgs_dir / "alpha").org_config_path.write_text(yaml.safe_dump(off))
+        seed(v.runtime, "beta", off)
+        await v.start()
+        alpha, beta = await v.idle(), await v.idle("beta")
+        for org in (alpha, beta):
+            org.db.insert_thread(ThreadRecord(id="THR-1", subject="Synthetic off-switch upload"))
+        for slug, data in (("alpha", b"synthetic-small"), ("beta", b"other!!")):
+            response = await v.client.post(f"/api/v1/orgs/{slug}/threads/THR-1/attachments?agent=founder",
+                files={"file": ("small.txt", data, "text/plain")})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["size_bytes"], len(data))
+        service = alpha.thread_file_uploads
+        self.assertEqual(service.capacity.usage(service.configuration).used_bytes, 15)
+        other = beta.thread_file_uploads
+        self.assertEqual(other.capacity.usage(other.configuration).used_bytes, 7)
+
+        # A later pass must census new on-disk bytes even with Begin disabled.
+        # Drive the existing timer callback, never prime the capacity fixture.
+        (alpha.root / "threads" / "later-accounted.txt").write_bytes(b"xx")
+        life = alpha._thread_file_lifecycle
+        life.timer.cancel()
+        life._due()
+        await v.idle()
+        self.assertEqual(service.capacity.usage(service.configuration).used_bytes, 17)
+        self.assertEqual(other.capacity.usage(other.configuration).used_bytes, 7)
+        self.assertIsNotNone(life.timer)
+        self.assertFalse(service.configuration.large_thread_uploads_enabled)
+
+        proof = {"version": 1, "proof": {"kind": "founder"}}
+        encoded = urlsafe_b64encode(json.dumps(proof).encode()).decode().rstrip("=")
+        response = await v.client.put(f"/api/v1/orgs/alpha/thread-file-operations/{uuid4()}",
+            headers={"X-HappyRanch-File-Proof": encoded}, json={**proof,
+                "destination": {"kind": "thread", "draft_id": str(uuid4()), "thread_id": "THR-1"},
+                "display_name": "large.bin", "content_type": None, "size_bytes": 10_485_761})
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "large_uploads_disabled")
+        self.assertEqual(alpha.db.execute("SELECT count(*) FROM thread_file_operations_v1").fetchone()[0], 0)
 
     async def test_unreadable_upload_config_keeps_existing_org_loadable(self) -> None:
         v = self.venue
@@ -518,6 +656,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNot(new, alpha)
         self.assertIn("counted rows=1", " ".join(logs.output))
         self.assertIsNone(new._thread_file_startup_proof)
+        self.assertTrue(new._thread_file_lifecycle.settled_sends, "empty send journal must not block a later attach")
         self.assertFalse(new.thread_file_uploads._ops[a["operation_id"]].local)
         self.assertEqual(slots(new), (1, 0, 0))
         with self.assertRaises(UploadError) as refused:

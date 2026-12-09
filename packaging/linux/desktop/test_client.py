@@ -118,6 +118,11 @@ def serve(conn):
             payload = {"error": "pairing_denied"} if current == 1 else {"credential": credential}
         else:
             payload = {"ok": True}
+        if (root / "native-runtime").exists():
+            payload = {"api_contract": {"current": 1, "min_client": 1}} if path == "/api/v1/health" else None
+            if payload is None:
+                send(conn, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                return
         data = json.dumps(payload).encode()
         # Native request parser must decode fragmented chunked JSON.
         send(conn, f"HTTP/1.1 {status} Result\r\nTransfer-Encoding: chunked\r\n\r\n".encode() + f"{len(data):x}\r\n".encode() + data + b"\r\n0\r\n\r\n")
@@ -127,6 +132,7 @@ def serve(conn):
         conn.close()
 
 streams = {}
+pending_data = {}
 condition = threading.Condition()
 def pump(sid, sock):
     try:
@@ -171,20 +177,32 @@ try:
         assert magic == b"HRP1"
         data = exact(size)
         if kind == 4:
+            if (root / "stall-opens").exists():
+                pending_data[sid] = {"sid": sid, "frames": 0, "bytes": 0}
+                with (root / "pending-opens").open("a") as opened: opened.write(str(sid) + "\n")
+                continue
             if mode == "hang-open" and sid == 1: continue
             local, app = socket.socketpair()
             with condition: streams[sid] = [local,65536]
             frame(4,sid,struct.pack("!i",0))
             threading.Thread(target=serve,args=(app,),daemon=True).start()
             threading.Thread(target=pump,args=(sid,local),daemon=True).start()
-        elif kind == 5 and sid in streams:
-            streams[sid][0].sendall(data)
-            frame(6,sid,struct.pack("!I",len(data)))
+        elif kind == 5:
+            if sid in pending_data:
+                pending_data[sid]["frames"] += 1
+                pending_data[sid]["bytes"] += len(data)
+            elif sid in streams:
+                streams[sid][0].sendall(data)
+                frame(6,sid,struct.pack("!I",len(data)))
         elif kind == 6:
             with condition:
                 if sid in streams: streams[sid][1] += struct.unpack("!I",data)[0]
                 condition.notify_all()
         elif kind == 7:
+            # Publish raw receipt counts before CLOSE becomes the test barrier.
+            if sid in pending_data:
+                with (root / "pending-data").open("a") as observed:
+                    observed.write(json.dumps(pending_data.pop(sid)) + "\n")
             with (root / "closed-streams").open("a") as closed: closed.write(str(sid) + "\n")
             with condition:
                 item = streams.pop(sid,None)

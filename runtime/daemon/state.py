@@ -73,6 +73,8 @@ class DaemonState:
     _last_metrics_snapshot_at: float = 0.0
     # Telemetry starts only after actual ASGI/listener startup returns.
     _metrics_serving: bool = False
+    _metrics_startup_task: asyncio.Task | None = field(default=None, repr=False)
+    _metrics_persist_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # Daemon-wide HostSessionSupervisor (THR-207 real-caller wiring): task,
     # schedule, thread, dream, and wake producers run through it; the app
     # lifespan drain calls its ``shutdown()`` before producer workers are
@@ -80,6 +82,8 @@ class DaemonState:
     # states (the producers then keep the legacy uncontained path).
     host_supervisor: "HostSessionSupervisor | None" = None
     host_cleanup_recovery: Any = None
+    # Process-local observations only; no persistence or admission authority.
+    runtime_health: Any = None
     # Bounded in-memory receipt + health store (THR-207 observability slice):
     # the supervisor's receipt publisher lands here, and the existing
     # /metrics + /health surfaces compose the bounded ``host_sessions`` block
@@ -111,6 +115,57 @@ class DaemonState:
     _attachment_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
     _attachment_workers: dict[object, dict] = field(init=False, default_factory=dict, repr=False)
     _attachment_owners: dict[object, dict] = field(init=False, default_factory=dict, repr=False)
+
+    def admission_health_snapshot(self) -> dict | None:
+        """In-memory facts only; the watchdog must never wait on an owner."""
+        supervisor = self.host_supervisor
+        host = supervisor.admission_observation() if supervisor is not None else {
+            "reason": "host_supervisor_unavailable" if self.runtime is not None else None,
+            "record_id": None, "oldest_wait_seconds": 0.0,
+        }
+        if host is None or not self._org_map_lock.acquire(blocking=False):
+            return None
+        try:
+            held = dict(self.broken_orgs)
+            if self._attachment_swap_failed or self._attachment_swap_pending:
+                held.setdefault("*", "runtime_attachment_unavailable")
+            coordinator = self.profile_coordinator
+            if coordinator is not None:
+                held.update(coordinator._startup_holds.copy())
+                for slug in coordinator._startup_missing_orgs.copy():
+                    held.setdefault(slug, "profile_org_unavailable")
+                if coordinator._startup_unknown:
+                    held.setdefault("*", "profile_startup_unavailable")
+            for slug, org in self._startup_held_orgs.items():
+                held.setdefault(slug, "startup_attachment_held")
+            for slug, org in self.orgs.items():
+                if org._runner_admission_closed:
+                    held.setdefault(slug, "runner_admission_closed")
+            blocks = {"org_admission:" + slug: {"org": slug, "cause": str(reason)[:200], "record_id": None}
+                      for slug, reason in held.items()}
+        finally:
+            self._org_map_lock.release()
+        import json
+        projection = host.get("scope_blocks")
+        if projection is not None and projection.get("unavailable"):
+            return None
+        if projection is not None:
+            for detail in projection["details"]:
+                kind = detail["kind"]
+                identity = (detail.get("org"), detail.get("agent_id"), detail.get("logical_id"))
+                key = kind + "_admission:" + json.dumps(identity, ensure_ascii=True, separators=(",", ":"))
+                if key not in blocks:
+                    blocks[key] = dict(detail, causes=[])
+                blocks[key]["causes"].append({name: detail[name] for name in ("cause", "cause_id", "generation")})
+        global_reason = host.get("global_reason") if projection is not None else host["reason"]
+        if global_reason is not None:
+            blocks["host_admission:host"] = {"kind": "host", "cause": str(global_reason)[:200],
+                "reason": str(global_reason)[:200],
+                "record_id": str(host["record_id"])[:200] if host["record_id"] is not None else None,
+                "oldest_wait_seconds": round(host["oldest_wait_seconds"], 3)}
+        host_blocked = global_reason is not None or bool(projection and projection["by_kind"]["host"])
+        return {"blocks": blocks, "org_held": bool(held), "host_blocked": host_blocked,
+                "scope_blocks": projection, "scope_overflow": projection.get("overflow", {}) if projection else {}}
 
     def orgs_snapshot(self) -> dict[str, OrgState]:
         """Membership only; existing runner admission still owns execution."""
@@ -320,6 +375,8 @@ class DaemonState:
         # Prevent a new native reader from opening the close race afterward.
         with self._org_map_lock:
             self._assert_attachment_readers_idle(tuple(self._all_orgs_snapshot().values()))
+            if self.profile_coordinator is not None and self.profile_coordinator._startup_missing_orgs:
+                raise _OrgBusyError("profile_consumer_unloaded")
             self._attachment_swap_pending = True
 
     def _finish_attachment_swap(self) -> None:
@@ -570,8 +627,14 @@ class DaemonState:
                 # writers reach their daemon-owned machine coordinator through
                 # the already-injected OrgState.
                 org._profile_coordinator = state.profile_coordinator
-            if state.broken_orgs:
-                # An unloaded root cannot certify its absent profile membership.
+            custody = state._all_orgs_snapshot()
+            # Known failed initial loads cannot certify ANY profile dependency.
+            # Retain their exact identity for this coordinator's whole lifetime;
+            # returned-held objects still require the conservative unknown hold.
+            state.profile_coordinator._startup_missing_orgs.update(
+                (slug, root) for slug, root in roots if slug in state.broken_orgs and slug not in custody
+            )
+            if state.broken_orgs.keys() & custody.keys():
                 state.profile_coordinator._startup_unknown = True
             # Classify/recover and synchronize the complete dependency closure
             # BEFORE a bound selector writer captures its profile projection.

@@ -73,9 +73,10 @@ the writer from the exact pinned settings snapshot; native allowances are never
 replenished or converted. Native v2 spend/claim/ack uses only existing uncommitted
 APIs and rolls back with the unchanged U3b admission/activation graph.
 
-Run identity stays U3b's identity of org/source principal/operation key. Carrier
-and first visit use `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
-`[run_id,"visit",1]` respectively; collisions refuse. The single business COMMIT
+Historical U3e allocation (superseded by the current [task orchestration contract](../agent-guides/contracts/task-orchestration.md)): carrier
+and first visit used `TASK-SEQ-` plus SHA256 of canonical `[run_id,"carrier"]` and
+`[run_id,"visit",1]` respectively. New task IDs use the ordinary counter; retained rows keep
+their original IDs. The single business COMMIT
 parks the original source by changing only `block_kind=delegated`,
 `note=sequential-owned:<run_id>` and aware `updated_at`; its status, principal,
 SID, result, step and revision remain. Carrier/visit have no invented SID/result.

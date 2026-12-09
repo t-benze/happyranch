@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from runtime.org_secrets.content import admit, fields
 
-from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
+from collections.abc import Callable
+from contextlib import ExitStack, contextmanager, nullcontext
 import json
 import sqlite3
-from typing import Annotated
+from typing import Annotated, Any
 import yaml
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -22,9 +23,10 @@ from runtime.daemon.routes.task_attribute_models import (
     ArchiveDefinition, AttributeErrorResponse, CreateDefinition, DefinitionRead, DefinitionsRead,
     SaveAttributes, TaskAttributesRead, TaskHistoryRead, UpdateDefinition, body_schema,
 )
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.db.task_attributes import AttributeStoreError
 from runtime.infrastructure.team_move_store import TeamMoveError
-from runtime.models import TaskStatus
+from runtime.models import TaskStatus, ThreadInvocationPurpose
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.agent_def import AgentParseError
@@ -184,16 +186,17 @@ def _editability(code=None):
     return {"can_edit": code is None, "refusal_reason": None if code is None else {"code": code}}
 
 
-def _task_editability(request, org, task_id, session_id, context):
+def _task_editability(request, org, task_id, session_id, context, thread_agent=None):
     target = _task_row(org, task_id)
     if target is None:
         _error(404, "not_found")
-    if session_id is None:
+    if session_id is None and thread_agent is None:
         return _editability()  # task route already required the human bearer
-    code = _session_reason(request, org, session_id, context)
-    if code:
-        return _editability(code)
-    agent = context[2]
+    if thread_agent is None:
+        code = _session_reason(request, org, session_id, context)
+        if code:
+            return _editability(code)
+    agent = thread_agent if thread_agent is not None else context[2]
     teams, actor = _roster(org, agent)
     if teams is None:
         return _editability("authority_unknown")
@@ -215,17 +218,17 @@ def _task_editability(request, org, task_id, session_id, context):
     return _editability("not_task_owner_or_owning_manager")
 
 
-@asynccontextmanager
-async def _access(org, context):
-    # Async waits precede all synchronous leases. The existing publisher lock
-    # also excludes canonical writers on other threads. No await spans this
-    # short binding -> move -> SQLite interval or its final COMMIT.
+async def _access(org: Any, context: tuple | None, operation: Callable[[], Any]) -> Any:
+    # Coroutine gates precede the SAME native publisher/roster/binding/move/DB
+    # interval. Cancellation joins the worker before releasing those gates.
     authority = org.workflow_authority
-    async with authority._async_writer_lock, org.teams_lock, org.db_lock:
+    def protected() -> Any:
         lease = org.sessions.binding_lease(context[1], context[2]) if context else nullcontext()
         move = getattr(org.db, "_team_move_coordinator", None)
         with authority._publisher_lock, canonical_roster(org.root), lease, move.gate if move else nullcontext(), org.db._lock:
-            yield
+            return operation()
+    async with authority._async_writer_lock, org.teams_lock, org.db_lock:
+        return await joined_thread(protected)
 
 
 def _definition(value):
@@ -266,8 +269,8 @@ def _names(org):
         return {}
 
 
-def _task_read(request, org, task_id, session_id, context, names):
-    editability = _task_editability(request, org, task_id, session_id, context)
+def _task_read(request, org, task_id, session_id, context, names, thread_agent=None):
+    editability = _task_editability(request, org, task_id, session_id, context, thread_agent)
     attributes = org.db.get_task_attributes(task_id)
     for item in attributes:
         item["definition"] = _definition(item["definition"])
@@ -290,7 +293,7 @@ async def _discovery(request, org, session_id, *, definition_id=None, version=No
         _check_token(request.headers.get("authorization"))
     context = _context(org, session_id)
     try:
-        async with _access(org, context):
+        def protected_operation() -> dict:
             with org.db._attribute_reader():
                 if not human:
                     code = _session_reason(request, org, session_id, context)
@@ -302,6 +305,8 @@ async def _discovery(request, org, session_id, *, definition_id=None, version=No
                 else:
                     result = {"definitions": [_definition(d) for d in org.db.list_task_attribute_definitions(
                         include_archived=include_archived)], "editability": _definition_editability(human)}
+            return result
+        result = await _access(org, context, protected_operation)
         return JSONResponse(result, headers=_NO_STORE)
     except (ValueError, sqlite3.Error) as exc:
         _storage_error(exc)
@@ -329,7 +334,7 @@ async def _definition_write(request, org, model, operation, definition_id=None):
     command = await _body(request, model, human=True)
     admit(org.root, command)
     try:
-        async with _access(org, None):
+        def protected_operation() -> dict:
             try:
                 with org.db._attribute_writer():
                     before = None if definition_id is None else org.db.get_task_attribute_definition(definition_id)
@@ -358,6 +363,8 @@ async def _definition_write(request, org, model, operation, definition_id=None):
                     with org.db._attribute_reader():
                         _error(409, exc.code, current=_definition_read(org, definition_id, human=True))
                 raise
+            return result
+        result = await _access(org, None, protected_operation)
         return JSONResponse(result, status_code=201 if operation == "create" else 200, headers=_NO_STORE)
     except (ValueError, sqlite3.Error) as exc:
         _storage_error(exc)
@@ -381,29 +388,47 @@ async def archive_definition(request: Request, org: Org, definition_id: str):
     return await _definition_write(request, org, ArchiveDefinition, "archive", definition_id)
 
 
+def _thread_agent(request: Request, org: Any, session_id: str | None) -> str | None:
+    proof = {key: request.query_params.get(key) for key in ("thread_id", "invocation_token", "agent")}
+    if all(value is None for value in proof.values()):
+        return None
+    if session_id is not None or not all(proof.values()):
+        _error(422, "attribute_validation_failed", errors={"query": ["exclusive_complete_thread_proof_required"]})
+    # Reuse the thread turn's existing non-consuming identity boundary under
+    # the same DB lock as the read/write. No task session is invented.
+    from runtime.daemon.routes.threads import _validate_invocation_token
+    _validate_invocation_token(org, token=proof["invocation_token"], expected_agent=proof["agent"],
+        expected_thread_id=proof["thread_id"], require_purposes=[
+            ThreadInvocationPurpose.REPLY, ThreadInvocationPurpose.BOOTSTRAP, ThreadInvocationPurpose.TASK_FOLLOWUP,
+        ])
+    return proof["agent"]
+
+
 async def _task_route(request, org, task_id, session_id, *, changes=None, history=False, definition_id=None):
     context = _context(org, session_id)
     try:
         # Name capture performs filesystem reads outside the DB transaction.
         names = _names(org)
-        async with _access(org, context):
+        def protected_operation() -> dict:
             if changes is not None:
                 try:
                     with org.db._attribute_writer():
-                        editability = _task_editability(request, org, task_id, session_id, context)
+                        thread_agent = _thread_agent(request, org, session_id)
+                        editability = _task_editability(request, org, task_id, session_id, context, thread_agent)
                         if not editability["can_edit"]:
                             _error(403, editability["refusal_reason"]["code"])
                         admit(org.root, [fields(change, 'value', 'note', 'reason') for change in changes])
                         org.db._write_task_attribute_changes_uncommitted(task_id, changes,
-                            actor_id="founder" if session_id is None else context[2],
-                            actor_kind="founder" if session_id is None else "agent")
-                        result = _task_read(request, org, task_id, session_id, context, names)
+                            actor_id=thread_agent if thread_agent is not None else "founder" if session_id is None else context[2],
+                            actor_kind="agent" if thread_agent is not None or session_id is not None else "founder")
+                        result = _task_read(request, org, task_id, session_id, context, names, thread_agent)
                 except AttributeValidationError as exc:
                     _error(422, "attribute_validation_failed", errors={"body": ["invalid_request"]})
                 except AttributeStoreError as exc:
                     if exc.code in ("definition_version_conflict", "value_revision_conflict", "definition_archived"):
                         with org.db._attribute_reader():
-                            current = _task_read(request, org, task_id, session_id, context, names)
+                            thread_agent = _thread_agent(request, org, session_id)
+                            current = _task_read(request, org, task_id, session_id, context, names, thread_agent)
                             if not current["editability"]["can_edit"]:
                                 _error(403, current["editability"]["refusal_reason"]["code"])
                             detail = {"current": current}
@@ -422,6 +447,7 @@ async def _task_route(request, org, task_id, session_id, *, changes=None, histor
                     raise
             else:
                 with org.db._attribute_reader():
+                    thread_agent = _thread_agent(request, org, session_id)
                     if history:
                         if _task_row(org, task_id) is None:
                             _error(404, "not_found")
@@ -430,7 +456,9 @@ async def _task_route(request, org, task_id, session_id, *, changes=None, histor
                         result = {"task_id": task_id, **_history(org.db.get_task_attribute_history(
                             task_id, definition_id=definition_id), names)}
                     else:
-                        result = _task_read(request, org, task_id, session_id, context, names)
+                        result = _task_read(request, org, task_id, session_id, context, names, thread_agent)
+            return result
+        result = await _access(org, context, protected_operation)
         return JSONResponse(result, headers=_NO_STORE)
     except (ValueError, sqlite3.Error) as exc:
         _storage_error(exc)
@@ -438,15 +466,17 @@ async def _task_route(request, org, task_id, session_id, *, changes=None, histor
 
 @router.get("/tasks/{task_id}/attributes", response_model=TaskAttributesRead, responses=_RESPONSES,
             dependencies=[Depends(_check_token)])
-async def get_attributes(request: Request, org: Org, task_id: str, session_id: str | None = None):
-    _query(request, {"session_id"})
+async def get_attributes(request: Request, org: Org, task_id: str, session_id: str | None = None,
+                         thread_id: str | None = None, invocation_token: str | None = None, agent: str | None = None):
+    _query(request, {"session_id", "thread_id", "invocation_token", "agent"})
     return await _task_route(request, org, task_id, session_id)
 
 
 @router.put("/tasks/{task_id}/attributes", response_model=TaskAttributesRead, responses=_RESPONSES,
             dependencies=[Depends(_check_token)], openapi_extra=body_schema(SaveAttributes))
-async def save_attributes(request: Request, org: Org, task_id: str, session_id: str | None = None):
-    _query(request, {"session_id"})
+async def save_attributes(request: Request, org: Org, task_id: str, session_id: str | None = None,
+                         thread_id: str | None = None, invocation_token: str | None = None, agent: str | None = None):
+    _query(request, {"session_id", "thread_id", "invocation_token", "agent"})
     command = await _body(request, SaveAttributes)
     return await _task_route(request, org, task_id, session_id, changes=command["changes"])
 
@@ -454,6 +484,7 @@ async def save_attributes(request: Request, org: Org, task_id: str, session_id: 
 @router.get("/tasks/{task_id}/attributes/history", response_model=TaskHistoryRead, responses=_RESPONSES,
             dependencies=[Depends(_check_token)])
 async def get_attribute_history(request: Request, org: Org, task_id: str,
-                                definition_id: str | None = None, session_id: str | None = None):
-    _query(request, {"session_id", "definition_id"})
+                                definition_id: str | None = None, session_id: str | None = None,
+                                thread_id: str | None = None, invocation_token: str | None = None, agent: str | None = None):
+    _query(request, {"session_id", "definition_id", "thread_id", "invocation_token", "agent"})
     return await _task_route(request, org, task_id, session_id, history=True, definition_id=definition_id)

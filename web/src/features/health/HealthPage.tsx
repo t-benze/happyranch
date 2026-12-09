@@ -20,7 +20,6 @@
 import { useMemo, useState, useCallback, useEffect, useRef } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import {
-  CURRENT_REFRESH_MS,
   useMetrics,
   useMetricsHistory,
   useNow,
@@ -28,9 +27,6 @@ import {
   type MetricsSnapshot,
   type HttpRouteStats,
 } from '@/hooks/metrics';
-import { PageTitle } from '@/design-system/patterns/PageTitle';
-import { StatusBadge } from '@/design-system/patterns/StatusBadge';
-import { TopbarStatus } from '@/design-system/layouts/AppShell/TopbarSlots';
 import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { formatCount } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -51,9 +47,6 @@ import {
   type EvidenceKind,
   type EvidenceView,
 } from './HealthEvidence';
-
-/** Mirrors `useMetrics()` refetchInterval in src/hooks/metrics.ts. */
-const METRICS_POLL_SECONDS = CURRENT_REFRESH_MS / 1000;
 
 function CleanupNotice({ host, unavailable }: { host: MetricsSnapshot['host_sessions']; unavailable: boolean }): JSX.Element | null {
   const { t, locale } = useTranslation();
@@ -362,8 +355,9 @@ export function HealthPage(): JSX.Element {
     if (view) {
       next.set(EV_PARAM, view.kind);
     }
-    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true });
-  }, [view, searchParams, setSearchParams]);
+    // Keep history.state: it carries the Health panel's background page.
+    if (next.toString() !== searchParams.toString()) setSearchParams(next, { replace: true, state: location.state });
+  }, [view, searchParams, setSearchParams, location.state]);
 
   // Page scroll/focus restore once the cached data has rendered again.
   useEffect(() => {
@@ -401,21 +395,10 @@ export function HealthPage(): JSX.Element {
   const duration = (seconds: number | null | undefined): string => fmtMs(seconds, t, locale);
 
   return (
-    <div ref={scrollerRef} className="bg-surface-canvas h-full overflow-y-auto">
-      {/* THR-376 r2 A2: AppBar page-status chip. Shown only while the live
-          snapshot is loaded and not failing. It describes browser polling
-          only; source evidence freshness lives in the context band. */}
-      {snapshot && !liveQ.isError && (
-        <TopbarStatus>
-          <StatusBadge tone="positive" dot label={t('health.topbar.live', { seconds: METRICS_POLL_SECONDS })} />
-        </TopbarStatus>
-      )}
-      {/* a-health hl-wrap: 1120 centered cap (THR-099 Slice 7). */}
-      <div className="max-w-content-wide mx-auto min-w-0 p-4 sm:p-8">
-        <header className="mb-6">
-          <PageTitle title={t('health.title')} lede={t('health.meta')} />
-        </header>
-
+    <div ref={scrollerRef} className="bg-surface-canvas min-h-0 flex-1 overflow-y-auto">
+      {/* a-health hl-wrap: 1120 centered cap (THR-099 Slice 7). The title,
+          scope line and live chip are the HealthPanel header (THR-408 seq65). */}
+      <div className="max-w-content-wide mx-auto min-w-0 px-4 pb-4 sm:px-8 sm:pb-8">
         {liveQ.isError && (
           <div className="border-feedback-danger/30 bg-feedback-danger/5 mb-6 rounded-lg border p-4">
             <p className="text-feedback-danger text-sm">{t('health.liveError')}</p>

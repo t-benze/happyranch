@@ -933,17 +933,18 @@ class TasksMixin:
 
     @_task_move_admission
     @_synchronized
-    def insert_revisit_task(self, task: TaskRecord) -> None:
+    def insert_revisit_task(self, task: TaskRecord | Callable[[], TaskRecord]) -> TaskRecord:
         """Admit one founder root revisit in the same write transaction as its insert.
 
         UNION deduplicates even corrupt cycles; both recursive edges use the
         existing idx_tasks_revisit_of. Terminal intermediates remain traversable.
         The connection lock also excludes in-process orchestrator writers.
         """
-        if task.parent_task_id is not None or task.revisit_of_task_id is None:
-            raise ValueError("founder revisit requires a root with a predecessor")
         self._conn.execute("BEGIN IMMEDIATE")
         try:
+            task = task() if callable(task) else task
+            if task.parent_task_id is not None or task.revisit_of_task_id is None:
+                raise ValueError("founder revisit requires a root with a predecessor")
             live = self._conn.execute(
                 """WITH RECURSIVE successors(id) AS (
                        SELECT id FROM tasks WHERE revisit_of_task_id = ?
@@ -960,19 +961,22 @@ class TasksMixin:
                 raise RevisitSuccessorLive(live["id"], live["status"])
             self._insert_task_uncommitted(task)
             self._conn.commit()
+            return task
         except BaseException:
             self._conn.rollback()
             raise
 
     @_task_move_admission
     @_synchronized
-    def insert_task(self, task: TaskRecord) -> None:
+    def insert_task(self, task: TaskRecord | Callable[[], TaskRecord]) -> TaskRecord:
         began = not self._conn.in_transaction
         if began:
             self._conn.execute("BEGIN IMMEDIATE")
         try:
+            task = task() if callable(task) else task
             self._insert_task_uncommitted(task)
             self._conn.commit()
+            return task
         except BaseException:
             if began:
                 self._conn.rollback()
@@ -2853,6 +2857,9 @@ class TasksMixin:
 
         Queue insertion is not a claim and is not crash-atomic with SQLite.
         Startup may enqueue PENDING again after either side of this boundary.
+        A queue publication timeout must definitively refuse its pending put;
+        it leaves this committed PENDING feedback intact for rediscovery. Keep
+        the writer reservation until the synchronous insertion/refusal returns.
         """
         try:
             self._conn.execute("BEGIN IMMEDIATE")
@@ -3740,6 +3747,9 @@ class TasksMixin:
 
     @_synchronized
     def next_task_id(self) -> str:
+        # Allocation is a projection, not a reservation. Production callers
+        # allocate and insert under the same lock + BEGIN IMMEDIATE writer;
+        # ordinary insert factories and workflow graph writers share this rule.
         # MAX(numeric_suffix) over TASK-NNN-shaped rows. Robust to gaps and
         # foreign-shape rows that a COUNT(*)-based allocator would mis-count
         # and then collide with on the next insert.
@@ -5359,6 +5369,7 @@ class TasksMixin:
         team: str,
         request_digest: str,
         applied_settings: dict | None = None,
+        attributes: dict[str, Any] | None = None,
     ) -> dict:
         """Atomically admit replacements from the same task follow-up turn.
 
@@ -5366,6 +5377,8 @@ class TasksMixin:
         existing persisted authority for the causal-root/replacement relation.
         No task column is repurposed.  The caller must hold the teams registry
         lock after establishing that ``dispatcher`` is the team's manager.
+        With attributes, validate and allocate the task ID inside this writer;
+        None preserves the existing internal producer contract.
         """
         now = _now().isoformat()
         try:
@@ -5476,6 +5489,9 @@ class TasksMixin:
                 self._conn.rollback()
                 return {"ok": False, "code": "task_followup_dispatch_already_used"}
 
+            if attributes is not None:
+                validate_initial_attributes(self, attributes)
+                task = task.model_copy(update={"id": self.next_task_id()})
             params = (
                 task.id, task.status.value, task.assigned_agent, task.team,
                 task.brief, task.revision_count, task.created_at.isoformat(),
@@ -5497,6 +5513,10 @@ class TasksMixin:
             )
             self._insert_task_owner_uncommitted(task.id)
             self._record_task_overrides_uncommitted(task)
+            if attributes is not None:
+                write_initial_attributes_uncommitted(
+                    self, task.id, attributes, actor_id=dispatcher, actor_kind="agent",
+                )
             sys_seq = self._append_thread_message_uncommitted(
                 thread_id=thread_id, speaker=dispatcher,
                 kind=ThreadMessageKind.SYSTEM,

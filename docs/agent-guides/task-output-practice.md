@@ -1,8 +1,9 @@
 # Task output folder practice
 
 Use `workspaces/<agent>/output/TASK-N/` for a task's evidence and handoff
-record. The agent owns its output hygiene; these practices add no daemon
-auto-expiry or end-of-task deletion hook.
+record. The agent owns its output hygiene. The independent nightly sweeper's
+[reserved output leftovers](../specs/2026-10-15-nightly-disk-sweeper.md#output-leftovers-thr-307-seq461-item-1)
+are its only daemon output-removal scope; there is no end-of-task deletion hook.
 
 The [start-task skill](../../runtime/skills/bundled/start-task/SKILL.md)
 is normative. This guide explains its task output hygiene block and gives
@@ -22,6 +23,12 @@ closes AND that must travel as downloadable files, with complete metadata and
 bounded retention. The [Shared Artifacts contract](contracts/shared-artifacts.md)
 owns that policy; its daily expiry/notices enforcement remains pending B/D rollout.
 This does not change task-output hygiene or require uploading evidence.
+
+The sweeper's separately authorized [old-dirty recovery saves](../specs/2026-10-15-nightly-disk-sweeper.md#old-dirty-worktrees-thr-307-seq461-item-2)
+are an exception to storing working material: the daemon verifies working/staged
+patches, an exact non-ignored untracked tar and a small receipt before removal,
+with a combined 50,000,000-byte cap. Agents gain no manual archive/removal
+authority. Existing output hygiene and retention rules still apply.
 
 ## Keep the work outside output/
 

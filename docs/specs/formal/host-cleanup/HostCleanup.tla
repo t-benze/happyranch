@@ -8,6 +8,21 @@ BrokenDrain == TRUE
 CorrectDrain == FALSE
 TaskWithoutClosure == FALSE
 BrokenTaskClosure == TRUE
+\* #2034: bounded pages progress through all frozen task history.
+\* Overrides are confined to the companion factored lookup scenario.
+LookupIgnoreAmbiguity == FALSE
+LookupLongPending == FALSE
+LookupLifetimeCeiling == FALSE
+BrokenLookup == TRUE
+BoundedLaunchProof(candidates, rows, complete, matches, beforeCutoff, latest) ==
+    /\ (LookupIgnoreAmbiguity \/ (candidates = 1 /\ matches = 1))
+    /\ complete /\ (~LookupLifetimeCeiling \/ rows <= 128) /\ beforeCutoff /\ latest
+LookupResult(cutoffCaptured, candidates, rows, complete, matches, beforeCutoff, latest) ==
+    IF ~cutoffCaptured \/ (candidates = 1 /\ ~complete) THEN "pending"
+    ELSE IF BoundedLaunchProof(candidates, rows, complete, matches, beforeCutoff, latest)
+         THEN "proven" ELSE "refused"
+EvidenceRetry(quiescent, result) ==
+    IF quiescent /\ result = "pending" /\ ~LookupLongPending THEN 1 ELSE 60
 Records == {1, 2, 3}
 ThreadRecords == {1, 2}
 Cap == 5
@@ -25,12 +40,29 @@ NoObservation == [row |-> 0, owner |-> Owner(1), terminal |-> FALSE,
 
 VARIABLES phase, retry, observation, causes, history, lifecycle, finalRow,
           returned, inventory, environment, writes, restarted, excluded,
-          raced, queue, lease, admitted, controlRetired, drainState, drainDeferred, taskState, taskClosure
-vars == <<phase, retry, observation, causes, history, lifecycle, finalRow,
+          raced, queue, lease, admitted, controlRetired, drainState, drainDeferred, taskState, taskClosure,
+          binding
+recoveryVars == <<phase, retry, observation, causes, history, lifecycle, finalRow,
           returned, inventory, environment, writes, restarted, excluded,
           raced, queue, lease, admitted, controlRetired, drainState, drainDeferred, taskState, taskClosure>>
+vars == <<recoveryVars, binding>>
+
+\* #2047 is a factored boundary scenario: two independent record causes, each
+\* with one failed bind and at most one newer generation. Existing configs
+\* freeze this state; BindingSpec freezes the recovery context instead.
+BindRetireWithoutClear == FALSE
+BindClearWithoutCompare == FALSE
+BrokenBindRetirement == TRUE
+BrokenBindCompare == TRUE
+BindingRecords == {1, 2}
+BindingInitial ==
+    [phase |-> [r \in BindingRecords |-> "armed"],
+     captured |-> [r \in BindingRecords |-> 0],
+     causes |-> [r \in BindingRecords |-> 0],
+     pending |-> {}, bumped |-> {}, clean |-> {}, admitted |-> FALSE]
 
 Init ==
+    /\ binding = BindingInitial
     /\ phase = [r \in Records |-> "due"]
     /\ retry = [r \in Records |-> 0]
     /\ observation = [r \in Records |-> NoObservation]
@@ -238,20 +270,24 @@ TaskLaterAttempt ==
         finalRow, returned, inventory, environment, writes, restarted, excluded,
         raced, queue, lease, admitted, controlRetired, drainState, drainDeferred>>
 
-Next == TaskLaterAttempt \/ TaskClose \/ TaskFail \/ DrainClose \/ DrainDefer \/ DrainReserve \/ Discover \/ AdvanceFinalRow \/ NewCauseGeneration \/ Restart
+RecoveryNext == TaskLaterAttempt \/ TaskClose \/ TaskFail \/ DrainClose \/ DrainDefer \/ DrainReserve \/ Discover \/ AdvanceFinalRow \/ NewCauseGeneration \/ Restart
     \/ ExcludePriorDaemon \/ EnvironmentStep \/ WritesReady \/ RetireControl \/ Admit \/ Release
     \/ \E r \in Records: OriginalReturn(r) \/ Observe(r, 1) \/ Observe(r, 2) \/ Observe(r, 3)
            \/ Retry(r) \/ Publish(r) \/ Retire(r) \/ Unlink(r)
 
+Next == RecoveryNext /\ UNCHANGED binding
+
+\* Recovery subactions constrain only recoveryVars. Their ENABLED fairness
+\* checks must use that tuple; Next separately freezes the binding scenario.
 Spec == Init /\ [][Next]_vars
-    /\ SF_vars(TaskClose) /\ WF_vars(TaskFail)
-    /\ WF_vars(DrainClose) /\ WF_vars(DrainDefer) /\ WF_vars(DrainReserve)
-    /\ WF_vars(Discover) /\ WF_vars(ExcludePriorDaemon)
-    /\ WF_vars(Admit) /\ WF_vars(Release) /\ WF_vars(RetireControl)
+    /\ SF_recoveryVars(TaskClose) /\ WF_recoveryVars(TaskFail)
+    /\ WF_recoveryVars(DrainClose) /\ WF_recoveryVars(DrainDefer) /\ WF_recoveryVars(DrainReserve)
+    /\ WF_recoveryVars(Discover) /\ WF_recoveryVars(ExcludePriorDaemon)
+    /\ WF_recoveryVars(Admit) /\ WF_recoveryVars(Release) /\ WF_recoveryVars(RetireControl)
     /\ \A r \in Records:
-        /\ SF_vars(Observe(r, r))
-        /\ WF_vars(Retry(r)) /\ WF_vars(Publish(r))
-        /\ WF_vars(Retire(r)) /\ WF_vars(Unlink(r))
+        /\ SF_recoveryVars(Observe(r, r))
+        /\ WF_recoveryVars(Retry(r)) /\ WF_recoveryVars(Publish(r))
+        /\ WF_recoveryVars(Retire(r)) /\ WF_recoveryVars(Unlink(r))
 
 TypeOK ==
     /\ taskState \in {"stranded", "later_live", "terminal"} /\ taskClosure \in BOOLEAN
@@ -292,4 +328,99 @@ AppendOnly == [][Prefix(history, history') /\ Prefix(lifecycle, lifecycle')]_var
 Ready == taskState # "later_live" /\ excluded /\ environment = 2 /\ writes /\ ~raced /\
          (\A r \in ThreadRecords: returned[r] = 2)
 Recovery == (<>[]Ready) => <>(AllGone /\ admitted = <<1, 2>> /\ drainState = 3)
+
+\* Failed bind latches the accountant's returned generation, not the durable
+\* record generation. g=1 or 2 prevents treating the saved token as a constant.
+BindingBind(r, g) ==
+    /\ binding.phase[r] = "armed"
+    /\ binding' = [binding EXCEPT !.phase[r] = "failed",
+         !.captured[r] = g, !.causes[r] = g, !.pending = @ \cup {r}]
+    /\ UNCHANGED recoveryVars
+
+BindingBump(r) ==
+    /\ binding.captured[r] > 0 /\ binding.causes[r] > 0
+    /\ r \notin binding.bumped
+    /\ binding' = [binding EXCEPT !.causes[r] = binding.captured[r] + 1,
+                                 !.bumped = @ \cup {r}]
+    /\ UNCHANGED recoveryVars
+
+\* clean abstracts finished()'s quiescence AND complete remembered identities.
+\* An unclean finish latches a recovery-owned newer cause before returned().
+BindingFinish(r, clean) ==
+    /\ binding.phase[r] = "failed"
+    /\ binding' = [binding EXCEPT
+         !.phase[r] = IF clean THEN "retiring" ELSE "unresolved",
+         !.clean = IF clean THEN @ \cup {r} ELSE @,
+         !.causes[r] = IF clean THEN @ ELSE binding.captured[r] + 1,
+         !.bumped = IF clean THEN @ ELSE @ \cup {r}]
+    /\ UNCHANGED recoveryVars
+
+\* returned() pops the token even if retire raises. Only successful durable
+\* retirement can compare-clear that token; failure leaves the record/cause.
+BindingReturned(r, retireOK) ==
+    /\ binding.phase[r] = "retiring" /\ r \in binding.pending
+    /\ binding' = [binding EXCEPT
+         !.phase[r] = IF retireOK THEN "gone" ELSE "retire_failed",
+         !.pending = @ \ {r},
+         !.causes[r] = IF retireOK /\ ~BindRetireWithoutClear /\
+                            (BindClearWithoutCompare \/ @ = binding.captured[r])
+                      THEN 0 ELSE @]
+    /\ UNCHANGED recoveryVars
+
+BindingRecoveryHandoff(r) ==
+    /\ binding.phase[r] = "unresolved" /\ r \in binding.pending
+    /\ binding' = [binding EXCEPT !.phase[r] = "recovery", !.pending = @ \ {r}]
+    /\ UNCHANGED recoveryVars
+
+BindingAllGone == \A r \in BindingRecords: binding.phase[r] = "gone"
+BindingAllClear == \A r \in BindingRecords: binding.causes[r] = 0
+BindingAdmit ==
+    /\ BindingAllGone /\ BindingAllClear /\ ~binding.admitted
+    /\ binding' = [binding EXCEPT !.admitted = TRUE]
+    /\ UNCHANGED recoveryVars
+
+BindingNext == BindingAdmit \/ \E r \in BindingRecords:
+    BindingBump(r) \/ BindingRecoveryHandoff(r)
+    \/ (\E g \in 1..2: BindingBind(r, g))
+    \/ (\E clean \in BOOLEAN: BindingFinish(r, clean))
+    \/ (\E retireOK \in BOOLEAN: BindingReturned(r, retireOK))
+
+BindingSpec == Init /\ [][BindingNext]_vars /\ WF_vars(BindingAdmit)
+    /\ \A r \in BindingRecords:
+         /\ WF_vars(\E g \in 1..2: BindingBind(r, g))
+         /\ WF_vars(\E clean \in BOOLEAN: BindingFinish(r, clean))
+         /\ WF_vars(\E retireOK \in BOOLEAN: BindingReturned(r, retireOK))
+         /\ WF_vars(BindingRecoveryHandoff(r))
+
+BindingTypeOK ==
+    /\ binding \in [phase : [BindingRecords ->
+           {"armed", "failed", "retiring", "unresolved", "recovery", "retire_failed", "gone"}],
+         captured : [BindingRecords -> 0..2], causes : [BindingRecords -> 0..3],
+         pending : SUBSET BindingRecords, bumped : SUBSET BindingRecords,
+         clean : SUBSET BindingRecords, admitted : BOOLEAN]
+    /\ \A r \in BindingRecords:
+         /\ (binding.phase[r] = "armed") = (binding.captured[r] = 0)
+         /\ (r \in binding.pending) =
+               (binding.phase[r] \in {"failed", "retiring", "unresolved"})
+
+BindingOutstandingCauses == \A r \in BindingRecords:
+    binding.phase[r] \notin {"armed", "gone"} =>
+        binding.causes[r] >= binding.captured[r] /\ binding.causes[r] > 0
+BindingNewGenerationPreserved == \A r \in binding.bumped:
+    binding.causes[r] = binding.captured[r] + 1
+BindingRetirementSound == \A r \in BindingRecords:
+    binding.phase[r] \in {"gone", "retire_failed"} => r \in binding.clean
+BindingUncleanRecoveryOwned == \A r \in BindingRecords:
+    binding.phase[r] \in {"unresolved", "recovery"} =>
+        r \in binding.bumped /\ r \notin binding.clean
+BindingAdmissionSafe == binding.admitted => BindingAllGone /\ BindingAllClear
+BindingRetireFailurePreserves == [][
+    (\E r \in BindingRecords:
+        binding.phase[r] = "retiring" /\ binding'.phase[r] = "retire_failed")
+    => binding'.causes = binding.causes]_vars
+
+\* No promise for failed retirement, unclean finish or a newer cause. Once
+\* every record really retired and no newer cause exists, admission must open.
+BindingAdmissionRecovery ==
+    (<>[](BindingAllGone /\ binding.bumped = {})) => <>binding.admitted
 =============================================================================

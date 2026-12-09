@@ -485,3 +485,205 @@ async def test_invalid_canonical_capture_never_reuses_stale_predecessor(tmp_path
             with f.coordinator.operation(['dsh'], operation_kind='register', publisher='invalid-canonical'):
                 pytest.fail('invalid canonical capture entered mutation')
         assert operation(f.org) == before and fence(f.org) == old_fence
+
+
+@asynccontextmanager
+async def unloaded(tmp_path: Path, *, group: str | None = None, custom: bool = False) -> AsyncIterator[SimpleNamespace]:
+    """Extend the existing private fixture through real failed-load startup."""
+    from runtime.daemon.state import DaemonState
+    from runtime.runtime import RuntimeDir
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    with patch.object(executor_registry, '_registry', executor_registry.ExecutorRegistry()):
+        async with fixture(tmp_path / 'seed') as (alpha, _):
+            runtime = RuntimeDir(alpha.root.parent.parent)
+            executable = tmp_path / 'private-adapter'
+            executable.write_text('#!/bin/sh\nexit 0\n'); executable.chmod(0o700)
+            entry = AdapterEntry(id='private-dsh', name='dsh', executable=str(executable),
+                executable_hash=hashlib.sha256(executable.read_bytes()).hexdigest(), version='1.0.0',
+                workspace_adapter='claude', intended_profile_name='dsh', status='approved',
+                registered_by='synthetic', dependency_manifest_version=1)
+            bind_direct_connect_adapter(entry, operation_id='private-seed', via='direct_connect')
+            for slug in ('beta', 'gamma') if group else ('beta',):
+                root = runtime.orgs_dir / slug
+                shutil.copytree(alpha.root / 'org', root / 'org')
+                (root / 'org/config.yaml').write_text('reviewer_agents: [other]\n')
+                db = initialize_fresh_org_database(root / 'happyranch.db', expected_org_slug=slug)
+                if custom:
+                    worker = prompt_loader.load_agent(OrgPaths(root), 'worker')
+                    (root / 'org/agents/worker.md').write_text(render_agent_text(replace(worker, executor='dsh')))
+                if slug == 'gamma':
+                    db.close()
+                    OrgState.load(slug=slug, root=root, settings=Settings()).close()
+                    from runtime.infrastructure.database import Database
+                    db = Database(root / 'happyranch.db')
+                    members = {'missing': ['alpha', 'gamma'], 'loaded': ['gamma'], 'malformed': ['unknown-org'], 'omitted': ['alpha']}[group]
+                    db.execute("INSERT INTO workflow_profile_operations VALUES (?,?,?,?,?,'captured',?,?,0,?)",
+                        ('private-operation', 'dsh', 'register', json.dumps(members), 1, '0'*64,
+                         'private-invocation', '2026-12-07T00:00:00+00:00'))
+                    db._conn.commit()
+                db.close()
+            alpha.close()
+            original = (alpha.root / 'happyranch.db').read_bytes()
+            (alpha.root / 'happyranch.db').write_bytes(b'not a SQLite database')
+            state = DaemonState.from_runtime(runtime, Settings())
+            try:
+                assert state.profile_coordinator._startup_missing_orgs == {'alpha': alpha.root}
+                yield SimpleNamespace(state=state, coordinator=state.profile_coordinator,
+                    beta=state._all_orgs_snapshot()['beta'], alpha=alpha.root, original=original, runtime=runtime, entry=entry)
+            finally:
+                await state.close_all()
+
+
+def unloaded_stores(f: SimpleNamespace) -> tuple:
+    from runtime.orchestrator.runtime_executor_store import _store_path
+    path = _store_path()
+    return (tuple(f.beta.db._conn.iterdump()), path.read_bytes() if path.exists() else None,
+            dict(executor_registry.get_registry()._profiles))
+
+
+@pytest.mark.parametrize('kind', ['register', 'rebind', 'remove'])
+@pytest.mark.parametrize('claimed', [False, True], ids=['ordinary', 'direct-connect'])
+@pytest.mark.parametrize('names', [('dsh',), ('future-profile',), ()], ids=['known', 'future', 'empty'])
+async def test_unloaded_profile_mutations_refused(tmp_path: Path, kind: str, claimed: bool, names: tuple) -> None:
+    async with unloaded(tmp_path) as f:
+        refused_bytes = (f.alpha / 'happyranch.db').read_bytes()
+        # Keep absence on disk from masking a missing process-lifetime veto.
+        shutil.rmtree(f.alpha)
+        before = unloaded_stores(f)
+        span = (f.coordinator.claimed_operation(names, operation_kind=kind, publisher='direct_connect_projection',
+                    terminal_check=lambda: False) if claimed else
+                f.coordinator.operation(names, operation_kind=kind, publisher='ordinary-profile'))
+        with pytest.raises(ProfileCoordinatorError, match='^profile_consumer_unloaded$'):
+            with span:
+                if kind == 'remove':
+                    remove_runtime_profile('dsh')
+                    executor_registry.get_registry().unregister_custom_profile('dsh')
+                else:
+                    bind_direct_connect_adapter(f.entry, operation_id='private-refused', via='direct_connect')
+        assert unloaded_stores(f) == before
+        assert refused_bytes == b'not a SQLite database' and not f.alpha.exists()
+        f.beta.workflow_authority.verify_admission_ready()
+
+
+async def test_unloaded_consumer_and_attachment_refused(tmp_path: Path) -> None:
+    async with unloaded(tmp_path) as f:
+        shutil.rmtree(f.alpha)
+        before = unloaded_stores(f)
+        with pytest.raises(ProfileCoordinatorError, match='^profile_consumer_unloaded$'):
+            await move(f.beta, 'worker', 'codex')
+        with pytest.raises(ProfileCoordinatorError, match='^profile_consumer_unloaded$'):
+            with f.coordinator.dependency_writer([]):
+                raise AssertionError('empty consumer writer entered')
+        with pytest.raises(ProfileCoordinatorError, match='^profile_consumer_unloaded$'):
+            with f.coordinator.dynamic_org_attachment(f.beta):
+                raise AssertionError('dynamic attachment entered')
+        assert unloaded_stores(f) == before  # includes native-writer history and audits
+
+
+@pytest.mark.parametrize('group', ['missing', 'loaded', 'malformed', 'omitted'])
+async def test_unloaded_pending_group_isolation(tmp_path: Path, group: str) -> None:
+    async with unloaded(tmp_path, group=group) as f:
+        gamma = f.state._all_orgs_snapshot()['gamma']
+        row = dict(gamma.db.execute('SELECT * FROM workflow_profile_operations').fetchone())
+        assert row['state'] == 'captured' and row['id'] == 'private-operation'
+        assert f.state._startup_held_orgs['gamma'] is gamma
+        assert f.coordinator._startup_unknown is (group in ('malformed', 'omitted'))
+        if group in ('malformed', 'omitted'):
+            assert not f.state.orgs
+        else:
+            assert f.state.orgs == {'beta': f.beta}
+            capture = f.beta.workflow_authority.capture_admission()
+            with f.beta.workflow_authority.admission_writer(capture):
+                pass
+        assert dict(gamma.db.execute('SELECT * FROM workflow_profile_operations').fetchone()) == row
+        assert (f.alpha / 'happyranch.db').read_bytes() == b'not a SQLite database'
+
+
+async def test_unloaded_retry_restart(tmp_path: Path) -> None:
+    from runtime.daemon.state import DaemonState
+    from runtime.orchestrator.runtime_executor_store import load_runtime_profiles
+    async with unloaded(tmp_path, custom=True) as f:
+        # A failed reload and a successful private repair cannot clear the map.
+        with pytest.raises(sqlite3.DatabaseError):
+            await f.state.add_org('alpha')
+        assert f.coordinator._startup_missing_orgs == {'alpha': f.alpha}
+        (f.alpha / 'happyranch.db').write_bytes(f.original)
+        before = unloaded_stores(f)
+        with pytest.raises(ProfileCoordinatorError, match='^profile_consumer_unloaded$'):
+            await f.state.add_org('alpha')
+        assert unloaded_stores(f) == before and f.coordinator._startup_missing_orgs == {'alpha': f.alpha}
+        await f.state.close_all()
+        fresh = DaemonState.from_runtime(f.runtime, Settings())
+        try:
+            assert not fresh.profile_coordinator._startup_missing_orgs and set(fresh.orgs) == {'alpha', 'beta'}
+            with fresh.profile_coordinator.operation(['dsh'], operation_kind='rebind', publisher='fresh-restart'):
+                bind_direct_connect_adapter(replace(f.entry, workspace_adapter='codex'),
+                                            operation_id='private-restart', via='direct_connect')
+            assert load_runtime_profiles()['dsh']['workspace_adapter_id'] == 'codex'
+            ready(fresh.orgs['beta'], {'worker': 'dsh'})
+            for org in fresh.orgs.values():
+                org.workflow_authority.verify_admission_ready()
+        finally:
+            await fresh.close_all()
+
+
+@pytest.mark.parametrize('order', ['writer-first', 'sync-first', 'discovery-moved', 'effective-moved'])
+async def test_unloaded_publication_order(tmp_path: Path, order: str) -> None:
+    from runtime.orchestrator.runtime_executor_store import load_runtime_profiles
+    async with unloaded(tmp_path, custom=True) as f:
+        coordinator = f.coordinator
+        capture = coordinator._capture_org_dependencies(f.beta)
+        captured = [('beta', f.beta, capture)]
+        before = unloaded_stores(f)
+        # This original writer uses the real operation/binder/flock boundary.
+        # Its empty attachment inventory isolates the machine-global contention.
+        writer = ProfileCoordinator(daemon_home=coordinator._daemon_home, orgs={})
+        def sync():
+            return coordinator._synchronize_captured(captured, publish=True, startup_local_sync=True)
+        if order == 'writer-first':
+            with writer.operation(['dsh'], operation_kind='rebind', publisher='private-writer'):
+                with pytest.raises(ProfileCoordinatorError, match='^profile_coordinator_busy$'):
+                    sync()
+            assert unloaded_stores(f) == before
+        elif order == 'sync-first':
+            actual = coordinator._sync_org_dependencies
+            events = []
+            def observed(*args, **kwargs):
+                with pytest.raises(ProfileCoordinatorError, match='^profile_coordinator_busy$'):
+                    with writer.operation(['dsh'], operation_kind='rebind', publisher='private-writer'):
+                        raise AssertionError('writer crossed startup sync flock')
+                events.append('writer-refused-inside-sync')
+                return actual(*args, **kwargs)
+            with patch.object(coordinator, '_sync_org_dependencies', observed):
+                sync()
+            assert events == ['writer-refused-inside-sync'] and unloaded_stores(f) == before
+        elif order == 'discovery-moved':
+            roots = dict(f.runtime.iter_org_roots())
+            actual = coordinator._org_roots
+            # Membership changes after sorted fences, before any local write.
+            with patch.object(coordinator, '_org_roots', side_effect=[roots, dict(roots, alpha=f.alpha / 'replaced')]):
+                with pytest.raises(ProfileCoordinatorError, match='^profile_consumer_changed$'):
+                    sync()
+            assert coordinator._org_roots == actual and unloaded_stores(f) == before
+        else:
+            with writer.operation(['dsh'], operation_kind='rebind', publisher='private-writer'):
+                bind_direct_connect_adapter(replace(f.entry, workspace_adapter='codex'),
+                                            operation_id='private-change', via='direct_connect')
+            changed = unloaded_stores(f)
+            with pytest.raises(ProfileCoordinatorError, match='^profile_consumer_changed$'):
+                sync()
+            assert unloaded_stores(f) == changed  # no stale mirror/publication write
+            captured[:] = [('beta', f.beta, coordinator._capture_org_dependencies(f.beta))]
+            sync()
+            assert load_runtime_profiles()['dsh']['workspace_adapter_id'] == 'codex'
+        ready(f.beta, {'worker': 'dsh'})
+        assert not f.beta.db.execute('SELECT * FROM workflow_profile_leases').fetchall()
+
+
+async def test_unloaded_adoption_refused(tmp_path: Path) -> None:
+    async with removed(tmp_path) as f:
+        assert f.coordinator._rebind_adoption(['dsh']) is not None
+        before = tuple(f.org.db._conn.iterdump())
+        f.coordinator._startup_missing_orgs['absent'] = tmp_path / 'absent'
+        assert f.coordinator._rebind_adoption(['dsh']) is None
+        assert tuple(f.org.db._conn.iterdump()) == before

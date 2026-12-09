@@ -58,6 +58,13 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                     proofs = _engine_rows(conn, 'workflow_seq_evidence', budget,
                         "run_id=? AND visit_id=? AND kind IN ('terminal','outer')", (run['id'], run['active_visit_id']))
                     if len(proofs) != 2:
+                        visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))
+                        from runtime.workflows.sequential_jobs import no_launch_closure
+                        if len(visits) != 1 or no_launch_closure(conn, run, visits[0], budget) is None:
+                            continue
+                    visit = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (run['active_visit_id'],))[0]
+                    from runtime.workflows.sequential_jobs import job_drain_ready
+                    if not job_drain_ready(conn, run, visit, budget):
                         continue
                     pin = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
                     compiled = compile_generic_definition(pin['definition_bytes'], source_digest=pin['source_digest'])

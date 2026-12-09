@@ -460,6 +460,8 @@ def fire_resume_check_for_job(org: "object", job_id: str) -> None:
     if db is None:
         return
     from runtime.orchestrator.run_step import _maybe_resume_blocked_task
+    from runtime.workflows.sequential_jobs import job_terminal
+    job_terminal(org, job_id)
 
     # Quotes around job_id are intentional: suffix-anchored so JOB-1 doesn't match JOB-12.
     # Phase 3: only in_progress(blocked_on_job) tasks are parked on jobs.
@@ -519,6 +521,14 @@ def retry_terminal_job_waiter(org: Any, task_id: str, raw: str | None) -> None:
         admission = owner_for(db)
         if admission is not None:
             admission.check_uncommitted(agents=(task.assigned_agent,), teams=(task.team,))
+    from runtime.workflows.recovery import classify_task
+    ownership = classify_task(db, task_id, org_slug=org.slug)
+    if ownership.kind == 'seq_visit':
+        # Sequential notify owns its sole reservation; never nest publishers.
+        _maybe_resume_blocked_task(orch, task_id, trigger='startup_recovery', triggering_job_id=None)
+        return
+    if ownership.kind != 'legacy':
+        return
     queue = orch._queue
     if queue is not None and not _JOBS_SHUTTING_DOWN:
         # No DB/root/queue lock while the native publisher waits for loop put.

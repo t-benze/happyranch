@@ -3867,3 +3867,257 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
             expected_owner=snapshot))
         self.assertEqual(self.inventory(), before)
         self.assertEqual(self.queue(), [])
+
+
+class ThreadAttributeTests(unittest.IsolatedAsyncioTestCase):
+    """THR-390 thread admission and identity at real ASGI/SQLite/CLI boundaries."""
+    asyncSetUp = RouteTests.asyncSetUp
+    asyncTearDown = RouteTests.asyncTearDown
+    create = RouteTests.create
+    change = RouteTests.change
+    invoke = AttributeCliTests.invoke
+
+    def proof(self, agent="worker", purpose=None):
+        from runtime.models import ThreadInvocationPurpose, ThreadMessageKind
+        db = self.org.db
+        if db.get_thread("THR-attributes") is None:
+            db.insert_thread(ThreadRecord(id="THR-attributes", subject="Synthetic attributes"))
+            for participant in ("worker", "sibling", "manager", "keeper"):
+                db.add_thread_participant("THR-attributes", participant, added_by="founder")
+        seq = db.append_thread_message(thread_id="THR-attributes", speaker="founder",
+            kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic instruction")
+        token = db.mint_thread_invocation(thread_id="THR-attributes", agent_name=agent,
+            triggering_seq=seq, purpose=purpose or ThreadInvocationPurpose.REPLY).invocation_token
+        return {"thread_id": "THR-attributes", "invocation_token": token, "agent": agent}
+
+    def inventory(self):
+        path = self.org.db.execute("PRAGMA database_list").fetchone()[2]
+        tables = TABLES + ["tasks", "workflow_task_ownership", "audit_log", "thread_messages",
+                          "thread_invocations", "thread_invocation_dispatches"]
+        with closing(sqlite3.connect(path)) as conn:
+            return {t: conn.execute(f"SELECT * FROM {t} ORDER BY rowid").fetchall() for t in tables}
+
+    async def dispatch(self, proof, **fields):
+        return await self.client.post(self.base + "/threads/THR-attributes/dispatch", json={
+            "thread_id": proof["thread_id"], "invocation_token": proof["invocation_token"],
+            "dispatcher": proof["agent"], "brief": "Synthetic attribute dispatch", **fields})
+
+    async def test_t01_native_admission_provenance_and_replay(self):
+        await self.create("cost", constraints={"min": 0, "max": 10})
+        await self.create("label", type="string")
+        await self.create("ready", type="boolean")
+        proof = self.proof()
+        values = {"cost": 2.5, "label": "  é🙂=x  ", "ready": False}
+        response = await self.dispatch(proof, attributes=values)
+        self.assertEqual(response.status_code, 200, response.text)
+        task_id = response.json()["task_id"]
+        read = await self.client.get(self.base + f"/tasks/{task_id}/attributes")
+        fields = {a["definition"]["key"]: a for a in read.json()["attributes"]}
+        for key, value in values.items():
+            self.assertEqual(fields[key]["provenance"], "supplied_at_admission")
+            self.assertEqual(fields[key]["initial"]["value"], value)
+            self.assertIs(type(fields[key]["current"]["value"]), type(value))
+            event = fields[key]["history"]["events"][0]
+            self.assertEqual((event["actor_id"], event["actor_kind"]), ("worker", "agent"))
+        audits = [r for r in self.org.db.get_audit_logs(task_id) if r["action"] == "task_attribute_set"]
+        self.assertEqual(len(audits), 3)
+        self.assertTrue(all(r["agent"] == "worker" and r["payload"]["actor_kind"] == "agent" for r in audits))
+        before = self.inventory()
+        replay = await self.dispatch(proof, attributes=dict(reversed(list(values.items()))))
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual((replay.json()["task_id"], replay.json()["replayed"]), (task_id, True))
+        self.assertEqual(self.inventory(), before)
+        distinct = await self.dispatch(proof, attributes={**values, "ready": True})
+        self.assertEqual(distinct.status_code, 200, distinct.text)
+        self.assertNotEqual(distinct.json()["task_id"], task_id)
+
+    async def test_t02_empty_org_and_container_refusals(self):
+        proof = self.proof()
+        first = await self.dispatch(proof)
+        self.assertEqual(first.status_code, 200, first.text)
+        task_id = first.json()["task_id"]
+        admission = self.org.db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (task_id,)).fetchone()
+        self.assertIsNotNone(admission)
+        self.assertEqual(tuple(admission), ("worker", "agent"))
+        replay = await self.dispatch(proof, attributes={})
+        self.assertEqual((replay.json()["task_id"], replay.json()["replayed"]), (task_id, True))
+        empty = await self.dispatch(proof, attributes={}, brief="Explicit empty admission")
+        self.assertEqual(empty.status_code, 200, empty.text)
+        self.assertEqual(self.org.db.execute("SELECT COUNT(*) FROM task_attribute_admissions WHERE task_id=?",
+            (empty.json()["task_id"],)).fetchone()[0], 1)
+        for values in (None, [], "bad", 1, False, {"alien": 1}):
+            with self.subTest(values=values):
+                before = self.inventory()
+                with patch.object(self.org.db, "next_task_id", wraps=self.org.db.next_task_id) as allocate:
+                    response = await self.dispatch(proof, attributes=values, brief="Refuse invalid container")
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json()["detail"]["code"], "attribute_validation_failed")
+                    self.assertIn("alien" if isinstance(values, dict) else "attributes", response.json()["detail"]["errors"])
+                    allocate.assert_not_called()
+                self.assertEqual(self.inventory(), before)
+                self.assertIsNotNone(self.org.db.get_pending_invocation(proof["invocation_token"]))
+
+    async def test_t03_invalid_values_leave_no_residue_before_allocation(self):
+        await self.create("cost", constraints={"min": 0, "max": 10})
+        await self.create("label", type="string")
+        await self.create("ready", type="boolean")
+        archived = await self.create("retired")
+        response = await self.client.post(self.defs + "/" + archived["definition_id"] + "/archive", json={"expected_version": 1})
+        self.assertEqual(response.status_code, 200, response.text)
+        proof = self.proof()
+        for values in ({"cost": 11}, {"cost": True}, {"label": 1}, {"ready": "false"}, {"missing": 1}, {"retired": 1}):
+            with self.subTest(values=values):
+                before = self.inventory()
+                with patch.object(self.org.db, "next_task_id", wraps=self.org.db.next_task_id) as allocate:
+                    response = await self.dispatch(proof, attributes=values)
+                    self.assertEqual(response.status_code, 422, response.text)
+                    self.assertEqual(response.json()["detail"]["code"], "attribute_validation_failed")
+                    self.assertIn(next(iter(values)), response.json()["detail"]["errors"])
+                    allocate.assert_not_called()
+                self.assertEqual(self.inventory(), before)
+                self.assertIsNotNone(self.org.db.get_pending_invocation(proof["invocation_token"]))
+
+    async def test_t04_followup_admission_and_sql_failure_atomicity(self):
+        from runtime.models import ThreadInvocationPurpose, ThreadMessageKind
+        await self.create("cost", constraints={"min": 0, "max": 10})
+        proof = self.proof("manager")
+        first = await self.dispatch(proof, attributes={"cost": 1})
+        self.assertEqual(first.status_code, 200, first.text)
+        source = first.json()["task_id"]
+        self.org.db.update_task(source, status=TaskStatus.COMPLETED)
+        seq = self.org.db.append_thread_message(thread_id=proof["thread_id"], speaker="manager",
+            kind=ThreadMessageKind.SYSTEM, system_payload={"kind_tag": "task_completed", "task_id": source,
+                "original_task_id": source, "status": "completed"})
+        proof["invocation_token"] = self.org.db.mint_thread_invocation(thread_id=proof["thread_id"],
+            agent_name="manager", triggering_seq=seq, purpose=ThreadInvocationPurpose.TASK_FOLLOWUP).invocation_token
+        before = self.inventory()
+        with patch.object(self.org.db, "next_task_id", wraps=self.org.db.next_task_id) as allocate:
+            response = await self.dispatch(proof, attributes={"cost": -1})
+            self.assertEqual(response.status_code, 422, response.text)
+            allocate.assert_not_called()
+        self.assertEqual(self.inventory(), before)
+        # A real SQL audit fault must roll back task, message, binding and all attribute rows.
+        self.org.db.execute("CREATE TEMP TRIGGER thread_attribute_fault BEFORE INSERT ON audit_log WHEN NEW.action='task_attribute_set' BEGIN SELECT RAISE(ABORT,'synthetic fault'); END")
+        try:
+            response = await self.dispatch(proof, attributes={"cost": 2})
+            self.assertEqual(response.status_code, 503, response.text)
+            self.assertEqual(self.inventory(), before)
+        finally:
+            self.org.db.execute("DROP TRIGGER thread_attribute_fault")
+        response = await self.dispatch(proof, attributes={"cost": 2})
+        self.assertEqual(response.status_code, 200, response.text)
+        task_id = response.json()["task_id"]
+        read = (await self.client.get(self.base + f"/tasks/{task_id}/attributes")).json()["attributes"][0]
+        self.assertEqual(read["provenance"], "supplied_at_admission")
+        self.assertEqual(read["history"]["events"][0]["actor_id"], "manager")
+        before = self.inventory()
+        replay = await self.dispatch(proof, attributes={"cost": 2})
+        self.assertTrue(replay.json()["replayed"], replay.text)
+        self.assertEqual(self.inventory(), before)
+        ordinary = self.proof()
+        before = self.inventory()
+        self.org.db.execute("CREATE TEMP TRIGGER thread_attribute_fault BEFORE INSERT ON audit_log WHEN NEW.action='task_attribute_set' BEGIN SELECT RAISE(ABORT,'synthetic fault'); END")
+        try:
+            response = await self.dispatch(ordinary, attributes={"cost": 2})
+            self.assertEqual(response.status_code, 503, response.text)
+            self.assertEqual(self.inventory(), before)
+        finally:
+            self.org.db.execute("DROP TRIGGER thread_attribute_fault")
+
+    async def test_t05_thread_agent_owner_manager_and_founder_history(self):
+        from runtime.models import ThreadInvocationPurpose
+        d = await self.create("cost")
+        actors = [("worker", ThreadInvocationPurpose.REPLY), ("worker", ThreadInvocationPurpose.BOOTSTRAP),
+                  ("worker", ThreadInvocationPurpose.TASK_FOLLOWUP), ("manager", None), ("keeper", None)]
+        for revision, (agent, purpose) in enumerate(actors):
+            proof = self.proof(agent, purpose)
+            response = await self.client.put(self.values, params=proof, json={"changes": [self.change(d, revision, revision)]})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["attributes"][0]["history"]["events"][-1]["actor_kind"], "agent")
+            read = await self.client.get(self.values, params=proof)
+            self.assertTrue(read.json()["editability"]["can_edit"], read.text)
+            history = await self.client.get(self.values + "/history", params=proof)
+            self.assertEqual(history.json()["events"][-1]["actor_id"], agent)
+            self.assertIsNotNone(self.org.db.get_pending_invocation(proof["invocation_token"]))
+        response = await self.client.put(self.values, json={"changes": [self.change(d, 9, len(actors))]})
+        self.assertEqual(response.status_code, 200, response.text)
+        events = response.json()["attributes"][0]["history"]["events"]
+        self.assertEqual([(e["actor_id"], e["actor_kind"]) for e in events],
+            [(a, "agent") for a, _ in actors] + [("founder", "founder")])
+        clear = {"definition_id": d["definition_id"], "expected_version": 1, "expected_revision": len(events), "op": "clear"}
+        proof = self.proof()
+        response = await self.client.put(self.values, params=proof, json={"changes": [clear]})
+        self.assertEqual(response.status_code, 200, response.text)
+        audit = self.org.db.get_audit_logs("TASK-target")[-1]
+        self.assertEqual((audit["agent"], audit["action"], audit["payload"]["actor_kind"]), ("worker", "task_attribute_cleared", "agent"))
+
+    async def test_t06_invalid_proofs_and_authority_never_fall_back(self):
+        d = await self.create("cost")
+        proof = self.proof()
+        sibling = self.proof("sibling")
+        consumed = self.proof()
+        terminal = await self.client.post(self.base + "/threads/THR-attributes/decline", json={**consumed, "speaker": "worker", "in_response_to_seq": 0})
+        self.assertEqual(terminal.status_code, 200, terminal.text)
+        cases = [({**proof, "invocation_token": "unknown"}, 401, "invocation_token_invalid"),
+            ({**proof, "thread_id": "THR-other"}, 401, "invocation_token_invalid"),
+            ({**proof, "agent": "sibling"}, 401, "invocation_token_invalid"),
+            (consumed, 409, "invocation_token_consumed"),
+            ({**proof, "session_id": "synthetic-worker"}, 422, "attribute_validation_failed"),
+            ({"thread_id": proof["thread_id"]}, 422, "attribute_validation_failed"),
+            ({"agent": "worker"}, 422, "attribute_validation_failed"),
+            ({"invocation_token": proof["invocation_token"]}, 422, "attribute_validation_failed"),
+            ({**proof, "agent": ""}, 422, "attribute_validation_failed")]
+        for query, status, code in cases:
+            for method, suffix in (("GET", ""), ("GET", "/history"), ("PUT", "")):
+                with self.subTest(query=query, method=method, suffix=suffix):
+                    before = self.inventory()
+                    response = await self.client.request(method, self.values + suffix, params=query,
+                        **({"json": {"changes": [self.change(d)]}} if method == "PUT" else {}))
+                    self.assertEqual((response.status_code, response.json()["detail"]["code"]), (status, code), response.text)
+                    self.assertEqual(self.inventory(), before)
+        before = self.inventory()
+        response = await self.client.put(self.values, params=sibling, json={"changes": [self.change(d)]})
+        self.assertEqual((response.status_code, response.json()["detail"]["code"]), (403, "not_task_owner_or_owning_manager"), response.text)
+        response = await self.client.get(self.values, params=proof, headers={"Authorization": "Bearer synthetic-wrong"})
+        self.assertEqual(response.status_code, 401, response.text)
+        self.assertEqual(self.inventory(), before)
+
+    async def test_t07_cli_thread_proof_and_dispatch_payload(self):
+        await self.create("cost")
+        await self.create("label", type="string")
+        await self.create("ready", type="boolean")
+        proof = self.proof()
+        flags = ("--thread-id", proof["thread_id"], "--invocation-token", proof["invocation_token"], "--as-agent", "worker")
+        for command in (("set", "TASK-target", "cost", "3"), ("get", "TASK-target"),
+                        ("history", "TASK-target", "--key", "cost"), ("clear", "TASK-target", "cost")):
+            code, out, err, calls = await self.invoke("attributes", *command, *flags, "--json")
+            self.assertEqual(code, 0, out + err)
+            task_calls = [c for c in calls if "/tasks/" in c[1]]
+            self.assertTrue(task_calls)
+            for _, _, kwargs, _ in task_calls:
+                self.assertEqual({k: kwargs["params"][k] for k in proof}, proof)
+                self.assertNotIn("session_id", kwargs["params"])
+        for invalid in (("--thread-id", proof["thread_id"]), (*flags, "--session-id", "synthetic-worker")):
+            code, out, err, calls = await self.invoke("attributes", "get", "TASK-target", *invalid)
+            self.assertEqual(code, 2, out + err)
+            self.assertEqual(calls, [])
+        payload = Path(self.tmp.name) / "dispatch.json"
+        payload.write_text(json.dumps({"thread_id": proof["thread_id"], "invocation_token": proof["invocation_token"],
+            "dispatcher": "worker", "brief": "CLI attributes", "attributes": {"cost": 3}}))
+        code, out, err, calls = await self.invoke("threads", "dispatch", "--from-file", str(payload))
+        self.assertEqual(code, 0, out + err)
+        task_id = next(c[3].json()["task_id"] for c in calls if c[1].endswith("/dispatch"))
+        read = (await self.client.get(self.base + f"/tasks/{task_id}/attributes")).json()
+        self.assertEqual(next(a for a in read["attributes"] if a["definition"]["key"] == "cost")["current"]["value"], 3)
+
+        code, out, err, calls = await self.invoke("threads", "dispatch", "--from-file", str(payload),
+            "--attr", "label= x=y ", "--attr", "ready=false")
+        self.assertEqual(code, 0, out + err)
+        task_id = next(c[3].json()["task_id"] for c in calls if c[1].endswith("/dispatch"))
+        read = (await self.client.get(self.base + f"/tasks/{task_id}/attributes")).json()
+        values = {a["definition"]["key"]: a["current"]["value"] for a in read["attributes"]}
+        self.assertEqual(values, {"cost": 3, "label": " x=y ", "ready": False})
+        for flags in (("--attr", "cost=4"), ("--attr", "ready=true", "--attr", "ready=false")):
+            code, out, err, calls = await self.invoke("threads", "dispatch", "--from-file", str(payload), *flags)
+            self.assertEqual(code, 2, out + err)
+            self.assertFalse(any(c[1].endswith("/dispatch") for c in calls))

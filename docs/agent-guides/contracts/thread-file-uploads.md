@@ -1,12 +1,14 @@
 # Private thread upload custody
 
 Status: **P4 A1 foundations, A2 operation service, A3a restart recovery and A3b
-caller-transaction pin/unpin/bound, B1 daemon lifecycle and B2 HTTP ingress**.
-B3 connector and P5 send publication remain separate slices.
+caller-transaction pin/unpin/bound, B1 daemon lifecycle, B2 HTTP ingress and P5-A
+send publication and P5-B legacy/guest publication**. B3 connector remains
+a separate slice.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. B2 supplies daemon routes and generated wire types; B3
-owns connector admission. A2 remains the synchronous domain service. Existing 10 MiB writers retain their behavior. Large uploads
-remain off; no capacity, warning, floor or retention value is provisioned.
+owns connector admission. A2 remains the synchronous domain service. Unconfigured existing
+10 MiB writers retain their behavior. Large uploads remain off by default; P10 seeds fresh-org
+capacity policy as described in [B1](#b1-daemon-lifecycle-and-file-only-settings).
 
 ## Implemented owner and callable components
 
@@ -43,6 +45,75 @@ mapping. Retryability requires the caller to supply positive certainty; its
 default is false. `SecretError` preserves the existing exact secret-refusal
 envelope and never supplies match details. Adapters must not expose validation
 exceptions or their input dictionaries as diagnostics.
+
+## Attachment allocation diagnostic
+
+`GET /api/v1/health` adds optional `attachment_allocations`:
+
+```json
+{"current_bytes": 0, "peak_bytes": 8388608, "domains": {
+  "upload_ingress": {"current_bytes": 0, "peak_bytes": 8388608},
+  "upload_processing": {"current_bytes": 0, "peak_bytes": 0},
+  "legacy_multipart": {"current_bytes": 0, "peak_bytes": 0},
+  "stream_read": {"current_bytes": 0, "peak_bytes": 0},
+  "send_scan": {"current_bytes": 0, "peak_bytes": 0},
+  "bookkeeping": {"current_bytes": 0, "peak_bytes": 0}
+}}
+```
+
+These illustrative numbers describe payload bytes, not an admission limit or
+measurement result. The aggregate peak is the high-water mark of simultaneously
+live bytes, not the sum of each domain's separate historical peak. Peaks last
+for the process lifetime; reading health never resets them. Older servers may
+omit the field. This route already serves the mixed-load sampler and requires
+no new authentication, permissions, state wiring, storage or configuration.
+
+`attachment_allocation_gauge.py` owns a fixed set of domains and synchronized
+current/peak counters. Leases retain only currently held buffers; a live identity
+map deduplicates aliases across leases/domains, attributing storage to its first
+live domain until its last release. The map is bounded by live attachment buffers
+and the existing request/scan/read slots and snapshot/manifest bounds, with no
+per-request history, IDs or content in health. Numeric leases account for exclusively owned storage such as the ingress
+bytearray. Idempotent close uses the same lock as acquisition/update.
+Retained checker/receipt value objects own their leases; explicit discard or the
+last object reference releases them. Requests and native calls use contexts.
+
+| Domain | Counted Python-owned payload storage and release boundary |
+| --- | --- |
+| `upload_ingress` | ASGI frame bodies while our reader holds them, accumulating bytearray and the final bytes copy, including their overlap. Frame references drop after copying; the bytearray drops before yielding. The final copy stays counted through JSON parse or the joined check/store worker, including repeated cancellation. Disconnect/error closes all reader leases and joins its pending receive. |
+| `upload_processing` | Retained check snapshot values, network carry and mutable manifest; matcher slices/windows/carry during attachment checks; bounded native digest/recovery/unpin reads, including ordinary cancellation/expiry cleanup. Cleanup drops each read block before the next read and closes its lease on exception or sliced return. Borrowed ingress write/hash input has no duplicate storage charge. `os.write` and hash memoryviews allocate no Python body copy; kernel/native storage is outside this counter. Discard drops retained check state; native contexts end with the actual worker. |
+| `legacy_multipart` | Explicit `UploadFile.read` results in private standalone upload and founder/agent multipart compose, including metadata file-field reads, held through admission and joined publication. Referenced private/shared file read copies are counted through their admission worker and dropped before reading the next reference. Shared tuple/list references to bytes count once. Success/error/cancellation releases only after the scan/snapshot worker actually retires; repeated cancellation cannot abandon that worker or continue publication. Matcher temporaries inherit this domain in the worker. |
+| `stream_read` | Hash-read chunks and the response-owned chunk through ASGI send/backpressure. A failed/cancelled response explicitly closes its suspended iterator. Request end cannot release a chunk/slot still owned by a native worker; the worker's actual return retires it. No producer queue exists here. |
+| `send_scan` | Pinned snapshot values through send/publication, descriptor scan/recovery chunks and matcher windows/carry. Early match/error explicitly closes the scan iterator; worker contexts retire on return. |
+| `bookkeeping` | Immutable checked-file manifests through the receipt's lifetime and Python BLOB copies in upload-service rows through the row's lifetime. General Python object/metadata overhead is outside the payload-byte measure. |
+
+The boundary excludes ASGI server/socket kernel buffers, framework internals
+(including multipart parser/spool storage and transport queues), native hashing/
+SQLite internals, Python object headers, bytearray spare capacity, allocator
+overhead/fragmentation and page cache. It does not charge views or additional
+references as new copies. Retained Ready/checking receipts can legitimately keep
+current nonzero between requests; idle means those buffer owners have retired,
+not merely that no HTTP request is running. A fully drained idle process returns
+all domains to zero while retaining peaks.
+
+QA samples `attachment_live_bytes = attachment_allocations.current_bytes` plus
+the entire domain/peak block, using null when the field is absent. Compare the
+gauge with the **daemon process** RSS/PSS and warmed idle baseline at the same
+100 ms cadence; do not compare it with the harness/client process-tree sum.
+Account separately for excluded server/framework/native allocations, allocator
+retention, page-cache effects, observation skew and short peaks between samples.
+Record the before/after process-lifetime peak (a past peak can dominate a later
+campaign), idle recovery and plateaus across file lengths/concurrency. RSS/PSS
+are not expected to equal payload bytes: explain the residual and independently
+bound/measure excluded queues. This diagnostic alone does not qualify T25 or the
+192 MiB budget; unmeasured allocations keep large admission default-off.
+
+Focused checks use the existing standalone component venue, without a daemon,
+lifespan, live org, provider, retired suite or general integration run:
+
+```sh
+uv run --frozen python scripts/test_thread_file_uploads.py AllocationGaugeCases -v
+```
 
 ## Additive tables and planned state transitions
 
@@ -446,9 +517,11 @@ capacity settings enforce both policies for **every** private writer even when
 large uploads are off. Missing/invalid settings refuse protocol Begin first as
 `capacity_unconfigured`; valid settings with the switch off give
 `large_uploads_disabled`. Legacy callers construct settings with `legacy=True`;
-unconfigured `reserve` returns `enforced=False` with an explicit `custody` handle,
-without changing their current file/seat/guest limits or requiring capacity
-storage availability. They still perform today's writes and checks.
+unconfigured `reserve` returns `enforced=False` with an explicit `custody` handle
+only for files up to 10,485,760 bytes (10 MiB); larger requests refuse with
+`capacity_unconfigured`. Within that bound it does not change current
+file/seat/guest limits or require capacity storage availability. These callers
+still perform today's writes and checks.
 
 **P5 unenforced order:** reserve, retain `result.custody`, perform the existing
 write and publication (or drain/finish rollback), then `custody.close()` in a
@@ -468,7 +541,8 @@ finishes during traversal still changes that sequence and invalidates the scan.
 Every cached-epoch use checks both exclusion and that sequence; missing tables
 or the filesystem fence do not defeat this independent custody mechanism.
 
-**P5/P10 unavailable-custody rule:** legacy admission always succeeds, including
+**P5/P10 unavailable-custody rule:** unconfigured legacy admission within the
+10,485,760-byte bound always succeeds, including
 when the custody file cannot be opened/locked/updated/fsynced; the handle then
 has `recorded=False`. Such a result supplies no trustworthy invalidation proof.
 P5 must hold its own org-wide configured-admission/activation barrier before
@@ -605,10 +679,16 @@ No capacity value, retention policy or activation choice follows.
 
 ## B1: daemon lifecycle and file-only settings
 
-**Do not set these keys on a real org before P5 instruments every old private
-writer and P10 activates the policy.** B1 provisions no value and activates no
-org. There is no settings page, API field, environment override or seed into
-`org_settings` for these names.
+P10 seeds fresh org skeletons with the approved capacity policy: limit
+50,000,000,000 bytes, warning 40,000,000,000 bytes, free-disk floor
+10,000,000,000 bytes and `refuse_files_over_10_mib` (10,485,760 bytes).
+`large_thread_uploads_enabled` remains false. Examples with any explicit upload
+key preserve their entire block, including partial/invalid policy; existing orgs
+are never silently seeded. See [capacity policy](../runtime-and-configuration.md#thread-upload-file-settings-p4-b1-p10)
+and [operations](../runtime-and-configuration.md#private-thread-storage-operations)
+for existing-org installation and the unavailable-custody drain/fresh-scan barrier.
+There is no settings page, API field, environment override or seed into
+`org_settings` for these names. No live activation follows from source delivery.
 
 On each org load, `thread_file_lifecycle.read_configuration(path: Path) ->
 UploadConfiguration` projects exactly three existing top-level keys from
@@ -622,10 +702,12 @@ quiet. Complete valid settings with the switch off retain the disabled gate.
 Changes take effect only when the org is next loaded. Existing settings saves
 preserve these file keys; they neither seed nor rewrite them into the DB.
 
-The unconfigured/off lifecycle performs no inventory walk and introduces no
-refusal to existing private writers. Construction reads installed operation rows
-so old custody stays counted. Proven recovery may inspect those specific old
-journals; it never inventories historical files. The first enabled usage refresh
+Only the unconfigured lifecycle skips the inventory walk and retains the legacy
+fallback through 10,485,760 bytes. Configured orgs inventory for small-file
+accounting even while large uploads are off; their legacy/guest writers enforce
+the configured total policy, disk floor and inode gates. Construction reads
+installed operation rows so old custody stays counted. Proven recovery may inspect those specific old
+journals. The first configured usage refresh
 starts immediately after recovery, beginning a fresh epoch rather than trusting
 a complete epoch from an earlier attachment. Each minute starts another fresh
 bounded epoch, covering cancellation/release and invalidated observations.
@@ -658,16 +740,17 @@ Startup order:
    lifespan runtime wiring (and after dynamic add/swap). Startup never awaits
    upload recovery/inventory; another org gets its own worker.
 4. With a proven original startup lock, run
-   `settle_sends_before_recovery(org: OrgState, proof: LockProof) -> None` off-loop.
-   **P5 hook 1:** replace this named no-op with send/move-intent settlement first.
-   **P5 hook 2:** `reference_check_for(org: OrgState) -> ReferenceCheck | None`
-   supplies both-table checks at construction; B1 returns `None`, retaining
-   conservative holds. P5 also owns installation of its tables.
-5. Recover in <=100-operation, one-second cooperative slices, then immediately
-   refresh enabled usage in <=256-entry slices until complete. Hash/disk/SQLite
-   work runs on workers; each pass holds org reader custody until native return.
-6. Expire once a minute, including between long recovery/refresh slices, then
-   refresh. Incomplete cursor progress continues; an unsafe/invalidated epoch
+   `settle_sends_before_recovery(org: OrgState, proof: LockProof) -> int` off-loop.
+   It settles send/move intents and returns the pending send count; continue
+   until zero before upload recovery. `reference_check_for(org: OrgState) -> ReferenceCheck | None`
+   supplies the installed P5 owner's both-table checks at construction. P5 also
+   owns installation of its tables.
+5. Recover in <=100-operation, one-second cooperative slices until pending is
+   zero, then run the expiry/refresh tick. Refresh configured usage in <=256-entry
+   slices until complete. Hash/disk/SQLite work runs on workers; each pass holds
+   org reader custody until native return.
+6. Expire once a minute after recovery completes, including between long refresh
+   slices, then refresh. Incomplete cursor progress continues; an unsafe/invalidated epoch
    gets one restart per pass, then minute backoff. Repeated errors/no-progress
    recovery defer instead of spinning or losing the loop. These cooperative
    budgets cannot interrupt one blocked filesystem call.
@@ -1123,4 +1206,169 @@ and T12/T13 accounting/disk fault cross remain owned by the retained service,
 recovery, binding, capacity and lifecycle scripts above. B2 adds HTTP seam risk
 coverage rather than duplicate filesystem crash campaigns. Generated TypeScript
 wire types/route descriptors are in `web/src/lib/api/threadFiles.generated.ts`;
-P6 owns browser transfer orchestration and UI, B3 connector forwarding, P8 CLI.
+P8 owns browser upload orchestration and UI, B3 connector forwarding, P6 CLI.
+
+### CLI client (P6)
+
+`cli/client/thread_files.py` consumes the closed P4 wire protocol and P5
+`file_commit` seam; it adds no daemon settings or server behavior. Private
+`threads compose/reply/send --attach` first preflight all file sizes and discover
+capabilities with the original actor proof. Enabled/configured daemons use P4
+for every attached private file, including small/empty files. Old daemons
+(capabilities 404/405), disabled or unconfigured daemons retain the legacy
+≤10 MiB path and refuse larger files. `--shared` bypasses capability discovery
+and keeps the existing ≤10 MiB Shared Artifacts path, with no private-to-shared
+fallback. At most five refs (existing refs plus new operations) may be sent.
+
+Each invocation generates one draft UUID and one stable send UUID. Each source
+gets its own operation UUID, a complete checking pass with incremental SHA-256,
+EndCheck, and a storing pass after rewinding the same regular-file descriptor,
+with an independent count/hash and fstat identity/size/mtime checks. Read buffers
+are bounded by 2 MiB, independent of source size. Both counts/hashes must
+match before finalize; local failures attempt cancellation of this invocation's
+operations. Source changes can also be refused earlier by the server's immutable
+chunk manifest. Progress names `checking`/`storing` and bytes, Finalizing, Ready,
+Sending and Sent on stderr. JSON results/recovery UUIDs go to stdout only;
+proofs and response bodies are never diagnostic text. Connect timeout is 10
+seconds and read/write inactivity is 120 seconds, with no short transfer-wide
+timeout. Server checkpoints retain the original proof/custody deadlines.
+
+Positive non-admission 429 `upload_busy` honors numeric Retry-After (up to
+30 seconds), with three retries. Longer/invalid delays stop for an explicit later
+retry. A transport failure, malformed success receipt or 5xx reconciles the
+original operation. A chunk may replay once only when status confirms the same
+phase and preceding index; the replay uses identical retained bytes. An already
+applied chunk continues from its receipt. Unconfirmed control effects stop for
+status rather than replaying. After Ready, exactly one JSON send carries all
+operation IDs in `file_commit`. An uncertain send checks every original
+operation and the original send ID, with no automatic resend. `committed`
+prints the immutable send status as success; `failed` exits 3; unresolved states
+exit 5. No state inferred only from 100% transfer claims a sent message.
+
+`threads attachments upload --file PATH --from-file FILE` accepts Control plus
+Destination and prints Ready JSON; it does not send. `attachments status UUID`,
+`attachments cancel UUID` and `threads message-status UUID` (`send-status` alias) accept Control via
+`--from-file`, or `--agent founder`. Status reads never grant fresh authority.
+Upload SIGINT attempts cancellation, reports each confirmed terminal state or
+unknown result, and exits 130 only when cancellation is confirmed; otherwise 5.
+Other upload failures also attempt cancellation. If any original operation remains
+held, cancelling or unknown, both `--attach` and standalone upload exit 5 with
+original IDs and a Check status command. The original failure exit is retained
+only after confirmed cleanup or positive non-admission.
+Send SIGINT first reconciles the original send; if it cannot confirm commit,
+it attempts cancellation and reports uncertainty. A delayed send may still
+commit after cancellation; cancellation alone never proves it failed.
+
+`attachments get` uses the server's Content-Length and `"sha256-…"` ETag
+representation identity, a 64 KiB raw response iterator and a same-directory
+temporary file. Only exact count/hash, successful flush/fsync and atomic replace
+produce Saved. Partial/mismatched files are unlinked and existing output survives
+failure. Three retries handle read busy 429/503 and transport interruption,
+starting from zero each time. New daemons accept proof headers even with uploads
+off; a daemon lacking capabilities retains the legacy invocation-read query
+carrier. No new operation proof is placed in a URL. Error body reads are bounded
+to 64 KiB. Transfer exits and stdout/stderr are documented in `threads --help`
+and the manual; standalone status/cancel success means the JSON must be read,
+not that its state is Ready/committed/cancelled.
+
+Focused CLI evidence (outside retired suites; `--http` uses a durable job):
+
+```sh
+uv run --frozen python cli/tests/thread_files_cases.py
+uv run --frozen python cli/tests/thread_files_cases.py --http
+```
+
+The HTTP selection reuses P4's disposable lifetime-locked TCP fixture, synthetic
+principals, explicit fixture capacity and isolated HOME/runtime/port. It writes
+and counts a real 1 GB source, runs real CLI processes under `/usr/bin/time -v`,
+compares download bytes/SHA-256, asserts message count and no Shared Artifacts,
+checks +1 preflight/server 413, off/unconfigured paths, post-COMMIT 5xx/status
+and corrupt-download cleanup. It stops the fixture and deletes source/download
+in `finally`. It is maker evidence; root combined QA and mixed-load memory
+qualification remain separate.
+
+## P5-A publication seam
+
+`ThreadMessageOperations` in `runtime/infrastructure/thread_message_operations.py`
+owns explicit additive send/bind installation, send serialization, frozen-source
+scan, durable intents and atomic receipt publication. `reference_check_for` installs
+it during org initialization; startup settles send intents before upload recovery,
+expiry or usage refresh. No GET/status installs or publishes anything.
+
+A later org attach has no startup recovery proof. It may read an empty send
+journal and retain the existing upload lifecycle behavior; an unfinished
+checking/committing send instead defers the pass and new file sends until a
+proven startup can settle it. This read never settles a send or borrows the
+original startup proof. The reference checker remains installed with uploads off,
+without triggering inventory.
+
+P5-B's single joinable seam is `owner.publication(service,
+materializations=((usage_id, FileAllocation), ...))`: reserve before writing,
+retain the returned `LegacyWriterCustody`, and place message, private rows,
+refs and delivery writes inside the yielded connection. The context takes
+capacity fence → DB lock → BEGIN IMMEDIATE, materializes each original
+reservation, and commits once. No scan/hash/fsync belongs inside it. P5-A Ready
+operations are already accounted and use `bound_in`, never another reservation.
+P5-B routes legacy standalone uploads, founder/agent private multipart compose,
+mixed shared/private compose and guest uploads through this same seam. Existing
+private references (including guest post/reply/send) are already accounted and
+never reserve again. Shared uploads retain their separate artifact accounting.
+
+The attachment DB owner reserves before creating directories/files, retains the
+original fallback custody through the joined worker and COMMIT, and uses existing
+`compose_private` custody receipts with a `p5_legacy` metadata marker. These are
+file custody records, not legacy send-idempotency receipts. Numeric attachment
+and compose ID allocation includes pending private receipts. Files have one
+exclusive name, are completely written/fsynced before the row becomes visible,
+and a zero-byte create allocation records the owned inode before content writes.
+Configured legacy writers probe `capacity.check_write` before content writes
+and again at finalize, outside publication/DB locks; unconfigured writers skip
+these probes. Final allocations materialize in the same transaction as
+private/message, reference, delivery and audit rows. No file hash, write or fsync runs inside
+message publication. Guest source consumption follows successful publication.
+
+Proven cold-start send settlement also settles pending P5-B custody in bounded
+slices before upload recovery/inventory. A recorded exact inode without private
+or message references is removed and fsynced before reservation release. ENOENT
+also requires a successful sync of the verified surviving parent outside the
+publication transaction; failed or ambiguous sync leaves the usage counted and
+the custody journal pending. A reservation interrupted before its custody INSERT cannot have created a file.
+Committed rows/files are preserved even when COMMIT raised after taking effect.
+The narrow create-before-inode-receipt crash window, replacement/link/reference
+uncertainty or failed removal stays held and counted, with an uncertain custody
+receipt; recovery never guesses ownership or discounts bytes. No automatic
+retry, delivery or legacy send replay is added. Ordinary unconfigured uploads
+still work, without a reservation row or materialization.
+
+Ended-seat cleanup selects accounting from each file's own completed legacy
+allocation, never an unrelated org allocation. It journals accounted private-row
+retirement before removal, then releases the exact completed usage only after
+durable absence. The existing
+`compose_private` custody record uses `p5_guest_cleanup` (not `p5_legacy`) so the
+ended-seat sweep owns its retries, including an absent file after failed sync.
+Posted references remain retained. Cleanup drops only post-commit inherited DB
+custody before taking capacity fence → DB lock; no fsync occurs in publication.
+Historical unaccounted rows retain ENOENT-tolerant cleanup, including rollback
+residue whose file is already gone; they cannot strand the seat's other files,
+rows or transit folder. A missing inode never identifies an allocation to release.
+
+Supported focused commands (long selections use durable jobs):
+
+```sh
+uv run --frozen python scripts/test_thread_message_operations.py -v
+uv run --frozen python scripts/test_thread_message_operations.py --crashes
+uv run --frozen python scripts/test_thread_message_operations.py --http
+uv run --frozen python scripts/test_thread_message_operations.py --qualify
+uv run --frozen python scripts/test_thread_legacy_publication.py -v
+```
+
+P5-A also extracts the existing return-proof preparation into
+`service.begin_unpin(operation_id, send_id) -> UnpinPreparation` and
+`service.step_unpin(work, max_seconds=1.0, max_bytes=2097152) -> UnpinProof | None`.
+Keep the cursor and call `work.close()` once when done. Hash progress survives
+between startup slices in RAM. Each slice permits one bounded read, then yields
+at its cooperative time/byte budget; individual OS calls remain nonpreemptible.
+Only a complete verified hash can yield the existing issuer-bound proof.
+`prepare_unpin` retains its original blocking digest/close behavior, and
+`unpin_in` retains every existing revision/stat/issuer predicate. This is a
+send-return owner extraction under EM ruling 2, with no upload/guest conversion.

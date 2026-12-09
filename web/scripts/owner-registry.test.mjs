@@ -168,6 +168,41 @@ test('navigation: page change affects Main owners; org change affects Main and S
   assert.equal(orgOfPath('/settings/preferences'), null);
 });
 
+test('navigation: opening/closing the Health panel keeps the background page (THR-408)', () => {
+  const r = createOwnerRegistry();
+  r.register('s', ORG);
+  r.register('m', MAIN);
+  const [s, m] = r.getSnapshot();
+  const editor = { pathname: '/orgs/studio/skills/custom/new', search: '' };
+  const health = { pathname: '/orgs/studio/health', search: '', state: { healthBackground: { ...editor, hash: '', key: 'k' } } };
+  // Open (push), close (Back / pop), Forward reopen, Health-only query replace.
+  for (const [from, to] of [[editor, health], [health, editor], [health, { ...health, search: '?evidence=jobs' }]]) {
+    const tr = navigationTransition(from, to);
+    assert.equal(tr.affects(m), false);
+    assert.equal(tr.affects(s), false);
+  }
+  // Opened from a page with no org (Settings) toward the first org's Health.
+  const prefs = { pathname: '/settings/preferences', search: '' };
+  const fromPrefs = navigationTransition(prefs, { pathname: '/orgs/studio/health', search: '', state: { healthBackground: prefs } });
+  assert.equal(fromPrefs.affects(s), false);
+  // A link out of the panel replaces the editor under Main: still a leave.
+  const out = navigationTransition(health, { pathname: '/orgs/studio/tasks/TASK-1', search: '' });
+  assert.equal(out.effect, 'leave');
+  assert.equal(out.affects(m), true);
+  const outOrg = navigationTransition(health, { pathname: '/orgs/sandbox/tasks/TASK-1', search: '' });
+  assert.equal(outOrg.effect, 'changeOrg');
+  assert.equal(outOrg.affects(s), true);
+  // Direct load (no saved background) shows org Home; closing replaces with Home.
+  const direct = { pathname: '/orgs/studio/health', search: '' };
+  assert.equal(navigationTransition(direct, { pathname: '/orgs/studio/dashboard', search: '' }).affects(m), false);
+  // Back from the editor to an older Health entry over another page retires the editor.
+  const older = { pathname: '/orgs/studio/health', search: '', state: { healthBackground: { pathname: '/orgs/studio/threads', search: '' } } };
+  assert.equal(navigationTransition(editor, older).affects(m), true);
+  // A saved background that is itself Health is ignored (falls back to Home).
+  const stacked = { pathname: '/orgs/studio/health', search: '', state: { healthBackground: { pathname: '/orgs/studio/health', search: '' } } };
+  assert.equal(navigationTransition(stacked, { pathname: '/orgs/studio/dashboard', search: '' }).affects(m), false);
+});
+
 // ── PR #1775 review round 1 (TASK-18190) ──
 
 test('R1-7: an unknown result refuses a new save; only reconciliation re-permits one', () => {

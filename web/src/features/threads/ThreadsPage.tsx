@@ -68,6 +68,15 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import {
+  custodyBlocksSendNow,
+  ThreadUploadQueue,
+  UnresolvedUploadsPanel,
+  useCustodyBlocksSend,
+  useLargeUploadsEnabled,
+  useThreadUploadController,
+} from '@/shared/threads/ThreadUploadQueue';
+import { draftSettlement, useDraftSettlements } from '@/shared/threads/threadDraftSettlement';
 import { useTargetGeneration } from '@/lib/native/hooks';
 import {
   guestEndCauseLabel,
@@ -781,6 +790,40 @@ export function ThreadsPage(): JSX.Element {
   // Full unmount must also invalidate any in-flight submission's state writes.
   useEffect(() => () => { submissionGenRef.current += 1; }, []);
 
+  // THR-413 P8: large-upload queue, only when the server's capabilities say
+  // large uploads are enabled and capacity is configured. Otherwise (off,
+  // old server, route absent, still loading) the small-file flow is unchanged.
+  //
+  // F5: one flow per draft. The queue takes over only at a moment when the
+  // draft holds no legacy selection; a draft that already has legacy chips
+  // keeps the legacy flow until it is sent or cleared.
+  const largeUploads = useLargeUploadsEnabled(slug);
+  const targetGeneration = useTargetGeneration();
+  const uploadDraftKey = `${targetGeneration ?? ''}:${slug ?? ''}:${threadId ?? ''}`;
+  const [queueDraftKey, setQueueDraftKey] = useState<string | null>(null);
+  useEffect(() => {
+    if (largeUploads !== true || !threadId) {
+      setQueueDraftKey(null);
+      return;
+    }
+    if (pendingAttachments.length === 0 && !submissionPending) setQueueDraftKey(uploadDraftKey);
+  }, [largeUploads, threadId, pendingAttachments.length, submissionPending, uploadDraftKey]);
+  const queueActive = largeUploads === true && Boolean(threadId) && queueDraftKey === uploadDraftKey;
+  const uploadScope = `thread:${threadId ?? ''}`;
+  const { controller: uploadController, state: uploadState } = useThreadUploadController(
+    slug, `${slug ?? ''}:${threadId ?? ''}`, uploadScope, queueActive,
+  );
+  // R2-F1: the custody panel and its Send block apply to this scope
+  // independently of capability loading/failure and of a live controller.
+  const custodyBlocksSend = useCustodyBlocksSend(slug, uploadScope);
+  // R2-F2: committed sends settle against whichever composer is mounted now.
+  const settlements = useDraftSettlements(slug, uploadScope);
+  const composerSettlement = settlements.length > 0 && slug && threadId ? {
+    seq: settlements[settlements.length - 1].seq,
+    threadKey: `${slug}:${threadId}`,
+    texts: settlements.map((x) => x.body),
+  } : null;
+
   const onAttachmentsChange = useCallback((next: PendingAttachment[]) => {
     const keep = new Set(next.map((item) => item.id));
     for (const id of [...attachmentRefsRef.current.keys()]) {
@@ -802,7 +845,57 @@ export function ThreadsPage(): JSX.Element {
     setShowNew(true);
   };
 
+  const onSendFollowUpQueued = async (markdown: string) => {
+    const controller = uploadController;
+    if (!threadId || !slug || !controller) return;
+    const capturedSlug = slug;
+    const capturedThreadId = threadId;
+    const generation = submissionGenRef.current;
+    const isCurrent = () => submissionGenRef.current === generation;
+    // F4: freeze the draft, Ready-row selection and controls from the first
+    // async boundary (naming preflight), not only from the send request.
+    if (!controller.freeze()) throw new Error('send_blocked');
+    setComposerError(null);
+    try {
+      await preflight.mutateAsync({ slug: capturedSlug, context: 'thread_recipient', thread_id: capturedThreadId, body: markdown, canonicalAgentIds: knownAgentIds, bodyAgentIds: composerAgents.map(a => a.name), allowFounder: true });
+    } catch (err) {
+      controller.unfreeze();
+      if (isCurrent()) setComposerError({ detail: namingAddressError(err) ?? classifyThreadError(err) });
+      throw err;
+    }
+    // U17: the controller freezes one send ID over this exact payload. The
+    // same continuation runs for a direct receipt and a recovered commit (F1).
+    // U20 + F1 + R2-F2: on commit (direct or recovered) the controller
+    // publishes a draft settlement; the mounted composer clears its draft only
+    // if it still equals the submitted text. R2-F3: the captured generation
+    // rides through the mutation into the request fence.
+    const outcome = await controller.send({
+      destination: { kind: 'thread', draft_id: controller.draftId, thread_id: capturedThreadId },
+      payload: { kind: 'thread', slug: capturedSlug, threadId: capturedThreadId, body_markdown: markdown },
+      perform: async (payload, fileCommit, pinnedTarget) => {
+        const result = await sendFollowUp.mutateAsync({
+          body_markdown: payload.body_markdown,
+          file_commit: fileCommit,
+          destination: { slug: capturedSlug, threadId: capturedThreadId },
+          pinnedTarget,
+        } as Parameters<typeof sendFollowUp.mutateAsync>[0]);
+        return { threadId: result.thread_id, messageSeq: result.message_seq ?? result.seq };
+      },
+    });
+    if (outcome.outcome === 'committed') return;
+    if (outcome.outcome === 'failed' && isCurrent()) {
+      setComposerError({ detail: namingAddressError(outcome.error) ?? classifyThreadError(outcome.error) });
+    }
+    throw new Error(`send_${outcome.outcome}`);
+  };
+
   const onSendFollowUp = async (markdown: string, attachments: PendingAttachment[]) => {
+    // R2-F1: refuse at the submission boundary (legacy path included) while
+    // unresolved custody or a pending settlement blocks this thread.
+    if (custodyBlocksSendNow(slug, uploadScope)) throw new Error('send_blocked');
+    // F7: only a message with Ready files uses file_commit/send_id custody;
+    // a text-only send keeps the existing legacy path.
+    if (uploadController && uploadController.readyRows().length > 0) return onSendFollowUpQueued(markdown);
     if (!threadId || !slug) return;
     // Capture the destination + payload at first submit. A later thread/org
     // switch must not retarget this submission, and its late results must not
@@ -1162,6 +1255,30 @@ export function ThreadsPage(): JSX.Element {
               onSend={onSendFollowUp}
               attachments={pendingAttachments}
               onAttachmentsChange={onAttachmentsChange}
+              // R2-F1: custody panel + Send block do not depend on capabilities
+              // or on a live upload controller (legacy fallback included).
+              notice={(
+                <>
+                  <UnresolvedUploadsPanel slug={slug} scopes={[uploadScope, 'new']} exclude={uploadController} locale={locale} />
+                  {custodyBlocksSend && (
+                    <p className="text-caption text-attention-text font-semibold" role="status">
+                      {t('threads.uploadQueue.custody.blocked')}
+                    </p>
+                  )}
+                </>
+              )}
+              sendBlocked={custodyBlocksSend}
+              draftSettlement={composerSettlement}
+              onDraftSettlementApplied={(seq) => { if (slug) draftSettlement.ack(slug, uploadScope, seq); }}
+              uploads={uploadController && uploadState ? {
+                panel: <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />,
+                onFilesSelected: (files) => uploadController.addFiles(files, {
+                  kind: 'thread', draft_id: uploadController.draftId, thread_id: threadId ?? '',
+                }),
+                hasFiles: uploadController.readyRows().length > 0,
+                sendBlocked: !uploadController.canSend(),
+                frozen: uploadController.mutationsLocked(),
+              } : undefined}
               // "Stop" (abort replies) lives INSIDE the input box (THR-099 Phase A).
               // Renders only while replies are in flight; one click aborts EVERY
               // in-flight reply (thread-level mutation, unchanged).

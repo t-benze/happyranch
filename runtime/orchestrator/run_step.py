@@ -5106,6 +5106,8 @@ def _kill_jobs_for_terminating_task(
                 operation.drain = None
                 _retry_human_failed_recovery(orch, operation)
                 return
+            # Retain this original-loop publisher owner. Both acquisitions are
+            # nonblocking; busy admission retries before any native drain.
             acquired_db = False
             try:
                 if authority._async_writer_lock.locked() or not db._lock.acquire(blocking=False):
@@ -5143,9 +5145,12 @@ def _kill_jobs_for_terminating_task(
             operation.phase = "parent_handoff"
             _drive_human_failed_recovery(orch, operation)
             return
-        with db._lock:
-            if current_owner is not None and not current_owner():
-                return
+        def owner_current() -> bool:
+            with db._lock:
+                return current_owner is None or current_owner()
+        from runtime.infrastructure.async_work import joined_thread
+        if not await joined_thread(owner_current):
+            return
         drain_failed = False
         try:
             await terminate_jobs_for_task(task_id, db=orch._db, org_slug=orch._slug, inflight_to_task=inflight_map)
@@ -5158,7 +5163,8 @@ def _kill_jobs_for_terminating_task(
                 if current_owner is None:
                     db.backstop_terminated_task_jobs(task_id, finished_at=now)
                 else:
-                    _attachment_owned_effect(orch, current_owner, lambda: db.backstop_terminated_task_jobs(task_id, finished_at=now))
+                    await joined_thread(_attachment_owned_effect, orch, current_owner,
+                        lambda: db.backstop_terminated_task_jobs(task_id, finished_at=now))
             else:
                 agent, session_id, result_row_id, terminal_status = recovery_owner
                 handed_off = False
@@ -6070,6 +6076,16 @@ def _maybe_resume_blocked_task(
     import json as _json
 
     db = orch._db
+    from runtime.workflows.recovery import classify_task
+    ownership = classify_task(db, task_id, org_slug=orch._slug)
+    if ownership.kind == 'seq_visit':
+        sequential = getattr(orch, '_workflow_sequential_dispatch', None)
+        if sequential is None:
+            return False
+        from runtime.workflows.sequential_jobs import notify
+        return notify(sequential, task_id, orch._queue)
+    if ownership.kind != 'legacy':
+        return False
     audit = orch._audit
     task = db.get_task(task_id)
     if task is None:

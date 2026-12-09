@@ -11,6 +11,17 @@ bundled Coding v1 seeds remain untouched; failed records never replay or restore
 General migrations, current history/load/integrity checks and A1 custody remain.
 Concurrent pre-A1/old-code daemons remain a documented cooperative limitation.
 
+Stale dream, work-hour and schedule recovery runs in that order in one joined
+native worker before their workers/schedulers start and before startup is ready.
+Cancellation waits for the same worker to retire. Each nonempty source pass
+validates the complete producer lifecycle history once under its existing DB
+lock and reuses that snapshot only until the pass releases the lock. Source
+status updates append no producer evidence. Every occurrence still participates
+in preservation: unsettled, deferred or unknown history keeps its source intact.
+Malformed history retains the original refusal before any source update; empty
+passes do not read history. Validation, audit shapes, holds and deadlines are
+unchanged. Real-history loop responsiveness is measured by protected-core copy QA.
+
 The mounted load and cutover readers no longer reconstruct the retired
 initial-draft, submission, author-handoff, revision or review dispatch graphs.
 Positive rows in those operational families refuse as
@@ -316,8 +327,11 @@ prerequisite. Nullable submission/request FKs and nonNULL owner checks remain.
 F/E/G/H plus coding keep their document identity; I plus coding retains literal
 J. Complete old F/E/G/H/I/J histories, original import/mapping/settings/run pins,
 INTEGER results, SIDs and UNKNOWN effects stay unchanged. Every cold/metadata/
-recovery/post-write/return/cancellation path retains the same complete readers
-and one original cumulative row/byte/step allowance, with no recursive admission.
+recovery/post-write/return/cancellation path retains its complete readers and
+original cumulative runtime allowances, with no recursive admission. Explicit
+unpublished org-load reads settle transient record/run byte and work reservations;
+acquired rows and escaping objects remain charged, and exhaustion stays sticky.
+Runtime cancellation headroom and all shipped limits remain unchanged.
 Only a successful same-snapshot canonical reserved-family observation makes
 absent E draft/H handoff/I revision exclusions empty; present families retain
 full validation and actual conflict queries. SQL/read/lock errors never mean
@@ -1086,6 +1100,17 @@ runnable attachments. Profile readers, identity/drain preflights and shutdown
 include both inventories. Dynamic add refuses a retained held slug and never
 constructs a replacement to clear it. An idle local DB close does not settle an
 external ordinary writer or its durable UNKNOWN evidence.
+Initial failed loads absent from usable custody are kept in a separate monotonic
+slug/root map. Coherent healthy orgs can serve and admit while startup alone
+synchronizes their local mirrors under exact org fences/profile flocks. Unknown
+loaded evidence and returned-held attachments retain conservative holds; no
+profile operation group recovers while an initial load is missing. The map
+refuses global profile changes, consumer writers and dynamic attachment, including
+future names and empty spans. Both runtime POST endpoints refuse same/different
+roots with `profile_consumer_unloaded` before registry, directory or close effects.
+Repair/removal/retry cannot discard the active coordinator's map; clearance needs
+a separate process startup. Ordinary shutdown remains available.
+
 Startup holds an org when its native writer history has any non-`settled` record
 or an ordinary publication journal is active, subject to two bounded exceptions.
 The THR320seq477 historical sweep record (`historical_disk_sweep`) is exempt when
@@ -2924,7 +2949,7 @@ Built-in tokens follow the shared grammar above; approved custom input-v2 declar
 
 Positive integers only. `<= 0` or non-int raises at parse time. The `agent_name` argument is unused but kept for call-site symmetry. Legacy `session_timeout_seconds` in agent frontmatter is silently ignored.
 
-## Thread upload file settings (P4 B1)
+## Thread upload file settings (P4 B1, P10)
 
 The org's `org/config.yaml` has three file-only top-level keys:
 `private_thread_storage`, `private_thread_free_disk_floor_bytes`, and
@@ -2932,12 +2957,81 @@ The org's `org/config.yaml` has three file-only top-level keys:
 valid. Missing, partial, invalid or unreadable upload settings leave the service
 unconfigured, without preventing org attachment. Invalid values produce a
 content-free warning. Read once when the org loads; edits apply on its next load.
-These keys have no settings API/page, environment override, provisioned capacity
-or floor, or `org_settings` seed. Other settings saves preserve them.
-Unconfigured/off orgs perform no upload inventory walk.
+These keys have no settings API/page, environment override or `org_settings`
+seed. Other settings saves preserve them. Unconfigured orgs perform no upload
+inventory walk. Configured orgs refresh the persisted usage epoch even while
+large uploads are off, because legacy small files also reserve capacity.
 
-**Do not set them on a real org before P5 wires every old private writer and P10
-activates the policy.** No policy values or activation ship in B1. See the
+Founder ruling **THR-413 seq45** ships the following policy through the existing
+fresh-org skeleton initializer (`orgs init`), in **decimal bytes**:
+
+```yaml
+private_thread_storage:
+  limit_bytes: 50000000000
+  warning_bytes: 40000000000
+  over_limit_policy: refuse_files_over_10_mib
+private_thread_free_disk_floor_bytes: 10000000000
+large_thread_uploads_enabled: false
+```
+
+New skeletons, including examples with no upload keys, receive this complete
+block. An example with any explicit upload key preserves its entire block,
+including partial/invalid values. Existing org attachment never seeds these
+values or rewrites a deployed config. Existing orgs need an explicit operator
+file change under the activation precautions below; this source change makes
+no live config change. All-or-none validation remains intentional: do not
+silently complete a partial policy or replace invalid values with defaults.
+Missing/invalid policy refuses large admission as `capacity_unconfigured`;
+legacy/guest files through 10,485,760 bytes keep their unconfigured behavior.
+The new upload protocol requires configured policy and the enabled switch for
+every size; the shipped false switch still returns `large_uploads_disabled`.
+
+The 50 GB total applies to incoming files **over 10 MiB (10,485,760 bytes)**:
+`used + reserved + incoming <= 50,000,000,000` admits, including equality.
+Larger totals refuse new large files; files at/below 10 MiB may cross the total
+but still need disk and inode headroom. Reads continue. At/above 40 GB,
+`used + reserved >= 40,000,000,000` warns on selection/status. A warning never
+refuses an otherwise admissible file. Quotas are per org; filesystem headroom
+also accounts for other orgs' outstanding allocations without exposing their
+usage in the current org's response.
+
+### Private thread storage operations
+
+There is no separate private-storage operations contract outside the
+P6-owned upload contract, so this section owns P10 operations guidance.
+The **10,000,000,000-byte free-disk floor** follows the spec recommendation;
+the founder approved the low-disk behavior without choosing a number. It is a
+starting safety margin, **not a provisioned storage guarantee**. Reserve it
+once per filesystem (the maximum applicable floor), not once per org.
+`available - outstanding_unmaterialized - new_disk_reservation >= floor`
+admits at equality; one byte below refuses every configured writer, including
+legacy/guest files at or below 10 MiB. The small-file exception applies only
+to the org total, never to the free-disk floor or inode headroom. The disk
+reservation includes the rounded copy and bounded journal/block/inode
+overhead. External writers can still exhaust the filesystem.
+
+After a complete inventory refresh the existing daemon operations log emits
+`Private thread storage warning` at/above the warning threshold, with only
+the current org slug, used bytes, reserved bytes and warning threshold.
+The values come from `capacity.usage()` over the persisted
+`thread_file_usage_v1` epoch, not a new directory scan or a zero fallback.
+Refresh runs off-loop in bounded slices and then on the existing minute timer.
+No filenames, authored metadata or another org's usage appear in the warning.
+Incomplete/unsafe inventory remains `usage_unavailable`, never healthy zero.
+
+Before explicitly installing policy on an existing org, establish the P5
+org-wide writer/publication drain and fresh-inventory barrier described in the
+upload contract. After uninstrumented/uncertain writes, unrecorded legacy
+custody or restart uncertainty, keep configured admission and cached-epoch
+trust disabled until writers are drained/proven dead, safe storage/locks are
+restored and `inventory(restart=True)` completes under that barrier. A timeout
+or old complete epoch does not prove a drain. This PR neither activates an
+existing org nor authorizes a deploy/restart. No retention, expiry or automatic
+deletion of sent private files is introduced; existing files are never evicted
+to fit the total. The existing temporary staging lifecycle is unchanged.
+
+P5 reserves/materializes/releases through the same publication seam for
+standalone, multipart/private-compose and guest writers. See the
 [upload lifecycle contract](contracts/thread-file-uploads.md#b1-daemon-lifecycle-and-file-only-settings)
 for storage shape, actual lock-proof recovery, two P5 hooks, the later-loaded-org
 limit, off-loop minute refresh/expiry and joined close order.
@@ -4548,6 +4642,112 @@ blocks. No token/range/source/retry or founder-aborted terminality is reset.
 See the [host closure contract](../specs/2026-08-24-host-resource-concurrency.md) for the complete ordering and limits.
 
 
+## Scoped host admission (D2, THR-416)
+
+Admission uses stable insertion tickets and grants the first eligible retained
+request. An agent-scoped blocked head keeps its ticket and enqueue age while
+unrelated agents or orgs use available capacity. Retry insertion stays at the
+tail with its original age. Grant and ownership insertion share controller →
+accountant locks, so a cause cannot race between selection and ownership.
+
+Coverage is host, org, agent (org + permanent agent ID), or logical invocation
+(org + agent + AdmissionRequest.logical_id). Missing candidate identity matches
+conservatively; invalid cause identity falls back to host. CleanupOwner.session_id
+is not a logical invocation ID. Discovery, native identity/backend uncertainty,
+ownerless or cross-org shared survivors and the unchanged global survivor-count
+threshold remain host-wide. Attribution alone never narrows a prior host cause:
+fresh exact original/remembered-identity proof, current record revision and exact
+cause token must compare-update atomically. A later raise invalidates that proof.
+Record and sample causes clear independently after existing publication/retirement.
+Restart begins at host scope and obtains new proof; no narrow scope is persisted.
+
+Startup task-boundary capture uses the current-startup root inventory: every
+root must be accounted for by a loaded or explicitly held org. Known failed
+orgs keep their existing org-admission fences while loaded orgs own their
+capture retries. Complete accounting compare-clears only the host inventory
+token's generation. Unaccounted roots/owners or attachment-swap uncertainty keep
+it host-wide; native discovery and identity uncertainty clear independently.
+
+Legacy `residue.admission_blocked` and `block_reason` retain their conservative
+aggregate meanings. They do not imply that every candidate is blocked. The oldest
+queue entry's `head_stall_reason` similarly says nothing about eligible followers.
+Existing release/attestation guards remain aggregate and conservative.
+
+The additive `host_sessions.residue.scope_blocks` has exact `by_kind` cause counts,
+up to 64 identified details (scope/cause/generation/affected queue count and age),
+per-kind overflow and explicit unavailable/truncated markers. Omitted details
+never prove clearance. Public Health exposes only counts and unavailable status;
+authenticated metrics and the existing Health panel show org/agent/logical details.
+Identified scope blocks remain live diagnostics and are omitted from aggregate
+metrics history, preserving its existing 16 KiB budget. The observer reads
+mutation-time caches without gates, census walks or native, filesystem or DB I/O. A busy/inconsistent snapshot preserves previous episodes.
+
+## Stability notices (THR-416)
+
+Normal daemon startup starts a process-local `runtime-health-watchdog` before
+runtime attachment. It observes cached admission facts every 0.5 seconds without
+database access, filesystem/native probes, history scans or waiting on admission
+or org-map locks. Busy observations are unknown and preserve existing notices;
+60 seconds of unavailable observation raises its own diagnostic notice.
+It does not change admission, reconcile owners or release holds.
+
+Each host/org/agent/logical-invocation scope or org hold persisting for 60 seconds
+produces one WARNING per continuously observed blocked scope episode. The alert
+names its scope; authenticated details include the org and agent. A new generation
+updates detail without resetting age. Unrelated grants do not clear an episode;
+widening/narrowing resolves the old scope and observes the new one independently.
+Overflow cannot clear omitted episodes. The observer retains at most 64 identified
+admission episodes and four per-kind overflow summaries, so identity churn under
+truncation stays bounded. Boot's host-wide decision uses host-kind
+blocks; narrower blocks remain visible without declaring the entire host closed.
+The log includes the cause and an available cleanup record or queued logical ID.
+Org startup/profile holds, broken attachments and closed runner admission are
+included. When the observer sees admission open, it logs INFO `cleared` and
+removes the notice. Changing reasons within one continuous block updates the
+notice without repeating the warning. Blocks shorter than the sampling interval
+may be missed.
+
+The loop only updates a monotonic heartbeat every 0.25 seconds. The independent
+thread warns once when that heartbeat is over 2 seconds old, with up to 32 loop
+thread code locations (filename, line, function; no source text, locals or SQL).
+Recovery logs INFO and resolves the freeze notice. A separate thread avoids
+coupling detection to database-lock stack reporting. This is observational:
+GIL starvation or process suspension can delay the observer itself.
+
+Boot timing starts at daemon package entry and ends at the actual ASGI/listener
+startup endpoint. Before that endpoint, a 60-second boot raises a notice even
+if runtime construction has not returned. A known held org raises a boot notice
+immediately; host admission still closed at 60 seconds also raises one. Slow
+completed boots over 60 seconds raise a notice, then resolve on the next healthy
+sample (serving, admission open, no held orgs, loop responsive). The boot check
+retires after that healthy sample; later blocks use ordinary admission notices.
+The TASK-20300 inventory reports 24–26-second boots, a 67.6-second boot with a
+47-second host probe and degraded 65–105-second boots, motivating this budget.
+
+Notices use the existing `host_sessions.stability_notices` block on public
+`GET /api/v1/health` and authenticated metrics. Public output exposes only active
+counts by kind and observer stop status. Authenticated metrics expose at most 64
+active notice details, plus the complete count and truncation flag. One resolved
+summary per fixed notice kind remains readable after recovery (public summaries
+contain only duration and monotonic resolution time). Notices are in memory
+and reset on restart. Metrics persistence strips the entire `stability_notices`
+block before serialization and the existing 16 KiB size check, so neither active
+notices nor resolved summaries enter metrics history. Live health and authenticated
+metrics retain the block; no schema or durable inbox write is needed.
+During a loop freeze HTTP cannot respond: the independent WARNING arrives
+during the freeze, while its resolved health summary can be read once the loop runs.
+Shutdown stops observation before intentional admission closure.
+
+Focused scratch-only verification uses the existing standalone venue:
+`uv run --frozen python -B -m unittest scripts.test_database_lock_liveness.RuntimeHealthTests -v`.
+The cases synthesize a real residue gate and closed org runner, advance a fake
+monotonic clock past 60 seconds, check the public notice and single warning,
+then reconcile the exact synthetic cause and reopen the runner to check clearing.
+A separate case blocks its actual asyncio loop on a bounded threading event
+with shortened watchdog intervals; the independent thread captures the warning
+and releases the event, then the resumed heartbeat clears the notice. It uses
+no live runtime, listener, provider, retired suite, integration or E2E.
+
 ## Database lock diagnostics (#1992 / THR-129)
 
 Database still serializes its shared SQLite connection with a native reentrant
@@ -4567,6 +4767,29 @@ The alarm diagnoses ownership; it never breaks a lock, aborts a transaction or
 repairs native lifecycle state. No historical holder identity can be inferred
 from the #1992 stack alone. Periodic reaper DB operations run off the event loop;
 this is not a claim that every route or scheduler is free of synchronous DB work.
+
+Issue #2033 bounds TaskQueue's cross-thread raw publication wait to five seconds.
+Insertion and timeout refusal use the existing queue admission mutex: either
+insertion completes with its real outcome, or timeout records a definite refusal
+and the queued callback cannot insert later. Native generation publishers still
+observe the original insertion result or exception. A submission exception keeps
+its uncertain receipt/reservation; it is not reclassified as a definite refusal.
+`admit_retry_feedback` retains Database._lock and BEGIN IMMEDIATE through the
+synchronous insertion/refusal. A timeout leaves its previously committed PENDING
+feedback intact for startup rediscovery; it grants no new claim or late enqueue.
+Existing native failure/close ownership remains in force on publication errors.
+The breaker held-uncommitted check locks inside an awaited worker; its guest
+expiry write uses joined native work so cancellation does not abandon a DB writer.
+Explicit lock intervals in attribute access, Instill submit/retry/eligibility,
+preparation/failed-continuation reconciliation, root persistence, guest activity,
+and continuation cancellation publication run as joined native operations. Their
+existing coroutine gates stay held until the worker retires. Human-recovery
+preflight retains its publisher RLock and nonblocking DB acquire on its owning
+loop: a busy DB immediately retries, and a worker publication cannot hold the DB
+indefinitely waiting for this loop. The ordinary kill/backstop ownership check
+runs off-loop. Implicit synchronized Database calls remain a separate follow-up;
+the publication fail-safe bounds this holder/waiter cycle.
+See [the finite model](../specs/formal/queue-publication/README.md).
 
 
 ### Nightly root sockets and worktree activity (THR307 seq445)

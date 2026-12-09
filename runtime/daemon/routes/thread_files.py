@@ -10,9 +10,9 @@ import re
 import sqlite3
 import sys
 import threading
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from copy import deepcopy
-from typing import Annotated, Any, Iterator, Literal
+from typing import Annotated, Any, AsyncIterator, Iterator, Literal
 from uuid import UUID
 
 import anyio
@@ -22,6 +22,7 @@ from fastapi.routing import APIRoute
 from pydantic import Field, ValidationError
 from starlette.requests import ClientDisconnect
 
+from runtime.infrastructure.attachment_allocation_gauge import gauge
 from runtime.daemon.auth import _check_token
 from runtime.daemon.org_state import _OrgBusyError
 from runtime.daemon.routes.threads import (
@@ -352,7 +353,8 @@ def _request(request: Request) -> Iterator[tuple[Any, Any]]:
             yield org, service
 
 
-async def _read(request: Request, cap: int, *, body: Any = None) -> bytes:
+@asynccontextmanager
+async def _read(request: Request, cap: int, *, body: Any = None) -> AsyncIterator[bytes]:
     lengths = request.headers.getlist("content-length")
     if len(lengths) > 1 or (lengths and (not lengths[0].isascii() or not lengths[0].isdigit())):
         raise _invalid()
@@ -365,45 +367,59 @@ async def _read(request: Request, cap: int, *, body: Any = None) -> bytes:
     if (request.headers.get("content-encoding", "identity") != "identity"
             or (lengths and request.headers.get("transfer-encoding"))):
         raise _invalid()
-    data = bytearray()
-    last_byte = asyncio.get_running_loop().time()
-    receive = None
-    try:
-        while True:
-            if receive is None:
-                receive = asyncio.create_task(request.receive())
-            done, _ = await asyncio.wait((receive,), timeout=0.1)
-            if (request.app.state.daemon._runner_shutdown
-                    or (body is not None and body.operation.cancel.is_set())):
-                raise UploadError(UploadCode.EXPIRED)
-            if not done:
+    with gauge.lease("upload_ingress") as retained, gauge.lease("upload_ingress") as frame, gauge.lease("upload_ingress") as copied:
+        data = bytearray()
+        last_byte = asyncio.get_running_loop().time()
+        receive = None
+        try:
+            while True:
+                if receive is None:
+                    receive = asyncio.create_task(request.receive())
+                done, _ = await asyncio.wait((receive,), timeout=0.1)
+                if (request.app.state.daemon._runner_shutdown
+                        or (body is not None and body.operation.cancel.is_set())):
+                    raise UploadError(UploadCode.EXPIRED)
+                if not done:
+                    if asyncio.get_running_loop().time() - last_byte >= INACTIVITY_SECONDS:
+                        raise UploadError(UploadCode.EXPIRED)
+                    continue
+                message, receive = receive.result(), None
+                if message["type"] == "http.disconnect":
+                    raise ClientDisconnect()
+                chunk = message.get("body", b"")
+                frame.buffers(chunk)
                 if asyncio.get_running_loop().time() - last_byte >= INACTIVITY_SECONDS:
                     raise UploadError(UploadCode.EXPIRED)
-                continue
-            message, receive = receive.result(), None
-            if message["type"] == "http.disconnect":
-                raise ClientDisconnect()
-            chunk = message.get("body", b"")
-            if asyncio.get_running_loop().time() - last_byte >= INACTIVITY_SECONDS:
-                raise UploadError(UploadCode.EXPIRED)
-            if chunk:
-                last_byte = asyncio.get_running_loop().time()
-                # Count cap+1 before retaining any excess ASGI frame bytes.
-                if len(data) + len(chunk) > cap:
-                    raise UploadError(UploadCode.TOO_LARGE if body is not None else UploadCode.INVALID_REQUEST)
-                if body is not None:
-                    await _joined(body.service.body_progress, body)
-                data.extend(chunk)
-            if not message.get("more_body", False):
-                break
-        if length is not None and len(data) != length:
-            raise _invalid()
-        return bytes(data)
-    finally:
-        if receive is not None:
-            receive.cancel()
-            await asyncio.gather(receive, return_exceptions=True)
-
+                if chunk:
+                    last_byte = asyncio.get_running_loop().time()
+                    # Count cap+1 before retaining any excess ASGI frame bytes.
+                    if len(data) + len(chunk) > cap:
+                        raise UploadError(UploadCode.TOO_LARGE if body is not None else UploadCode.INVALID_REQUEST)
+                    if body is not None:
+                        await _joined(body.service.body_progress, body)
+                    data.extend(chunk)
+                    retained.resize(len(data))
+                more_body = message.get("more_body", False)
+                chunk = b""
+                message = None
+                done.clear()  # drop the finished receive task and its frame
+                frame.resize(0)
+                if not more_body:
+                    break
+            if length is not None and len(data) != length:
+                raise _invalid()
+            result = bytes(data)
+            copied.buffers(result)
+            data.clear()
+            retained.resize(0)
+            try:
+                yield result
+            finally:
+                result = b""
+        finally:
+            if receive is not None:
+                receive.cancel()
+                await asyncio.gather(receive, return_exceptions=True)
 
 class UploadRoute(APIRoute):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -502,9 +518,10 @@ async def _control(request: Request, action: str) -> JSONResponse:
         if (len(request.headers.getlist("content-type")) != 1
                 or request.headers.get("content-type", "").split(";", 1)[0] != "application/json"):
             raise _invalid()
-        raw = await _read(request, CONTROL_BYTES)
         model = Begin if action == "begin" else EndCheck if action == "checked" else Control
-        payload = _json(raw, model)
+        async with _read(request, CONTROL_BYTES) as raw:
+            payload = _json(raw, model)
+            del raw
         if payload.proof != control.proof:
             raise UploadError(UploadCode.PROOF_INVALID)
         if isinstance(payload, Begin):
@@ -559,9 +576,12 @@ async def _chunk(request: Request, phase: str) -> dict:
             return body
         try:
             body = await _joined(enter)
-            data = await _read(request, CHUNK_BYTES, body=body)
             method = service.check_chunk if phase == "checking" else service.store_chunk
-            return await _joined(method, body, int(index), data)
+            async with _read(request, CHUNK_BYTES, body=body) as data:
+                try:
+                    return await _joined(method, body, int(index), data)
+                finally:
+                    del data
         finally:
             if entered:
                 await _joined(admission.__exit__, *sys.exc_info())

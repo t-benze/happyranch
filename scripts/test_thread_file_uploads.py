@@ -5,11 +5,14 @@ This checkpoint does not exercise retained staging or begin-to-Ready uploads.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import tracemalloc
 import unittest
@@ -192,6 +195,7 @@ class UploadComponents(unittest.TestCase):
         from runtime.config import Settings
         from runtime.daemon.org_state import OrgState
         from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+        from runtime.infrastructure.thread_message_operations import validate_send_schema
 
         root = self.root / "runtime" / "orgs" / "scratch"
         (root / "org" / "agents").mkdir(parents=True)
@@ -209,7 +213,8 @@ class UploadComponents(unittest.TestCase):
                 self.assertIsNotNone(state.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_file_operations_v1'").fetchone())
                 validate_thread_file_schema(state.db._conn)
                 self.assertEqual(state.db._conn.execute("SELECT COUNT(*) FROM thread_file_operations_v1").fetchone()[0], 0)
-                self.assertIsNone(state.db._conn.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_message_operations_v1'").fetchone())
+                # The integrated P5 reference checker owns both send tables.
+                validate_send_schema(state.db._conn)
                 state.db._conn.execute("DROP INDEX thread_file_operations_v1_expiry")
                 state.db._conn.commit()
             finally:
@@ -371,6 +376,535 @@ class UploadComponents(unittest.TestCase):
             check.add(index, block)
         self.error(UploadCode.TOO_LARGE, check.add, full_chunks, b"x" * (remainder + 1))
         self.error(UploadCode.EXPIRED, check.checked, MAX_FILE_BYTES, "0" * 64)
+
+class AllocationGaugeCases(unittest.IsolatedAsyncioTestCase):
+    """Focused standalone checks of real owners, health wire and sampler."""
+
+    def test_peak_alias_copy_and_exactly_once_release(self) -> None:
+        from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge, DOMAINS
+        counter = AllocationGauge()
+        original = bytearray(b"abcd")
+        with counter.lease("upload_ingress") as old:
+            old.buffers(original, original)
+            self.assertEqual(counter.snapshot()["current_bytes"], 4)
+            with counter.lease("upload_processing") as borrowed:
+                borrowed.buffers(original)
+                self.assertEqual(counter.snapshot()["current_bytes"], 4)
+                copied = bytes(original)
+                with counter.lease("upload_ingress") as new:
+                    new.buffers(copied)
+                    self.assertEqual(counter.snapshot()["current_bytes"], 8)
+                    old.close()
+                    old.close()
+                    self.assertEqual(counter.snapshot()["current_bytes"], 8)
+                self.assertEqual(counter.snapshot()["current_bytes"], 4)
+            self.assertEqual(counter.snapshot()["current_bytes"], 0)
+        observation = counter.snapshot()
+        self.assertEqual(observation["peak_bytes"], 8)
+        self.assertEqual(set(observation["domains"]), set(DOMAINS))
+        self.assertEqual(sum(item["current_bytes"] for item in observation["domains"].values()), 0)
+        with self.assertRaises(ValueError):
+            counter.lease("unbounded-domain")
+        # Mutable storage updates its one record, and snapshots cannot mutate it.
+        with counter.lease("bookkeeping") as value:
+            value.buffers(original)
+            original.extend(b"ef")
+            value.buffers(original)
+            self.assertEqual(counter.snapshot()["current_bytes"], 6)
+            counter.snapshot()["domains"].clear()
+        self.assertEqual(counter.snapshot()["current_bytes"], 0)
+        self.assertEqual(counter._buffers, {})  # no live-buffer history at idle
+
+    def test_threaded_close_and_exception_balance(self) -> None:
+        from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+        counter = AllocationGauge()
+        allocation = counter.lease("stream_read")
+        allocation.resize(17)
+        barrier = threading.Barrier(9)
+        def release() -> None:
+            barrier.wait()
+            allocation.close()
+        workers = [threading.Thread(target=release) for _ in range(8)]
+        for worker in workers:
+            worker.start()
+        barrier.wait()
+        for worker in workers:
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(counter.snapshot()["current_bytes"], 0)
+
+        # Collect real cyclic leases on the very thread holding the real lock.
+        # A child bounds the pre-fix deadlock without leaving a stuck GC thread.
+        for operation in ("snapshot", "resize", "buffers", "close"):
+            with self.subTest(finalizer_before=operation):
+                source = textwrap.dedent("""
+                    import gc
+                    import sys
+                    from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+
+                    gc.disable()
+                    counter = AllocationGauge()
+                    payload = bytearray(b"alias")
+                    numeric = counter.lease("upload_ingress")
+                    numeric.resize(17)
+                    original = counter.lease("stream_read")
+                    original.buffers(payload)
+                    alias = counter.lease("send_scan")
+                    alias.buffers(payload, payload)
+                    survivor = counter.lease("bookkeeping")
+                    survivor.buffers(b"abc")
+                    survivor.resize(3)  # numeric accounting forgets held buffers
+                    cycle = [numeric, original]
+                    cycle.append(cycle)
+                    del numeric, original, cycle
+                    with counter._lock:
+                        gc.collect()
+                    operation = sys.argv[1]
+                    expected = {"snapshot": 8, "resize": 12, "buffers": 7, "close": 5}[operation]
+                    if operation == "resize":
+                        survivor.resize(7)
+                    elif operation == "buffers":
+                        survivor.buffers(b"xx")
+                    else:
+                        getattr(survivor if operation == "close" else counter, operation)()
+                    # Check before another snapshot can mask a missing drain.
+                    assert sum(counter._current.values()) == expected, counter._current
+                    assert counter._buffers[id(payload)] == ("stream_read", 5, 1)
+                    observation = counter.snapshot()
+                    assert observation["current_bytes"] == expected, observation
+                    assert observation["peak_bytes"] == 25, observation
+                    assert observation["domains"]["stream_read"]["current_bytes"] == 5
+                    assert observation["domains"]["send_scan"]["current_bytes"] == 0
+                    gc.collect()
+                    alias.close()
+                    alias.close()
+                    survivor.close()
+                    survivor.close()
+                    inactive = counter.lease()
+                    inactive.resize(123)
+                    inactive.buffers(payload)
+                    del inactive
+                    assert counter.snapshot()["current_bytes"] == 0
+                    assert counter._buffers == {}
+                    print(operation, "same-thread finalization and accounting PASS")
+                """)
+                try:
+                    result = subprocess.run([sys.executable, "-c", source, operation],
+                                            capture_output=True, text=True, timeout=5)
+                except subprocess.TimeoutExpired:
+                    self.fail(f"{operation}: same-thread lease finalizer deadlocked under gauge lock")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                print(result.stdout.strip())
+
+        # Automatic cyclic GC must run inside the actual snapshot construction.
+        # The callback observes that boundary; it never releases or edits owners.
+        source = textwrap.dedent("""
+            import gc
+            import sys
+            from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+
+            gc.disable()
+            gc.collect()
+            counter = None
+            events = []
+            def on_gc(phase, info):
+                if phase == "start" and counter is not None:
+                    frame = sys._getframe(1)
+                    events.append((frame.f_code.co_name, counter._lock.locked()))
+            gc.callbacks.append(on_gc)
+            gc.collect()
+            events.clear()
+            counter = AllocationGauge()
+            lease = counter.lease("bookkeeping")
+            lease.buffers(bytearray(17))
+            cycle = [lease]
+            cycle.append(cycle)
+            del lease, cycle
+            gc.set_threshold(gc.get_count()[0] + 1, 1_000_000, 1_000_000)
+            gc.enable()
+            observation = counter.snapshot()
+            gc.disable()
+            gc.callbacks.remove(on_gc)
+            assert events == [("snapshot", True)], events
+            assert observation["current_bytes"] == 0, observation
+            assert observation["peak_bytes"] == 17, observation
+            assert all(value["current_bytes"] == 0 for value in observation["domains"].values())
+            assert observation["domains"]["bookkeeping"]["peak_bytes"] == 17
+            assert counter._pending.empty()
+            assert counter._buffers == {}
+            print("snapshot in-construction cyclic GC and fresh accounting PASS")
+        """)
+        try:
+            result = subprocess.run([sys.executable, "-c", source],
+                                    capture_output=True, text=True, timeout=5)
+        except subprocess.TimeoutExpired:
+            self.fail("snapshot: in-construction cyclic GC deadlocked under gauge lock")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        print(result.stdout.strip())
+        self.assertEqual(counter.snapshot()["peak_bytes"], 17)
+        active, finish = threading.Barrier(9), threading.Barrier(9)
+        def own(index: int) -> None:
+            with counter.lease("upload_processing") as held:
+                held.buffers(bytes([index]) * 8)
+                active.wait(2)
+                finish.wait(2)
+        workers = [threading.Thread(target=own, args=(index,)) for index in range(8)]
+        for worker in workers:
+            worker.start()
+        active.wait(2)
+        try:
+            self.assertEqual(counter.snapshot()["current_bytes"], 64)
+        finally:
+            finish.wait(2)
+        for worker in workers:
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+        self.assertEqual(counter.snapshot()["current_bytes"], 0)
+        self.assertEqual(counter.snapshot()["peak_bytes"], 64)
+        with self.assertRaisesRegex(RuntimeError, "synthetic"):
+            with counter.lease("send_scan") as owned:
+                owned.resize(9)
+                raise RuntimeError("synthetic")
+        self.assertEqual(counter.snapshot()["current_bytes"], 0)
+
+    def request(self, messages: list[dict]) -> Any:
+        from starlette.requests import Request
+        async def receive() -> dict:
+            if messages:
+                return messages.pop(0)
+            await asyncio.Event().wait()
+        return Request({"type": "http", "headers": [], "app": SimpleNamespace(
+            state=SimpleNamespace(daemon=SimpleNamespace(_runner_shutdown=False)))}, receive)
+
+    async def test_ingress_copy_and_worker_cancellation(self) -> None:
+        from runtime.daemon.routes import thread_files
+        from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+        counter = AllocationGauge()
+        entered, finish = threading.Event(), threading.Event()
+        def worker(data: bytes) -> None:
+            self.assertEqual(data, b"abcd")
+            self.assertEqual(counter.snapshot()["current_bytes"], 4)
+            entered.set()
+            if not finish.wait(2):
+                raise RuntimeError("worker test timed out")
+        async def request() -> None:
+            async with thread_files._read(self.request([
+                {"type": "http.request", "body": b"ab", "more_body": True},
+                {"type": "http.request", "body": b"cd", "more_body": False}]), 4) as data:
+                self.assertEqual(counter.snapshot()["current_bytes"], 4)
+                self.assertEqual(counter.snapshot()["peak_bytes"], 8)
+                await thread_files._joined(worker, data)
+        with patch.object(thread_files, "gauge", counter):
+            task = asyncio.create_task(request())
+            try:
+                async with asyncio.timeout(2):
+                    while not entered.is_set() and not task.done():
+                        await asyncio.sleep(0)
+                if task.done():
+                    await task
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
+                self.assertEqual(counter.snapshot()["current_bytes"], 4)
+            finally:
+                finish.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(counter.snapshot()["current_bytes"], 0)
+        self.assertEqual(counter._buffers, {})
+
+    async def test_ingress_exception_disconnect_and_receive_cancellation(self) -> None:
+        from starlette.requests import ClientDisconnect
+        from runtime.daemon.routes import thread_files
+        from runtime.infrastructure.attachment_allocation_gauge import AllocationGauge
+        for scenario in ("exception", "disconnect", "receive-cancel"):
+            with self.subTest(scenario=scenario):
+                counter = AllocationGauge()
+                messages = [{"type": "http.request", "body": b"abc", "more_body": scenario != "exception"}]
+                if scenario == "disconnect":
+                    messages.append({"type": "http.disconnect"})
+                async def read() -> None:
+                    async with thread_files._read(self.request(messages), 4):
+                        raise RuntimeError("synthetic")
+                with patch.object(thread_files, "gauge", counter):
+                    task = asyncio.create_task(read())
+                    if scenario == "receive-cancel":
+                        async with asyncio.timeout(2):
+                            while counter.snapshot()["current_bytes"] == 0:
+                                await asyncio.sleep(0)
+                        task.cancel()
+                    expected = {"exception": RuntimeError, "disconnect": ClientDisconnect,
+                                "receive-cancel": asyncio.CancelledError}[scenario]
+                    with self.assertRaises(expected):
+                        await task
+                self.assertEqual(counter.snapshot()["current_bytes"], 0)
+                self.assertEqual(counter._buffers, {})
+
+    async def test_retained_check_balance(self) -> None:
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        baseline = gauge.snapshot()["current_bytes"]
+        check = WholeFileCheck(Snapshot(1, "available", (b"synthetic-secret",)), "file.bin", None)
+        check.add(0, b"abcd")
+        receipt = check.checked(4, hashlib.sha256(b"abcd").hexdigest())
+        self.assertGreater(gauge.snapshot()["current_bytes"], baseline)
+        check.discard()
+        self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 36)
+        from runtime.infrastructure.thread_file_upload_service import _ManifestRow
+        row = _ManifestRow({"manifest": receipt.manifest})
+        self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 36)
+        del receipt
+        self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 36)
+        del row
+        self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
+    async def test_legacy_read_exception_balance(self) -> None:
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        from runtime.daemon.routes import threads
+        baseline = gauge.snapshot()["current_bytes"]
+        class File:
+            async def read(self, limit: int) -> bytes:
+                return b"legacy-data"
+        @threads._legacy_allocation
+        async def operation() -> dict:
+            data = await threads._legacy_read(File(), 100)
+            self.assertEqual(data, b"legacy-data")
+            self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 11)
+            raise RuntimeError("legacy failed")
+        with self.assertRaisesRegex(RuntimeError, "legacy failed"):
+            await operation()
+        self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
+
+        # Exercise the real upload and both compose admission boundaries. The
+        # snapshot worker retains the content tuple even after cancellation.
+        from runtime.models import ThreadStatus
+        from runtime.org_secrets import content
+        for boundary in ("upload", "compose", "compose-publication"):
+            with self.subTest(boundary=boundary):
+                entered, finish, retired = threading.Event(), threading.Event(), threading.Event()
+                org = SimpleNamespace(root=Path("synthetic"), db=SimpleNamespace(
+                    get_thread=lambda _: SimpleNamespace(status=ThreadStatus.OPEN)))
+                def snapshot(root: Path) -> Snapshot:
+                    entered.set()
+                    try:
+                        if not finish.wait(3):
+                            raise RuntimeError("admission worker timed out")
+                        return Snapshot(0, "available", ())
+                    finally:
+                        retired.set()
+                @threads._legacy_allocation
+                async def compose() -> dict:
+                    data = await threads._legacy_read(File(), 100)
+                    uploads = [("synthetic.bin", data, None)]
+                    if boundary == "compose":
+                        await threads._admit_message(org, "body", subject="subject", uploads=uploads)
+                    else:
+                        await threads._compose_shared("synthetic", org,
+                            body=SimpleNamespace(subject="subject", body_markdown="body"),
+                            speaker="founder", recipients=["@founder"], turn_cap=1,
+                            attachments=[], private_uploads=uploads)
+                    self.fail("cancelled admission reached publication")
+                file = File()
+                file.filename, file.content_type = "synthetic.bin", None
+                with patch.object(content, "snapshot_for", snapshot):
+                    task = asyncio.create_task(threads.upload_thread_attachment(
+                        "synthetic", "THR-synthetic", org, None, file, "founder")
+                        if boundary == "upload" else compose())
+                    try:
+                        async with asyncio.timeout(3):
+                            while not entered.is_set() and not task.done():
+                                await asyncio.sleep(0)
+                        if task.done():
+                            await task
+                        self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 11)
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=.02)
+                        task.cancel()
+                        await asyncio.wait({task}, timeout=.02)
+                        self.assertFalse(retired.is_set())
+                        self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 11,
+                                         "unretired admission worker still owns the payload")
+                    finally:
+                        finish.set()
+                        with self.assertRaises(asyncio.CancelledError):
+                            await task
+                        async with asyncio.timeout(3):
+                            while not retired.is_set():
+                                await asyncio.sleep(0)
+                self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
+
+    async def test_legacy_referenced_content_balance(self) -> None:
+        import inspect
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        from runtime.daemon.routes import threads
+        from runtime.org_secrets import content
+        from runtime.orchestrator._paths import OrgPaths
+        baseline = gauge.snapshot()["current_bytes"]
+        size = 1024 * 1024
+        for kind in ("shared", "private"):
+            for outcome in ("success", "cancel", "error"):
+                with self.subTest(kind=kind, outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    path = (OrgPaths(root).artifacts_dir / "reference.bin" if kind == "shared" else
+                            OrgPaths(root).threads_dir / "THR-synthetic" / "attachments" / "ATT-1")
+                    path.parent.mkdir(parents=True)
+                    path.write_bytes(bytes(bytearray(size)))
+                    refs = [SimpleNamespace(display_name=None, content_type=None,
+                        attachment_id="ATT-1" if kind == "private" else None, artifact_name="reference.bin")]
+                    org = SimpleNamespace(root=root, db=SimpleNamespace(get_thread_scoped_attachment=lambda *_:
+                        SimpleNamespace(display_name="reference.bin", content_type=None)))
+                    entered, finish, retired = threading.Event(), threading.Event(), threading.Event()
+                    def snapshot(root: Path) -> Snapshot:
+                        frame = inspect.currentframe().f_back
+                        retained = sum(len(item) for item in frame.f_locals["content"] if isinstance(item, bytes))
+                        del frame
+                        if retained:
+                            self.assertEqual(retained, size)
+                            entered.set()
+                            try:
+                                if not finish.wait(3):
+                                    raise RuntimeError("reference worker timed out")
+                                if outcome == "error":
+                                    raise OSError("synthetic scan failure")
+                            finally:
+                                retired.set()
+                        return Snapshot(0, "available", ())
+                    @threads._legacy_allocation
+                    async def operation() -> dict:
+                        await threads._admit_message(org, "body", refs, subject="subject", thread_id="THR-synthetic")
+                        return {}
+                    with patch.object(content, "snapshot_for", snapshot):
+                        task = asyncio.create_task(operation())
+                        try:
+                            async with asyncio.timeout(3):
+                                while not entered.is_set() and not task.done():
+                                    await asyncio.sleep(0)
+                            if task.done():
+                                await task
+                            self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, size,
+                                             "referenced content must be counted with an empty secret snapshot")
+                            if outcome == "cancel":
+                                task.cancel()
+                                await asyncio.wait({task}, timeout=.02)
+                                self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, size)
+                        finally:
+                            if outcome == "cancel":
+                                task.cancel()
+                            finish.set()
+                            expected = {"cancel": asyncio.CancelledError, "error": OSError}.get(outcome)
+                            if expected:
+                                with self.assertRaises(expected):
+                                    await task
+                            else:
+                                await task
+                            async with asyncio.timeout(3):
+                                while not retired.is_set():
+                                    await asyncio.sleep(0)
+                    self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
+
+    async def health_body(self) -> dict:
+        import httpx
+        from fastapi import FastAPI
+        from runtime.daemon.routes import health
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        app = FastAPI()
+        app.include_router(health.router, prefix="/api/v1")
+        app.state.daemon = SimpleNamespace(runtime=None, host_supervisor=None)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            with gauge.lease("bookkeeping") as held:
+                held.resize(123)
+                response = await client.get("/api/v1/health")
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    async def test_health_field_shape(self) -> None:
+        from runtime.infrastructure.attachment_allocation_gauge import DOMAINS
+        body = await self.health_body()
+        self.assertIn("attachment_allocations", body)
+        field = body["attachment_allocations"]
+        self.assertEqual(field["current_bytes"], 123)
+        self.assertGreaterEqual(field["peak_bytes"], 123)
+        self.assertEqual(set(field["domains"]), set(DOMAINS))
+        self.assertEqual(field["domains"]["bookkeeping"]["current_bytes"], 123)
+
+    async def test_sampler_optional_field(self) -> None:
+        import io
+        from scripts.qa.mixed_load_campaign import Campaign
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        body = await self.health_body()
+        field = body["attachment_allocations"]
+        for present in (True, False):
+            with self.subTest(present=present):
+                campaign = Campaign.__new__(Campaign)
+                campaign.sampler_stop = threading.Event()
+                campaign.phase, campaign.samples, campaign.raw = "synthetic", 0, io.StringIO()
+                campaign.args = SimpleNamespace(cadence_ms=1)
+                campaign.proxy = SimpleNamespace(snapshot=lambda: [], lock=threading.Lock(), operations=set())
+                def request(*args: Any, **kwargs: Any) -> dict:
+                    campaign.sampler_stop.set()
+                    return {"http_status": 200, "body": body if present else {"status": "ok"}}
+                campaign.request = request
+                with patch("scripts.qa.mixed_load_campaign.process_tree", return_value=[]):
+                    campaign.sample()
+                row = __import__("json").loads(campaign.raw.getvalue())
+                self.assertEqual(row["attachment_live_bytes"], 123 if present else None)
+                if present:
+                    self.assertEqual(row["attachment_allocations"], field)
+        self.assertEqual(gauge.snapshot()["current_bytes"], 0)
+
+    async def test_stream_send_failure_and_worker_return(self) -> None:
+        from runtime.daemon import attachment_response as response_module
+        from runtime.infrastructure.attachment_allocation_gauge import gauge
+        baseline = gauge.snapshot()["current_bytes"]
+        from runtime.infrastructure.attachment_reader import AttachmentReader
+        from starlette.requests import Request
+        with tempfile.TemporaryDirectory(prefix="gauge-stream-") as directory:
+            root = Path(directory)
+            (root / "file").write_bytes(b"stream")
+            request = Request({"type": "http", "method": "GET", "headers": []})
+            def open_source() -> tuple:
+                return AttachmentReader.open(root, ("file",), size=6), {}
+            with patch.object(response_module, "_check_token", return_value=None):
+                response = await response_module.attachment_response(request, open_source, lambda: None,
+                    media_type="application/octet-stream", headers={})
+            observed = []
+            async def send(message: dict) -> None:
+                if message["type"] == "http.response.body":
+                    observed.append(gauge.snapshot()["current_bytes"] - baseline)
+                    raise OSError("disconnected send")
+            async def receive() -> dict:
+                await asyncio.Event().wait()
+            with patch.object(response_module, "_check_token", return_value=None), self.assertRaises(Exception):
+                await response({"type": "http", "asgi": {"spec_version": "2.4"}}, receive, send)
+            self.assertEqual(observed, [6])
+            response.lease.end()
+        self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
+        self.assertEqual(gauge._buffers, {})
+        # A request ending while a worker owns a chunk must retain its bytes
+        # and descriptor/slot until that actual worker returns.
+        entered, finish = threading.Event(), threading.Event()
+        closes: list[bool] = []
+        self.assertTrue(response_module._slots.acquire(blocking=False))
+        lease = response_module._AttachmentLease()
+        lease.source = SimpleNamespace(read=lambda size: b"native", close=lambda: closes.append(True))
+        def work() -> None:
+            data = lease.read(6)
+            entered.set()
+            if not finish.wait(2):
+                raise RuntimeError("worker timed out")
+            del data
+        worker = threading.Thread(target=lease.run, args=(work,))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(2))
+            lease.end()
+            self.assertEqual(gauge.snapshot()["current_bytes"] - baseline, 6)
+            self.assertEqual(closes, [])
+        finally:
+            finish.set()
+            worker.join(2)
+        self.assertFalse(worker.is_alive())
+        lease.end()
+        self.assertEqual(closes, [True])
+        self.assertEqual(gauge.snapshot()["current_bytes"], baseline)
 
 
 if __name__ == "__main__":

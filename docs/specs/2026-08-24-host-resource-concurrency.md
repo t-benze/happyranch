@@ -425,7 +425,14 @@ two-second deadline. The supervisor uses that backend-issued descriptor,
 proves the exact reserved unit/path absent, and durably arms before launch. It
 persists the verified live InvocationID/cgroup binding before entering the body;
 failed arming refuses launch and failed binding finishes containment. Normal
-quiescent receipts retire their record after the supervisor's terminal tail.
+quiescent receipts retire their record in the supervisor's original `returned`
+terminal tail. A failed live bind retains its `cleanup_binding_unavailable`
+generation. After `finished` proves quiescence with complete remembered-identity
+coverage, the original `returned` tail first successfully retires the record,
+then compare-clears only that saved generation for the record's cause. Admission
+reopens when no other obligation or cause remains; newer generations stay
+blocked. A raising `retire()` clears nothing and stays blocked; an unclean finish
+stays recovery-owned.
 Unknown owners or descriptors fail closed; no historical custody is invented.
 
 The accountant tracks independent cause generations and survivor ownership.
@@ -523,15 +530,13 @@ attempt tuple in a strict `task_native_launch_boundary` started row supplies the
 task audit scope. Unit names and retained historical Health launch observations (with separate
 UUIDs; recorder removed under THR-408 seq58 on 2026-12-03) supply none.
 
-For each outstanding task owner, lookup scans the indexed launch stream only to
-that frozen ID, retaining one in-progress cursor and at most 64 completed owner
-results. Each call consumes at most 1024 rows/2 MiB and yields between rows after
-100 ms. There is no lifetime-history ceiling: later turns resume at the last
-validated row, and no match grants authority until the entire frozen history has
-excluded duplicate exact owners. A failed page retains its cursor and the global
-block for retry. Missing/ambiguous/corrupt history and unproven boots gain no
-closure authority. The completed cache may evict results, but never the active
-cursor; rotating more than 64 records cannot restart an unfinished scan.
+The authoritative lookup and retry contract is the
+[runtime lifecycle contract](../agent-guides/contracts/runtime-lifecycle.md#prior-boot-task-host-cleanup-closure-1993),
+including task-local progressing pages, candidate-task uniqueness, exact latest
+boundary checks and the frozen cutoff. Its
+[host cleanup recovery contract](../agent-guides/contracts/runtime-lifecycle.md#outstanding-host-cleanup-1944-slice-2)
+owns the evidence-pending retry and live/unknown fences. These contracts supersede
+the former global launch-stream lookup described here.
 
 `task_original_producer_closed` is a strict, duplicate-key rejecting fact, bounded
 to the actual 16-KiB ASCII-escaped audit bytes. It binds org/database/runtime,

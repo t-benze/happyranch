@@ -217,10 +217,31 @@ attachment store and are NOT visible to the rest of the org.
 
     happyranch threads reply --org <slug> --thread-id <id> --from-file "${TMPDIR:-/tmp}/thread-reply-<id>-<seq>.json" --attach "${TMPDIR:-/tmp}/file.ext"
 
-This uploads the file to the thread's private store and includes an
-`attachment_id` ref in the payload. Compose attachments are sent as
-multipart form data and stored thread-scoped by default. Recipients
-list and download using their invocation token for proof:
+When capabilities report large uploads enabled and capacity configured, the CLI
+checks and stores each private file in two streaming 2 MiB passes (maximum
+1,000,000,000 bytes/file, five total refs), then sends once with Ready operation
+IDs and one stable `file_commit.send_id`. Progress goes to stderr;
+JSON results/recovery operation and send IDs go to stdout.
+A changed source stops the transfer. With the switch off, capacity unconfigured
+or an old daemon, files up to 10 MiB retain the legacy private path (including
+multipart compose); larger files refuse with no shared fallback. Explicit
+`--shared` retains its existing 10 MiB Shared Artifacts path.
+
+After an uncertain send, use `happyranch threads message-status <send-uuid> --org
+<slug> --from-file /absolute/control.json`, and `happyranch threads attachments
+status <operation-uuid> --org <slug> --from-file /absolute/control.json` for each
+file. Control is `{"version":1,"proof":{"kind":"invocation","agent_id":"<id>",
+"thread_id":"<thread>","invocation_token":"<original-token>"}}` for a reply;
+task sends use `proof={"kind":"task","agent_id":"<id>","task_id":"<task>",
+"session_id":"<original-session>"}`. Never print proof values or put operation
+proofs in URLs. Do not resend under a new UUID while the original is unresolved.
+SIGINT attempts cancel and reports confirmed versus unknown honestly. Transfer
+exits: 0 success/status read (inspect state), 2 local input/unsupported daemon/limit,
+3 confirmed server refusal, 4 safe transient I/O/integrity failure, 5 uncertain/held,
+130 confirmed user cancellation. Unknown cancellation exits 5; never automatically
+resend. `send-status` remains an alias. Legacy command exits are unchanged.
+
+Recipients list and download using their invocation token for proof:
 
 Write `${TMPDIR:-/tmp}/att-list-<thread_id>.json`:
 ```json
@@ -248,6 +269,11 @@ Or inline:
 
 The founder (web UI / bearer token) may also list/download without these
 proofs. Agent callers must provide both `agent` and `invocation_token`.
+`attachments get` writes a same-directory temporary file, verifies the server's
+exact byte count and SHA-256 ETag, then atomically saves. A failed or interrupted
+download leaves no completed new file. Read busy/transport retries are bounded
+to three and restart from byte zero. New-daemon download proofs use a header;
+old-daemon invocation reads retain their legacy carrier.
 
 **Persistent downloadable shared deliverables:**
 
@@ -329,6 +355,32 @@ Write `${TMPDIR:-/tmp}/thread-dispatch-<thread_id>.json`:
 `target_agent` is optional; if supplied, use `<your permanent agent ID>` (any
 other target is rejected). `team` is optional and defaults to your team.
 
+Optional `"attributes":{"cost":3,"label":"follow-up","ready":false}` supplies
+this task's initial values by current org-defined key. Repeated `--attr key=value`
+flags also work, using the same typed parsing as `happyranch run --attr`. Distinct
+flag keys merge with the file map; duplicate keys in flags or across file/flags refuse. Discover definitions with
+`happyranch attributes list --org <slug>`; these are illustrative keys, never
+installed defaults. Omission or `{}` records empty admission; null/non-objects,
+unknown/archived keys and invalid values refuse the whole dispatch before task
+ID allocation, messages or audits. Successful values and history commit with the
+task as your dispatcher agent, with `supplied_at_admission` provenance.
+
+In this thread turn, task attribute get/set/clear/history require all three
+`--thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID>`.
+Do not supply `--session-id` with them. For example:
+
+```bash
+happyranch attributes set TASK-123 cost 4 --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID> --note "Updated estimate"
+happyranch attributes get TASK-123 --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID> --json
+happyranch attributes clear TASK-123 cost --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID>
+happyranch attributes history TASK-123 --org <slug> --thread-id <id> --invocation-token <token> --as-agent <your permanent agent ID> --json
+```
+
+The existing pending invocation proof is checked without consumption. Your task
+owner/owning-manager authority still applies; edits record you as an agent.
+A task session uses its current `--session-id` instead. No proof selects the
+existing Founder bearer path, so always include your applicable agent proof.
+
 Then:
 happyranch threads dispatch --org <slug> --thread-id <id> --from-file "${TMPDIR:-/tmp}/thread-dispatch-<id>.json"
 
@@ -347,7 +399,9 @@ inherit them. For ordinary handoff selections, see the
 
 Each distinct dispatch posts its own system message into the thread. There is no
 per-turn dispatch count limit. The daemon hashes the stripped brief, effective team,
-effective self target, `resolves` (or empty string), and invocation purpose, plus model/effort when selected. Repeating
+effective self target, `resolves` (or empty string), and invocation purpose, plus
+model/effort when selected and a key-sorted nonempty attribute map. Omission and
+`{}` have the same identity. Repeating
 that same request on the same pending token returns the original task with
 `replayed: true` and creates no task, message, audit or supersession. If the
 successor is still pending, replay restores a missing queue notification; an

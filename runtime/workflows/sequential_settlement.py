@@ -64,7 +64,7 @@ def _page(org: Any, cursor: str) -> tuple[list[dict], bool]:
         'principal': 'v.principal', 'session_id': 'v.session_id',
         'cas': 'r.cas', 'last_event': 'r.last_event_id', 'progress': 'r.progress',
         'native_status': 't.status', 'native_sid': 't.current_session_id',
-        'completed_at': 't.completed_at',
+        'completed_at': 't.completed_at', 'native_block': 't.block_kind',
         'result_id': '(SELECT max(id) FROM task_results WHERE task_id=v.task_id AND session_id=v.session_id)',
         'terminal': "(SELECT evidence_digest FROM workflow_seq_evidence WHERE run_id=r.id AND visit_id=v.id AND kind='terminal' LIMIT 1)",
         'outer': "(SELECT evidence_digest FROM workflow_seq_evidence WHERE run_id=r.id AND visit_id=v.id AND kind='outer' LIMIT 1)",
@@ -150,6 +150,14 @@ def _settle_candidate(org: Any, row: dict, capture: Any) -> str | None:
             'settlement_selection_changed')
         if run['state'] != 'running' or run['active_visit_id'] != visit['id'] or visit['selected'] != 1:
             return None
+        from runtime.workflows.sequential_jobs import closed_wait, ready
+        wait = closed_wait(conn, run, visit) if visit['session_id'] is not None else None
+        if wait is not None and run['progress'] != 'cancelling':
+            from runtime.workflows.sequential_jobs import no_launch_closure
+            closure = no_launch_closure(conn, run, visit, _ReadBudget())
+            if closure['kind'] == 'job_wait_continuation_no_launch':
+                return dispatcher._accept_generic_uncommitted(conn, run_id=run['id'], visit_id=visit['id'], capture=capture)
+            return visit['task_id'] if ready(dispatcher, conn, run, visit) is not None else None
         _require_no_obligation(conn, visit['task_id'])
         if run['progress'] == 'cancelling':
             from runtime.workflows.sequential_initiator import finish_cancel_and_wake_uncommitted
@@ -185,7 +193,7 @@ async def settle_closed_visits(org: Any, queue: Any) -> None:
         # original receipt is not a failure and must not be Held by the sweep.
         terminal = row['native_status'] in ('completed', 'failed', 'cancelled')
         receipt_backed = row['session_id'] is None and row['failure'] is not None
-        if not row['task_id'] or not (terminal or receipt_backed):
+        if not row['task_id'] or not (terminal or receipt_backed or row['native_block'] == 'blocked_on_job'):
             continue
         try:
             if await joined_thread(_live_owner, org, row):
@@ -228,6 +236,16 @@ def observe_stalls(org: Any) -> None:
     state.prune_cursor = keys[-1] if len(keys) == PAGE_SIZE else ''
     for row in rows:
         key = row['run_id']
+        if row.get('native_block') == 'blocked_on_job':
+            try:
+                from runtime.workflows.sequential_jobs import closed_wait
+                with org.workflow_sequential_dispatch._reader() as conn:
+                    run, visit, _ = org.workflow_sequential_dispatch._entry(conn, row['task_id'])
+                    if run['progress'] != 'cancelling' and closed_wait(conn, run, visit) is not None:
+                        state.observations.pop(key, None)
+                        continue
+            except (ValueError, TypeError):
+                pass  # Unverified reports retain the original stall observation.
         if _verified_live(org, row):
             state.observations.pop(key, None)
             continue
@@ -260,6 +278,9 @@ def observe_stalls(org: Any) -> None:
 
 async def sweep_sequential(org: Any, queue: Any, *, publish: bool = True) -> None:
     """Shared startup/periodic hook; each failure domain remains independent."""
+    from runtime.daemon.coding_startup_validation import reason
+    if reason(org.db):
+        return
     with org._runner_lifetime() as admitted:
         if admitted:
             await _sweep_sequential(org, queue, publish=publish)
