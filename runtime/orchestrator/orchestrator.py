@@ -749,7 +749,8 @@ class Orchestrator:
         definition = load_agent(self._paths, owner)
         if definition is None or definition.team != team or definition.role != "manager":
             raise ValueError("unknown_owner")
-        task = self._db.insert_task(lambda: TaskRecord(id=self._db.next_task_id(), brief=brief, team=team))
+        task = self._db.insert_task(lambda: TaskRecord(id=self._db.next_task_id(), brief=brief, team=team),
+                                    record_empty_admission=True)
         logger.info("Created task %s: %s", task.id, brief)
         return task.id
 

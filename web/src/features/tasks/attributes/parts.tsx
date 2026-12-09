@@ -60,8 +60,9 @@ const PROV_TONE: Record<TaskAttributeRead['provenance'], Tone> = {
   timing_unknown: 'attention',
 };
 
-export function ProvenanceBadge({ provenance }: { provenance: TaskAttributeRead['provenance'] }): JSX.Element {
+export function ProvenanceBadge({ provenance }: { provenance: TaskAttributeRead['provenance'] }): JSX.Element | null {
   const { t } = useTranslation();
+  if (PROVENANCE_KEY[provenance] === null) return null;
   const key = PROVENANCE_KEY[provenance] ?? 'tasks.attributes.prov.unknown';
   return <Badge toneClass={TONE_CLASS[PROV_TONE[provenance] ?? 'attention']} className="whitespace-normal">{t(key)}</Badge>;
 }

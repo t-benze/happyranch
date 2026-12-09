@@ -172,16 +172,21 @@ def accept_wait(dispatcher: Any, conn: sqlite3.Connection, run: dict, visit: dic
 
 def terminal_wait(dispatcher: Any, invocation: Any, outcome: Any, expected_request: Any) -> bool:
     """Intercept waits before either final terminal-proof writer."""
+    if outcome is None or outcome.terminal_reason.value not in ('success', 'cancelled'):
+        # A reported wait cannot suppress a real failed native end. The
+        # original terminal/outer proof path owns its causal Hold or cancel.
+        return False
     with dispatcher._reader() as conn:
+        # An ordinary end owes its original proof before any definition read.
+        # Only an actual wait needs the business context below.
+        row = _row(conn, dict(task_id=invocation.task.id, principal=invocation.agent),
+            invocation.session_id, wait_only=True)
+        if row is None:
+            return False
         run, visit, _ = dispatcher._entry(conn, invocation.task.id)
         if run.get('engine_version', 1) != 2:
             return False
-        row = _row(conn, visit, invocation.session_id)
-        if row is None or accepted_wait(conn, run, visit, row) is None:
-            return False
-        if outcome is None or outcome.terminal_reason.value not in ('success', 'cancelled'):
-            # A reported wait cannot suppress a real failed native end. The
-            # original terminal/outer proof path owns its causal Hold or cancel.
+        if accepted_wait(conn, run, visit, row) is None:
             return False
         _require(invocation is dispatcher._invocation(invocation.task.id, invocation.session_id),
             'job_wait_native_owner_conflict')
