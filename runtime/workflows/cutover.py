@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.workflow_schema_load import read_org_layout
+from runtime.infrastructure.workflow_schema_load import SchemaCertificate, read_org_layout
 from runtime.infrastructure.workflow_schema import (
     _CUTOVER_POLICY,
     _CUTOVER_STATES,
@@ -65,7 +65,7 @@ class WorkflowCutoverStore:
             elif load_target:
                 from runtime.infrastructure.workflow_schema_load import read_workflow_schema_target_for_org_load
                 validated = read_workflow_schema_target_for_org_load(
-                    conn, expected_org_slug=self._org_slug, budget=budget,
+                    conn, expected_org_slug=self._org_slug, budget=budget, schema_only=True,
                     legacy=lambda: _read_installed(conn, expected_org_slug=self._org_slug,
                                                    validate_data=False, budget=budget))
             else:
@@ -229,7 +229,7 @@ class WorkflowCutoverStore:
         if _validated is None:
             _validated = read_org_layout(conn, expected_org_slug=self._org_slug,
                 legacy=lambda: _read_installed(conn, expected_org_slug=self._org_slug, validate_data=False))
-        layout, _ = _validated
+        layout = _validated.layout.document if isinstance(_validated, SchemaCertificate) else _validated[0]
         if layout in ("E", "G", "H", "I", "J"):
             # The shared installed reader rejects retired operational rows.
             # Readiness retains only the canonical layout prerequisite.
@@ -243,7 +243,9 @@ class WorkflowCutoverStore:
                              required_action=draft_migration_guidance(org_slug=self._org_slug, runtime_root=runtime_root))]
 
     def _compatibility_blockers(self, conn: sqlite3.Connection, *, _validated=None) -> list[dict]:
-        blockers = self._draft_readiness_blockers(conn, _validated=_validated) + self._integrity_blockers(conn)
+        blockers = self._draft_readiness_blockers(conn, _validated=_validated)
+        if not isinstance(_validated, SchemaCertificate):
+            blockers += self._integrity_blockers(conn)
         # Inert template and coordinated authority/profile foundations are
         # permitted. Every other workflow work relation must still be empty.
         for table in self._workflow_tables(conn):
@@ -269,7 +271,12 @@ class WorkflowCutoverStore:
         if _validated is None:
             _validated = read_org_layout(conn, expected_org_slug=self._org_slug,
                 legacy=lambda: _read_installed(conn, expected_org_slug=self._org_slug, validate_data=False))
-        blockers = self._draft_readiness_blockers(conn, _validated=_validated) + self._integrity_blockers(conn)
+        blockers = self._draft_readiness_blockers(conn, _validated=_validated)
+        if isinstance(_validated, SchemaCertificate):
+            # D1 positively excluded every retained operational obligation.
+            # The local cutover marker/events were authenticated by _read.
+            return blockers
+        blockers += self._integrity_blockers(conn)
         if _validated[1] is not None:
             saved = _validated[1].queued
             for instance, entry in saved.runs.items():

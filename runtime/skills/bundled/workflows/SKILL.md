@@ -79,10 +79,11 @@ happyranch workflows sequential start-compose --org ORG --session-id SID --from-
 ```
 
 The file accepts **1–8** members with distinct stable operation keys. This is a
-batch-size bound, not eight available concurrent slots. Cancellation reservations
-currently permit at most three unfinished @2 runs in the org; history, identities
-and other finite budgets can reduce available capacity further. Oversized
-admission refuses all-or-none. Do not split a refused batch to evade a limit.
+batch-size bound. Eligible orgs have no run-count admission limit. Compatibility
+orgs (old layout, any engine-1 or retained/unsupported operational family) retain
+summed cancellation reservations and their cap. The atomic 1–8 batch syntax and
+unchanged per-run, payload and native-journal bounds still apply; a genuine bound
+refuses the whole batch. Do not split a refused batch to evade a bound.
 
 Missing/empty/partial role lists refuse the whole fresh batch with
 `sequential_assignment_role_required` (HTTP 409 at callback), allocating no
@@ -213,6 +214,22 @@ initiator prompt: run IDs, state, CAS, Held event, counters, limits and offered
 controls. A run return **never completes the source task or releases its ordinary
 parent**. Decide the next action for the original goal.
 
+The stored notification page, its ordering, 32-notification consumption cursor
+and redelivery stay unchanged. Every delivered member is named. On the eligible
+layout the background context includes at most 32 unfinished-run headers. If
+`more unfinished runs exist` appears, follow its supplied read-only continuation:
+
+```bash
+happyranch workflows sequential source-runs --org ORG --session-id SID --cursor CURSOR --json
+```
+
+Omit `--cursor` to refresh from page 1. Follow `next_cursor` until null; each page
+is a fresh snapshot of your own current source and gives `has_unfinished`
+independently of the displayed page. An empty page does not permit done while
+that fact is true. This uses the same own-current-task SID/CLI audience as
+start-context, with no Founder bearer or new grant. Compatibility retains its
+complete source validation and previous prompt behavior.
+
 Use a closed `workflow_control` decision, not a separate control CLI or invented
 POST. Example for an actually Held, positively settled stopped step (replace
 synthetic values with the observed context):
@@ -312,7 +329,11 @@ per run; a later refusal does not undo an earlier committed finish.
 Pure engine-2 family cancellation selects downward paths and the complete run
 families they reach. Selecting a visit includes its carrier and all its visits,
 but leaves the shared source and sibling runs unstamped. Selecting the wait-set
-source includes all its original batches. Point-stop and terminal-path refusals
+source includes all its original batches. Its extra source discovery uses only
+unfinished runs on the recognized pending layout. Without that suffix, the
+original all-source expansion and its refusals remain, including a finished
+carrier displaced outside its source subtree. The choice uses exact layout
+recognition and never installs or repairs storage. Point-stop and terminal-path refusals
 are retained. Selected full native rows and indexed original-owner lookups feed
 capture; native callback metadata on selected tasks still validates, including
 older source results. These selected tasks use
@@ -325,7 +346,8 @@ run's fence uses the per-run core on the exact pending layout only after indexed
 checks exclude engine-1 and retained/unsupported work. It replays that run in
 full, validates its original batch and every command's definition/settings/receipt pins, and point-checks
 its own inbox pending facts. Other runs' events are outside this write's scope.
-The run cap and native journal limits stay. Retained/engine-1/old-layout families
+Eligible admission has no run-count limit; compatibility keeps its cap. Native
+journal and per-run/payload bounds stay. Retained/engine-1/old-layout families
 select their unchanged compatibility path before mutation; refusal never causes
 fallback. Member-only capture uses the same lookup for exactly its own carrier
 and visits; source, siblings and ordinary descendants stay outside its set.
@@ -335,12 +357,16 @@ notification list and query indexes, recognized as a complete second layout
 under marker 2. Installed readers accept both exact shapes; existing org startup
 never upgrades. Pending keys have no authority; immutable inbox/consumption
 receipts keep custody. Eligible run-owned writers now use that core; complete
-readers, settings Save and registration retain their previous reads. Source
+readers retain their previous reads. Settings Save and registration use
+current/pinned settings and their own receipts on eligible layouts; only
+compatibility layouts retain their previous chain reads. Source
 delivery validates its complete page (at most 32), and consumption/receipt
 replay validate that entire page and exact consumed set across runs. These
 source-session writes have no cancellation reservation; original source-outer
-publication validates only its current-result batch. The run cap, run-writer
-org-wide reservation and all budgets stay.
+publication validates only its current-result batch. Eligible run writers each
+read OWN and apply the unchanged cancellation reserve on that run’s fresh meter,
+never summed with another run. Compatibility keeps summed headroom and its cap;
+all budgets stay.
 The explicit offline operator script defaults to a write-free check and requires
 `--apply --confirm-cooperative-offline` to install/backfill in one transaction;
 see docs/operations/workflow-pending-layout.md. Existing rows are preserved,
@@ -352,7 +378,7 @@ checks its own current native identity, ancestry, receipts and closure; callers
 without an elected meter keep independent reads. Large journals can refuse a
 cancel whole and unknown entries may keep it refused; original proofs survive.
 Flat source questions and the per-run history allowance are delivered on the
-eligible pending layout. Cap removal remains PR3 work. No live migration, deployment
+eligible pending layout, with per-addressed reservation and no run-count cap. No live migration, deployment
 or restart authority follows from this source delivery.
 
 Generic run detail adds nullable latest_refusal: {cause, journal_bytes}.

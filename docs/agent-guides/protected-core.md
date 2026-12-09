@@ -252,6 +252,23 @@ unfinished-session scenario, measurement methods and these observations:
 | Thread reply | One thread reply succeeds on the copy. |
 | Task launch | One task launch succeeds on the copy. |
 | Unfinished session | Copy-only SIGKILL, original session identity retained, real restart-failure audit, recovery outcome and seconds recorded. |
+| Integrity lifecycle | `integrity_lifecycle.status=PASS`: both boots observe actual org-load return before each eligible light-audit attachment; the final boot observes monitor clear/close before `Application shutdown complete`. |
+
+The private observer emits `private_integrity_org_load_complete pending=N` only
+after the real state builder returns, counting eligible loaded orgs. Production
+emits one INFO `workflow_logical_audit_attached org=...` after registering each
+light-audit task, and `workflow_integrity_monitor_closed cleared=True` after
+clearing the reference and awaiting close. Attachment means scheduling succeeded;
+an incomplete bounded audit remains an independent report outcome. Before its
+unchanged teardown, the harness reads only these fixed log events and final
+shutdown completion. It requires two ordered boots, positive pending counts,
+exactly one attachment per expected org count with no duplicates, and one final
+clear/close before shutdown completion. Missing, premature, duplicate or reversed
+events fail the copy result. Only counts and order outcomes are exported;
+raw logs and org names remain private. The intentionally crashed first boot
+does not require a clean-close event. Observer regression cases run with
+`PYTHONPATH=$PWD python3 -m pytest scripts/test_runtime_copy_diagnostics.py -q --tb=short`;
+synthetic log cases prove the observer, while a real-copy run proves the daemon.
 
 Record failures and unavailable measurements honestly; lint/static results do
 not establish these outcomes. Keep evidence to sanitized timings and outcomes.

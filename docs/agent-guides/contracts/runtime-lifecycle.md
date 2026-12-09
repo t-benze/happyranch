@@ -1,5 +1,18 @@
 # Runtime lifecycle, launch and preparation contracts
 
+### D37 daily logical workflow audit
+
+The existing integrity-monitor tick also invokes one bounded, supervised
+report-only logical cycle for eligible @2 orgs. Its separate owner-only JSON
+checkpoint resumes domain/run pages and retains unresolved ranges; a finding
+commits through the existing audit writer before a bad range is skipped. Logical
+failure never vetoes the physical monitor, workflow actions or org attachment.
+There is no new configuration key. Each successful eligible light attachment
+asynchronously schedules one bounded report-only `workflow_logical_audit.run_cycle`
+attempt, independently of the daily date. See the
+[staged audit contract](reusable-workflows.md#d37-logical-audit-pr3-staged-delivery)
+for scheduling allowance, incomplete domains and checkpoint semantics.
+
 ### Outstanding host cleanup (#1944, slice 2)
 
 `DaemonState.from_runtime` constructs one daemon-wide cleanup recovery owner and
@@ -211,8 +224,21 @@ missing old storage or accepting a bootstrap-only EX registration fence. An
 invalid or absent required layout stays held under the ordinary per-org boundary.
 Startup creates no upgrade backup, attempt, helper or registration phase, and
 never replays prior A4 evidence. Retained files/rows are unchanged. New-org
-creation, current bundled-preset registration and complete load validation keep
-their existing owners. Dormant builtin Coding v1 seed rows remain intact.
+creation, current bundled-preset registration and complete compatibility load
+validation keep their existing owners. D38's eligible pending-layout load uses
+a distinct schema certificate after exact recognition and the same-snapshot
+indexed operational question; supported row damage defers to its act and the
+report-only audit. Team-move, ownership, naming and cutover explicitly consume
+that schema fact, while public/non-load safety readers remain complete. See
+[light attachment](reusable-workflows.md#pr3-d38-light-attachment).
+Dormant builtin Coding v1 seed rows remain intact.
+
+D37's existing report-only integrity monitor starts one bounded logical cycle
+after an eligible light attachment, asynchronously and without consuming its
+daily date. The app lifespan hands off initial successful attachments; dynamic
+attachment hands off after native/queue publication has finished. Findings and
+worker availability never gate attachment or acting, and normal monitor close
+retains the existing task/subprocess cleanup custody.
 
 `startup_total`, `normal_startup` and launcher-to-serving diagnostics include the
 whole ordinary startup interval; there is no upgrade-time subtraction or
@@ -421,8 +447,9 @@ native producer/thread/Pause/repository idle requirements. After P02 disconnecte
 automatic upgrades, P06 retires the remaining upgrade-only source census and
 A4-N owners table; the writer's repeated pre-COMMIT gate was retired in P04.
 These installation checks are no longer a startup prerequisite. Complete
-schema/Pause validation and typed inventory remain under their existing owners;
-shared native replay readers retain their current semantics, original custody
+compatibility schema/Pause validation and typed inventory remain under their
+existing owners; D38 eligible startup uses the distinct schema certificate while
+retaining local native/Pause checks. Shared native replay readers retain their current semantics, original custody
 and uncertainty. Retirement grants no native settlement, retry or transfer.
 
 > Moved verbatim from the repository-root `AGENTS.md` on 2026-10-30. Sections keep
@@ -1838,7 +1865,18 @@ run, visit or source binding, and real ancestry to the root. Cycle, missing-pare
 and cross-root checks remain, with no 512-task family or ancestry limit on this
 path. The shared selection helpers run on the caller's original meter and
 deadline under the pinned savepoint, query-only, total-change and schema-cookie
-protections. Every original identity, terminal status, cancellation stamp,
+protections. Expanded wait-set sources reuse the indexed 32-key unfinished page
+(with a 33rd lookahead) on that same meter and keep their membership identity
+check and carrier discovery. Unfinished displaced carriers still refuse; finished
+families come only from the native descendant walk, and finished displaced
+carriers remain logical-audit findings. Source-root cascade and terminal-source
+fence cost grows with their selected native subtree, including finished families;
+on the recognized pending layout the source expansion itself does not read
+finished history. Layouts without that suffix retain the original all-source
+expansion and its refusals, including a finished displaced carrier; exact
+whole-layout recognition selects the path without installing or repairing storage. The original-batch
+callback validator, fence-before-stamp order and owner custody are unchanged.
+Every original identity, terminal status, cancellation stamp,
 journal, fingerprint, receipt, close and release predicate still applies.
 The captured request retains its compatibility choice through owner observation:
 an engine-1 or retained member that selected the complete reader keeps that

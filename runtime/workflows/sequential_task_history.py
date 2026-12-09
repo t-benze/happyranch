@@ -398,8 +398,8 @@ def read_write_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
     acquires none, commits nothing, and performs no current-authority checks.
     Complete callers keep source closure/settings chains. Eligible run writes
     use cancellation_read_set and pinned settings/receipts; a preflight selects
-    its prospective pins without older source runs. H is applied separately
-    at the caller's original capacity seam, using the returned ledger.
+    its prospective pins without older source runs. Eligible reservation uses
+    one such OWN meter per addressed run; compatibility keeps summed H.
     """
     _require(conn.in_transaction, 'task_history_requires_snapshot')
     _require(type(expected_org_slug) is str and bool(expected_org_slug), 'org_required')

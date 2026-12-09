@@ -381,11 +381,17 @@ def _unfinished_questions(ns: dict[str, Any]) -> None:
                     ns['s5newsession'](f, 'd17-current')
                     def read() -> None:
                         state = observation(f.db, f.source.id)
-                        assert len(state['unfinished_runs']) == width and not state['pending'], state
+                        assert state['has_unfinished'] and len(state['unfinished_runs']) == width and not state['pending'], state
                     def prompt() -> None:
                         text = f.db._workflow_continuation.prompt_context(f.db.get_task(f.source.id))
                         assert all(ids.run_id in text for ids in f.batch_ids), text
-                    for operation, call in (('done', read), ('prompt', prompt)):
+                    def unfinished_fact() -> None:
+                        from runtime.workflows.sequential_source_questions import has_unfinished
+                        with f.db.coherent_read_view() as conn:
+                            budget = _ReadBudget()
+                            with _sql_budget(conn, budget):
+                                assert has_unfinished(conn, f.source.id, budget)
+                    for operation, call in (('done', read), ('prompt', prompt), ('has_unfinished', unfinished_fact)):
                         with ns['s5reopen'](f) as fresh, patch.object(f.db, '_conn', fresh):
                             record = _measure('d17-finished', finished, operation + '-live-' + str(width), call)
                         assert record['status'] == 'returned', record
@@ -409,3 +415,8 @@ def _unfinished_questions(ns: dict[str, Any]) -> None:
             deltas = [b['totals']['consumed'] - a['totals']['consumed'] for a, b in zip(rows, rows[1:])]
             assert 0 < deltas[0] == deltas[1] <= byte_delta_cap, (operation, finished, deltas)
     print('PASS D17 1/2/3 unfinished and 1/2/40 finished-consumed; prompt names every unfinished run')
+
+    facts = [row for row in records if row['operation'].startswith('has_unfinished-')]
+    for counter in ('consumed', 'traversed', 'accepted_rows', 'sql_steps'):
+        assert len({row['totals'][counter] for row in facts}) == 1, (counter, facts)
+    print('PASS independent indexed has_unfinished cost flat at 1/2/3 live and 1/2/40 finished', flush=True)

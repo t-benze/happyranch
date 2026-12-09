@@ -61,7 +61,7 @@ def runtime_key(root: Path) -> str:
 
 
 def helper_argv(kind: str) -> list[str]:
-    if kind not in ('read', 'storage', 'inventory'):
+    if kind not in ('read', 'storage', 'inventory', 'logical'):
         raise ValueError('unknown_integrity_helper')
     entry = [] if getattr(sys, 'frozen', False) else ['-m', 'runtime.daemon']
     return [sys.executable, *entry, '--workflow-integrity-helper', kind]
@@ -270,13 +270,13 @@ def _latest(parent: int, report: dict, deadline: float) -> None:
     os.fsync(parent)
 
 
-def _audit(root: Path, report: dict, deadline: float) -> None:
+def _audit(root: Path, report: dict, deadline: float, *, action: str = ACTION) -> None:
     from runtime.infrastructure.org_access_fence import org_access
     with org_access(root, deadline=deadline):
-        _audit_fenced(root, report, deadline)
+        _audit_fenced(root, report, deadline, action=action)
 
 
-def _audit_fenced(root: Path, report: dict, deadline: float) -> None:
+def _audit_fenced(root: Path, report: dict, deadline: float, *, action: str = ACTION) -> None:
     """Existing audit writer, on a NEW bounded connection after checker close."""
     import threading
     import runtime.infrastructure.database  # noqa: F401 -- facade for writer decorator
@@ -297,7 +297,7 @@ def _audit_fenced(root: Path, report: dict, deadline: float) -> None:
         if _db_identity(root, deadline) != before:
             raise ValueError('identity_changed')
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
-        Writer(conn).insert_audit_log('', 'daemon', ACTION, report)
+        Writer(conn).insert_audit_log('', 'daemon', action, report)
     finally:
         conn.close()
 
@@ -374,6 +374,28 @@ class OrgIntegrityMonitor:
         task = asyncio.create_task(self.run_pass(due))
         self.tasks.add(task)
         task.add_done_callback(self._finished)
+
+    def launch_light_attach(self, org: Any) -> None:
+        """One report-only attempt after a successfully attached light load.
+
+        Scheduling never awaits the worker or consumes the daily date. The
+        original helper/checkpoint lock and finite page budget retain custody.
+        """
+        if self.closed or self.state.runtime is None or not getattr(org, '_workflow_light_audit_pending', False):
+            return
+        task = asyncio.create_task(self._light_attach(org.slug, org.root))
+        org._workflow_light_audit_pending = False
+        self.tasks.add(task)
+        task.add_done_callback(self._finished)
+        LOG.info('workflow_logical_audit_attached org=%s', org.slug)
+
+    async def _light_attach(self, slug: str, root: Path) -> None:
+        from runtime.runtime import daemon_home
+        result = await self.invoke('logical', dict(home=str(daemon_home()),
+            runtime_root=str(self.state.runtime.root), root=str(root), org=slug),
+            time.monotonic() + READ_SECONDS)
+        if result is None or result.get('outcome') == 'incomplete':
+            LOG.info('workflow_logical_audit_attach_incomplete org=%s', slug)
 
     def _finished(self, task: asyncio.Task) -> None:
         self.tasks.discard(task)
@@ -486,6 +508,19 @@ class OrgIntegrityMonitor:
             if (key, slug, date) in self.attempted:
                 continue
             self.attempted.add((key, slug, date))
+            # D37 is a separate, bounded report-only worker. Its availability
+            # and findings never decide whether the physical check runs.
+            self._reap_observed()
+            if not any(invocation.kind == 'logical' for invocation in self.in_flight):
+                logical = await self.invoke('logical', dict(home=str(home),
+                    runtime_root=str(runtime.root), root=str(runtime.root / 'orgs' / slug),
+                    org=slug, scheduled_date=date), time.monotonic() + READ_SECONDS)
+                if logical is None or logical.get('reason') == 'logical_audit_unavailable':
+                    LOG.warning('workflow_logical_audit_incomplete org=%s', slug)
+                else:
+                    LOG.info('workflow_logical_audit org=%s outcome=%s coverage=%s retry_ranges=%s remaining=%s',
+                        slug, logical.get('outcome'), logical.get('coverage'),
+                        logical.get('retry_ranges'), logical.get('remaining'))
             report = dict(format=FORMAT, runtime_key=key, org=slug,
                           scheduled_date=date, timezone=due.tzname(), timezone_offset=due.strftime('%z'),
                           started_at=_utc(), finished_at=None, elapsed_seconds=0.0,
@@ -558,7 +593,7 @@ def _valid_observation(value: Any) -> bool:
 def helper_main(argv: list[str]) -> int:
     """Fixed pre-start dispatch. No daemon, listener, OrgState or initializer."""
     try:
-        if len(argv) != 1 or argv[0] not in ('read', 'storage', 'inventory'):
+        if len(argv) != 1 or argv[0] not in ('read', 'storage', 'inventory', 'logical'):
             return 2
         body = sys.stdin.buffer.read(PIPE_LIMIT + 1)
         if len(body) > PIPE_LIMIT:
@@ -571,6 +606,9 @@ def helper_main(argv: list[str]) -> int:
             result = read_snapshot(Path(request['root']), min(deadline, time.monotonic() + READ_SECONDS))
         elif argv[0] == 'storage':
             result = _storage(request, deadline)
+        elif argv[0] == 'logical':
+            from runtime.daemon.workflow_logical_audit import run_cycle
+            result = run_cycle(request, min(deadline, time.monotonic() + READ_SECONDS))
         else:
             from runtime.runtime import RuntimeDir
             roots = {slug for slug, _ in RuntimeDir(Path(request['root'])).iter_org_roots()}

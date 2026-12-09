@@ -15,6 +15,7 @@ from runtime.workflows.sequential_definition import CompiledDefinition, GenericC
 from runtime.workflows.sequential_engine import _engine_rows, _identity
 from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
 from runtime.workflows.sequential_task_history import read_write_history
+from runtime.workflows.sequential_setup_history import read_setup_history
 from runtime.workflows.sequential_release import (
     MANIFEST, STAGED_GENERIC, manifest_entry, select_bundled_release, staged_entry, select_staged_release,
 )
@@ -117,13 +118,19 @@ class SequentialBuiltinStore:
                     with db.workflow_schema_transaction() as conn:
                         with _sql_budget(conn, budget):
                             existing = [inspect_definition(conn, compiled, budget) for compiled in self.catalog]
-                            settings = frozenset(row['id'] for identity in {item.pin.identity for item in self.catalog}
-                                for row in _engine_rows(conn, 'workflow_seq_settings', budget,
-                                    'org_slug=? AND definition_identity=?', (self.org.slug, identity)))
-                        selected = read_write_history(conn, expected_org_slug=self.org.slug,
-                            definition_ids=frozenset(row['id'] for row, exists in existing if exists),
-                            settings_ids=settings,
-                            retained_budget=retained, deadline=budget.deadline)
+                        definition_ids = frozenset(row['id'] for row, exists in existing if exists)
+                        selected = read_setup_history(conn, expected_org_slug=self.org.slug,
+                            definition_ids=definition_ids,
+                            definition_identities=frozenset(item.pin.identity for item in self.catalog),
+                            deadline=budget.deadline)
+                        if selected is None:
+                            with _sql_budget(conn, budget):
+                                settings = frozenset(row['id'] for identity in {item.pin.identity for item in self.catalog}
+                                    for row in _engine_rows(conn, 'workflow_seq_settings', budget,
+                                        'org_slug=? AND definition_identity=?', (self.org.slug, identity)))
+                            selected = read_write_history(conn, expected_org_slug=self.org.slug,
+                                definition_ids=definition_ids, settings_ids=settings,
+                                retained_budget=retained, deadline=budget.deadline)
                         if not selected.history.layout.sequential or selected.history.layout.ownership != 2:
                             raise ValueError('sequential_builtin_storage_required')
                         with _sql_budget(conn, budget):
@@ -141,7 +148,7 @@ class SequentialBuiltinStore:
                                         f'VALUES ({",".join("?" for _ in definition)})', tuple(definition.values()))
                                     inserted += 1
                             # Scoped source qualification authenticated catalog
-                            # settings chains and the literal INSERT trigger/schema.
+                            # current settings/pins and the literal INSERT trigger/schema.
                             # Only compiled catalog bytes were appended. Verify that
                             # exact delta, not another full retained-history scan on
                             # the SAME bounded ledger (or a replenished allowance).

@@ -255,11 +255,11 @@ export interface GenericSequentialRun {
 export interface HistoricalSequentialRun { abi: '@1'; history_label: 'historical_v1'; run: SequentialRun }
 export type SequentialRunLinkV2 = GenericSequentialRun | HistoricalSequentialRun;
 export interface SequentialRunsV2 {
-  format: 'workflow-sequential-runs-view@2'; org_slug: string; storage: 'absent' | 'readable'; runs: SequentialRunLinkV2[];
+  format: 'workflow-sequential-runs-view@2'; org_slug: string; storage: 'absent' | 'readable'; runs: SequentialRunLinkV2[]; next_cursor: string | null;
 }
 export interface SequentialTaskRuns {
   format: 'workflow-sequential-task-runs@2'; org_slug: string; task_id: string;
-  storage: 'absent' | 'readable'; runs: SequentialRunLinkV2[];
+  storage: 'absent' | 'readable'; runs: SequentialRunLinkV2[]; next_cursor: string | null;
 }
 export interface SequentialAssignment {
   id: string; node_id: string; role: string; generation: number; principal: string;
@@ -313,9 +313,9 @@ async function projectionV2<T>(path: string, slug: string, signal?: AbortSignal)
     throw error;
   }
 }
-export const listSequentialRunsV2 = (slug: string, signal?: AbortSignal): Promise<SequentialProjection<SequentialRunsV2>> =>
-  projectionV2(`/orgs/${encodeURIComponent(slug)}/workflows/sequential/views/v2/runs`, slug, signal);
+export const listSequentialRunsV2 = (slug: string, signal?: AbortSignal, cursor?: string): Promise<SequentialProjection<SequentialRunsV2>> =>
+  projectionV2(`/orgs/${encodeURIComponent(slug)}/workflows/sequential/views/v2/runs${cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`}`, slug, signal);
 export const getSequentialRunV2 = (slug: string, id: string, signal?: AbortSignal): Promise<SequentialProjection<SequentialRunDetailV2>> =>
   projectionV2(`/orgs/${encodeURIComponent(slug)}/workflows/sequential/views/v2/runs/${encodeURIComponent(id)}`, slug, signal);
-export const getTaskSequentialWorkflows = (slug: string, id: string, signal?: AbortSignal): Promise<SequentialProjection<SequentialTaskRuns>> =>
-  projectionV2(`/orgs/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}/sequential-workflows`, slug, signal);
+export const getTaskSequentialWorkflows = (slug: string, id: string, signal?: AbortSignal, cursor?: string): Promise<SequentialProjection<SequentialTaskRuns>> =>
+  projectionV2(`/orgs/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}/sequential-workflows${cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`}`, slug, signal);

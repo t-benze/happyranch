@@ -1,12 +1,17 @@
 ------------------------ MODULE WorkflowContinuation ------------------------
 EXTENDS Naturals, FiniteSets, TLC
-CONSTANTS Runs, Capacity, ReturnCompletesSource
+CONSTANTS Runs, Capacity, OwnRead, Reserve, SummedReservation, ReturnCompletesSource
 VARIABLES phase, batch, results, receipts, released, closed, recovered,
           carrierDone, inbox, consumed, allowed, ordinary, sourceDone, genuineDone
 vars == <<phase, batch, results, receipts, released, closed, recovered,
           carrierDone, inbox, consumed, allowed, ordinary, sourceDone, genuineDone>>
 Symmetry == Permutations(Runs)
 Active == {r \in Runs : phase[r] \notin {"absent", "finished"}}
+(* D33 cap removal: prospective members each have their own finite ledger.
+   SummedReservation is the attributable old-cap counterexample, never safe mode. *)
+AdmissionFits(S) == IF SummedReservation
+                   THEN OwnRead + Cardinality(Active \cup S) * Reserve <= Capacity
+                   ELSE \A r \in S : OwnRead + Reserve <= Capacity
 Members(b) == {r \in Runs : batch[r] = b}
 Init == /\ phase = [r \in Runs |-> "absent"]
         /\ batch = [r \in Runs |-> 0]
@@ -15,7 +20,7 @@ Init == /\ phase = [r \in Runs |-> "absent"]
         /\ allowed = TRUE /\ ordinary = TRUE /\ sourceDone = FALSE /\ genuineDone = FALSE
 Admit(S,b) == /\ ~sourceDone /\ allowed /\ b \in (1..2) \ results
               /\ S \subseteq {r \in Runs : phase[r] = "absent"}
-              /\ Cardinality(S) \in 1..8 /\ Cardinality(Active \cup S) <= Capacity
+              /\ Cardinality(S) \in 1..8 /\ AdmissionFits(S)
               /\ phase' = [r \in Runs |-> IF r \in S THEN "queued" ELSE phase[r]]
               /\ batch' = [r \in Runs |-> IF r \in S THEN b ELSE batch[r]]
               /\ results' = results \cup {b} /\ receipts' = receipts \cup {b}
@@ -78,7 +83,10 @@ TypeOK == /\ phase \in [Runs -> {"absent","queued","running","held","cancelling"
           /\ allowed \in BOOLEAN /\ ordinary \in BOOLEAN /\ sourceDone \in BOOLEAN /\ genuineDone \in BOOLEAN
 AtomicBatch == results = receipts /\ \A r \in Runs : (phase[r] = "absent") = (batch[r] = 0)
                /\ \A b \in results : Members(b) # {}
-CapacitySafe == Cardinality(Active) <= Capacity
+OwnReservationSafe == \A r \in Active : OwnRead + Reserve <= Capacity
+NoCountRefusal == (~sourceDone /\ allowed /\ results # {1,2}
+                   /\ (\E r \in Runs : phase[r] = "absent")) =>
+                  ENABLED (\E S \in SUBSET Runs, b \in 1..2 : Admit(S,b))
 CarrierDrained == carrierDone = {r \in Runs : phase[r] = "finished"}
 OriginalSourceRelease == \A r \in Runs : phase[r] \in {"running","held","cancelling"} => batch[r] \in released
 SourceFinalOnly == sourceDone => genuineDone /\ ~ordinary /\ Active = {} /\ consumed = inbox

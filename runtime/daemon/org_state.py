@@ -118,6 +118,7 @@ class OrgState:
     _runner_admission_closed: bool = field(init=False, default=False, repr=False)
     _startup_authority_error: BaseException | None = field(init=False, default=None, repr=False)
     _startup_publication_held: bool = field(init=False, default=False, repr=False)
+    _workflow_light_audit_pending: bool = field(init=False, default=False, repr=False)
     _local_close_complete: bool = field(init=False, default=False, repr=False)
     _local_close_error: BaseException | None = field(init=False, default=None, repr=False)
     _runner_tasks: set[asyncio.Task] = field(init=False, default_factory=set, repr=False)
@@ -460,20 +461,20 @@ class OrgState:
             attachment_owner["load_db"] = db
         state = None
         try:
-            with org_load_validation(db, org_slug=slug):
+            with org_load_validation(db, org_slug=slug) as validation:
                 from runtime.daemon.coding_startup_validation import CodingStartupValidation, deadline_interrupt
                 deferred_coding = None
                 with _startup_span("org_workflow_schema"):
                     with db._lock:
                         try:
-                            read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug)
+                            read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
                         except sqlite3.OperationalError as exc:
                             if (attachment_owner is None or not attachment_owner.get('startup_acquisition')
                                     or not deadline_interrupt(exc) or db._conn.in_transaction):
                                 raise
                             deferred_coding = CodingStartupValidation.defer(db, slug)
-                # Retain the frozen org-owned compatibility layout after complete
-                # workflow validation, before roster/publication or producer attachment.
+                # Retain the frozen org-owned extension after D38 schema or complete
+                # compatibility validation, before producer attachment.
                 # Generic Database never installs this extension.
                 with _startup_span("org_team_move_schema", org=slug):
                     from runtime.infrastructure.team_move_store import install_team_move_schema, validate_team_move_schema
@@ -491,7 +492,7 @@ class OrgState:
                 with _startup_span("org_workflow_revalidation"):
                     if deferred_coding is None:
                         with db._lock:
-                            read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug)
+                            read_workflow_schema_for_org_load(db._conn, expected_org_slug=slug, schema_only=True)
                 with _startup_span("org_task_ownership", org=slug):
                     from runtime.infrastructure.workflow_task_ownership import install_task_ownership
                     if deferred_coding is None:
@@ -638,6 +639,7 @@ class OrgState:
                     from runtime.workflows.sequential_builtin import SequentialBuiltinStore
                     if deferred_coding is None:
                         SequentialBuiltinStore(state).ensure_registered()
+                state._workflow_light_audit_pending = bool(getattr(validation, 'light_reads', 0))
                 return state
         except BaseException as primary:
             if attachment_owner is not None:

@@ -75,9 +75,10 @@ private executable venue or explicit isolation recipe below. See
 for database data, browser profiles and the short Unix-socket fallback.
 
 THR-336 cleanup removes the old v1 built-in registration call/writer. Current
-sequential registration still selects definitions and their settings chains
-through `read_write_history`, including orphan-sensitive settings, with empty
-run/source roots. Its native census, reservation and target/delta checks remain.
+sequential registration selects catalog definitions and indexed current settings
+on eligible orgs; compatibility keeps `read_write_history` and its full selected
+settings chains, including orphan-sensitive settings, with empty run/source roots.
+Its native census, reservation and target/delta checks remain.
 
 The mounted load and cutover readers no longer reconstruct the retired
 initial-draft, submission, author-handoff, revision or review dispatch graphs.
@@ -155,8 +156,10 @@ lose. Immutable history remains visible to that final replay.
 Each own inbox row has point consumption/pending equivalence checks; source
 delivery, consumption and receipt history is outside run replay. Other runs'
 events and old settings generations no longer veto that run's write. Complete
-org/task/mixed readers and settings SAVE/registration retain their existing
-validators. Eligible source delivery validates its complete page of at most 32
+org/task/mixed readers retain their existing validators.
+PR3 narrows eligible Setup/settings/registration as described below; compatibility
+keeps the original complete readers. Eligible source delivery validates its
+complete page of at most 32
 notifications; consumption and receipt replay validate the complete delivered
 page and consumed set by exact keys, across runs. They have no cancellation
 reservation. Pending keys are checked against inbox and consumption before
@@ -175,14 +178,51 @@ preserves type/length gates for every native control cell. A large journal can
 still refuse a cancel whole, with proofs and all rows preserved; only original
 clean closure can make that retry fit, and unknown entries may prevent it forever.
 Flat source questions and the per-run history allowance are delivered on the
-eligible pending layout. Cap removal remains PR3. No budget or reservation
-constant changes; run-owned writers retain the org-wide reservation until PR3.
+eligible pending layout. Eligible run-owned writers now use independent OWN
+reads and unchanged reserves; no run-count admission limit applies. Compatibility
+keeps summed H and its cap. No budget or reservation constant changes.
 The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
 checks without writing by default. Apply creates only the literal suffix and
 backfills its keys in one transaction, proving both key differences empty and
 all foreign keys valid before exact target recognition and commit. Existing
 rows, engine-1 and retained behavior remain unchanged; a rerun verifies without
 writes. No automatic upgrade or live migration is authorized.
+
+### PR3 D38 light attachment
+
+Inside the unpublished `OrgState.load` owner, each named schema consumer first
+recognizes the exact whole layout, then asks D1's indexed operational question
+in that same snapshot. Old layout, any engine-1 run (including completed runs),
+any retained-family ownership mark, or positive unsupported operational work
+retains the complete path and cap. Dormant catalog seeds are not operational work.
+The original complete reader, result/refusal categories and allowances remain
+the compatibility owner; schema recognition authenticates no data inventory.
+
+Eligible load seams explicitly request `SchemaCertificate`, a distinct frozen
+type containing only recognized layout dimensions. It has no `retained` or
+Coding/queued inventory, and is never reconstructed from complete certificate
+reuse. Schema reads are fresh; complete compatibility reuse retains its original
+snapshot/bookend fences. Team-move installation and naming admission consume
+schema success while retaining their own native/schema checks. Ownership
+installation requires already installed ownership2 and performs no initialization
+or backfill from this certificate. Cutover still validates its local marker/events
+and actual pre-enable work; its load-only readiness/drain interpretation uses
+D1's positive exclusion of retained work, without a whole-org FK/orphan scan.
+Public cutover, downgrade and all non-load safety readers remain complete.
+
+Supported @2 row damage does not stop eligible attachment. Every action still
+checks the owners it touches locally and refuses its affected operation. The
+report-only logical audit records untouched defects; its findings are never an
+attachment, admission or action gate. Existing orgs are never upgraded here.
+
+After successful attachment, the existing integrity monitor schedules exactly
+one asynchronous bounded logical cycle for a load that used a schema certificate.
+Initial attached orgs are handed to it when the app lifespan starts; dynamic
+attachment hands off only after its native intervals and queue publication finish.
+The unscheduled request does not consume the daily date. Repeated handoff of the
+same attachment is inert; worker failure stays a report, never an attach gate.
+Original helper/process custody, checkpoint lock and page budget remain unchanged.
+There is no new scheduler/config key or workflow write.
 
 Generic install-time physical integrity primitives and daily I1b advisory checks
 remain with their current owners; inline physical checks stay removed under
@@ -313,9 +353,10 @@ and take precedence over completeness. Composer omission is invalid input.
 Omission/value/null and omitted/empty
 consumption remain distinct. The
 [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md#discover-and-compose-a-start)
-owns the compose-file and final-completion procedure. Concurrent capacity is bounded
-by existing cancellation reservations (currently three unfinished runs); larger
-batches refuse finitely, all-or-none. No client actor/root/remaining
+owns the compose-file and final-completion procedure. Eligible orgs have no
+run-count admission limit. Compatibility orgs retain summed cancellation
+reservations and their cap. Atomic 1–8 batches retain unchanged per-run, payload
+and native-journal bounds; genuine exhaustion refuses all-or-none. No client actor/root/remaining
 field grants authority. The input rejects singular/plural mixtures, duplicate
 keys, fallback files and automatic re-pins. Browser, foreign, recovery, worker, carrier, visit and
 direct thread/wake/dream sessions receive no ordinary-task start authority.
@@ -357,8 +398,9 @@ pilot and then/fanout retirement remain outside this delivery. See the
 
 ## R2 unit (a): saved defaults and new-run admission
 
-THR-336 msg472: settings contain no role bindings. Setup is Coding-only and
-provides Allow/Disable; every Start@2 initiator supplies all eligible role agents.
+THR-336 msg472: settings contain no role bindings. The Setup catalog now includes
+installed Coding v2/v3 and Draft v1. The current browser selector remains
+Coding-only until PR4 and provides Allow/Disable; every Start@2 initiator supplies all eligible role agents.
 Optional Founder API Save@2 sets scalar/node ceilings within definition maxima;
 first Save is Disabled and later Save preserves admission. Generations are
 identity-wide across versions. A saved different definition pin requires an
@@ -483,6 +525,35 @@ setup and Allow. Source
 completion does not retire then/fanout or authorize the founder-reserved pilot,
 setup/Allow, deployment/restart, live DB changes or thread notifications.
 
+## PR3 Setup/settings/registration scope (THR-336 D36/D38)
+
+On the recognized pending layout, the existing indexed operational question
+selects the eligible path only when no engine-1 run (finished included), retained
+owner or unsupported operational rows exist. A failed question refuses; it never
+selects another reader. Old layouts and positive compatibility orgs retain the
+original complete Setup reader and selected full-chain settings/registration
+readers. Current authority, native ABI/layout checks, publication locks and
+native writer safety remain unchanged.
+
+Eligible Setup GETs read only the requested definition, or the installed release
+catalog definitions, or the indexed current setting and its own receipt/definition.
+The separate unpaged Setup list contains Coding v2/v3 and Draft v1, excluding
+arbitrary synthetic registrations; historical `/definitions` stays Coding on ABI@1.
+`SettingsView`, `GenericSettingsView`, receipt `original`, pins, limits and 404
+`sequential_settings_not_found` keep their existing closed shapes.
+
+Eligible Save, Allow/Disable and operation recovery authenticate the original
+operation's pinned setting/receipt (if present) plus the current generation by
+index. Fresh writes use generation CAS and append current + 1 with exactly their
+own immutable receipt; replay returns the original bytes rather than current
+settings. A damaged selected/current pin or receipt refuses. Untouched historical
+generations are left to the later logical audit; no chain completeness is claimed.
+Pending built-in registration authenticates catalog pins and current settings,
+without collecting all generations. The independent native-writer audit census
+remains bounded by its original allowance and proportional to native audit history;
+this session does not narrow or waive it. No reservation, run-count cap, parser
+limit or budget constant changes here.
+
 ## S8b registration and transport boundary (THR-336)
 
 Coding v3 is the generic Coding definition in `GENERIC_CATALOG` (the compatible
@@ -529,8 +600,37 @@ GETs under `/api/v1/orgs/{slug}`:
 | `/workflows/sequential/views/v2/runs/{run_id}` | `workflow-sequential-run-view@2` or historical wrapper |
 | `/tasks/{task_id}/sequential-workflows` | `workflow-sequential-task-runs@2` |
 
-Lists preserve every source/initiator, carrier or visit run link in stable run-ID
-order. An initiator owning several runs receives several entries. Generic entries
+D34: both @2 list envelopes add nullable `next_cursor`. Each request returns at
+most 32 runs in ascending run-ID order, using a 33rd key as lookahead, without
+OFFSET or a total count. Follow `?cursor=NEXT_CURSOR` until null for every run.
+Old @2 clients get page 1 only: **parse-compatible, not complete-list compatible**.
+The opaque, canonical unpadded base64url JSON cursor contains `{v,kind,org,task?,after}`;
+version 1, exact fields, kind/org/task scope and Token-shaped after are strictly
+checked. Malformed, duplicate/noncanonical or foreign cursors refuse 422, never
+widening a read. A cursor is never authority: org access, authority capture and
+revalidation execute on every page. Each page is a fresh snapshot; inserts before
+a cursor appear when refreshing from page 1, with no historical-snapshot promise.
+
+Eligible pages select run keys from the run PK, source links from the
+`(wait_set_id,run_id)` membership PK, and carrier/visit links from exact ownership.
+Only displayed runs replay their own history, native evidence and original batch
+pins. The lookahead is a key only. Detail reads its own run and existing displayed
+pins/evidence, without source/family/org replay. A fresh unchanged finite replay
+ledger per displayed run shares the original request deadline; schema is checked
+once per page snapshot and the response keeps its original allowance (D31).
+No cap, reservation or existing constant changes here. Selected damage refuses at
+the act; foreign reverse ownership claims outside selected task keys remain for
+complete readers and audit (D38/Rule2).
+
+Compatibility is positively selected by recognized layout and the existing indexed
+operational question: old layout, any engine-1, retained/unsupported operational
+inputs keep the original complete org/detail or source-closure task reader.
+Ordinary/pre-wait-set sources identified as legacy by the existing indexed task
+ownership reader also keep that source reader. Pages slice the same authenticated
+complete result/order there; compatibility is never chosen after a caught error.
+@1 shapes/content and historical wrappers stay unchanged. Lists preserve every
+source/initiator, carrier or visit run link across pages. An initiator owning
+several runs receives several entries. Generic entries
 carry `abi=@2`, `history_label=current_v2`, the immutable definition/settings pins,
 initiator IDs and recorded `running | held | finished` state. `terminal_outcome`
 is `completed | failed | cancelled` only for Finished; `progress` separately
@@ -712,10 +812,10 @@ one to eight Start@2 commands, without a public parser, route or run_step mount.
 Discovery resolves all executor/assignment pairs outside SQL ownership. The
 single authority writer validates every member and the genuine source
 principal/SID/INTEGER result, aggregate wider-goal remaining limits and existing
-shared cancellation reservations before allocation. Any refusal or allocation
+per-addressed cancellation reservations before allocation (summed H in compatibility). Any refusal or allocation
 failure rolls back the whole batch. The caller supplies the original remaining
-allowance; a new batch/key/session grants no allowance. The existing finite
-combined-history budget can refuse a syntactically valid eight-member batch.
+allowance; a new batch/key/session grants no allowance. The unchanged finite per-call, per-run, payload and native-journal bounds can
+still refuse a syntactically valid batch; no eligible run-count limit applies.
 
 A stable normalized `workflow_seq_source_wait_sets` identity owns the source's
 version3 `seq_source_wait_set` mark. Membership retains source task, run, source
@@ -980,24 +1080,37 @@ the unchanged 64MiB allowance, plus 32 row acquisitions, 4096 traversal steps
 and 65536 SQL steps inside the original finite ledgers. This covers worst-case fence, finish, bounded
 original proofs and a maximum 1MiB document callback (including its base64 carrier),
 independently of prior document sizes and committed visit/recovery counts.
-THR-404 group 1 adds the shared narrow H selector; group 2 wires admission and
-continuation preflight, group 3 wires initiator writes and non-cancel
-generic dispatch/hold, and group 4 wires replacement controls to it.
-It reads scalar identities for every unfinished @2 run, including Held and
-cancelling, and validates the active visit's run/selected relation. It acquires
-no unrelated history payloads and reserves nothing itself: callers
-combine prospective additions and apply the unchanged reservation once on the
-original charged C ledger. The per-value, byte, row, work, SQL and absolute
-deadline caps stay unchanged. Excluding disconnected payloads from a group-2
-through group-4 scoped write's ledger changes whole-org capacity coupling; it grants
-neither a fourth unfinished run nor a guaranteed fit for three with long identities or
-prior ledger consumption. Later writer groups still validate combined history.
-A candidate that cannot preserve that headroom refuses with
-`read_bytes_exhausted`, rolling back all allocations, rows, counters and CAS;
-cancellation stays available. Fence/finish consume the reservation without
-business-content acceptance. A cancelling run keeps its reservation against
-other runs' non-cancel writes. The rule can refuse a hold/retry before the
-ordinary reader itself exhausts; it is not a callback-size or event-cap increase.
+D33 renews these reservation seams. On an eligible org, each addressed run gets
+one OWN read and the unchanged reserve on its own fresh finite meter, never summed
+with another run. The original absolute call deadline and shared parsing/preparation
+bounds remain. Start preflight and the direct batch writer check every prospective
+member with ALL original batch pins before result/allocation, then the real
+admission validates each resulting OWN read. The batch commits all or none;
+exact-key replay follows the same independent rule. Source-session writers reserve
+nothing. Proofs, cancel and finish never require growth room, and Finished runs
+reserve zero. Per-run allowance and genuine payload/native-journal refusals remain.
+Compatibility (old layout, any engine-1 including Finished, retained/unsupported
+operational families) keeps the unchanged summed H path and cap. Its scalar reader
+still includes cancelling identities and validates their active selected visit.
+`workflow_seq_headroom_runs` remains installed; eligible writers never select org H.
+No meter, parser, run, reservation or read_cancellation_headroom constant changes.
+Focused keepers retain compatibility raw H and index/cursor behavior, while
+eligible write checks forbid org-H acquisition and assert a distinct meter per
+addressed run. Acceptance cost compares the TOTAL of all nested meters as
+unrelated unfinished runs grow; no H subtraction hides growth.
+Source-outer capacity coverage uses four real admitted runs and actual remaining
+call-meter exhaustion after proof storage, preserving proof custody without a
+count-based setup bypass. Eligible concurrent starts can both admit when their
+individual reads fit. Targeted cancellation's existing600/5000 finished-sibling
+oracles now retain four admitted unfinished runs; native subtree costs and all
+finite whole-request refusals remain. Eight distinct commands fit one atomic
+batch or successive starts and each cancels independently. The focused200-run
+keeper admits real unfinished runs through25 original eight-member batches,
+measures a new Start against200 background runs and queue admission on the
+restored200-run snapshot, then measures one401-task source-root cascade.
+It reports all charged nested meters and any genuine whole-call bound with
+byte-identical rollback. This permits a measured atomic refusal; it does not
+claim successful large cancellation, genuine restart or final-stack acceptance.
 Every registered definition row is charged on each complete read: parsing
 reserves 48 times its byte size plus 512 bytes, then charges the decoded copy.
 The staged S8a Coding v3 row therefore reduces remaining history capacity by
@@ -1077,9 +1190,9 @@ run/source. Complete readers retain sibling members and settings chains;
 eligible run-owned writers retain their own proofs, original batch and pins.
 Exact original control replay now authenticates affected history before returning
 its original receipt; actor/result/key/body and CAS/Held-event checks remain.
-Replacement controls retain all-unfinished H; cancellation and inert receipt
+Compatibility replacement controls retain all-unfinished H; eligible controls reserve each addressed OWN read; cancellation and inert receipt
 replay omit future headroom. Group A scopes original @2 source outer settlement
-as described above, retaining its all-unfinished H reservation.
+as described above, retaining all-unfinished H only in compatibility.
 Group 7b wires the mixed cancellation/legacy tail to ABSENCE-OR-COMPLETE below.
 Group 5 scopes selected return/source authorization and notification to full
 addressed source closure. All-run return rediscovery retains complete validation,
@@ -1287,7 +1400,9 @@ order and budgets. Fresh creation checks the exact combined structure, bounded
 positive emptiness of every owned data table and exact version/cutover seeds,
 then retains native identity/FK and full physical installation checks. This path
 requires the original O_EXCL/inode proof; existing DBs never use it. Global
-load/install/bootstrap and Founder cutover retain COMPLETE certification (STOP-1).
+install/bootstrap, complete compatibility load and public Founder cutover retain
+COMPLETE certification (STOP-1). D38 explicitly permits schema-only eligible
+startup as described in [light attachment](#pr3-d38-light-attachment).
 See the [A2 contract](../../specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
 Existing-org storage bootstrap remains A4; source delivery grants no live setup.
 
@@ -1320,7 +1435,8 @@ charge their actual retained work to that same budget. Explicit startup reads
 settle transient record/run bytes and work, retaining acquired rows, sources,
 compiled pins, callback caches and queued audit keys. Certificates import those
 settled totals once; preexisting caller credit is never reset. Runtime readers
-keep cumulative charging and the unchanged three-run cancellation headroom.
+keep cumulative charging; compatibility keeps summed cancellation headroom,
+while eligible writers use per-addressed fresh OWN meters.
 Exhausted startup ledgers remain unusable and retain the original typed cause.
 No limit is raised; all associations end with the unpublished load, including BaseException exits.
 Full FK and parts 2–7 checks and original L/A/B/C and logical limits remain unchanged.
@@ -3066,9 +3182,23 @@ and compatibility users of the mixed writer certificate retain their existing
 
 Pure engine-2 family cancellation now selects downward paths, expands each
 reached run to its carrier and every visit, and continues below those members.
-A selected wait-set source includes every original batch; a source read only
-for a selected visit's identity does not join the stamp set or select its sibling
-runs. Point-stop and terminal-path refusals are unchanged. Selected full native
+A selected wait-set source includes native descendant families across original
+batches. On a recognized layout with the pending suffix, its extra source
+expansion pages only running/held runs through
+`workflow_seq_unfinished_source`, on the same planning meter, and retains the
+membership identity and carrier discovery checks. An unfinished run whose carrier
+is displaced outside the source subtree still refuses with native ownership
+conflict. Finished families are reached only through native descendants: a
+finished displaced carrier is outside this cancel and remains a report-only
+logical-audit finding. Source-root cascade and terminal-source fencing cost the
+selected subtree, including its finished families; only the extra source
+expansion stays flat as finished history grows. Layouts without that suffix
+retain the original all-source expansion, membership checks and refusals,
+including a finished displaced carrier. The choice uses the same exact whole-layout
+recognition as startup; cancellation never installs or repairs the suffix.
+A source read only for a selected
+visit's identity does not join the stamp set or select its sibling runs.
+Point-stop and terminal-path refusals are unchanged. Selected full native
 rows are compared, and each stamp checks the status read and affected row count.
 An immediate fence's existing carrier stamp is authenticated before the request
 stamp. Planning pins a savepoint, query_only, total_changes and both schema
@@ -3091,7 +3221,7 @@ five-second deadline for a family request. Unrelated damage is no longer found
 by that cancel, and a multi-run request can hold the writer longer than five
 seconds. Eligible run fences now replay the addressed run and its own batch;
 source-session page/receipt writers and current-result publication are bounded.
-Eligible source questions use indexed membership/page custody; journal data is acquired once per stored version per call. The unfinished-run cap, native journal bounds and compatibility
+Eligible source questions use indexed membership/page custody; journal data is acquired once per stored version per call. The compatibility unfinished-run cap, native journal bounds and compatibility
 readers remain unchanged. Member-only capture uses the same selected-task owner
 lookup for exactly its carrier and visits, excluding the source, siblings and
 ordinary descendants from its captured native set.
@@ -3600,6 +3730,148 @@ daily advisory report is I1b, and automatic A4 bootstrap is retired. See the
 [I1a contract](../../specs/2026-11-14-automatic-workflow-setup.md).
 
 
+## D37 logical audit (PR3 staged delivery)
+
+Each existing daily integrity tick also invokes a separate report-only logical
+worker for the exact eligible @2 layout/mode. The physical check keeps its own
+outcome, storage and subprocess custody. No new configuration or schedule exists.
+Each successful eligible light attachment asynchronously schedules one bounded
+report-only `workflow_logical_audit.run_cycle` attempt, independently of the
+daily date. Audit availability and findings
+never gate acting, admission or load, and cause no holds or repairs.
+
+The logical worker spends at most eight page attempts per cycle, including its
+eligibility snapshot and retries. A page has at most16 rows and its own unchanged
+finite read meter, fresh RO/query-only snapshot and exact schema recognition.
+Events use sequence ranges to a captured run CAS/event high-water, retaining
+sequence/digest/key marks and text-free reducer continuation. The addressed
+run's finite non-event closure is reacquired on each page's unchanged meter;
+the page length bounds event rows, not those dependency rows. Causal read-meter
+exhaustion in row validation or event replay, including SQLite progress refusal,
+reports `incomplete_page_exhausted` with outcome `incomplete`, not an integrity
+finding. It emits no integrity audit row, retains the captured range in the
+existing unrecorded retry path with its cursor unchanged, and credits zero coverage. Genuine integrity predicate failures remain `logical_page_invalid`.
+The durable audit report still precedes cursor movement; retry and checkpoint
+ordering are unchanged. Four run slots rotate within the event domain;
+domains rotate after each range. Changed CAS is `incomplete_run_changed`, never
+a clean observation. A bad range gets one fresh-snapshot retry; a durable
+`workflow_logical_integrity_finding` through the existing audit writer (empty
+native task_id) must commit before persisting an advanced range cursor. It remains in the retry ring;
+only one old retry gets a turn per cycle, leaving turns for healthy ranges.
+An unavailable finding sink leaves that range cursor unchanged, retains an
+explicitly unrecorded retry, and still gives other domains their turns.
+If failure occurs before a trustworthy range key is available, the worker retains
+its unchanged cursor and rotates to healthy domains. For pending WITHOUT ROWID
+keys it captures the remaining `(after,end]` interval, with an open upper endpoint
+when no maximum can be read. After a durable finding it replaces that interval
+with two disjoint children whose union is exactly the parent. Lexical separators
+are range bounds, never claimed stored keys. Each child uses bounded primary-key
+acquisition; successful pages retain their unvisited suffix, and failed children
+rotate and subdivide. Adjacent/unrepresentable bounds retain the parent. A failed
+finding sink keeps the whole unrecorded interval; no subdivision or skip occurs.
+The failed ordinary cursor stays intact until intervals own the remaining work.
+Later ordinary turns resweep the complement of queued intervals, skipping an
+interval only on its recorded durable finding. Unrecorded intervals retain that
+cursor. This revisits completed healthy ranges for late arrivals while a bad
+range remains in retry; the interval ring independently rotates/subdivides. This
+allows healthy keys behind a damaged range to be visited when SQLite can seek
+around it; damage preventing even bounded seeks remains explicitly incomplete.
+
+The owner-only `logical-checkpoint.json` under the existing
+`workflow-integrity/<runtime-key>/<org>/` directory uses unique exclusive pending
+files, fsync and atomic replace, with a nonblocking single-worker lock. Crash
+before replace preserves the previous cursor; crash after finding commit may
+repeat that finding with the same range digest. Checkpoints hold domain cursors,
+run high-water/continuation marks, retry keys/digests/counters and coverage, never
+copied output text and never workflow-table state. Unreadable/malformed storage
+reports incomplete and preserves the old checkpoint. A one MiB checkpoint
+storage ceiling can itself make the audit incomplete; it is not admission policy.
+Every candidate cursor/retry update is serialized against that ceiling before
+replacement. If it cannot fit, the worker restores the prior cursor and complete
+retry population and reports `incomplete_retry_metadata_exhausted`; the old
+checkpoint bytes survive. The unsaved obligation remains represented by its old
+cursor or parent interval. No retry is truncated, evicted or dropped for capacity.
+A growing population can therefore exhaust representation and prevent further
+progress; this is incomplete coverage, never clean and never admission policy.
+The checkpoint's database identity digest must match every resumed snapshot;
+replacement is reported incomplete and never inherits another DB's coverage.
+Unscheduled hook calls preserve the daily date marker, so they cannot erase a
+recorded daily attempt.
+
+The semantic loop is shared with `_generic_control_history`, including original
+admission pins, the existing result/control reducers, holds, cancellation,
+original native closure and final mutable projections. Each event is reduced
+once per captured pass. Final predicates run only when the cursor reaches the
+captured high-water. Dependency/native projection digests supplement CAS: a
+changed captured closure is incomplete, never spliced into a clean result.
+The cursor and reducer continuation share the same atomic replacement. Stored
+state contains projection reference keys/counters and closed enum tags, seen
+visit/event/control keys and digests, revision counters, closed-visit keys and
+a reducer-state digest. Findings/selections are rehydrated from one digest-pinned
+previous transition, hold cause from a digest-pinned hold; neither text is copied
+into the checkpoint. A 4a chain-only mark restarts at sequence1 because it has
+no semantic coverage to inherit. Complete readers do not construct checkpoints.
+
+This staged worker checks run/visit shape and pinned digests, event sequence/hash
+chains and semantic projections, auxiliary row digests/FKs, event/wake and
+visit/notification completeness in both directions, output/native/recipient
+identity, controls/receipts and assignments/counters against replay, plus
+pending=inbox-minus-consumption in both directions. Receipt and consumed-row
+sweeps authenticate the exact native decision, original receipt identity and
+immutable SID page with the shared session validator, then compare the complete
+receipt-owned consumed tuple set in both directions (including extra keys outside
+the delivered page). Additive checkpoint domains begin with zero coverage while
+retaining original cursor/retry custody. Settings and operation sweeps authenticate
+every historical snapshot and exact original request/receipt in both directions.
+Each generation above1 must have its immediate predecessor under the same
+(org, definition identity) unique key; this proves finite-chain continuity without
+loading the whole chain. Global ownership and native task sweeps probe both
+directions, including explicit ordinary marks, missing marks and dangling owners.
+They preflight bounded native/binding scalars before sharing the original selected
+owner validator; supported parent/principal/team/SID closure remains authenticated
+by semantic replay. The independent inventory also sweeps every retained document
+and coding operational table by rowid. Any positive foreign row, including an
+orphan without a run or native owner, is a report-only finding. Inventory cursors
+start below the signed SQLite rowid range, so nonpositive native/ownership keys
+are included. These domains run even when runtime readers choose compatibility.
+
+D40 keeps `_eligible`, `check_page`, and complete reader contracts unchanged.
+Compatibility orgs do not receive clean semantic coverage: normal audit ranges
+are listed under `not_audited_compatibility`, with a count, closed causes and run
+keys where applicable. Durable integrity events retain each excluded range; the
+checkpoint/report retains the latest excluded range per domain, not a unique
+lifetime total. Causes distinguish old layout, engine1, retained owners, coding
+settings and positive retained operational tables. Excluded ranges remain in
+durable incomplete/retry coverage. Global findings never become startup, load,
+act or admission gates.
+
+Source wait-set and membership sweeps plus forward run checks authenticate both
+directions and a complete original native batch, using the shared
+`validate_batch_history` predicates. Each run's original source/result selects
+all batch headers and both membership lookup directions; exact run/member key
+sets and the original native command bytes must agree. Original result identity
+and immutable definition/settings receipts are checked on that same page meter.
+A wait-set page uses one member as its nonempty witness, with the independent
+membership sweep checking every member, rather than acquiring source lifetime
+history. Explicit legacy unmounted singleton histories retain the complete
+reader's original boundary. As with the complete reader, a wholly erased batch
+with no retained run/member witness leaves no independent inventory anchor.
+Lifetime delivery sweeps authenticate each retained SID's entire delivered page
+with the shared session validator, even without a consumption receipt. Orphan
+delivery rows and damaged wake/source/member identities are findings. These
+three domains append after the existing inventory domains, with fresh zero
+coverage and no inherited positions. Large dependency closures may still
+exhaust their finite meter and remain incomplete.
+
+Pending interval partitioning and candidate-size preflight now represent these
+last named audit obligations. Coverage counters identify visited domains/rows;
+a finite cycle still reports incomplete, including unresolved retry intervals,
+compatibility exclusions, meter exhaustion and unrepresentable metadata.
+The checkpoint persists the incomplete outcome;
+the monitor logs the cycle's coverage without copying any workflow output.
+Event-chain validation alone is not semantic transition replay or a complete
+integrity certificate. Existing complete readers and all writer checks remain.
+
 ## I1b daily advisory physical report
 
 The existing future-local 03:00 sweep wake independently starts a serial
@@ -3717,7 +3989,10 @@ PR2 flat source questions (D14–D17) apply only after exact pending-layout
 recognition and the unchanged engine-1/retained discriminator. Source identity
 uses fixed native columns. Unfinished runs use fixed-column headers and
 membership by key, without replaying events or acquiring Start/snapshot payloads; any explicitly named control/wait run is matched by key,
-including finished members, with the existing answer. Pending keys and the
+including finished members, with the existing answer. D35 keeps `has_unfinished`
+as a separate EXISTS on the unfinished-source partial index. Done, wait and native
+parent barriers use that fact even when the displayed headers are empty; page
+emptiness cannot authorize completion. Pending keys and the
 current immutable delivered page retain their order, 32-row page size and
 cursor. Each page notification is checked against its inbox and consumption
 rows and memberships; damage refuses, never means no outstanding work. The
@@ -3726,7 +4001,14 @@ current-result receipt retains its exact page/consumed-set proof.
 Clause(c), explicitly changed text: consumed finished source runs are no longer
 replayed or listed by readiness, prompt, done/control/wait. They belong to the
 audit. The prompt still names every run whose notification it delivers, even
-if that run has finished; it lists unfinished runs too. Historical source
+if that run has finished. D35 adds at most one page of 32 unfinished-run headers
+in immutable insertion order (source partial-index rowid order), with a 33rd-key
+lookahead. Background members carry headers; delivered members retain counters,
+limits and advisory controls on independent finite read ledgers sharing the
+original prompt deadline. Delivery/consumption order, cursor and redelivery are
+unchanged. A truthful `more unfinished runs exist` marker supplies an own-source
+continuation when a 33rd header exists. Every explicitly addressed run is
+authenticated by key even outside the displayed page. Historical source
 session receipts outside the addressed page/result are no longer a source
 question's veto (clause(b)); current-page/current-result custody remains strict.
 Classic, engine-1 and retained paths keep complete source validation.
@@ -3747,8 +4029,8 @@ foreign-key, row, or history check and follow the same offline installation rule
 The pending-only `workflow_seq_headroom_runs(engine_version)` partial index
 for Running and Held rows supports the headroom reader's actual rowid keyset
 order, including the empty terminal page after the last unfinished run. Finished
-history is excluded by the index; the existing org-wide reservation and every
-selected-row validation remain unchanged. It follows the same installation rule.
+history is excluded by the index. The index and selected-row checks remain;
+eligible writers never acquire org H, while compatibility keeps its summed reservation. It follows the same installation rule.
 Task-leading indexes on controls, outbox, evidence, outputs and consumption
 receipts also bound SQLite's implicit reverse foreign-key checks when admission
 inserts a native task with deferred foreign keys. They preserve every foreign
@@ -3761,8 +4043,9 @@ D17 clause(c): damaged unfinished-run events no longer veto readiness, prompt,
 done, control/wait observation or original source-outer publication. The run's
 own next write still replays it and refuses; the control writer replays once
 before commit and rolls the entire transaction back on refusal. Source identity,
-wait set, membership and page custody still refuse damage. The prompt names each unfinished run as one small row; cost is linear
-in those rows and PR3 owns paging that list. Lifetime integrity belongs to the
+wait set, membership and page custody still refuse damage. D35 bounds the
+background prompt list to one page, plus every delivered member, including
+Finished members. A page is never a completion certificate. Lifetime integrity belongs to the
 PR3 audit. Delivery/consumption/receipt already validate exact page keys;
 source-outer publication now validates only its original proof and membership.
 
@@ -3792,7 +4075,8 @@ decides before the unchanged raw org reservation where both would refuse.
 Proof ingress and cancel never check the allowance. Source delivery,
 consumption and receipts are outside it. Shared root-journal charges are excluded
 from all four own-history counters, with their existing refusal behavior kept.
-The org-wide cancellation sum is unchanged and remains PR3 work.
+The cancellation constants are unchanged. D33 uses each eligible run’s fresh
+OWN meter; compatibility retains the org-wide sum.
 
 The unchanged cancel room is 16 MiB + 128 identity copies, 4097 work (including
 the reservation step), 32 rows and 65536 SQL steps. Separate hold room is
@@ -3841,6 +4125,71 @@ owner. The three-genuine-receipt rendering hold is unchanged. Saved pristine
 holds replay through the same native-absence check and can cancel immediately.
 API/OpenAPI GenericHoldView, CLI's machine cause, Web type and bilingual banner
 all carry the same cause.
+
+### Own-current-source header continuation (D35)
+
+The Founder-only D34 task-linked route cannot be read with an agent SID. The
+separate `GET /workflows/sequential/source-runs?session_id=SID[&cursor=CURSOR]`
+therefore uses exactly start-context/v2's own current ordinary executable
+team-manager SID/CLI audience, binding lease, native ancestry/Pause checks and
+current authority revalidation, including a final recheck. Bearer, browser,
+foreign, ended and recovery sessions have no audience. It performs no writes.
+`StartContextV2` and its strict composer parser are unchanged.
+
+`happyranch workflows sequential source-runs --org ORG --session-id SID --json`
+reads page 1; pass the returned `--cursor CURSOR` for the next page. The closed
+`workflow-sequential-source-runs@2` response contains org/source identity,
+`has_unfinished`, at most 32 headers and nullable `next_cursor`. The opaque
+canonical base64url cursor is version 1, kind `source`, bound to org and source,
+with a positive insertion-rowid continuation. It is only a selector, never
+authority. Each page is a fresh snapshot; refresh starts from page 1. An empty
+last page can still have `has_unfinished=true`, so done remains blocked.
+Compatibility selects its original complete source validation before slicing
+headers; it retains its old history cost and prompt behavior.
+
+### Candidate-first publication (D35)
+
+Eligible @2 rediscovery selects at most32 unfinished run candidates through the
+existing unfinished engine/rowid partial index, with a33rd-key lookahead, before reading each candidate's org, bounded identity,
+active visit and native task. Held/executing candidates still advance the run
+cursor when no visit can be published. End-of-page wraps to the first key;
+restart starts there too. One candidate refusal is logged and does not stop
+other candidates or source wakes. The original `notify_queued` exact admission
+recheck remains the only enqueue gate: a changed task, run fence or source proof
+cannot gain authority from stale discovery. Compatibility keeps the original
+outbox discovery. Cursors are in-memory progress, never durable authority;
+fairness assumes periodic cycles eventually run between restarts. Each selected
+candidate has its own finite inspection ledger; the discovery page is finite.
+The publication cursor uses native insertion rowids on the existing
+`workflow_seq_headroom_runs(engine_version)` unfinished partial index. It does
+not read a candidate's potentially damaged ID just to advance progress. Each
+candidate then authenticates its own org and bounded ID independently. Keep this
+index when session6 removes the org-wide headroom reader; no schema/index or
+reservation constant changes here.
+
+### Paged cancellation tail and isolated retained returns (D39)
+
+Eligible cancellation-tail discovery reads one32-member unfinished-source
+candidate page (33rd lookahead) before testing cancelling state. Its in-memory
+insertion-rowid cursor advances past non-candidates and wraps; restart starts
+again. Only sources with a partial page retain a cursor. Each finish still owns
+its original writer transaction and independent finite ledgers/deadline after
+its locks are held. A later refusal rolls back only that finish; earlier committed
+finishes and the refused run's original fence/proofs remain. There is no new
+stamp, owner capture, proof writer or custody release. A single requested subtree
+still selects all tasks required by Rule1 and may refuse whole; finished members
+that belong to that selection are not discarded to reduce discovery work.
+
+Pure eligible @2 has no retained returned-run obligations (its returns wake via
+the inbox), so a positive exact-layout/operational qualification returns the same
+empty retained selection without an all-org history replay. Compatibility keeps
+its original complete retained discovery and every selected-return validation.
+The recovery coordinator isolates each notify_returned failure, logs its finite
+identity/type and proceeds to later returns. The leaf still raises its refusal;
+no acknowledgement or workflow DML is added. The retained thread tail still
+walks up to200 retry links and all system messages in its original thread: that
+cost is unbounded in thread lifetime and can refuse on its existing finite
+allowance. It is compatibility debt, not a new flat-cost claim.
 ## Current engine-2 visit job ownership
 
 `sequential_jobs.py` owns current @2 job admission pins, native wait receipts,

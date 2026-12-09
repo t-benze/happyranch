@@ -705,10 +705,11 @@ def install_team_move_schema(db: Any, *, org_slug: str) -> None:
     if re.fullmatch(r"[A-Za-z0-9_-]{1,256}", org_slug) is None:
         raise TeamMoveError("team_move_org_identity")
     with _transaction(db) as conn:
-        # A complete org workflow schema is the existing org-extension
-        # discriminator. Generic Database/runtime-audit lack it and refuse.
+        # Exact org schema is the extension discriminator. D38 eligible load
+        # may use a schema certificate; other callers stay complete.
+        # Generic Database/runtime-audit lack it and refuse.
         from runtime.infrastructure.workflow_schema_load import read_workflow_schema_for_org_load
-        read_workflow_schema_for_org_load(conn, expected_org_slug=org_slug, writer_source=True)
+        read_workflow_schema_for_org_load(conn, expected_org_slug=org_slug, writer_source=True, schema_only=True)
         installed = validate_team_move_schema(conn, org_slug=org_slug)
         if not installed:
             conn.execute(TEAM_MOVE_SCHEMA_SQL)

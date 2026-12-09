@@ -410,6 +410,15 @@ def _plans(ns: dict[str, Any], f: Any) -> None:
     finally:
         f.conn.execute('ROLLBACK TO headroom_plan')
         f.conn.execute('RELEASE headroom_plan')
+    if not ns['pr2_classic']:
+        # D33 cap removal: retain the H cursor/index proof above, but no eligible
+        # mutation may acquire it, including a multi-addressed validation.
+        from runtime.workflows.sequential_control import validate_control_write
+        from runtime.workflows import sequential_task_history as selected_owner
+        with ns['s5reopen'](f) as conn, patch.object(selected_owner, 'read_cancellation_headroom',
+                side_effect=AssertionError('D33 cap removal: eligible mutation selected org H')):
+            validate_control_write(conn, org_slug=f.org.slug, deadline=time.monotonic()+5,
+                reserve_cancellation=True, run_ids=frozenset(ids.run_id for ids in f.batch_ids))
     queries = [
         ('headroom_cursor_first', headroom_sql[0], (), 'workflow_seq_headroom_runs'),
         ('headroom_cursor_end', headroom_sql[1], (), 'workflow_seq_headroom_runs'),

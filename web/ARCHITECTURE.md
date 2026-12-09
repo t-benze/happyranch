@@ -645,3 +645,12 @@ history; the separate history endpoint is not used.
   the kind and the "(Founder)" suffix taken only from `actor_kind`. For
   `timing_unknown`, the en/zh-CN catalog explains that the value's timing before
   dispatch cannot be confirmed, including unavailable-history states.
+
+### Sequential run list pages (D34)
+
+`hooks/workflows.ts` keeps one current 32-run page for Runs/task banners, with
+opaque cursor in the query selection. Next replaces the page; Refresh resets to
+page1; org/task changes reset navigation and abort/evict old queries. Every page
+uses the existing sequential admission/refusal generation and late-org guards.
+There is no total count or historical snapshot; the banner count names this page.
+Settings and original-operation receipt parsers keep their exact-key contracts.

@@ -53,30 +53,79 @@ def member_runs(conn: sqlite3.Connection, source: str, wait_id: str,
     original workflow_run_not_owned answer. An owned run with damaged membership
     refuses, never becomes an empty source.
     """
-    from runtime.workflows.sequential_engine import _engine_rows
-    from runtime.workflows.sequential_task_history import _data_types
-    waits = _engine_rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (wait_id,))
-    _require(len(waits) == 1 and waits[0]['source_task_id'] == source, 'initiator_wait_set_conflict')
-    selected = []
-    for key in dict.fromkeys(run_ids):
-        rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,), columns=RUN_COLUMNS)
-        if not rows or rows[0]['source_task_id'] != source:
-            continue
-        run = rows[0]
-        members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (key,))
-        _require(len(members) == 1 and members[0]['wait_set_id'] == wait_id
-            and run['engine_version'] == 2 and run['org_slug'] == waits[0]['org_slug']
-            and run['source_principal'] == waits[0]['source_principal']
-            and (members[0]['source_task_id'], members[0]['source_result_id'], members[0]['start_operation_key']) ==
-                (source, run['source_result_id'], run['start_operation_key']), 'initiator_membership_conflict')
-        _data_types({'workflow_seq_runs': rows, 'workflow_seq_source_memberships': members}, budget)
-        _require(run['state'] in ('running', 'held', 'finished'), 'initiator_membership_conflict')
-        selected.append(run)
-    return selected
+    # D31: this bounded membership selection owns its original finite ledger,
+    # separate from the source session's delivered-page validation. Keep every
+    # row/schema/type check and the caller's absolute deadline; no cached proof.
+    from runtime.workflows.sequential_history import _sql_budget
+    budget = _ReadBudget(deadline=budget.deadline)
+    with _sql_budget(conn, budget):
+        from runtime.workflows.sequential_engine import _engine_rows
+        from runtime.workflows.sequential_task_history import _data_types
+        waits = _engine_rows(conn, 'workflow_seq_source_wait_sets', budget, 'id=?', (wait_id,))
+        _require(len(waits) == 1 and waits[0]['source_task_id'] == source, 'initiator_wait_set_conflict')
+        selected = []
+        for key in dict.fromkeys(run_ids):
+            rows = _engine_rows(conn, 'workflow_seq_runs', budget, 'id=?', (key,), columns=RUN_COLUMNS)
+            if not rows or rows[0]['source_task_id'] != source:
+                continue
+            run = rows[0]
+            members = _engine_rows(conn, 'workflow_seq_source_memberships', budget, 'run_id=?', (key,))
+            _require(len(members) == 1 and members[0]['wait_set_id'] == wait_id
+                and run['engine_version'] == 2 and run['org_slug'] == waits[0]['org_slug']
+                and run['source_principal'] == waits[0]['source_principal']
+                and (members[0]['source_task_id'], members[0]['source_result_id'], members[0]['start_operation_key']) ==
+                    (source, run['source_result_id'], run['start_operation_key']), 'initiator_membership_conflict')
+            _data_types({'workflow_seq_runs': rows, 'workflow_seq_source_memberships': members}, budget)
+            _require(run['state'] in ('running', 'held', 'finished'), 'initiator_membership_conflict')
+            selected.append(run)
+        return selected
+
+
+def has_unfinished(conn: sqlite3.Connection, source: str, budget: _ReadBudget) -> bool:
+    """Independent indexed fact, never inferred from a displayed header page."""
+    budget.step()
+    row = conn.execute("SELECT EXISTS(SELECT 1 FROM workflow_seq_runs "
+        "INDEXED BY workflow_seq_unfinished_source WHERE source_task_id=? "
+        "AND state IN ('running','held'))", (source,)).fetchone()
+    budget.reserve(64)
+    return bool(row[0])
+
+
+def unfinished_keys(conn: sqlite3.Connection, source: str, budget: _ReadBudget, *,
+                    after: int = 0) -> tuple[tuple[str, ...], int | None]:
+    """Page before membership authentication, on the source index's rowid tail.
+
+    Rowid is the immutable insertion order, not run-id order. The existing
+    source partial index carries rowid, so no source-wide sort precedes LIMIT.
+    The 33rd key is only a lookahead; every displayed member is authenticated.
+    """
+    keys = []
+    for row in conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
+            "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END "
+            "FROM workflow_seq_runs INDEXED BY workflow_seq_unfinished_source "
+            "WHERE source_task_id=? AND state IN ('running','held') AND rowid>? "
+            "ORDER BY rowid LIMIT 33", (source, after)):
+        budget.candidate()
+        _require(type(row[0]) is int and row[0] > 0 and type(row[1]) is str
+            and '\x00' not in row[1], 'initiator_membership_conflict')
+        budget.reserve(512 + 4 * len(row[1].encode('utf8')))
+        keys.append(tuple(row))
+    ids = tuple(key for _, key in keys[:32])
+    return ids, keys[31][0] if len(keys) > 32 else None
+
+
+def unfinished_page(conn: sqlite3.Connection, source: str, wait_id: str,
+                    budget: _ReadBudget, *, after: int = 0) -> tuple[list[dict], int | None]:
+    """Authenticate one existing unfinished-key page for source delivery."""
+    ids, continuation = unfinished_keys(conn, source, budget, after=after)
+    selected = member_runs(conn, source, wait_id, ids, budget)
+    _require(ids == tuple(run['id'] for run in selected), 'initiator_membership_conflict')
+    return selected, continuation
 
 
 def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
-                 wait_id: str, budget: _ReadBudget, metadata: dict) -> tuple[list[dict], bool]:
+                 wait_id: str, budget: _ReadBudget, metadata: dict, *,
+                 after: int = 0) -> tuple[list[dict], bool, int | None]:
     """Fixed unfinished headers + page custody; run replay belongs to its writer."""
     from runtime.workflows.sequential_engine import _engine_rows
     from runtime.workflows.sequential_run_validation import _read_selected
@@ -85,13 +134,13 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
         'wait_set_id=? AND run_id IN (SELECT run_id FROM workflow_seq_source_memberships WHERE wait_set_id=? LIMIT 1)',
         (wait_id, wait_id))
     _require(bool(members), 'initiator_membership_missing')
-    unfinished = _engine_rows(conn, 'workflow_seq_runs', budget,
-        "source_task_id=? AND state IN ('running','held')", (source,), columns=RUN_COLUMNS)
+    unfinished, continuation = unfinished_page(conn, source, wait_id, budget, after=after)
     pending = _read_selected(conn, metadata, 'workflow_seq_pending', budget,
         'initiator_task_id=? AND notification_id IN (SELECT notification_id FROM workflow_seq_pending '
         'WHERE initiator_task_id=? ORDER BY notification_id LIMIT 32)', (source, source))
     ids = [run['id'] for run in unfinished]
     keys = [row['notification_id'] for row in pending]
+    delivered_ids = set()
     if session:
         deliveries = _engine_rows(conn, 'workflow_seq_inbox_deliveries', budget,
             'initiator_task_id=? AND session_id=?', (source, session))
@@ -111,8 +160,12 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
         _data_types({'workflow_seq_consumed_notifications': consumed}, budget)
         _foreign_keys(conn, 'workflow_seq_consumed_notifications', consumed, budget, schema_budget=budget)
         ids.append(inbox[0]['run_id'])
+        if session and any(row['notification_id'] == key for row in deliveries):
+            delivered_ids.add(inbox[0]['run_id'])
     selected = member_runs(conn, source, wait_id, tuple(ids), budget)
     _require(set(ids) == {run['id'] for run in selected}, 'initiator_membership_conflict')
+    shown = {run['id'] for run in unfinished} | delivered_ids
+    selected = [run for run in selected if run['id'] in shown]
     # Preserve native membership insertion order, including equal timestamps.
     from runtime.workflows.coding_authority_history import _bounded_rows
     order = {}
@@ -122,4 +175,4 @@ def pending_runs(conn: sqlite3.Connection, source: str, session: str | None,
         _require(len(row) == 1, 'initiator_membership_conflict')
         order[run['id']] = row[0][0]
     selected.sort(key=lambda run: order[run['id']])
-    return selected, bool(pending)
+    return selected, bool(pending), continuation

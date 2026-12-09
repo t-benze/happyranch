@@ -39,9 +39,33 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                 layout = read_sequential_layout(conn)
                 if not layout.sequential or layout.schema_version != 2:
                     return
-                runs = _engine_rows(conn, 'workflow_seq_runs', budget,
-                    "source_task_id=? AND state IN ('running','held') AND engine_version=2 "
-                    "AND state='running' AND progress='cancelling'", (source_task_id,), columns=('id',))
+                from runtime.workflows.sequential_run_read_set import use_run_read_set
+                if use_run_read_set(conn, layout.pending, budget):
+                    # The partial source index carries rowid. Page candidates
+                    # before filtering cancelling; advance even past Held work.
+                    cursors = getattr(org.db, '_cancellation_tail_cursors', None)
+                    if cursors is None:
+                        cursors = org.db._cancellation_tail_cursors = {}
+                    keys = []
+                    for position, key in conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
+                            "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END FROM workflow_seq_runs "
+                            "INDEXED BY workflow_seq_unfinished_source WHERE source_task_id=? "
+                            "AND state IN ('running','held') AND rowid>? ORDER BY rowid LIMIT 33",
+                            (source_task_id, cursors.get(source_task_id, 0))):
+                        budget.candidate()
+                        _require(type(position) is int and position > 0 and type(key) is str and bool(key)
+                            and '\x00' not in key, 'cancellation_discovery_invalid')
+                        budget.reserve(512 + 4 * len(key.encode('utf8')))
+                        keys.append((position, key))
+                    if len(keys) > 32:
+                        cursors[source_task_id] = keys[31][0]
+                    else:
+                        cursors.pop(source_task_id, None)  # wrap, no lifetime source cache
+                    runs = [dict(id=key) for _, key in keys[:32]]
+                else:
+                    runs = _engine_rows(conn, 'workflow_seq_runs', budget,
+                        "source_task_id=? AND state IN ('running','held') AND engine_version=2 "
+                        "AND state='running' AND progress='cancelling'", (source_task_id,), columns=('id',))
         for observed in runs:
             capture = (capture_admission(org.workflow_authority) if settlement else
                 org.workflow_authority.capture_admission())

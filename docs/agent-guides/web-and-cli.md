@@ -6226,6 +6226,21 @@ original Pause/receipt uncertainty/cancellation and historical families remain.
 
 ## S7a generic read API (UI adoption belongs to S7b)
 
+D34 lists return 32 runs plus nullable `next_cursor`; clients needing all runs
+must follow `?cursor=...` until null. Old @2 clients get page1 only
+(parse-compatible, not complete-list compatible). Cursors are opaque scoped
+selectors, never access authority; malformed/foreign cursors refuse 422.
+Every page is a new snapshot, ordered by ascending run ID, without OFFSET/total.
+Runs and the task banner show the current page with **Next 32 runs** and
+**Refresh from first page** (en/zh-CN); navigation discards prior page content,
+org/task changes reset to page1, and late/denied reads keep shared access fences.
+A transport refresh failure may retain only this page with the existing stale
+notice. Setup/Coding flows and settings receipt exact-key checks are unchanged.
+There is no packaged CLI listing @2 runs; existing Start@2 compose remains strict
+and unchanged. HTTP clients explicitly follow the list cursor. No route or
+route-classification change is needed; task-linked reads retain their existing
+Founder audience (D35 session3 must assess its existing source-session access).
+
 Three additive existing-Founder-bearer GETs under `/api/v1/orgs/{slug}` expose
 `/workflows/sequential/views/v2/runs`, its `/{run_id}` detail, and
 `/tasks/{task_id}/sequential-workflows`. The plural response preserves every
@@ -6322,6 +6337,15 @@ reviewer vs legacy reviewer list) and the bilingual copy are specified in the
 U8b (below) adds Setup/Save custody and the Settings → Coding pointer (removed by THR-336).
 
 ## U8b Workflows Setup and Settings → Coding redirect (TASK-15605)
+
+PR3 D36: `views/v2/definitions` lists installed release catalog identities Coding
+v2/v3 and Draft v1, separately from current settings, with no paging or new response
+fields. Synthetic registered definitions are excluded. Historical `/definitions`
+retains Coding ABI@1 content. PR4 owns the browser workflow selector. Setup's closed
+settings/receipt shapes, pins, limits and exact 404 `sequential_settings_not_found`
+remain unchanged. On eligible pending-layout orgs, GET validates only the shown
+catalog/definition or current setting/receipt; Save/recovery validates original
+pins plus current generation. Compatibility retains complete validation.
 
 Current THR-336 msg472 precedence: Coding Setup has Allow/Disable only, with no
 role editor, agent-list fetch, Save/Discard or Save prerequisite. Each launch
@@ -6935,3 +6959,15 @@ or broken drawer; obsolete org/scope parameters are discarded. Health keeps
 its selected history window. Bilingual/accessibility, source identity and
 investigation-link requirements still apply to every link that remains
 (Product Lead THR-408 seq62).
+
+D35 adds the read-only `happyranch workflows sequential source-runs --org ORG
+--session-id SID [--cursor CURSOR] --json` beside start-compose. Its closed
+`workflow-sequential-source-runs@2` response contains source identity, independent
+`has_unfinished`, up to 32 unfinished-run headers and nullable `next_cursor`.
+Each continuation revalidates exactly start-context/v2's current own ordinary
+executable team-manager SID/CLI audience, native ancestry/Pause, binding lease
+and current authority. It accepts no bearer/browser/recovery/foreign audience
+and writes nothing. The CLI performs one bounded GET without Founder
+credentials and strictly parses the separate response. StartContextV2 and the
+composer parser are untouched. Cursors bind org/source/version/kind; an empty
+page with `has_unfinished=true` never authorizes done.

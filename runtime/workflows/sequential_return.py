@@ -1,7 +1,7 @@
 """Committed sequential caller returns and guarded ordinary terminal thread tails.
 
 Selected returns replay their full run/source closure before bounded indexed
-selection in the same snapshot. All-run rediscovery keeps complete validation.
+selection in the same snapshot. Retained rediscovery keeps complete validation; positively eligible @2 has no retained returns.
 Replaying an immutable outbox never acknowledges/deletes it, and queue
 publication is not a durable caller execution acknowledgement.
 """
@@ -63,6 +63,12 @@ def returned_run_ids(dispatcher: Any) -> tuple[str, ...]:
     with dispatcher.org.db.coherent_read_view() as conn:
         if not sequential_storage_present(conn, budget=_ReadBudget()):
             return ()
+        from runtime.workflows.sequential_source_history import session_mode
+        budget = _ReadBudget()
+        with _sql_budget(conn, budget):
+            _, narrow = session_mode(conn, budget)
+        if narrow:
+            return ()  # Positive exact-layout/no-retained proof: @2 wakes use inbox.
         history = read_sequential_history(conn, expected_org_slug=dispatcher.org.slug)
         budget = _ReadBudget()
         with _sql_budget(conn, budget):

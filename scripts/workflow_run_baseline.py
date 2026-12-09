@@ -424,8 +424,8 @@ def _cap(ns: dict[str, Any]) -> None:
             result = _measure('unfinished_runs', count, 'start_cap',
                               lambda: _batch(ns, f, 'cap-%04d' % count))
             after = f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0]
-            if count < 4:
-                assert result['status'] == 'returned' and after == before + 1, result
+            if count < 4 or not ns['pr2_classic']:
+                assert result['status'] == 'returned' and after == before + 1, ('D33 cap removal', result)
                 ns['s5release'](f)
                 ns['s5hold'](f)
                 from runtime.workflows.sequential_settlement import _page

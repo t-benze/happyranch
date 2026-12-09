@@ -51,7 +51,10 @@ and non-frozen; this move grants no PR action or merge authority.
 Org load no longer calls the old Coding v1 built-in registration writer, and
 that writer is removed. Current sequential catalog registration keeps its
 existing native census instance, reservations, target/delta checks and
-selected definition/settings-chain replay with no run roots. The v1 resource capability reader retires with its final old library consumers.
+selected definition/current-setting/own-receipt validation with no run roots on
+the eligible pending layout (PR3 D36/D38). Compatibility retains selected full
+settings-chain replay. The native-writer audit census remains unchanged. The v1
+resource capability reader retires with its final old library consumers.
 The current native census instance remains available to sequential registration.
 Dormant stored seed rows are untouched. The retained inventory uses `None` for its three retired-model annotations;
 runtime values, frozen shape, field order and certificate custody stay unchanged.
@@ -413,7 +416,9 @@ run corruption no longer vetoes these writes; latest CAS, eligibility/independen
 admitted pins and authority/transaction/budget rules remain. Exclusively fresh
 org creation proves exact structure and bounded empty owned data with original
 native/version/cutover seeds and FK/physical checks. Existing storage owners and
-global load/install/bootstrap/Founder cutover remain COMPLETE. See the
+global install/bootstrap and public Founder cutover remain COMPLETE. Complete
+compatibility loads retain that contract; D38 eligible startup instead uses the
+[distinct light-attachment certificate](reusable-workflows.md#pr3-d38-light-attachment). See the
 [group-6 reader contract](../../specs/2026-11-09-sequential-history-reader-d2.md#settings-builtin-registration-and-fresh-creation--thr-404-group-6).
 
 Normal `OrgState.load` installs the unchanged four coding tables beside each
@@ -429,8 +434,8 @@ and the fresh-only callback retain complete target validation. Founder
 THR308seq348/353/354 permits explicit source reads later in the SAME unpublished
 `OrgState.load` to reuse a complete result only with unchanged coherent SQLite
 bookends: local `total_changes`, main AND TEMP schema cookies, `data_version`,
-connection/database and configuration identity. Every load's first validation
-is complete for parts 2–7, including the full `foreign_key_check`.
+connection/database and configuration identity. Every complete compatibility
+load's first validation is complete for parts 2–7, including the full `foreign_key_check`.
 Known settings seed/backfill, Pause journal UPDATEs and naming reservation audit
 writes invalidate reuse. Unknown, failed or changed metadata forces a full read.
 Autocommit reuse brackets a pinned read snapshot with outside observations;

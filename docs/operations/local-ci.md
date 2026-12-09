@@ -1,5 +1,163 @@
 # Local CI
 
+D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
+`--s7a=start_preflight` (eight independent prospective meters and exact replay),
+`--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`
+selectors (eligible widths1..8, every member cancelled independently), and
+`--start2=prompt`. Run with the supported prefix
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`.
+`--pr2-classic` retains compatibility negatives in the same keepers. All original
+per-run/payload/native-journal bounds and constants remain; these are focused
+selectors, not an added per-PR suite. `--s7a=write_headroom` checks four actual
+admitted OWN meters; `--pr2-baseline=cap` keeps the classic fourth-run refusal
+and now continues eligible admission; `--pr2-run=acceptance-unfinished` asserts
+flat TOTAL cost (all nested meters) at1/2/3/8 unfinished.
+`--pr2-layout=plans` retains headroom index/cursor proof and forbids eligible H
+acquisition. `--s6b=history_limits` retains every raw compatibility/sticky-ledger
+check and adds real eligible OWN application. With no supplied history fixture,
+that focused selector backs up its private admission fixture; caller-supplied
+`WORKFLOW_HISTORY_DAMAGE` files are still used unchanged.
+D33 also adds `--pr3=no-count`: the existing distinct-pin keeper is reused
+at width8 for one batch and successive admissions, each member independently
+cancelled. It also admits200 real unfinished runs in25 original eight-member
+batches, measures a new Start with that background (201 total), restores the
+200-run snapshot, admits a real queue candidate, and measures source-root
+cascade cancellation of401 native tasks. `--pr3=no-count-200` selects only that
+case for a focused owner regression proof. `NO_COUNT_200_SUBTREE` reports all
+nested charged meters and the completed selection, if any. A genuine finite
+whole-call refusal must carry its typed bound and leave database bytes unchanged;
+`NO_COUNT_200_BOUND` reports its dimension/request/remaining credit. Such a result
+proves atomic refusal, not successful200-run cancellation or live restart.
+No product cap or allowance is patched to seed the population.
+`--s6b=targeted_size600` / `targeted_size5000` retain their cost oracles
+with four genuinely admitted runs on eligible layouts (classic fixtures retained).
+`--s7a=source_outer_capacity` admits four real eligible runs without a reserve
+patch, then exhausts the actual remaining validation meter AFTER original proofs;
+its typed refusal preserves those proofs and every business/native/queue row.
+`--draft-review=C34` retains complete-reader before/Finished-zero observations
+and additionally forbids eligible close mutation from selecting org H.
+
+## PR3 logical audit (TASK-20800, D37 staged)
+
+TASK-20809 adds `--pr3=audit_partition`, `--pr3=audit_partition_notification`, `--pr3=audit_partition_rescan`, `--pr3=audit_partition_sink`, and
+`--pr3=audit_retry_bound` to the same aggregate. They exercise real oversized
+WITHOUT ROWID keys followed by healthy keys, disjoint interval custody across
+actual checkpoint restart, late arrivals behind completed cursors while bad ranges
+remain, finding-sink interruption, and a 1001-entry retry
+population near the existing 1MiB ceiling. A non-fitting split preserves the
+exact old checkpoint and reports incomplete metadata exhaustion. No allowance
+is raised. The audit remains report-only and never issues a clean certificate.
+
+TASK-20808 adds `audit_ownership`, `audit_ownership_resume`, `audit_foreign`,
+and `audit_compatibility`. Individual `audit_ownership_` cases are `mark_missing`,
+`native_missing`, `org`, `owner`, `parent`, `principal`, `sid`, `hidden_binding`.
+They cover global native/owner references both ways (including a missing owner
+at the minimum signed rowid), hidden foreign bindings/orphans, healthy paged
+restart equality, and durable not-audited compatibility counts/keys/causes for
+engine1, retained owners, positive retained operations and old layout. These
+report-only inventories leave all complete readers and runtime eligibility alone.
+The `audit_compatibility_` prefix also selects `engine1`, `retained_owner`,
+`workflow_coding_mappings`, or `old_layout` separately.
+
+The same task adds `audit_sources`, `audit_deliveries`, `audit_sources_resume`,
+and `audit_sources_singleton` (the original explicit legacy/unmounted boundary).
+Individual `audit_sources_` cases: `member_missing`, `member_orphan`, `wait_empty`,
+`wait_missing`, `wait_principal`, `batch_missing`, `batch_extra`, `native_decision`.
+Individual `audit_deliveries_` cases: `wake`, `orphan`, `membership`, `principal`.
+Real two-command native batches exercise exact membership/run closure both ways;
+two sources and six delivered SID pages without receipts exercise multi-page
+checkpoint/scratch equality and unchanged workflow rows. The existing changed-CAS
+and retry/cadence cases remain in the focused audit aggregate.
+
+Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=audit`.
+Short selectors: `audit_pending`, `audit_rows`, `audit_cas`, `audit_checkpoint`,
+`audit_retry`, `audit_read_only`, `audit_unavailable`, `audit_cadence` in the same `--pr3=` namespace.
+TASK-20803 adds `audit_semantic`, `audit_semantic_resume`, `audit_auxiliary`.
+The semantic table can select `audit_semantic_` plus `projection`, `transition`,
+`hold`, `control`, `assignment`, `counter`, or `output`. The auxiliary table can
+select `audit_auxiliary_` plus `wake_missing`, `wake_extra`,
+`visit_notification_missing`, `visit_notification_extra`, `output_native`, or
+`control_receipt`. These are focused cases of the same aggregate, not new venues.
+These use the existing private real SQLite fixture, genuine admitted/finished
+runs, receipt delivery/consumption, report files and the existing audit writer.
+They cover missing/extra pending, event/visit digest damage, oversized events,
+changed CAS incomplete, atomic write interruption, persisted sequence resume,
+one retry before durable finding/skip, later healthy range progress, no healthy
+cycle workflow-row/DB-byte writes, bounded daily cadence and actual supervised
+helper dispatch. `--daily-integrity` owns the physical monitor's direct caller
+regression. No live org/provider/service, full schema suite or Product E2E runs.
+The unavailable case uses a genuine oversized WITHOUT ROWID key: its ordinary
+cursor stays intact while recorded retry intervals subdivide and healthy domains continue. Restart
+loads actual persisted sequence marks; retry failures rotate across domains.
+Semantic replay recomputes transitions/controls with the existing reducers,
+authenticates holds and native closure, then checks the complete captured
+projection only on the final page. Healthy histories with revisions, findings
+and replacement controls replay identically at page widths16/1/2 across actual
+checkpoint saves/loads. Dependency changes without a new CAS are also incomplete.
+The same restart case covers queued, Held, pristine cancellation, launched
+cancellation, cancellation finish and native-origin cancellation, and restarts
+a 4a chain-only checkpoint without inheriting semantic coverage.
+Wake/event equality and visit/outbox completeness are checked in both directions,
+with output/native/recipient, assignment, counter and control-receipt damage.
+TASK-20804 adds `audit_receipts` and `audit_receipts_resume`; individual
+`audit_receipts_` cases are `missing`, `extra`, `outside_page`, `substitution`,
+`identity`, `native`, `page`,
+and `orphan`. These check exact native decisions, original receipt/page identity,
+complete consumed sets both ways, healthy multi-page restart equivalence and
+additive checkpoint initialization with zero inherited coverage.
+The `audit_settings`/`audit_settings_resume` groups add four healthy historical
+generations, exact operations both ways and restart equivalence; individual
+`audit_settings_` cases: `gap`, `operation_missing`, `operation_orphan`, `request`,
+`receipt`, `definition`, `org`. Rehashed historical receipts/requests still fail.
+The named audit predicates now have observations; finite page/dependency/storage
+exhaustion still reports incomplete, never a complete audit certificate.
+
+D61 extends `--pr3=audit_retry` with two genuine eight-run Start@2 batches.
+The healthy 16-run page reaches the unchanged work meter while authenticating
+original native callbacks. Causal read exhaustion, including a SQLite progress
+interrupt, reports `incomplete_page_exhausted`, never `logical_page_invalid`.
+The same case executes real SQL through both row and event-page progress hooks
+until the existing SQL allowance refuses, without changing either meter.
+The existing unrecorded retry retains the exact captured range and unchanged
+cursor with zero run coverage and no integrity audit row; workflow rows stay unchanged.
+Genuine digest/projection/relation failures still report `logical_page_invalid`.
+The once-in-cycle retry, durable report before cursor movement, and retry ring
+ordering are unchanged; no read allowance or worker page budget is raised.
+
+## PR3 focused Setup/settings/registration (TASK-20788)
+
+Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`
+with one focused selector at a time:
+
+- `--s7a=setup_cost`: measured total GET bytes/work/rows/SQL as generations,
+  unrelated finished/unfinished runs and ordinary history grow.
+- `--s7a=setup_history_cost` and `--s7a=settings_history_cost` cover finished
+  runs (0/1/3), unrelated unfinished runs (0/1/3) and ordinary history (0/50/500).
+- `--s7a=settings_cost`: the same total counters for Save, admission, exact replay
+  and original-operation recovery, with 10/30/60 generations and fixed-width
+  owned generation inputs. `setup_cost` uses the same generation sizes.
+- `--s7a=settings_old_generation`: untouched bad old generation remains outside
+  current/replay/Save; an act touching its own bad pin refuses.
+- `--s7a=settings_compatibility`: old layout, engine-1 and retained operational
+  rows select original complete readers and preserve refusals.
+- `--s7a=pending_startup`: genuine private `OrgState.load` registers a pending
+  release definition and preserves saved settings/receipts, with no workflow runs.
+- `--s7a=pending_registration`: real pending catalog registration with growing
+  settings generations; native-writer census separately measured and retained.
+
+Direct keepers: `--s7a=settings_scope`, `settings_corruption`, `builtin_scope`,
+`write_settings_chain`; `--setup-admission=replay`, `race`, `pins`;
+`--draft-review=C25`. `--pr2-classic --s7a=settings_corruption` retains old-layout
+full-chain damage refusal. Cost counters include actual meter SQL progress in
+1,000-step ticks. The existing acceptance venue isolation disables prepared-
+statement caching so every measured counter, including SQL, must be exactly
+flat for fixed-width owned input. Native census costs are
+reported separately and are not claimed flat. These selectors are manual-only,
+not new CI triggers. Per Founder msg598/msg605, building this stack runs changed
+area/direct-caller selectors plus both hosted lints, without accumulated suites,
+full schema/100k evidence jobs or per-PR QA. The cap stays until session 6.
+
+
 THR-336 cleanup B removes the legacy Coding setup/preflight and manual v1
 reader campaign. Current schema-load selections, source-boundary checks and
 standalone sequential helpers remain supported. The campaign's old manifest,
@@ -184,12 +342,12 @@ or a claim of flat cost. They reuse the private schema fixture and synthetic
 native closure inputs; no provider or host launch is involved.
 
 The same venue supports `--pr2-run=acceptance-unfinished`: all six operations
-at1/2/3 unfinished org runs, with independent sources. It forwards every original
+at1/2/3/8 eligible unfinished org runs (classic1/2/3), with independent sources. It forwards every original
 cancellation-headroom acquisition and reservation, reporting those costs and
 the remaining counters separately. Fresh SQLite connections disable prepared
 statement caching, as in the paired compatibility measurement, so seed cache
-warmth cannot masquerade as SQL growth. Only the original org-wide reservation
-and its inputs grow. `--pr2-run=acceptance-ordinary` varies unrelated ordinary
+warmth cannot masquerade as SQL growth. Eligible TOTAL counters remain flat
+with zero org-H acquisitions; compatibility retains its H-growth oracle. `--pr2-run=acceptance-ordinary` varies unrelated ordinary
 tasks, results and audits independently at0/50/500 using the same six-operation
 flat-cost keeper.
 
@@ -794,7 +952,14 @@ bytes at 1 and 8 visits, 1 and 3 admitted runs, and 1 and 256 genuine journal
 entries. Separate cases isolate sibling count and journal occupancy. Its
 reachable-history comparison uses 1 and 22 visits with ordinary result IDs of
 equal decimal width; real closed failures and later source callbacks create
-every retry. Unrelated ordinary result writers establish that fixed width,
+every retry. D43 extends that same keeper to 200 genuinely admitted same-source
+runs through original native source sessions and the existing real batch writer,
+with synthetic result payloads and batches of at most eight.
+It isolates 1/200 siblings, empty/full (1/256-entry) journal and 1/22 visits with
+fixed-width result IDs, asserting identical terminal/outer statement counts,
+expanded SQL bytes and stored proof bytes. Before pending-proof reservation,
+the recorded genuine next-visit refusal was at 25 (`history_allowance_exhausted`);
+the current boundary is below. Unrelated ordinary result writers establish that fixed width,
 without creating workflow history or proofs or changing any product limit.
 For this fixture, 22 is the largest history admitted by the real retry writer.
 Retry 22 proposes visit 23 and refuses with `history_allowance_exhausted`:
@@ -5607,12 +5772,14 @@ counts; read requests also reject traced DML/DDL/COMMIT. Eight-member compositio
 uses explicit partitions, including 131072 request bytes; exact262144/+1 CLI
 response bytes,32/33 notification IDs and deadline/row/work/byte/SQL exhaustion uses test-side bounded controls on existing ledgers. Catalog reuse is
 private reviewed-resource isolation, not Draft→Review registration or AC1 proof.
-The 1–8 bound is syntax/composition only. Concurrent capacity is bounded by
-existing cancellation reservations (currently three unfinished runs); a larger
-batch refuses atomically with the existing finite cause. `capacity` derives the
-fitting cardinality and observes fresh four/eight-member zero-write refusals.
-`admission` observes 2+2 refusal, 2+1 success and new capacity after a member
-finishes. Public recovery cases drive genuine result/receipt/native writers and
+The 1–8 bound is syntax/composition only. Compatibility retains summed
+cancellation reservations; `capacity` keeps its four/eight-member zero-write
+refusals there. Eligible `capacity` now admits atomic batches of four and eight
+under independent OWN reserves, with unchanged genuine finite bounds.
+`admission` keeps the downstream three-member fixture and observes genuine
+pre-result call-budget exhaustion with zero writes on eligible layouts; classic
+retains its 2+2 count refusal. Eligible 2+2 success is owned by `capacity`.
+`related_sources` admits both independent callbacks; classic retains one winner. Public recovery cases drive genuine result/receipt/native writers and
 synthetic positive native closure through source done; they prove no provider
 containment, live deployment or genuine pilot.
 Retired Python units and Web Vitest NOT RUN; general integration SKIPPED under
@@ -5853,9 +6020,9 @@ THR-404 group 2 extends the same table with `--s7a=start_admission`,
 real direct @1/@2 admission/replay and the real continuation preflight method:
 persisted graph, different-source corruption isolation, affected earlier
 hash/pin refusal with allocation rollback, original key/body/INTEGER
-result/principal/SID and one-run-per-source refusals, and three unfinished runs
-including hypothetical batch members versus four-run capacity refusal, including
-an unfinished member on a different source. The
+result/principal/SID and one-run-per-source refusals. D33 keeps classic
+three/four-run capacity refusal and checks eight independent prospective members
+on eligible layouts, excluding unfinished members on other sources. The
 existing `task_unrelated` case now expects scoped admission success while
 the complete default/full views still refuse the same damage (group 4 adds cancel
 success). Original S5
@@ -5888,7 +6055,8 @@ THR-404 Group A adds `--s7a=source_outer_positive`, `source_outer_negative`,
 `--s7a=` prefix), on Python3.12/3.14. They drive the original @2 source outer
 writer, persisted proof polarity/identity and first-visit queue eligibility;
 same-source earlier-SID/batch/receipt refusal, unrelated-run isolation,
-all-unfinished H exhaustion, byte-exact replay and post-proof validation rollback
+compatibility all-unfinished H exhaustion, eligible actual remaining-call exhaustion,
+byte-exact replay and post-proof validation rollback
 before publication. Refusal keeps exactly the original result's source-outer rows
 (original bytes, digest, key, identity and polarity); every prior row, every other
 snapshot table and the queue remain unchanged. The injected later-validation
@@ -6045,6 +6213,22 @@ for locks, then four seconds per independent fence), `targeted_status` (a
 competing status change between read and stamp), `targeted_atomic` (last fence
 exhaustion and owner attachment failure), `targeted_size600`,
 `targeted_size5000` and `targeted_damage`. Use the `--s6b=` prefix and Python3.14.
+`targeted_discovery_parity`, `targeted_discovery_mislinked` and
+`targeted_discovery_cost` reuse this same S6b venue for unfinished-only source
+expansion (D41). Literal point/cascade/source-fence/member selections and
+exclusions remain unchanged. A displaced unfinished carrier retains its native
+conflict and byte-identical refusal; a displaced finished carrier is excluded and
+public cancellation succeeds (the sole D41 refusal change). Real writers seed
+0/4/12 finished and 1/2 unfinished same-source runs. Point/member/single-run
+SQL/rows/bytes/work are compared exactly across all six matrix cells, and source
+expansion run/membership rows must remain constant as finished history grows.
+`targeted_discovery_cost_one` and `targeted_discovery_cost_two` run the same
+cases separately at each fixed unfinished count for bounded diagnosis; the
+combined selector also requires equality between those counts. Each original
+source invocation is released through its real fixture owner, and finished inbox
+notifications are consumed, so source-proof presence and pending work stay fixed. Total source-root cascade/fence cost grows
+with the selected native subtree. Original-batch callback validation and the
+source-page caller's existing authentication remain intact.
 The size cases seed finished ordinary siblings through the native writer,
 exercise point stop, cascade and genuine Start@2, and compare task-walk bytes,
 rows, traversal and SQL steps with the same selected subtree and no siblings.
@@ -6481,7 +6665,8 @@ with WORKFLOW_SCHEMA_PYTHON=3.14. The layout case takes PR2_OLD_READER_ROOT
 pointing at an unchanged main archive to compare classic charging. It proves
 missing/wrong/extra layout refusal and genuine finite reference exhaustion.
 The small-meter cases change only test-side fresh allowance capacity, leaving
-caller meters, native constants and the org-wide reservation unchanged.
+caller meters and native constants unchanged; D33 changes eligible application
+to per-addressed reservation, with compatibility summed H retained.
 Boundary, native exhaustion and maximum callback/identity room cases use real
 product constants. Full schema, retired units and Product E2E are excluded.
 
@@ -6557,6 +6742,108 @@ and deadline refusals, plus unchanged nominal 0–4-run cancellation reservation
 `--s6b=history_ledger` is the short sticky-exhaustion/settlement selector.
 These are supplemental reader observations; they do not establish baseline
 cause parity for every damaged case or full runtime admission/cancel acceptance.
+
+## PR3 D38 light startup
+
+Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh`
+with `--pr3=startup_light`, `startup_corruption`, `startup_registration`,
+`startup_cost`, or `startup_compatibility_old_layout`,
+`startup_compatibility_engine1`, `startup_compatibility_retained_owner`,
+`startup_compatibility_unsupported`. These exercise real private cold loads,
+distinct schema/complete results, supported untouched owner damage (attach,
+act-local refusal and durable audit), pending registration, all four compatibility
+triggers and actual bytes/rows/work/SQL as finished/unfinished history grows.
+The unchanged complete-reader/freshness/corruption selectors remain supported;
+the actual eligible-load count assertions now require eight schema reads and
+zero full/FK reads (D38). Classic compatibility retains the nine complete seams.
+No cap/reservation change or new execution venue is introduced.
+`--pr3=audit_attach` checks one asynchronous bounded report-only handoff per
+real light load, duplicate suppression, daily-date independence and failure
+containment. It also observes exactly one INFO `workflow_logical_audit_attached`
+after the task is registered. This means successful report-only scheduling,
+not completed audit coverage. The lifespan shutdown keeper above observes
+`workflow_integrity_monitor_closed cleared=True` after the monitor's close
+returns, before database close. The existing copy harness separately measures
+these events around actual org loading and final daemon shutdown; see
+[protected-core evidence](../agent-guides/protected-core.md).
+Its direct callers retain `--pr3=audit_cadence`, `--daily-integrity`
+and startup-isolation post_load/main_restore. Audit predicates/checkpoint format
+are unchanged by this scheduling hook.
+
+## PR3 D34 focused list/detail views
+
+Use Python3.14 in the existing private schema/ASGI venue:
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=views`.
+For short focused runs select `--pr3=views_cursor`, `views_boundary`,
+`views_cost`, or `views_compatibility` individually. The boundary uses 33 real
+finished admissions, checks 32/33, cursor replay, fresh inserts and act-local damage.
+Cost observes all existing meters on nonempty org/task pages and detail as
+same-source finished/unfinished history grows; no EXPLAIN-only cost claim.
+Compatibility also runs with `--pr2-classic --pr3=views_compatibility`.
+Direct callers retain `--s7a=plural_links`, `task_scoped_data`, `task_empty`,
+`task_absent`, `task_corruption`, `task_unrelated`, `history_label`, `unavailable`.
+D38 renews only the reverse-ownership route assertion: an unrelated task's claim
+is audit/complete-reader work; the selected corrupt task and complete scoped
+reader still refuse. No test is retired or skipped by this change.
+
+Browser paging uses the existing ordinary-build runner, not retired Vitest:
+export the optional absolute `WORKFLOW_VIEW_BROWSER_FIXTURE` on `views_boundary`,
+and `WORKFLOW_SETUP_BROWSER_FIXTURE` on `--setup-admission=first_save`; combine
+the former under the latter's `paging` member. After `npm ci`,
+`npm run build:local -- --outDir ABS_DIST` in web, run
+`node scripts/w4a-browser-evidence.mjs --slice workflow-setup --workflow-fixture ABS_JSON --workflow-case W08-en-390 --dist ABS_DIST --out ABS_OUTPUT --head SHA`.
+Substitute `W08-en-1440`, `W08-zh-CN-390`, `W08-zh-CN-1440`; each covers both
+Runs and task-banner first/last/denied states, restart, reachable controls and
+late prior-org response rejection. API fixtures are synthetic; schema cases own
+authentication/persistence. No live daemon/org, new test venue, dependency or CI
+trigger. Founder msg598/msg605: changed-area selectors/direct callers and both
+hosted lints only; no accumulated/full-schema/100k/per-PR QA campaign.
+
+PR3 D35 continuation uses the existing private schema/ASGI venue:
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=source_continuation`.
+It covers current SID/CLI audience, unchanged Founder-only task list, no-write
+traces, empty-page unfinished truth, addressed membership damage and the actual
+packaged CLI transport's bounded strict response parsing. Existing
+`--pr2-run=source-pages` keeps its notification/delivery/consumption assertions
+and adds all delivered members plus the 32/33 background-header boundary. The
+33-header input changes only displayed projections of real finished rows in a
+private backed-up fixture; it does not claim 33 starts passed the retained cap.
+`--pr2-run=source-unfinished` measures actual ledgers for the independent indexed
+fact at 1/2/3 admitted live and 1/2/40 finished runs.
+
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=publication`
+checks32 Held/executing non-candidates before two real pending candidates,
+restart/wrap, one candidate refusal and a native task change before the original
+exact enqueue gate. The32 non-candidates are projection-only private fixtures,
+not34 admitted live runs. Actual publication-page ledger totals are measured
+with a nonempty fixed page as real same-source finished0/4/12 and additional
+unfinished0/1/2 runs grow before its cursor. Source prompts/facts retain their
+focused selectors; full-stack/100k evidence remains final QA. The formal model
+and pinned TLC recipe are in `docs/specs/formal/task-lifecycle/README.md`.
+
+D39's `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr3=cancellation_tail`
+uses32 projection-only non-candidates and two real admitted/fenced runs with
+original private closure proofs. It checks the32/33 page, positive @2 absence of
+retained returns, independent first finish, later digest-refusal rollback/proof
+custody and eventual retry. The existing retained selectors
+`--returned-storage=marker_read_unavailable`, `selected_scope`, `discovery_budget`
+keep their assertions. New `--returned-storage=two_return_isolation` builds two
+real validated retained returns with namespaced inputs in the existing fixture,
+keeps the first leaf refusal, observes both selected validations plus the native
+parent seam, and requires the later parent wake without workflow DML. No retired
+suite, new test venue, admission-cap patch or per-PR QA is introduced.
+
+D42 old-layout cancellation uses the existing private S6b venue:
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=targeted_old_layout`.
+It admits real source-wait-set runs on F storage without the pending suffix,
+checks point, member, source point and source-root cascade cancellation, and
+retains the finished-displaced-carrier refusal. Optional `WORKFLOW_CANCEL_BASE`
+points to an archived PR-base `sequential_cancel_selection.py` under task TMPDIR;
+the same fixture then compares canonical selection/refusal bytes with that
+production selector and the public refusal body. Export the archived file with
+`git show 992d5623:runtime/workflows/sequential_cancel_selection.py > "$TMPDIR/cancel_selection_base.py"`
+and set `WORKFLOW_CANCEL_BASE="$TMPDIR/cancel_selection_base.py"` for the selector.
+No migration or installed-org DDL is used.
 
 The focused `--start-context=unavailable_causes` keeper retains the real HTTP200
 `sequential_storage_unavailable` oracle. Its absent-storage fixture removes named

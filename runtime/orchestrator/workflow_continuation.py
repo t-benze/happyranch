@@ -296,14 +296,23 @@ class WorkflowContinuation:
             selected = read_write_history(conn, expected_org_slug=self.org.slug, deadline=budget.deadline,
                 source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions), settings_ids=frozenset(settings),
                 run_write=True)
-            headroom = read_cancellation_headroom(conn, expected_org_slug=self.org.slug,
-                metadata=selected.metadata, budget=budget)
-            runs, visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
+            if selected.run_owned:
+                runs, visits = [], []
+            else:
+                headroom = read_cancellation_headroom(conn, expected_org_slug=self.org.slug,
+                    metadata=selected.metadata, budget=budget)
+                runs, visits = headroom['workflow_seq_runs'], headroom['workflow_seq_visits']
             # Existing members above already use their stored task IDs, including
             # legacy forms. Project only fresh members with the same counters
             # admit_batch_uncommitted will allocate under this native writer.
             first_task_number = int(self.db.next_task_id()[5:])
             for index, (capture, command, compiled) in enumerate(members):
+                if selected.run_owned:
+                    # All original batch pins, one prospective OWN read/meter.
+                    selected = read_write_history(conn, expected_org_slug=self.org.slug, deadline=budget.deadline,
+                        source_ids=frozenset((task_id,)), definition_ids=frozenset(definitions),
+                        settings_ids=frozenset(settings), run_write=True)
+                    runs, visits = [], []
                 run_id = _identity('run', self.org.slug, task.assigned_agent, task_id, command.operation_key)
                 # Every fresh member starts with the definition's entry assignment.
                 resolved = json.loads(capture.snapshot_bytes)
@@ -314,7 +323,10 @@ class WorkflowContinuation:
                     carrier_task_id=f'TASK-{first_task_number + 2 * index:03d}', active_visit_id=visit_id))
                 visits.append(dict(id=visit_id, task_id=f'TASK-{first_task_number + 2 * index + 1:03d}',
                     principal=principal, session_id=None))
-            _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), budget)
+                if selected.run_owned:
+                    _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), selected.budget)
+            if not selected.run_owned:
+                _reserve_generic_cancellation(dict(workflow_seq_runs=runs, workflow_seq_visits=visits), budget)
 
     def callback_uncommitted(self, *, task_id: str, agent: str, session_id: str,
                              result_id: int) -> bool:
@@ -339,7 +351,7 @@ class WorkflowContinuation:
                 state = observe_dependencies(conn, self.db, task_id)
                 _require(state is not None, 'workflow_dependencies_unavailable')
                 if parsed.action == 'done':
-                    _require(not state['unfinished_runs'] and not state['ordinary_outstanding'],
+                    _require(not state['has_unfinished'] and not state['ordinary_outstanding'],
                              'workflow_done_outstanding')
                 else:
                     _require(not state['ordinary_join_outstanding'],
@@ -397,7 +409,7 @@ class WorkflowContinuation:
                 _require(set(parsed.run_ids) <= set(state['run_ids']), 'workflow_run_not_owned')
                 page = delivered_page(conn, task_id, agent, session_id)
                 consumed = value.get('consume_notifications', [item['notification_id'] for item in page['notifications']])
-                _require(consumed or state['unfinished_runs'] or state['ordinary_outstanding'],
+                _require(consumed or state['has_unfinished'] or state['ordinary_outstanding'],
                          'workflow_wait_without_dependency')
             elif parsed.action == 'workflow_control':
                 from runtime.workflows.sequential_control import apply_control_uncommitted
@@ -451,43 +463,62 @@ class WorkflowContinuation:
             if state is None:
                 return ''
             page = delivered_page(conn, task.id, task.assigned_agent, task.current_session_id)
-            budget = _ReadBudget()
-            with _sql_budget(conn, budget):
+            shared = _ReadBudget()
+            delivered = {item['run_id'] for item in page['notifications']}
+            with ExitStack() as legacy_scope:
+                if not state['source_paged']:
+                    legacy_scope.enter_context(_sql_budget(conn, shared))
                 for view in state['runs']:
-                    run = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (view['run_id'],))[0]
-                    definition = _rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
-                    compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
-                        source_digest=definition['source_digest'])
-                    history = {table: _rows(conn, 'workflow_seq_' + table, budget, 'run_id=?', (run['id'],))
-                        for table in ('visits', 'events', 'controls', 'node_counters')}
-                    counters = result_counters(run, compiled, history['visits'], history['events'],
-                        history['controls'], history['node_counters'])
-                    start = _parse(run['start_bytes'], parse_generic_start, budget)
-                    original = GenericLimits.model_validate_json(run['original_limits_bytes'])
-                    limits = generic_limits(compiled, original, start.lower_limits)
-                    held = next((event for event in history['events'] if event['id'] == run['held_event_id']), None)
-                    cause = None if held is None else json.loads(held['event_bytes']).get('cause')
-                    run = dict(run, hold_cause=cause)
-                    controls = {}
-                    for action in ('retry', 'rebrief', 'reassign', 'cancel'):
-                        command = dict(format='workflow-sequential-control@2', run_id=run['id'],
-                            operation_key='<stable-key>', expected_cas=run['cas'],
-                            expected_held_event_id=run['held_event_id'], action=action, reason='<reason>')
-                        if action == 'rebrief':
-                            command['supplement'] = '<same-goal supplement>'
-                        if action == 'reassign':
-                            command['target_agent_id'] = '<eligible permanent agent ID>'
-                        try:
-                            reduce_generic_control(compiled, SimpleNamespace(**command), run=run,
-                                counters=counters, limits=limits)
-                            controls[action] = dict(command=command, revalidate='current authority, assignment and positive closure required')
-                        except ValueError as exc:
-                            controls[action] = dict(refusal=str(exc))
-                    view.update(cause=cause, stopped_node_id=run['held_node_id'],
-                        counters=counters.model_dump(mode='json'), limits=_generic_limits_value(limits), controls=controls)
+                    if state['source_paged'] and view['run_id'] not in delivered:
+                        continue  # Background members are bounded headers only.
+                    budget = _ReadBudget(deadline=shared.deadline) if state['source_paged'] else shared
+                    with ExitStack() as selected:
+                        if state['source_paged']:
+                            selected.enter_context(_sql_budget(conn, budget))
+                        run = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (view['run_id'],))[0]
+                        definition = _rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
+                        compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
+                            source_digest=definition['source_digest'])
+                        history = {table: _rows(conn, 'workflow_seq_' + table, budget, 'run_id=?', (run['id'],))
+                            for table in ('visits', 'events', 'controls', 'node_counters')}
+                        counters = result_counters(run, compiled, history['visits'], history['events'],
+                            history['controls'], history['node_counters'])
+                        start = _parse(run['start_bytes'], parse_generic_start, budget)
+                        original = GenericLimits.model_validate_json(run['original_limits_bytes'])
+                        limits = generic_limits(compiled, original, start.lower_limits)
+                        held = next((event for event in history['events'] if event['id'] == run['held_event_id']), None)
+                        cause = None if held is None else json.loads(held['event_bytes']).get('cause')
+                        run = dict(run, hold_cause=cause)
+                        controls = {}
+                        for action in ('retry', 'rebrief', 'reassign', 'cancel'):
+                            command = dict(format='workflow-sequential-control@2', run_id=run['id'],
+                                operation_key='<stable-key>', expected_cas=run['cas'],
+                                expected_held_event_id=run['held_event_id'], action=action, reason='<reason>')
+                            if action == 'rebrief':
+                                command['supplement'] = '<same-goal supplement>'
+                            if action == 'reassign':
+                                command['target_agent_id'] = '<eligible permanent agent ID>'
+                            try:
+                                reduce_generic_control(compiled, SimpleNamespace(**command), run=run,
+                                    counters=counters, limits=limits)
+                                controls[action] = dict(command=command, revalidate='current authority, assignment and positive closure required')
+                            except ValueError as exc:
+                                controls[action] = dict(refusal=str(exc))
+                        view.update(cause=cause, stopped_node_id=run['held_node_id'],
+                            counters=counters.model_dump(mode='json'), limits=_generic_limits_value(limits), controls=controls)
+            continuation = None
+            if state['next_unfinished_after'] is not None:
+                from runtime.workflows.sequential_source_pages import source_cursor
+                cursor = source_cursor(self.org.slug, task.id, state['next_unfinished_after'])
+                continuation = dict(marker='more unfinished runs exist', cursor=cursor,
+                    command=f'happyranch workflows sequential source-runs --org {self.org.slug} '
+                        f'--session-id {task.current_session_id} --cursor {cursor} --json')
+            value = dict(page=page, unfinished_runs=state['unfinished_runs'],
+                runs=state['runs'], ordinary_outstanding=state['ordinary_outstanding'])
+            if state['source_paged']:
+                value.update(has_unfinished=state['has_unfinished'], continuation=continuation)
             return '\nWorkflow events (stored delivery for this session):\n' + json.dumps(
-                dict(page=page, unfinished_runs=state['unfinished_runs'],
-                     runs=state['runs'], ordinary_outstanding=state['ordinary_outstanding']), ensure_ascii=False, sort_keys=True)
+                value, ensure_ascii=False, sort_keys=True)
 
     def admitted_result(self, task: Any, result_id: int, report: Any) -> bool:
         """Authenticate completed workflow decisions against their receipt."""
@@ -518,23 +549,40 @@ class WorkflowContinuation:
                     'length(CAST(source_task_id AS BLOB))<=256 THEN source_task_id END '
                     'FROM workflow_seq_source_wait_sets WHERE source_task_id>? ORDER BY source_task_id LIMIT 33',
                     (getattr(self, '_source_cursor', ''),)).fetchall()
-                visits = conn.execute("SELECT CASE WHEN typeof(task_id)='text' AND "
-                    'length(CAST(task_id AS BLOB))<=256 THEN task_id END FROM workflow_seq_outbox '
-                    "WHERE kind='visit_queued' AND task_id>? AND task_id IN "
-                    "(SELECT id FROM tasks WHERE status='pending') ORDER BY task_id LIMIT 33",
-                    (getattr(self, '_visit_cursor', ''),)).fetchall()
-                _require(all(type(row[0]) is str and bool(row[0]) for row in [*ids, *visits]),
+                from runtime.workflows.sequential_source_history import session_mode
+                from runtime.workflows.sequential_publication import publication_page
+                _, narrow = session_mode(conn, budget)
+                if narrow:
+                    candidates, continuation = publication_page(conn, self.org.slug,
+                        getattr(self, '_publication_cursor', 0), budget)
+                    visits = [(key,) for key in candidates]
+                else:
+                    visits = conn.execute("SELECT CASE WHEN typeof(task_id)='text' AND "
+                        'length(CAST(task_id AS BLOB))<=256 THEN task_id END FROM workflow_seq_outbox '
+                        "WHERE kind='visit_queued' AND task_id>? AND task_id IN "
+                        "(SELECT id FROM tasks WHERE status='pending') ORDER BY task_id LIMIT 33",
+                        (getattr(self, '_visit_cursor', ''),)).fetchall()
+                _require(all(type(row[0]) is str and bool(row[0]) for row in ids)
+                    and all((type(row[0]) is int and row[0] > 0) if narrow else
+                        (type(row[0]) is str and bool(row[0])) for row in visits),
                     'publication_discovery_invalid')
                 budget.reserve(66 * 512)
         self._source_cursor = ids[31][0] if len(ids) > 32 else ''
-        self._visit_cursor = visits[31][0] if len(visits) > 32 else ''
+        if narrow:
+            self._publication_cursor = continuation
+        else:
+            self._visit_cursor = visits[31][0] if len(visits) > 32 else ''
         log = logging.getLogger('happyranch.workflows.sequential_settlement')
-        if len(ids) > 32 or len(visits) > 32:
+        if len(ids) > 32 or (bool(continuation) if narrow else len(visits) > 32):
             log.warning('observation_incomplete org=%s reason=publication_partial_page', self.org.slug)
         if selected is not None:
             for (task_id,) in visits[:32]:
                 try:
-                    self.org.workflow_sequential_dispatch.notify_queued(task_id, selected)
+                    if narrow:
+                        from runtime.workflows.sequential_publication import publish_candidate
+                        publish_candidate(self.org, task_id, selected)
+                    else:
+                        self.org.workflow_sequential_dispatch.notify_queued(task_id, selected)
                 except Exception as exc:
                     log.warning('publication_failed org=%s task=%s reason=%s', self.org.slug, task_id, type(exc).__name__)
         for (task_id,) in ids[:32]:

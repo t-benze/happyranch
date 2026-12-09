@@ -1,3 +1,4 @@
+import { runWorkflowViewCases } from './workflow-views-browser-cases.mjs';
 /** Unit (a) cases in the existing ordinary-build CDP/screenshot venue.
  * Synthetic HTTP responses are stimuli for the shipping parser/client/provider.
  * This fixture does not implement a send fence, CAS, authentication or SQLite.
@@ -64,6 +65,26 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       if (seed.refusal_task && leaf === 'tasks/TASK-terminal/cancel' && req.method === 'POST') {
         json(res, 409, { detail: { code: 'sequential_cancellation_reconciliation_required',
           cause: 'root_journal_exhausted', journal_bytes: 579 } }); return true;
+      }
+      if (seed.paging) {
+        const taskId = seed.paging.task.id;
+        if (leaf === `tasks/${taskId}`) {
+          json(res, 200, { task: { ...seed.paging.task, task_id: taskId }, results: [], audit_log: [],
+            revisit_chain: [], direct_revisits: [], predecessor_prior_status: null, active_chain: null,
+            superseded_by_task_id: null, work_status: null, escalation_reason: null }); return true;
+        }
+        const taskList = leaf === `tasks/${taskId}/sequential-workflows`;
+        if (leaf === 'workflows/sequential/views/v2/runs' || taskList) {
+          const cursor = new URL(req.url, 'http://private').searchParams.get('cursor');
+          const value = copy(cursor ? seed.paging.last : seed.paging.first);
+          value.org_slug = slug;
+          if (taskList) { value.format = 'workflow-sequential-task-runs@2'; value.task_id = taskId; }
+          const finish = () => json(res, 200, value);
+          if (readMode === 'hold') heldReads.push(finish);
+          else if (readMode === 'denied') fail(res, 403, 'synthetic_denied');
+          else finish();
+          return true;
+        }
       }
       if (!leaf.startsWith('workflows/sequential/')) return false;
       if (leaf.endsWith('/definitions')) {
@@ -202,6 +223,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     await capture(page, name, { scope: 'ordinary-dist/shipping-provider/synthetic-api', ...meta });
   }
 
+  if (selected.startsWith('W08')) await runWorkflowViewCases(h, { org, fixture: f, selected });
   if (want('A00.2')) {
     for (const definitions of ['mixed','reverse']) {
       beginCase(`A00.2-${definitions}`, 'latest Coding pin is selected without role editing or ABI fallback');
@@ -544,6 +566,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   check('no workflow Start/Draft registration request',ledger.filter(r => r.method !== 'GET' && /\/workflows\//.test(r.path) && !/\/settings(?:\/v2|\/admission)?$/.test(r.path)),[]);
   if (selected === 'W07') check('real cancel POST exercised', ledger.some(r => r.method === 'POST' && r.path.endsWith('/cancel')), true);
   else if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
+  else if (selected.startsWith('W08')) check('real org/task paged reads and no workflow mutations',ledger.some(r=>r.path.endsWith('/views/v2/runs')&&r.search.includes('cursor='))&&ledger.some(r=>r.path.endsWith('/sequential-workflows')&&r.search.includes('cursor='))&&!ledger.some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),true);
   else check('real setup GET and mutation paths exercised',ledger.some(r=>r.path.endsWith('/views/v2/definitions'))&&ledger.some(r=>r.method==='PUT'),true);
   endCase();
 }

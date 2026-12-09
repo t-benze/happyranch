@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import hashlib
+import base64
+import json
+import re
 import asyncio
 import sqlite3
 import time
@@ -344,7 +347,7 @@ def _run(conn: sqlite3.Connection, row: dict, capture: Any, budget: _ReadBudget
 
 
 def _project(conn: sqlite3.Connection, org: Any, kind: str, selected: str | None,
-             capture: Any, budget: _ReadBudget, history: Any) -> Closed:
+             capture: Any, budget: _ReadBudget, history: Any, setup_data: dict | None = None) -> Closed:
     setup = kind.startswith('setup-')
     if setup:
         kind = kind.removeprefix('setup-')
@@ -363,9 +366,18 @@ def _project(conn: sqlite3.Connection, org: Any, kind: str, selected: str | None
             return RunList(storage=history.status, runs=())
         raise ProjectionRefusal('sequential_storage_unavailable')
     if kind in ('definitions', 'definition'):
-        rows = _engine_rows(conn, 'workflow_seq_definitions', budget,
-            'identity=?' if kind == 'definitions' else 'id=?',
-            ('release/happyranch/coding' if kind == 'definitions' else selected,))
+        if setup and kind == 'definitions':
+            from runtime.workflows.sequential_release import MANIFEST, STAGED_GENERIC
+            catalog = {**MANIFEST, **STAGED_GENERIC}
+            rows = (setup_data['workflow_seq_definitions'] if setup_data is not None else
+                [row for identity, version in catalog for row in _engine_rows(conn,
+                    'workflow_seq_definitions', budget, 'identity=? AND version=?', (identity, version))])
+        elif setup_data is not None:
+            rows = [row for row in setup_data['workflow_seq_definitions'] if row['id'] == selected]
+        else:
+            rows = _engine_rows(conn, 'workflow_seq_definitions', budget,
+                'identity=?' if kind == 'definitions' else 'id=?',
+                ('release/happyranch/coding' if kind == 'definitions' else selected,))
         views = []
         for row in rows:
             if row['compiler_pin'] == 'workflow-sequential-compiler@1':
@@ -376,14 +388,18 @@ def _project(conn: sqlite3.Connection, org: Any, kind: str, selected: str | None
                                   source_digest=row['source_digest'])
                 views.append(GenericDefinitionView(id=row['id'], pin=compiled.pin,
                     definition_json=row['definition_bytes'].decode('utf8')))
+        if setup and kind == 'definitions':
+            if any(view.pin != catalog[(view.pin.identity, view.pin.version)].pin for view in views):
+                raise ProjectionRefusal('sequential_definition_conflict')
         if kind == 'definition':
             if not views:
                 raise ProjectionRefusal('sequential_definition_not_found', 404)
             return views[0]
         return definition_list(storage=history.status, definitions=tuple(views))
     if kind == 'settings':
-        rows = _engine_rows(conn, 'workflow_seq_settings', budget, 'org_slug=? AND definition_identity=?',
-                            (org.slug, selected))
+        rows = (setup_data['workflow_seq_settings'] if setup_data is not None else
+            _engine_rows(conn, 'workflow_seq_settings', budget, 'org_slug=? AND definition_identity=?',
+                         (org.slug, selected)))
         if not setup:
             rows = [row for row in rows if _decode(row['snapshot_bytes'], budget)['format'] == 'workflow-sequential-settings-storage@1']
         if not rows:
@@ -479,10 +495,19 @@ async def read_projection(org: Any, *, kind: str, selected: str | None = None) -
                     raise ProjectionRefusal('task_not_found', 404)
                 with _sql_budget(conn, budget):
                     _current_authority(conn, authority, capture, budget)
-                history = read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline)
-                # Complete reader owns/clears its hook; restore the projection hook.
+                setup_history = None
+                if kind.startswith('setup-'):
+                    from runtime.workflows.sequential_setup_history import read_setup_history
+                    setup_history = read_setup_history(conn, expected_org_slug=org.slug, deadline=deadline,
+                        catalog=kind == 'setup-definitions', include_current=kind == 'setup-settings',
+                        definition_identity=selected if kind == 'setup-settings' else None,
+                        definition_id=selected if kind == 'setup-definition' else None)
+                history = (setup_history.history if setup_history is not None else
+                    read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline))
+                # The selected/complete reader clears its hook; restore ours.
                 with _sql_budget(conn, budget):
-                    value = _project(conn, org, kind, selected, capture, budget, history)
+                    value = _project(conn, org, kind, selected, capture, budget, history,
+                        setup_history.data if setup_history is not None else None)
                     budget.reserve(96 * len(_bytes(value.model_dump(mode='json'))) + 4096)
                     _current_authority(conn, authority, capture, budget)
                     return value
@@ -550,11 +575,40 @@ class HistoricalRunView(Closed):
     run: RunView
 
 
+def _page_cursor(kind: str, org: str, task: str | None, after: str) -> str:
+    value = dict(v=1, kind=kind, org=org, after=after)
+    if kind == 'task':
+        value['task'] = task
+    return base64.urlsafe_b64encode(_bytes(value)).decode('ascii').rstrip('=')
+
+
+def _cursor_after(cursor: str | None, kind: str, org: str, task: str | None) -> str:
+    if cursor is None:
+        return ''
+    try:
+        if kind not in ('runs', 'task') or not re.fullmatch(r'[A-Za-z0-9_-]{1,2048}', cursor):
+            raise ValueError('cursor')
+        raw = base64.b64decode(cursor + '=' * (-len(cursor) % 4), altchars=b'-_', validate=True)
+        value = json.loads(raw)
+        expected = {'v', 'kind', 'org', 'after'} | ({'task'} if kind == 'task' else set())
+        if (type(value) is not dict or set(value) != expected or type(value['v']) is not int
+                or value['v'] != 1 or value['kind'] != kind or value['org'] != org
+                or (kind == 'task' and value['task'] != task) or type(value['after']) is not str
+                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}', value['after'])
+                or cursor != _page_cursor(kind, org, task, value['after'])):
+            raise ValueError('cursor')
+        return value['after']
+    except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
+        # Canonical re-encoding also rejects duplicate keys and extra JSON text.
+        raise ProjectionRefusal('sequential_cursor_invalid', 422) from None
+
+
 class ProjectionRuns(Closed):
     format: Literal['workflow-sequential-runs-view@2'] = 'workflow-sequential-runs-view@2'
     org_slug: str
     storage: Literal['absent', 'readable']
     runs: tuple[GenericRunView | HistoricalRunView, ...]
+    next_cursor: str | None = None
 
 
 class TaskRunsView(Closed):
@@ -563,6 +617,7 @@ class TaskRunsView(Closed):
     task_id: str
     storage: Literal['absent', 'readable']
     runs: tuple[GenericRunView | HistoricalRunView, ...]
+    next_cursor: str | None = None
 
 
 class SelectionValues(Closed):
@@ -807,25 +862,34 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
 
 
 def _project_v2(conn: sqlite3.Connection, org: Any, kind: str, selected: str | None,
-                capture: Any, budget: _ReadBudget, history: Any) -> Closed:
+                capture: Any, budget: _ReadBudget, history: Any, *,
+                page_ids: tuple[str, ...] | None = None, after: str = '',
+                next_after: str | None = None) -> Closed:
     if not history.layout.sequential:
         if kind == 'run':
             raise ProjectionRefusal('sequential_run_not_found', 404)
         return (TaskRunsView(org_slug=org.slug, task_id=selected, storage='absent', runs=()) if kind == 'task'
                 else ProjectionRuns(org_slug=org.slug, storage='absent', runs=()))
     where, args = ('org_slug=?', (org.slug,))
-    if kind == 'task':
+    if kind == 'task' and page_ids is None:
         read_sequential_owner(conn, task_id=selected, org_slug=org.slug)
         where += ' AND (source_task_id=? OR carrier_task_id=? OR id IN (SELECT run_id FROM workflow_seq_visits WHERE task_id=?))'
         args += (selected, selected, selected)
     elif kind == 'run':
         where += ' AND id=?'
         args += (selected,)
+    if page_ids is not None:
+        from runtime.workflows.sequential_task_history import _in
+        where, args = _in('id', set(page_ids))
     rows = _engine_rows(conn, 'workflow_seq_runs', budget, where, args)
     budget.work(len(rows) * max(1, len(rows).bit_length()))
     rows.sort(key=lambda item: item['id'])
     if kind == 'run' and not rows:
         raise ProjectionRefusal('sequential_run_not_found', 404)
+    if kind != 'run' and page_ids is None:
+        rows = [row for row in rows if row['id'] > after]
+        next_after = rows[31]['id'] if len(rows) > 32 else None
+        rows = rows[:32]
     values = []
     from runtime.workflows.sequential_definition import parse_generic_start
     for row in rows:
@@ -845,12 +909,15 @@ def _project_v2(conn: sqlite3.Connection, org: Any, kind: str, selected: str | N
         if kind == 'run':
             return _generic_detail(conn, org, row, start, run, visits, events, budget)
         values.append(run)
-    return (TaskRunsView(org_slug=org.slug, task_id=selected, storage='readable', runs=tuple(values)) if kind == 'task'
-            else ProjectionRuns(org_slug=org.slug, storage='readable', runs=tuple(values)))
+    cursor = None if next_after is None else _page_cursor(kind, org.slug, selected, next_after)
+    return (TaskRunsView(org_slug=org.slug, task_id=selected, storage='readable', runs=tuple(values), next_cursor=cursor) if kind == 'task'
+            else ProjectionRuns(org_slug=org.slug, storage='readable', runs=tuple(values), next_cursor=cursor))
 
 
-async def read_projection_v2(org: Any, *, kind: str, selected: str | None = None) -> Closed:
-    """Bounded history + current authority, rollback-only; task reads scope data."""
+async def read_projection_v2(org: Any, *, kind: str, selected: str | None = None,
+                             cursor: str | None = None) -> Closed:
+    """Fresh page snapshot + current authority, rollback-only."""
+    after = _cursor_after(cursor, kind, org.slug, selected)
     budget = _ReadBudget()
     authority = org.workflow_authority
     capture = authority.capture_admission()
@@ -872,7 +939,12 @@ async def read_projection_v2(org: Any, *, kind: str, selected: str | None = None
                     if kind == 'task' and conn.execute('SELECT 1 FROM tasks WHERE id=?', (selected,)).fetchone() is None:
                         raise ProjectionRefusal('task_not_found', 404)
                     _projection_authority(conn, authority, capture, budget)
-                if kind == 'task':
+                from runtime.workflows.sequential_view_history import view_history
+                page = view_history(conn, org_slug=org.slug, kind=kind, selected=selected,
+                    after=after, budget=budget)
+                if page is not None:
+                    history, page_ids, next_after = page
+                elif kind == 'task':
                     from runtime.workflows.sequential_task_history import read_task_history
                     history = read_task_history(conn, expected_org_slug=org.slug,
                         task_id=selected, deadline=budget.deadline)
@@ -882,7 +954,9 @@ async def read_projection_v2(org: Any, *, kind: str, selected: str | None = None
                     if kind == 'task' and history.layout.sequential and not history.run_ids:
                         value = TaskRunsView(org_slug=org.slug, task_id=selected, storage='readable', runs=())
                     else:
-                        value = _project_v2(conn, org, kind, selected, capture, budget, history)
+                        value = _project_v2(conn, org, kind, selected, capture, budget, history,
+                            page_ids=page_ids if page is not None else None, after=after,
+                            next_after=next_after if page is not None else None)
                     budget.reserve(96 * len(_bytes(value.model_dump(mode='json'))) + 4096)
                     _projection_authority(conn, authority, capture, budget)
                     return value

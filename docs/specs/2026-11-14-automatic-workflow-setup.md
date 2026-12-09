@@ -1,12 +1,16 @@
 # Automatic workflow setup — incremental delivery
 
 > THR-404 group 6: sequential settings writes/original replay and builtin catalog
-> registration authenticate selected definition/settings chains with zero run
-> roots; settings revalidate the appended chain before publication. Exclusively
+> registration originally authenticate selected definition/settings chains with zero run
+> roots. PR3 D36/D38 narrows eligible paths to original pins/receipts plus indexed
+> current settings; compatibility keeps the complete readers. Settings validate
+> their own appended generation/receipt before publication. Exclusively
 > fresh org creation uses exact structure, bounded positive empty owned data and
 > original native/version/cutover seed, identity, FK and physical checks, retaining
 > O_EXCL/inode proof. Existing DBs never use this fresh path. Global installation,
-> load, bootstrap and Founder cutover retain COMPLETE validation under STOP-1.
+> compatibility load, bootstrap and public Founder cutover retain COMPLETE
+> validation under STOP-1. D38 eligible startup uses the distinct
+> [schema certificate](../agent-guides/contracts/reusable-workflows.md#pr3-d38-light-attachment).
 > Original CAS/pins, native reservation/safety, authority, locks and budgets stay.
 > [Current reader contract](2026-11-09-sequential-history-reader-d2.md#settings-builtin-registration-and-fresh-creation--thr-404-group-6).
 
@@ -15,7 +19,8 @@ Founder Allow/Disable are supported in source. Save preserves admission; Disable
 affects new starts only; immutable admitted pins and @1 contracts are retained.
 Public Start@2 admission/continuation is supported by
 [R2 unit (b)](../agent-guides/contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation);
-R2 unit(c) now adds `release/happyranch/draft-review@1` on generic ABI@2 via the same catalog, definition-only registrar and Start@2 path. Draft setup is API-only; the Coding Setup list/selector and offline script stay unchanged. See the [current contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-c-supported-draft--review-bundle). Registration
+R2 unit(c) now adds `release/happyranch/draft-review@1` on generic ABI@2 via the same catalog, definition-only registrar and Start@2 path. The Setup API catalog includes installed Coding v2/v3 and Draft v1. The browser
+workflow selector is PR4 work; the offline script stays unchanged. See the [current contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-c-supported-draft--review-bundle). Registration
 still creates no defaults or admission; offline fresh admission remains refused.
 Live setup/Allow/deploy/restart/pilot are not performed by source delivery.
 Exact routes, custody and supported fixture commands:
@@ -50,7 +55,9 @@ recognition, trigger maintenance and an explicit stopped-daemon
 [operator migration script](../operations/workflow-pending-layout.md); per-run
 reading is now selected for explicit run-owned writers only when indexed
 operational checks exclude engine-1 and retained/unsupported work. Complete
-load/readers, settings Save and registration keep their previous reads.
+load/readers keep their previous reads. PR3 narrows eligible Setup/settings Save
+and registration to original pins/current settings; compatibility retains the
+previous complete readers.
 Eligible source-session delivery validates at most 32 notifications; consumption
 and receipt replay validate the whole page and exact consumed set without
 cancellation reservation. Source-outer publication validates its current-result
@@ -451,7 +458,8 @@ inserted. Target verification checks exact immutable row bytes, the precise
 write count, definition FK state and original authority/native ownership before
 COMMIT. This append-only operation does not rescan the entire unchanged retained
 history on a replenished ledger. Full selected-chain replay and every existing
-COMPLETE global load/install/bootstrap/cutover check remain; L32M, separate
+COMPLETE global install/bootstrap/public-cutover and compatibility-load checks
+remain; D38 eligible light attachment is the explicit exception. L32M, separate
 A/B/C2M, logical charges, the original five-second reader deadline, I1a/I1b physical checks and the <=10s all-org startup limit do
 not change. Whole production startup qualification remains A4's acceptance.
 
@@ -559,8 +567,8 @@ attempt namespace without reading or adopting a predecessor; old evidence never
 authorizes another attempt. Existing records, backups and dormant Coding v1
 seeds remain untouched.
 
-Current readiness uses the ordinary layout/status reader. Complete load
-validation, A1 original shared-fence custody and A2/direct-v2 creation retain
+Current readiness uses the ordinary layout/status reader. Complete compatibility
+load validation, D38 eligible schema-only attachment, A1 original shared-fence custody and A2/direct-v2 creation retain
 their existing owners and budgets. Historical routing and closed-reason tests
 do not claim coverage of current startup or grant repair/retry authority.
 

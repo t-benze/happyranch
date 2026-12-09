@@ -541,6 +541,40 @@ def compare_live(before: dict, after: dict) -> dict:
             "session_processes_after": len(after["processes"])}
 
 
+def observe_integrity_lifecycle(path: Path) -> dict:
+    """Read fixed events before deletion; copied log contents stay private."""
+    require(path.is_file() and not path.is_symlink(), 'integrity_log_unavailable')
+    boots = []
+    closes, shutdowns = [], []
+    premature_attach = False
+    for index, line in enumerate(path.read_text(errors='replace').splitlines()):
+        loaded = re.fullmatch(r'private_integrity_org_load_complete pending=(\d+)', line)
+        attached = re.search(r'\bworkflow_logical_audit_attached org=([a-z0-9-]+)\s*$', line)
+        if loaded:
+            boots.append(dict(load=index, pending=int(loaded[1]), attachments=[]))
+        if attached:
+            if boots:
+                boots[-1]['attachments'].append((index, attached[1]))
+            else:
+                premature_attach = True
+        if line.endswith('workflow_integrity_monitor_closed cleared=True'):
+            closes.append(index)
+        if line.endswith('Application shutdown complete.'):
+            shutdowns.append(index)
+    summaries = [dict(pending=boot['pending'], attached=len(boot['attachments']),
+        load_before_light_attach=bool(boot['pending'] > 0
+            and len(boot['attachments']) == boot['pending']
+            and len({slug for _, slug in boot['attachments']}) == boot['pending']
+            and all(at > boot['load'] for at, _ in boot['attachments']))) for boot in boots]
+    closed = bool(len(boots) == 2 and len(closes) == len(shutdowns) == 1
+        and boots[-1]['load'] < closes[0] < shutdowns[0]
+        and all(at < closes[0] for at, _ in boots[-1]['attachments']))
+    passed = bool(len(boots) == 2 and not premature_attach and closed
+        and all(boot['load_before_light_attach'] for boot in summaries))
+    return dict(status='PASS' if passed else 'FAIL', boots=summaries,
+                monitor_clear_close_before_shutdown_complete=closed, raw_log_exported=False)
+
+
 def socket_identity(path: str) -> list[int]:
     info = os.stat(path)
     return [info.st_dev, info.st_ino]
@@ -1426,6 +1460,13 @@ def main() -> int:
             result["teardown_observation_failure"] = type(error).__name__
             result["end_to_end"] = "FAIL"
         finally:
+            try:
+                result['integrity_lifecycle'] = observe_integrity_lifecycle(results / 'private.log')
+                if result['integrity_lifecycle']['status'] != 'PASS':
+                    result['end_to_end'] = 'FAIL'
+            except Exception as error:
+                result['integrity_lifecycle'] = dict(status='FAIL', error_class=type(error).__name__)
+                result['end_to_end'] = 'FAIL'
             teardown_runtime_tree(target, root_identity, launched, args.retain_for_diagnosis, result)
         if args.evidence is not None:
             args.evidence.parent.mkdir(parents=True, exist_ok=True)

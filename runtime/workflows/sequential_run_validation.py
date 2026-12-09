@@ -294,7 +294,7 @@ def validate_selected_run_uncommitted(conn: sqlite3.Connection, *, org_slug: str
             _generic_admission_history(conn, org_slug=org_slug, run=run, compiled=compiled, settings=setting,
                 snapshot=snapshot, data=generic, budget=budget,
                 targeted_ownership=use_run_read_set(conn, 'workflow_seq_pending' in metadata, budget))
-            # Full affected source/wait-set replay and all-unfinished scalar H.
+            # Eligible OWN replay/reserve; compatibility keeps source closure and summed H.
             # Original admission replay and native checks above remain mandatory.
             from runtime.workflows.sequential_control import validate_control_write
             validate_control_write(conn, org_slug=org_slug, deadline=budget.deadline,
@@ -655,16 +655,12 @@ def _validate_lifecycle(conn: sqlite3.Connection, *, org_slug: str, run_id: str,
     return budget
 
 
-def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: dict,
-                               compiled: object, settings: dict, snapshot: object,
-                               data: dict[str, list[dict]], budget: _ReadBudget,
-                               targeted_ownership: bool = False) -> None:
-    """Inert S3 admission and S4a lifecycle; no S5 wait-set authority."""
-    from runtime.infrastructure.workflow_task_ownership import selected_owner
+def _generic_admission_pins(*, org_slug: str, run: dict, compiled: object,
+                            settings: dict, snapshot: object, budget: _ReadBudget) -> dict:
+    """Authenticate the original admission, shared by complete and paged replay."""
     from runtime.workflows.sequential_assignments import validate_assignment_snapshot
     from runtime.workflows.sequential_contracts import GenericLimits
     from runtime.workflows.sequential_definition import generic_limits, parse_generic_start, validate_generic_start
-    from runtime.workflows.sequential_engine import _identity
     from runtime.workflows.sequential_history import GenericStorageSettings
 
     # Schema-only @2 reference rows pinned to @1 settings remain unsupported;
@@ -685,6 +681,20 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
     resolved = _decode(raw, budget)
     _require(_bytes(resolved) == raw, 'assignment_snapshot_canonical')
     validate_assignment_snapshot(resolved, compiled, start, org_slug=org_slug)
+    return resolved
+
+
+def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: dict,
+                               compiled: object, settings: dict, snapshot: object,
+                               data: dict[str, list[dict]], budget: _ReadBudget,
+                               targeted_ownership: bool = False) -> None:
+    """Inert S3 admission and S4a lifecycle; no S5 wait-set authority."""
+    from runtime.infrastructure.workflow_task_ownership import selected_owner
+    from runtime.workflows.sequential_engine import _identity
+    resolved = _generic_admission_pins(org_slug=org_slug, run=run, compiled=compiled,
+        settings=settings, snapshot=snapshot, budget=budget)
+    from runtime.workflows.sequential_definition import parse_generic_start
+    start = parse_generic_start(run['start_bytes'])
     if run['event_count'] > 1 or any(row['run_id'] == run['id'] and row['session_id'] is not None
             for row in data['workflow_seq_visits']) or any(row['run_id'] == run['id'] for row in data['workflow_seq_evidence']):
         _generic_control_history(conn, org_slug=org_slug, run=run, compiled=compiled,
@@ -758,7 +768,20 @@ def _generic_admission_history(conn: sqlite3.Connection, *, org_slug: str, run: 
 def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: dict, compiled: object,
                              data: dict[str, list[dict]], resolved: dict, budget: _ReadBudget,
                              targeted_ownership: bool = False) -> None:
-    """Authenticate immutable holds/controls and reconstruct their mutable projection."""
+    """Complete replay uses the same event reducer as the incremental audit."""
+    _generic_control_replay(conn, org_slug=org_slug, run=run, compiled=compiled,
+        data=data, resolved=resolved, budget=budget, targeted_ownership=targeted_ownership)
+
+
+def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dict, compiled: object,
+                            data: dict[str, list[dict]], resolved: dict, budget: _ReadBudget,
+                            targeted_ownership: bool = False, continuation: dict | None = None,
+                            complete: bool = True, checkpoint: bool = False) -> dict | None:
+    """Reduce only the supplied contiguous page; finalize only at captured high-water.
+
+    The complete reader calls this once, without continuation. The audit uses
+    the same loop and final predicates, persisting only its text-free codec.
+    """
     import hashlib
     from runtime.infrastructure.workflow_task_ownership import selected_owner
     from runtime.workflows.sequential_business_hold import _proof, generic_callback_bytes, generic_closed_visit, generic_hold_cause
@@ -778,9 +801,10 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
         _require(row is not None and (row['node_id'], row['generation'], row['principal'], row['predecessor_id']) ==
             (initial['node'], 1, initial['principal'], None)
             and _hashed(row['snapshot_bytes'], row['snapshot_digest']) == _bytes(initial), 'assignment_row_conflict')
-    _require(0 < len(visits) <= 64 and 0 < len(events) <= 4096
+    offset = 0 if continuation is None else len(continuation['events'])
+    _require(0 < len(visits) <= 64 and 0 < offset + len(events) <= 4096
         and [row['ordinal'] for row in visits] == list(range(1, len(visits) + 1))
-        and [row['sequence'] for row in events] == list(range(1, len(events) + 1)), 'generic_history_order')
+        and [row['sequence'] for row in events] == list(range(offset + 1, offset + len(events) + 1)), 'generic_history_order')
     first = visits[0]
     start = parse_generic_start(run['start_bytes'])
     entry = next(row for row in resolved['nodes'] if row['node'] == compiled.definition.entry_node)
@@ -795,6 +819,12 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
     selections, findings, revision_rows = (), (), []
     closed_visits = set()  # Proofs already authenticated in THIS reader snapshot.
     current['progress'] = 'executing' if first['session_id'] else 'queued'
+    from runtime.workflows.sequential_replay_checkpoint import restore, suspend
+    decision_ref = None
+    if continuation is not None:
+        (current, seen_visits, seen_events, seen_controls, prior, selections,
+         findings, revision_rows, closed_visits, decision_ref) = restore(
+            conn, run, visits, controls, continuation, budget)
     for event in events:
         budget.step()
         cancel_append = event['kind'] == 'cancellation_finished'
@@ -858,6 +888,7 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
                     and row['recipients_bytes'] == _bytes(dict(roles=list(document_recipients(compiled, ref.slot, budget)))),
                     'generic_output_conflict')
             selections, findings = decision.selections, decision.findings
+            decision_ref = dict(id=event['id'], digest=event['event_digest'])
             revision_rows = [dict(node_id=key, revisions=count.revisions) for key, count in decision.after.nodes]
             if decision.activation is not None:
                 activation = decision.activation
@@ -1006,6 +1037,15 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
             require_generic_event_capacity(current['event_count'], resulting_state=current['state'], cancel=cancel_append)
             current.update(cas=current['cas'] + 1, event_count=current['event_count'] + 1, last_event_id=event['id'])
         seen_events.append(event)
+    saved = (suspend(current, seen_visits, seen_events, seen_controls, prior,
+                     revision_rows, closed_visits, decision_ref) if checkpoint else None)
+    if saved is not None:
+        budget.reserve(24 * len(_bytes(saved)) + 512)
+        budget.work(len(seen_visits) + len(seen_events) + len(seen_controls))
+    if not complete:
+        _require(checkpoint, 'generic_checkpoint_required')
+        return saved
+    _require(len(seen_events) == run['event_count'], 'generic_history_incomplete')
     if current['state'] == 'running' and current['progress'] != 'cancelling':
         active = next(visit for visit in visits if visit['id'] == current['active_visit_id'])
         terminal = any(row['visit_id'] == active['id'] and row['kind'] == 'terminal'
@@ -1025,7 +1065,7 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
     for visit in visits:
         _require(visit['engine_version'] == 2 and visit['epoch'] is None
             and (visit['result_id'] is None or any(event['kind'] == 'transition' and event['source_visit_id'] == visit['id']
-                                                 and event['source_result_id'] == visit['result_id'] for event in events))
+                                                 and event['source_result_id'] == visit['result_id'] for event in seen_events))
             and len(generic_selection(visit, budget)) <= 32,
             'generic_visit_conflict')
         _require(selected_owner(conn, visit['task_id'], org_slug, targeted=targeted_ownership) == ('seq_visit', visit['id'], visit['state']), 'ownership_relation_conflict')
@@ -1043,10 +1083,13 @@ def _generic_control_history(conn: sqlite3.Connection, *, org_slug: str, run: di
             'generic_native_selection_conflict')
     _require(all(any(visit['id'] == row['visit_id'] and visit['result_id'] is not None for visit in visits)
         for row in selected['workflow_seq_outputs']), 'generic_output_conflict')
-    _generic_native_history(conn, run, visits, selected['workflow_seq_evidence'], budget, closed_visits, resolved,
+    _generic_native_history(conn, run, visits, selected['workflow_seq_evidence'], budget,
+                            closed_visits if continuation is None else set(), resolved,
                             targeted_ownership=targeted_ownership)
     _auxiliary(conn, selected, {run['id']: run}, {visit['id']: visit for visit in visits},
-               {event['id']: event for event in events}, budget, {run['definition_id']: compiled})
+               {event['id']: event for event in seen_events}, budget, {run['definition_id']: compiled})
+
+    return saved
 
 
 def generic_selection(visit: dict, budget: _ReadBudget) -> tuple:

@@ -1,7 +1,8 @@
 """Explicit source-validation reuse, confined to one unpublished org load.
 
-Only audited source wrappers and the three unchanged cutover/ownership/naming
-startup targets borrow complete validation. Public reads and changed or unknown
+Explicit D38 startup consumers may request a distinct schema-only certificate
+on eligible pending-layout orgs. Compatibility source/target wrappers borrow
+complete validation. Public reads and changed or unknown
 intervals remain fresh, with the original budgets and deadlines. Only the
 unpublished load owner requests explicit startup record settlement.
 Complete means full FKs and parts 2–7; physical checks are install/daily work.
@@ -19,6 +20,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from itertools import count
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any, Iterator
 
 logger = logging.getLogger(__name__)
@@ -43,6 +45,13 @@ _CONFIG_PRAGMAS = frozenset((
     'query_only', 'journal_mode', 'locking_mode', 'synchronous', 'temp_store',
     'busy_timeout', 'cache_size', 'cache_spill', 'mmap_size', 'encoding',
 ))
+
+
+@dataclass(frozen=True)
+class SchemaCertificate:
+    """Exact schema and operational-mode facts, never an authenticated inventory."""
+
+    layout: _sequential.SequentialLayout
 
 
 def _bookend(conn: sqlite3.Connection) -> tuple | None:
@@ -118,6 +127,7 @@ class _LoadValidation:
         self.hits = 0
         self.full_seconds = 0.0
         self.trace: Any = None
+        self.light_reads = 0
         self.schema_epoch = 0
         self.observer_failed = False
 
@@ -233,9 +243,32 @@ class _LoadValidation:
             charged.add(certificate)
         self.ledgers[id(budget)] = (budget, charged, _charges(budget))
 
+    def read_schema(self, conn: sqlite3.Connection, *, selector: Any) -> SchemaCertificate | None:
+        """Fresh D38 facts inside the already qualified load snapshot.
+
+        No complete certificate is read or created. Supported data defects
+        belong to their next act and the audit, never a global orphan scan.
+        """
+        from runtime.workflows.sequential_history import _ReadBudget, _read_layout, _native_contract, _sql_budget
+        from runtime.workflows.sequential_run_read_set import use_run_read_set
+
+        reference = _ReadBudget(deadline=selector.deadline)
+        data = _ReadBudget(deadline=selector.deadline)
+        layout, _ = _read_layout(conn, selector, reference, data)
+        if not layout.pending:
+            return None
+        with _sql_budget(conn, data):
+            _native_contract(conn, data)
+            if not use_run_read_set(conn, layout.pending, data):
+                return None
+        data.check()
+        self.light_reads += 1
+        return SchemaCertificate(layout)
+
     def read_layout(self, conn: sqlite3.Connection, *, expected_org_slug: str | None,
                     legacy: Callable[[], Any], budget: Any = None,
-                    writer_source: bool = False, load_target: bool = False) -> Any:
+                    writer_source: bool = False, load_target: bool = False,
+                    schema_only: bool = False) -> Any:
         from runtime.infrastructure.workflow_schema import _schema_snapshot
         from runtime.workflows.sequential_history import _ReadBudget
 
@@ -269,6 +302,10 @@ class _LoadValidation:
                         conn.execute('BEGIN')
                         conn.execute('SELECT rootpage FROM main.sqlite_schema LIMIT 1').fetchone()
                     pinned = self.bookend(conn)
+                    # A complete cached result is never a schema certificate.
+                    # Re-elect D38 inside this pinned snapshot before borrowing
+                    # compatibility inventory, even when a full caller primed it.
+                    schema = self.read_schema(conn, selector=selector) if schema_only else None
                     closing = self.bookend(conn)
                     if owned:
                         conn.rollback()
@@ -277,6 +314,8 @@ class _LoadValidation:
                     selector.check()
                     if (opening == pinned == closing == outside and self.active
                             and _execution() == self.execution and _default_policy()):
+                        if schema is not None:
+                            return schema
                         self.charge(budget, saved[2], saved[3])
                         selector.check()
                         self.hits += 1
@@ -302,6 +341,11 @@ class _LoadValidation:
             with _schema_snapshot(conn):
                 present = sequential_storage_present(conn, budget=selector)
                 if present:
+                    schema = self.read_schema(conn, selector=selector) if schema_only else None
+                    if schema is not None:
+                        self.attachment_matches()
+                        selector.check()
+                        return schema
                     start = time.monotonic()
                     self.full_runs += 1
                     try:
@@ -391,7 +435,7 @@ class _LoadValidation:
 
 
 @contextmanager
-def org_load_validation(database: Any, *, org_slug: str) -> Iterator[None]:
+def org_load_validation(database: Any, *, org_slug: str) -> Iterator[_LoadValidation]:
     """Own one composed trace registration for this unpublished load only."""
     owner = _LoadValidation(database, org_slug)
     token = _current.set(owner)
@@ -403,7 +447,7 @@ def org_load_validation(database: Any, *, org_slug: str) -> Iterator[None]:
                 except Exception:
                     # An unsupported/failed installation can only run full reads.
                     owner.observer_failed = True
-                yield
+                yield owner
             finally:
                 # Disable before unregistering, including every BaseException.
                 owner.active = False
@@ -463,12 +507,13 @@ def read_org_layout(
 
 def read_workflow_schema_for_org_load(
     conn: sqlite3.Connection, *, expected_org_slug: str | None,
-    writer_source: bool = False, budget: Any = None,
-) -> tuple:
+    writer_source: bool = False, budget: Any = None, schema_only: bool = False,
+) -> tuple | SchemaCertificate:
     """Source-only: writer_source asserts a fresh BEGIN IMMEDIATE, no own writes.
 
     Arbitrary caller-owned read transactions are never eligible. Outside the
-    OrgState.load scope legacy layouts use the original complete reader.
+    OrgState.load scope all layouts use the original complete reader. An explicit
+    schema_only request authenticates only schema and operational-mode facts.
     """
     owner = _current.get()
     kwargs = dict(expected_org_slug=expected_org_slug, budget=budget)
@@ -477,29 +522,30 @@ def read_workflow_schema_for_org_load(
     if owner is None:
         return read_org_layout(conn, expected_org_slug=expected_org_slug, budget=budget, legacy=legacy)
     return owner.read_layout(conn, expected_org_slug=expected_org_slug, budget=budget,
-                             writer_source=writer_source, legacy=legacy)
+                             writer_source=writer_source, legacy=legacy, schema_only=schema_only)
 
 
 def read_workflow_schema_target_for_org_load(
     conn: sqlite3.Connection, *, expected_org_slug: str,
-    legacy: Callable[[], Any], budget: Any = None,
+    legacy: Callable[[], Any], budget: Any = None, schema_only: bool = False,
 ) -> Any:
     """Three explicit startup targets only; preserve their exact full fallback.
 
     Cutover owns a fresh BEGIN snapshot; ownership/naming own BEGIN IMMEDIATE.
     The selector pins that snapshot before bookends. Never admit an arbitrary
     pre-existing reader transaction here, or end the caller's transaction.
-    A hit returns the identical complete tuple; each compatible caller imports
-    its retained charge once. Changed targets debit that same original budget.
+    A compatibility hit returns the identical complete tuple; each compatible
+    caller imports its retained charge once. Changed targets debit that same original budget.
     """
     owner = _current.get()
     if owner is None:
         return read_org_layout(conn, expected_org_slug=expected_org_slug, budget=budget, legacy=legacy)
     return owner.read_layout(conn, expected_org_slug=expected_org_slug, budget=budget,
-                             load_target=True, legacy=legacy)
+                             load_target=True, legacy=legacy, schema_only=schema_only)
 
 
-def read_installed_for_org_load(conn: sqlite3.Connection, *, expected_org_slug: str, budget: Any) -> tuple:
+def read_installed_for_org_load(conn: sqlite3.Connection, *, expected_org_slug: str,
+                                budget: Any) -> tuple | SchemaCertificate:
     """Cutover's fresh writer-source read; preserve metadata semantics elsewhere."""
     if _current.get() is None:
         from runtime.infrastructure.workflow_schema import _read_installed
@@ -507,7 +553,7 @@ def read_installed_for_org_load(conn: sqlite3.Connection, *, expected_org_slug: 
             legacy=lambda: _read_installed(conn, expected_org_slug=expected_org_slug,
                                            validate_data=False, budget=budget))
     return read_workflow_schema_for_org_load(conn, expected_org_slug=expected_org_slug,
-                                            writer_source=True, budget=budget)
+                                            writer_source=True, budget=budget, schema_only=True)
 
 
 def _execution() -> tuple:
