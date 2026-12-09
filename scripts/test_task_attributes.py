@@ -1786,6 +1786,55 @@ class CreationTests(unittest.IsolatedAsyncioTestCase):
     change = RouteTests.change
     interleave = RouteTests.interleave
 
+    async def test_system_cleanup_empty_admission_and_atomic_failure(self):
+        from runtime.daemon import workspace_cleanup_scheduler as cleanup
+        queued = []
+        snapshot = cleanup.WorkspaceContextSnapshot(workspaces_bytes=2 * 1024**3)
+        for keys in ((), ("risk", "ready")):
+            for key in keys:
+                await self.create(key)
+            with patch.object(cleanup, "measure_workspace_context", return_value=snapshot):
+                task_id = await cleanup.trigger_cleanup(self.org, agent="worker",
+                    enqueue=lambda slug, task: queued.append((slug, task)))
+            self.assertIsNotNone(task_id)
+            self.assertEqual(queued[-1], ("alpha", task_id))
+            admission = self.org.db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (task_id,)).fetchone()
+            self.assertIsNotNone(admission)
+            self.assertEqual(tuple(admission), ("daemon", "system"))
+            response = await self.client.get(self.base + f"/tasks/{task_id}/attributes")
+            self.assertEqual(response.status_code, 200, response.text)
+            for field in response.json()["attributes"]:
+                self.assertEqual(field["admission"]["state"], "recorded")
+                self.assertEqual(field["provenance"], "not_supplied_before_dispatch")
+                self.assertFalse(field["current"]["present"])
+            self.assertEqual(self.org.db.execute("SELECT COUNT(*) FROM task_attribute_initial_values WHERE task_id=?", (task_id,)).fetchone()[0], 0)
+            self.org.db.update_task(task_id, status=TaskStatus.COMPLETED)
+        before = {table: [tuple(r) for r in self.org.db.execute(f"SELECT * FROM {table}")]
+                  for table in ("tasks", "workflow_task_ownership", "task_attribute_admissions")}
+        self.org.db.execute("CREATE TEMP TRIGGER refuse_system_admission BEFORE INSERT ON task_attribute_admissions BEGIN SELECT RAISE(ABORT, 'synthetic admission failure'); END")
+        with patch.object(cleanup, "measure_workspace_context", return_value=snapshot):
+            with self.assertLogs(cleanup.logger, level="ERROR"):
+                self.assertIsNone(await cleanup.trigger_cleanup(self.org, agent="worker",
+                    enqueue=lambda slug, task: queued.append((slug, task))))
+        self.assertEqual(len(queued), 2)
+        self.assertEqual(before, {table: [tuple(r) for r in self.org.db.execute(f"SELECT * FROM {table}")] for table in before})
+
+    async def test_internal_root_admission_binding_and_legacy_unchanged(self):
+        from runtime.daemon.routes.tasks import SubmitTask, persist_root_task
+        d = await self.create("risk")
+        legacy = self.org.db.get_task_attribute("TASK-target", d["definition_id"])
+        task = persist_root_task(self.org, SubmitTask(owner="worker", brief="Synthetic internal binding"))
+        field = self.org.db.get_task_attribute(task.id, d["definition_id"])
+        self.assertEqual(field["admission"]["state"], "recorded")
+        self.assertEqual(field["provenance"], "not_supplied_before_dispatch")
+        self.assertEqual(self.org.db.get_task_attribute("TASK-target", d["definition_id"]), legacy)
+        before = self.inventory()
+        def refuse_binding(task):
+            raise ValueError("synthetic binding failure")
+        with self.assertRaisesRegex(ValueError, "synthetic binding failure"):
+            persist_root_task(self.org, SubmitTask(owner="worker", brief="Synthetic refused binding"), bind=refuse_binding)
+        self.assertEqual(self.inventory(), before)
+
     def inventory(self):
         path = self.org.db.execute("PRAGMA database_list").fetchone()[2]
         # Open/close twice: neither a writer-local read nor a retained snapshot

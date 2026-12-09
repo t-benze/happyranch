@@ -968,13 +968,15 @@ class TasksMixin:
 
     @_task_move_admission
     @_synchronized
-    def insert_task(self, task: TaskRecord | Callable[[], TaskRecord]) -> TaskRecord:
+    def insert_task(self, task: TaskRecord | Callable[[], TaskRecord], *, record_empty_admission: bool = False) -> TaskRecord:
         began = not self._conn.in_transaction
         if began:
             self._conn.execute("BEGIN IMMEDIATE")
         try:
             task = task() if callable(task) else task
             self._insert_task_uncommitted(task)
+            if record_empty_admission:
+                write_initial_attributes_uncommitted(self, task.id, {}, actor_id="daemon", actor_kind="system")
             self._conn.commit()
             return task
         except BaseException:
@@ -991,7 +993,8 @@ class TasksMixin:
         """
         self._insert_task_row_uncommitted(task, ownership=ownership)
 
-    def _insert_task_row_uncommitted(self, task: TaskRecord, *, ownership: tuple[str, str] | None = None) -> None:
+    def _insert_task_row_uncommitted(self, task: TaskRecord, *, ownership: tuple[str, str] | None = None,
+                                     record_empty_admission: bool = False) -> None:
         """Private row primitive for a prechecked, caller-owned graph writer.
 
         Ordinary callers use _insert_task_uncommitted; PR-3a removes its move guard.
@@ -1036,6 +1039,8 @@ class TasksMixin:
         )
         self._insert_task_owner_uncommitted(task.id, ownership=ownership)
         self._record_task_overrides_uncommitted(task)
+        if record_empty_admission:
+            write_initial_attributes_uncommitted(self, task.id, {}, actor_id="daemon", actor_kind="system")
 
     def _record_task_overrides_uncommitted(self, task: TaskRecord) -> None:
         from runtime.orchestrator.task_selection import override_fields
@@ -3453,6 +3458,7 @@ class TasksMixin:
                  row["session_timeout_seconds"]),
             )
             self._insert_task_owner_uncommitted(successor_id)
+            write_initial_attributes_uncommitted(self, successor_id, {}, actor_id="daemon", actor_kind="system")
             self._conn.execute(
                 """INSERT INTO manager_supersessions
                    (predecessor_task_id, successor_task_id, original_root_task_id,
