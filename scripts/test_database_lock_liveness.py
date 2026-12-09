@@ -733,8 +733,8 @@ class RuntimeHealthTests(unittest.IsolatedAsyncioTestCase):
         state = self.state()
         state.orgs['synthetic'] = SimpleNamespace(_runner_admission_closed=True, db=ForbiddenDatabase())
         residue = state.host_supervisor._residue
-        generation = residue.note_measurement_failure('synthetic_block', cause_id='record-synthetic')
-        secondary = residue.note_measurement_failure('synthetic_secondary', cause_id='record-secondary')
+        generation = residue.note_measurement_failure('measurement_unhealthy', cause_id='record-synthetic')
+        secondary = residue.note_measurement_failure('cleanup_discovery', cause_id='record-secondary')
         clock = [0.0]
         with patch.object(health, 'time', SimpleNamespace(monotonic=lambda: clock[0])), \
                 self.assertLogs(health.logger, level='INFO') as logs:
@@ -751,9 +751,12 @@ class RuntimeHealthTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(view['by_kind'].get('host_admission', 0), 1)
             self.assertEqual(view['by_kind'].get('org_admission', 0), 1)
             host = next(n for n in view['notices'] if n['kind'] == 'host_admission')
-            self.assertEqual(host['record_id'], 'record-synthetic')
-            self.assertEqual(host['cause'], 'synthetic_block')
-            self.assertEqual(host['reason'], 'synthetic_secondary')
+            self.assertEqual(host['cause_id'], 'record-synthetic')
+            self.assertEqual(host['cause'], 'measurement_unhealthy')
+            self.assertEqual(host['causes'], [
+                {'cause': 'measurement_unhealthy', 'cause_id': 'record-synthetic', 'generation': generation},
+                {'cause': 'cleanup_discovery', 'cause_id': 'record-secondary', 'generation': secondary},
+            ])
             # Existing public surface carries no org/record/reason or stacks.
             public = compose_host_sessions_block(state, public=True)['stability_notices']
             self.assertEqual(public['by_kind']['host_admission'], 1)
@@ -784,7 +787,7 @@ class RuntimeHealthTests(unittest.IsolatedAsyncioTestCase):
             monitor.sample()
             self.assertEqual(monitor.snapshot()['active_count'], 0)
             # A later episode warns again, without repeats within either one.
-            residue.note_measurement_failure('synthetic_again', cause_id='record-next')
+            residue.note_measurement_failure('measurement_unhealthy', cause_id='record-next')
             monitor.sample()
             clock[0] += 60.1
             monitor.sample()
@@ -887,7 +890,7 @@ class RuntimeHealthTests(unittest.IsolatedAsyncioTestCase):
                         state._attachment_swap_failed = True
                         monitor.serving()
                     elif condition == 'host':
-                        generation = state.host_supervisor._residue.note_measurement_failure('synthetic_block')
+                        generation = state.host_supervisor._residue.note_measurement_failure('measurement_unhealthy')
                         monitor.serving()
                     elif condition == 'healthy':
                         monitor.serving()

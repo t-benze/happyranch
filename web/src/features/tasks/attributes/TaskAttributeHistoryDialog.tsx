@@ -36,13 +36,18 @@ function HistoryBody({ read }: { read: TaskAttributesRead }): JSX.Element {
   const events: { e: AttributeEvent; a: TaskAttributeRead }[] = attrs
     .flatMap((a) => a.history.events.filter((e) => e.source !== 'admission').map((e) => ({ e, a })))
     .sort((x, y) => (x.e.at === y.e.at ? y.e.event_id - x.e.event_id : y.e.at.localeCompare(x.e.at)));
+  const timingUnknown = attrs.some((a) => a.provenance === 'timing_unknown');
+  const timingNote = timingUnknown ? (
+    <Note tone="info" role="status" testId="ta-history-timing-unknown">{t('tasks.attributes.history.timingUnknown')}</Note>
+  ) : null;
   if (!admission && events.length === 0) {
-    return <Note tone="attention" role="status" testId="ta-history-unavailable">{t('tasks.attributes.history.unavailable')}</Note>;
+    return <div className="flex flex-col gap-4">{timingNote}<Note tone="attention" role="status" testId="ta-history-unavailable">{t('tasks.attributes.history.unavailable')}</Note></div>;
   }
   const changed = attrs.filter((a) => a.initial.state === 'set' && (!a.current.present || a.current.value !== a.initial.value));
   const label = (k: Parameters<typeof t>[0]): string => t(k);
   return (
     <div className="flex min-w-0 flex-col gap-4">
+      {timingNote}
       {changed.map((a) => a.initial.state === 'set' && (
         <div key={a.definition.definition_id} className="min-w-0" data-testid={`ta-ovc-${a.definition.key}`}>
           <div className="text-text-muted mb-1 flex items-center gap-2 text-xs font-bold tracking-wider uppercase">

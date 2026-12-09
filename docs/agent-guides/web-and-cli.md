@@ -6409,7 +6409,9 @@ Edit/archive retain their existing stable-ID reconciliation.
 **Browser task-attribute editing (THR-390 PR7, flag `task_attributes_ui`).**
 Task detail shows an Attributes card in the rail listing every item of
 `GET /tasks/{id}/attributes` (all active definitions, plus archived ones with
-evidence) with its value, provenance and original admission value. The browser
+evidence) with its value, provenance and original admission value. `timing_unknown`
+has no badge; history shows “We can't confirm whether this value was supplied
+before the task was dispatched.” in the en/zh-CN catalog. The browser
 is the Founder path (it never sends `session_id`). Editing renders only the
 server `editability`: there is no lifecycle rule, so finished tasks stay
 editable unless the server refuses, and the same server refusal copy appears on
@@ -6548,8 +6550,13 @@ is unchanged. A plain create retains its existing trusted Founder attribution;
 its optional SID is for discovery and introduces no new create authority.
 
 The reusable creation adapter is `runtime/task_attribute_admission.py`; its
-caller-owned writer contract is recorded in the PR3 spec. Internal knowledge
-distillation retains its prior binding transaction and legacy provenance.
+caller-owned writer contract is recorded in the PR3 spec. System producers record
+empty admission at creation (cleanup, schedule/work-hours tasks, orchestrator roots,
+distillation, supersession, sequential workflow carriers/visits and newly allocated
+legacy no-map chain legs), including orgs with no definitions. Internal knowledge
+distillation retains its binding
+transaction. Existing rows/recovery are never backfilled; see the spec for the
+complete creation-path inventory.
 
 ## Health entry point — System health panel (THR-408 seq65/seq68)
 

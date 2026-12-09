@@ -220,7 +220,7 @@ async def spawn_work_hour(
                     brief=routine.brief,
                     team=team,
                     assigned_agent=agent,
-                ))
+                ), record_empty_admission=True)
                 created.append(task.id)
         except DeferredTeamMove:
             raise

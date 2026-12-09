@@ -1,8 +1,8 @@
 # Custom Task Attributes — storage, HTTP, creation, decisions and CLI
 
 Status: PR1 foundation, PR2 HTTP adapters, PR3 plain creation/CLI, PR4 manager decisions,
-and thread dispatch/admitted agent edits (THR-390 / TASK-20710). Other internal
-creation producers remain outside admission. No definitions are seeded.
+and thread dispatch/admitted agent edits (THR-390 / TASK-20710). New system
+tasks also record positive empty admission at creation. No definitions are seeded.
 The source contract is `runtime/task_attributes.py`,
 `runtime/infrastructure/db/task_attributes.py`, and the additive installer in
 `SchemaMixin._create_tables`. This spec implements PRD v1.0 F1–F6 storage portions
@@ -334,8 +334,8 @@ PR4 wires manager decision producers as described below.
 The attachment wrapper accepts lazy task allocation so its writer validates
 before task ID allocation and commits task, ownership, links, attributes and
 both success audits jointly. Its existing caller contract otherwise remains.
-`persist_root_task` opts into admission only for the plain HTTP producer;
-knowledge-distill keeps its existing atomic `bind` and prior provenance.
+`persist_root_task` records the plain HTTP map or empty system admission for
+knowledge-distill, retaining its existing atomic `bind`.
 
 The registered CLI producer is `happyranch run --attr KEY=VALUE` (repeatable),
 with existing owner/brief/model/attachment options. `attributes list|show`
@@ -378,8 +378,10 @@ map; first executable carrier legs are empty. No inheritance or retry carry.
 
 New saved chains record trusted deciding-agent provenance. Future maps validate
 without freezing/reserving definitions, then revalidate current definitions at
-creation. Old unmarked/no-map chains retain unsupported/unknown semantics;
-explicit maps missing provenance refuse. A refused normal then leg records durable
+creation. When an old unmarked/no-map chain allocates its next child, that new
+child records empty admission as `daemon` / `system` in the chain transaction;
+parent and predecessor admission/history remain unchanged. Explicit maps missing
+provenance refuse. A refused normal then leg records durable
 feedback with chain clear; a refused carrier leg commits feedback/reason, clear
 and FAILED together, followed by existing terminal effects/outer sibling barrier.
 Current ownership/cancel/exact-chain/native workflow checks remain authoritative.
@@ -474,8 +476,32 @@ manager-only task-followup replacement path. Keyed 422 and storage 503 refusals
 match plain creation; invalid input leaves the pending token and all task,
 thread, attribute and audit rows unchanged. No attribute name has special logic.
 
-The creation routes with admission are plain POST, delegate, each fanout child,
-each then-leg, and thread dispatch. Internal producers do not acquire admission
-implicitly. Thread replay includes key-sorted nonempty attribute maps in the
+The explicit-map creation routes are plain POST, delegate, each fanout child,
+each then-leg, and thread dispatch. System creation records `{}` through the
+same writer, inside the existing creation transaction, as `daemon` / `system`:
+workspace cleanup; schedule and work-hours completion tasks; orchestrator roots;
+knowledge distillation; escalation/manager supersession successors; sequential
+workflow carriers, initial/next/replacement visits (both retained and generic
+engines); newly allocated next legs of legacy unmarked/no-map manager chains.
+Explicit saved maps without trusted provenance still refuse. Task ownership is
+inserted before admission; commit still precedes enqueue, and failure rolls back
+the creation. No values/defaults are inherited, including in orgs with no
+definitions or different keys. Dream/wake/schedule source records are not task
+rows; existing-task recovery/resume does not create admission. Founder revisits
+and unsupported low-level compatibility callers retain their existing behavior.
+The retained cleanup-report compound writer has no current callers and is
+unchanged.
+No backfill or history rewrite is performed; old `timing_unknown` API values and
+accuracy exclusions remain unchanged. Thread replay includes key-sorted
+nonempty attribute maps in the
 existing digest, preserves omitted/{} identity, and never writes attributes a
 second time. Self-only, participant, purpose and team rules are unchanged.
+
+## Timing provenance presentation (THR-390)
+
+The Attributes card shows the saved value without a badge for `timing_unknown`;
+the other provenance badges retain their behavior. History explains that state
+with the catalog message “We can't confirm whether this value was supplied
+before the task was dispatched.” Simplified Chinese: “我们无法确认该值是否在任务派发前提供。”
+This explanation also appears when history is unavailable; it does not infer
+when a legacy value was supplied or change the API projection.

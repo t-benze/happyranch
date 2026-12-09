@@ -345,7 +345,7 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                 run['visit_count'] + 1, event_id, replacement_task.id, capture.assignment['principal'],
                 previous['input_selection_bytes'], previous['input_selection_digest'], assignment_id, generation))
             db._insert_task_row_uncommitted(replacement_task.model_copy(update=capture.assignment['selection']),
-                                            ownership=('seq_visit', new_visit))
+                                            ownership=('seq_visit', new_visit), record_empty_admission=True)
             node_count = dict(counts.nodes)[previous['node_id']]
             conn.execute('INSERT INTO workflow_seq_node_counters VALUES (?,?,?,?) '
                 'ON CONFLICT(run_id,node_id) DO UPDATE SET visits=excluded.visits,revisions=excluded.revisions',

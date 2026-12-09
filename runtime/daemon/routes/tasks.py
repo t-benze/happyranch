@@ -673,8 +673,8 @@ def persist_root_task(
     Caller holds org.db_lock. Keep the ordinary move-gate/DB lock order and
     admission, task row and ownership insertion; never await before commit.
     A failed binding rolls back the task too. Queue delivery follows commit.
-    Only the plain HTTP producer opts into attributes; internal distillation
-    preserves its existing provenance and atomic binding without new admission.
+    Plain HTTP records its supplied map; internal distillation records empty
+    system admission in the same transaction as its existing atomic binding.
     """
     db = org.db
     # Preserve the own-transaction refusal before any canonical roster read,
@@ -717,6 +717,8 @@ def persist_root_task(
                 db._insert_task_uncommitted(task)
                 if admit_attributes:
                     write_initial_attributes_uncommitted(db, task.id, body.attributes, actor_id="founder", actor_kind="founder")
+                else:
+                    write_initial_attributes_uncommitted(db, task.id, {}, actor_id="daemon", actor_kind="system")
                 if bind is not None:
                     bind(task)
                 db._conn.commit()
@@ -2085,6 +2087,7 @@ async def resolve_escalation_in_process(
                             dispatched_from_thread_id=thread_id or task.dispatched_from_thread_id,
                         )
                         org.db._insert_task_uncommitted(successor)
+                        write_initial_attributes_uncommitted(org.db, successor.id, {}, actor_id="daemon", actor_kind="system")
                         if successor.dispatched_from_thread_id:
                             # Resolution is not an invocation dispatch, but the
                             # new root needs its own followup dispatcher provenance.

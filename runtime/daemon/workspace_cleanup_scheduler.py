@@ -1290,7 +1290,7 @@ async def trigger_cleanup(
                 )
                 return TaskRecord(id=task_id, brief=brief, team=team, assigned_agent=agent)
             try:
-                org.db.insert_task(build_task)
+                org.db.insert_task(build_task, record_empty_admission=True)
             except Exception:
                 writer.uncertain = True
                 # Ordinary insertion failed: do not enqueue or fabricate a

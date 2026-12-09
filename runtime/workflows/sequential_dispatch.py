@@ -1685,7 +1685,7 @@ class SequentialDispatcher:
                 task = TaskRecord(id=new_task, parent_task_id=run['carrier_task_id'], assigned_agent=assignment['principal'],
                     team=json.loads(run['assignment_snapshot_bytes'])['team'], task_type='subtask',
                     brief='Sequential node ' + target.node + '; follow the bound generic node brief.', **value['selection'])
-                self.org.db._insert_task_row_uncommitted(task, ownership=('seq_visit', new_visit))
+                self.org.db._insert_task_row_uncommitted(task, ownership=('seq_visit', new_visit), record_empty_admission=True)
                 _outbox(conn, run, event_id, 'visit_queued', new_visit, new_task)
             for key, counts in decision.after.nodes:
                 conn.execute('INSERT INTO workflow_seq_node_counters VALUES (?,?,?,?) ON CONFLICT(run_id,node_id) '
