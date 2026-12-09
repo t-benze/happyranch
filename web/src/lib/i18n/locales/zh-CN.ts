@@ -4929,6 +4929,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "tasks.attributes.prov.supplied": "派发前已提供",
   "tasks.attributes.prov.notSupplied": "派发前未提供",
   "tasks.attributes.prov.addedLater": "定义为后续添加",
+  "tasks.attributes.history.timingUnknown": "我们无法确认该值是否在任务派发前提供。",
   "tasks.attributes.prov.unknown": "时间未知（旧记录）",
   "tasks.attributes.value.notSet": "未设置",
   "tasks.attributes.value.true": "真",

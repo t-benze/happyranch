@@ -653,6 +653,10 @@ The member-stop keeper also composes 600 valid finished siblings with both
 callback orders through the real original settlement, requiring both proofs,
 one cancellation finish, positive owner observation and a safe batch. Its full
 original-disposition byte/row/work/SQL counters equal the zero-sibling cases.
+The synthetic producer's clock fixes `request.enqueued_at` at `0.0`, preserving
+the original request object. Native receipt timings already use the fixture clock.
+This keeps serialized metadata widths deterministic across the compared cases;
+the exact counter equality and production metering remain unchanged.
 Adjacent native cases cover point stop, cascade and a terminal-source fence
 with a running visit, plus wrong/replaced originals, missing/unsafe receipts,
 damaged own ancestry, ignored unrelated damage and query-only planning.

@@ -233,7 +233,7 @@ def admit_uncommitted(conn: sqlite3.Connection, db: Database, *, org_slug: str,
          source.assigned_agent, source.current_session_id, source.result_row_id, carrier_task.id,
          admission.command.operation_key, start, hashlib.sha256(start).hexdigest(),
          _bytes(original_limits.model_dump()), ids.event_id))
-    db._insert_task_row_uncommitted(carrier_task, ownership=('seq_carrier', ids.run_id))
+    db._insert_task_row_uncommitted(carrier_task, ownership=('seq_carrier', ids.run_id), record_empty_admission=True)
     adopt_sequential_source_uncommitted(db, source.task_id, ids.run_id)
     return activate_uncommitted(conn, db, org_slug=org_slug, admission=admission)
 
@@ -257,7 +257,7 @@ def activate_uncommitted(conn: sqlite3.Connection, db: Database, *, org_slug: st
         '(id,run_id,node_id,ordinal,epoch,predecessor_event_id,task_id,principal,input_selection_bytes,'
         'input_selection_digest,state,selected) VALUES (?,?,?,1,1,NULL,?,?,?,?,\'queued\',1)',
         (ids.visit_id, ids.run_id, node, task.id, task.assigned_agent, selection, hashlib.sha256(selection).hexdigest()))
-    db._insert_task_row_uncommitted(task, ownership=('seq_visit', ids.visit_id))
+    db._insert_task_row_uncommitted(task, ownership=('seq_visit', ids.visit_id), record_empty_admission=True)
     event = _bytes(dict(format='workflow-sequential-storage-event@1', kind='admitted', run_id=ids.run_id,
                         sequence=1, operation_key=command.operation_key, prior_digest='0' * 64))
     conn.execute('INSERT INTO workflow_seq_events '
@@ -553,7 +553,7 @@ def transition_uncommitted(conn: sqlite3.Connection, db: Database, *, org_slug: 
                     'input_selection_digest,state,selected) VALUES (?,?,?,?,?,?,?,?,?,?,\'queued\',1)',
                     (visit_next, run_id, successor['node'], decision.after.visits, decision.after.epoch, event_id,
                     successor_task.id, successor_task.assigned_agent, selection, hashlib.sha256(selection).hexdigest()))
-                db._insert_task_row_uncommitted(successor_task, ownership=('seq_visit', visit_next))
+                db._insert_task_row_uncommitted(successor_task, ownership=('seq_visit', visit_next), record_empty_admission=True)
                 outbox_id = _outbox(conn, run, event_id, 'visit_queued', visit_next, successor_task.id)
             _move_run(conn, run, event_id, state=state, active_visit_id=visit_next if successor else visit_id if state == 'held' else None,
                 epoch=decision.after.epoch, content_returns=decision.after.content_returns, visits=decision.after.visits)
@@ -759,8 +759,8 @@ def _write_generic_admission(conn: sqlite3.Connection, db: Database, prepared: d
         "VALUES (?,?,2,?,1,NULL,?,?,?,?,'queued',1,?,1)",
         (ids.visit_id, run_id, entry['node'], visit_task.id, entry['principal'], selection,
          assignment_digest(selection), _identity('assignment', run_id, entry['node'], '1')))
-    db._insert_task_row_uncommitted(carrier_task, ownership=('seq_carrier', run_id))
-    db._insert_task_row_uncommitted(visit_task.model_copy(update=entry['selection']), ownership=('seq_visit', ids.visit_id))
+    db._insert_task_row_uncommitted(carrier_task, ownership=('seq_carrier', run_id), record_empty_admission=True)
+    db._insert_task_row_uncommitted(visit_task.model_copy(update=entry['selection']), ownership=('seq_visit', ids.visit_id), record_empty_admission=True)
     event = _bytes(dict(format='workflow-sequential-storage-event@2', kind='admitted', run_id=run_id,
         sequence=1, operation_key=command.operation_key, prior_digest='0' * 64,
         assignment_snapshot_digest=assignment_digest(raw)))

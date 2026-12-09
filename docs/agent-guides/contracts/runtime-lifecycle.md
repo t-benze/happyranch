@@ -1862,8 +1862,13 @@ refusal. Unexpected and post-commit fence failures retain their handling.
 
 Non-success original executions (failed, timed out or killed executor results)
 use the same original terminal/outer proof path. Failure observation reads the
-engine-2 selection by key. For a committed attempt with safe outer cleanup,
-`settle_failure` authenticates its stored terminal proof before any definition
+engine-2 selection by key.
+The job-wait terminal interceptor checks the native outcome and exact
+task/principal/SID callback for an actual wait before loading the definition;
+ordinary ends and native failures retain the original proof-first path.
+Successful waits keep their existing authenticated wait/closure checks.
+For a committed attempt with safe outer cleanup, `settle_failure`
+authenticates its stored terminal proof before any definition
 read and lets the original native close/release and outer writer run. A missing
 or foreign terminal proof grants no fast path; prelaunch uncertainty keeps its
 original unknown disposition and creates no successful session or visit proof.

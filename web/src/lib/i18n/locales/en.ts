@@ -5118,6 +5118,7 @@ export const en = {
   "tasks.attributes.prov.supplied": "Supplied before dispatch",
   "tasks.attributes.prov.notSupplied": "Not supplied before dispatch",
   "tasks.attributes.prov.addedLater": "Definition added later",
+  "tasks.attributes.history.timingUnknown": "We can't confirm whether this value was supplied before the task was dispatched.",
   "tasks.attributes.prov.unknown": "Timing unknown (legacy)",
   "tasks.attributes.value.notSet": "Not set",
   "tasks.attributes.value.true": "True",
