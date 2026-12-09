@@ -3480,27 +3480,56 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.queue(), [])
 
     async def test_d21_legacy_and_missing_provenance(self):
-        from runtime.models import ChainLeg
         from runtime.orchestrator.chain import ChainState
-        from runtime.orchestrator.run_step import _enqueue_parent_if_waiting
-        await self.create()
-        for explicit in (False, True):
-            with self.subTest(explicit=explicit):
+        d = await self.create()
+        db = self.org.db
+        for explicit, admission_fault in ((False, False), (True, False), (False, True)):
+            with self.subTest(explicit=explicit, admission_fault=admission_fault):
                 owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "First", "then": [
                     {"agent": "sibling", "prompt": "Later", **({"attributes": {"effort": 4}} if explicit else {})}]})
-                first = self.org.db.get_children(owner)[0]
-                raw = json.loads(self.org.db.get_task(owner).active_chain)
+                first = db.get_children(owner)[0]
+                raw = json.loads(db.get_task(owner).active_chain)
                 raw.pop("attributes_actor_id")
-                self.org.db.update_task_active_chain(owner, json.dumps(raw))
+                saved = json.dumps(raw)
+                db.update_task_active_chain(owner, saved)
+                existing = {tid: db.get_task_attribute(tid, d["definition_id"]) for tid in (owner, first)}
                 self.queue()
+                if admission_fault:
+                    before = self.inventory()
+                    chain = ChainState.deserialize(saved)
+                    chain.step_index = 1
+                    db.execute("CREATE TEMP TRIGGER refuse_legacy_admission BEFORE INSERT ON task_attribute_admissions BEGIN SELECT RAISE(ABORT, 'synthetic admission failure'); END")
+                    try:
+                        advanced = db.try_advance_chain(owner, chain.serialize(),
+                            lambda: TaskRecord(id=db.next_task_id(), parent_task_id=owner,
+                                assigned_agent="sibling", team="retiring", brief="Later", task_type="subtask"),
+                            expected_active_chain_json=saved)
+                    finally:
+                        db.execute("DROP TRIGGER refuse_legacy_admission")
+                    self.assertFalse(advanced)
+                    self.assertFalse(db._conn.in_transaction)
+                    self.assertEqual(self.inventory(), before)
+                    self.assertEqual(self.queue(), [])
+                    continue
                 self.finish(first)
-                children = self.org.db.get_children(owner)
+                children = db.get_children(owner)
                 if explicit:
                     self.assertEqual(children, [first])
-                    self.assertIn("missing_provenance", self.org.db.get_task(owner).note)
+                    self.assertIn("missing_provenance", db.get_task(owner).note)
                 else:
                     self.assertEqual(len(children), 2)
-                    self.assertEqual(self.org.db.execute("SELECT COUNT(*) FROM task_attribute_admissions WHERE task_id=?", (children[-1],)).fetchone()[0], 0)
+                    child = children[-1]
+                    admission = db.execute("SELECT actor_id,actor_kind FROM task_attribute_admissions WHERE task_id=?", (child,)).fetchone()
+                    self.assertIsNotNone(admission)
+                    self.assertEqual(tuple(admission), ("daemon", "system"))
+                    field = db.get_task_attribute(child, d["definition_id"])
+                    self.assertEqual((field["admission"]["state"], field["provenance"], field["initial"]["state"]),
+                                     ("recorded", "not_supplied_before_dispatch", "unset"))
+                    self.assertFalse(field["current"]["present"])
+                    self.assertEqual(field["history"]["events"], [])
+                    self.assertFalse(any(a["action"] == "task_attribute_set" for a in db.get_audit_logs(child)))
+                    self.assertEqual(self.queue(), [child])
+                self.assertEqual({tid: db.get_task_attribute(tid, d["definition_id"]) for tid in existing}, existing)
                 self.queue()
 
     async def test_d22_model_presence_native_material_and_saved_roundtrip(self):

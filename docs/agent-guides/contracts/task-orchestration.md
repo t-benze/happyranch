@@ -93,8 +93,10 @@ cleared-but-live carrier refusal state or synthetic carrier session/result exist
 PR1880's manager-branch barrier and terminal readers remain in force.
 
 Old chains without the runtime `attributes_actor_id` marker and without explicit
-maps remain unsupported with no invented admission. Explicit saved maps without
-trusted provenance refuse. Generic/internal insertion and workflow-engine
+maps record empty `daemon` / `system` admission only for a newly allocated next
+leg, inside the chain transaction. Parent/predecessor admission and history are
+unchanged. Explicit saved maps without trusted provenance refuse. Generic/internal
+insertion and workflow-engine
 sequential nodes do not use this manager-supplied-map contract. Supported system
 producers, including sequential carriers/visits, instead record empty system
 admission in their creation transaction; see the

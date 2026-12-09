@@ -3728,6 +3728,9 @@ class TasksMixin:
                 write_initial_attributes_uncommitted(self, next_child.id,
                     next(iter(attribute_values.values())),
                     actor_id=attributes_actor_id, actor_kind="agent")
+            else:
+                write_initial_attributes_uncommitted(self, next_child.id, {},
+                    actor_id="daemon", actor_kind="system")
             self._record_task_overrides_uncommitted(next_child)
             if attachments:
                 self._insert_task_attachments_txn(

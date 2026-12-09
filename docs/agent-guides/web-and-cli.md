@@ -6527,8 +6527,9 @@ its optional SID is for discovery and introduces no new create authority.
 The reusable creation adapter is `runtime/task_attribute_admission.py`; its
 caller-owned writer contract is recorded in the PR3 spec. System producers record
 empty admission at creation (cleanup, schedule/work-hours tasks, orchestrator roots,
-distillation, supersession and sequential workflow carriers/visits), including
-orgs with no definitions. Internal knowledge distillation retains its binding
+distillation, supersession, sequential workflow carriers/visits and newly allocated
+legacy no-map chain legs), including orgs with no definitions. Internal knowledge
+distillation retains its binding
 transaction. Existing rows/recovery are never backfilled; see the spec for the
 complete creation-path inventory.
 

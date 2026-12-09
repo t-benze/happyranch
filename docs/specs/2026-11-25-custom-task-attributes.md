@@ -378,8 +378,10 @@ map; first executable carrier legs are empty. No inheritance or retry carry.
 
 New saved chains record trusted deciding-agent provenance. Future maps validate
 without freezing/reserving definitions, then revalidate current definitions at
-creation. Old unmarked/no-map chains retain unsupported/unknown semantics;
-explicit maps missing provenance refuse. A refused normal then leg records durable
+creation. When an old unmarked/no-map chain allocates its next child, that new
+child records empty admission as `daemon` / `system` in the chain transaction;
+parent and predecessor admission/history remain unchanged. Explicit maps missing
+provenance refuse. A refused normal then leg records durable
 feedback with chain clear; a refused carrier leg commits feedback/reason, clear
 and FAILED together, followed by existing terminal effects/outer sibling barrier.
 Current ownership/cancel/exact-chain/native workflow checks remain authoritative.
@@ -480,7 +482,8 @@ same writer, inside the existing creation transaction, as `daemon` / `system`:
 workspace cleanup; schedule and work-hours completion tasks; orchestrator roots;
 knowledge distillation; escalation/manager supersession successors; sequential
 workflow carriers, initial/next/replacement visits (both retained and generic
-engines). Task ownership is
+engines); newly allocated next legs of legacy unmarked/no-map manager chains.
+Explicit saved maps without trusted provenance still refuse. Task ownership is
 inserted before admission; commit still precedes enqueue, and failure rolls back
 the creation. No values/defaults are inherited, including in orgs with no
 definitions or different keys. Dream/wake/schedule source records are not task
