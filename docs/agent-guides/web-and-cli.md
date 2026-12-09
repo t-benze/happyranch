@@ -158,7 +158,7 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
-Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Workflows → Setup remains Coding-only; no Draft selector or browser Start is added.
+Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Workflows → Setup offers a Coding | Draft → Review choice (`?workflow=draft-review`; absent = Coding) with Allow/Disable and read-only limits; cap Save stays API-only and no browser Start is added.
 
 ## Multipart uploads in the native app scheme
 
@@ -6365,8 +6365,9 @@ admission. Save never starts work and preserves current admission (first Save in
 Disabled); Disable affects only fresh admission and preserves already-admitted runs'
 immutable pins. No repository, start, retry, reassign or merge control is mounted.
 Public Start@2 admission/continuation supports Coding and Draft→Review through
-genuine task completion; Draft configuration uses the
-[Founder API-only procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration).
+genuine task completion; Draft Allow/Disable is on Workflows → Setup (Draft → Review
+choice) and cap Save uses the
+[Founder API procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration).
 See the [Start@2 contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation)
 and [R2 setup/admission contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
 One Save freezes one key/body (`useSequentialSettingsFence`);
