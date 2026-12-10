@@ -174,9 +174,13 @@ class RemoteUploads(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="remote-upload-")
         self.v = RemoteVenue(Path(self.temp.name), configs={"alpha": CONFIG, "beta": CONFIG, "unconfigured": None,
-            "quota": {**CONFIG, "private_thread_storage": {"limit_bytes": 1, "warning_bytes": 0,
-                                                           "over_limit_policy": "refuse_all_new_files"}}})
+            "quota": None})
         await self.v.start()
+        quota = self.v.state.get_org("quota")
+        with (quota.root / "threads" / "existing.bin").open("wb") as stream:
+            stream.truncate(50_000_000_000)
+        from scripts.test_thread_file_recovery import refresh as refresh_service
+        await asyncio.to_thread(refresh_service, quota.thread_file_uploads)
 
     async def asyncTearDown(self) -> None:
         await self.v.close()
@@ -214,13 +218,15 @@ class RemoteUploads(unittest.IsolatedAsyncioTestCase):
         r = await self.v.client.put(BASE + str(uuid4()), json=begin_body(1_000_000_001), headers=headers())
         self.error(r, 413, "attachment_too_large")
         self.assertEqual(r.json()["detail"], {"code": "attachment_too_large", "max_bytes": 1_000_000_000, "retryable": False})
-        for slug, size, status, code in (("unconfigured", 20_000_000, 503, "capacity_unconfigured"),
-                                       ("quota", 2, 413, "attachment_quota_exceeded")):
+        r = await self.v.client.put(BASE.replace("alpha", "unconfigured") + str(uuid4()),
+            json=begin_body(20_000_000), headers=headers())
+        self.assertEqual(r.status_code, 201, r.text)
+        for slug, size, status, code in (("quota", 10_485_761, 413, "attachment_quota_exceeded"),):
             r = await self.v.client.put(BASE.replace("alpha", slug) + str(uuid4()), json=begin_body(size), headers=headers())
             self.error(r, status, code)
             if slug == "quota":
                 self.assertEqual(r.json(), {"detail": {"code": code, "max_bytes": None, "retryable": False,
-                    "used_bytes": 0, "reserved_bytes": 0, "requested_bytes": 2, "limit_bytes": 1}})
+                    "used_bytes": 50_000_000_000, "reserved_bytes": 0, "requested_bytes": 10_485_761, "limit_bytes": 50_000_000_000}})
 
     async def test_bounded_framing_and_actual_bytes(self) -> None:
         op = await begin(self.v, CHUNK_BYTES)

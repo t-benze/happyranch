@@ -54,7 +54,7 @@ class AttachmentsMixin:
         if any(len(content) > MAX_THREAD_ATTACHMENT_BYTES for _, content, _ in uploads):
             raise ValueError('attachment too large')
         written: list[dict] = []
-        with owner.legacy_lock:
+        with service._admission(), owner.legacy_lock:
             try:
                 for filename, content, content_type in uploads:
                     operation = str(uuid4())

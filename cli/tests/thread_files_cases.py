@@ -460,7 +460,7 @@ async def http_cases(size: int) -> None:
             proxy.mode = ""
             for org in ("unset", "off"):
                 source.write_bytes(b"x" * (10 * 1024 * 1024 + 1))
-                await cli("send", "--org", org, "--thread-id", "THR-1", "--from-file", str(payload), "--attach", str(source), expected=2, name=org + "-large")
+                await cli("send", "--org", org, "--thread-id", "THR-1", "--from-file", str(payload), "--attach", str(source), name=org + "-large")
                 source.write_bytes(b"small synthetic")
                 await cli("send", "--org", org, "--thread-id", "THR-1", "--from-file", str(payload), "--attach", str(source), name=org + "-small")
                 org_state = venue.state.get_org(org)

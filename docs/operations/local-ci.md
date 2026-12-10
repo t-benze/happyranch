@@ -752,7 +752,7 @@ review quality or pilot acceptance; no live pilot allocation is consumed.
 `python3 -B scripts/test_thread_file_uploads.py -v` (or the repository's locked
 `uv run --frozen python scripts/test_thread_file_uploads.py -v`) exercises only
 synthetic SQLite/keyring fixtures and the real whole-file checker. Eight component
-cases cover strict configuration order, immutable typed identities/destinations,
+cases cover fixed policy and ignored legacy keys, immutable typed identities/destinations,
 closed error envelopes, atomic additive installation/read-only validation, actual
 OrgState initialization/fail-closed reopening, split-secret snapshots,
 sequential replay/manifest identity, and counted pass-1 limits/allocation bounds.

@@ -46,7 +46,7 @@ from runtime.daemon.org_state import _OrgBusyError
 from runtime.daemon.state import DaemonState
 from runtime.daemon.thread_file_lifecycle import read_configuration
 from runtime.infrastructure import thread_file_upload_service as service_module
-from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity, UploadError
+from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity, UploadConfiguration, UploadError
 from runtime.infrastructure.thread_file_operations import CHUNK_BYTES, UploadDestination, UploadOwner, WholeFileCheck
 from runtime.infrastructure.thread_file_staging import StagingFile
 from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
@@ -58,9 +58,10 @@ from runtime.runtime import RuntimeDir, daemon_home
 OWNER = UploadOwner(actor_id="synthetic-founder", kind="founder")
 DEST = UploadDestination(kind="compose", draft_id="00000000-0000-4000-8000-000000000001", recipients=("founder",))
 TOKEN = "synthetic-lifecycle-token"
-CONFIG = {"private_thread_storage": {"limit_bytes": 20_000_000_000, "warning_bytes": 19_000_000_000,
+CONFIG: dict = {}
+LEGACY_CONFIG = {"private_thread_storage": {"limit_bytes": 20_000_000_000, "warning_bytes": 19_000_000_000,
           "over_limit_policy": "refuse_all_new_files"}, "private_thread_free_disk_floor_bytes": 4096,
-          "large_thread_uploads_enabled": True}
+          "large_thread_uploads_enabled": False}
 
 
 def seed(runtime: RuntimeDir, slug: str, config: dict | None = CONFIG) -> Path:
@@ -425,92 +426,55 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             await v.idle()
             self.assertEqual(events.count("settle"), 1, "later attachment borrowed startup proof")
 
-    async def test_settings_strict_projection_and_no_inventory_when_unconfigured(self) -> None:
+    async def test_legacy_keys_ignored_without_rewrite_or_warning(self) -> None:
         path = self.venue.runtime.orgs_dir / "alpha" / "org" / "config.yaml"
-        invalid = [{key: value for key, value in CONFIG.items() if key != missing} for missing in CONFIG]
-        invalid += [{**CONFIG, key: value} for key, values in (
-            ("private_thread_storage", [None, [], "synthetic-private-value", {**CONFIG["private_thread_storage"], "limit_bytes": True},
-                {**CONFIG["private_thread_storage"], "warning_bytes": 20_000_000_001},
-                {**CONFIG["private_thread_storage"], "extra": 1}]),
-            ("private_thread_free_disk_floor_bytes", [None, 0, -1, True, "4096"]),
-            ("large_thread_uploads_enabled", [None, "true", 1])) for value in values]
-        for raw in invalid:
+        cases = [{}, LEGACY_CONFIG, {"large_thread_uploads_enabled": False},
+                 {"private_thread_storage": {"limit_bytes": "invalid"}},
+                 {"private_thread_storage": [], "private_thread_free_disk_floor_bytes": -1,
+                  "large_thread_uploads_enabled": "invalid"}]
+        for raw in cases:
             with self.subTest(raw=raw):
-                path.write_text(yaml.safe_dump({"unrelated": "synthetic-private-value", **raw}))
-                with self.assertLogs("runtime.daemon.thread_file_lifecycle", level="WARNING") as logs:
-                    config = read_configuration(path)
-                self.assertEqual(len(logs.output), 1)
-                self.assertNotIn("synthetic-private-value", logs.output[0])
-                self.assertIsNone(config.private_thread_storage)
-                self.assertFalse(config.large_thread_uploads_enabled)
-        for raw in (None, [], "private-value"):
-            path.write_text(yaml.safe_dump(raw))
-            config = read_configuration(path)
-            self.assertIsNone(config.private_thread_storage)
-        path.write_text("[broken yaml")
-        with self.assertLogs("runtime.daemon.thread_file_lifecycle", level="WARNING"):
-            self.assertIsNone(read_configuration(path).private_thread_storage)
-        with patch.object(Path, "read_text", side_effect=PermissionError("private-value")):
-            with self.assertLogs("runtime.daemon.thread_file_lifecycle", level="WARNING") as logs:
-                self.assertIsNone(read_configuration(path).private_thread_storage)
-            self.assertNotIn("private-value", logs.output[0])
-        for raw in ({}, invalid[-1]):
-            path.write_text(yaml.safe_dump(raw))
-            with patch.object(ThreadFileCapacity, "inventory", side_effect=AssertionError("must not inventory")) as inventory:
-                await self.venue.start()
-                org = await self.venue.idle()
-                self.assertEqual(inventory.call_count, 0)
-                self.assertIsNotNone(org.thread_file_uploads.reference_check)
-                self.assertIs(org.thread_file_uploads.reference_check.__self__, org.db._thread_message_operations)
-                with org.db._lock:
-                    self.assertFalse(org.thread_file_uploads.reference_check(org.db._conn, str(uuid4()), None))
-                await self.venue.stop()
+                path.write_text(yaml.safe_dump(raw))
+                before = path.read_bytes()
+                try:
+                    with self.assertNoLogs("runtime.daemon.thread_file_lifecycle", level="WARNING"):
+                        await self.venue.start()
+                        org = await self.venue.idle()
+                    self.assertEqual(org.thread_file_uploads.configuration, UploadConfiguration())
+                    self.assertEqual(path.read_bytes(), before)
+                    receipt = await ready(self.venue, size=10_485_761)
+                    await asyncio.to_thread(org.thread_file_uploads.cancel, receipt["operation_id"], OWNER, lambda: True)
+                finally:
+                    await self.venue.stop()
         path.unlink()
-        with patch.object(ThreadFileCapacity, "inventory", side_effect=AssertionError("missing config walks disk")) as inventory:
-            await self.venue.start()
-            await self.venue.idle()
-            self.assertEqual(inventory.call_count, 0)
+        await self.venue.start()
+        org = await self.venue.idle()
+        self.assertEqual(org.thread_file_uploads.configuration, UploadConfiguration())
+        self.assertIsNotNone(org.thread_file_uploads.reference_check)
+        await ready(self.venue, size=10_485_761)
+        self.assertFalse(path.exists())
 
-    async def test_fresh_org_shipped_policy_preserves_explicit_examples(self) -> None:
+    async def test_fresh_org_no_policy_keys_preserves_explicit_examples(self) -> None:
         from runtime.daemon.routes.orgs import _seed_skeleton
-        from scripts.test_thread_file_capacity import SHIPPED_POLICY
-        from runtime.orchestrator.org_config import initialize_fresh_thread_file_policy
-
         root = self.venue.root / "fresh"
         _seed_skeleton(root, from_example=None)
         path = OrgPaths(root).org_config_path
-        self.assertTrue(path.is_file(), "fresh org must ship explicit file policy")
-        self.assertEqual(yaml.safe_load(path.read_text()), SHIPPED_POLICY)
-        config = read_configuration(path)
-        self.assertEqual(config.private_thread_storage.limit_bytes, 50_000_000_000)
-        self.assertFalse(config.large_thread_uploads_enabled)
-        with self.assertRaises(UploadError) as caught:
-            config.require_begin()
-        self.assertEqual(caught.exception.code, "large_uploads_disabled")
-
+        self.assertFalse(path.exists(), "fresh skeleton must not seed upload policy")
+        self.assertEqual(read_configuration(path), UploadConfiguration())
         example = self.venue.root / "example"
         (example / "org").mkdir(parents=True)
         (example / "org" / "teams.yaml").write_text("teams: {}\n")
         example_config = example / "org" / "config.yaml"
-        example_config.write_text("timezone: UTC\n")
-        copied = self.venue.root / "copied"
-        _seed_skeleton(copied, from_example=example)
-        self.assertEqual(yaml.safe_load(OrgPaths(copied).org_config_path.read_text()),
-                         {"timezone": "UTC", **SHIPPED_POLICY})
-        for raw in ({"private_thread_storage": {"limit_bytes": 1}}, CONFIG):
-            path.write_text(yaml.safe_dump(raw))
-            before = path.read_bytes()
-            initialize_fresh_thread_file_policy(OrgPaths(root))
-            self.assertEqual(path.read_bytes(), before)
-        # Ordinary existing-org admission never calls the fresh initializer.
-        existing = OrgPaths(self.venue.runtime.orgs_dir / "alpha").org_config_path
-        existing.write_text("timezone: UTC\n")
-        await self.venue.start()
-        org = await self.venue.idle()
-        self.assertIsNone(org.thread_file_uploads.configuration.private_thread_storage)
-        self.assertNotIn("private_thread_storage", yaml.safe_load(existing.read_text()))
+        for index, raw in enumerate(({"timezone": "UTC"}, LEGACY_CONFIG,
+                                      {"private_thread_storage": {"limit_bytes": "invalid"}})):
+            example_config.write_text(yaml.safe_dump(raw))
+            copied = self.venue.root / f"copied-{index}"
+            _seed_skeleton(copied, from_example=example)
+            copied_path = OrgPaths(copied).org_config_path
+            self.assertEqual(copied_path.read_bytes(), example_config.read_bytes())
+            self.assertEqual(read_configuration(copied_path), UploadConfiguration())
 
-    async def test_configured_off_inventory_and_content_free_operations_warning(self) -> None:
+    async def test_legacy_false_inventory_and_content_free_operations_warning(self) -> None:
         from scripts.test_thread_file_capacity import SHIPPED_POLICY
         v = self.venue
         alpha = v.runtime.orgs_dir / "alpha"
@@ -532,15 +496,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         service = org.thread_file_uploads
         self.assertTrue(service.capacity.usage(service.configuration).warning)
         self.assertFalse(beta.thread_file_uploads.capacity.usage(beta.thread_file_uploads.configuration).warning)
-        self.assertFalse(service.configuration.large_thread_uploads_enabled)
-        with self.assertRaises(UploadError) as caught:
-            await asyncio.to_thread(service.begin, str(uuid4()), OWNER, DEST, lambda: True,
-                                    display_name="synthetic.bin", content_type=None, size_bytes=10_485_761)
-        self.assertEqual(caught.exception.code, "large_uploads_disabled")
-        off = service.configuration
-        service.configuration = off.model_copy(update={"large_thread_uploads_enabled": True})
         receipt = await ready(v, size=0)
-        service.configuration = off
         status = await asyncio.to_thread(service.status, receipt["operation_id"], OWNER, lambda: True)
         self.assertEqual(status["capacity"], dict(used_bytes=40_000_000_000, reserved_bytes=0,
             limit_bytes=50_000_000_000, warning_bytes=40_000_000_000, warning=True))
@@ -548,12 +504,12 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                                         service.configuration, protocol=False)
         self.assertTrue(result.enforced)
 
-    async def test_configured_off_legacy_http_and_periodic_accounting(self) -> None:
+    async def test_legacy_false_http_and_periodic_accounting(self) -> None:
         from base64 import urlsafe_b64encode
         from runtime.models import ThreadRecord
 
         v = self.venue
-        off = {**CONFIG, "large_thread_uploads_enabled": False}
+        off = LEGACY_CONFIG
         OrgPaths(v.runtime.orgs_dir / "alpha").org_config_path.write_text(yaml.safe_dump(off))
         seed(v.runtime, "beta", off)
         await v.start()
@@ -570,7 +526,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         other = beta.thread_file_uploads
         self.assertEqual(other.capacity.usage(other.configuration).used_bytes, 7)
 
-        # A later pass must census new on-disk bytes even with Begin disabled.
+        # Legacy keys do not suppress the next on-disk census.
         # Drive the existing timer callback, never prime the capacity fixture.
         (alpha.root / "threads" / "later-accounted.txt").write_bytes(b"xx")
         life = alpha._thread_file_lifecycle
@@ -580,7 +536,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(service.capacity.usage(service.configuration).used_bytes, 17)
         self.assertEqual(other.capacity.usage(other.configuration).used_bytes, 7)
         self.assertIsNotNone(life.timer)
-        self.assertFalse(service.configuration.large_thread_uploads_enabled)
+        self.assertEqual(service.configuration, UploadConfiguration())
 
         proof = {"version": 1, "proof": {"kind": "founder"}}
         encoded = urlsafe_b64encode(json.dumps(proof).encode()).decode().rstrip("=")
@@ -588,51 +544,36 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             headers={"X-HappyRanch-File-Proof": encoded}, json={**proof,
                 "destination": {"kind": "thread", "draft_id": str(uuid4()), "thread_id": "THR-1"},
                 "display_name": "large.bin", "content_type": None, "size_bytes": 10_485_761})
-        self.assertEqual(response.status_code, 503, response.text)
-        self.assertEqual(response.json()["detail"]["code"], "large_uploads_disabled")
-        self.assertEqual(alpha.db.execute("SELECT count(*) FROM thread_file_operations_v1").fetchone()[0], 0)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(alpha.db.execute("SELECT count(*) FROM thread_file_operations_v1").fetchone()[0], 1)
 
-    async def test_unreadable_upload_config_keeps_existing_org_loadable(self) -> None:
-        v = self.venue
-        await v.start()
-        await v.idle()
-        await v.stop()
-        path = v.runtime.orgs_dir / "alpha" / "org" / "config.yaml"
-        original = Path.read_text
-        def unreadable(candidate: Path, *args: Any, **kwargs: Any) -> str:
-            if candidate == path:
-                raise PermissionError("synthetic-private-value")
-            return original(candidate, *args, **kwargs)
-        with patch.object(Path, "read_text", unreadable):
-            with self.assertLogs("runtime.daemon.thread_file_lifecycle", level="WARNING") as logs:
-                await v.start()
-                org = await v.idle()
-            self.assertEqual(len(logs.output), 1)
-            self.assertIsNone(org.thread_file_uploads.configuration.private_thread_storage)
-            self.assertNotIn("synthetic-private-value", logs.output[0])
+    async def test_policy_reader_never_opens_config(self) -> None:
+        path = self.venue.runtime.orgs_dir / "alpha" / "org" / "config.yaml"
+        with patch.object(Path, "read_text", side_effect=PermissionError("synthetic-private-value")):
+            with self.assertNoLogs("runtime.daemon.thread_file_lifecycle", level="WARNING"):
+                self.assertEqual(read_configuration(path), UploadConfiguration())
 
     async def test_settings_save_preserves_file_keys_and_reload_boundary(self) -> None:
         v = self.venue
         await v.start()
         org = await v.idle()
         path = OrgPaths(org.root).org_config_path
+        path.write_text(yaml.safe_dump({"reviewer_agents": [], **LEGACY_CONFIG}))
         before = path.read_bytes()
         await asyncio.to_thread(write_org_setting_to_db, OrgPaths(org.root), org.db, {"threads": {"enabled": False}})
         self.assertEqual(path.read_bytes(), before)
         await asyncio.to_thread(save_org_config, OrgPaths(org.root), {"threads": {"enabled": True}})
         raw = yaml.safe_load(path.read_text())
-        self.assertEqual({key: raw[key] for key in CONFIG}, CONFIG)
-        self.assertFalse(any(org.db.get_org_setting(key) is not None for key in CONFIG))
+        self.assertEqual({key: raw[key] for key in LEGACY_CONFIG}, LEGACY_CONFIG)
+        self.assertFalse(any(org.db.get_org_setting(key) is not None for key in LEGACY_CONFIG))
         path.write_text(yaml.safe_dump({**CONFIG, "large_thread_uploads_enabled": False}))
-        self.assertTrue(org.thread_file_uploads.configuration.large_thread_uploads_enabled)
+        self.assertEqual(org.thread_file_uploads.configuration, UploadConfiguration())
         await ready(v)
         await v.stop()
         await v.start()
         org = await v.idle()
-        self.assertFalse(org.thread_file_uploads.configuration.large_thread_uploads_enabled)
-        with self.assertRaises(UploadError) as refused:
-            await ready(v)
-        self.assertEqual(str(refused.exception.code), "large_uploads_disabled")
+        self.assertEqual(org.thread_file_uploads.configuration, UploadConfiguration())
+        await ready(v)
 
     async def test_two_orgs_remove_readd_later_rows_counted_and_swap(self) -> None:
         v = self.venue
@@ -855,6 +796,146 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await asyncio.to_thread(org.thread_file_uploads.capacity.usage,
                                                   org.thread_file_uploads.configuration)).used_bytes, 0)
 
+    async def large_begin(self, org: Any) -> dict:
+        return await asyncio.to_thread(org.thread_file_uploads.begin, str(uuid4()), OWNER, DEST, lambda: True,
+            display_name="large.bin", content_type=None, size_bytes=10_485_761)
+
+    async def large_refused(self, org: Any) -> None:
+        with self.assertRaises(UploadError) as caught:
+            await self.large_begin(org)
+        self.assertEqual(caught.exception.code, "usage_unavailable")
+        self.assertEqual(caught.exception.status, 503)
+
+    async def test_startup_needs_new_post_recovery_epoch_even_with_previous_epoch(self) -> None:
+        v = self.venue
+        for previous in (False, True):
+            with self.subTest(previous=previous):
+                if previous:
+                    await v.stop()
+                entered, release = threading.Event(), threading.Event()
+                original = ThreadFileCapacity._observe
+                def blocked(capacity: Any, relative: str) -> Any:
+                    if capacity.org_root.name == "alpha" and relative == "":
+                        entered.set()
+                        if not release.wait(15):
+                            raise AssertionError("inventory barrier timed out")
+                    return original(capacity, relative)
+                with patch.object(ThreadFileCapacity, "_observe", blocked):
+                    await v.start()
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                        org = v.state.get_org("alpha")
+                        await self.large_refused(org)
+                        proof = {"version": 1, "proof": {"kind": "founder"}}
+                        from base64 import urlsafe_b64encode
+                        encoded = urlsafe_b64encode(json.dumps(proof).encode()).decode().rstrip("=")
+                        caps = await v.client.get("/api/v1/orgs/alpha/thread-file-capabilities",
+                            headers={"X-HappyRanch-File-Proof": encoded})
+                        self.assertEqual(caps.status_code, 200, caps.text)
+                        self.assertTrue(caps.json()["large_uploads_enabled"])
+                        self.assertTrue(caps.json()["capacity_configured"])
+                    finally:
+                        release.set()
+                    org = await v.idle()
+                receipt = await self.large_begin(org)
+                await asyncio.to_thread(org.thread_file_uploads.cancel, receipt["operation_id"], OWNER, lambda: True)
+                # Leave an explicitly completed persisted epoch for the next load.
+                from scripts.test_thread_file_recovery import refresh
+                await asyncio.to_thread(refresh, org.thread_file_uploads)
+
+    async def test_previous_complete_epoch_cannot_admit_before_lifecycle_starts(self) -> None:
+        v = self.venue
+        await v.start()
+        await v.idle()
+        await v.stop()
+        probe = await asyncio.to_thread(DaemonState.from_runtime, v.runtime, v.settings,
+                                        startup_lock_proof=v.lock.proof)
+        try:
+            org = probe.get_org("alpha")
+            self.assertIsNone(org._thread_file_lifecycle)
+            self.assertEqual(org.db.execute(
+                "SELECT complete FROM thread_file_usage_v1 WHERE usage_id='@inventory'").fetchone()[0], 1)
+            await self.large_refused(org)
+        finally:
+            await probe.close_all()
+
+    async def test_unproven_recovery_retries_then_requires_fresh_epoch(self) -> None:
+        from runtime.daemon.lifetime_lock import LockProof
+        v = self.venue
+        original = service_module.ThreadFileUploads.recover
+        def unproven(service: Any, proof: Any, **kwargs: Any) -> Any:
+            return original(service, LockProof(False, True, "synthetic-unproven", None), **kwargs)
+        with patch.object(service_module.ThreadFileUploads, "recover", unproven):
+            await v.start()
+            org = await v.idle()
+            self.assertFalse(org._thread_file_lifecycle.recovered)
+            await self.large_refused(org)
+        life = org._thread_file_lifecycle
+        life.timer.cancel()
+        life.timer = None
+        with patch.object(org.thread_file_uploads, "refresh_usage", wraps=org.thread_file_uploads.refresh_usage) as calls:
+            life.start()
+            await v.idle()
+        self.assertTrue(life.recovered)
+        self.assertTrue(calls.call_args_list[0].kwargs["restart"])
+        self.assertEqual((await self.large_begin(org))["state"], "checking")
+
+    async def test_failed_first_inventory_is_unavailable_until_successful_restart(self) -> None:
+        v = self.venue
+        root = v.runtime.orgs_dir / "alpha"
+        (root / "threads").mkdir(exist_ok=True)
+        unsafe = root / "threads" / "unsafe"
+        unsafe.symlink_to(root / "happyranch.db")
+        await v.start()
+        org = await v.idle()
+        self.assertTrue(org._thread_file_lifecycle.recovered)
+        await self.large_refused(org)
+        with self.assertRaises(UploadError) as caught:
+            await asyncio.to_thread(org.thread_file_uploads.capacity.usage, org.thread_file_uploads.configuration)
+        self.assertEqual(caught.exception.code, "usage_unavailable")
+        unsafe.unlink()
+        life = org._thread_file_lifecycle
+        life.timer.cancel()
+        life.timer = None
+        life.start()
+        await v.idle()
+        self.assertEqual((await self.large_begin(org))["state"], "checking")
+
+    async def test_recording_failure_closes_until_all_writers_drain_and_new_epoch(self) -> None:
+        v = self.venue
+        await v.start()
+        org = await v.idle()
+        service = org.thread_file_uploads
+        from scripts.test_thread_file_recovery import refresh
+        with patch.object(service.capacity, "_writers_file", side_effect=PermissionError):
+            custody = service.capacity._legacy_custody()
+        self.assertFalse(custody.recorded)
+        await self.large_refused(org)
+        # A second admitted native worker is still running when custody closes.
+        with service._admission():
+            custody.close()
+            await asyncio.to_thread(refresh, service)
+            await self.large_refused(org)
+        # Completing/resuming that epoch after drain supplies no fresh-start proof.
+        await asyncio.to_thread(service.refresh_usage)
+        await self.large_refused(org)
+        await asyncio.to_thread(refresh, service)
+        self.assertEqual((await self.large_begin(org))["state"], "checking")
+
+    async def test_later_attachment_starts_closed_despite_previous_complete_epoch(self) -> None:
+        v = self.venue
+        await v.start()
+        org = await v.idle()
+        await v.state.remove_org("alpha")
+        await v.state.add_org("alpha")
+        attached = v.state.get_org("alpha")
+        self.assertIsNot(attached, org)
+        await self.large_refused(attached)
+        await v.idle()
+        # Existing later-attachment path has no startup lock proof; it cannot
+        # borrow one or turn the previous attachment's epoch into readiness.
+        await self.large_refused(attached)
+
     async def test_recovery_keeps_loop_other_org_new_upload_and_tick_usable(self) -> None:
         v = self.venue
         seed(v.runtime, "beta")
@@ -882,7 +963,9 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 alpha = v.state.get_org("alpha")
                 with self.assertRaises(_OrgBusyError):
                     await v.state.remove_org("alpha")
-                await ready(v)
+                await self.large_refused(alpha)
+                small = await ready(v)
+                self.assertIsNone(small["capacity"], "closed readiness must not report healthy usage")
                 alpha._thread_file_lifecycle.next_expiry = 0
                 await alpha._thread_file_lifecycle._expire()
                 self.assertFalse(alpha.thread_file_uploads._ops[old["operation_id"]].local)

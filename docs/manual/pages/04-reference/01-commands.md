@@ -250,10 +250,12 @@ happyranch threads attest-abort-predecessor --org <slug> --thread-id THR-001 --i
 ```
 
 `compose`, `send` and `reply` accept repeated `--attach /absolute/file`.
-The large-file behavior below is merged on `task/TASK-20531-integration`, not
-main or a release; large uploads remain off by default. Mac P3 is not yet
-delivered (PR #2023 remains open/unmerged); Safari and combined product
-qualification remain later evidence.
+Private large uploads are always on for every org (THR-413 seq71), with no
+config edit or switch. The fixed policy is 50,000,000,000 bytes total,
+40,000,000,000 warning and 10,000,000,000 free disk. Legacy upload policy keys
+are ignored, harmless and may be deleted by the operator. Startup recovery and
+a fresh inventory must finish before files over 10 MiB are admitted; until then
+Begin returns `usage_unavailable`.
 When capabilities report large uploads enabled and capacity configured, private
 files use two streaming passes (`checking`, then `storing`), in 2,097,152-byte
 chunks. Each file may be **exactly 1,000,000,000 bytes**, with at most five total
@@ -264,7 +266,7 @@ using `file_commit={version:1,send_id,operation_ids}`. The send UUID is generate
 once per invocation. A timeout, lost response or server 5xx triggers operation
 and send status checks; the CLI never automatically sends under a new UUID.
 
-An old daemon without capabilities, a disabled switch or unconfigured capacity
+An old daemon without true upload capabilities
 keeps the legacy private path for files up to 10 MiB (10,485,760 bytes), and
 refuses larger files. Explicit `--shared` keeps the existing 10 MiB Shared
 Artifacts path. A private refusal never falls back to shared storage.

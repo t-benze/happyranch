@@ -27,16 +27,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runtime.infrastructure.thread_file_capacity import (
     AbsenceProof, CapacityRefusal, FileAllocation, SMALL_FILE_BYTES, ThreadFileCapacity,
-    UploadCode, UploadConfiguration, UploadError,
+    UploadCode, UploadConfiguration, UploadError, PrivateThreadStorage,
 )
 from runtime.infrastructure.thread_file_operations import install_thread_file_schema
 
 
 def configuration(limit: int = 30_000_000, *, policy: str = "refuse_all_new_files",
-                  floor: int = 4096, enabled: bool = True) -> UploadConfiguration:
-    return UploadConfiguration.from_mapping({"private_thread_storage": {
-        "limit_bytes": limit, "warning_bytes": limit - 1, "over_limit_policy": policy},
-        "private_thread_free_disk_floor_bytes": floor, "large_thread_uploads_enabled": enabled})
+                  floor: int = 4096) -> UploadConfiguration:
+    # Synthetic arithmetic fixtures use Pydantic's unchecked construction only
+    # here. Validated production models accept only the founder-reserved policy.
+    return UploadConfiguration.model_construct(private_thread_storage=PrivateThreadStorage.model_construct(
+        limit_bytes=limit, warning_bytes=limit - 1, over_limit_policy=policy),
+        private_thread_free_disk_floor_bytes=floor)
+
+
+def historical_configuration() -> UploadConfiguration:
+    # Retained fallback/custody regression, not an org configuration path.
+    return UploadConfiguration.model_construct(private_thread_storage=None,
+                                                private_thread_free_disk_floor_bytes=None)
 
 
 SHIPPED_POLICY = {
@@ -62,7 +70,7 @@ def reserved_child(root: str, pipe: Any) -> None:
 
 def legacy_child(root: str, pipe: Any) -> None:
     capacity = open_capacity(Path(root), "alpha")
-    result = capacity.reserve("legacy-killed", 100, UploadConfiguration(), protocol=False)
+    result = capacity.reserve("legacy-killed", 100, historical_configuration(), protocol=False)
     (capacity.org_root / "threads" / "legacy-killed").write_bytes(b"x" * 100)
     pipe.send((result.enforced, result.custody.recorded))
     signal.pause()
@@ -162,7 +170,7 @@ class CapacityChecks(unittest.TestCase):
                 conn.commit()
 
     def test_legacy_custody_close_error_is_still_idempotent(self) -> None:
-        result = self.a.reserve("legacy-close", 1, UploadConfiguration(), protocol=False)
+        result = self.a.reserve("legacy-close", 1, historical_configuration(), protocol=False)
         custody = result.custody
         target = custody._fd
         with released_close(self.root, target) as calls:
@@ -316,9 +324,9 @@ class CapacityChecks(unittest.TestCase):
                     self.assertEqual(self.b.usage(config).used_bytes, 0)
                     self.assertEqual(old.stat().st_size, used, "admission never deletes existing bytes")
 
-    def test_shipped_floor_equality_shared_filesystem_and_off_switch(self) -> None:
+    def test_shipped_floor_equality_shared_filesystem_and_legacy_false_ignored(self) -> None:
         config = UploadConfiguration.from_mapping(SHIPPED_POLICY)
-        self.error(UploadCode.DISABLED, self.a.reserve, "off", 10_485_761, config, protocol=True)
+        self.assertEqual(config, UploadConfiguration())
         size = 10_485_761
         first = ThreadFileCapacity.disk_budget(77, 1)
         incoming = ThreadFileCapacity.disk_budget(size, 1)
@@ -537,7 +545,7 @@ class CapacityChecks(unittest.TestCase):
             custody.close()
 
     def test_reviewer_unconfigured_inflight(self) -> None:
-        result = self.a.reserve("late-legacy", 100, UploadConfiguration(), protocol=False)
+        result = self.a.reserve("late-legacy", 100, historical_configuration(), protocol=False)
         self.assertFalse(result.enforced)
         try:
             for index in range(3):
@@ -829,7 +837,7 @@ class CapacityChecks(unittest.TestCase):
         path.unlink()
         if scanned == "after-unlink":
             self.assert_census(old_reserved + new_reserved, exact=False)
-        legacy = (self.a.reserve("new", 100, UploadConfiguration(), protocol=False)
+        legacy = (self.a.reserve("new", 100, historical_configuration(), protocol=False)
                   if writer == "unconfigured" else None)
         replacement = path.with_name("replacement")
         try:
@@ -903,7 +911,7 @@ class CapacityChecks(unittest.TestCase):
                     self.a.db._conn.execute("ALTER TABLE thread_file_usage_v1 RENAME TO unavailable_usage")
                     self.a.db._conn.commit()
                     with patch.object(self.a, "_fence_path", self.root / "missing" / "lock"):
-                        result = self.admitted(self.a, "offline", 100, UploadConfiguration(), protocol=False)
+                        result = self.admitted(self.a, "offline", 100, historical_configuration(), protocol=False)
                     self.assertFalse(result.enforced)
                     self.assertTrue(result.custody.recorded)
                     (self.a.org_root / "threads" / "offline").write_bytes(b"x" * 100)
@@ -917,7 +925,7 @@ class CapacityChecks(unittest.TestCase):
         # No custody file: legacy still writes, and inventory cannot be trusted.
         self.a._writers_path.unlink()
         self.a._writers_path.mkdir()
-        result = self.a.reserve("no-lock", 1, UploadConfiguration(), protocol=False)
+        result = self.a.reserve("no-lock", 1, historical_configuration(), protocol=False)
         self.assertFalse(result.enforced)
         self.assertFalse(result.custody.recorded)
         (self.a.org_root / "threads" / "no-lock").write_bytes(b"x")
@@ -963,29 +971,17 @@ class CapacityChecks(unittest.TestCase):
         self.assertEqual(self.scan(self.a, restart=True).used_bytes, 0)
 
     def test_configuration_and_unreadable_peer(self) -> None:
-        results = []
-        for raw in ({}, {"private_thread_storage": {"limit_bytes": "invalid"}}):
-            legacy = UploadConfiguration.from_mapping(raw, legacy=True)
-            result = self.a.reserve("legacy", 100, legacy, protocol=False)
-            results.append(result)
-            self.assertFalse(result.enforced)
-            self.error(UploadCode.UNCONFIGURED, self.a.reserve, "new", 100, legacy, protocol=True)
-            self.error(UploadCode.UNCONFIGURED, self.a.reserve, "large-legacy", 10_485_761, legacy, protocol=False)
-            small = self.a.reserve("small-boundary", 10_485_760, legacy, protocol=False)
-            self.assertFalse(small.enforced)
-            self.finish_legacy(small)
-        path = self.a.org_root / "threads" / "unenforced"
-        path.write_bytes(b"legacy")
-        for result in results:
-            self.finish_legacy(result)
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "later", 1, configuration(), protocol=False)
-        self.assertEqual(self.scan(self.a, restart=True).used_bytes, 6)
-        off = configuration(enabled=False)
-        self.error(UploadCode.DISABLED, self.a.reserve, "off", 1, off, protocol=True)
-        self.assertTrue(self.a.reserve("legacy-off", 1, off, protocol=False).enforced)
+        for index, raw in enumerate(({}, {"private_thread_storage": {"limit_bytes": "invalid"}},
+                                     {"large_thread_uploads_enabled": False}, SHIPPED_POLICY)):
+            config = UploadConfiguration.from_mapping(raw, legacy=True)
+            self.assertEqual(config, UploadConfiguration())
+            self.assertEqual(config.require_begin().limit_bytes, 50_000_000_000)
+            with self.fs(10**12):
+                result = self.a.reserve(f"legacy:{index}", 10_485_761, config, protocol=False)
+            self.assertTrue(result.enforced)
         self.b.db._conn.execute("DROP TABLE thread_file_usage_v1")
         self.b.db._conn.commit()
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "peer", 1, configuration(), protocol=False)
+        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "peer", 1, UploadConfiguration(), protocol=False)
 
 
 if __name__ == "__main__":

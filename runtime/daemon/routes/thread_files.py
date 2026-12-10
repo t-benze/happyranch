@@ -627,9 +627,6 @@ async def thread_file_capabilities(request: Request) -> dict:
     control = _header(request)
     with _request(request) as (org, service):
         await _joined(_authority, org, control, None, receipt=False, bearer=request.headers.get("authorization"))
-        configuration = service.configuration
         return dict(version=1, max_file_bytes=MAX_FILE_BYTES, max_files=5, chunk_bytes=CHUNK_BYTES,
-                    large_uploads_enabled=configuration.large_thread_uploads_enabled,
-                    capacity_configured=configuration.private_thread_storage is not None
-                        and configuration.private_thread_free_disk_floor_bytes is not None,
+                    large_uploads_enabled=True, capacity_configured=True,
                     streaming_reads=True)

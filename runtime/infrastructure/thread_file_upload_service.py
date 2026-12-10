@@ -29,7 +29,7 @@ from uuid import UUID, uuid4
 from runtime.infrastructure.attachment_allocation_gauge import gauge
 
 from runtime.infrastructure.thread_file_capacity import (
-    AbsenceProof, CapacityResult, FileAllocation, ThreadFileCapacity, UploadCode,
+    AbsenceProof, CapacityResult, FileAllocation, LargeAdmissionBarrier, SMALL_FILE_BYTES, ThreadFileCapacity, UploadCode,
     UploadConfiguration, UploadError,
 )
 from runtime.infrastructure.thread_file_operations import (
@@ -73,7 +73,7 @@ class _Draining(UploadError):
         super().__init__(UploadCode.EXPIRED)
 
 
-def _closed(call: Callable[..., Any]) -> Callable[..., Any]:
+def _closed(call: Callable[..., Any], *, writer: bool = True) -> Callable[..., Any]:
     @functools.wraps(call)
     def bounded(*args: Any, **kwargs: Any) -> Any:
         candidate = args[1] if len(args) > 1 else kwargs.get("body")
@@ -107,13 +107,13 @@ def _closed(call: Callable[..., Any]) -> Callable[..., Any]:
                         # must not renew the previous accepted-byte deadline.
                         body.operation.last_ingress_at = None
                 body.guard.release()
-    return _admitted(bounded)
+    return _admitted(bounded, writer=writer)
 
 
-def _admitted(call: Callable[..., Any]) -> Callable[..., Any]:
+def _admitted(call: Callable[..., Any], *, writer: bool = True) -> Callable[..., Any]:
     @functools.wraps(call)
     def admitted(self: ThreadFileUploads, *args: Any, **kwargs: Any) -> Any:
-        with self._admission():
+        with self._admission(writer=writer):
             return call(self, *args, **kwargs)
     return admitted
 
@@ -283,6 +283,9 @@ class ThreadFileUploads:
                  configuration: UploadConfiguration, *, clock: Callable[[], float] = time.time,
                  reference_check: ReferenceCheck | None = None) -> None:
         self.capacity = ThreadFileCapacity(runtime_root, org_root, db)
+        self.large_admission = LargeAdmissionBarrier()
+        self.capacity.large_admission = self.large_admission
+        self._large_recovery_completed = False
         self.db, self.configuration, self.clock = db, configuration, clock
         self.reference_check = reference_check
         self._unpin_issuer = object()
@@ -318,7 +321,7 @@ class ThreadFileUploads:
                     _SLOTS.live[self._key(row["operation_id"])] = owner.actor_id
 
     @contextmanager
-    def _admission(self, *, thread_bound: bool = True) -> Iterator[None]:
+    def _admission(self, *, thread_bound: bool = True, writer: bool = True) -> Iterator[None]:
         # Nested public calls belong to the original worker. Close must allow
         # its bookkeeping to finish after admission has been fenced.
         depth = getattr(self._callers, "depth", 0)
@@ -328,6 +331,8 @@ class ThreadFileUploads:
             self._active += 1
             if thread_bound:
                 self._callers.depth = depth + 1
+            if writer:
+                self.large_admission.enter_writer()
         try:
             yield
         finally:
@@ -335,6 +340,8 @@ class ThreadFileUploads:
                 if thread_bound:
                     self._callers.depth = depth
                 self._active -= 1
+                if writer:
+                    self.large_admission.leave_writer()
                 self._lifetime.notify_all()
 
     def assert_idle(self) -> None:
@@ -658,6 +665,13 @@ class ThreadFileUploads:
             raise UploadError(UploadCode.INVALID_REQUEST)
 
         def result(proven: bool, reason: str) -> RecoveryResult:
+            if not proven:
+                self.large_admission.recovery_deferred()
+                self._large_recovery_completed = False
+            if (proven and reason == "recovered" and not self._recovery
+                    and not self._large_recovery_completed):
+                self.large_admission.recovery_completed()
+                self._large_recovery_completed = True
             return RecoveryResult(proven, reason, pending=len(self._recovery), **self._recovery_counts)
 
         if type(proof) is not LockProof or proof.proven is not True:
@@ -952,6 +966,7 @@ class ThreadFileUploads:
         counts = None
         if capacity:
             try:
+                self.large_admission.require_ready()
                 usage = self.capacity.usage(self.configuration)
                 policy = self.configuration.private_thread_storage
                 if policy is not None:
@@ -978,7 +993,7 @@ class ThreadFileUploads:
                     error=error, committed_message=None if row["state"] != "bound" else
                     dict(thread_id=row["thread_id"], message_seq=row["message_seq"], send_id=row["send_id"]))
 
-    @_closed
+    @functools.partial(_closed, writer=False)
     def status(self, operation_id: str, owner: UploadOwner, revalidate: Revalidate) -> dict[str, Any]:
         # Caller verifies the historical row/participation even for False. No
         # snapshot, inventory or fresh capacity lookup in receipt-only mode.
@@ -986,12 +1001,15 @@ class ThreadFileUploads:
         self._get(operation_id, owner, mutation=False)
         return self._status(self._row(operation_id), capacity=active)
 
-    @_closed
     def refresh_usage(self, *, restart: bool = False, batch_entries: int = 256) -> CapacityResult:
-        """One bounded inventory slice, explicitly scheduled by PR B off-loop."""
-        return self.capacity.inventory(restart=restart, batch_entries=batch_entries)
+        """Only a post-recovery, post-drain restarted epoch may open admission."""
+        with self._admission(writer=False):
+            generation = self.large_admission.start_inventory(restart=restart)
+            result = self.capacity.inventory(restart=restart, batch_entries=batch_entries)
+            self.large_admission.finish_inventory(generation)
+            return result
 
-    @_closed
+    @functools.partial(_closed, writer=False)
     def begin(self, operation_id: str, owner: UploadOwner, destination: UploadDestination,
               revalidate: Revalidate, *, display_name: str, content_type: str | None,
               size_bytes: int | None) -> dict[str, Any]:
@@ -1002,6 +1020,8 @@ class ThreadFileUploads:
             raise UploadError(UploadCode.INVALID_REQUEST)
         if size_bytes is not None and size_bytes > MAX_FILE_BYTES:
             raise UploadError(UploadCode.TOO_LARGE)
+        if size_bytes is None or size_bytes > SMALL_FILE_BYTES:
+            self.large_admission.require_ready()
         signature = (destination, display_name, content_type, size_bytes)
         try:
             persisted = self._row(operation_id)

@@ -222,8 +222,11 @@ checks and stores each private file in two streaming 2 MiB passes (maximum
 1,000,000,000 bytes/file, five total refs), then sends once with Ready operation
 IDs and one stable `file_commit.send_id`. Progress goes to stderr;
 JSON results/recovery operation and send IDs go to stdout.
-A changed source stops the transfer. With the switch off, capacity unconfigured
-or an old daemon, files up to 10 MiB retain the legacy private path (including
+Large uploads are always on for every org with built-in policy and no config
+switch. Legacy upload keys are ignored and may be deleted by the operator.
+During recovery/fresh inventory, large Begin refuses `usage_unavailable`; wait
+for reconciliation and retry. A changed source stops the transfer. With an old
+daemon lacking true capabilities, files up to 10 MiB retain the legacy private path (including
 multipart compose); larger files refuse with no shared fallback. Explicit
 `--shared` retains its existing 10 MiB Shared Artifacts path.
 

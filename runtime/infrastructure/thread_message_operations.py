@@ -311,7 +311,7 @@ class ThreadMessageOperations:
         readers: list[AttachmentReader] = []
         pin_readers: list[AttachmentReader] = []
         outcome_known = False
-        with self._attempt(key, canonical([control, signature])), gauge.lease("send_scan") as scan_allocation, allocation_domain("send_scan"):
+        with service._admission(), self._attempt(key, canonical([control, signature])), gauge.lease("send_scan") as scan_allocation, allocation_domain("send_scan"):
             row = self.row(*key)
             if row is not None:
                 if row['control_json'] != control or row['operation_ids_json'] != canonical(operation_ids):

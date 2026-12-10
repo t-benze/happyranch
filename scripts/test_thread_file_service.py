@@ -29,7 +29,7 @@ from uuid import uuid4
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.thread_file_capacity import UploadCode, UploadConfiguration, UploadError
+from runtime.infrastructure.thread_file_capacity import UploadCode, UploadConfiguration, UploadError, PrivateThreadStorage
 from runtime.infrastructure.thread_file_operations import (
     CHUNK_BYTES, MAX_FILE_BYTES, UploadDestination, UploadOwner, install_thread_file_schema,
 )
@@ -42,11 +42,11 @@ from runtime.org_secrets.store import OrgSecrets, _STORES
 from runtime.infrastructure import thread_file_upload_service as service_module
 
 
-def configuration(*, enabled: bool = True, limit: int = 10_000_000_000) -> UploadConfiguration:
-    # Policy numbers exist ONLY in disposable fixtures, never production defaults.
-    return UploadConfiguration.from_mapping({"private_thread_storage": {
-        "limit_bytes": limit, "warning_bytes": limit - 1, "over_limit_policy": "refuse_all_new_files"},
-        "private_thread_free_disk_floor_bytes": 4096, "large_thread_uploads_enabled": enabled})
+def configuration(*, limit: int = 10_000_000_000) -> UploadConfiguration:
+    # Synthetic low-limit ledger arithmetic, never a production config override.
+    return UploadConfiguration.model_construct(private_thread_storage=PrivateThreadStorage.model_construct(
+        limit_bytes=limit, warning_bytes=limit - 1, over_limit_policy="refuse_all_new_files"),
+        private_thread_free_disk_floor_bytes=4096)
 
 
 @contextmanager
@@ -129,6 +129,10 @@ class Fixture:
 
     @staticmethod
     def refresh(service: ThreadFileUploads) -> Any:
+        from runtime.daemon.lifetime_lock import LockProof
+        if not service._large_recovery_completed and not service._recovery:
+            result = service.recover(LockProof(True, False, "synthetic-private-fixture", None))
+            assert result.proven and result.pending == 0, result
         for i in range(2000):
             try:
                 return service.refresh_usage(restart=i == 0)
@@ -1489,9 +1493,7 @@ class ServiceChecks(unittest.TestCase):
 
     def test_configuration_atomic_reservation_and_io_failures(self) -> None:
         f = self.f
-        for cfg, code in ((UploadConfiguration(), UploadCode.UNCONFIGURED),
-                          (configuration(enabled=False), UploadCode.DISABLED),
-                          (configuration(limit=1), UploadCode.QUOTA)):
+        for cfg, code in ((configuration(limit=1), UploadCode.QUOTA),):
             f.a.configuration = cfg
             self.error(code, f.begin, b"xx")
             self.assertEqual(f.a.db._conn.execute("SELECT count(*) FROM thread_file_operations_v1").fetchone()[0], 0)
