@@ -2396,8 +2396,11 @@ field presence, native overrides/audits, replay and zero allocation on invalid
 choices. A test-side observer calls the real selection owner outside SQL
 ownership; it never implements the selection answer. Drift checks both creation-time refusal and the pure **unmounted**
 launch recheck without row/task mutation; it does not prove native Held.
-S4a/S4b own that transition. Synthetic Codex models use distinct `gpt-...` IDs
-that satisfy the built-in shape check; they do not claim provider availability.
+S4a/S4b own that transition. Synthetic Codex models use distinct `gpt-5-target`,
+`gpt-5-initiator`, `gpt-5-prior`, `gpt-5-chosen` and `gpt-5-changed` IDs that
+satisfy the built-in shape check and preserve the original fixture model byte
+lengths, keeping exact history-budget calibrations unchanged. They do not claim
+provider availability.
 The compatible-executor drift fixture uses Pi, which accepts the selected Codex
 model token and effort, so executor drift remains the refusal under test.
 Record four answers per named case and one intended
