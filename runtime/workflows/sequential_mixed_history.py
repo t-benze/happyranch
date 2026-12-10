@@ -192,7 +192,8 @@ def close_mixed_history_uncommitted(conn: sqlite3.Connection, *, org_slug: str,
 
 
 def read_selected_mixed_history_uncommitted(conn: sqlite3.Connection, *, org_slug: str,
-                                           task_id: str, deadline: float | None = None) -> MixedTaskHistory:
+                                           task_id: str, deadline: float | None = None,
+                                           settle_records: bool = True) -> MixedTaskHistory:
     """Inert selected read through the full oracle; no incremental trust path.
 
     Caller owns its connection/lock/read transaction. Complete D2 A/B/C/L caps
@@ -201,7 +202,7 @@ def read_selected_mixed_history_uncommitted(conn: sqlite3.Connection, *, org_slu
     """
     _require(conn.in_transaction, 'mixed_history_requires_snapshot')
     history = read_sequential_history(conn, expected_org_slug=org_slug,
-                                      task_id=task_id, deadline=deadline)
+                                      task_id=task_id, deadline=deadline, settle_records=settle_records)
     _require(isinstance(history, MixedSequentialHistory) and history.task_history is not None,
              'mixed_history_unavailable')
     return history.task_history
@@ -242,6 +243,7 @@ def read_mixed_write_history_uncommitted(conn: sqlite3.Connection, *, org_slug: 
     def complete() -> MixedSequentialHistory:
         history = read_sequential_history(conn, expected_org_slug=org_slug,
             retained_budget=retained_budget, deadline=budget.deadline, task_id=task_id,
+            settle_records=False,
             _budgets=(observed, reference, budget, legacy), _recognized_layout=(layout, metadata))
         _require(isinstance(history, MixedSequentialHistory) and history.task_history is not None,
                  'mixed_history_unavailable')

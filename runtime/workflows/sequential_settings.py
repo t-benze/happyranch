@@ -183,7 +183,7 @@ def _inspect(conn: sqlite3.Connection, org: Any, capture: Any, budget: _ReadBudg
     if not available:
         # Preserve the original legacy validation and unavailable error; the
         # scoped write helper requires installed sequential companion storage.
-        read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline)
+        read_sequential_history(conn, expected_org_slug=org.slug, deadline=deadline, settle_records=False)
         raise ProjectionRefusal('sequential_storage_unavailable')
     with _sql_budget(conn, budget):
         operations = _engine_rows(conn, 'workflow_seq_settings_operations', budget,

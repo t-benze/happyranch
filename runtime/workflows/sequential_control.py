@@ -394,7 +394,7 @@ def validate_control_write(conn: sqlite3.Connection, *, org_slug: str, deadline:
     from runtime.workflows.sequential_history import read_sequential_history, _reserve_generic_cancellation
     if run_ids is None:
         read_sequential_history(conn, expected_org_slug=org_slug, deadline=deadline,
-                                reserve_cancellation=reserve_cancellation)
+                                reserve_cancellation=reserve_cancellation, settle_records=False)
         return
     from runtime.workflows.sequential_task_history import read_write_history, read_cancellation_headroom
     # D33: never combine addressed runs on an eligible reservation ledger.

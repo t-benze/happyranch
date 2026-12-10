@@ -52,9 +52,9 @@ class _Budget:
 
     @contextmanager
     def startup_accounting(self, enabled: bool = True) -> Iterator[None]:
-        """Only explicit startup reads settle transient record work.
+        """Complete observations opt into settling transient record work.
 
-        Existing caller credit is never reset. Runtime readers retain their
+        Existing caller credit is never reset. Writer readers retain their
         cumulative admission/cancellation accounting, including nested calls.
         """
         self._alive()
@@ -195,7 +195,7 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
     Original typeof and a separate validity sentinel distinguish a refused
     projection from genuine nullable NULL. No raw oversize/invalid cell reaches
     Python. Singleton materialization evaluates whole-row shape/size once;
-    all payload withholding and row/value guards remain. Explicit startup reads
+    all payload withholding and row/value guards remain. Complete observations
     settle per-row work while keeping acquired raw bytes charged. SQL-engine
     work/memory and decoded object memory are not bounded.
     """

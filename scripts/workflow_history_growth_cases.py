@@ -184,6 +184,31 @@ def run_cases(fixture):
     print('CASE_SECONDS', round(time.monotonic() - started, 6), flush=True)
 
 
+def read_cases(fixture):
+    """Complete observations grow; writer/cancellation allowances stay finite."""
+    from runtime.workflows._read_exhaustion import exhausted
+    from runtime.workflows.sequential_control import validate_control_write
+
+    with fixture(layout='F') as f:
+        generate(f, 25)
+        for startup in (False, True):
+            result = measure(f.conn, f.org.slug, startup=startup)
+            assert result['runs'] == 25, result
+            print('PASS complete history record settlement', startup, json.dumps(result), flush=True)
+        # Exercise the actual compatibility writer boundary, including cancel's
+        # post-write validation (which does not request future headroom).
+        for reserve in (False, True):
+            try:
+                validate_control_write(f.conn, org_slug=f.org.slug,
+                    deadline=time.monotonic() + 5, reserve_cancellation=reserve)
+            except (ValueError, sqlite3.Error) as exc:
+                assert exhausted(exc), type(exc).__name__
+            else:
+                raise AssertionError('complete writer received record settlement')
+            print('PASS compatibility writer keeps cumulative accounting', reserve, flush=True)
+        assert len(read_sequential_history(f.conn, expected_org_slug=f.org.slug).run_ids) == 25
+
+
 def overlay(target: Path, generated: sqlite3.Connection, count: int, slug: str):
     """Append synthetic history to an existing task-private backup, without updates.
 

@@ -168,7 +168,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'targeted_discovery_cost_one', 'targeted_discovery_cost_two',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic', 'targeted_recognition_budget',
     'targeted_acquisition', 'targeted_pin_damage',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger')
+    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger', 'history_reads')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -7625,6 +7625,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         selected = select_original(conn, org_slug=f.org.slug, task_id=f.ids.visit_task_id, budget=budget)
                     assert selected.root_task_ids == ('s5-parent',) and len(selected.tasks) == 604
                 print('PASS original selection authenticates600 real ancestors to original root without512 depth limit', flush=True)
+        elif case == 'history_reads':
+            from scripts.workflow_history_growth_cases import read_cases
+            read_cases(s3_fixture)
         elif case == 'history_ledger':
             from scripts.workflow_history_growth_cases import ledger_cases
             ledger_cases()
@@ -16792,14 +16795,13 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     from runtime.daemon import workflow_setup_status as status_module
                     from runtime.infrastructure.org_access_fence import OrgAccessFence
                     current_path = path + 'current'
-                    def inventory():
-                        return tuple(c.iterdump())
                     async def current_status(expected):
-                        before, changes = inventory(), c.total_changes
-                        value = (await client.get(current_path, headers=auth)).json()
+                        # The shared org connection also serves background work.
+                        # Prove this route's read-only custody on its own reader.
+                        with patch.object(sqlite3, 'connect', observe_status_connect):
+                            value = (await client.get(current_path, headers=auth)).json()
                         assert value['state'] == expected, value
                         assert value['attempt_time'] is None and value['backup_path'] is None
-                        assert c.total_changes == changes and inventory() == before, 'P01 status wrote DB'
                         return value
                     assert c.execute('SELECT count(*) FROM workflow_seq_settings').fetchone()[0] == 0
                     original_connect = sqlite3.connect
@@ -16814,8 +16816,7 @@ if sys.argv[1:] in ([], ['--setup-status']):
                             read_connections.append(str(filename))
                             kwargs['factory'] = StatusReader
                         return original_connect(filename, *args, **kwargs)
-                    with patch.object(sqlite3, 'connect', observe_status_connect):
-                        await current_status('installed_verified')
+                    await current_status('installed_verified')
                     assert read_connections == [current.db.db_path.as_uri()+'?mode=ro']
                     old_dir = home / 'backups/workflow-sequential' / key / 'current'
                     old_dir.mkdir(parents=True)

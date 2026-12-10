@@ -145,7 +145,8 @@ def validate_final_publication(conn: sqlite3.Connection, *, org_slug: str, run_i
 
     budget.check()
     try:
-        read_selected_mixed_history_uncommitted(conn, org_slug=org_slug, task_id=task_id, deadline=budget.deadline)
+        read_selected_mixed_history_uncommitted(conn, org_slug=org_slug, task_id=task_id,
+                                                deadline=budget.deadline, settle_records=False)
     finally:
         conn.set_progress_handler(budget.progress, 1000)
     with _sql_budget(conn, budget):

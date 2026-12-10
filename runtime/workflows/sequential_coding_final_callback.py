@@ -236,7 +236,7 @@ def read_final_callback_uncommitted(conn: sqlite3.Connection, *, org_slug: str, 
         with _sql_budget(conn, budget):
             _current_authority(conn, authority, capture, budget)
         mixed = read_selected_mixed_history_uncommitted(conn, org_slug=org_slug, task_id=task_id,
-                                                        deadline=budget.deadline)
+                                                        deadline=budget.deadline, settle_records=False)
         with _sql_budget(conn, budget):
             return _read(conn, org_slug=org_slug, run_id=run_id, visit_id=visit_id, task_id=task_id,
                 principal=principal, session_id=session_id, result_id=result_id, authority=authority,
