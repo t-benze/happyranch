@@ -84,12 +84,14 @@ class AuditLogger:
         agent: str,
         duration_seconds: int,
         token_usage: TokenUsage | None = None,
+        *,
+        executor: str | None = None,
     ) -> None:
         payload: dict = {"duration_seconds": duration_seconds}
         if token_usage is not None:
             payload["token_usage"] = token_usage.model_dump()
             payload["token_usage"]["usage_raw_json"] = mask_usage(token_usage.usage_raw_json, db_snapshot(self._db))
-            payload["token_count"] = token_usage.total
+            payload["token_count"] = token_usage.total_for_executor(executor)
         else:
             payload["token_count"] = None
         self._db.insert_audit_log(

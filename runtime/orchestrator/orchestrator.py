@@ -1569,6 +1569,7 @@ class Orchestrator:
             agent=agent_name,
             duration_seconds=result.duration_seconds,
             token_usage=result.token_usage,
+            executor=provider,
         )
 
         # THR-109: clean up the regenerable per-session materialized

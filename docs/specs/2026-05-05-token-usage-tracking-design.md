@@ -49,7 +49,7 @@ created_at            task_id    agent              executor   in      out     c
 ...
 ```
 
-`total = (input_tokens or 0) + (output_tokens or 0) + (reasoning_tokens or 0)`. Cache reads are *not* added to total — they're a hint about cache effectiveness, not new consumption.
+`total = (input_tokens or 0) + normalized_output`, using the shared Usage v1 reasoning normalizer when the executor is known. Unknown/empty/missing executors retain the old output + reasoning subtotal when normalized Output is not reported; executor-free `TokenUsage.total` uses that fallback. Cache reads are *not* added to total — they're a hint about cache effectiveness, not new consumption.
 
 **`--by-agent`** rollup:
 
@@ -442,9 +442,14 @@ uses declared parser reasoning semantics so reasoning is counted exactly once.
 The current contract and Codex resume re-verification procedure live in
 `docs/specs/2026-09-30-usage-v1-design.md`.
 
-The existing churn/`total_tokens` contract is unchanged. It still adds stored
-reasoning to stored output, which double-counts Codex reasoning because Codex
-output already includes it. Usage v1 never consumes that legacy total.
+THR-422 corrects legacy churn/`total_tokens` at read time through the same
+Usage v1 output normalizer and parser semantics: Codex/Pi reasoning is included
+once, Claude totals stay unchanged, and OpenCode still adds separate reasoning.
+Missing counters contribute zero. Unknown/empty/missing executors retain the
+old numeric output + reasoning subtotal when normalized Output is not reported.
+`total_tokens` remains identical to `churn_tokens`; `context_tokens` adds both
+cache columns to that corrected value. Raw counters, response fields and stored
+rows are unchanged. Usage v1 never consumes the legacy total.
 
 ### Opencode command shape and parser update
 

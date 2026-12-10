@@ -218,7 +218,7 @@ are unchanged, and SQLite transcript/delivery semantics remain canonical.
 The existing `TokenUsage` invariants are authoritative and carry forward
 unchanged:
 
-1. **`total` excludes cache reads** (`models.py:316`): `total = (input_tokens or 0) + (output_tokens or 0) + (reasoning_tokens or 0)`. Cache reads are an effectiveness signal, not new consumption.
+1. **`total` excludes cache reads**: executor-aware `TokenUsage.total_for_executor` and database totals compute input + normalized output using the shared Usage v1 reasoning normalizer. Codex/Pi reasoning is included once; OpenCode reasoning remains separate. Unknown/empty/missing executors and executor-free `TokenUsage.total` preserve the legacy output + reasoning subtotal when normalized Output is not reported. Cache reads are an effectiveness signal, not new consumption.
 2. **model-null → back-filled to provider label** (`executors.py:698-699`): If `token_usage.model` is `None`, `_run_command` fills it with the `provider` string.
 3. **Nullable tolerance** (`models.py:306-312`): every field is `int | None`. Partial parse success still writes a forensic row.
 4. **`cache_read` / `cache_creation` split preserved**: the two fields stay separate.

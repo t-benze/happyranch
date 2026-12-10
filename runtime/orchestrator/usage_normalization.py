@@ -87,6 +87,30 @@ def normalize_output_tokens(
     return _not_reported()
 
 
+def legacy_total_tokens(
+    input_tokens: int | None,
+    output_tokens: int | None,
+    reasoning_tokens: int | None,
+    executor: str | None = None,
+) -> int:
+    """Cache-excluded numeric total for legacy token consumers.
+
+    Missing counters retain the legacy zero treatment. Known executors use
+    the same output normalization as Usage v1. If undeclared semantics make
+    Output ``not_reported``, retain the old output + reasoning subtotal: the
+    legacy integer surface cannot represent that uncertainty. This also
+    defines the compatibility behavior for executor-free ``TokenUsage.total``.
+    """
+    output = normalize_output_tokens(
+        output_tokens or 0, reasoning_tokens,
+        PARSER_USAGE_SEMANTICS.get(executor) if executor is not None else None,
+    )
+    subtotal = output.value
+    if subtotal is None:
+        subtotal = (output_tokens or 0) + (reasoning_tokens or 0)
+    return (input_tokens or 0) + subtotal
+
+
 def normalize_usage(row: StoredUsageRow) -> NormalizedUsage:
     """Normalize one stored usage row into the Usage v1 reported-state model.
 

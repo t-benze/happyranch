@@ -4039,6 +4039,8 @@ class TokenUsage(BaseModel):
     All fields nullable so we can write a row even when parsing partially
     succeeds (per spec §4.3). `total` deliberately excludes cache reads —
     cache hits are an effectiveness signal, not new consumption.
+    Use `total_for_executor` when the harness is known to count reasoning once;
+    the executor-free `total` retains the undeclared-harness legacy fallback.
     """
     input_tokens: int | None = None
     output_tokens: int | None = None
@@ -4050,7 +4052,14 @@ class TokenUsage(BaseModel):
 
     @property
     def total(self) -> int:
-        return (self.input_tokens or 0) + (self.output_tokens or 0) + (self.reasoning_tokens or 0)
+        return self.total_for_executor(None)
+
+    def total_for_executor(self, executor: str | None) -> int:
+        from runtime.orchestrator.usage_normalization import legacy_total_tokens
+
+        return legacy_total_tokens(
+            self.input_tokens, self.output_tokens, self.reasoning_tokens, executor,
+        )
 
 
 class ThreadStatus(StrEnum):

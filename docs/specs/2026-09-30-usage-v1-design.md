@@ -246,10 +246,14 @@ not make a missing usage row determine cohort membership.
 
 ## Legacy total boundary
 
-`TokenUsage.total`, database churn, and `GET /tokens` still compute
-input + output + reasoning. Because Codex output already includes reasoning,
-that legacy metric double-counts Codex reasoning. This known pre-existing
-issue is outside Usage v1 PR1; normalized Output does not double-count it.
+THR-422 corrects database churn, `GET /tokens`, and executor-aware
+`TokenUsage.total_for_executor` through this same output normalizer and parser
+semantics. Codex/Pi reasoning is counted once; Claude totals stay unchanged and
+OpenCode still adds separate reasoning. Legacy missing counters contribute zero.
+Unknown/empty/missing executors retain the old numeric output + reasoning
+subtotal when this normalizer returns `not_reported`; the executor-free
+`TokenUsage.total` uses that fallback. Usage v1 keeps its reported-state behavior.
+No schema, stored-row, response-shape or model-grouping change is involved.
 
 ## PR3 lifecycle read model and API
 
