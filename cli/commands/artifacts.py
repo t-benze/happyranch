@@ -42,6 +42,8 @@ def cmd_artifacts_list(args: argparse.Namespace) -> None:
         return
     for a in artifacts:
         print(f"{a['name']}\t{a['size_bytes']}\t{a['modified_at']}\t{a.get('state')}\t{a.get('owner')}\t{a.get('expires_at')}")
+        if a.get('state') == 'publication_pending':
+            print(f"held: {a['hold_reason']}; reason: {a['reason']}; operation: {a['operation_id']}")
         _legacy_notice(a, org_slug)
 
 

@@ -6565,7 +6565,13 @@ references return410 `artifact_unavailable` with owner/date/reason/recovery and
 actual deletion date. CLI get prints that explanation, exits1 and leaves the
 destination unchanged. Thread CLI labels unavailable shared attachments from the
 same projection. Downloads never renew. API list includes tombstones and supports
-`available_only=true`.
+`available_only=true`. Metadata-free public names with nonterminal compose
+custody appear in API/CLI list as `publication_pending` with
+`hold_reason=artifact_operation_pending`, the operation ID and
+`reason=compose_compensation_unproven`. Generation/expiry remain null, no legacy
+grace is assigned, and other files remain listed. CLI prints the hold explanation;
+`available_only=true` excludes held entries. Direct GET remains503
+`artifact_operation_pending`.
 
 Full quota returns413 `artifact_quota_exceeded` with physical/reserved/requested
 and quota bytes. Incomplete reconciliation returns503

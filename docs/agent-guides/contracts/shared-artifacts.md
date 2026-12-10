@@ -49,6 +49,15 @@ bytes. These intents require exclusive recovery; the ordinary put reconciler
 cannot finalize a rolled-back compose. A successful thread COMMIT commits the
 shared generation/operation and removes private custody receipts.
 
+API and CLI lists retain healthy files and show metadata-free public names under
+nonterminal compose custody as held entries: `state=publication_pending`,
+`hold_reason=artifact_operation_pending`, `operation_id`, and
+`reason=compose_compensation_unproven`, with null generation and expiry. This
+explains the hold without assigning legacy grace or releasing custody, before
+and after activation. `available_only=true` excludes these held entries. Direct
+GET still returns503 `artifact_operation_pending`; activation and subsequent
+list discovery create no generation or legacy deadline for them.
+
 ## Storage and quota
 
 `ArtifactStore` stays policy-free. `SharedArtifactService` owns org metadata,

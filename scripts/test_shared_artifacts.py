@@ -626,6 +626,46 @@ async def compose_custody_case(root: Path, *, private: bool = False, fault: str 
                     response = await client.get(PREFIX+'/artifacts/'+name)
                     assert response.status_code == 503,('failed compose must never become legacy/download200',fault,response.text)
                 assert org.db.get_shared_artifact(name) is None,'uncertain bytes must not be legacy-adopted'
+                if fault == 'identity':
+                    # Real activation and later list discovery must both leave
+                    # uncertain compose bytes outside legacy grace.
+                    svc.store.put('healthy-before.bin', b'healthy before activation')
+                    with org.db.shared_artifact_transaction() as conn:
+                        svc.reconcile_usage_uncommitted(conn)
+                    seed_preview(org.db, NOW)
+                    activated = await client.post(PREFIX+'/artifacts/activate-legacy-policy', json={})
+                    assert activated.status_code == 200, activated.text
+                    assert activated.json()['legacy_row_count'] == 1, activated.text
+                    assert org.db.get_shared_artifact(name) is None
+                    svc.store.put('healthy-after.bin', b'healthy after activation')
+                    listed = await client.get(PREFIX+'/artifacts')
+                    assert listed.status_code == 200, ('held compose must not abort healthy listing', listed.text)
+                    rows = {row['name']:row for row in listed.json()['artifacts']}
+                    assert set(rows) == {name, 'healthy-before.bin', 'healthy-after.bin'}, rows
+                    for healthy in ('healthy-before.bin', 'healthy-after.bin'):
+                        assert rows[healthy]['retention_class'] == 'legacy_grace', rows[healthy]
+                        assert rows[healthy]['expires_at'] == (NOW+timedelta(days=180)).isoformat()
+                        assert rows[healthy]['renew_command'] and rows[healthy]['download_command']
+                        assert (await client.get(PREFIX+'/artifacts/'+healthy)).status_code == 200
+                    held = rows[name]
+                    assert held['state'] == 'publication_pending' and held['hold_reason'] == 'artifact_operation_pending', held
+                    assert held['reason'] == 'compose_compensation_unproven' and held['operation_id'] == operation['operation_id'], held
+                    assert held['generation'] is None and held['expires_at'] is None, held
+                    available = await client.get(PREFIX+'/artifacts', params={'available_only':'true'})
+                    assert available.status_code == 200, available.text
+                    assert {row['name'] for row in available.json()['artifacts']} == {'healthy-before.bin', 'healthy-after.bin'}
+                    response = await client.get(PREFIX+'/artifacts/'+name)
+                    assert response.status_code == 503 and response.json()['detail']['code'] == 'artifact_operation_pending', response.text
+                    assert org.db.get_shared_artifact(name) is None
+                    assert not org.db._conn.execute('SELECT 1 FROM shared_artifact_generations WHERE name=?', (name,)).fetchone(), 'no generation or legacy deadline for held bytes'
+                    assert tuple(org.db._conn.execute('SELECT * FROM shared_artifact_operations WHERE operation_id=?', (operation['operation_id'],)).fetchone()) == tuple(operation), 'listing must preserve the custody receipt'
+                    from cli.commands import artifacts as cli_artifacts
+                    output = StringIO()
+                    with patch.object(cli_artifacts.OpcClient, 'from_env', return_value=SimpleNamespace(list_artifacts=lambda **kwargs:listed.json())), patch.object(cli_artifacts._shared, '_fetch_available_orgs', return_value=['alpha']), redirect_stdout(output):
+                        cli_artifacts.cmd_artifacts_list(argparse.Namespace(org='alpha', prefix='', available_only=False))
+                    assert name in output.getvalue() and 'publication_pending' in output.getvalue()
+                    assert 'artifact_operation_pending' in output.getvalue() and 'compose_compensation_unproven' in output.getvalue(), output.getvalue()
+                    print('PASS compose custody identity: activation/list keep healthy guidance, held entry, GET503 and no legacy generation/deadline; CLI explains hold')
             if fault == 'peer':
                 assert paths[0].read_bytes() == b'peer-owned','never compensate a replacement inode'
         else:

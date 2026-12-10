@@ -150,18 +150,30 @@ async def restore_artifact(slug: str,name: str,body: ArtifactGrantBody,org: OrgD
 
 @router.get('/artifacts')
 async def list_artifacts(slug: str,org: OrgDep,prefix: str = Query(''),available_only: bool = Query(False)) -> dict:
+    """List healthy files and held metadata-free compose names. Held names have
+    state publication_pending, hold_reason artifact_operation_pending, an
+    operation_id and reason compose_compensation_unproven, with null generation
+    and expiry. available_only excludes held names; direct GET remains 503.
+    """
     service = artifact_service(org)
     infos = service.store.list_artifacts(prefix)
+    values = {info.name:dict(name=info.name,size_bytes=info.size_bytes,modified_at=info.modified_at,
+                           state='legacy_unclassified',expires_at=None) for info in infos}
     def discover() -> None:
         from runtime.infrastructure.shared_artifact_policy import activation_record
         with org.db.shared_artifact_transaction() as conn:
-            if activation_record(conn):
-                for info in infos:
-                    if service._row(conn, info.name) is None:
+            activated = activation_record(conn)
+            for info in infos:
+                if service._row(conn, info.name) is None:
+                    # Match lookup's custody fence before any legacy adoption.
+                    pending = conn.execute("SELECT operation_id FROM shared_artifact_operations WHERE name=? AND phase NOT IN ('committed','aborted')", (info.name,)).fetchone()
+                    if pending:
+                        values[info.name].update(state='publication_pending',generation=None,
+                            hold_reason='artifact_operation_pending',operation_id=pending['operation_id'],
+                            reason='compose_compensation_unproven')
+                    elif activated:
                         service.lookup(info.name, conn=conn)
     await asyncio.to_thread(discover)
-    values = {info.name:dict(name=info.name,size_bytes=info.size_bytes,modified_at=info.modified_at,
-                           state='legacy_unclassified',expires_at=None) for info in infos}
     with org.db.coherent_read_view() as conn:
         for row in conn.execute('SELECT g.* FROM shared_artifacts a JOIN shared_artifact_generations g ON g.name=a.name AND g.generation=a.current_generation'):
             if row['name'].startswith(prefix):
@@ -169,7 +181,7 @@ async def list_artifacts(slug: str,org: OrgDep,prefix: str = Query(''),available
                 if projected['modified_at'] is None:
                     projected['modified_at'] = values.get(row['name'],{}).get('modified_at')
                 values[row['name']] = projected
-    return {'artifacts':[values[name] for name in sorted(values) if not available_only or values[name]['state'] not in ('recoverable','deleted')]}
+    return {'artifacts':[values[name] for name in sorted(values) if not available_only or values[name]['state'] not in ('recoverable','deleted','publication_pending')]}
 
 
 @router.get('/artifacts/{name:path}', responses={
