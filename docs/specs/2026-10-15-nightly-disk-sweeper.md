@@ -20,6 +20,15 @@ The workspace/output/task components must also share that device. A reserved-nam
 symlink inside a matched tree retains its containing match rather than deleting
 that link as part of wholesale pruning.
 
+Before mutation intent or any content removal, output admission checks the
+literal parent's write and search permissions for the sweeper's effective IDs
+through its open directory descriptor. A denied parent retains the whole match
+as `output_parent_not_writable`, with contents and permissions untouched. This
+is an inspected, located preservation keep and adds no incompleteness reason,
+including for an already-empty leftover. Fresh pre-mutation admission repeats
+the check; permissions can still change after observation under the existing
+same-UID race limitation. Other phases' admission/removal paths are unchanged.
+
 A mixed `build`, `pytest-of-*` or `*-verification-tmp*` container is retained as
 `output_keep_class` if it contains reports, diffs/patches, receipts/manifests,
 JSON/JSONL, logs, Markdown/text, database files, gzip, images or PDFs outside

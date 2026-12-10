@@ -208,7 +208,7 @@ _PRESERVATION_REASONS = {
     'changed_within_hour', 'unknown_external_hardlinks', 'filesystem_boundary',
     'possible_nested_worktree', 'linked_descendant', 'git_unregistered_locked_or_prunable',
     'output_task_or_root_under_14_days', 'output_symlink', 'output_keep_class',
-    'output_protected_evidence',
+    'output_protected_evidence', 'output_parent_not_writable',
     'dirty_under_60_days', 'dirty_archive_over_cap', 'dirty_archive_verify_failed',
     'dirty_archive_submodule', 'dirty_archive_digest_mismatch', 'dirty_archive_patch_set_mismatch',
     'dirty_archive_tar_set_mismatch', 'dirty_archive_tar_payload_mismatch', 'dirty_archive_unsafe_output',

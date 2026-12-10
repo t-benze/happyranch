@@ -8517,12 +8517,57 @@ def c83() -> dict:
         return dict(saved_archive=True, unsaved_write_preserved=True, clean_remove_calls=0, complete=False)
 
 
+def c84() -> list[dict]:
+    """An unremovable output root is a known keep before any mutation intent."""
+    observations = []
+    for variant in ('nonempty', 'empty', 'qcow2'):
+        with fixture() as f:
+            root = output_fixture(f)
+            parent = root / 'readonly/head'; parent.mkdir(parents=True)
+            path = parent / ('image.qcow2' if variant == 'qcow2' else 'node_modules')
+            if variant == 'qcow2':
+                path.write_bytes(b'keep disk image')
+            else:
+                path.mkdir()
+                if variant == 'nonempty': (path / 'blob').write_bytes(b'keep cache contents')
+            writable = root / 'node_modules'; writable.mkdir()
+            (writable / 'blob').write_text('eligible control')
+            parent.chmod(0o555)
+            assert not os.access(parent, os.W_OK | os.X_OK), 'fixture parent must deny unlink'
+            before_parent = fs.signature(parent.stat())
+            before_root = fs.signature(path.stat())
+            before = outside_state(path if variant == 'qcow2' else path / 'blob') if variant != 'empty' else None
+            states, report = [], {}
+            def checkpoint():
+                states.extend(c['state'] for c in report.get('candidates', []) if c['path'] == str(path))
+            ds.sweep_org(f.org, time.monotonic() + 12, mode='on', now=NOW,
+                         result=report, checkpoint=checkpoint)
+            retained(report, path, 'output_parent_not_writable')
+            assert row(report, path)['reason'] == 'output_parent_not_writable'
+            assert 'mutation_in_flight' not in states and 'partial_or_unknown' not in states, states
+            assert fs.signature(parent.stat()) == before_parent
+            assert fs.signature(path.stat()) == before_root
+            if variant != 'empty':
+                assert outside_state(path if variant == 'qcow2' else path / 'blob') == before
+            else:
+                assert list(path.iterdir()) == []
+            assert not writable.exists(), report
+            assert report['outcome'] == 'complete' and not report['interrupted_removals'], report
+            assert report['coverage']['complete'] and report['coverage']['reasons'] == [], report
+            assert report['phases']['output']['retained_reasons'] == {'output_parent_not_writable': 1}
+            assert 'readonly/' not in (root / 'PRUNED.txt').read_text()
+            observations.append(dict(variant=variant, contents_and_parent_unchanged=True,
+                                     before_mutation_intent=True, writable_control_removed=True,
+                                     reporting=ab_reporting(f, report, True)))
+    return observations
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     selection=parser.add_mutually_exclusive_group()
     selection.add_argument('--corrections-only', action='store_true', help='THR307seq117/134: C1-C7, S1-S5 (8-12) and per-org settlement (13); no historical/isolation cases')
     selection.add_argument('--correction-cases', type=int, nargs='+', choices=range(1, 14), help='select finite cases within the corrections lane')
-    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,84))
+    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,85))
     selection.add_argument('--candidate-benchmark', action='store_true')
     parser.add_argument('--candidate-baseline', help='run selected cases against exact production commit')
     parser.add_argument('--benchmark-baseline', default='53391d91b0812a2ef6bd2e7126ea87c9d6991e7d')
@@ -8583,7 +8628,8 @@ if __name__=='__main__':
             purposes += ('Output reserved names, evidence and append-only receipts', 'Output age/root/job gates and nonmutating preview', 'Output link/device/deadline safety')
             purposes += ('Verified staged/working/untracked archives and non-force removal', 'Archive readback/cap failures preserve source', 'Dirty age/admin/preview/nested/root/job gates', 'Fresh saved bytes and job checks before restore')
             purposes += ('Global old-phase ordering and persisted new-phase attribution', 'Post-save unsaved write survives without clean/remove')
-            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74,c75,c76,c77,c78,c79,c80,c81,c82,c83),purposes),1):
+            purposes += ('Read-only output parents retain untouched contents and complete coverage',)
+            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74,c75,c76,c77,c78,c79,c80,c81,c82,c83,c84),purposes),1):
                 if args.cases is None or number in args.cases:
                     if number in (3, 4):
                         RESULTS.append(dict(case=number, purpose=purpose, result='SUPERSEDED', reason='THR307 seq117 removed OS-process eligibility; historical source not executed'))
