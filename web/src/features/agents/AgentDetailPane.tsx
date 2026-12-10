@@ -16,7 +16,7 @@ import { SystemPromptEditor } from './SystemPromptEditor';
  * Sections: Header (agent identity), executor dropdown (live-derived from
  * useExecutorOptions — same source as AddAgentDialog, no hard-coded list),
  * repo/tool chips, system prompt collapsible, accountability metrics,
- * recent tasks/memory/jobs. Sticky save bar at bottom.
+ * recent tasks/memory/jobs. Sticky save bar at the top, below the header.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -493,6 +493,44 @@ export function AgentDetailPane({ agentName, onClose, onStartThread, onRetired }
         )}
       </header>
 
+      {/* --- Save bar — sticky at the top of the pane (founder THR-404 msg 91),
+          directly below the header, so Save/Reset stay reachable without
+          scrolling to the bottom. AgentsPage's outer page column is the single
+          scroll owner at all widths (THR-376 A13), so `sticky top-0` sticks to
+          that container; the opaque background and z-index keep scrolled
+          content from showing through. Shown only while dirty. --- */}
+      {isDirty && (
+        <footer className="border-border-default bg-surface-sunken sticky top-0 z-10 flex items-center justify-between gap-3 border-b px-4 py-3">
+          <div className="flex items-center gap-2">
+            {(owner.record?.status === 'failed' || owner.record?.status === 'unknown') ? (
+              <OwnerSaveNotice
+                owner={owner}
+                className="text-xs"
+                detail={saveError ? saveError.map((item) => renderSaveError(item, t)).join('; ') : null}
+              />
+            ) : saveError && (
+              <div className="text-tier-red flex items-center gap-1.5 text-xs">
+                <AlertCircle size={12} />
+                <span>{t('agents.detail.saveError', { message: saveError.map((item) => renderSaveError(item, t)).join('; ') })}</span>
+              </div>
+            )}
+            {!saveError && (
+              <p className="text-text-muted text-xs">
+                {t('agents.detail.unsaved')}
+              </p>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button variant="ghost" size="sm" onClick={onReset} disabled={saving}>
+              {t('agents.detail.reset')}
+            </Button>
+            <Button size="sm" onClick={onSave} disabled={saving || !canSave || owner.saveRefused}>
+              {saving ? t('agents.detail.saving') : t('agents.detail.save')}
+            </Button>
+          </div>
+        </footer>
+      )}
+
       {/* --- Editable fields — Pasture card sections --- */}
       {/* THR-376 r2 A13: AgentsPage's page column owns the single scroll at
           all widths; below md this pane keeps its content height (no clip). */}
@@ -855,39 +893,6 @@ export function AgentDetailPane({ agentName, onClose, onStartThread, onRetired }
             else onClose();
           }}
         />
-      )}
-
-      {/* --- Sticky save bar — Pasture border/background --- */}
-      {isDirty && (
-        <footer className="border-border-default bg-surface-sunken flex items-center justify-between gap-3 border-t px-4 py-3">
-          <div className="flex items-center gap-2">
-            {(owner.record?.status === 'failed' || owner.record?.status === 'unknown') ? (
-              <OwnerSaveNotice
-                owner={owner}
-                className="text-xs"
-                detail={saveError ? saveError.map((item) => renderSaveError(item, t)).join('; ') : null}
-              />
-            ) : saveError && (
-              <div className="text-tier-red flex items-center gap-1.5 text-xs">
-                <AlertCircle size={12} />
-                <span>{t('agents.detail.saveError', { message: saveError.map((item) => renderSaveError(item, t)).join('; ') })}</span>
-              </div>
-            )}
-            {!saveError && (
-              <p className="text-text-muted text-xs">
-                {t('agents.detail.unsaved')}
-              </p>
-            )}
-          </div>
-          <div className="flex gap-2">
-            <Button variant="ghost" size="sm" onClick={onReset} disabled={saving}>
-              {t('agents.detail.reset')}
-            </Button>
-            <Button size="sm" onClick={onSave} disabled={saving || !canSave || owner.saveRefused}>
-              {saving ? t('agents.detail.saving') : t('agents.detail.save')}
-            </Button>
-          </div>
-        </footer>
       )}
     </section>
   );
