@@ -522,8 +522,11 @@ Every Begin above 10,485,760 bytes, including unknown length, refuses with the
 existing `usage_unavailable` (503) shape while closed. Small files retain their
 recovery-time behavior without requiring a completed aggregate usage epoch,
 including on a fresh org before its first inventory. Their enforced reservations,
-disk floor, inode and content gates still apply; unavailable usage remains
-unavailable in status and cannot admit a file above 10,485,760 bytes.
+disk floor, inode and content gates still apply. Only absent/incomplete aggregate
+usage is exempted: custody and existing epoch/root-identity validation failures
+still refuse small admission, exact reservation replay and check_write.
+Unavailable usage remains unavailable in status and cannot admit a file above
+10,485,760 bytes.
 
 Proven send recovery must precede proven upload recovery. Only a successful
 inventory started with `restart=True` **after** recovery completion and after

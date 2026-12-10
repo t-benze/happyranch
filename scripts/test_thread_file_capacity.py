@@ -599,21 +599,43 @@ class CapacityChecks(unittest.TestCase):
         self.error(UploadCode.QUOTA, self.a.reserve, "next", 1, configuration(50), protocol=False)
 
     def test_reviewer_replaced_private_root(self) -> None:
-        self.a.reserve("replay", 1, configuration(), protocol=False)
-        threads = self.a.org_root / "threads"
-        threads.rename(threads.with_name("old-threads"))
-        threads.mkdir()
-        (threads / "replacement").write_bytes(b"x" * 100)
-        checks = (
-            lambda: self.a.reserve("next", 1, configuration(50), protocol=False),
-            lambda: self.a.reserve("replay", 1, configuration(), protocol=False),
-            lambda: self.a.usage(configuration()),
-            lambda: self.a.check_write("replay", configuration()),
-            lambda: self.a.inventory(),
-        )
-        for index, check in enumerate(checks):
-            with self.subTest(use=index):
-                self.error(UploadCode.USAGE_UNAVAILABLE, check)
+        for capacity, config in ((self.a, configuration()), (self.b, UploadConfiguration())):
+            with self.fs(10**12):
+                for protocol in (True, False):
+                    capacity.reserve(f"replay:{protocol}", 1024, config, protocol=protocol)
+                threads = capacity.org_root / "threads"
+                for phase in ("complete", "incomplete"):
+                    if phase == "incomplete":
+                        self.error(UploadCode.USAGE_UNAVAILABLE, capacity.inventory,
+                                   restart=True, batch_entries=1)
+                        self.assertEqual(capacity._row(capacity.db._conn, "@inventory")["complete"], 0)
+                    original = threads.stat()
+                    saved = threads.with_name("old-threads")
+                    threads.rename(saved)
+                    threads.mkdir()
+                    self.assertEqual(threads.stat().st_dev, original.st_dev)
+                    self.assertNotEqual(threads.stat().st_ino, original.st_ino)
+                    (threads / "replacement").write_bytes(b"x" * 100)
+                    checks = {
+                        "preflight": lambda: capacity.preflight(1024, config),
+                        "usage": lambda: capacity.usage(config),
+                        "inventory": lambda: capacity.inventory(),
+                    }
+                    for protocol in (True, False):
+                        checks.update({
+                            f"new:{protocol}": lambda protocol=protocol: capacity.reserve(
+                                f"next:{phase}:{protocol}", 1024, config, protocol=protocol),
+                            f"replay:{protocol}": lambda protocol=protocol: capacity.reserve(
+                                f"replay:{protocol}", 1024, config, protocol=protocol),
+                            f"write:{protocol}": lambda protocol=protocol: capacity.check_write(
+                                f"replay:{protocol}", config),
+                        })
+                    for name, check in checks.items():
+                        with self.subTest(policy=config.private_thread_storage.over_limit_policy,
+                                          phase=phase, use=name):
+                            self.error(UploadCode.USAGE_UNAVAILABLE, check)
+                    threads.rename(threads.with_name(f"replacement-{phase}"))
+                    saved.rename(threads)
 
     def reused_inode(self, *, reserve_next: bool = False) -> tuple[Path, AbsenceProof]:
         path = self.a.org_root / "threads" / "old"

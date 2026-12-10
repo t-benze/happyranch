@@ -23,6 +23,9 @@ behavior, secret/content admission, disk and inode gates remain. Known-size
 files at or below 10 MiB, including legacy multipart uploads, can reserve and
 write before a fresh org's first aggregate epoch; their disk/inode reservations
 remain enforced and usage/status does not report an unavailable epoch as zero.
+This exception covers only absent/incomplete aggregate usage; custody and
+existing epoch/root-identity validation failures still refuse small admission,
+exact reservation replay and check_write.
 
 An unrecorded custody result closes readiness. Count in-process native/body and
 publication writers through actual drain, then require a new `restart=True`

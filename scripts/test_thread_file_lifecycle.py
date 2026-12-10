@@ -907,6 +907,42 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
                 await v.idle()
 
+    async def test_replaced_private_root_refuses_small_begin_and_legacy(self) -> None:
+        from base64 import urlsafe_b64encode
+        from runtime.models import ThreadRecord
+
+        v = self.venue
+        await v.start()
+        org = await v.idle()
+        org.db.insert_thread(ThreadRecord(id="THR-1", subject="Synthetic root replacement"))
+        self.assertEqual(org.thread_file_uploads.configuration, UploadConfiguration())
+        self.assertEqual(org.db.execute(
+            "SELECT complete FROM thread_file_usage_v1 WHERE usage_id='@inventory'").fetchone()[0], 1)
+        threads = org.root / "threads"
+        original = threads.stat()
+        threads.rename(threads.with_name("old-threads"))
+        threads.mkdir()
+        self.assertEqual(threads.stat().st_dev, original.st_dev)
+        self.assertNotEqual(threads.stat().st_ino, original.st_ino)
+        control = {"version": 1, "proof": {"kind": "founder"}}
+        encoded = urlsafe_b64encode(json.dumps(control).encode()).decode().rstrip("=")
+        headers = {"X-HappyRanch-File-Proof": encoded}
+        for path in ("small_begin", "legacy", "large_begin"):
+            with self.subTest(path=path):
+                if path == "legacy":
+                    response = await v.client.post(
+                        "/api/v1/orgs/alpha/threads/THR-1/attachments?agent=founder",
+                        files={"file": ("small.txt", b"x" * 1024, "text/plain")})
+                else:
+                    response = await v.client.put(
+                        "/api/v1/orgs/alpha/thread-file-operations/" + str(uuid4()), headers=headers,
+                        json={**control,
+                            "destination": {"kind": "thread", "draft_id": str(uuid4()), "thread_id": "THR-1"},
+                            "display_name": "synthetic.bin", "content_type": None,
+                            "size_bytes": 1024 if path == "small_begin" else 10485761})
+                self.assertEqual(response.status_code, 503, response.text)
+                self.assertEqual(response.json()["detail"]["code"], "usage_unavailable")
+
     async def test_previous_complete_epoch_cannot_admit_before_lifecycle_starts(self) -> None:
         v = self.venue
         await v.start()

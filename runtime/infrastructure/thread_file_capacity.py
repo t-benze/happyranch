@@ -90,6 +90,13 @@ class UploadError(RuntimeError):
                     UploadCode.DISK_UNAVAILABLE, UploadCode.DISK_FULL)}
 
 
+class _AggregateUsageUnavailable(UploadError):
+    """No completed inventory; distinct from failed custody/epoch validation."""
+
+    def __init__(self) -> None:
+        super().__init__(UploadCode.USAGE_UNAVAILABLE)
+
+
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
@@ -426,10 +433,10 @@ class ThreadFileCapacity:
         try:
             inventory = self._row(conn, "@inventory")
         except UploadError:
-            raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
-        if not inventory["complete"]:
-            raise UploadError(UploadCode.USAGE_UNAVAILABLE)
+            raise _AggregateUsageUnavailable() from None
         self._validate_epoch(json.loads(inventory["cursor_json"]), writers)
+        if not inventory["complete"]:
+            raise _AggregateUsageUnavailable()
         # At most one physical file occupies a device/inode. Receipts may refer
         # to an older occupant, so retain the larger extent. Outstanding intent
         # is ALWAYS added separately, never discounted by this union. Release
@@ -586,12 +593,13 @@ class ThreadFileCapacity:
                       policy: PrivateThreadStorage) -> tuple[int, int]:
         try:
             return self._totals(conn)
-        except UploadError as error:
-            if (error.code != UploadCode.USAGE_UNAVAILABLE or requested_bytes > SMALL_FILE_BYTES
+        except _AggregateUsageUnavailable:
+            if (requested_bytes > SMALL_FILE_BYTES
                     or policy.over_limit_policy != "refuse_files_over_10_mib"):
                 raise
-            # Exempt small writes do not need aggregate quota usage. These
-            # advisory counts grant no disk/inode allowance: callers still
+            # Only absent/incomplete aggregate usage is optional for small
+            # writes; custody and root/epoch validation failures still refuse.
+            # Advisory counts grant no disk/inode allowance: callers still
             # reserve and probe _disk. usage() continues to refuse unavailable
             # epochs, so no status reports these counts as healthy usage.
             return 0, 0
