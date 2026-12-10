@@ -2303,7 +2303,7 @@ if sys.argv[1:] in ([], ['--assignments']):
             agents = {}
             for name in ('s3_manager', 's3_author', 's3_alt', 's3_review', 's3_other_manager', 's3_other'):
                 agents[name] = AgentDef(name=aliases.get(name, name), team='other' if name.startswith('s3_other') else 'engineering',
-                    role='manager' if name.endswith('manager') else 'worker', executor='codex', model='target-model',
+                    role='manager' if name.endswith('manager') else 'worker', executor='codex', model='gpt-target-model',
                     reasoning_effort='high', allow_rules=(), repos={}, enrolled_by=None, enrolled_at_task=None,
                     enrolled_at=None, system_prompt='Private no-launch assignment proof')
                 (root / 'org/agents' / (agents[name].name + '.md')).write_text(render_agent_text(agents[name]))
@@ -2324,7 +2324,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                     db, conn = org.db, org.db._conn
                     source = TaskRecord(id='s3-source'.ljust(128, 'x') if maximum_identities else 's3-source', assigned_agent=aliases.get('s3_manager', 's3_manager'), team='engineering',
                         task_type='task', status='in_progress', current_session_id='s3-source-session'.ljust(128, 'x') if maximum_identities else 's3-source-session',
-                        brief='Private source', model_override='initiator-model', reasoning_effort_override='low', override_source='manager')
+                        brief='Private source', model_override='gpt-initiator-model', reasoning_effort_override='low', override_source='manager')
                     db.insert_task(source)
                     if released:
                         # Real bundled registrar already ran in OrgState.load. No
@@ -3382,7 +3382,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                     resolved, task = s3_persisted(f, s3_admit(f, f.command, case))
                     node = resolved['nodes'][0]
                     assert (task.model_override, task.reasoning_effort_override, task.override_source) == (None, None, None), 'model_omit: inherited initiator selection'
-                    assert node['effective'] == dict(model='target-model', reasoning_effort='high') and node['requested'] == {}, 'model_omit: target defaults'
+                    assert node['effective'] == dict(model='gpt-target-model', reasoning_effort='high') and node['requested'] == {}, 'model_omit: target defaults'
                     assert f.conn.execute("SELECT count(*) FROM audit_log WHERE task_id=? AND action='task_created'", (task.id,)).fetchone()[0] == 0
                 elif case == 'model_null':
                     f.command['step_overrides'] = [dict(node='develop', model=None, reasoning_effort='high')]
@@ -3392,7 +3392,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                     audit = json.loads(f.conn.execute("SELECT payload FROM audit_log WHERE task_id=? AND action='task_created'", (task.id,)).fetchone()[0])
                     assert audit == dict(reasoning_effort_override='high', override_source='manager')
                     prior = resolve_node_assignment(f.agents['s3_author'], node='develop', role='developer',
-                        edit=GenericStepOverride(node='develop', model='prior-model', reasoning_effort='low'))
+                        edit=GenericStepOverride(node='develop', model='gpt-prior-model', reasoning_effort='low'))
                     carry = resolve_node_assignment(f.agents['s3_author'], node='develop', role='developer', previous=prior)
                     cleared = resolve_node_assignment(f.agents['s3_author'], node='develop', role='developer', previous=prior,
                         edit=GenericStepOverride(node='develop', model=None))
@@ -3411,7 +3411,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                     f.command['step_overrides'] = [dict(node='review', model='provider/model', reasoning_effort='unsupported-effort')]
                     s3_refuse(f, f.command, 'invalid_selection', 'review')
                 elif case == 'executor_drift':
-                    f.command['step_overrides'] = [dict(node='develop', model='chosen-model', reasoning_effort='high')]
+                    f.command['step_overrides'] = [dict(node='develop', model='gpt-chosen-model', reasoning_effort='high')]
                     resolved, task = s3_persisted(f, s3_admit(f, f.command, case))
                     before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
                     from runtime.orchestrator import prompt_loader
@@ -3421,7 +3421,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                     refusal = recheck_launch_assignment(resolved['nodes'][0], current)
                     assert refusal is not None and (refusal.cause, refusal.node) == ('invalid_selection', 'develop'), 'executor_drift: current options not rechecked'
                     assert recheck_launch_assignment(resolved['nodes'][0], f.agents['s3_author']) is None
-                    compatible = recheck_launch_assignment(resolved['nodes'][0], replace(current, executor='claude'))
+                    compatible = recheck_launch_assignment(resolved['nodes'][0], replace(current, executor='pi'))
                     assert compatible is not None and compatible.cause == 'executor_drift', 'executor_drift: compatible executor replacement ignored'
                     option_assignment = resolve_node_assignment(current, node='develop', role='developer',
                         edit=GenericStepOverride(node='develop', reasoning_effort='high'))
@@ -3436,7 +3436,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                     # Resolve the original valid assignment, then change the
                     # canonical target and republish through real authority.
                     command = deepcopy(f.command)
-                    command['step_overrides'] = [dict(node='develop', model='chosen-model', reasoning_effort='high')]
+                    command['step_overrides'] = [dict(node='develop', model='gpt-chosen-model', reasoning_effort='high')]
                     original = parse_generic_start(assignment_bytes(command))
                     resolve_assignments(f.compiled, original,
                         capture=f.org.workflow_authority.capture_admission(), org_slug='scratch', team='engineering')
@@ -10152,7 +10152,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             await compose(eight,error='sequential_lower_limits_exceed_settings')
                     elif case == 'overrides':
                         for edit in ({'node':'develop'},{'node':'develop','model':None,'reasoning_effort':None},
-                                     {'node':'develop','model':'target-model','reasoning_effort':'high'}):
+                                     {'node':'develop','model':'gpt-target-model','reasoning_effort':'high'}):
                             value=dict(member,step_overrides=[edit])
                             actual=json.loads(await compose(dict(payload,workflows=[value])))['workflows'][0]
                             assert actual['step_overrides']==[edit], ('B07 presence/provenance lost',edit,actual)
@@ -12827,7 +12827,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     visit, assignment = detail['visits'][0], next(a for a in detail['assignments'] if a['id'] == detail['visits'][0]['assignment_id'])
                     assert assignment['principal'] == 's3_author' and assignment['principal_source'] == 'run'
                     assert assignment['origins'] == dict(model='agent_default', reasoning_effort='agent_default')
-                    assert assignment['effective'] == dict(model='target-model', reasoning_effort='high')
+                    assert assignment['effective'] == dict(model='gpt-target-model', reasoning_effort='high')
                     assert visit['native']['kind'] == 'engine_authenticated' and visit['content_provenance'] == 'agent_reported'
                 asyncio.run(s7read(f, path, expected=401, headers={}))
                 asyncio.run(s7read(f, path, expected=422, params={'unexpected': 'query'}))
@@ -12851,7 +12851,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert held['run']['state'] == 'held' and held['run']['hold'] == dict(event_id=event, node_id='develop', visit_id=f.ids.visit_id, cause='task_timed_out_without_result'), 'held_cause: missing or inferred cause'
                 assert held['run']['progress'] is None and held['run']['active_visit_id'] is None
                 for action in ('retry', 'rebrief', 'reassign'):
-                    command = s4command(f, action, **({'model': 'changed-model', 'reasoning_effort': None} if action == 'retry' else {}))
+                    command = s4command(f, action, **({'model': 'gpt-changed-model', 'reasoning_effort': None} if action == 'retry' else {}))
                     receipt = json.loads(s4apply(f, command))
                     detail = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                     control = detail['controls'][-1]
@@ -12862,7 +12862,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assignment = next(item for item in detail['assignments'] if item['id'] == latest['assignment_id'])
                     assert assignment['predecessor_id'] == detail['visits'][-2]['assignment_id'] and assignment['principal_source'] == 'control'
                     assert assignment['origins'] == dict(model='run', reasoning_effort='clear')
-                    assert assignment['effective'] == dict(model='changed-model', reasoning_effort='high')
+                    assert assignment['effective'] == dict(model='gpt-changed-model', reasoning_effort='high')
                     assert assignment['principal'] == ('s3_alt' if action == 'reassign' else 's3_author')
                     s4closed(f, receipt['new_visit_id'])
                     s4hold(f)
