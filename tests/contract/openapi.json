@@ -1325,6 +1325,24 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/artifacts/activate-legacy-policy": {
+      "POST": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/artifacts/{name}": {
       "DELETE": {
         "params": [

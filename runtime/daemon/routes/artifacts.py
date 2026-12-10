@@ -6,11 +6,11 @@ from runtime.org_secrets.content import admit_async
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 import asyncio
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from fastapi.exceptions import RequestValidationError
 from collections.abc import AsyncIterator
 
-from runtime.daemon.auth import require_token
+from runtime.daemon.auth import require_token, _require_human
 from runtime.daemon.org_state import OrgState
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.infrastructure.artifact_store import ArtifactStore, InvalidArtifactName, MAX_ARTIFACT_BYTES
@@ -64,6 +64,31 @@ async def artifact_error_boundary(request: Request) -> AsyncIterator[None]:
 
 
 router.dependencies.append(Depends(artifact_error_boundary))
+
+
+class LegacyPolicyBody(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    dry_run: bool = False
+
+
+@router.post('/artifacts/activate-legacy-policy', dependencies=[Depends(_require_human)],
+    openapi_extra={'requestBody':{'required':True,'content':{
+        'application/json':{'schema':LegacyPolicyBody.model_json_schema()}}}})
+async def activate_legacy_policy(slug: str, request: Request, org: OrgDep) -> dict:
+    from runtime.infrastructure.shared_artifact_policy import activate_legacy_policy as activate
+    try:
+        body = await request.json()
+    except ValueError as exc:
+        raise HTTPException(422, detail={'code':'legacy_policy_invalid_request'}) from exc
+    identities = {'agent', 'agent_id', 'as_agent', 'session_id', 'task_id', 'invocation_token'}
+    if set(request.query_params) & identities or isinstance(body, dict) and set(body) & identities:
+        raise HTTPException(403, detail={'code':'human_only'})
+    from pydantic import ValidationError
+    try:
+        parsed = LegacyPolicyBody.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(422, detail={'code':'legacy_policy_invalid_request'}) from exc
+    return await asyncio.to_thread(activate, artifact_service(org), dry_run=parsed.dry_run)
 
 
 @router.post('/artifacts')
@@ -126,8 +151,17 @@ async def restore_artifact(slug: str,name: str,body: ArtifactGrantBody,org: OrgD
 @router.get('/artifacts')
 async def list_artifacts(slug: str,org: OrgDep,prefix: str = Query(''),available_only: bool = Query(False)) -> dict:
     service = artifact_service(org)
+    infos = service.store.list_artifacts(prefix)
+    def discover() -> None:
+        from runtime.infrastructure.shared_artifact_policy import activation_record
+        with org.db.shared_artifact_transaction() as conn:
+            if activation_record(conn):
+                for info in infos:
+                    if service._row(conn, info.name) is None:
+                        service.lookup(info.name, conn=conn)
+    await asyncio.to_thread(discover)
     values = {info.name:dict(name=info.name,size_bytes=info.size_bytes,modified_at=info.modified_at,
-                           state='legacy_unclassified',expires_at=None) for info in service.store.list_artifacts(prefix)}
+                           state='legacy_unclassified',expires_at=None) for info in infos}
     with org.db.coherent_read_view() as conn:
         for row in conn.execute('SELECT g.* FROM shared_artifacts a JOIN shared_artifact_generations g ON g.name=a.name AND g.generation=a.current_generation'):
             if row['name'].startswith(prefix):

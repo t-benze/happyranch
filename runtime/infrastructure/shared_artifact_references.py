@@ -11,7 +11,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from runtime.infrastructure.artifact_store import ArtifactStore, InvalidArtifactName
@@ -312,19 +312,10 @@ def effective_mode(org: object, conn: sqlite3.Connection, *, now: datetime | Non
         return 'preview', 'configuration_unavailable'
     if mode != 'enforce':
         return mode, None
-    state = conn.execute('SELECT * FROM shared_artifact_org_state WHERE id=1').fetchone()
-    now = now or datetime.now(timezone.utc)
-    try:
-        started = datetime.fromisoformat(state['rollout_started_at'])
-        elapsed = started.utcoffset() == timedelta(0) and now >= started + timedelta(days=7)
-    except (TypeError, ValueError):
-        elapsed = False
-    for ok, reason in ((elapsed, 'preview_seven_days_required'),
-                       (state['preview_acceptance'], 'preview_acceptance_required'),
-                       (state['inventory_review_id'], 'inventory_review_required'),
-                       (state['source_protection_verified'], 'source_protection_unverified')):
-        if not ok:
-            return 'preview', reason
+    from runtime.infrastructure.shared_artifact_policy import rollout_refusal
+    refusal = rollout_refusal(conn, now or datetime.now(timezone.utc))
+    if refusal:
+        return 'preview', refusal
     return 'enforce', None
 
 

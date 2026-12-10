@@ -74,14 +74,19 @@ class SharedArtifactNotices:
     def _file_payload(self, row: dict, agent: str, now: datetime) -> dict:
         name = shlex.quote(row['name'])
         actor = shlex.quote(agent)
-        expiry = _iso(now+timedelta(days=90))
+        legacy = row.get('retention_class') == 'legacy_grace'
+        expiry = _iso(max(now+timedelta(days=90), _date(row['expires_at'])) if legacy else now+timedelta(days=90))
         base = f'{name} --org {shlex.quote(self.org.slug)} --agent {actor} --continuing-use '+shlex.quote('<describe continuing use>')+f' --expires-at {expiry}'
+        if legacy:
+            base += ' --retention reference --reason '+shlex.quote('<continuing reference use>')
         return dict(file_name=row['name'], expiry_date=row.get('expires_at'),
                     owner_kind=row.get('owner_kind'),owner=row.get('owner'),purpose=row.get('purpose'),
                     recovery_deadline=row.get('recoverable_until'),
                     renew_command=None if row.get('state') == 'legacy_unclassified' else 'happyranch artifacts renew '+base,
                     restore_command=None if row.get('state') == 'legacy_unclassified' else 'happyranch artifacts restore '+base,
-                    action_required='reviewed_inventory_classification' if row.get('state') == 'legacy_unclassified' else None)
+                    action_required='founder_legacy_policy_activation' if row.get('state') == 'legacy_unclassified' else None,
+                    **(dict(download_command=f'happyranch artifacts get {name} --org {shlex.quote(self.org.slug)} --output '+shlex.quote('<local-path>'),
+                            recovery_explanation='Recoverable for 7 full days from the actual expiry transition. Viewing or downloading never renews it.') if legacy else {}))
 
     def deliver_file(self, conn: sqlite3.Connection, row: dict, *, now: datetime,
                      mode: str, deadline: float) -> int:

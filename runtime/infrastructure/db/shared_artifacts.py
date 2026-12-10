@@ -48,6 +48,10 @@ SHARED_ARTIFACT_SCHEMA = {
         inventory_digest TEXT NOT NULL, reviewer_agent_id TEXT NOT NULL,
         reviewer_task_id TEXT NOT NULL, ruling_citation TEXT NOT NULL,
         decisions_json TEXT NOT NULL, reviewed_at TEXT NOT NULL''',
+    'shared_artifact_policy_activations': '''id INTEGER PRIMARY KEY CHECK(id=1),
+        activation_id TEXT NOT NULL UNIQUE, actor TEXT NOT NULL, activated_at TEXT NOT NULL,
+        legacy_row_count INTEGER NOT NULL, total_bytes INTEGER NOT NULL,
+        evidence_json TEXT NOT NULL''',
     'shared_artifact_thread_links': '''thread_id TEXT NOT NULL, message_seq INTEGER NOT NULL,
         ordinal INTEGER NOT NULL, name TEXT NOT NULL, generation INTEGER NOT NULL,
         PRIMARY KEY(thread_id,message_seq,ordinal)''',
@@ -73,6 +77,7 @@ def install_shared_artifact_schema(conn: sqlite3.Connection) -> None:
         conn.execute('INSERT OR IGNORE INTO shared_artifact_org_state(id) VALUES(1)')
         for verb in ('UPDATE','DELETE'):
             conn.execute(f"CREATE TRIGGER IF NOT EXISTS shared_artifact_reviews_no_{verb.lower()} BEFORE {verb} ON shared_artifact_inventory_reviews BEGIN SELECT RAISE(ABORT,'shared artifact inventory reviews are immutable'); END")
+            conn.execute(f"CREATE TRIGGER IF NOT EXISTS shared_artifact_activation_no_{verb.lower()} BEFORE {verb} ON shared_artifact_policy_activations BEGIN SELECT RAISE(ABORT,'shared artifact policy activations are immutable'); END")
     finally:
         expected.close()
 

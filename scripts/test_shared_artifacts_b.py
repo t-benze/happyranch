@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from runtime.models import ThreadMessageKind, ThreadRecord, TaskRecord, TaskStatus
 from runtime.infrastructure.shared_artifact_references import install_reference_seams, reference_outcomes, ReferenceProof, ReferenceUnavailable
 from scripts.test_agent_retirement import PREFIX, fixture
-from scripts.test_shared_artifacts import NOW, snapshot
+from scripts.test_shared_artifacts import NOW, snapshot, activate_fixture
 
 
 async def manual_delete_case(root: Path, *, mode: str, live: bool = False) -> None:
@@ -46,14 +46,7 @@ async def manual_delete_case(root: Path, *, mode: str, live: bool = False) -> No
             assert put.status_code == 200, put.text
             # Synthetic persisted gates never touch live config or establish Q3 proof.
             if mode == 'enforce':
-                with org.db.shared_artifact_transaction() as conn:
-                    conn.execute(
-                        "UPDATE shared_artifact_org_state SET rollout_started_at=?,"
-                        "preview_acceptance='synthetic-preview',"
-                        "inventory_review_id='synthetic-inventory',"
-                        "source_protection_verified=1 WHERE id=1",
-                        ((NOW - timedelta(days=8)).isoformat(),),
-                    )
+                activate_fixture(org.db, NOW)
             if live:
                 org.db.append_thread_message(thread_id='THR-origin', speaker='worker',
                     kind=ThreadMessageKind.MESSAGE,
@@ -224,8 +217,7 @@ async def references_case(root: Path) -> None:
                         expires_at=(NOW+timedelta(days=90)).isoformat(),restore=True)
                 row.update(db.get_shared_artifact(row['name']))
                 print('PASS references:'+label+':'+expected)
-            with db.shared_artifact_transaction() as conn:
-                conn.execute("UPDATE shared_artifact_org_state SET rollout_started_at=?,preview_acceptance='private',inventory_review_id='private',source_protection_verified=1",((NOW-timedelta(days=8)).isoformat(),))
+            activate_fixture(db, NOW)
             check('absent','empty')
             db.insert_task(TaskRecord(id='TASK-100',brief='Need [artifact:source.bin]',assigned_agent='worker'))
             for status in (TaskStatus.PENDING,TaskStatus.IN_PROGRESS,TaskStatus.ESCALATED):
@@ -751,17 +743,16 @@ async def sweep_case(root: Path) -> None:
             svc.clock=lambda:when[0]
             install_reference_seams(org)
             before=snapshot(org)
-            result=sweep(org,'preview-1')
+            result=sweep(org,(NOW-timedelta(days=1)).isoformat())
             assert result['complete'] and result['effective_mode']=='preview',result
             assert snapshot(org)==before
             assert db._conn.execute('SELECT rollout_started_at FROM shared_artifact_org_state').fetchone()[0]==when[0].isoformat()
-            assert sweep(org,'preview-1')['outcome']=='already_serviced'
+            assert sweep(org,(NOW-timedelta(days=1)).isoformat())['outcome']=='already_serviced'
             config=org.root/'org'/'config.yaml'
             config.write_text('reviewer_agents: [other]\nshared_artifacts: {cleanup_mode: enforce}\n')
-            result=sweep(org,'premature')
+            result=sweep(org,NOW.isoformat())
             assert result['effective_mode']=='preview' and snapshot(org)==before
-            with db.shared_artifact_transaction() as conn:
-                conn.execute("UPDATE shared_artifact_org_state SET rollout_started_at=?,preview_acceptance='synthetic',inventory_review_id='synthetic',source_protection_verified=1",((NOW-timedelta(days=8)).isoformat(),))
+            activate_fixture(db, when[0])
             when[0]=NOW+timedelta(days=8)
             db.append_thread_message(thread_id='THR-origin',speaker='worker',kind=ThreadMessageKind.MESSAGE,body_markdown='[artifact:expire.bin]')
             result=sweep(org,'live-hold')
@@ -1011,7 +1002,7 @@ async def sweep_shape_case(root: Path) -> None:
         messages=org.db._conn.execute("SELECT system_payload_json FROM thread_messages WHERE kind='system'").fetchall()
         payloads=[json.loads(m[0]) for m in messages]
         assert sum(len(p['files']) for p in payloads)==7500
-        assert all(f['action_required']=='reviewed_inventory_classification' and f['renew_command'] is None and f['restore_command'] is None for p in payloads for f in p['files'])
+        assert all(f['action_required']=='founder_legacy_policy_activation' and f['renew_command'] is None and f['restore_command'] is None for p in payloads for f in p['files'])
         assert all(len(m[0].encode())<=32*1024 for m in messages)
         assert org.db._conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='artifact_quota_alert'").fetchone()[0]==1
         assert elapsed<60
