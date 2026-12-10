@@ -31,7 +31,6 @@ import { EmptyState } from '@/design-system/patterns/EmptyState';
 import { Button } from '@/design-system/primitives/Button';
 import { useAgentsList, useAgentsRoutes } from '@/hooks/agents';
 import { useDensity } from '@/hooks/density';
-import { PendingEnrollmentsTab } from './PendingEnrollmentsTab';
 import { AgentDetailPane } from './AgentDetailPane';
 import type { AgentSummary } from '@/lib/api/types';
 import { AddAgentDialog, type CreatedInfo } from './AddAgentDialog';
@@ -97,19 +96,11 @@ export function AgentsPage(): JSX.Element {
     { recipients: string[] } | undefined
   >(undefined);
 
-  // A selected agent pins the Active tab — Pending under a detail view
-  // doesn't make sense. The URL's `view=pending` is otherwise the source
-  // of truth so refresh + back/forward both round-trip.
-  const tab =
-    openAgentName
-      ? 'active'
-      : searchParams.get('view') === 'pending'
-        ? 'pending'
-        : searchParams.get('view') === 'terminated' ? 'terminated' : 'active';
+  // A selected agent pins the Active tab; old pending URLs show the roster.
+  const tab = !openAgentName && searchParams.get('view') === 'terminated' ? 'terminated' : 'active';
 
   const onTabChange = (next: string) => {
     if (next === 'terminated') navigate(`${routes.inbox()}?view=terminated`);
-    else if (next === 'pending') navigate(routes.pending());
     else navigate(routes.inbox());
   };
 
@@ -129,7 +120,7 @@ export function AgentsPage(): JSX.Element {
   // Direction-A `a-agents` reference). A ref latches this to fire once — so
   // closing the detail pane (→ inbox) still returns to the calm empty state
   // instead of immediately re-selecting. Deep-links, the empty roster, and
-  // the pending view are all left untouched. THR-402: while Create agent
+  // the terminated view are all left untouched. THR-402: while Create agent
   // is open the settle still consumes the latch but issues no
   // navigation — a dirty draft's owner gate would block it and its prompt
   // would intercept Create — and closing creation later does not replay it.
@@ -142,7 +133,7 @@ export function AgentsPage(): JSX.Element {
     }
     if (didAutoSelect.current) return;
     if (agentsQuery.isLoading || agentsQuery.isError) return;
-    if (['pending', 'terminated'].includes(searchParams.get('view') ?? '')) return;
+    if (searchParams.get('view') === 'terminated') return;
     didAutoSelect.current = true;
     if (!addOpen && !selectedAgent && agents.length > 0) {
       navigate(routes.detail(agents[0].name), { replace: true });
@@ -207,7 +198,6 @@ export function AgentsPage(): JSX.Element {
         <Tabs value={tab} onValueChange={onTabChange} className="mt-3">
           <TabsList variant="segmented">
             <TabsTrigger variant="segmented" value="active">{t('agents.tab.active')}</TabsTrigger>
-            <TabsTrigger variant="segmented" value="pending">{t('agents.tab.pending')}</TabsTrigger>
             <TabsTrigger variant="segmented" value="terminated">{t('identity.terminated')}</TabsTrigger>
           </TabsList>
         </Tabs>
@@ -314,9 +304,6 @@ export function AgentsPage(): JSX.Element {
             </TabsContent>
             <TabsContent value="terminated" className="mt-0">
               <RetiredRoster selected={selectedSource} onSelect={(id) => navigate(`${routes.inbox()}?view=terminated&source=${encodeURIComponent(id)}`)} />
-            </TabsContent>
-            <TabsContent value="pending" className="mt-0 p-3">
-              <PendingEnrollmentsTab />
             </TabsContent>
           </Tabs>
         </aside>

@@ -52,7 +52,7 @@ repos:
 
 `executor` is a registered executor profile name. Built-in profiles are `claude`, `codex`, `opencode`, and `pi`; a custom profile is valid only when its explicit `command_adapter_id: custom-adapter:<id>` binding resolves to a registered, conformance-passed, founder-approved adapter. If omitted, `executor` defaults to `claude`.
 
-Repos are cloned into the agent's workspace (`repos/<name>/`) by `happyranch init-agent`, founder enrollment / approval, and `manage-repo add/update`. At each session spawn the daemon only fast-forward-pulls existing clones (`git pull --ff-only`, fail-open); it does not clone a repository that is declared but missing — re-run init or `manage-repo update` to provision it.
+Repos are cloned into the agent's workspace (`repos/<name>/`) by `happyranch init-agent`, active creation/enrollment, and `manage-repo add/update`. At each session spawn the daemon only fast-forward-pulls existing clones (`git pull --ff-only`, fail-open); it does not clone a repository that is declared but missing — re-run init or `manage-repo update` to provision it.
 
 ## Session timeout overrides
 

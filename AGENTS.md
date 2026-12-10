@@ -321,7 +321,7 @@ One line per area; read the linked contract before changing it.
 - **Usage, metrics, failure diagnostics** (never delete `metrics.db` or its `-wal`/`-shm`): [observability.md](docs/agent-guides/contracts/observability.md)
 - **Founder thread abort** (THR329 seq3/16/22): [runtime guide](docs/agent-guides/runtime-and-configuration.md) and [orchestrator guide](docs/agent-guides/orchestrator-contracts.md) cover original callable return, native settlement and retained uncertainty.
 
-- **Agent retirement:** Founder-only `agents retire` preserves archives and may retire an empty non-routing manager team; manager-session terminate stays worker-only. See [agent lifecycle](docs/agent-guides/orchestrator-contracts.md#agent-lifecycle-enrollment-approval-and-termination).
+- **Agent lifecycle:** Creation is active immediately; legacy promotion is offline. Founder-only `agents retire` preserves archives and may retire an empty non-routing manager team; manager-session terminate stays worker-only. See [agent lifecycle](docs/agent-guides/orchestrator-contracts.md#agent-lifecycle-creation-and-termination).
 
 - **Org access fencing (A1):** preconstructor org EX/SH, original native child/guardian custody and sorted profile-org order: [automatic setup contract](docs/specs/2026-11-14-automatic-workflow-setup.md#a1-cooperative-org-access-fence).
 - **Startup attachment custody:** partial constructor handles, bounded SQLite admission and per-org isolation; existing-org startup performs no workflow upgrade: [lifecycle contract](docs/agent-guides/contracts/runtime-lifecycle.md#a4-startup-attachment-custody).

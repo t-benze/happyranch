@@ -60,11 +60,11 @@ from runtime.models import (
 )
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
-from runtime.orchestrator.active_authority_policy import is_eligible_policy_manager
 from runtime.orchestrator.org_config import load_org_config
 from runtime.orchestrator.agent_def import AgentDef, AgentParseError, Executor, validate_repo_key
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
 from runtime.orchestrator.context_builder import ContextBuilder
+from runtime.orchestrator.agent_setup import provision_active_agent
 from runtime.orchestrator.workspace_adapters import (
     bash_allow_prefixes_for_agent,
     InstructionPairConflict,
@@ -485,7 +485,7 @@ def list_agents(slug: str, org: OrgDep) -> dict:
     """Return the active agent roster.
 
     The canonical active roster is ``prompt_loader.list_agents(paths)`` — the
-    set of approved agent markdown files under ``org/agents/``. This excludes
+    set of active agent markdown files under ``org/agents/``. This excludes
     pending enrollments, terminated archives, and any stray workspace
     directories that do not correspond to an active AgentDef.
 
@@ -825,6 +825,82 @@ async def manage_repo(
 
         return await _finish_consumer_write(finish_write())
 
+def _publish_active_agent(org: OrgState, paths: OrgPaths, agent: AgentDef,
+                          authority_change: Any, *, display_name: str | None = None) -> None:
+    """Shared creation owner; callers validate and hold the teams/writer gates."""
+    active_path = paths.agents_dir / f"{agent.name}.md"
+    active_landed = False
+    membership_attempted = False
+    tmp = None
+    try:
+        with authority_change.canonical_change():
+            membership_attempted = True
+            if agent.role == "worker":
+                org.teams.add_worker(agent.team, agent.name)
+            else:
+                org.teams.add_team(agent.team, manager=agent.name)
+
+            from runtime.orchestrator.agent_def import render_agent_text
+            paths.agents_dir.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(
+                prefix=f".{agent.name}.", suffix=".md", dir=str(paths.agents_dir),
+            )
+            with os.fdopen(fd, "w") as fh:
+                fh.write(render_agent_text(agent))
+            os.replace(tmp, active_path)
+            active_landed = True
+            if agent.role == "manager":
+                AuthorityPolicyStore(org.db).ensure_authority_selector(agent.team)
+        if display_name is not None:
+            # No default-label owner is published and no rename is called.
+            # Both owner and chosen claim first appear at this commit.
+            create_initial_agent_name(org, agent.name, display_name)
+    except BaseException as exc:
+        with authority_change.canonical_change():
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except FileNotFoundError:
+                    pass
+            if active_landed:
+                try:
+                    active_path.unlink()
+                except FileNotFoundError:
+                    pass
+            if membership_attempted:
+                if agent.role == "worker":
+                    org.teams.remove_worker(agent.team, agent.name)
+                else:
+                    org.teams.remove_team(agent.team)
+        if isinstance(exc, Exception) and not isinstance(exc, (HTTPException, NamingError)):
+            raise HTTPException(status_code=500, detail={
+                "code": "agent_creation_failed", "canonical_id": agent.name,
+                "agent_created": active_path.exists(),
+                "recovery": "Read the active roster before deliberately retrying creation.",
+            }) from None
+        raise
+
+
+async def _finish_active_agent(org: OrgState, paths: OrgPaths, agent: AgentDef,
+                               authority_change: Any, *, scope_id: str, source: str, actor: str) -> None:
+    incomplete = {
+        "code": "agent_setup_incomplete", "canonical_id": agent.name,
+        "team": agent.team, "role": agent.role, "agent_created": True,
+        "recovery": "Repair setup with init-agent; do not enroll this name again.",
+    }
+    try:
+        cloned_all = await asyncio.to_thread(provision_active_agent, org.settings, paths, org.slug, agent)
+    except Exception:
+        authority_change.native_disposition.uncertain = True
+        raise HTTPException(status_code=500, detail=incomplete) from None
+    AuditLogger(org.db).log_agent_managed(
+        scope_id=scope_id, action="enroll", name=agent.name, source=source, actor=actor,
+    )
+    if not cloned_all:
+        authority_change.native_disposition.uncertain = True
+        raise HTTPException(status_code=500, detail=incomplete)
+
+
 @router.post("/agents/manage")
 async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
     paths = OrgPaths(root=org.root)
@@ -845,64 +921,57 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
         if not body.description or not body.system_prompt:
             raise HTTPException(status_code=422, detail="description and system_prompt required for enroll")
         _validate_executor(body.executor or "claude")
-        async with (
-            org.workflow_authority.async_writer_interval(
-                publisher="manage_agent_enroll",
-            ) as authority_change,
-            naming_writer(org, authority_change),
-            org.teams_lock,
-        ):
-            with authority_change.validation():
-                _require_naming_id(org, body.name, interval=authority_change)
-                # Never reuse a name that has ever been enrolled (active, pending,
-                # or terminated), to keep historical identity unambiguous. This must
-                # share the lock with the synchronous pending write: the helper
-                # atomically replaces an existing pending file.
-                if prompt_loader.is_name_unavailable(paths, body.name):
-                    detail = {"code": "agent_name_unavailable", "name": body.name}
-                    if prompt_loader.is_terminated(paths, body.name):
-                        detail["reason"] = "a terminated agent with this name exists"
-                    raise HTTPException(status_code=409, detail=detail)
-                # Validate target_team BEFORE inserting — avoid zombie enrollment files.
-                target_team = body.target_team or manager_team
-                if target_team != manager_team:
-                    raise HTTPException(
-                        status_code=status.HTTP_403_FORBIDDEN,
-                        detail={
-                            "code": "cross_team_forbidden",
-                            "caller_team": manager_team,
-                            "requested_team": target_team,
-                        },
+        async with _consumer_writer_interval(
+            org, publisher="manage_agent_enroll", consumer=body.name,
+            executor=body.executor or "claude", teams=(body.target_team or manager_team,),
+        ) as authority_change:
+            async with org.teams_lock:
+                with authority_change.validation():
+                    _require_naming_id(org, body.name, interval=authority_change)
+                    # Reserve active, legacy pending and terminated names under the
+                    # same lock as publication; historical identity is never reused.
+                    if prompt_loader.is_name_unavailable(paths, body.name):
+                        detail = {"code": "agent_name_unavailable", "name": body.name}
+                        if prompt_loader.is_terminated(paths, body.name):
+                            detail["reason"] = "a terminated agent with this name exists"
+                        raise HTTPException(status_code=409, detail=detail)
+                    # Validate target_team BEFORE inserting — avoid zombie enrollment files.
+                    target_team = body.target_team or manager_team
+                    if target_team != manager_team:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail={
+                                "code": "cross_team_forbidden",
+                                "caller_team": manager_team,
+                                "requested_team": target_team,
+                            },
+                        )
+                    _validate_reasoning_selection(body.executor or "claude", body.model, body.reasoning_effort)
+                    agent = AgentDef(
+                        name=body.name,
+                        team=target_team,
+                        role="worker",
+                        executor=body.executor or "claude",
+                        allow_rules=tuple(body.allow_rules or []),
+                        repos=body.repos or {},
+                        enrolled_by=manager_name,
+                        enrolled_at_task=body.task_id,
+                        enrolled_at=datetime.now(timezone.utc),
+                        system_prompt=body.system_prompt,
+                        description=body.description,
+                        model=body.model if body.model else None,
+                        reasoning_effort=body.reasoning_effort,
                     )
-                _validate_reasoning_selection(body.executor or "claude", body.model, body.reasoning_effort)
-                agent = AgentDef(
-                    name=body.name,
-                    team=target_team,
-                    role="worker",
-                    executor=body.executor or "claude",
-                    allow_rules=tuple(body.allow_rules or []),
-                    repos=body.repos or {},
-                    enrolled_by=manager_name,
-                    enrolled_at_task=body.task_id,
-                    enrolled_at=datetime.now(timezone.utc),
-                    system_prompt=body.system_prompt,
-                    description=body.description,
-                    model=body.model if body.model else None,
-                    reasoning_effort=body.reasoning_effort,
-                )
-            with authority_change.validation():
-                agent_definition(org.root, agent)
-            with authority_change.canonical_change():
-                prompt_loader.write_pending_agent(paths, agent)
-                org.teams.add_worker(manager_team, body.name)
-        audit.log_agent_managed(
-            scope_id=scope_id,
-            action="enroll",
-            name=body.name,
-            source=source,
-            actor=manager_name,
-        )
-        return {"ok": True, "status": "pending"}
+                with authority_change.validation():
+                    agent_definition(org.root, agent)
+                _publish_active_agent(org, paths, agent, authority_change)
+
+            async def finish_enroll() -> dict:
+                await _finish_active_agent(org, paths, agent, authority_change,
+                                           scope_id=scope_id, source=source, actor=manager_name)
+                return {"ok": True, "status": "active", "name": agent.name, "agent_created": True}
+
+            return await _finish_consumer_write(finish_enroll())
 
     elif body.action == ManageAgentAction.update:
         if body.expected_revision is None or not re.fullmatch(r"[0-9a-f]{64}", body.expected_revision):
@@ -1525,7 +1594,7 @@ async def founder_create_agent(
 
     If workspace bootstrap (clone_repo / ensure_workspace_ready /
     create_agent_dirs) fails mid-flight, the agent file and teams.yaml
-    entry are RETAINED — matches ``approve_agent``'s semantics. The structured
+    entry are RETAINED. The structured
     ``agent_setup_incomplete`` response identifies that retained enrollment;
     resolve its setup before attempting another creation.
     """
@@ -1631,90 +1700,12 @@ async def founder_create_agent(
                     reasoning_effort=body.reasoning_effort,
                 )
                 agent_definition(org.root, agent_def)
-                active_path = paths.agents_dir / f"{agent_name}.md"
-                active_landed = False
-                membership_attempted = False
-                tmp = None
-                try:
-                    with authority_change.canonical_change():
-                        membership_attempted = True
-                        if body.role == "worker":
-                            org.teams.add_worker(team_name, agent_name)
-                        else:
-                            org.teams.add_team(team_name, manager=agent_name)
-
-                        from runtime.orchestrator.agent_def import render_agent_text
-                        paths.agents_dir.mkdir(parents=True, exist_ok=True)
-                        fd, tmp = tempfile.mkstemp(
-                            prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir),
-                        )
-                        with os.fdopen(fd, "w") as fh:
-                            fh.write(render_agent_text(agent_def))
-                        os.replace(tmp, active_path)
-                        active_landed = True
-                        if body.role == "manager":
-                            AuthorityPolicyStore(org.db).ensure_authority_selector(team_name)
-                    if body.display_name is not None:
-                        # No default-label owner is published and no rename is called.
-                        # Both owner and chosen claim first appear at this commit.
-                        create_initial_agent_name(org, agent_name, body.display_name)
-                except BaseException:
-                    with authority_change.canonical_change():
-                        if tmp is not None:
-                            try:
-                                os.unlink(tmp)
-                            except FileNotFoundError:
-                                pass
-                        if active_landed:
-                            try:
-                                active_path.unlink()
-                            except FileNotFoundError:
-                                pass
-                        if membership_attempted:
-                            if body.role == "worker":
-                                org.teams.remove_worker(team_name, agent_name)
-                            else:
-                                org.teams.remove_team(team_name)
-                    raise
+                _publish_active_agent(org, paths, agent_def, authority_change,
+                                      display_name=body.display_name)
 
             async def finish_write() -> dict:
-                # Workspace bootstrap retains the enrolled identity on failure,
-                # as before. Initial name enrollment has already committed.
-                incomplete = {
-                    "code": "agent_setup_incomplete", "canonical_id": agent_name,
-                    "team": team_name, "role": body.role,
-                }
-                clone_failed = False
-                try:
-                    workspace = paths.workspaces_dir / agent_name
-                    workspace.mkdir(parents=True, exist_ok=True)
-                    repos = agent_def.repos or {}
-                    ctx = ContextBuilder(org.settings, paths, slug=org.slug)
-                    for repo_name, url in repos.items():
-                        cloned = await asyncio.to_thread(ctx.clone_repo, workspace, repo_name, url)
-                        if not cloned:
-                            authority_change.native_disposition.uncertain = True
-                            clone_failed = True
-
-                    fresh = prompt_loader.load_agent(paths, agent_name)
-                    if fresh is None:
-                        raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
-                    agent_definition(org.root, fresh)
-                    await asyncio.to_thread(
-                        ctx.ensure_workspace_ready, workspace, agent_name,
-                        fresh.system_prompt, provider=fresh.executor,
-                    )
-                    await asyncio.to_thread(ctx.create_agent_dirs, workspace, agent_name)
-                except Exception:
-                    raise HTTPException(status_code=500, detail=incomplete) from None
-                AuditLogger(org.db).log_agent_managed(
-                    scope_id="founder", action="enroll", name=agent_name,
-                    source="founder", actor="founder",
-                )
-                # A false clone used to continue through bootstrap and audit.
-                # Preserve those calls and their order, but report partial setup.
-                if clone_failed:
-                    raise HTTPException(status_code=500, detail=incomplete)
+                await _finish_active_agent(org, paths, agent_def, authority_change,
+                                           scope_id="founder", source="founder", actor="founder")
                 return {"name": agent_name, "canonical_id": agent_name,
                         "addressable_name": body.display_name if body.display_name is not None else agent_name,
                         "team": team_name, "role": body.role}
@@ -3123,7 +3114,7 @@ def list_enrollments(
 ) -> dict:
     """List enrollments with optional ?status= and/or ?team= filters.
 
-    File-based: pending agents live in _pending/, active in agents_dir/,
+    File-based: active agents live in agents_dir/,
     and terminated/archived agents live in agents_dir/_terminated/.
     The ?team= filter is voluntary scoping — it does not authenticate the
     caller as a member of that team. Founders always get an unfiltered view
@@ -3153,18 +3144,6 @@ def list_enrollments(
             })
         return {"enrollments": all_enrollments}
 
-    for agent in prompt_loader.list_pending(paths):
-        all_enrollments.append({
-            "name": agent.name,
-            **summary_name_metadata(name_metadata, agent.name),
-            "team": agent.team,
-            "role": agent.role,
-            "executor": agent.executor,
-            "description": agent.description or "",
-            "status": "pending",
-            "enrolled_by": agent.enrolled_by,
-            "created_at": agent.enrolled_at.isoformat() if agent.enrolled_at else None,
-        })
     for agent in prompt_loader.list_agents(paths):
         all_enrollments.append({
             "name": agent.name,
@@ -3192,154 +3171,6 @@ def list_enrollments(
         all_enrollments = [e for e in all_enrollments if e["name"] in team_agents]
 
     return {"enrollments": all_enrollments}
-
-
-@router.post("/agents/{agent_name}/approve")
-async def approve_agent(slug: str, agent_name: str, org: OrgDep) -> dict:
-    paths = OrgPaths(root=org.root)
-
-    async with _consumer_writer_interval(
-        org, publisher="approve_agent", consumer=agent_name, preserve=True,
-    ) as authority_change:
-        async with org.teams_lock:
-            with authority_change.validation():
-                pending = prompt_loader.load_pending_agent(paths, agent_name)
-                if pending is None:
-                    # Check if already approved (active).
-                    existing = prompt_loader.load_agent(paths, agent_name)
-                    if existing is not None:
-                        raise HTTPException(status_code=409, detail=f"agent is approved, not pending")
-                    if prompt_loader.is_terminated(paths, agent_name):
-                        raise HTTPException(
-                            status_code=409,
-                            detail={
-                                "code": "agent_name_unavailable",
-                                "name": agent_name,
-                                "reason": "a terminated agent with this name exists",
-                            },
-                        )
-                    raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
-
-                agent_definition(org.root, pending)
-                # Refuse to promote an agent whose declared team isn't registered.
-                # For workers, manage-agent enroll already added the team — this is
-                # defense in depth against hand-edited pending files. For managers,
-                # this is the primary guard: bootstrap managers must have their team
-                # wired in teams.yaml first, never the other way around.
-                if org.teams is None or pending.team not in org.teams.teams():
-                    raise HTTPException(
-                        status_code=409,
-                        detail={
-                            "code": "team_not_registered",
-                            "agent": agent_name,
-                            "team": pending.team,
-                            "fix": "add the team to teams.yaml first, then approve",
-                        },
-                    )
-
-            with authority_change.canonical_change():
-                promoted = False
-                try:
-                    agent_def = prompt_loader.approve_agent(paths, agent_name)
-                    promoted = True
-                    if (
-                        agent_def.role == "manager"
-                        and is_eligible_policy_manager(
-                            root=org.root,
-                            agent_name=agent_name,
-                            team=agent_def.team,
-                            teams=org.teams,
-                        )
-                    ):
-                        # Bootstrap-manager approval is the supported lifecycle that
-                        # can make an already-registered team's manager eligible.
-                        # Initialize inside this same supported canonical change so
-                        # the published snapshot and launch resolver cannot diverge.
-                        AuthorityPolicyStore(org.db).ensure_authority_selector(
-                            agent_def.team,
-                        )
-                except FileExistsError:
-                    raise HTTPException(status_code=409, detail=f"agent is approved, not pending")
-                except Exception:
-                    if promoted:
-                        active_path = paths.agents_dir / f"{agent_name}.md"
-                        pending_path = paths.pending_agents_dir / f"{agent_name}.md"
-                        if active_path.exists() and not pending_path.exists():
-                            os.replace(active_path, pending_path)
-                    raise
-
-        async def finish_write() -> dict:
-            workspace = paths.workspaces_dir / agent_name
-            workspace.mkdir(parents=True, exist_ok=True)
-
-            # THR-095: agent.yaml is no longer the source for executor/repos.
-            # The .md frontmatter (AgentDef) is the single source of truth.
-            # Repos from AgentDef.repos; executor from AgentDef.executor.
-            repos = agent_def.repos or {}
-
-            ctx = ContextBuilder(org.settings, paths, slug=org.slug)
-            for repo_name, url in repos.items():
-                cloned = await asyncio.to_thread(ctx.clone_repo, workspace, repo_name, url)
-                if not cloned:
-                    authority_change.native_disposition.uncertain = True
-
-            # Promotion is synchronous before the first await, but cloning is not.
-            # Use a fresh active snapshot for bootstrap; it does not serialize later
-            # workspace generation against arbitrary canonical writers.
-            fresh = prompt_loader.load_agent(paths, agent_name)
-            if fresh is None:
-                raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
-
-            agent_definition(org.root, fresh)
-            await asyncio.to_thread(
-                ctx.ensure_workspace_ready,
-                workspace,
-                agent_name,
-                fresh.system_prompt,
-                provider=fresh.executor,
-            )
-            await asyncio.to_thread(ctx.create_agent_dirs, workspace, agent_name)
-
-            return {"ok": True}
-
-        return await _finish_consumer_write(finish_write())
-
-@router.post("/agents/{agent_name}/reject")
-async def reject_agent(slug: str, agent_name: str, org: OrgDep) -> dict:
-    paths = OrgPaths(root=org.root)
-
-    # Fresh-read after acquiring the locks so a promotion or replacement that
-    # wins while this request waits cannot be unlinked or removed by stale team.
-    async with (
-        org.workflow_authority.async_writer_interval(
-            publisher="reject_agent",
-        ) as authority_change,
-        naming_writer(org, authority_change),
-        org.teams_lock,
-    ):
-        with authority_change.validation():
-            pending = prompt_loader.load_pending_agent(paths, agent_name)
-            if pending is None:
-                existing = prompt_loader.load_agent(paths, agent_name)
-                if existing is not None:
-                    raise HTTPException(status_code=409, detail=f"agent is approved, not pending")
-                raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
-        with authority_change.canonical_change():
-            # Drop the file first; holding teams_lock keeps the synchronous unlink
-            # and teams-yaml mutation paired with the freshly read pending state.
-            try:
-                prompt_loader.reject_agent(paths, agent_name)
-            except FileNotFoundError:
-                raise HTTPException(status_code=404, detail=f"agent {agent_name!r} not found")
-            # manage_agent.enroll added this worker to teams.yaml when it wrote the
-            # pending file. Reject must undo both — otherwise the agent stays in
-            # team membership forever and re-enrollment hits "duplicate" on the
-            # team-side too. remove_worker is a no-op if the agent isn't a worker
-            # under pending.team, so this is safe even if teams drifted.
-            if org.teams is not None and pending.team in org.teams.teams():
-                org.teams.remove_worker(pending.team, agent_name)
-
-    return {"ok": True}
 
 
 # THR-032 Phase R: canonical path is /memory; /learnings is kept as a hidden

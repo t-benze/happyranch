@@ -179,7 +179,7 @@ validation was implemented by PR1901; see the delivery evidence above.
 
 Reuse existing Founder-authorized local enrollment and current native/API
 boundaries. Founder-created agents become active directly; do not add another
-approval step. Agent-initiated pending enrollment/approval remains separate.
+approval step. THR-423 also makes manager enrollment immediately active; own-team worker authority remains unchanged.
 No new auth, credential, permission, schema or compatibility policy is granted.
 
 On a committed remote Host, keep creation discoverable and explain “Change this
@@ -261,7 +261,7 @@ pass or proof that every subcase ran.
 | A3 | Empty, whitespace, first-character, 64/65-character and invalid-character boundaries behave as specified. Case-insensitive agent-name collisions, reserved/former names, duplicate team and reserved Default fail before creation; corrected input succeeds. Existing nonconforming team keys remain selectable. |
 | A4 | Team/executor loading, read failure, empty and stale-choice cases are distinguishable; Retry refreshes without losing other fields. No submit with invalid or unknown selections. While executors are loading, unreadable or confirmed none, Create is unavailable with a localized reason; Retry only reads. Manual team edits survive role changes/reopen. |
 | A5 | Fresh org has human-managed Default; older-org ensure-default → enroll succeeds without restart. Compatible replay preserves workers/routing; conflict refuses; authority-not-ready stays incomplete. No existing agent moves. |
-| A6 | Missing/invalid/scoped credentials cannot enroll. Authorized local Founder creation is active without pending approval; agent-session enrollment retains its separate existing authority/approval rules. |
+| A6 | Missing/invalid/scoped credentials cannot enroll. Authorized local Founder creation is active without pending approval; agent-session enrollment retains its existing own-team worker authority and creates active agents. |
 | A7 | Packaged remote Client shows Host-specific read-only recovery and sends zero enrollment bytes to Host, including direct native-routed request attempts. Unsupported target/compatibility states do not create. Target/org switch cannot redirect or discard an in-flight/unknown create. |
 | A8 | Rapid click/Enter produces one request; auth renewal, response loss, reopen and locale changes never replay a mutation. Success resets the next form and refreshes the roster without duplicate creation. |
 | A9 | Inject a known validation refusal, lost response after persistence and bootstrap failure. Each shows the correct retained state; Check result uses the original target/org; persisted enrollment is not reported absent or fully ready without evidence; supported recovery is reachable. |

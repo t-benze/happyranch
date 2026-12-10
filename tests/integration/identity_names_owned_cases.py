@@ -225,7 +225,7 @@ async def rename(org, label, *, name='maker', kind='agent', revision=None):
 
 async def enroll(org, name):
     from runtime.daemon.routes.agents import ManageAgentBody, manage_agent
-    return await manage_agent(org.slug, ManageAgentBody(action='enroll', name=name, task_id='TASK-OWNER', session_id='sess-owner', description=name, system_prompt='pending'), org)
+    return await manage_agent(org.slug, ManageAgentBody(action='enroll', name=name, task_id='TASK-OWNER', session_id='sess-owner', description=name, system_prompt='Synthetic active enrollment'), org)
 
 
 async def founder_create(org, name, role='worker'):
@@ -349,11 +349,9 @@ def crash_case(root_text,cut,pipe):
                 def hit(self):stop()
             org.db._conn=RenameFault(org.db._conn,needles[cut],arm_on='UPDATE identity_name_owners SET current_label' if cut=='C04' else None)
             operation=rename(org,'Alex',revision=1)
-        elif cut=='C08':
-            prompt_loader.reject_agent(OrgPaths(root),'maker');org.teams.remove_worker('engineering','maker');stop()
         elif cut in ('C05','C06','C07'):
-            if cut=='C05':wrap(os,'replace',lambda a,k:str(a[1]).endswith('/_pending/new_id.md'),after=False)
-            elif cut=='C06':wrap(os,'replace',lambda a,k:str(a[1]).endswith('/_pending/new_id.md'))
+            if cut=='C05':wrap(os,'replace',lambda a,k:str(a[1]).endswith('/agents/new_id.md'),after=False)
+            elif cut=='C06':wrap(os,'replace',lambda a,k:str(a[1]).endswith('/agents/new_id.md'))
             else:wrap(org.teams,'save',lambda a,k:True)
             operation=enroll(org,'new_id')
         elif cut in ('C09','C10','C11'):
@@ -363,23 +361,15 @@ def crash_case(root_text,cut,pipe):
                 from runtime.orchestrator.context_builder import ContextBuilder
                 wrap(ContextBuilder,'ensure_workspace_ready',lambda a,k:True,after=False)
             operation=founder_create(org,'new_id')
-        elif cut=='C12':
-            wrap(os,'replace',lambda a,k:str(a[1]).endswith('/agents/maker.md'))
-            operation=agents.approve_agent('alpha','maker',org)
-        elif cut in ('C13','C14','C15a','C15b'):
-            if cut in ('C13','C14'):wrap(Path,'unlink',lambda a,k:str(a[0]).endswith('/_pending/maker.md'),after=cut=='C14')
-            elif cut=='C15a':wrap(org.teams,'save',lambda a,k:True)
-            else:wrap(names,'refresh_names',lambda a,k:not (OrgPaths(root).pending_agents_dir/'maker.md').exists())
-            operation=agents.reject_agent('alpha','maker',org)
         elif cut=='C20':
             wrap(os,'replace',lambda a,k:str(a[1]).endswith('/agents/maker.md'))
             rev=prompt_loader.agent_revision(OrgPaths(root),'maker')
             operation=agents.manage_agent('alpha',agents.ManageAgentBody(action='update',name='maker',task_id='TASK-OWNER',session_id='sess-owner',expected_revision=rev,description='new bytes'),org)
         elif cut=='C21':
-            # Projection after the actual new pending file/team, no online DB-first writer.
+            # Projection after the actual new active file/team, no online DB-first writer.
             original=names.reconcile_namespace
             def projection(*a,**k):
-                if (OrgPaths(root).pending_agents_dir/'new_id.md').exists():stop()
+                if (OrgPaths(root).agents_dir/'new_id.md').exists():stop()
                 return original(*a,**k)
             patches.enter_context(patch.object(names,'reconcile_namespace',projection))
             operation=enroll(org,'new_id')

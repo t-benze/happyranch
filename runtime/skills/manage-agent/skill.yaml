@@ -2,7 +2,7 @@ id: hr:manage-agent
 slug: manage-agent
 name: Manage Agent
 version: 1.0.0
-description: Agent roster governance — enroll, update, or terminate agents, manage system prompts, executors, repos, and allow-rules. Enrollment requires founder approval.
+description: Agent roster governance — enroll, update, or terminate agents, manage system prompts, executors, repos, and allow-rules. Successful enrollment creates an active agent immediately.
 when_to_use: Use when managing the agent roster — enrolling a new agent, updating an existing agent's system prompt/executor/repos, or terminating an agent.
 owner: engineering_manager
 source: runtime/skills/bundled/manage-agent

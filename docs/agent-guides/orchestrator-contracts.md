@@ -2381,7 +2381,7 @@ Selected effort follows model into existing task normal/followup/resume/recovery
 
 Workflow authority `_agent_projection` appends `reasoning_effort` only when set. Absent-field canonical bytes/digests match the current projection baseline without effort; clear returns to that shape. Set values participate in canonical snapshot digest/publication/admission at the same existing writer intervals. Retained journal snapshots are immutable and never rewritten. Current profile requirement and activation readers address named agent fields and accept the optional field; digest/retained readers authenticate whole bytes. Older readers may ignore a set effort and older whole-definition writers may drop it: absent equality is not all-old-reader compatibility. Use a compatible writer and clear/reconcile before an intentional rollback. Effort adds no snapshot format bump of its own: the inherited roster writer emits schema2, and current version-aware readers retain schema1 and schema2 roster meanings. Historical bytes and meaning are preserved; effort adds no migration/capsule framework. See the [current contract](../specs/2026-10-11-agent-reasoning-effort.md).
 
-`runtime/orchestrator/prompt_loader.py` is the API for reading/writing agent files: `load_agent`, `list_agents`, `list_pending`, `write_pending_agent`, `approve_agent`, `reject_agent`, `load_terminated_agent`, `list_terminated`, `is_terminated`, and `is_name_unavailable`. Routes and orchestrator code should read through this module against the per-org root.
+`runtime/orchestrator/prompt_loader.py` is the API for reading/writing agent files: `load_agent`, `list_agents`, legacy-only `load_pending_agent`/`list_pending`, `load_terminated_agent`, `list_terminated`, `is_terminated`, and `is_name_unavailable`. Routes and orchestrator code should read through this module against the per-org root.
 
 Founder `PUT /agents/{agent_name}/system-prompt` is a strict prompt-only CAS. It validates through the existing parser/scanners before persistence, uses the same-read canonical SHA256 and short teams/canonical critical section, then refreshes only the existing workspace's selected registered adapter instruction pair. An absent workspace stays absent until explicit init. Reconciliation conditionally restores exact original canonical bytes only while its written revision is current; route-level pair replay also requires owned captured pair state. Detected winners/disappearance are preserved, inner pair compensation is not a global same-UID fence, and incomplete compensation is reported. Audit failure may leave committed bytes; best-effort authority publication may leave readiness fenced. The founder `agent_managed` audit retains scope/actor/source `founder` and `{action:'update',name,source:'founder'}`.
 
@@ -2402,9 +2402,25 @@ rather than repairing it; existing publication/cold recovery retains ownership.
 Only absent display metadata is initialized; task routing and explicit pointers
 remain unchanged. See the current THR296 spec's separate online contract.
 
-## Agent Lifecycle: Enrollment, Approval, and Termination
+## Agent Lifecycle: Creation and Termination
 
-- **Enrollment.** `manage-agent enroll` creates a pending agent file under `org/agents/_pending/<name>.md`. A founder (or team manager with an active session) may enroll agents only into their own team.
+- **Creation.** Founder create and team-manager `manage-agent enroll` share the
+  active publication/provisioning owners. Successful creation writes
+  `org/agents/<name>.md`, updates teams and bootstraps the workspace/repos;
+  agents are immediately assignable and thread-addable. Manager authorization
+  remains an active own-team manager task session, workers only. Setup failure
+  returns `agent_setup_incomplete` with `agent_created: true`, retaining the
+  active identity and membership. Repair with `init-agent`; a repeated enroll
+  refuses the reserved name rather than duplicating it. A rolled-back publication
+  failure reports `agent_creation_failed` and whether the record exists.
+- **Legacy pending records.** No creation path writes `_pending/`. Readers keep
+  existing name reservations, identity compatibility and retained authority
+  snapshot validation (including the historical `pending` value). Historical
+  schema fingerprints and snapshot bytes are unchanged; no schema migration.
+  Approve/reject routes, CLI commands and UI controls are removed. Enrollment
+  listing retains its historical `approved` label for active records and the
+  explicit terminated filter; it produces no pending rows. Follow the
+  [offline promotion procedure](../operations/legacy-agent-promotion.md).
 - **Whole-definition update.** A team-manager `manage-agent update` first reads
   the active `GET /agents` roster and uses the target row's `revision` with
   the exact canonical content from that same read as `expected_revision`. The
@@ -2412,8 +2428,7 @@ remain unchanged. See the current THR296 spec's separate online contract.
   with 409; after a conflict, the caller must reread and deliberately reapply
   its intended field change. A later roster revision must never bless an
   already-composed stale update.
-- **Freshness and conditional recovery.** Model/repository deltas compose from a fresh definition inside the existing writer gate. Init owns each target lazily through clone/final capture/bootstrap/readiness. Executor preparation, founder create and approval retain one process interval through their final bootstrap and compensation; competing supported saves queue, with stale bases rejected after an unrelated canonical delta. Request cancellation and SSE disconnect retain the gate until every started mutating worker finishes; admitted request writes finish terminal reconciliation before cancellation propagates, even when cancellation repeats. No teams, DB, profile or publication lease spans await/clone/bootstrap/scans. Repository changes, founder create,
-  and approval capture the current prompt/provider after their clone work and
+- **Freshness and conditional recovery.** Model/repository deltas compose from a fresh definition inside the existing writer gate. Init owns each target lazily through clone/final capture/bootstrap/readiness. Executor preparation and active creation retain one process interval through their final bootstrap and compensation; competing supported saves queue, with stale bases rejected after an unrelated canonical delta. Request cancellation and SSE disconnect retain the gate until every started mutating worker finishes; admitted request writes finish terminal reconciliation before cancellation propagates, even when cancellation repeats. No teams, DB, profile or publication lease spans await/clone/bootstrap/scans. Repository changes and active creation capture the current prompt/provider after their clone work and
   return 404 if that canonical definition disappeared. Executor switching
   rereads after materialization: an executor or model winner returns
   `409 executor_switch_conflict`, while unrelated fresh fields are preserved.
@@ -2421,7 +2436,7 @@ remain unchanged. See the current THR296 spec's separate online contract.
   its written revision is still current; a newer or missing definition stays
   in place and its stale workspace is not restored. Termination's early/late
   archive recovery likewise requires an absent active file and the matching
-  owned archive. Enrollment, rejection, and termination make their final
+  owned archive. Creation and termination make their final
   availability/team/quiescence checks at their respective final boundaries.
 - **Scope of these checks.** `teams_lock` and no-`await` segments provide only
   process-local event-loop protection. Synchronous unlocked segments remain
@@ -2449,8 +2464,7 @@ remain unchanged. See the current THR296 spec's separate online contract.
   startup and runtime register/switch before state publication; dynamic org
   attachment owns the same conditional boundary separately. Raw
   `OrgState.load` retains the coordinator's coherent recovery generation and
-  is made launch-ready by its containing supported lifecycle. Founder creation of a new-team manager and
-  pending bootstrap-manager approval initialize the selector inside the same
+  is made launch-ready by its containing supported lifecycle. Founder creation of a new-team manager initializes the selector inside the same
   coordinated canonical change as the roster mutation; policy GET/release
   compatibility handlers also participate conditionally. A missing selector
   fences and publishes exactly once, while an authenticated existing selector
@@ -2519,8 +2533,7 @@ remain unchanged. See the current THR296 spec's separate online contract.
   empty files cannot discharge retained publication ownership. See the maintained
   [empty-org contract](contracts/document-workflows.md).
 
-- **Approval.** `POST /agents/{name}/approve` atomically moves the pending file to `org/agents/<name>.md`; when that promotion makes the registered manager eligible, it initializes the team's selector in the same workflow-authority canonical change. It then bootstraps the workspace under `workspaces/<name>/`. Approved agents appear in `GET /agents` and `GET /agents/enrollments?status=approved`.
-- **Termination.** `manage-agent terminate` archives an approved **non-manager worker** on the caller's team. It is refused if the agent is a manager, belongs to another team, or has live work. Live work includes non-terminal tasks assigned to the agent, already-started thread invocations, firing schedules, running work-hours wakes, running dreams, or pending/running jobs attributable to the agent. If the agent is quiescent, the route:
+- **Termination.** `manage-agent terminate` archives an active **non-manager worker** on the caller's team. It is refused if the agent is a manager, belongs to another team, or has live work. Live work includes non-terminal tasks assigned to the agent, already-started thread invocations, firing schedules, running work-hours wakes, running dreams, or pending/running jobs attributable to the agent. If the agent is quiescent, the route:
   - archives the active `org/agents/<name>.md` to `org/agents/_terminated/<name>.md`;
   - archives the workspace `workspaces/<name>/` to `workspaces/_terminated/<name>/`;
   - removes the worker from its team;

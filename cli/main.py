@@ -97,12 +97,10 @@ from cli.commands.tasks import (  # noqa: F401  (re-export for back-compat)
 from cli.commands.agents import (  # noqa: F401  (re-export for back-compat)
     _manage_agent_payload_from_file,
     _manage_repo_payload_from_file,
-    cmd_approve_agent,
     cmd_enrollments,
     cmd_init_agent,
     cmd_manage_agent,
     cmd_manage_repo,
-    cmd_reject_agent,
 )
 from cli.commands.jobs import (  # noqa: F401  (re-export for back-compat)
     _jobs_submit_payload_from_file,

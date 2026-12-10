@@ -760,7 +760,7 @@ export interface AgentEnrollment extends IdentityNameMetadata {
   role: 'manager' | 'worker';
   executor: string;
   description: string;
-  status: 'pending' | 'approved';
+  status: 'approved' | 'rejected' | 'terminated';
   enrolled_by: string | null;
   created_at: string | null;
 }

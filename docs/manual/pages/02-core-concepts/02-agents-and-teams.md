@@ -44,8 +44,8 @@ tool for model diversity and specialization.
 - **Executor settings:** Settings -> Executors / Executor Binaries
 - **Initialize workspaces:** `happyranch init-agent`
 
-Adding or enrolling agents can require founder approval depending on the org's
-rules. The v1 manual does not expand agent administration into a full reference.
+New agents become active immediately. Team managers can enroll workers only
+into their own team; there is no enrollment approval step.
 
 **Agents** shows one creation action, **Create agent**, also offered on an
 empty roster. There is no separate Create team action: to create a team, create
@@ -94,8 +94,7 @@ return the agent's ID, **Check result** looks for it first. Nothing is retried o
 deleted automatically. In the desktop app, **Open Connection** in a connection
 notice lists the current computer; choosing another one asks about your unsent
 draft and then opens Connection, where the switch happens. Moving existing
-agents between teams is unsupported. Founder-created agents become active
-directly; agent-initiated enrollment retains its separate approval flow.
+agents between teams is unsupported. Founder creation and manager enrollment both create active agents directly.
 
 The canonical [Create agent (a manager creates its team) product specification](../../../product/prds/2026-11-26-team-and-agent-creation.md)
 defines this behavior and its acceptance checks.
@@ -106,4 +105,5 @@ defines this behavior and its acceptance checks.
 - Agents have persistent workspaces under the org runtime.
 - Built-in executor profiles cover Claude Code, Codex, opencode, and Pi.
 - Agent CLI verbs include `init-agent`, `manage-agent`, `manage-repo`,
-  `enrollments`, `approve-agent`, and `reject-agent`.
+  `enrollments`. Legacy pending records use the
+  [offline promotion procedure](../../../operations/legacy-agent-promotion.md).

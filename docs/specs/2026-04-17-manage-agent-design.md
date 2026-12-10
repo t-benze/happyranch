@@ -1,5 +1,9 @@
 # manage-agent: EH-driven agent lifecycle management
 
+> Historical agent approval lifecycle: THR-423 supersedes pending creation and
+> approve/reject controls with active creation and offline legacy promotion. See
+> [the current lifecycle contract](../agent-guides/orchestrator-contracts.md#agent-lifecycle-creation-and-termination).
+
 ## Summary
 
 Give the Engineering Head the ability to enroll, update, and terminate agents via `opc manage-agent`. Enrollment requires founder approval; update and terminate are immediate. Remove the hardcoded `AgentName` enum — agent names become plain strings validated against the runtime's enrollment registry and workspace state.

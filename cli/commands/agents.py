@@ -208,7 +208,7 @@ def cmd_manage_agent(args: argparse.Namespace) -> None:
 
 
 def cmd_enrollments(args: argparse.Namespace) -> None:
-    """List agent enrollment requests."""
+    """List agent enrollments."""
     try:
         client = OpcClient.from_env()
     except (DaemonNotRunning, DaemonStateInconsistent) as exc:
@@ -233,44 +233,6 @@ def cmd_enrollments(args: argparse.Namespace) -> None:
     for e in enrollments:
         desc = e["description"][:37] + "..." if len(e["description"]) > 37 else e["description"]
         print(f"{identities.display(names, e['name']):<22} {e['status']:<12} {desc:<40} {_fmt_ts(e['created_at'])}")
-
-
-
-def cmd_approve_agent(args: argparse.Namespace) -> None:
-    """Founder action: approve a pending agent enrollment."""
-    identities.validate_address(args.name)
-    try:
-        client = OpcClient.from_env()
-    except (DaemonNotRunning, DaemonStateInconsistent) as exc:
-        print(f"Error: {exc}")
-        sys.exit(1)
-    slug = resolve_org_slug(
-        args_org=args.org, available=_shared._fetch_available_orgs(client),
-    )
-    target = identities.agent_target(client, slug, args.name, lifecycles={"pending"})
-    r = client.post(f"/api/v1/orgs/{slug}/agents/{target}/approve", json={})
-    if not _ok(r):
-        return
-    print(f"Approved: {identities.display(identities.labels(client, slug), target)}")
-
-
-
-def cmd_reject_agent(args: argparse.Namespace) -> None:
-    """Founder action: reject a pending agent enrollment."""
-    identities.validate_address(args.name)
-    try:
-        client = OpcClient.from_env()
-    except (DaemonNotRunning, DaemonStateInconsistent) as exc:
-        print(f"Error: {exc}")
-        sys.exit(1)
-    slug = resolve_org_slug(
-        args_org=args.org, available=_shared._fetch_available_orgs(client),
-    )
-    target = identities.agent_target(client, slug, args.name, lifecycles={"pending"})
-    r = client.post(f"/api/v1/orgs/{slug}/agents/{target}/reject", json={})
-    if not _ok(r):
-        return
-    print(f"Rejected: {identities.display(identities.labels(client, slug), target)}")
 
 
 
@@ -567,20 +529,10 @@ def register(sub) -> None:
                        help="Path to JSON file with enrollment payload")
     p_ma.set_defaults(func=cmd_manage_agent)
 
-    p_enroll = sub.add_parser("enrollments", help="List agent enrollment requests")
+    p_enroll = sub.add_parser("enrollments", help="List agent enrollments")
     p_enroll.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")
-    p_enroll.add_argument("--status", default=None, choices=["pending", "approved", "rejected", "terminated"])
+    p_enroll.add_argument("--status", default=None, choices=["approved", "rejected", "terminated"])
     p_enroll.set_defaults(func=cmd_enrollments)
-
-    p_approve = sub.add_parser("approve-agent", help="Approve a pending agent enrollment")
-    p_approve.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")
-    p_approve.add_argument("name", help="Agent name to approve")
-    p_approve.set_defaults(func=cmd_approve_agent)
-
-    p_reject = sub.add_parser("reject-agent", help="Reject a pending agent enrollment")
-    p_reject.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")
-    p_reject.add_argument("name", help="Agent name to reject")
-    p_reject.set_defaults(func=cmd_reject_agent)
 
     p_setexec = sub.add_parser(
         "set-executor",

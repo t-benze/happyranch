@@ -1,5 +1,9 @@
 # Multi-Org Runtime Design
 
+> Agent pending/approval lifecycle descriptions below are historical. THR-423
+> replaces them with active creation and offline legacy promotion; see the
+> [current lifecycle contract](../agent-guides/orchestrator-contracts.md#agent-lifecycle-creation-and-termination).
+
 **Status:** Superseded by [2026-04-28-parallel-multi-org-runtime-design.md](2026-04-28-parallel-multi-org-runtime-design.md)
 **Author:** Founder + Claude
 **Date:** 2026-04-26

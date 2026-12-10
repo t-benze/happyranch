@@ -11,8 +11,6 @@
       "tests/integration/test_identity_names_core.py::test_a4_transaction_faults",
       "tests/integration/test_identity_names_core.py::test_a5_enroll_rename_race",
       "tests/integration/test_identity_names_core.py::test_a5_collision_isolation",
-      "tests/integration/test_identity_names_core.py::test_a6_pending_reuse",
-      "tests/integration/test_identity_names_core.py::test_a6_approve_reject_race",
       "tests/integration/test_identity_names_core.py::test_a7_terminate_bootstrap",
       "tests/integration/test_identity_names_core.py::test_a8_crash_cuts",
       "tests/integration/test_identity_names_core.py::test_a9_attach_restart_compatibility",
@@ -27,8 +25,6 @@
       "tests/integration/test_identity_names_core.py::test_a4_transaction_faults",
       "tests/integration/test_identity_names_core.py::test_a5_enroll_rename_race",
       "tests/integration/test_identity_names_core.py::test_a5_collision_isolation",
-      "tests/integration/test_identity_names_core.py::test_a6_pending_reuse",
-      "tests/integration/test_identity_names_core.py::test_a6_approve_reject_race",
       "tests/integration/test_identity_names_core.py::test_a7_terminate_bootstrap",
       "tests/integration/test_identity_names_core.py::test_a8_crash_cuts",
       "tests/integration/test_identity_names_core.py::test_a9_attach_restart_compatibility",
@@ -47,8 +43,7 @@
   },
   "repeat_races": [
     "tests/integration/test_identity_names_core.py::test_a3_rename_cas",
-    "tests/integration/test_identity_names_core.py::test_a5_enroll_rename_race",
-    "tests/integration/test_identity_names_core.py::test_a6_approve_reject_race"
+    "tests/integration/test_identity_names_core.py::test_a5_enroll_rename_race"
   ],
   "domains": {
     "tests/integration/test_identity_names_core.py::test_a1_install_migrate_reopen": [
@@ -154,9 +149,7 @@
       "test_a2_admission_readiness:bound-scan-deadline",
       "test_a2_admission_readiness:id-read-callback",
       "test_a2_admission_readiness:same-id-update",
-      "test_a2_admission_readiness:same-id-reject",
       "test_a2_admission_readiness:same-id-terminate",
-      "test_a2_admission_readiness:same-id-approve",
       "test_a2_admission_readiness:new-enroll-refused",
       "test_a2_admission_readiness:new-create-refused"
     ],
@@ -224,19 +217,6 @@
       "test_a5_collision_isolation:founder",
       "test_a5_collision_isolation:beta-isolation"
     ],
-    "tests/integration/test_identity_names_core.py::test_a6_pending_reuse": [
-      "test_a6_pending_reuse:default-reject-release",
-      "test_a6_pending_reuse:chosen-reject-dormant",
-      "test_a6_pending_reuse:same-id-default",
-      "test_a6_pending_reuse:same-id-chosen-spelling",
-      "test_a6_pending_reuse:stale-ABA",
-      "test_a6_pending_reuse:approve-retained-bootstrap",
-      "test_a6_pending_reuse:C08-injected-residue"
-    ],
-    "tests/integration/test_identity_names_core.py::test_a6_approve_reject_race": [
-      "test_a6_approve_reject_race:approve-first",
-      "test_a6_approve_reject_race:reject-first"
-    ],
     "tests/integration/test_identity_names_core.py::test_a7_terminate_bootstrap": [
       "test_a7_terminate_bootstrap:manager-refusal",
       "test_a7_terminate_bootstrap:live-task",
@@ -249,7 +229,7 @@
       "test_a7_terminate_bootstrap:workspace-failure",
       "test_a7_terminate_bootstrap:cleanup-failure",
       "test_a7_terminate_bootstrap:create-bootstrap-retained",
-      "test_a7_terminate_bootstrap:approve-bootstrap-retained"
+      "test_a7_terminate_bootstrap:enroll-bootstrap-retained"
     ],
     "tests/integration/test_identity_names_core.py::test_a8_crash_cuts": [
       "test_a8_crash_cuts:C01",
@@ -262,15 +242,9 @@
       "test_a8_crash_cuts:C05",
       "test_a8_crash_cuts:C06",
       "test_a8_crash_cuts:C07",
-      "test_a8_crash_cuts:C08",
       "test_a8_crash_cuts:C09",
       "test_a8_crash_cuts:C10",
       "test_a8_crash_cuts:C11",
-      "test_a8_crash_cuts:C12",
-      "test_a8_crash_cuts:C13",
-      "test_a8_crash_cuts:C14",
-      "test_a8_crash_cuts:C15a",
-      "test_a8_crash_cuts:C15b",
       "test_a8_crash_cuts:C16",
       "test_a8_crash_cuts:C17a",
       "test_a8_crash_cuts:C17b",
