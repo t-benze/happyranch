@@ -451,6 +451,23 @@ Legacy `/orgs/:slug/artifacts` URLs redirect to that org's Threads; bare
 APIs and the CLI remain available. Thread artifact attachments continue using
 `lib/api/artifacts.ts`; removing the browsing page does not change those links.
 
+Shared Artifacts retention in threads (THR-417): a shared attachment
+(`artifact_name`, no `thread_attachment_id`) shows its lifecycle from the list
+route (`GET …/artifacts?prefix=`, exact name kept) in the attachment viewer
+(`features/threads/SharedArtifactLifecycle.tsx`), on message chips and in the
+rail Attachments list: expiry date, legacy 180-day grace, recoverable/deleted
+and held `publication_pending` states, with only server-returned dates. The
+viewer explains the 7-day recovery window and offers explicit Renew (active)
+or Restore (recoverable) forms that POST `…/renew` / `…/restore` attributed to
+`ARTIFACT_WRITE_AGENT`. Viewing, listing and Download never call either. Remote
+targets show "renew/restore on {host}" copy because the remote surface denies
+those routes. When the viewer's own file read is refused as expired/deleted
+(410; a GET can move an active file to recoverable), the notice re-reads every
+lifecycle projection for the org and offers no action until a read newer than
+the refusal arrives. Success text is kept as data (action + expiry) and
+translated at render. Artifact byte reads use `cache: 'no-cache'` so a Retry
+after Restore reaches the daemon instead of a browser-cached 410. Task-scoped thread attachments are unchanged.
+
 
 ### Usage presentation locales (THR-118 W4d-2)
 

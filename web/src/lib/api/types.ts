@@ -518,6 +518,34 @@ export interface ThreadAttachment {
   thread_attachment_id?: string | null;
 }
 
+/**
+ * Lifecycle fields a Shared Artifacts list entry may carry
+ * (`SharedArtifactService.projection`, plus the held `publication_pending`
+ * shape from the list route). Every field is optional/nullable: pre-activation
+ * legacy entries carry only `state='legacy_unclassified'` and `expires_at:
+ * null`, and held compose entries have null generation and expiry. The UI
+ * shows only what is present and never invents a date.
+ */
+export interface ArtifactLifecycle {
+  name: string;
+  size_bytes: number;
+  modified_at: string | null;
+  state: string;
+  expires_at: string | null;
+  generation?: number | null;
+  retention_class?: string | null;
+  reference_reason?: string | null;
+  expired_on?: string | null;
+  recovery_started_at?: string | null;
+  recoverable_until?: string | null;
+  deleted_at?: string | null;
+  reason?: string | null;
+  hold_reason?: string | null;
+  attribution_status?: string | null;
+  can_restore?: boolean;
+  operation_id?: string | null;
+}
+
 export interface ThreadAttachmentRef {
   artifact_name: string;
   display_name?: string;

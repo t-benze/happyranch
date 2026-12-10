@@ -31,6 +31,10 @@
  *     page-level store outside this component, so closing the viewer keeps
  *     it; leaving the page, the target or the org retires it. Contract:
  *     `docs/agent-guides/browser-attachment-delivery.md`.
+ *   - Shared Artifacts (THR-417): a shared attachment (`artifact_name`, no
+ *     `thread_attachment_id`) shows its retention notice under the header
+ *     (`SharedArtifactLifecycle`): expiry, the 7-day recovery window and an
+ *     explicit Renew/Restore. Opening, previewing and Download never renew.
  */
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -97,6 +101,7 @@ import {
 import { formatAttachmentSizeFor, formatCountFor, type MessageKey } from '@/lib/i18n';
 import { useTranslation } from '@/hooks/i18n';
 import type { AttachmentPdfLabels, PdfFailure } from './AttachmentPdfView';
+import { SharedArtifactLifecycle } from './SharedArtifactLifecycle';
 import './attachmentViewer.css';
 
 const AttachmentPdfView = lazy(() => import('./AttachmentPdfView'));
@@ -1424,6 +1429,17 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
             </p>
           )}
         </header>
+
+        {/* THR-417: retention notice for Shared Artifacts only. Hidden under
+            sign-in/denied refusals like the rest of the file's metadata. */}
+        {showMetadata && !attachment.thread_attachment_id && attachment.artifact_name && (
+          <SharedArtifactLifecycle
+            slug={slug}
+            name={attachment.artifact_name}
+            sourceGone={access === 'expired' || access === 'deleted'}
+            onRestored={access !== null ? retry : undefined}
+          />
+        )}
 
         {helpOpen && (
           <section id={helpId} className="border-border-subtle bg-surface-sunken shrink-0 overflow-auto border-b px-4 py-3 sm:max-h-64 sm:px-6">

@@ -180,7 +180,11 @@ persisted once by inventory, list, GET or attachment-binding discovery, never
 earlier than activation +180 days. View, download and restart do not renew.
 New uploads retain their ordinary 90-day default. API lifecycle projections,
 CLI list/get and notices expose expiry, the seven-day recovery explanation and
-explicit renew/download commands. The Web UI remains a separate delivery.
+explicit renew/download commands. The local Web UI (THR-417) consumes the same
+contract in the thread attachment viewer: list/GET reads show expiry and the
+recovery window, and Renew/Restore POSTs are sent only from an explicit user
+submit (never on view, download or list). The remote surface still denies
+renew and restore unchanged; a remote viewer shows host-only copy instead.
 Existing renew authorization and grant bounds apply: renewing legacy grace
 converts to default/reference and refuses an expiry earlier than its current
 deadline (`artifact_legacy_deadline_shortening_refused`). Early renewal may
