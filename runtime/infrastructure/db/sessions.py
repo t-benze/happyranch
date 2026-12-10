@@ -146,8 +146,21 @@ class SessionsMixin:
             params.append(purpose)
         return where, params
 
-    @staticmethod
+    def _token_total_sql(self, prefix: str = "") -> str:
+        # Connection-local read computation, not a schema or stored-row change.
+        # Import late: executors declare parser semantics and import TokenUsage.
+        from runtime.orchestrator.usage_normalization import legacy_total_tokens
+
+        self._conn.create_function(
+            "legacy_token_total", 4, legacy_total_tokens, deterministic=True,
+        )
+        return (
+            f"legacy_token_total({prefix}input_tokens, {prefix}output_tokens, "
+            f"{prefix}reasoning_tokens, {prefix}executor)"
+        )
+
     def _token_usage_rollup_select(
+        self,
         group_expr: str,
         group_alias: str,
         *,
@@ -166,6 +179,7 @@ class SessionsMixin:
                          SUM(CASE WHEN model IS NULL AND executor = 'claude' THEN 1 ELSE 0 END) AS null_claude_sessions,
                          MIN(CASE WHEN model IS NULL AND executor = 'claude' THEN created_at END) AS null_claude_min_created_at,
                          MAX(CASE WHEN model IS NULL AND executor = 'claude' THEN created_at END) AS null_claude_max_created_at"""
+        total = f"COALESCE(SUM({self._token_total_sql()}), 0)"
         return f"""SELECT {group_expr} AS {group_alias},
                          COUNT(*) AS sessions,
                          COALESCE(SUM(input_tokens), 0)          AS input_tokens,
@@ -173,15 +187,9 @@ class SessionsMixin:
                          COALESCE(SUM(cache_read_tokens), 0)     AS cache_read_tokens,
                          COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
                          COALESCE(SUM(reasoning_tokens), 0)      AS reasoning_tokens,
-                         COALESCE(SUM(input_tokens), 0)
-                           + COALESCE(SUM(output_tokens), 0)
-                           + COALESCE(SUM(reasoning_tokens), 0)  AS total_tokens,
-                         COALESCE(SUM(input_tokens), 0)
-                           + COALESCE(SUM(output_tokens), 0)
-                           + COALESCE(SUM(reasoning_tokens), 0)  AS churn_tokens,
-                         COALESCE(SUM(input_tokens), 0)
-                           + COALESCE(SUM(output_tokens), 0)
-                           + COALESCE(SUM(reasoning_tokens), 0)
+                         {total} AS total_tokens,
+                         {total} AS churn_tokens,
+                         {total}
                            + COALESCE(SUM(cache_read_tokens), 0)
                            + COALESCE(SUM(cache_creation_tokens), 0)  AS context_tokens{model_cols}
                   FROM session_token_usage"""
@@ -208,18 +216,13 @@ class SessionsMixin:
             thread_id=thread_id,
             purpose=purpose,
         )
-        sql = """SELECT *,
+        total = self._token_total_sql()
+        sql = f"""SELECT *,
                         COALESCE(scope_type, 'task') AS scope_type,
                         COALESCE(scope_id, task_id) AS scope_id,
-                        COALESCE(input_tokens, 0)
-                          + COALESCE(output_tokens, 0)
-                          + COALESCE(reasoning_tokens, 0) AS total_tokens,
-                        COALESCE(input_tokens, 0)
-                          + COALESCE(output_tokens, 0)
-                          + COALESCE(reasoning_tokens, 0) AS churn_tokens,
-                        COALESCE(input_tokens, 0)
-                          + COALESCE(output_tokens, 0)
-                          + COALESCE(reasoning_tokens, 0)
+                        {total} AS total_tokens,
+                        {total} AS churn_tokens,
+                        {total}
                           + COALESCE(cache_read_tokens, 0)
                           + COALESCE(cache_creation_tokens, 0) AS context_tokens
                  FROM session_token_usage"""
@@ -319,6 +322,7 @@ class SessionsMixin:
         subquery = "SELECT * FROM session_token_usage"
         if where:
             subquery += " WHERE " + " AND ".join(where)
+        total = f"COALESCE(SUM({self._token_total_sql('s.')}), 0)"
         sql = f"""SELECT s.task_id AS task_id,
                          s.agent AS agent,
                          COUNT(*) AS sessions,
@@ -327,15 +331,9 @@ class SessionsMixin:
                          COALESCE(SUM(s.cache_read_tokens), 0)     AS cache_read_tokens,
                          COALESCE(SUM(s.cache_creation_tokens), 0) AS cache_creation_tokens,
                          COALESCE(SUM(s.reasoning_tokens), 0)      AS reasoning_tokens,
-                         COALESCE(SUM(s.input_tokens), 0)
-                           + COALESCE(SUM(s.output_tokens), 0)
-                           + COALESCE(SUM(s.reasoning_tokens), 0)  AS total_tokens,
-                         COALESCE(SUM(s.input_tokens), 0)
-                           + COALESCE(SUM(s.output_tokens), 0)
-                           + COALESCE(SUM(s.reasoning_tokens), 0)  AS churn_tokens,
-                         COALESCE(SUM(s.input_tokens), 0)
-                           + COALESCE(SUM(s.output_tokens), 0)
-                           + COALESCE(SUM(s.reasoning_tokens), 0)
+                         {total} AS total_tokens,
+                         {total} AS churn_tokens,
+                         {total}
                            + COALESCE(SUM(s.cache_read_tokens), 0)
                            + COALESCE(SUM(s.cache_creation_tokens), 0)  AS context_tokens
                   FROM ({subquery}) s
@@ -367,7 +365,8 @@ class SessionsMixin:
             thread_id=thread_id,
             purpose=purpose,
         )
-        sql = """SELECT COALESCE(scope_type, 'task') AS scope_type,
+        total = f"COALESCE(SUM({self._token_total_sql()}), 0)"
+        sql = f"""SELECT COALESCE(scope_type, 'task') AS scope_type,
                         COALESCE(scope_id, task_id) AS scope_id,
                         COUNT(*) AS sessions,
                         COALESCE(SUM(input_tokens), 0)          AS input_tokens,
@@ -375,15 +374,9 @@ class SessionsMixin:
                         COALESCE(SUM(cache_read_tokens), 0)     AS cache_read_tokens,
                         COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens,
                         COALESCE(SUM(reasoning_tokens), 0)      AS reasoning_tokens,
-                        COALESCE(SUM(input_tokens), 0)
-                          + COALESCE(SUM(output_tokens), 0)
-                          + COALESCE(SUM(reasoning_tokens), 0)  AS total_tokens,
-                        COALESCE(SUM(input_tokens), 0)
-                          + COALESCE(SUM(output_tokens), 0)
-                          + COALESCE(SUM(reasoning_tokens), 0)  AS churn_tokens,
-                        COALESCE(SUM(input_tokens), 0)
-                          + COALESCE(SUM(output_tokens), 0)
-                          + COALESCE(SUM(reasoning_tokens), 0)
+                        {total} AS total_tokens,
+                        {total} AS churn_tokens,
+                        {total}
                           + COALESCE(SUM(cache_read_tokens), 0)
                           + COALESCE(SUM(cache_creation_tokens), 0)  AS context_tokens
                  FROM session_token_usage"""

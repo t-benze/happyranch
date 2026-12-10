@@ -849,12 +849,13 @@ MODEL_FIX_CUTOVER_TS = "2026-06-12T15:38:50Z"
 
 
 def _churn(row: dict) -> int:
-    """A rollup row's churn = ``churn_tokens`` (input + output + reasoning).
+    """A rollup row's churn = ``churn_tokens`` (input + normalized output).
 
     The churn invariant lives in one place: ``cache_read``/``cache_creation``
     never participate in ranking, thresholds, or sort. Prefers the explicit
     ``churn_tokens`` computed column; falls back to ``total_tokens`` for
-    backward compat with older daemon responses.
+    backward compat with older daemon responses. Raw-field fallback preserves
+    the old sum when neither computed total is supplied by an older daemon.
     """
     churn = row.get("churn_tokens")
     if churn is not None:
@@ -945,7 +946,7 @@ def cmd_tokens(args: argparse.Namespace) -> None:
 
     Two complementary metrics are displayed:
 
-    * **Churn** (``churn_tokens``) = input + output + reasoning — the cache-
+    * **Churn** (``churn_tokens``) = input + normalized output — the cache-
       excluded "fresh work" cost. This is what rankings, thresholds, and the
       ``--top`` / ``--over-threshold`` flags use. Cache reads are a cache-
       effectiveness signal, not fresh consumption.

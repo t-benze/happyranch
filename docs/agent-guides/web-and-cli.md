@@ -4402,7 +4402,18 @@ Rollup modifiers (presentation-side; require a `--by-*` flag):
 - `--top N` — rank by churn (`total`) DESC and keep the top N; ties: sessions DESC then key ASC.
 - `--over-threshold N` — keep only groups whose churn strictly exceeds N (applied **before** `--top`); empty result prints a "nothing would alert" line.
 
-**Churn invariant:** `total = input + output + reasoning`. `CacheR`
+**Churn invariant:** `total_tokens = churn_tokens = input + normalized output`.
+Legacy totals reuse Usage v1 parser semantics at read time: Claude, Codex and Pi
+output already includes reasoning; OpenCode adds its separate reasoning. This
+applies to historical Claude rows too: nonzero reasoning is counted once, so
+totals drop to match Usage v1; zero/NULL-reasoning Claude totals are unchanged.
+Missing counters contribute zero. For unknown, empty or missing executors, the
+legacy integer API preserves `input + output + reasoning` when the normalizer cannot
+report Output; Usage v1 continues to expose `not_reported` instead.
+`context_tokens = churn_tokens + cache_read + cache_creation`. Raw counters and
+response fields are unchanged; stored rows are never rewritten. `TokenUsage`
+callers with a known harness use `total_for_executor`; its executor-free `total`
+property keeps the unknown-harness fallback. `CacheR`
 (cache reads) rides in its own column and is **never** folded into `total`
 or used to sort/threshold — it overstates burn ~10–100×.
 

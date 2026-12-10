@@ -7,9 +7,9 @@
  * this feature module retains only dashboard ranking/presentation.
  *
  * Churn invariant (non-negotiable): a row's churn is `total_tokens`
- * (= input + output + reasoning). `cache_read_tokens` rides along as a muted
- * secondary number and is NEVER summed into the total, nor used as a sort,
- * rank, or threshold key.
+ * (= input + normalized output, using each harness's reasoning semantics).
+ * `cache_read_tokens` rides along as a muted secondary number and is NEVER
+ * summed into the total, nor used as a sort, rank, or threshold key.
  */
 import {
   classifyModel,
@@ -43,7 +43,7 @@ export interface TopTokenRow {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number; // shown, secondary, NEVER summed into total
-  totalTokens: number; // = input + output + reasoning; the bar length / sort key
+  totalTokens: number; // = input + normalized output; the bar length / sort key
 }
 
 /**
