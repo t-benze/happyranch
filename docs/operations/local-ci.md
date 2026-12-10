@@ -2057,8 +2057,11 @@ Complete-outcome equality includes the retained inventory ledger: metadata
 denial, restored/changed native configuration, autocommit True and additional
 attachment reads compare the explicit startup mode introduced by #2028. Valid
 borrowed writer-fence/pinned-snapshot hits compare their primed startup inventory;
-autocommit False keeps the ordinary caller-transaction fallback. Runtime readers
-remain cumulative; no ledger field is excluded from equality.
+autocommit False keeps the ordinary caller-transaction fallback. Expected-value
+reference calls pass `settle_records` explicitly: True with startup accounting,
+False for public/caller-transaction fallbacks and refusal comparisons. The
+corruption matrix uses True only for eligible physical-corruption startup reads.
+No ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
 twelve cases from the same fault keeper: each original A/B/C2M and L32M native
@@ -6811,6 +6814,8 @@ triggers and actual bytes/rows/work/SQL as finished/unfinished history grows.
 The unchanged complete-reader/freshness/corruption selectors remain supported;
 the actual eligible-load count assertions now require eight schema reads and
 zero full/FK reads (D38). Classic compatibility retains the nine complete seams.
+The public complete-reader comparison explicitly uses `settle_records=False`,
+matching the cumulative non-load path even when `schema_only=True`.
 No cap/reservation change or new execution venue is introduced.
 `--pr3=audit_attach` checks one asynchronous bounded report-only handoff per
 real light load, duplicate suppression, daily-date independence and failure

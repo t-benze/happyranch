@@ -62,7 +62,7 @@ def _light(ns):
             assert isinstance(fact, load.SchemaCertificate) and owner.full_runs == 1, 'light path borrowed complete certificate'
         # The flag cannot turn a non-load safety reader into a schema reader.
         public = load.read_workflow_schema_for_org_load(f.conn, expected_org_slug='scratch', schema_only=True)
-        assert type(public) is tuple and public == read_sequential_history(f.conn, expected_org_slug='scratch').retained
+        assert type(public) is tuple and public == read_sequential_history(f.conn, expected_org_slug='scratch', settle_records=False).retained
         loaded, owner = _reload(f)
         try:
             assert owner.light_reads >= 6 and owner.full_runs == 0, (owner.light_reads, owner.full_runs)

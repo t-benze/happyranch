@@ -18021,7 +18021,8 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                             db._conn, expected_org_slug='scratch',
                             # PR #2028 settles the inventory's ledger only for
                             # eligible startup reads; caller transactions fall back.
-                            startup=name in physical_names and phase != 'between uncommitted').retained)
+                            startup=name in physical_names and phase != 'between uncommitted',
+                            settle_records=name in physical_names and phase != 'between uncommitted').retained)
                         if name in physical_names:
                             # I2 moves physical-only detection to the real I1 checker.
                             # Keep both corruptions and all four timing phases.
@@ -18121,7 +18122,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     try:
                         actual, actual_charged = observe_sql_exhaustion(operation)
                         expected, expected_charged = observe_sql_exhaustion(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch', settle_records=False).retained)
                         assert actual == expected and actual[0] == 'refused', name + ' changed complete refusal'
                         for charged in (actual_charged, expected_charged):
                             assert len(charged) == 1, name + ' omitted its original native SQL meter'
@@ -18171,7 +18172,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     try:
                         hits = owner.hits
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch', startup=True).retained)
+                            db._conn, expected_org_slug='scratch', startup=True, settle_records=True).retained)
                         for attempt in range(2):
                             actual = sequential_outcome(lambda: seq_read(db))
                             assert denied and actual == expected, name + ' denial changed complete outcome'
@@ -18193,7 +18194,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     with org_load_validation(db, org_slug='scratch'):
                         owner = load_guard._current.get()
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch', settle_records=False).retained)
                         for attempt in range(2):
                             actual = sequential_outcome(lambda: seq_read(db))
                             assert actual == expected and actual[0] == 'refused', 'initial native limit denial changed complete outcome'
@@ -18238,7 +18239,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     actual = sequential_outcome(lambda: seq_read(db))
                     assert owner.hits == hits and sql.count('PRAGMA foreign_key_check') == full + 1, pragma + ' restored configuration returned a hit'
                     expected = sequential_outcome(lambda: read_sequential_history(
-                        db._conn, expected_org_slug='scratch', startup=True).retained)
+                        db._conn, expected_org_slug='scratch', startup=True, settle_records=True).retained)
                     assert actual == expected and actual[0] == 'returned', pragma + ' restoration changed complete outcome'
                     assert not db._conn.in_transaction, pragma + ' restoration leaked owned snapshot'
                 print('PASS A0b sequential restored configuration:', pragma)
@@ -18288,7 +18289,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         hits = owner.hits
                         actual = sequential_outcome(lambda: seq_read(db))
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            conn, expected_org_slug='scratch', startup=config != 'text factory').retained)
+                            conn, expected_org_slug='scratch', startup=config != 'text factory', settle_records=config != 'text factory').retained)
                         assert actual == expected, config + ' changed complete outcome'
                         assert owner.hits == hits, config + ' change returned a sequential hit'
                     finally:
@@ -18314,7 +18315,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         # False opens an unobserved caller transaction, which
                         # takes the ordinary cumulative-reader fallback.
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            conn, expected_org_slug='scratch', startup=autocommit).retained)
+                            conn, expected_org_slug='scratch', startup=autocommit, settle_records=autocommit).retained)
                         expected_transaction = conn.in_transaction
                         if not initial_transaction and conn.in_transaction:
                             conn.execute('ROLLBACK')
@@ -18351,7 +18352,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                             assert owner.hits == hits, attachment + ' returned a sequential hit'
                             if attachment == 'additional database':
                                 expected = sequential_outcome(lambda: read_sequential_history(
-                                    conn, expected_org_slug='scratch', startup=True).retained)
+                                    conn, expected_org_slug='scratch', startup=True, settle_records=True).retained)
                                 assert actual == expected and owner.sequential_saved is None, 'attached database changed complete outcome or certified'
                             else:
                                 assert actual[0] == 'returned' and sql.count('PRAGMA foreign_key_check') == full + 1, 'restored ATTACH/DETACH skipped complete validation'
@@ -18392,7 +18393,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         hits = owner.hits
                         actual = sequential_outcome(lambda: seq_read(db))
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch', settle_records=False).retained)
                         assert actual == expected and actual[0] == 'refused', 'native limit denial returned a sequential tuple'
                         assert owner.hits == hits and owner.sequential_saved is None, 'native limit denial retained a sequential certificate'
                         assert not db._conn.in_transaction, 'native limit denial leaked its snapshot'
@@ -18447,7 +18448,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                 expected_org_slug=slug, writer_source=ownership != 'wrong org')
                         actual = sequential_outcome(operation)
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug=slug).retained)
+                            db._conn, expected_org_slug=slug, settle_records=False).retained)
                         assert actual == expected and owner.hits == hits, ownership + ' escaped sequential owner identity'
                         assert db._conn.in_transaction == (ownership != 'wrong org'), ownership + ' stole caller transaction'
                         assert owner.sequential_saved is None, ownership + ' retained an ineligible certificate'
@@ -18462,7 +18463,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     hits = owner.hits
                     before = other_sql.count('PRAGMA foreign_key_check')
                     actual = seq_read(other)
-                    assert actual == read_sequential_history(other._conn, expected_org_slug='scratch').retained
+                    assert actual == read_sequential_history(other._conn, expected_org_slug='scratch', settle_records=False).retained
                     assert owner.hits == hits and owner.sequential_saved is None, 'wrong connection borrowed a sequential certificate'
                     assert other_sql.count('PRAGMA foreign_key_check') == before + 2
                 print('PASS A0b sequential ownership exclusion: wrong connection')
@@ -18490,7 +18491,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                             actual = sequential_outcome(operation)
                             assert sql.count('PRAGMA foreign_key_check') == full + 1, name + ' bypassed complete fallback'
                             expected = sequential_outcome(lambda: read_sequential_history(
-                                conn, expected_org_slug='scratch').retained)
+                                conn, expected_org_slug='scratch', settle_records=False).retained)
                             assert actual == expected and actual[0] == 'returned', name + ' changed complete outcome'
                             assert conn.in_transaction and owner.hits == 0 and owner.sequential_saved is None, name + ' stole ownership or certified unknown interval'
                         conn.rollback()  # Only the original caller releases it.
@@ -18514,7 +18515,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         actual = sequential_outcome(lambda: seq_read(db))
                         assert sql.count('PRAGMA foreign_key_check') == full + 1, 'unknown initial attachment skipped complete read'
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch', settle_records=False).retained)
                         assert actual == expected and owner.hits == 0 and owner.sequential_saved is None, 'unknown initial attachment certified reuse'
                         assert not db._conn.in_transaction, 'unknown initial attachment leaked snapshot'
                     held.rename(original)
@@ -18533,7 +18534,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                 assert sql.count('PRAGMA foreign_key_check') == full + 1, phase + ' initial attachment skipped complete read'
                                 assert sql.count('PRAGMA foreign_key_check') == foreign + 1, phase + ' initial attachment skipped FK read'
                                 expected = sequential_outcome(lambda: read_sequential_history(
-                                    db._conn, expected_org_slug='scratch').retained)
+                                    db._conn, expected_org_slug='scratch', settle_records=False).retained)
                                 assert actual == expected and actual[0] == 'returned', phase + ' initial attachment changed complete outcome'
                                 assert owner.hits == 0 and owner.sequential_saved is None and owner.certificate == 0, phase + ' initial attachment certified reuse'
                                 assert owner.attachment is None, phase + ' initial attachment fabricated identity'
@@ -18594,7 +18595,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                 # inventory, including its complete ledger.
                                 expected = sequential_outcome(lambda: read_sequential_history(
                                     db._conn, expected_org_slug='scratch',
-                                    startup=race in ('source writer fence', 'target pinned snapshot')).retained)
+                                    startup=race in ('source writer fence', 'target pinned snapshot'), settle_records=race in ('source writer fence', 'target pinned snapshot')).retained)
                                 assert actual == expected and db._conn.in_transaction, race + ' changed selected snapshot or stole caller transaction'
                                 if race in ('source acquisition', 'target acquisition'):
                                     assert actual[0] == 'refused' and owner.hits == hits, race + ' returned speculative reuse'
@@ -18607,7 +18608,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                             # snapshot. Its native exit must expose the committed corruption.
                             actual = sequential_outcome(lambda: seq_read(db))
                             expected = sequential_outcome(lambda: read_sequential_history(
-                                db._conn, expected_org_slug='scratch').retained)
+                                db._conn, expected_org_slug='scratch', settle_records=False).retained)
                             assert actual == expected and actual[0] == 'refused', 'borrowed target exit hid committed corruption'
                     print('PASS A0b sequential borrowed race:', race)
                 finally:
@@ -18635,7 +18636,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                                         db._conn, expected_org_slug='scratch')))
                             actual = sequential_outcome(operation)
                             expected = sequential_outcome(lambda: read_sequential_history(db._conn,
-                                expected_org_slug='scratch', deadline=original_deadline).retained)
+                                expected_org_slug='scratch', deadline=original_deadline, settle_records=False).retained)
                             assert offset[0] == 6.0 and actual == expected and actual[0] == 'refused', interval + ' reset the borrowed acquisition deadline'
                             assert any(category[1] == 'workflow_seq_read_deadline_exhausted' for category in actual[1]), interval + ' did not refuse at original deadline'
                             assert db._conn.in_transaction and owner.sequential_saved is None, interval + ' deadline stole caller transaction or retained a certificate'
@@ -18693,7 +18694,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                         lambda deadline: seq_read(db))
                     actual, actual_barrier, actual_exhaustions = observe_expiry(operation)
                     expected, expected_barrier, expected_exhaustions = observe_expiry(lambda deadline: read_sequential_history(
-                        db._conn, expected_org_slug='scratch', deadline=deadline).retained)
+                        db._conn, expected_org_slug='scratch', deadline=deadline, settle_records=False).retained)
                     assert actual_barrier and expected_barrier, name + ' did not reach native expiry barriers'
                     assert actual == expected and actual[0] == 'refused', name + ' reset the original deadline'
                     # Native progress interruption keeps its historical 'interrupted'
@@ -18751,7 +18752,7 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                             hits = owner.hits
                             actual = sequential_outcome(lambda: seq_read(db))
                         expected = sequential_outcome(lambda: read_sequential_history(
-                            db._conn, expected_org_slug='scratch').retained)
+                            db._conn, expected_org_slug='scratch', settle_records=False).retained)
                         assert moved, release + ' omitted native snapshot release barrier'
                         assert actual == expected and actual[0] == 'refused', release + ' hid committed corruption'
                         assert owner.hits == hits and owner.sequential_saved is None, release + ' reused a released certificate'
