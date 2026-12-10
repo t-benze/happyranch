@@ -65,6 +65,10 @@ def output_snapshot(path: Path, root: Path, root_identity: tuple, deadline: floa
             if os.fstat(fd).st_dev != device or str(parent) in boundaries:
                 raise Retain('filesystem_boundary')
     with directory(path.parent, deadline) as fd:
+        # Root unlink needs parent write/search permission even when every
+        # descendant can be removed. Refuse before entering the mutator.
+        if not os.access('.', os.W_OK | os.X_OK, dir_fd=fd, effective_ids=True):
+            raise Retain('output_parent_not_writable')
         info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
     if info.st_dev != device or str(path) in boundaries:
         raise Retain('filesystem_boundary')
