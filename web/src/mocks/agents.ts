@@ -4,7 +4,9 @@
  */
 import type { AgentSummary, AgentEnrollment } from '@/lib/api/agents';
 
-export const MOCK_AGENTS = [
+export const MOCK_AGENTS: (
+  AgentSummary & Pick<AgentEnrollment, 'team' | 'role' | 'executor' | 'description'>
+)[] = [
   {
     name: 'engineering_head',
     team: 'engineering',
@@ -33,7 +35,7 @@ export const MOCK_AGENTS = [
     repos: {},
     system_prompt: '',
   },
-] satisfies AgentSummary[];
+];
 
 export const MOCK_ENROLLMENTS: AgentEnrollment[] = MOCK_AGENTS.map((agent) => ({
   name: agent.name,
