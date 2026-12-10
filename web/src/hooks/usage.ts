@@ -5,7 +5,10 @@
  * The UsagePage aggregates the hero totals from the agent rollup (or thread
  * rollup) and renders the breakdowns via segmented control.
  *
- * Churn invariant: `total_tokens = input + output + reasoning`.
+ * Churn invariant: `total_tokens = input + normalized output` (server-side).
+ * Reasoning counts once: Claude/Codex/Pi output already includes it, while
+ * OpenCode adds its separate reasoning. Unknown harnesses keep the legacy
+ * `input + output + reasoning` fallback.
  * Cache reads are a separate column, never folded into total.
  */
 import { useQuery } from '@tanstack/react-query';
