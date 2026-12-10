@@ -6916,3 +6916,17 @@ legacy-ID history/validation, and scratch/report coverage of numeric IDs plus
 all four old `TASK-SEQ-*` forms. Existing start2 rollback/replay and C31 native
 launch cases retain their distinct boundaries. Only focused cases run per PR;
 no full suite, live DB, deployment, retired unit lane or Product E2E is implied.
+
+
+### THR-407 isolated cleanup input checks
+
+Use the existing focused, no-daemon venue:
+`python -B -m unittest scripts.test_task_list_census -v`.
+It creates a temporary runtime/SQLite fixture, drives the real task/deadline
+routes through ASGI and the real CLI through that transport, and uses owned
+synthetic child processes to check all executor communicate boundaries. It
+checks persisted timing before communicate, conservative expiry with observation
+latency, distinct attempts, reader refusals, full/default output parity, large
+brief byte savings and complete paging with fail-closed damaged pages. This is
+a manual focused check; no required CI check, build, Product E2E trigger or
+retired Python unit suite is added. It starts no daemon/provider or cleanup.

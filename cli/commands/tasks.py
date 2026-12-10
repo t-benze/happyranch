@@ -346,9 +346,37 @@ def _cmd_pause_overview(args: argparse.Namespace, client: OpcClient, slug: str) 
         seen.add(cursor)
 
 
+def cmd_session_deadline(args: argparse.Namespace) -> None:
+    """Read the current ordinary attempt's retained deadline, or refuse."""
+    try:
+        client = OpcClient.from_env()
+        slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
+        agent = identities.filter_target(client, slug, args.agent)
+        response = client.get(
+            f"/api/v1/orgs/{quote(slug, safe='')}/tasks/{quote(args.task_id, safe='')}/session-deadline",
+            params={"agent": agent, "session_id": args.session_id},
+        )
+        if not _ok(response):
+            raise SystemExit(1)
+        body = response.json()
+        if (not isinstance(body, dict) or body.get("task_id") != args.task_id
+                or body.get("session_id") != args.session_id or body.get("agent") != agent
+                or not isinstance(body.get("deadline_at"), str)):
+            raise ValueError("session_deadline_response_mismatch")
+        print(json.dumps(body, separators=(",", ":")) if args.json else body["deadline_at"])
+    except (DaemonNotRunning, DaemonStateInconsistent, httpx.HTTPError, ValueError) as exc:
+        print(f"Error: session deadline unavailable: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
 def cmd_tasks(args: argparse.Namespace) -> None:
     """List recent tasks."""
     roots = getattr(args, "roots", False)
+    compact = getattr(args, "cleanup_census", False) is True
+    if compact and (not args.agent or not args.json or not args.all_pages or roots
+                    or args.pause_overview or getattr(args, "status", None) or getattr(args, "block_kind", None)):
+        print("Error: --cleanup-census requires --agent --all-pages --json without other views/filters", file=sys.stderr)
+        raise SystemExit(2)
     export = getattr(args, "export", None)
     attribute_params = {name: getattr(args, name, []) for name in ("attr_min", "attr_max", "attr_set", "attr_not_set")}
     roots_options = any(attribute_params.values()) or getattr(args, "before", None) is not None or export
@@ -383,6 +411,8 @@ def cmd_tasks(args: argparse.Namespace) -> None:
 
     filter_agent = identities.filter_target(client, slug, args.agent)
     params: dict = {"limit": args.limit}
+    if compact:
+        params["cleanup_census"] = True
     if getattr(args, "status", None):
         params["status"] = args.status
     if getattr(args, "block_kind", None):
@@ -415,8 +445,13 @@ def cmd_tasks(args: argparse.Namespace) -> None:
             print(f"Error: task read unavailable: {str(exc)[:512]}", file=sys.stderr)
             raise SystemExit(1) from exc
         if not _ok(r):
+            if compact:
+                raise SystemExit(1)
             return
         body = r.json()
+        if compact and (not isinstance(body, dict) or "next_cursor" not in body):
+            print("Error: cleanup census pagination is incomplete", file=sys.stderr)
+            raise SystemExit(1)
         page = body.get("tasks") if isinstance(body, dict) else None
         next_cursor = body.get("next_cursor") if isinstance(body, dict) else None
         if not isinstance(page, list) or any(not isinstance(row, dict) for row in page):
@@ -427,8 +462,20 @@ def cmd_tasks(args: argparse.Namespace) -> None:
             if not isinstance(task_id, str) or not task_id or task_id in seen_ids:
                 print("Error: task pagination returned duplicate or malformed ids", file=sys.stderr)
                 sys.exit(1)
+            if compact and (
+                set(row) != {"task_id", "assigned_agent", "status", "completed_at", "cleanup_marker"}
+                or row.get("assigned_agent") != agent
+                or not isinstance(row.get("status"), str)
+                or not isinstance(row.get("cleanup_marker"), str)
+                or (row.get("completed_at") is not None and not isinstance(row["completed_at"], str))
+            ):
+                print("Error: cleanup census returned malformed or foreign entries", file=sys.stderr)
+                raise SystemExit(1)
             seen_ids.add(task_id)
             tasks.append(row)
+        if compact and next_cursor is not None and (not page or next_cursor != page[-1]["task_id"]):
+            print("Error: cleanup census cursor does not match page", file=sys.stderr)
+            raise SystemExit(1)
         if not all_pages or next_cursor is None:
             break
         if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
@@ -442,7 +489,7 @@ def cmd_tasks(args: argparse.Namespace) -> None:
         print(f"Next page: --before {next_cursor}", file=sys.stderr)
     if getattr(args, "json", False) is True:
         import json as _json
-        print(_json.dumps(tasks, indent=2))
+        print(_json.dumps(tasks, separators=(",", ":")) if compact else _json.dumps(tasks, indent=2))
         return
     if not tasks:
         print("No tasks found.")
@@ -1518,6 +1565,14 @@ def register(sub) -> None:
     p_tail.add_argument("task_id", help="Task ID")
     p_tail.set_defaults(func=cmd_tail)
 
+    p_deadline = sub.add_parser("session-deadline", help="Read current ordinary session launch deadline")
+    p_deadline.add_argument("task_id", help="Current task ID")
+    p_deadline.add_argument("--org", required=True, help="Org slug")
+    p_deadline.add_argument("--agent", required=True, help="Current task owner name/permanent ID")
+    p_deadline.add_argument("--session-id", required=True, help="Current runtime session ID")
+    p_deadline.add_argument("--json", action="store_true", help="Include native attempt and audit identity")
+    p_deadline.set_defaults(func=cmd_session_deadline)
+
     p_tasks = sub.add_parser("tasks", help="List recent tasks")
     p_tasks.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")
     p_tasks.add_argument("--limit", type=int, default=20, help="Max tasks to show")
@@ -1526,6 +1581,7 @@ def register(sub) -> None:
         "--all-pages", action="store_true",
         help="Follow task keyset pages to exhaustion; --limit is the page size",
     )
+    p_tasks.add_argument("--cleanup-census", action="store_true", help="Compact cleanup fields; requires --agent --all-pages --json")
     p_tasks.add_argument("--json", action="store_true", help="Emit raw JSON")
     p_tasks.add_argument("--roots", action="store_true", help="List roots only; opt in to attribute filters/export")
     p_tasks.add_argument("--before", default=None, help="Roots cursor: last task ID of the preceding page")

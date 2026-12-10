@@ -897,6 +897,7 @@ def list_tasks(
     status: str | None = None,
     block_kind: str | None = None,
     blocked_on_job_id: str | None = None,
+    cleanup_census: bool = False,
 ) -> dict:
     # Cursor pagination: `before` is the task_id of the last item on the
     # previous page. `next_cursor` is the last id of this page when the page
@@ -907,6 +908,19 @@ def list_tasks(
     # queries (e.g. `tasks --status in_progress --block-kind delegated`).
     # `blocked_on_job_id` is a DERIVE filter for the Jobs "if-approved"
     # cascade — finds tasks blocked on a specific job id.
+    if cleanup_census:
+        if not assigned_agent or status is not None or block_kind is not None or blocked_on_job_id is not None:
+            raise HTTPException(422, detail="cleanup_census_requires_agent_without_other_filters")
+        try:
+            with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
+                rows = org.db.list_cleanup_task_census(
+                    assigned_agent=assigned_agent, limit=limit, before_task_id=before,
+                )
+                return {"tasks": rows, "next_cursor": rows[-1]["task_id"] if len(rows) == limit else None}
+        except ValueError as exc:
+            raise HTTPException(409, detail=str(exc)) from exc
+        except (CensusReadUnavailable, sqlite3.Error) as exc:
+            raise HTTPException(503, detail="cleanup_census_unavailable") from exc
     try:
         with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
             tasks = org.db.list_tasks(
@@ -926,6 +940,20 @@ def list_tasks(
         return {"tasks": result_tasks, "next_cursor": next_cursor}
     except (CensusReadUnavailable, TaskThreadOriginUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/tasks/{task_id}/session-deadline")
+def session_deadline(org: OrgDep, task_id: str, agent: str, session_id: str) -> dict:
+    """Read timing evidence for the exact currently running ordinary attempt."""
+    from runtime.infrastructure.session_deadline import read_session_deadline, SessionDeadlineUnavailable
+    try:
+        return read_session_deadline(
+            org.db, org.sessions, org_slug=org.slug, task_id=task_id, agent=agent, session_id=session_id,
+        )
+    except SessionDeadlineUnavailable as exc:
+        raise HTTPException(409, detail={"code": str(exc)}) from exc
+    except (CensusReadUnavailable, sqlite3.Error) as exc:
+        raise HTTPException(503, detail={"code": "session_deadline_read_unavailable"}) from exc
 
 
 @router.get("/tasks/roots", responses=LIST_RESPONSES)

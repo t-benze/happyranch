@@ -987,7 +987,7 @@ _wc_join() {
   local tasks="$WC_TMP/peer-tasks.json" trigger="$WC_TMP/trigger-audit.json"
   local ids="$WC_TMP/peer-ids.tsv" tid kind join_digest
   if ! _wc_native "$WC_TMP/peer-tasks-$WC_JOIN_NUMBER.native.json" happyranch tasks --org "$ORG" --agent "$AGENT" --limit 1000 \
-        --all-pages --json > "$tasks" 2>/dev/null; then
+        --all-pages --cleanup-census --json > "$tasks" 2>/dev/null; then
     { _wc_refuse "peer_history_unavailable"; return 2; }
   fi
   if ! _wc_native "$WC_TMP/trigger-audit-$WC_JOIN_NUMBER.native.json" happyranch audit --org "$ORG" --agent "$AGENT" \
@@ -1008,9 +1008,9 @@ triggers=set(trigger_ids); seen=set()
 manual="HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)"; daemon="HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (daemon-triggered)"
 for row in tasks:
     if not isinstance(row,dict): raise SystemExit(4)
-    tid=row.get("task_id"); brief=row.get("brief"); status=row.get("status"); owner=row.get("assigned_agent")
-    if not isinstance(tid,str) or not isinstance(brief,str) or not isinstance(status,str) or owner!=agent or tid in seen: raise SystemExit(4)
-    seen.add(tid); first=brief.splitlines()[0] if brief.splitlines() else ""; triggered=tid in triggers
+    tid=row.get("task_id"); first=row.get("cleanup_marker"); status=row.get("status"); owner=row.get("assigned_agent")
+    if not isinstance(tid,str) or not isinstance(first,str) or not isinstance(status,str) or owner!=agent or tid in seen: raise SystemExit(4)
+    seen.add(tid); triggered=tid in triggers
     if triggered and first!=daemon: raise SystemExit(5)
     if first==daemon and not triggered: raise SystemExit(5)
     if tid==acting or first not in (manual,daemon): continue

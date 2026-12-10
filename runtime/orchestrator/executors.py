@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
@@ -1107,6 +1108,31 @@ def _selected_human_error(text: str) -> str:
     return next((line.strip() for line in meaningful.splitlines() if line.strip()), "")
 
 
+def _record_communicate_deadline(
+    callback: Callable[[dict], None] | None, session_id: str, pid: int, timeout_seconds: float,
+) -> None:
+    """Observe the actual attempt before communicate starts its timeout clock.
+
+    The timestamp precedes persistence and communicate, so persistence latency
+    only shortens the advertised budget. This is evidence, never launch policy.
+    """
+    if callback is None:
+        return
+    started_at = datetime.now(timezone.utc)
+    payload = {
+        "session_id": session_id, "attempt_id": uuid.uuid4().hex,
+        "executor_pid": pid, "timeout_seconds": timeout_seconds,
+        "observed_at": started_at.isoformat(),
+        "deadline_at": (started_at + timedelta(seconds=timeout_seconds)).isoformat(),
+    }
+    try:
+        callback(payload)
+    except Exception:
+        # Reader refuses absent/current-attempt-mismatched evidence. Do not
+        # change provider execution or recovery policy for an observation error.
+        logger.exception("session deadline evidence could not be persisted")
+
+
 @session_diagnostics()
 def _run_command(
     cmd: list[str],
@@ -1129,6 +1155,7 @@ def _run_command(
     throttle_backoff_seconds: Sequence[float] | None = None,
     recovery_deadline_monotonic: float | None = None,
     session_prompt: str | None = None,
+    on_deadline: Callable[[dict], None] | None = None,
 ) -> ExecutorResult:
     """Run one agent subprocess under the per-provider throttle (issue #85).
 
@@ -1309,6 +1336,7 @@ def _run_command(
                     failure_category="provider_timeout",
                     provider_launched=True,
                 )
+        _record_communicate_deadline(on_deadline, sid, proc.pid, communicate_timeout)
         try:
             stdout, stderr = proc.communicate(input=input_text, timeout=communicate_timeout)
         except subprocess.TimeoutExpired:
@@ -1642,6 +1670,7 @@ class ClaudeExecutor:
         org_slug: str | None = None,
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
+        on_deadline: Callable[[dict], None] | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
@@ -1674,6 +1703,7 @@ class ClaudeExecutor:
             session_id_parser=_parse_claude_session_id,
             provider="claude",
             on_throttle_event=on_throttle_event,
+            on_deadline=on_deadline,
             error_parser=_parse_claude_terminal_error,
             terminal_error_notice_parser=_parse_claude_session_limit_notice,
             pre_launch_validator=pre_launch_validator,
@@ -1818,6 +1848,7 @@ class CodexExecutor:
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
         recovery_deadline_monotonic: float | None = None,
+        on_deadline: Callable[[dict], None] | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
@@ -1833,6 +1864,7 @@ class CodexExecutor:
             session_id_parser=_parse_codex_session_id,
             provider="codex",
             on_throttle_event=on_throttle_event,
+            on_deadline=on_deadline,
             pre_launch_validator=pre_launch_validator,
             org_slug=org_slug,
             running=running,
@@ -1960,6 +1992,7 @@ class OpencodeExecutor:
         org_slug: str | None = None,
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
+        on_deadline: Callable[[dict], None] | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
@@ -1981,6 +2014,7 @@ class OpencodeExecutor:
             session_id_parser=_parse_opencode_session_id,
             provider="opencode",
             on_throttle_event=on_throttle_event,
+            on_deadline=on_deadline,
             pre_launch_validator=pre_launch_validator,
             org_slug=org_slug,
             running=running,
@@ -2094,6 +2128,7 @@ class PiExecutor:
         org_slug: str | None = None,
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
+        on_deadline: Callable[[dict], None] | None = None,
     ) -> ExecutorResult:
         session_prompt = prompt
         prompt = _session_preamble(org_slug, workspace) + prompt
@@ -2110,6 +2145,7 @@ class PiExecutor:
             session_id_parser=_parse_pi_session_id,
             provider="pi",
             on_throttle_event=on_throttle_event,
+            on_deadline=on_deadline,
             exit_zero_error_notice_parser=_parse_pi_terminal_error_notice,
             pre_launch_validator=pre_launch_validator,
             org_slug=org_slug,
@@ -2375,6 +2411,7 @@ class CustomAdapterExecutor:
         org_slug: str | None = None,
         running: "RunningHandle | None" = None,
         throttle_backoff_seconds: Sequence[float] | None = None,
+        on_deadline: Callable[[dict], None] | None = None,
     ) -> ExecutorResult:
         """Launch the custom adapter subprocess with AdapterInput on stdin.
 
@@ -2593,6 +2630,7 @@ class CustomAdapterExecutor:
                 if on_started is not None:
                     on_started(proc.pid)
 
+            _record_communicate_deadline(on_deadline, sid, proc.pid, timeout_seconds)
             try:
                 stdout, stderr = proc.communicate(
                     input=input_json, timeout=timeout_seconds

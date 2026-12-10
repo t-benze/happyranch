@@ -912,3 +912,41 @@ rotates both SIDs for the same visit. PR2013 job death proof/CAS and ordinary
 waiters remain unchanged. Held/cancelled/terminal visit completions are quiet
 no-op wakes. Running cancellation requires authentic original job/native drain.
 See [visit ownership](reusable-workflows.md#current-engine-2-visit-job-ownership).
+
+
+### Workspace cleanup launch and census inputs (THR-407)
+
+The bundled workspace-cleanup skill reads the current ordinary session's
+launch evidence with `happyranch session-deadline TASK --org ORG --agent AGENT
+--session-id SID [--json]`. The default output is the aware absolute deadline;
+JSON additionally retains the task/session/attempt/PID, timeout, observation and
+audit identity. The existing bearer boundary is unchanged. The reader requires
+the current live org/task/owner/session binding, an in-progress matching task,
+and the current executor PID. Missing, ended, recovery, mismatched, pre-producer,
+malformed and expired evidence refuses; current settings never fill a gap.
+
+Every ordinary task executor records `session_communicate_deadline` through the
+existing audit ledger at its communicate boundary. `timeout_seconds` is exactly
+the resolved timeout passed to communicate; the captured UTC instant precedes
+persistence and the call, making `deadline_at` conservative. Each retry gets a
+new attempt UUID and PID. Evidence-write failure is diagnostic and cannot grant
+cleanup permission. Session launch/lifecycle and recovery-only Pause deadlines
+are unchanged. This event is distinct from the earlier `session_start` because
+admission, capacity waiting and launch work precede the enforced timeout clock.
+
+Both initial collection and repeated peer joins use `happyranch tasks --org ORG
+--agent AGENT --limit 1000 --all-pages --cleanup-census --json`. This read-only
+projection selects only task_id, assigned_agent, status, completed_at and the
+exact recognized cleanup_marker. The default full output remains unchanged.
+The compact DB query bounds brief-prefix reads and avoids full notes/brief/tree
+projections. Complete keyset paging, unique IDs, cursor advancement, owner and
+shape checks are mandatory; missing/changed cursors, HTTP/DB errors, malformed
+or capped output fail closed. The 1 MiB capture cap is unchanged.
+
+Set CLEANUP_SESSION_DEADLINE from the successful matching deadline response.
+The renderer reads it again, retains its native receipt and requires the same
+instant before fitting the job in the remaining owner budget. These are input
+repairs only: all eligibility, retention ages, process observation, preservation,
+publication and deletion rules remain unchanged. Source delivery is not live
+cleanup proof: merge and a separately Founder-approved restart precede the
+scheduled run that demonstrates both launch/census gates are passed.
