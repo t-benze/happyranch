@@ -1,4 +1,4 @@
-"""Task-list budget and response checks in the existing no-launch ASGI venue."""
+"""Task census/deadline checks with isolated ASGI and synthetic child processes."""
 from __future__ import annotations
 
 import asyncio

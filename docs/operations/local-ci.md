@@ -1508,8 +1508,9 @@ python -B -m unittest scripts.test_task_list_census -v
 They cover a large sibling page under the unchanged census budget, full public
 brief/note retention and pre-fix response bytes, request-scoped Pause observation
 reuse (including unknown facts), refresh on a later request, and cyclic ancestry.
-The response fixture freezes rendering clocks only. These checks do not run the
-daemon lifespan, executors or the retired Python unit suite.
+The response fixture freezes rendering clocks only. The THR-407 extensions below
+exercise executor communication with owned synthetic children; these checks never
+run the daemon lifespan, real providers or the retired Python unit suite.
 
 ```sh
 python -B -m unittest scripts.test_task_pause_resume scripts.test_task_pause_jobs -v
