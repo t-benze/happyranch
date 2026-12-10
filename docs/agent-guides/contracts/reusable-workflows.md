@@ -1433,7 +1433,8 @@ execution (including cached/cursor/script and restored cookies), observation los
 or failure invalidates reuse. Require FK ON/deferred FK OFF. A fresh compatible
 caller imports the original retained charges once per fact, while changed targets
 charge their actual retained work to that same budget. Default complete and
-startup observations settle transient record/run bytes and work, retaining acquired rows, sources,
+startup observations settle transient record/run bytes, acquired rows and work,
+retaining complete table rows, native Coding sources/audit objects,
 compiled pins, callback caches and queued audit keys. Certificates import those
 settled totals once; preexisting caller credit is never reset. Writer readers
 keep cumulative charging; compatibility keeps summed cancellation headroom,
@@ -1951,7 +1952,11 @@ A, B and C each permit at most 8192 acquired rows, 64 MiB raw/decoded/copy
 reservations, 65536 traversal/replay steps and two million SQLite progress units.
 L permits 32 million SQL progress units only; its acquired rows/bytes/steps
 consume C. All four share one original cooperative five-second deadline and
-accumulate without reset between phases or runs. A is re-entered for native
+keep retained charges across phases and runs. Complete observations settle only
+transient record/run bytes, acquired rows and work; nested checks share the
+original outer allowance, and explicit retention keeps complete data and Coding
+source/audit rows charged. SQL/deadline and writer accounting stay cumulative.
+A is re-entered for native
 metadata. Only one native progress handler is active at a time; nested layout
 and scoped FK/native-column schema inspection restore the enclosing handler.
 Scoped task/write/mixed replay uses its existing A ledger for native ABI and

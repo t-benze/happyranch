@@ -63,8 +63,8 @@ def ledger_cases():
             for _ in range(100):
                 with budget.record():
                     _reserve(budget, 1000000)
-                    budget.keep(512)
                     budget.candidate()
+                    budget.keep(512, rows=1)
         assert budget.consumed == 51200 and budget.accepted_rows == 100
         assert budget.traversed == initial['steps']
         assert set(vars(budget)) >= {'consumed', 'accepted_rows', 'traversed'}
@@ -104,6 +104,91 @@ def ledger_cases():
                 raise AssertionError('recognition swallowed exhaustion')
             assert b.consumed == consumed, 'declined reservation changed credit'
     print('PASS startup per-record bounds, retained charges, sticky exhaustion; runtime cumulative', flush=True)
+
+
+def row_cases(fixture):
+    """Actual transient metadata and retained native rows share the original cap."""
+    from runtime.infrastructure.workflow_schema import _structure_cells
+    from runtime.workflows._read_exhaustion import exhausted
+    from runtime.workflows.coding_authority_history import _CALL_ROW_LIMIT, _bounded_rows
+
+    with fixture(layout='F') as f:
+        generate(f, 4)
+        expected = {row[0] for row in f.conn.execute('SELECT id FROM workflow_seq_runs')}
+        for startup in (False, True):
+            deadline = time.monotonic() + 5
+            observed, reference, data = (_ReadBudget(deadline=deadline) for _ in range(3))
+            legacy = _ReadBudget(deadline=deadline, sql_limit=32000000)
+            # A supplied complete-read ledger already spent 8000 row charges.
+            # These four runs' retained data fits the remaining 192; repeated
+            # native result metadata must fit each record, not accumulate.
+            data.accepted_rows = 8000
+            retained = _Budget()
+            history = read_sequential_history(f.conn, expected_org_slug=f.org.slug,
+                startup=startup, deadline=deadline, retained_budget=retained,
+                _budgets=(observed, reference, data, legacy))
+            assert set(history.run_ids) == expected and len(expected) == 4
+            assert 8000 < data.accepted_rows <= _CALL_ROW_LIMIT, 'caller row credit was reset'
+            # This four-run fixture has 51 complete sequential candidates, four
+            # native result candidates, four retained sources and four audits.
+            assert retained.accepted_rows == 63, 'retained Coding source/audit row charges changed'
+            print('PASS complete reader preserves incoming and retained rows; transient rows settle', startup, flush=True)
+
+    with sqlite3.connect(':memory:') as conn:
+        conn.execute('CREATE TABLE native_record(value INTEGER)')
+        conn.executemany('INSERT INTO native_record VALUES(?)', ((n,) for n in range(65)))
+        for budget_type in (_Budget, _ReadBudget):
+            budget = budget_type(accepted_rows=7)
+            with budget.startup_accounting():
+                # Each acquisition returns one independently known column and
+                # charges both its scalar and payload rows. Cumulative repeats
+                # exceed 8192, but none survives its enclosing validation record.
+                for _ in range(_CALL_ROW_LIMIT // 2 + 1):
+                    with budget.record():
+                        with budget.record():
+                            columns = _structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
+                                ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'),
+                                ('cid',), budget, ('native_record',))
+                            assert columns == [(0, 'value', 'INTEGER', 0, None, 0, 0)]
+                assert budget.accepted_rows == 7, 'transient rows remained charged across records'
+            print('PASS transient metadata rows settle', budget_type.__name__, flush=True)
+
+            # The native iterator's own records cannot refund rows that escape
+            # them into a retained complete-table collection.
+            budget = budget_type(accepted_rows=_CALL_ROW_LIMIT - 64)
+            retained = []
+            with budget.startup_accounting():
+                try:
+                    retained.extend(_bounded_rows(conn, 'native_record', ('value',), (('integer',),), budget))
+                except ValueError as exc:
+                    assert exhausted(exc), type(exc).__name__
+                    first = exc
+                else:
+                    raise AssertionError('retained native rows received credit')
+            assert len(retained) == 64 and [row[0] for row in retained] == list(range(64))
+            try:
+                budget.candidate()
+            except ValueError as exc:
+                assert exc is first, 'row exhaustion lost its original cause'
+            else:
+                raise AssertionError('row-exhausted ledger became reusable')
+
+            # Nested scopes share the same remaining allowance until the outer
+            # record closes; they cannot split one oversized validation record.
+            budget = budget_type(accepted_rows=_CALL_ROW_LIMIT - 3)
+            with budget.startup_accounting():
+                try:
+                    with budget.record():
+                        for _ in range(2):
+                            with budget.record():
+                                _structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
+                                    ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'),
+                                    ('cid',), budget, ('native_record',))
+                except ValueError as exc:
+                    assert exhausted(exc), type(exc).__name__
+                else:
+                    raise AssertionError('nested records created row credit')
+            print('PASS retained native row cap and nested sticky exhaustion', budget_type.__name__, flush=True)
 
 
 def generate(f, count):

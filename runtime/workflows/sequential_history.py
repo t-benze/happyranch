@@ -1016,7 +1016,7 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
     An explicit task_id adds the inert U6a native/ownership closure after that
     oracle, under the same snapshot, original data allowance and deadline.
     Default callers retain the original result type and validation path.
-    Complete observations settle transient bytes/work after each record/run.
+    Complete observations settle transient bytes/rows/work after each record/run.
     Writer callers explicitly keep cumulative accounting; cancellation reserves
     always keep it. Supplied ledgers retain all credit spent before this call.
     Complete reads retain full FKs and parts 2–7. Physical integrity checking

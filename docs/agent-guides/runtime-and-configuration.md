@@ -331,8 +331,8 @@ INTEGER results, SIDs and UNKNOWN effects stay unchanged. Every cold/metadata/
 recovery/post-write/return/cancellation path retains its complete readers and
 original cumulative writer allowances, with no recursive admission. Default
 complete observations and unpublished org-load reads settle transient record/run
-byte and work reservations;
-acquired rows and escaping objects remain charged, and exhaustion stays sticky.
+byte, acquired-row and work reservations;
+complete table rows and escaping objects remain charged, and exhaustion stays sticky.
 Runtime cancellation headroom and all shipped limits remain unchanged.
 Only a successful same-snapshot canonical reserved-family observation makes
 absent E draft/H handoff/I revision exclusions empty; present families retain

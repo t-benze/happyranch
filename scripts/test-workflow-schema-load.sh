@@ -168,7 +168,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'targeted_discovery_cost_one', 'targeted_discovery_cost_two',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic', 'targeted_recognition_budget',
     'targeted_acquisition', 'targeted_pin_damage',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger', 'history_reads')
+    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger', 'history_reads', 'history_rows')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -7631,6 +7631,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         elif case == 'history_ledger':
             from scripts.workflow_history_growth_cases import ledger_cases
             ledger_cases()
+        elif case == 'history_rows':
+            from scripts.workflow_history_growth_cases import row_cases
+            row_cases(s3_fixture)
         elif case == 'history_limits':
             from scripts.workflow_history_growth_cases import caller_limit_cases
             if 'WORKFLOW_HISTORY_DAMAGE' in os.environ:

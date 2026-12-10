@@ -1969,12 +1969,13 @@ reservation, so unrelated starts do not multiply each audit's byte charge. Nativ
 self-evaluation and every non-decision member retain their residual marker checks.
 Matched audits still pass full typed row equality; failed matches remain for the
 original discriminator and its first refusal. During default complete and startup observations,
-transient parse/comparison bytes and traversal settle after each record or run;
-raw acquired rows, native sources, compiled definitions/settings, callback caches
+transient parse/comparison bytes, acquired rows and traversal settle after each record or run;
+complete table rows, retained native sources/audit objects, compiled definitions/settings, callback caches
 and queued audit keys remain charged. Every record still fits the original
 remaining allowance; exhaustion is sticky and keeps its typed cause through
-settlement. The retained ledger folds only its settled totals into C. Rows, SQL,
-per-value bounds and the original five-second deadline remain cumulative.
+settlement. The retained ledger folds only its settled totals into C. Retained
+rows, SQL and the original five-second deadline remain cumulative; per-value
+bounds are unchanged.
 Writer reads explicitly retain cumulative accounting and the existing cancellation
 reserve; cancellation reservations never enable record settlement, and explicit
 startup accounting cannot be requested with a cancellation reservation. There is
