@@ -88,3 +88,21 @@ Those remain private venue/independent QA obligations. Crash may retain an issue
 intent indefinitely while preview/off, a new reference or uncertain identity
 holds it; no unconditional reclamation is claimed. Legacy is outside modeled
 destructive eligibility. Required checks and workflows remain unchanged.
+
+## THR-417 legacy activation companion
+
+`LegacyPolicy.tla` models a single legacy row, atomic one-time activation after
+seven days with accepted evidence, fixed180-day grace, pure observation and
+idempotent/dry-run actions, and the existing full7-day recovery with absent-only
+expiry/deletion. Evidence is abstracted as a Boolean; receipt parsing, actual
+Founder authority, discovery, grants, SQLite rollback and final-unlink races are
+owned by private Python cases and `LifecycleSweep.tla`, not proved by this model.
+The model promises no deletion liveness while references remain indeterminate.
+
+Use the same pinned jar and Java recipe above:
+
+```sh
+java -XX:+UseParallelGC -Xmx512m -cp /absolute/tla2tools.jar tlc2.TLC -workers 1 -metadir /absolute/task-scratch/tlc-legacy -config legacy-policy.cfg LegacyPolicy.tla
+```
+
+Actual run evidence belongs to the task/PR; source alone is not a passing TLC run.

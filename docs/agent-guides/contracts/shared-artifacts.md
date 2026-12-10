@@ -49,12 +49,22 @@ bytes. These intents require exclusive recovery; the ordinary put reconciler
 cannot finalize a rolled-back compose. A successful thread COMMIT commits the
 shared generation/operation and removes private custody receipts.
 
+API and CLI lists retain healthy files and show metadata-free public names under
+nonterminal compose custody as held entries: `state=publication_pending`,
+`hold_reason=artifact_operation_pending`, `operation_id`, and
+`reason=compose_compensation_unproven`, with null generation and expiry. This
+explains the hold without assigning legacy grace or releasing custody, before
+and after activation. `available_only=true` excludes these held entries. Direct
+GET still returns503 `artifact_operation_pending`; activation and subsequent
+list discovery create no generation or legacy deadline for them.
+
 ## Storage and quota
 
 `ArtifactStore` stays policy-free. `SharedArtifactService` owns org metadata,
 admission, journal, identity checks and explicit grants. Additive tables are
 installed by `SchemaMixin`; existing layouts are validated before use. Existing
-blobs become `legacy_unclassified` with null expiry, never mtime +90 days. Old
+blobs become `legacy_unclassified` with null expiry before activation; after
+activation discovery assigns fixed +180-day grace, never an mtime-based expiry. Old
 writers remain incompatible with enforced policy; changed/missing known bytes
 hold reconciliation/admission and stay explainable. No directory relocation or
 live migration is included.
@@ -114,18 +124,67 @@ non-retired version and surviving materialization/recovery reader; this marker
 is not a permanent retention class or sufficient source-deletion proof.
 A process crash before the caller COMMIT retains the existing two-store
 uncertainty; uncommitted SQL cannot survive it. Discovered unjournaled residue is
-legacy/held, never silently assigned an expiry or deleted.
+legacy/held. THR-417 discovery grace can assign expiry after activation;
+reference uncertainty still holds expiry and deletion.
 
-## B and D imports
+## Legacy policy activation (THR-417 amendment)
 
-The offline operator importer and its exact manifest/review schemas are documented
-in [reviewed legacy classification](../../operations/shared-artifacts-classification.md).
-It acquires the existing exclusive org-access fence before Database construction;
-a live daemon/session holder refuses admission. Dry-run is the default. Apply
-requires exact inventory/review digests, a persisted session-bound
-`engineering_manager` task-result acceptance, seven elapsed preview days and
-preview acceptance. It never sets preview/source-verification gates or unlinks
-bytes; all legacy bytes count from day one and classification reclaims no space.
+THR-417 supersedes the reviewed inventory/import prerequisite. The offline
+importer, manifests and classification seams are retired. Historical inventory
+review rows, immutable triggers and `inventory_review_id` stay intact.
+
+The Founder uses the existing bearer-authorized online
+`happyranch artifacts activate-legacy-policy --org ORG [--dry-run]`. Agent/session
+identity is refused; there is no agent activation operation. As with existing
+Founder operations, shared bearer/same-UID custody is not exclusive human proof.
+No daemon stop is needed. Activation never changes cleanup configuration.
+See the [operator guide](../../operations/shared-artifacts-classification.md).
+
+Inside the same `shared_artifact_transaction()` writer fence as all activation
+writes, the operation evaluates `THR-417-preview-v1`:
+
+1. Persisted `rollout_started_at` exists and is at least seven elapsed days old.
+2. At least seven `artifact_sweep_finished` receipts at/after that time have
+   `effective_mode=preview`, `outcome=complete`, falsy `reference_incomplete`,
+   across at least seven distinct daily windows (org-local 04:00 occurrences
+   represented by the scheduler as UTC instants).
+3. No receipt at/after rollout start has truthy `reference_incomplete`.
+   Other incomplete passes, including deadline/notice pending, are allowed,
+   counted and reported.
+4. The latest finished receipt is complete and no more than 48 hours old.
+
+Every failed condition has an explicit reason code; failure refuses the entire
+activation and all legacy conversion. Invalid evidence or exhausted inspection
+bounds (100,000 receipts, 32 MiB payload, 30 seconds) also refuse. Dry-run reports
+counts, bytes, deadline and predicate results and writes nothing.
+
+The **Founder act citing these persisted receipts is the independent
+source-protection verification acceptance**, as amended by THR-417. Exact
+`['Q3:reader_exclusion_unavailable']` holds count as complete previews and stay
+held; activation never makes them deletable. This org rollout flag never replaces
+fresh per-file negative reference proof at expiry and immediately before unlink.
+
+One additive immutable `shared_artifact_policy_activations` row records UUID,
+Founder actor, activation time, converted row count/bytes, rollout start,
+qualifying receipt count and first/last audit IDs, distinct windows, incomplete
+pass count, latest Q3 total and predicate version. The same transaction sets
+`source_protection_verified` and sets `preview_acceptance` citing that UUID,
+audits `artifact_legacy_policy_activated` under `config:shared_artifacts`, and
+converts all `legacy_unclassified` generations to active `legacy_grace` with
+unowned attribution and expiry = activation +180 elapsed days. Old creation or
+modification times do not affect it. A repeat returns the original record with
+no writes; a failed audit/COMMIT rolls everything back.
+
+Files first discovered after activation receive discovery +180 elapsed days,
+persisted once by inventory, list, GET or attachment-binding discovery, never
+earlier than activation +180 days. View, download and restart do not renew.
+New uploads retain their ordinary 90-day default. API lifecycle projections,
+CLI list/get and notices expose expiry, the seven-day recovery explanation and
+explicit renew/download commands. The Web UI remains a separate delivery.
+Existing renew authorization and grant bounds apply: renewing legacy grace
+converts to default/reference and refuses an expiry earlier than its current
+deadline (`artifact_legacy_deadline_shortening_refused`). Early renewal may
+therefore need the existing reference grant and reason.
 
 Use `SharedArtifactService` and `SharedArtifactsMixin`, not direct counter owners.
 All `*_uncommitted` calls require the same org Database connection inside its
@@ -134,22 +193,21 @@ COMMIT). Do not call committing thread append methods within it.
 
 | Interface | Caller contract |
 | --- | --- |
-| `reconcile_usage_uncommitted(conn)` | Complete bounded inventory, legacy registration and `(physical,reserved)` accounting; no TTL classification. |
+| `reconcile_usage_uncommitted(conn)` | Complete bounded inventory, legacy registration and `(physical,reserved)` accounting; post-activation legacy discovery persists a fixed grace deadline. |
 | `quota_crossing_uncommitted(conn)` | Durable latch/sequence. B must commit its alert message/receipt/audit in this same transaction, so retries cannot lose or duplicate crossings. |
 | `lifecycle_transition_uncommitted(...)` | B supplies exact revision, operation ID, reason, effective mode and same-fence full reference outcome. Timeout, preview, protection, recovery and final deleted metadata only; no byte unlink. |
 | `shared_artifact_notice_uncommitted(...)` | One tagless full-JSON system message, receipt and audit; replay returns original sequence. Quota notices delegate to the atomic chunk helper below; the singleton wrapper still returns the first sequence. B supplies verified destination and complete visible payload; no delivery activated here. |
 | `shared_artifact_quota_alert_uncommitted(...)` | Caller owns the crossing transaction. All ordered tagless chunks carry crossing_sequence, zero-based chunk_index and chunk_count; one existing receipt key `(empty name, crossing sequence, empty expiry, quota_alert)` stores chunk_count/message_seqs/payloads. Replay returns the stored sequences (old singleton receipts return their original sequence). One config-scoped artifact_quota_alert retains message_seq=first and adds chunk_count/message_seqs. Escaped JSON is at most32KiB per message and at most half the SQLite length limit; no schema change. |
 | `prepare_delete_uncommitted(...)` | B persists exact identity/revision/hash intent before its separately fenced unlink; A never unlinks public bytes. |
 | `reconcile_operation(operation_id)` | Reconcile only positive exact staging/publication identity. Uncertain or peer bytes stay held; no generic retry/unlink. |
-| `record_inventory_review_uncommitted(conn,review=...)` | D supplies authenticated immutable digest/reviewer/task/citation/decisions/time receipt; updates/deletes are prohibited. |
-| `classify_legacy_uncommitted(...)` | D validates exact item decision and full attribution, then applies only matching current no-follow hash/size with reviewed inventory and seven-day preview gates. Optional `expected_size` adds D's exact reviewed byte bound. No import-side unlink. |
 
-The org-state singleton holds rollout start, preview acceptance, reviewed
-inventory, source-proof verification, completed window and quota latch. B owns
-configuration/timing and validated reference scans; D owns reviewed manifest
-validation and classification. A's transition seam refuses mutation without
-enforce mode, accepted preview, reviewed inventory, source verification and seven
-elapsed preview days. Legacy remains outside automatic expiry. Expiry starts a
+The org-state singleton retains its original layout. Activation is a new table;
+previous installers inspect only their named tables and tolerate its presence.
+All three enforce entry points use the same `rollout_refusal` predicate:
+activation record, source verification, preview acceptance and seven elapsed
+preview days; `inventory_review_id` is historical and no longer required.
+Enforce still needs the separate Founder-reserved config switch. Before
+activation legacy null-expiry files remain outside automatic expiry. Expiry starts a
 full seven-day recovery at the actual unavailable transition. Preview/off never
 start an unavailable interval merely because a date passed. DELETE uses the same effective-mode/reference gates: preview/off returns a
 nonmutating preview; gated enforce enters recoverable retirement. Only the
@@ -177,11 +235,11 @@ gate or E2E trigger. Exact results, limitations and sensitivity evidence belong
 to the task/PR. The [TLA+ model](../../specs/formal/shared-artifacts/README.md) is
 bounded review evidence, not proof of Python execution or activation.
 
-D uses `uv run --frozen python scripts/test_shared_artifacts_d.py` (optional
-`--case manifest|gates|classification|drift|retirement_gates|coordination|rollback|shape`)
-in private SQLite/filesystem data, including the 7,521-file/1,770,412,702-byte
-TASK-18706 shape. It adds no required check. Apply uses one existing transaction
-per item with fresh reference proof; no new retry/crash protocol is added.
+`--case activation` in Slice A covers receipt predicates, atomic dry-run/refusal,
+activation deadlines/idempotence/audit rollback, discovery, restart/read behavior,
+Founder/agent boundary, projections and legacy renewal. Slice B retains the real
+expiry, recovery, reference and final-delete cases. These replace the removed
+importer script; no retired Python unit suite or Product E2E is run.
 
 ## Slice B reference projection (source only)
 
@@ -250,8 +308,9 @@ engineering_manager; an unavailable route remains pending without false delivery
 Timeout notices use upload +24h and upload +90d expiry even during preview,
 without changing lifecycle metadata. A queued timeout receipt survives later binding;
 its historical upload-based expiry and the current expiry are both visible. Quota crossings include every file entry
-in bounded full-JSON chunks; legacy entries direct managers to reviewed inventory
-classification, with renewal/restore commands unavailable until classified. All
+in bounded full-JSON chunks; pre-activation legacy entries direct managers to Founder policy activation.
+Post-activation legacy-grace entries provide expiry, recovery and renew/download
+guidance; renew/restore commands follow the existing grant contract. All
 managers participate in one storage
 thread; chunk messages/receipt/audit and latch commit together. Required fields
 are in tagless system_payload, which the existing inbox and CLI show in full.
@@ -273,8 +332,9 @@ custody through its terminal result before database close.
 A's day-one accounting may register previously unseen legacy blobs; preview
 never changes existing lifecycle state, expiry, recovery interval or bytes. It
 can persist notices, audits, quota latch, inventory observations and a completed
-preview start. Legacy null-expiry files remain unclassified and are never
-automatically expired/deleted. A live reference holds expiry; removal starts a
+preview start. Before activation, legacy null-expiry files remain unclassified and are never
+automatically expired/deleted. After activation, fixed legacy-grace deadlines
+enter the same lifecycle as ordinary grants. A live reference holds expiry; removal starts a
 full7d recovery at the actual transition. After recovery, A commits intent and
 audit before B reacquires a fresh complete reference proof and exact no-follow
 identity under one writer fence through unlink, tombstone and audit. Missing
@@ -287,7 +347,8 @@ reclaimed_bytes for B's final deletion audit; omitted keeps its prior payload.
 
 Mode defaults to preview. YAML off must be written as `cleanup_mode: "off"`;
 boolean/invalid/unreadable config holds mutation. Enforce requires7 elapsed
-preview days, explicit preview acceptance, inventory review and independently
-verified source protection. Source delivery sets none of those approval flags.
+preview days, activation record, preview acceptance and independently verified
+source protection through the Founder activation described above. Source delivery
+sets none of those approval flags.
 Turning preview/off stops new destructive decisions; issued effects retain
 journal custody. No live activation, deploy or restart is part of this PR.

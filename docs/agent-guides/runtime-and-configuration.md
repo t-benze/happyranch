@@ -2304,23 +2304,27 @@ pass budget and reference caps are unchanged.
 
 Preview preserves existing artifact state/expiry/bytes and consumes no recovery
 interval. Inventory registration, notices, quota latch and audits still persist;
-legacy files receive null expiry. Off suspends cleanup while notice/quota paths
-continue. A first complete preview stores its completion time. An exact
-`['Q3:reader_exclusion_unavailable']` hold from a completed projection is protected,
-counted, audited/rechecked and reported as `q3_deferred`; it does not make the
-sweep incomplete. Every other indeterminate reason list still prevents complete
-preview and clock start. Enforce remains
-effective preview until seven elapsed preview days, recorded preview acceptance,
-inventory review and verified Q3 source protection all exist. This code supplies
-no automatic approval or activation setter; the scheduler never sets those three gates.
-The separately operated [reviewed legacy importer](../operations/shared-artifacts-classification.md)
-records only authenticated inventory review, under the existing exclusive org
-fence with a per-item transaction; it never sets preview acceptance or source
-verification, changes cleanup mode or unlinks bytes. Classification requires
-both review and the elapsed preview week and reclaims no space.
-Retired B2 sources without authoritative reader exclusion remain held. Deployment,
-independent Q3 verification and an explicitly authorized operator release/config
-workflow remain prerequisites; source delivery establishes none of them.
+legacy files receive null expiry before THR-417 activation and a fixed
+discovery-time +180-day deadline after it. Off suspends cleanup while notice/quota paths continue.
+A first complete preview stores its completion time. Exact
+`['Q3:reader_exclusion_unavailable']` holds count as complete, protected and
+quota-counted; all other indeterminate reference scope withholds completeness.
+Enforce stays effective preview until seven elapsed preview days, immutable
+activation, preview acceptance and source verification exist. All three gates
+share one predicate; historical inventory review is no longer required.
+
+The online [Founder activation](../operations/shared-artifacts-classification.md)
+evaluates persisted receipts in the same writer fence as conversion: at least
+seven complete preview receipts in seven daily windows since rollout start,
+no reference-incomplete receipt, and a latest complete receipt within48h.
+Other incomplete passes are counted and allowed. The Founder act citing that
+evidence constitutes independent source-protection acceptance under THR-417;
+per-file fresh negative proof remains required. Dry-run writes nothing. Apply
+sets verification and preview acceptance, records immutable evidence, and
+converts legacy rows without owners to fixed activation+180-day grace. It is
+idempotent and leaves cleanup mode unchanged. The importer is retired; historical
+review storage stays intact. Deployment and the separate Founder enforce switch
+remain prerequisites; source delivery establishes neither.
 
 Rollback to preview/off stops new destructive decisions. Already issued unlink
 custody remains in the durable journal until an exact safe reconciliation; mode

@@ -14,6 +14,47 @@ only. No executable code, migrations, tests, builds, E2E triggers, deployment,
 restart, cleanup or configuration changes. `web/` and `e2e/` belong to the
 sibling page-removal slice and are excluded here.
 
+## THR-417 amendment (2026-12-10)
+
+Founder THR-417 seq4/7 and product_lead seq8 supersede the original Q7 reviewed
+inventory/import prerequisite. The current [activation contract](../agent-guides/contracts/shared-artifacts.md#legacy-policy-activation-thr-417-amendment)
+is authoritative where the historical decisions below differ. New uploads stay
+90 days. Legacy rows receive one persisted activation+180 elapsed-day deadline;
+later discovery receives discovery+180 days, never earlier than activation+180.
+View/download/restart never change it. Owners stay unknown rather than invented.
+At expiry the existing actual-transition+7-day recovery and fresh absent-reference
+proof before deletion remain unchanged; live/indeterminate dependencies hold.
+
+The supported online Founder operation is
+`happyranch artifacts activate-legacy-policy --org ORG [--dry-run]`.
+Under the same writer fence as activation it requires rollout start+7 days,
+>=7 complete preview receipts across >=7 daily windows since that start,
+no receipt with incomplete reference scope, and a most recent complete receipt
+within48h. Other incomplete passes are counted/reported and allowed. Exact
+Q3 reader-exclusion holds count as complete and remain held. Every failed
+condition refuses the whole act; dry-run reports all conditions and writes nothing.
+
+**The Founder act citing this persisted evidence IS independent verification
+acceptance**, as amended by THR-417. Activation sets source_protection_verified
+and preview_acceptance citing its UUID; these are rollout gates, never a
+substitute for fresh per-file negative proof. An additive immutable activation
+table stores actor/time/count/bytes and evidence (rollout start, qualifying
+receipt count+first/last audit IDs, distinct windows, other incomplete totals,
+latest Q3 total and predicate version `THR-417-preview-v1`). The table leaves
+all previous exact-checked layouts unchanged; previous installers ignore tables
+outside their known dictionary. The historical inventory review table/triggers
+and inventory_review_id column remain; all three enforce readers now require
+activation+source verification+preview acceptance+7 days. Activation does not
+change cleanup_mode; the enforce switch remains separately Founder-reserved.
+
+Legacy grace renews only through existing org-bearer grant authorization and
+bounds, converting to default/reference and refusing an expiry earlier than its
+current grace deadline. CLI list/get, API projections and notices show expiry,
+seven-day recovery and explicit renew/download commands. Web UI is a later task.
+The offline importer, manifest code and classification seams are removed.
+Historical source-baseline and delivery claims below describe their original
+slices and do not assert live deployment of this amendment.
+
 ## Assumptions & decided questions
 
 The following record the manager's TASK-18728 dispositions, not observations of
@@ -73,7 +114,7 @@ values below remain explicit proposals. No new Founder decision is requested.
    notification product. Missing/retired owner or unresolved manager falls back
    to the responsible manager via the org storage-management thread, recording
    the routing reason. The full-JSON encoding below resolves the rendering gate.
-7. **Q7 decided:** engineering_manager review of sibling inventory TASK-18706
+7. **Historical Q7 — superseded by THR-417 above:** engineering_manager review of sibling inventory TASK-18706
    **and** seven days of preview are both required before any legacy
    classification or destructive activation. Preview time alone is insufficient.
    No fresh live inventory was made in this revision. Approximately 1.7 GB is the
@@ -398,10 +439,10 @@ audit/recheck it, and count it separately as `q3_deferred` in
 `artifact_sweep_finished`. This decided reader-exclusion hold does not mark the
 sweep incomplete. Any other indeterminate reason or reason list, including a
 Q3 reason combined with another failure, still marks reference scope incomplete
-and prevents the preview clock from starting. Until that exact source check is
-implemented and verified,
-destructive activation stays STOPped. Unreferenced sources are eligible only
-through normal reviewed classification/retention; this adds no permanent source
+and prevents the preview clock from starting. The original STOP required that exact source check to be implemented and
+independently verified. **Amended by THR-417:** the Founder activation citing the
+precise persisted evidence predicate above is that independent acceptance. Unreferenced sources are eligible only
+through the current THR-417 legacy grace/ordinary retention; this adds no permanent source
 class. Dedicated-store relocation remains the separate engineering-owned
 follow-up, not a condition on design dispatch.
 
@@ -557,18 +598,14 @@ backing bytes, does not consume a recovery interval, and manual DELETE also
 returns a preview without retirement. Ordinary uploads and explicit user
 renew/restore remain available; their real effects are audited as such.
 
-Persist the first successful complete preview time. The first seven elapsed
-days are mandatory preview; `enforce` configured sooner is still effective
-preview with an audited refusal reason. engineering_manager reviews the
-complete preview receipts and inventory; **only an explicitly authorized
-operator**, on engineering_manager's recorded acceptance, flips the config
-through the supported config workflow during normal release practice. Agents
-do not flip it by editing the host file. No automatic time-only enablement.
-Missing review, unresolved STOP items or unknown ownership/custody keeps
-destructive activation held. Legacy per-item classification additionally needs
-the reviewed inventory below. Returning to preview/off stops admission of
-new destructive operations; an already issued unlink is an uncertain effect
-until its journal reconciles, not reversible by changing a flag.
+Persist the first successful complete preview time. **Amended by THR-417:**
+the first seven elapsed days remain mandatory preview. The online Founder
+activation and persisted evidence predicate above replace reviewed import and
+record independent verification plus preview acceptance atomically. Enforce also
+requires that activation record and the separate Founder-reserved config switch;
+seven days alone never activate deletion. No agent host-config editing is
+allowed. Returning to preview/off stops new destructive operations; issued
+unlink effects remain under journal custody until reconciled.
 
 ## Mutation ordering, recovery and audit records
 
@@ -634,55 +671,24 @@ an audit row alone is not delivery, byte-reclamation or activation proof.
 
 ## Legacy inventory and classification
 
-At day one, register discovered pre-change blobs as `legacy_unclassified` with
-observed name/size/hash and null owner/origin/purpose/expiry where unknown.
-Preserve mtime as an observation, never as upload time or deletion consent.
-All approximately **1.7 GB** of legacy bytes count immediately. On the stated
-snapshot this is below 4 GB warning / 5 GB limit; use actual reconciled bytes,
-not the snapshot, for admission. If actual usage is already above the warning
-or limit, send the initial alert/refuse new uploads accordingly; do not delete
-or exclude legacy bytes to manufacture headroom. Explain that classification
-does not itself reclaim space.
+**Amended by THR-417.** The original D design required an exact reviewed
+manifest, authenticated manager task-result acceptance, seven preview days and
+per-item classification. That decision is superseded by the online Founder
+activation above. The offline importer and manifest/classification implementation
+are retired; this section preserves the original decision's meaning without an
+obsolete executable runbook. Historical review rows/triggers and their column
+remain for compatibility and audit.
 
-The sibling read-only inventory produces an immutable manifest with exact name,
-hash, size, dependency evidence, proposed owning agent/manager, purpose,
-classification and reviewed expiry. Unknown owners go to the responsible
-manager; unresolved routing goes to the org storage-management thread/Founder.
-No extension, prefix, age or closed-task link alone establishes deletion safety.
+All legacy bytes count immediately toward quota. Before activation, discovery
+registers exact observed bytes as `legacy_unclassified` with null expiry.
+Activation converts every such row to active `legacy_grace`, unowned, with one
+persisted activation+180-day expiry regardless of age. Subsequent discovery
+persists discovery+180 days. Activation reclaims no space. Unknown ownership
+does not block the grace grant. Running/queued tasks, open-thread links and
+custom-skill version/materialization/recovery references still protect files;
+indeterminate proofs hold. Exact Q3 deferrals are counted as complete evidence
+while remaining protected. No prefix, mtime or old task citation is deletion proof.
 
-Proposed operator import path, shipped only in slice D:
-
-```text
-python -m runtime.daemon.artifact_legacy_import --org ORG \
-  --inventory /absolute/reviewed-inventory.json \
-  --review /absolute/engineering-manager-review.json --dry-run
-```
-
-An applying invocation additionally requires `--apply` and the exact approved
-manifest/review digests. It runs under existing daemon/operator coordination,
-not a second ad hoc SQLite writer beside the live daemon. The implementation
-must document its supported invocation before use; this proposed command does
-not authorize a live import. It validates every item against current bytes and
-references, presents an exact preview and records the authenticated manager
-review citation. A self-written reviewer string or filename is not acceptance.
-Changed/missing/unknown items stay unclassified. No wildcard deletion decisions.
-
-Both manager review of TASK-18706 and the seven-day preview are required before
-applying any legacy classification. Accepted classifications are default/reference
-with full metadata and an
-explicit bounded future expiry measured from classification, or a reviewed
-retire decision entering the seven-day recoverable path after preview/enforce
-gates and live-reference checks. Leave undecided items legacy_unclassified.
-The inventory import never physically deletes bytes. Per-item review provenance
-remains required for subsequent legacy expiry/delete even after the org enables
-enforcement. No unaudited backfill from artifact_put audit attribution, no
-automatic 90-day assignment and no bulk age-based retirement. Canonical skill
-sources follow decided Q3: verified version/reader dependencies defer expiry
-and deletion, count toward quota, and are audited/rechecked each sweep. Their
-exact reader-exclusion deferrals from a completed projection count as protected
-`q3_deferred` rows without making the preview incomplete. Their
-reference check must be implemented and verified before destructive activation;
-this is not approval for indefinite exempt storage.
 
 ## Historical retrieval and errors
 
@@ -769,8 +775,9 @@ interfaces B and D consume; B and D do not patch A's schema/routes. Tables,
 outbox and lifecycle transition methods needed later are installed in A with
 destructive scheduling absent. Q1-Q7 are decided; design/implementation dispatch
 may proceed after manager design acceptance. Destructive activation still needs
-verified Q3 source protection, reviewed inventory and seven-day preview; D's
-classification needs both inventory review and preview. If implementation needs
+verified Q3 source protection, reviewed inventory and seven-day preview in the
+historical design. **THR-417 supersedes those D prerequisites with the online
+activation/evidence contract above; the following slice map is historical.** If implementation needs
 overlapping files, manager must reslice before dispatch rather than promise
 disjointness falsely.
 
@@ -887,7 +894,8 @@ citation alone does not establish permanent retention.
    Q3 applies the same live-dependency safeguard to skill version/reader source
    references; it is not a permanent retention class. The first week is preview
    only. Pre-change files stay outside automatic expiry until the ownership/
-   dependency inventory and deletion preview receive manager review; seven
+   dependency inventory and deletion preview receive manager review (historical;
+   superseded by THR-417 activation above); seven
    preview days alone do not satisfy that gate. Per Q7, both reviewed TASK-18706
    inventory and seven-day preview precede legacy classification or destructive
    activation; verified source checks are also required for activation.

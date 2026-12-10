@@ -15,6 +15,7 @@ from runtime.infrastructure.attachment_reader import AttachmentReader, source_di
 import json
 import os
 import stat
+import shlex
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -199,8 +200,18 @@ class SharedArtifactService:
                      'before_state':None,'after_state':row.get('state'),'effective_mode':effective_mode,
                      'outcome':'committed', **extra})
 
+    def legacy_metadata(self, conn: object) -> dict:
+        """Persist one discovery deadline only after founder activation."""
+        from runtime.infrastructure.shared_artifact_policy import activation_record, LEGACY_DAYS
+        activation = activation_record(conn)
+        if activation is None:
+            return dict(state='legacy_unclassified')
+        discovered = max(self.clock(), _date(activation['activated_at']))
+        return dict(state='active', retention_class='legacy_grace', attribution_status='unowned',
+                    created_at=_iso(discovered), expires_at=_iso(discovered+timedelta(days=LEGACY_DAYS)))
+
     def reconcile_usage_uncommitted(self, conn: object, *, deadline: float | None = None) -> tuple[int, int]:
-        """Bounded complete no-follow scan. Discover legacy; never infer its TTL."""
+        """Bounded complete no-follow scan. Discover legacy using only explicit activation/discovery grace."""
         deadline = deadline if deadline is not None else time.monotonic() + SCAN_SECONDS
         public = {}
         internal = {}
@@ -258,7 +269,7 @@ class SharedArtifactService:
                 if row is None and name not in pending_names:
                     self._insert(conn, 'shared_artifacts', dict(name=name,current_generation=1,revision=1))
                     self._insert(conn, 'shared_artifact_generations', dict(name=name,generation=1,
-                        state='legacy_unclassified',size_bytes=observed['size_bytes'],sha256=observed['sha256'],
+                        **self.legacy_metadata(conn),size_bytes=observed['size_bytes'],sha256=observed['sha256'],
                         reason='discovered_without_committed_metadata'))
                 elif row and name not in pending_names and (row['sha256'],row['size_bytes']) != (observed['sha256'],observed['size_bytes']):
                     raise SharedArtifactError(503, 'artifact_usage_unavailable', reason='known_bytes_changed', name=name)
@@ -636,7 +647,7 @@ class SharedArtifactService:
         if selected.row is None:
             self._insert(conn, 'shared_artifacts', dict(name=selected.name, current_generation=1, revision=1))
             self._insert(conn, 'shared_artifact_generations', dict(name=selected.name, generation=1,
-                state='legacy_unclassified', size_bytes=selected.reader.size, sha256=selected.sha256,
+                **self.legacy_metadata(conn), size_bytes=selected.reader.size, sha256=selected.sha256,
                 reason='discovered_without_committed_metadata'))
             selected.row = self._row(conn, selected.name)
         return dict(selected.row)
@@ -667,7 +678,7 @@ class SharedArtifactService:
                 observed = self.identity(path)
                 self._insert(conn,'shared_artifacts',dict(name=name,current_generation=1,revision=1))
                 self._insert(conn,'shared_artifact_generations',dict(name=name,generation=1,
-                    state='legacy_unclassified',size_bytes=observed['size_bytes'],sha256=observed['sha256'],
+                    **self.legacy_metadata(conn),size_bytes=observed['size_bytes'],sha256=observed['sha256'],
                     reason='discovered_without_committed_metadata'))
             else:
                 self.reconcile_usage_uncommitted(conn)
@@ -794,12 +805,14 @@ class SharedArtifactService:
                 raise SharedArtifactError(409,'artifact_classification_required',**self.projection(row))
             elif row['state'] != 'active':
                 raise SharedArtifactError(409,'artifact_restore_required',**self.projection(row))
-            selected = retention or row['retention_class']
+            selected = retention or ('default' if row['retention_class'] == 'legacy_grace' else row['retention_class'])
             selected_reason = reason if reason is not None else row['reference_reason']
             if selected not in ('default','reference') or (selected == 'reference' and not (selected_reason and selected_reason.strip())):
                 raise SharedArtifactError(422,'artifact_metadata_invalid',fields={'retention':'reference requires named owner and reason'})
             expiry = self.expiry(expires_at,selected,self.clock())
             before = row['expires_at']
+            if row['retention_class'] == 'legacy_grace' and _date(expiry) < _date(before):
+                raise SharedArtifactError(409, 'artifact_legacy_deadline_shortening_refused', expires_at=before)
             previous_deadline = row['recoverable_until']
             previous_state = row['state']
             next_state = 'pending-attribution' if row['attribution_status'] == 'pending' and not row['bound_at'] else 'active'
@@ -819,7 +832,17 @@ class SharedArtifactService:
         return {**{key:row.get(key) for key in keys},
                 'can_restore': bool(row.get('state') == 'recoverable' and row.get('recoverable_until') and self.clock() < _date(row['recoverable_until'])),
                 'modified_at':row.get('renewed_at') or row.get('created_at'),
+                **self.legacy_guidance(row),
                 'download_url':f"{self.download_prefix}/{row['name']}?generation={row['generation']}" if row.get('generation') else f"{self.download_prefix}/{row['name']}"}
+
+    def legacy_guidance(self, row: dict) -> dict:
+        if row.get('retention_class') != 'legacy_grace':
+            return {}
+        name = shlex.quote(row['name'])
+        expiry = max(self.clock()+timedelta(days=DEFAULT_DAYS), _date(row['expires_at']))
+        return dict(recovery_explanation='At expiry the file becomes unavailable, then recoverable for 7 full days from the actual transition. Viewing or downloading never renews it.',
+                    renew_command=f'happyranch artifacts renew {name} --agent "<authorized-agent>" --continuing-use "<describe continuing use>" --retention reference --reason "<continuing reference use>" --expires-at {_iso(expiry)}',
+                    download_command=f'happyranch artifacts get {name} --output "<local-path>"')
 
     def retire(self, name: str, *, agent: str) -> dict:
         """Manual DELETE uses B's same mode/reference gates; never unlinks here."""
@@ -842,13 +865,11 @@ class SharedArtifactService:
         if conn is not self.db._conn or not conn.in_transaction:
             raise RuntimeError('artifact_delete_intent_requires_transaction')
         row = self._row(conn,name,generation)
-        rollout = conn.execute('SELECT * FROM shared_artifact_org_state WHERE id=1').fetchone()
+        from runtime.infrastructure.shared_artifact_policy import rollout_refusal
         if (not row or row['revision'] != expected_revision or row['state'] != 'recoverable'
             or not row['recoverable_until'] or self.clock() < _date(row['recoverable_until'])
             or effective_mode != 'enforce' or reference_outcome != 'absent'
-            or not rollout['preview_acceptance'] or not rollout['inventory_review_id']
-            or not rollout['source_protection_verified'] or not rollout['rollout_started_at']
-            or self.clock() < _date(rollout['rollout_started_at'])+timedelta(days=RECOVERY_DAYS)):
+            or rollout_refusal(conn, self.clock()) is not None):
             raise SharedArtifactError(409,'artifact_delete_held')
         prior = conn.execute('SELECT * FROM shared_artifact_operations WHERE operation_id=?',(operation_id,)).fetchone()
         if prior:
@@ -900,11 +921,8 @@ class SharedArtifactService:
             raise SharedArtifactError(409,'artifact_revision_changed',name=name)
         if action == 'timeout':
             return self._timeout(conn,row)
-        rollout = conn.execute('SELECT * FROM shared_artifact_org_state WHERE id=1').fetchone()
-        allowed = (effective_mode == 'enforce' and rollout['preview_acceptance']
-                   and rollout['inventory_review_id'] and rollout['source_protection_verified']
-                   and rollout['rollout_started_at']
-                   and self.clock() >= _date(rollout['rollout_started_at'])+timedelta(days=RECOVERY_DAYS))
+        from runtime.infrastructure.shared_artifact_policy import rollout_refusal
+        allowed = effective_mode == 'enforce' and rollout_refusal(conn, self.clock()) is None
         if not allowed or row['state'] == 'legacy_unclassified':
             self._event(row,'artifact_preview',actor,operation_id,source=operation_source,mutated=False,
                         effective_mode='preview',outcome='would_'+action,reason=reason)
@@ -943,41 +961,3 @@ class SharedArtifactService:
                     effective_mode=effective_mode,outcome='committed',
                     **({'reclaimed_bytes':reclaimed_bytes} if reclaimed_bytes is not None else {}))
         return {**self.projection(row),'mutated':True}
-
-    def record_inventory_review_uncommitted(self, conn: object, *, review: dict) -> None:
-        """D's immutable review receipt; validation of manifests belongs to D."""
-        if not conn.in_transaction:
-            raise RuntimeError('artifact_review_requires_transaction')
-        self._insert(conn,'shared_artifact_inventory_reviews',review)
-
-    def classify_legacy_uncommitted(self, conn: object, *, name: str, metadata: dict,
-                                    review_id: str, inventory_digest: str, expected_hash: str,
-                                    expected_size: int | None = None) -> dict:
-        """D applies an exactly reviewed item after both inventory and preview gates."""
-        if conn is not self.db._conn or not conn.in_transaction:
-            raise RuntimeError('artifact_classification_requires_transaction')
-        review = conn.execute('SELECT inventory_digest,reviewer_agent_id FROM shared_artifact_inventory_reviews WHERE review_id=?',(review_id,)).fetchone()
-        rollout = conn.execute('SELECT * FROM shared_artifact_org_state WHERE id=1').fetchone()
-        if (not review or review['inventory_digest'] != inventory_digest or not rollout['preview_acceptance']
-            or not rollout['rollout_started_at'] or self.clock() < _date(rollout['rollout_started_at'])+timedelta(days=RECOVERY_DAYS)):
-            raise SharedArtifactError(409,'artifact_classification_review_required')
-        row = self._row(conn,name)
-        if not row or row['state'] != 'legacy_unclassified':
-            raise SharedArtifactError(409,'artifact_classification_invalid')
-        self.store.validate_name(name)
-        observed = self.identity(self.store.root / name)
-        if (row['sha256'] != expected_hash or observed['sha256'] != expected_hash
-            or (expected_size is not None and (row['size_bytes'] != expected_size or observed['size_bytes'] != expected_size))):
-            raise SharedArtifactError(409,'artifact_inventory_changed')
-        permitted = {'owner_kind','owner','owner_agent_id','origin_task_id','origin_thread_id',
-                     'purpose','retention_class','reference_reason','created_at','expires_at','state','attribution_status','requested_expires_at'}
-        if not set(metadata).issubset(permitted):
-            raise SharedArtifactError(422,'artifact_classification_invalid')
-        values = {**metadata,'classification_review_id':review_id}
-        conn.execute('UPDATE shared_artifact_generations SET '+','.join(f'{key}=?' for key in values)+' WHERE name=? AND generation=?',
-                     (*values.values(),name,row['generation']))
-        conn.execute('UPDATE shared_artifacts SET revision=revision+1 WHERE name=?',(name,))
-        row.update(values)
-        self._event(row,'artifact_classify',review['reviewer_agent_id'],inventory_digest=inventory_digest,
-                    review_id=review_id,outcome='committed')
-        return self.projection(row)
