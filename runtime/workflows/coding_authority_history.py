@@ -42,8 +42,9 @@ class _Budget:
     accepted_rows: int = 0
     traversed: int = 0
     _settle_records: ClassVar[bool] = False
-    _record_opening: ClassVar[tuple[int, int] | None] = None
+    _record_opening: ClassVar[tuple[int, int, int] | None] = None
     _record_kept: ClassVar[int] = 0
+    _record_kept_rows: ClassVar[int] = 0
     _record_exhaustion: ClassVar[BaseException | None] = None
 
     def _alive(self) -> None:
@@ -52,9 +53,9 @@ class _Budget:
 
     @contextmanager
     def startup_accounting(self, enabled: bool = True) -> Iterator[None]:
-        """Only explicit startup reads settle transient record work.
+        """Complete observations opt into settling transient record work.
 
-        Existing caller credit is never reset. Runtime readers retain their
+        Existing caller credit is never reset. Writer readers retain their
         cumulative admission/cancellation accounting, including nested calls.
         """
         self._alive()
@@ -69,18 +70,19 @@ class _Budget:
 
     @contextmanager
     def record(self) -> Iterator[None]:
-        """Release only transient bytes/work after one record or run check.
+        """Release transient bytes/rows/work after one record or run check.
 
-        Nested checks share the outer record's original hard allowance. Rows,
-        retained copies, SQL and the absolute deadline never receive credit.
+        Nested checks share the outer record's original hard allowance.
+        Retained rows/copies, SQL and the absolute deadline never receive credit.
         An exhausted record is sticky, including a declined pre-reservation.
         """
         self._alive()
         if not self._settle_records or self._record_opening is not None:
             yield
             return
-        self._record_opening = self.consumed, self.traversed
+        self._record_opening = self.consumed, self.traversed, self.accepted_rows
         self._record_kept = 0
+        self._record_kept_rows = 0
         try:
             yield
         except BaseException as exc:
@@ -95,17 +97,21 @@ class _Budget:
             if self._record_exhaustion is None:
                 self.consumed = opening[0] + self._record_kept
                 self.traversed = opening[1]
+                self.accepted_rows = opening[2] + self._record_kept_rows
             del self._record_opening
             del self._record_kept
+            del self._record_kept_rows
             if sys.exception() is None:
                 self._alive()
 
-    def keep(self, size: int) -> None:
+    def keep(self, size: int, *, rows: int = 0) -> None:
         """Retain an already prepaid allocation; never manufacture credit."""
         self._alive()
         if self._record_opening is not None:
             _check(type(size) is int and 0 <= size <= self.consumed - self._record_opening[0] - self._record_kept)
+            _check(type(rows) is int and 0 <= rows <= self.accepted_rows - self._record_opening[2] - self._record_kept_rows)
             self._record_kept += size
+            self._record_kept_rows += rows
 
     @property
     def traversal_limit(self) -> int:
@@ -195,8 +201,10 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
     Original typeof and a separate validity sentinel distinguish a refused
     projection from genuine nullable NULL. No raw oversize/invalid cell reaches
     Python. Singleton materialization evaluates whole-row shape/size once;
-    all payload withholding and row/value guards remain. Explicit startup reads
-    settle per-row work while keeping acquired raw bytes charged. SQL-engine
+    all payload withholding and row/value guards remain. Complete observations
+    settle per-row work while keeping acquired raw bytes charged. Rows yielded
+    beyond the acquisition record stay charged; an enclosing validation record
+    owns their lifetime and must keep any that survive it. SQL-engine
     work/memory and decoded object memory are not bounded.
     """
     def quote(name: str) -> str:
@@ -229,6 +237,7 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
     cursor.row_factory = None
     try:
         while True:
+            enclosing_record = budget._record_opening is not None
             with budget.record():
                 budget.step()  # includes terminal/overflow page traversal
                 cursor.execute(query, args + (after, min(maximum - count,
@@ -237,6 +246,8 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
                 if row is None:
                     return
                 budget.candidate()  # charge rejected/overflow candidates too
+                if not enclosing_record:
+                    budget.keep(0, rows=1)
                 count += 1
                 if count <= maximum and row[-1] is not None:
                     _budget_check(row[-1] <= budget.remaining_bytes, _check, budget, 'bytes', row[-1], budget.remaining_bytes)

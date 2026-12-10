@@ -6734,6 +6734,15 @@ journal copy which must be invalidated and recharged after rollback.
 
 ## Startup history accounting (#2027 part 1)
 
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=history_reads`
+uses the same generator for 25 finished runs, checks default and startup complete
+reads, and checks that compatibility writer/cancellation accounting stays cumulative.
+`--s6b=history_rows` reads four genuinely admitted/cancelled runs on an existing
+8000-row caller ledger in default/startup modes, repeats bounded metadata beyond
+8192 cumulative transient rows, preserves incoming credit, and verifies the
+retained native-row cap plus nested/sticky exhaustion on both existing ledgers.
+`--s6b=history_ledger` also retains explicitly kept row charges alongside bytes.
+
 Use the existing private schema-shell selector:
 
 ```bash

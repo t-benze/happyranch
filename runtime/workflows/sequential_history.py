@@ -166,7 +166,7 @@ def _record(raw: object, digest: object, keys: set[str], budget: _ReadBudget) ->
 
 @dataclass
 class _ReadBudget(_Budget):
-    """Extend the finite retained ledger; startup settles transient record work.
+    """Extend the finite retained ledger; complete reads settle transient work.
 
     Copy reservations cover decoded/model containers before parsing. Deadline
     and SQLite progress are cooperative, not hard RSS/OS-I/O guarantees. The
@@ -1000,6 +1000,7 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                             task_id: str | None = None,
                             reserve_cancellation: bool = False,
                             startup: bool = False,
+                            settle_records: bool = True,
                             _budgets: tuple[_ReadBudget, _ReadBudget, _ReadBudget, _ReadBudget] | None = None,
                             _recognized_layout: tuple[SequentialLayout, dict[str, tuple[tuple, ...]]] | None = None,
                             ) -> SequentialHistory:
@@ -1015,6 +1016,9 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
     An explicit task_id adds the inert U6a native/ownership closure after that
     oracle, under the same snapshot, original data allowance and deadline.
     Default callers retain the original result type and validation path.
+    Complete observations settle transient bytes/rows/work after each record/run.
+    Writer callers explicitly keep cumulative accounting; cancellation reserves
+    always keep it. Supplied ledgers retain all credit spent before this call.
     Complete reads retain full FKs and parts 2–7. Physical integrity checking
     belongs to explicit installation and the independent daily advisory monitor.
     The explicit offline Coding and installer operators may size SQL-only ordinary-history
@@ -1042,7 +1046,8 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
         for item in _budgets:
             item.check()
     _require(type(startup) is bool and not (startup and reserve_cancellation), 'read_budget_invalid')
-    with budget.startup_accounting(startup), _schema_snapshot(conn):
+    _require(type(settle_records) is bool, 'read_budget_invalid')
+    with budget.startup_accounting(startup or (settle_records and not reserve_cancellation)), _schema_snapshot(conn):
         if _recognized_layout is None:
             layout, metadata = _read_layout(conn, observed, reference, budget)
         else:

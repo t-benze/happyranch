@@ -1,3 +1,5 @@
+DO NOT RUN: broken on all real org DBs (dropped retired tables); pending deletion decision
+
 # Workflow pending layout — offline operator procedure
 
 Source delivery only. The Founder separately authorizes backup, stop, migration

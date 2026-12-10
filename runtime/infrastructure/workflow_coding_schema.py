@@ -573,7 +573,7 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                                     where='id=?', args=(rowid,), maximum=1)
                                 from runtime.workflows.sequential_start_metadata import _reserve
                                 _reserve(budget, 512)
-                                budget.keep(512)
+                                budget.keep(512, rows=1)
                                 sources[rowid] = dict(zip(_RESULT_COLUMNS, row[:len(_RESULT_COLUMNS)], strict=True))
     if 'audit_log' in tables:
         # Seek between distinct indexed actions instead of evaluating the
@@ -600,6 +600,7 @@ def _read_retained_coding(conn: sqlite3.Connection, *, expected_org_slug: str | 
                         if action == 'completion_report' and _sequential_completion_audit(audit, sources, budget):
                             from runtime.workflows.sequential_start_metadata import _reserve
                             _reserve(budget, 40 * sum(len(v) for v in audit.values() if type(v) in (str, bytes)) + 8192)
+                            budget.keep(0, rows=1)
                             storage.add('audit_log', audit, budget=budget)
                             continue
                         raw = audit['payload']

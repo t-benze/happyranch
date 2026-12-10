@@ -68,7 +68,7 @@ def _json(raw: object, budget: _Budget) -> dict:
     _require(type(raw) in (str, bytes) and 0 < len(raw) <= 1048576)
     # Reserve UTF8, decoded objects, model and serialization intermediates BEFORE
     # constructing them. Charges stay live through this record's check; only
-    # the explicit startup owner settles transient work after it finishes.
+    # an opted-in complete reader settles transient work after it finishes.
     _reserve(budget, 20 * len(raw) + 1024)
     try:
         text = raw.decode('utf8') if type(raw) is bytes else raw

@@ -581,7 +581,8 @@ def _complete_sequential(conn: sqlite3.Connection, *, expected_org_slug: str | N
                          budget: Any, selector: Any, startup: bool = False) -> tuple:
     from runtime.workflows.sequential_history import read_sequential_history
     history = read_sequential_history(conn, expected_org_slug=expected_org_slug,
-                                      retained_budget=budget, deadline=selector.deadline, startup=startup)
+                                      retained_budget=budget, deadline=selector.deadline,
+                                      startup=startup, settle_records=startup)
     validated = history.retained
     if validated is None or validated[1] is None:
         # Never route literal-I plus sequential through automatic Coding DDL.

@@ -10,12 +10,15 @@ separates observed schema/native metadata A, independent reference/comparison B,
 and data/run-scoped ownership C. Each has the existing 8192-row, 64 MiB,
 65536-step and 2M SQL ceilings. L meters org-wide zero-row guards and retained
 legacy SQL at 32M; its acquired rows/bytes/steps consume C. All share the same
-original five-second deadline. Runtime reads accumulate without reset.
-Explicit startup reads settle transient record/run parse and comparison bytes
-and work after each check, while acquired rows and retained objects stay charged.
+original five-second deadline. Complete observations, including default and
+startup reads, settle transient record/run parse and comparison bytes,
+acquired rows and work after each check. Complete table data and retained native
+Coding sources/audit objects stay charged through explicit retention accounting.
 The record allowance is never larger than the existing remaining allowance;
-exhaustion is sticky. A/B, row, SQL and deadline limits are unchanged. Startup
-settlement supplies no runtime admission or cancellation credit. The fixed literal
+exhaustion is sticky; nested checks share the outer record's allowance. A/B,
+row, SQL and deadline limits are unchanged. Startup
+settlement supplies no writer admission or cancellation credit. Writer fallbacks
+explicitly retain cumulative accounting, including supplied mixed-write ledgers. The fixed literal
 reference prelude remains deadline-bracketed only. Schema comparison, literal
 DDL, supported layouts, per-value guards and default legacy readers are unchanged.
 
