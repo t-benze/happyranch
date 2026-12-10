@@ -44,6 +44,10 @@ interface MessageBubbleProps {
    *  is an explicit action inside the viewer. The full attachment object lets
    *  the handler branch on thread_attachment_id vs artifact_name. */
   onAttachmentOpen?: (attachment: ThreadAttachment) => void;
+  /** Optional localized per-chip note (THR-417: a Shared Artifact's expiry
+   *  or lifecycle state). `warn` uses the attention text colour. Omitted or
+   *  null shows no note. */
+  attachmentNote?: (attachment: ThreadAttachment) => { text: string; warn: boolean } | null;
   /**
    * Optional localized product copy (THR-118 W3a). Omitted fields keep the
    * historical English copy.
@@ -104,12 +108,14 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
     declineReason,
     attachments,
     onAttachmentOpen,
+    attachmentNote,
   } = props;
 
   const attachmentRow = variant !== 'decline' && attachments && attachments.length > 0 && (
     <div className={`mt-3 flex flex-wrap gap-2 ${variant === 'founder' ? 'justify-end' : ''}`}>
       {attachments.map((attachment) => {
         const formattedSize = formatAttachmentSize(attachment.size_bytes);
+        const note = attachmentNote?.(attachment) ?? null;
         return (
           <button
             type="button"
@@ -121,6 +127,9 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
             <span className="max-w-64 truncate">{attachment.display_name}</span>
             {formattedSize && (
               <span className="text-text-muted shrink-0">{formattedSize}</span>
+            )}
+            {note && (
+              <span className={`shrink-0 ${note.warn ? 'text-attention-text' : 'text-text-muted'}`}>· {note.text}</span>
             )}
           </button>
         );

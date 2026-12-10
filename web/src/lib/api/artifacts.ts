@@ -12,6 +12,7 @@ import {
 } from './client';
 import { isStaleTarget } from '../native/target';
 import { MAX_UPLOAD_FILE_BYTES, prepareMultipartUpload } from './multipart';
+import type { ArtifactLifecycle } from './types';
 
 /**
  * The agent identity attributed to browser-driven artifact writes (upload +
@@ -26,6 +27,7 @@ export interface ArtifactInfo {
   size_bytes: number;
   modified_at: string;
 }
+
 
 export interface UploadArtifactArgs {
   file: File;
@@ -44,7 +46,7 @@ export interface UploadArtifactArgs {
 }
 
 export interface ListArtifactsResponse {
-  artifacts: ArtifactInfo[];
+  artifacts: ArtifactLifecycle[];
 }
 
 /** Read a fenced download body; a read finishing after a switch is stale. */
@@ -145,8 +147,9 @@ export async function uploadArtifact(
   return body as ArtifactInfo;
 }
 
-async function listWithToken(slug: string, token: string, pinned: string): Promise<Fenced> {
-  return schemeFetch(`${API_PREFIX}/orgs/${slug}/artifacts`, {
+async function listWithToken(slug: string, token: string, pinned: string, prefix?: string): Promise<Fenced> {
+  const query = prefix ? `?${new URLSearchParams({ prefix }).toString()}` : '';
+  return schemeFetch(`${API_PREFIX}/orgs/${slug}/artifacts${query}`, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${token}`,
@@ -156,14 +159,19 @@ async function listWithToken(slug: string, token: string, pinned: string): Promi
   }, pinned);
 }
 
-export async function listArtifacts(slug: string): Promise<ListArtifactsResponse> {
+/**
+ * GET /api/v1/orgs/{slug}/artifacts[?prefix=]. A read: it never renews. (The
+ * server may persist a post-activation legacy discovery deadline once; that is
+ * its documented discovery, not a renewal.)
+ */
+export async function listArtifacts(slug: string, prefix?: string): Promise<ListArtifactsResponse> {
   const pinned = await pinTarget(true);
   let token = await pinnedToken(true);
-  let fenced = await listWithToken(slug, token, pinned);
+  let fenced = await listWithToken(slug, token, pinned, prefix);
   if (fenced.res.status === 401) {
     clearToken();
     token = await pinnedToken(true);
-    fenced = await listWithToken(slug, token, fenced.captured);
+    fenced = await listWithToken(slug, token, fenced.captured, prefix);
   }
 
   let body: unknown = null;
@@ -177,6 +185,98 @@ export async function listArtifacts(slug: string): Promise<ListArtifactsResponse
   }
   if (!fenced.res.ok) throw parseArtifactError(fenced.res.status, body);
   return body as ListArtifactsResponse;
+}
+
+/**
+ * The lifecycle entry for exactly `name`, or `null` when the list has none.
+ * Uses the list route's prefix filter and keeps only the exact name (a prefix
+ * also matches longer sibling names). Read-only: never renews.
+ */
+export async function getArtifactLifecycle(slug: string, name: string): Promise<ArtifactLifecycle | null> {
+  const { artifacts } = await listArtifacts(slug, name);
+  return artifacts.find((entry) => entry.name === name) ?? null;
+}
+
+/** Body of POST …/artifacts/{name}/renew and …/restore (`ArtifactGrantBody`). */
+export interface ArtifactGrantArgs {
+  continuingUse: string;
+  /** UTC ISO instant inside the server's bounded grant for `retention`. */
+  expiresAt: string;
+  retention: 'default' | 'reference';
+  /** Required (nonblank) for `reference`. */
+  reason?: string;
+}
+
+async function grantWithToken(
+  slug: string,
+  name: string,
+  action: 'renew' | 'restore',
+  args: ArtifactGrantArgs,
+  token: string,
+  pinned: string,
+): Promise<Fenced> {
+  const body: Record<string, string> = {
+    agent: ARTIFACT_WRITE_AGENT,
+    continuing_use: args.continuingUse,
+    expires_at: args.expiresAt,
+    retention: args.retention,
+  };
+  if (args.reason !== undefined) body.reason = args.reason;
+  return schemeFetch(`${API_PREFIX}/orgs/${slug}/artifacts/${encodeURIComponent(name)}/${action}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
+    credentials: 'same-origin',
+  }, pinned);
+}
+
+async function grantArtifact(
+  slug: string,
+  name: string,
+  action: 'renew' | 'restore',
+  args: ArtifactGrantArgs,
+): Promise<ArtifactLifecycle> {
+  const pinned = await pinTarget(false);
+  let token = await pinnedToken(false);
+  let fenced = await grantWithToken(slug, name, action, args, token, pinned);
+  if (fenced.res.status === 401) {
+    clearToken();
+    token = await pinnedToken(false);
+    fenced = await grantWithToken(slug, name, action, args, token, fenced.captured);
+  }
+  let body: unknown = null;
+  const text = await fencedText(fenced, false);
+  if (text) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  }
+  if (!fenced.res.ok) throw parseArtifactError(fenced.res.status, body);
+  return body as ArtifactLifecycle;
+}
+
+/**
+ * Explicit renewal: POST /api/v1/orgs/{slug}/artifacts/{name}/renew, attributed
+ * to {@link ARTIFACT_WRITE_AGENT}. Only a deliberate user action calls this;
+ * viewing, listing or downloading never does.
+ */
+export function renewArtifact(slug: string, name: string, args: ArtifactGrantArgs): Promise<ArtifactLifecycle> {
+  return grantArtifact(slug, name, 'renew', args);
+}
+
+/**
+ * Explicit restore of a recoverable (expired, not yet deleted) file with a new
+ * bounded grant: POST /api/v1/orgs/{slug}/artifacts/{name}/restore. The server
+ * refuses renew for a recoverable file; restore is its renewal path.
+ */
+export function restoreArtifact(slug: string, name: string, args: ArtifactGrantArgs): Promise<ArtifactLifecycle> {
+  return grantArtifact(slug, name, 'restore', args);
 }
 
 export function artifactDownloadPath(slug: string, artifactName: string): string {

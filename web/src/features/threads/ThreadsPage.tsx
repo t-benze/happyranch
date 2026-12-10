@@ -68,6 +68,8 @@ import { InviteDialog } from './InviteDialog';
 import { GuestInviteDialog } from './GuestInviteDialog';
 import { GuestSeats } from './GuestSeats';
 import { AttachmentViewer } from './AttachmentViewer';
+import { lifecycleNote } from './SharedArtifactLifecycle';
+import { useSharedArtifactLifecycles } from './useSharedArtifactLifecycle';
 import {
   custodyBlocksSendNow,
   ThreadUploadQueue,
@@ -1407,6 +1409,19 @@ function DetailColumn({
   // Real produced artifacts aggregated from the transcript (THREADDET-02).
   // Computed before the early returns so the hook order stays stable.
   const artifacts = useMemo(() => collectThreadArtifacts(messages), [messages]);
+  // THR-417: Shared Artifacts (artifact_name, no thread_attachment_id) show
+  // their expiry/lifecycle on chips and the rail list. Read-only list-route
+  // reads; never a renewal. Task-scoped thread attachments are unchanged.
+  const sharedNames = useMemo(
+    () => artifacts.filter((a) => !a.thread_attachment_id && a.artifact_name).map((a) => a.artifact_name),
+    [artifacts],
+  );
+  const lifecycles = useSharedArtifactLifecycles(slug ?? '', sharedNames);
+  const attachmentNote = (a: ThreadAttachment) => {
+    if (a.thread_attachment_id) return null;
+    const entry = lifecycles.get(a.artifact_name);
+    return entry ? lifecycleNote(t, locale, entry) : null;
+  };
   // THR-413: the attachment shown in the in-page viewer (message chips and the
   // rail Attachments list open the same viewer); null = closed. The selection
   // is bound to the org, thread and native target generation it was opened
@@ -1634,6 +1649,7 @@ function DetailColumn({
               replyDelivery={replyDelivery}
               guests={guests}
               onOpenAttachment={openViewer}
+              attachmentNote={attachmentNote}
             />
           </div>
           {/* THR-376 .composer: border-top wrapper, padding 12/28/16 (14px sides
@@ -1866,7 +1882,9 @@ function DetailColumn({
             <div>
               <h3 className={RAIL_LABEL}>{t('threads.page.rail.artifacts')}</h3>
               <ul>
-                {artifacts.map((a) => (
+                {artifacts.map((a) => {
+                  const note = attachmentNote(a);
+                  return (
                   <li key={a.thread_attachment_id ?? a.artifact_name}>
                     {slug && threadId ? (
                       <button
@@ -1883,8 +1901,12 @@ function DetailColumn({
                         {a.display_name}
                       </span>
                     )}
+                    {note && (
+                      <p className={`text-caption pb-1 ${note.warn ? 'text-attention-text' : 'text-text-muted'}`}>{note.text}</p>
+                    )}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           )}
@@ -1952,9 +1974,11 @@ interface TranscriptProps {
   guests?: ThreadGuest[];
   /** Open the in-page attachment viewer (THR-413) for a message chip. */
   onOpenAttachment?: (attachment: ThreadAttachment) => void;
+  /** THR-417 Shared Artifact chip note (expiry/lifecycle), localized. */
+  attachmentNote?: (attachment: ThreadAttachment) => { text: string; warn: boolean } | null;
 }
 
-function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment }: TranscriptProps): JSX.Element {
+function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
   const endRef = useRef<HTMLDivElement>(null);
@@ -2099,6 +2123,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
               formatTimestamp={formatTime}
               formatTimestampTitle={formatTitle}
               onAttachmentOpen={slug && threadId ? onOpenAttachment : undefined}
+              attachmentNote={attachmentNote}
             />
           );
           const receipts = m.kind === 'message' && (
