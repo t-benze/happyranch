@@ -248,8 +248,11 @@ not make a missing usage row determine cohort membership.
 
 THR-422 corrects database churn, `GET /tokens`, and executor-aware
 `TokenUsage.total_for_executor` through this same output normalizer and parser
-semantics. Codex/Pi reasoning is counted once; Claude totals stay unchanged and
-OpenCode still adds separate reasoning. Legacy missing counters contribute zero.
+semantics for every row, including historical Claude rows. Claude/Codex/Pi
+reasoning is counted once; OpenCode still adds separate reasoning. Historical
+Claude rows with nonzero reasoning lose the duplicated addend to match Usage v1;
+zero/NULL-reasoning Claude totals are unchanged. Legacy missing counters
+contribute zero.
 Unknown/empty/missing executors retain the old numeric output + reasoning
 subtotal when this normalizer returns `not_reported`; the executor-free
 `TokenUsage.total` uses that fallback. Usage v1 keeps its reported-state behavior.

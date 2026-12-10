@@ -4404,9 +4404,11 @@ Rollup modifiers (presentation-side; require a `--by-*` flag):
 
 **Churn invariant:** `total_tokens = churn_tokens = input + normalized output`.
 Legacy totals reuse Usage v1 parser semantics at read time: Claude, Codex and Pi
-output already includes reasoning; OpenCode adds its separate reasoning. Missing
-counters contribute zero. For unknown, empty or missing executors, the legacy
-integer API preserves `input + output + reasoning` when the normalizer cannot
+output already includes reasoning; OpenCode adds its separate reasoning. This
+applies to historical Claude rows too: nonzero reasoning is counted once, so
+totals drop to match Usage v1; zero/NULL-reasoning Claude totals are unchanged.
+Missing counters contribute zero. For unknown, empty or missing executors, the
+legacy integer API preserves `input + output + reasoning` when the normalizer cannot
 report Output; Usage v1 continues to expose `not_reported` instead.
 `context_tokens = churn_tokens + cache_read + cache_creation`. Raw counters and
 response fields are unchanged; stored rows are never rewritten. `TokenUsage`

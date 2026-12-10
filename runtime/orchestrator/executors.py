@@ -861,8 +861,8 @@ def _parse_codex_usage(stdout: str) -> TokenUsage | None:
     cached = usage.get("cached_input_tokens")
     cache_write = usage.get("cache_write_input_tokens")
     # Fix B (issue #216): Codex input_tokens is inclusive of cached_input_tokens.
-    # Normalize to net-fresh so churn = input+output+reasoning is apples-to-apples
-    # across executors and cache is never double-counted.
+    # Normalize to net-fresh so churn = input + normalized output is comparable
+    # across executors; output normalization counts reasoning once, excluding cache.
     if isinstance(raw_input, int) and isinstance(cached, int):
         net_input: int | None = max(raw_input - cached, 0)
     else:

@@ -443,8 +443,11 @@ The current contract and Codex resume re-verification procedure live in
 `docs/specs/2026-09-30-usage-v1-design.md`.
 
 THR-422 corrects legacy churn/`total_tokens` at read time through the same
-Usage v1 output normalizer and parser semantics: Codex/Pi reasoning is included
-once, Claude totals stay unchanged, and OpenCode still adds separate reasoning.
+Usage v1 output normalizer and each harness's declared reasoning semantics:
+Claude/Codex/Pi reasoning is included once, and OpenCode still adds separate
+reasoning. Historical Claude rows follow the same declaration: nonzero reasoning
+is no longer added twice, lowering their totals to match Usage v1; zero/NULL
+reasoning leaves Claude totals unchanged.
 Missing counters contribute zero. Unknown/empty/missing executors retain the
 old numeric output + reasoning subtotal when normalized Output is not reported.
 `total_tokens` remains identical to `churn_tokens`; `context_tokens` adds both
