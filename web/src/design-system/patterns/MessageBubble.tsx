@@ -122,14 +122,14 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
             key={attachment.thread_attachment_id ?? attachment.artifact_name}
             onClick={() => onAttachmentOpen?.(attachment)}
             aria-haspopup="dialog"
-            className="border-border-subtle bg-surface-raised text-caption hover:bg-surface-hover inline-flex max-w-full items-center gap-2 rounded-md border px-2 py-1 cursor-pointer"
+            className="border-border-subtle bg-surface-raised text-caption hover:bg-surface-hover inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md border px-2 py-1 text-left cursor-pointer"
           >
             <span className="max-w-64 truncate">{attachment.display_name}</span>
             {formattedSize && (
               <span className="text-text-muted shrink-0">{formattedSize}</span>
             )}
             {note && (
-              <span className={`shrink-0 ${note.warn ? 'text-attention-text' : 'text-text-muted'}`}>· {note.text}</span>
+              <span className={`min-w-0 ${note.warn ? 'text-attention-text' : 'text-text-muted'}`}>· {note.text}</span>
             )}
           </button>
         );
