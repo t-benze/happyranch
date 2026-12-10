@@ -610,7 +610,19 @@ def render_job_request(preparation_path: Path, evidence_dir: Path, deadline_seco
             or type(max_runtime_seconds) is not int
             or max_runtime_seconds < deadline_seconds + candidate_timeout_seconds + 60):
         raise ValueError('insufficient_job_observation_budget')
-    remaining = aware_instant(os.environ.get('CLEANUP_SESSION_DEADLINE')) - dt.datetime.now(dt.timezone.utc)
+    deadline_receipt = capture_command([
+        'happyranch', 'session-deadline', bound['ACTING_TASK'], '--org', bound['ORG'],
+        '--agent', bound['AGENT'], '--session-id', bound['SESSION_ID'], '--json',
+    ], workspace)
+    write_json(evidence_dir / 'session-deadline.native.json', deadline_receipt)
+    if deadline_receipt['exit_code'] != 0 or deadline_receipt['error'] is not None:
+        raise ValueError('session_deadline_reader_unavailable')
+    deadline = json.loads(deadline_receipt['stdout'])
+    if (not isinstance(deadline, dict) or deadline.get('task_id') != bound['ACTING_TASK']
+            or deadline.get('session_id') != bound['SESSION_ID'] or deadline.get('agent') != bound['AGENT']
+            or aware_instant(deadline.get('deadline_at')) != aware_instant(os.environ.get('CLEANUP_SESSION_DEADLINE'))):
+        raise ValueError('session_deadline_reader_mismatch')
+    remaining = aware_instant(deadline['deadline_at']) - dt.datetime.now(dt.timezone.utc)
     if remaining <= dt.timedelta(seconds=max_runtime_seconds + 30):
         raise ValueError('insufficient_remaining_session_budget')
     current_owner(bound, workspace)
@@ -622,7 +634,7 @@ def render_job_request(preparation_path: Path, evidence_dir: Path, deadline_seco
                '--evidence-dir', str(evidence_dir), '--max-candidates', '40',
                '--deadline-seconds', str(deadline_seconds), '--candidate-timeout-seconds', str(candidate_timeout_seconds)]
     exports = dict(bound)
-    exports['CLEANUP_SESSION_DEADLINE'] = os.environ['CLEANUP_SESSION_DEADLINE']
+    exports['CLEANUP_SESSION_DEADLINE'] = deadline['deadline_at']
     if 'TMPDIR' in os.environ:
         exports['TMPDIR'] = os.environ['TMPDIR']
     script = 'set -euo pipefail\n' + ''.join(f'export {key}={shlex.quote(value)}\n' for key, value in exports.items()) + shlex.join(command) + '\n'

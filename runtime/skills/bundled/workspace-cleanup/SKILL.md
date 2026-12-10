@@ -484,7 +484,7 @@ PREPARED="$WORKSPACE/output/$ACTING_TASK/prepared"
 mkdir -p "$COLLECTED"
 python3 "$SKILL/scripts/prepare_cleanup.py" evidence-capture \
   --output "$COLLECTED/tasks.native.json" -- \
-  happyranch tasks --org "$ORG" --agent "$AGENT" --limit 1000 --all-pages --json
+  happyranch tasks --org "$ORG" --agent "$AGENT" --limit 1000 --all-pages --cleanup-census --json
 python3 "$SKILL/scripts/prepare_cleanup.py" evidence-capture \
   --output "$COLLECTED/triggers.native.json" -- \
   happyranch audit --org "$ORG" --agent "$AGENT" \
@@ -512,15 +512,42 @@ absence, plus the same complete task/trigger/history receipts. Prepare and repor
 complete empty/known-excluded inventory without rendering a job or fabricating
 host baseline/sequence evidence; incomplete collection reports blocked intent.
 
-There is currently **no supported task/audit/recall reader that supplies the
-absolute owner launch deadline** required by `CLEANUP_SESSION_DEADLINE`.
-The renderer only validates the supplied aware timestamp; it does not discover
-or authenticate that deadline. Unless authentic retained launch evidence already
-supplies that exact deadline for this current task/session, **stop before job
-request rendering/submission** and report `launch deadline evidence unavailable`.
-Never derive it from this example, wall-clock time, a guessed session duration,
-job wall budget or a previous session. Read-only collection and honest no-action
-reporting remain possible; this source gap grants no action authority.
+Read the current ordinary attempt's retained deadline with the supported
+read-only reader. Capture its native receipt before preparation, and refuse on
+any nonzero exit, capture error, malformed response or binding mismatch:
+
+```bash
+python3 "$SKILL/scripts/prepare_cleanup.py" evidence-capture \
+  --output "$COLLECTED/session-deadline.native.json" -- \
+  happyranch session-deadline "$ACTING_TASK" --org "$ORG" --agent "$AGENT" \
+  --session-id "$SESSION_ID" --json
+```
+
+Set and export `CLEANUP_SESSION_DEADLINE` to that successful response's
+`deadline_at`, after checking its task_id, session_id and agent against this
+invocation. The renderer independently repeats this reader, retains
+`session-deadline.native.json` in its evidence directory and requires the same
+instant before checking remaining budget. A read error, missing/ended session,
+wrong task/owner/session/current attempt, absent pre-producer evidence, malformed
+or expired deadline stops before job rendering/submission. Never derive the
+value from settings, a prior attempt, current time or a guessed duration.
+
+`session_communicate_deadline` is per-attempt evidence in the existing audit
+ledger: task/session, unique attempt_id, executor PID, resolved enforced
+`timeout_seconds`, `observed_at` and `deadline_at`. It is stamped before the
+executor's communicate call and its persistence, so the advertised deadline is
+never later than that call's timeout expiry. It does not change recovery
+`deadline_at` semantics. Sessions launched before this producer refuse.
+
+Use `tasks --agent "$AGENT" --all-pages --cleanup-census --json` for both the
+assigned-task inventory and the candidate runner's repeated peer census. The
+opt-in projection returns only task_id, assigned_agent, status, completed_at and
+cleanup_marker (the exact recognized first-line marker, otherwise empty).
+It preserves complete keyset paging and rejects missing/changed cursors,
+duplicate IDs, malformed pages and read errors with nonzero exit. Capture limits
+remain 1 MiB; capped receipts are incomplete and cannot grant eligibility.
+Default task output is unchanged. The marker keeps the existing peer/prior-run
+joins intact; projection alone establishes no eligibility.
 
 ## Preparation and observed handoff (THR-259 seq506)
 
@@ -584,7 +611,7 @@ For a separately allocated marked cleanup, render one supported request with
 --evidence-dir ABS --deadline-seconds 1200 --candidate-timeout-seconds 180
 --max-runtime-seconds 2100`. The evidence directory is new and beneath
 workspace `output/ACTING_TASK`. Set CLEANUP_SESSION_DEADLINE to the explicit aware
-owner deadline established from authentic session/launch evidence; an unavailable
+owner deadline returned by `happyranch session-deadline`; an unavailable
 remaining budget refuses. This helper does not discover or extend a session
 budget, and a caller-supplied label alone is not authoritative launch evidence.
 The wall budget exceeds deadline plus a whole candidate timeout and finite

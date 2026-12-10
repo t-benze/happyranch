@@ -172,3 +172,12 @@ their existing conservative treatment. A clean refusal releases its owner and
 does not veto startup recovery of a later queued conversational reply.
 
 Custom-skill API/CLI text package format, limits, immutable hashing, NULL-manifest portability and reference inspection: [custom-skill packages](../custom-skill-packages.md).
+
+
+Ordinary task communicate-time evidence is retained per attempt in the existing
+audit ledger for all built-in executors and custom adapters. The optional
+`on_deadline` callback is present on every `run` implementation and runs before
+communicate starts the exact supplied timeout. The task producer writes
+`session_communicate_deadline`; non-task producers and completion recovery do
+not receive this ordinary-task callback. This does not change executor launch,
+retry or timeout behavior. See [cleanup inputs](jobs-and-cleanup.md#workspace-cleanup-launch-and-census-inputs-thr-407).

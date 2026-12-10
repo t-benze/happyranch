@@ -3655,6 +3655,10 @@
             "query"
           ],
           [
+            "cleanup_census",
+            "query"
+          ],
+          [
             "limit",
             "query"
           ],
@@ -4483,6 +4487,36 @@
           "403",
           "404",
           "409",
+          "422"
+        ]
+      }
+    },
+    "/api/v1/orgs/{slug}/tasks/{task_id}/session-deadline": {
+      "GET": {
+        "params": [
+          [
+            "agent",
+            "query"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "session_id",
+            "query"
+          ],
+          [
+            "slug",
+            "path"
+          ],
+          [
+            "task_id",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
           "422"
         ]
       }

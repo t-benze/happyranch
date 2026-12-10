@@ -1140,6 +1140,46 @@ class TasksMixin:
         )
 
     @_synchronized
+    def list_cleanup_task_census(
+        self, *, assigned_agent: str, limit: int, before_task_id: str | None = None,
+    ) -> list[dict]:
+        """Only the fields consumed by cleanup; no full brief/notes or tree joins."""
+        if not assigned_agent or not 1 <= limit <= 1000:
+            raise ValueError("cleanup_census_invalid_filter_or_limit")
+        params: list = [assigned_agent]
+        before = ""
+        if before_task_id is not None:
+            cursor = self._conn.execute(
+                "SELECT created_at FROM tasks WHERE id = ? AND assigned_agent = ?",
+                (before_task_id, assigned_agent),
+            ).fetchone()
+            if cursor is None:
+                raise ValueError("cleanup_census_cursor_missing_or_changed")
+            before = " AND (created_at, id) < (?, ?)"
+            params.extend([cursor["created_at"], before_task_id])
+        markers = (
+            "HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)",
+            "HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (daemon-triggered)",
+        )
+        # Four extra UTF-8 bytes distinguish an exact marker from a longer
+        # first line and preserve all splitlines boundaries. BLOB substr keeps
+        # embedded NULs (TEXT substr would silently misclassify marker+NUL).
+        rows = self._conn.execute(
+            "SELECT id AS task_id, assigned_agent, status, completed_at, "
+            f"substr(CAST(brief AS BLOB), 1, {max(map(len, markers)) + 4}) AS marker_prefix "
+            f"FROM tasks WHERE assigned_agent = ?{before} "
+            "ORDER BY created_at DESC, id DESC LIMIT ?", (*params, limit),
+        ).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            lines = (data.pop("marker_prefix") or b"").decode("utf-8", errors="replace").splitlines()
+            first = lines[0] if lines else ""
+            data["cleanup_marker"] = first if first in markers else ""
+            result.append(data)
+        return result
+
+    @_synchronized
     def list_tasks(
         self,
         limit: int = 20,

@@ -1585,6 +1585,13 @@ class Orchestrator:
         return bool(task is not None and profile is not None and profile.kind == "custom"
                     and (task.model_override is not None or task.reasoning_effort_override is not None))
 
+    def _session_deadline_recorder(self, task_id: str, agent: str) -> Callable[[dict], None]:
+        def record(payload: dict) -> None:
+            self._db.insert_audit_log(
+                task_id, agent, "session_communicate_deadline", {**payload, "task_id": task_id},
+            )
+        return record
+
     def _launch_agent_with_scratch(
         self, *, task_id: str, agent_name: str, workspace: Path, provider: str,
         model_name: str | None, reasoning_effort: str | None, executor, session_id: str, full_prompt: str,
@@ -1643,6 +1650,7 @@ class Orchestrator:
                     timeout_seconds=timeout_seconds,
                     on_started=on_started,
                     on_throttle_event=on_throttle_event,
+                    on_deadline=(None if recovery else self._session_deadline_recorder(task_id, agent_name)),
                     model=model_name, reasoning_effort=reasoning_effort,
                     pre_launch_validator=pre_launch_integrity_validator,
                     org_slug=self._slug,
@@ -1892,6 +1900,7 @@ class Orchestrator:
                 timeout_seconds=timeout_seconds,
                 on_started=on_started if not contained else None,
                 on_throttle_event=on_throttle_event,
+                on_deadline=(None if recovery else self._session_deadline_recorder(task_id, agent_name)),
                 model=model_name, reasoning_effort=reasoning_effort,
                 pre_launch_validator=(
                     pre_launch_integrity_validator if not contained else None
