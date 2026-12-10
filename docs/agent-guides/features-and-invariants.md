@@ -3355,7 +3355,7 @@ Ordinary manager handoffs accept optional `model` and `reasoning_effort` on
 pipeline-carrier nested legs. PR1's resolver validates the whole decision
 against each target's current executor before creating children. An invalid
 choice returns the existing authoring feedback result/step, naming the child/leg, reason and
-valid effort options; the owner becomes PENDING and is re-enqueued once.
+valid model shapes/escape hatch or effort options; the owner becomes PENDING and is re-enqueued once.
 Selected rows have source `manager`; unset handoffs use target defaults, never
 the manager's task overrides. Linked retries carry omitted fields and source;
 explicit values replace, explicit null clears independently, and any explicit
@@ -3370,7 +3370,7 @@ Thread self-dispatch accepts `model` / `reasoning_effort` in JSON or matching
 CLI flags. Validate against the dispatcher's current executor before allocation;
 response and selected `task_dispatched` messages carry effective settings and
 source. Include them in the founder confirmation. Invalid choices are refused
-with reason and valid effort options. Revisit carries task selections, explicit
+with reason and valid model shapes/escape hatch or effort options. Revisit carries task selections, explicit
 null clears each field, and linked retries carry their predecessor rather than
 the manager's own selection. See [the full design](../specs/2026-11-13-task-model-reasoning-overrides.md).
 

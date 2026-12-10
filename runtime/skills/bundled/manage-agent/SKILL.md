@@ -163,8 +163,15 @@ or custom profiles whose explicit `command_adapter_id: custom-adapter:<id>`
 resolves to a registered, conformance-passed, founder-approved adapter.
 Built-in effort accepts case-preserving `[A-Za-z][A-Za-z0-9_-]{0,31}`, not static
 list membership; custom values must belong to their approved finite declaration.
-The proposed executor/model/effort pair uses shared token/composition validation,
-not provider/account acceptance. OpenCode explicit effort requires nonempty
+The proposed executor/model/effort pair uses shared model-shape and effort
+token/composition validation, including when effort is unset. Claude accepts
+its aliases/Claude IDs, Codex accepts gpt-/chatgpt-/codex-/o-number IDs,
+OpenCode requires provider/model with optional #variant, and Pi accepts a
+nonempty model-pattern token. Optional daemon `builtin_model_aliases` config
+maps each built-in to additional exact names for gateways or unusual models;
+it does not waive effort composition. See the model-pinning guide below for
+the full shapes and YAML/environment escape hatch. This does not check
+provider/account acceptance. OpenCode explicit effort requires nonempty
 provider/model slash components, no whitespace/control/NUL, at most one `#` and
 a nonempty byte-equal embedded variant. Pi retains its finite recognized suffix
 set. Custom adapters require ordinary input-v2 opt-in; legacy input-v1 model:null

@@ -1972,13 +1972,13 @@ class CreationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_r12_owner_selection_controls_preserved(self):
         await self.create()
-        response = await self.submit({"effort": 4}, owner=None, model="synthetic-model")
+        response = await self.submit({"effort": 4}, owner=None, model="claude-synthetic-model")
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual((response.json()["assigned_agent"], response.json()["team"]), ("keeper", "engineering"))
         task_id = response.json()["task_id"]
         self.manifest(task_id, {"effort": 4})
         task = self.org.db.get_task(task_id)
-        self.assertEqual((task.model_override, task.override_source), ("synthetic-model", "founder"))
+        self.assertEqual((task.model_override, task.override_source), ("claude-synthetic-model", "founder"))
         self.assertTrue(any(a["action"] == "task_created" for a in self.org.db.get_audit_logs(task_id)))
         for fields, code in (({"owner": "missing"}, "unknown_owner"), ({"team": "engineering"}, "owner_team_mismatch"),
                              ({"reasoning_effort": "invalid"}, "invalid_task_selection")):
@@ -3609,7 +3609,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
             for own in ({}, {"effort": 6}):
                 with self.subTest(mode=mode, own=own):
                     owner = self.consume({"action": "delegate", "agent": "worker", "prompt": "Predecessor",
-                        "attributes": {"effort": 4}, "model": "synthetic-model"})
+                        "attributes": {"effort": 4}, "model": "claude-synthetic-model"})
                     predecessor = self.org.db.get_children(owner)[0]
                     self.queue()
                     self.org.db.update_task(predecessor, status=TaskStatus.FAILED,
@@ -3624,7 +3624,7 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
                     self.consume(decision, owner)
                     fresh = self.org.db.get_children(owner)[1:]
                     self.manifest(fresh[0], own)
-                    self.assertEqual(self.org.db.get_task(fresh[0]).model_override, "synthetic-model")
+                    self.assertEqual(self.org.db.get_task(fresh[0]).model_override, "claude-synthetic-model")
                     self.assertEqual(self.org.db.get_task(predecessor).status, TaskStatus.FAILED)
                     self.manifest(predecessor, {"effort": 4})
                     self.queue()

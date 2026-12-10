@@ -37,6 +37,16 @@ its typed refusal preserves those proofs and every business/native/queue row.
 `--draft-review=C34` retains complete-reader before/Finished-zero observations
 and additionally forbids eligible close mutation from selecting org H.
 
+## Focused model shapes (THR-422 PR B)
+
+`uv run --frozen pytest scripts/test_model_shapes.py -v --tb=short` uses the
+existing synthetic ASGI fixture and decision consumer without lifespan or
+provider launches. It checks admission without effort, every built-in model
+shape, exact configured aliases, unset/custom compatibility, whole-decision
+refusal before child allocation, pinned-model saves and stale saved overrides
+before executor construction. It is outside required lint/static checks,
+retired units, general integration and Product E2E.
+
 ## Focused harness switch routes (THR-422 PR A)
 
 `uv run --frozen pytest scripts/test_executor_switch.py -v --tb=short` uses the

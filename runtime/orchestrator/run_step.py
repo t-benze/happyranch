@@ -6523,7 +6523,7 @@ def _validate_handoff_selections(orch: "Orchestrator", decision) -> list[dict]:
                 detail = exc.detail
                 reason = (
                     f"Invalid model/effort on {location} ({handoff.agent}): {exc}. "
-                    f"Valid reasoning_effort options for executor {detail['executor']}: "
+                    f"Valid options for executor {detail['executor']}: "
                     f"{', '.join(detail['valid_options']) or '(none)'}. "
                     "Correct the selection or clear it with null."
                 )

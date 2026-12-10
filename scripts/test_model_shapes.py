@@ -1,0 +1,184 @@
+"""Focused model selection checks in the existing no-launch ASGI venue.
+
+Run: uv run --frozen pytest scripts/test_model_shapes.py -v --tb=short
+No lifespan, provider, retired test suite or live org is used.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import pytest
+
+from runtime import config
+from runtime.daemon.org_state import OrgState
+from runtime.models import TaskRecord, TaskStatus
+from runtime.orchestrator import prompt_loader
+from runtime.orchestrator._paths import OrgPaths
+from runtime.orchestrator.agent_def import render_agent_text
+from runtime.orchestrator.executor_registry import ExecutorProfile, get_registry
+from runtime.orchestrator.orchestrator import completion_report_from_result_row
+from runtime.orchestrator.run_step import _consume_completion_report
+from runtime.orchestrator.task_selection import TaskSelectionError, resolve_task_selection
+from scripts.test_agent_retirement import PREFIX, fixture
+
+
+def pin(org: OrgState, executor: str, *, name: str = "worker", model: str | None = None) -> None:
+    paths = OrgPaths(org.root)
+    agent = prompt_loader.load_agent(paths, name)
+    (paths.agents_dir / f"{name}.md").write_text(render_agent_text(
+        replace(agent, executor=executor, model=model, reasoning_effort=None)))
+
+
+@pytest.mark.parametrize("executor,models,wrong", [
+    ("claude", ["fable", "opus", "sonnet[1m]", "opusplan", "default", "best",
+                "claude-sonnet-4-20250514", "us.anthropic.claude-opus-4-6-v1:0"], "gpt-5"),
+    ("codex", ["gpt-5", "gpt-6.2-sol", "gpt-5.1-codex-mini", "codex-mini-latest", "o3"], "fable"),
+    ("opencode", ["anthropic/claude-sonnet-4-6", "openai/gpt-5#high", "provider/org/model"], "opus"),
+    ("pi", ["sonnet", "gpt-5", "anthropic/claude-sonnet-4-6:high", "provider/model:ordinary",
+            "qwen2.5-coder:7b", "*sonnet*"], "bad model\n"),
+])
+async def test_admission_shapes_without_effort(tmp_path: Path, executor: str, models: list[str], wrong: str) -> None:
+    async with fixture(tmp_path / "scratch") as (org, client):
+        pin(org, executor)
+        for model in [None, *models]:
+            response = await client.post(f"{PREFIX}/tasks", json={
+                "owner": "worker", "brief": "Synthetic shape selection", "model": model})
+            assert response.status_code == 200, (model, response.text)
+            saved = org.db.get_task(response.json()["task_id"])
+            assert (saved.model_override, saved.reasoning_effort_override) == (model, None)
+        before = list(org.db.execute("SELECT * FROM tasks").fetchall())
+        queue = org.orchestrator._queue._queue.qsize()
+        response = await client.post(f"{PREFIX}/tasks", json={
+            "owner": "worker", "brief": "Refuse wrong shape", "model": wrong})
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert set(detail) == {"code", "reason", "executor", "valid_options"}
+        assert detail["code"] == "invalid_task_selection" and detail["executor"] == executor
+        assert "model" in detail["reason"] and "builtin_model_aliases" in detail["reason"]
+        assert any("shape" in value for value in detail["valid_options"])
+        assert list(org.db.execute("SELECT * FROM tasks").fetchall()) == before
+        assert org.orchestrator._queue._queue.qsize() == queue
+
+
+async def test_exact_config_alias_and_composition(tmp_path: Path) -> None:
+    async with fixture(tmp_path / "scratch") as (org, client):
+        pin(org, "codex")
+        payload = {"owner": "worker", "brief": "Configured unusual name", "model": "private-next"}
+        refused = await client.post(f"{PREFIX}/tasks", json=payload)
+        assert refused.status_code == 422, refused.text
+        with patch.dict("os.environ", {"HAPPYRANCH_BUILTIN_MODEL_ALIASES": '{"codex":["private-next"]}'}):
+            settings = config.Settings()
+        with patch.object(config, "settings", settings):
+            accepted = await client.post(f"{PREFIX}/tasks", json=payload)
+            assert accepted.status_code == 200, accepted.text
+            assert org.db.get_task(accepted.json()["task_id"]).model_override == "private-next"
+            for invalid in ("private-next-typo", "PRIVATE-NEXT"):
+                response = await client.post(f"{PREFIX}/tasks", json={**payload, "model": invalid})
+                assert response.status_code == 422, response.text
+            pin(org, "claude")
+            assert (await client.post(f"{PREFIX}/tasks", json=payload)).status_code == 422
+            # Alias acceptance cannot waive the existing effort composition guard.
+            pin(org, "opencode")
+            settings.builtin_model_aliases["opencode"] = ["private-next"]
+            response = await client.post(f"{PREFIX}/tasks", json={**payload, "reasoning_effort": "high"})
+            assert response.status_code == 422 and "provider/model" in response.text
+
+
+@pytest.mark.parametrize("kind,location", [
+    ("delegate", "delegate first leg"), ("then", "delegate first leg then leg 1"),
+    ("fanout", "fanout child 2"), ("nested", "fanout child 2 then leg 1"),
+])
+async def test_whole_decision_refused_before_child_allocation(tmp_path: Path, kind: str, location: str) -> None:
+    async with fixture(tmp_path / "scratch", workers=("worker", "sibling")) as (org, _):
+        pin(org, "codex", name="worker")
+        pin(org, "codex", name="sibling")
+        child = {"agent": "worker", "prompt": "Synthetic first", "model": "gpt-5"}
+        bad = {"agent": "sibling", "prompt": "Synthetic invalid", "model": "opus"}
+        if kind == "delegate":
+            decision = {"action": "delegate", **bad}
+        elif kind == "then":
+            decision = {"action": "delegate", **child, "then": [bad]}
+        else:
+            second = bad if kind == "fanout" else {**child, "then": [bad]}
+            decision = {"action": "fanout", "width_cap_ack": 2, "children": [child, second]}
+        db = org.db
+        owner = "TASK-model-owner"
+        sid = "synthetic-model-owner-session"
+        db.insert_task(TaskRecord(id=owner, assigned_agent="manager", team="retiring", brief="Synthetic decision",
+            task_type="task", status=TaskStatus.IN_PROGRESS, current_session_id=sid, orchestration_step_count=1))
+        db._task_pause_store.ensure_uncommitted(owner)
+        db._conn.commit()
+        db.insert_task_result(owner, "manager", sid, "Synthetic decision", 90, decision_json=json.dumps(decision))
+        row = db.get_latest_task_result(owner, "manager", sid)
+        before = [tuple(r) for r in db.execute("SELECT * FROM tasks").fetchall()]
+        statements = []
+        db._conn.set_trace_callback(statements.append)
+        try:
+            _consume_completion_report(org.orchestrator, owner, completion_report_from_result_row(owner, row),
+                result_row_id=row["id"], reclaim_terminal_worktree=False)
+        finally:
+            db._conn.set_trace_callback(None)
+        assert db.get_children(owner) == [], "invalid model must refuse the entire decision"
+        assert not any(s.lstrip().upper().startswith("INSERT INTO TASKS ") for s in statements)
+        assert db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == len(before)
+        current = db.get_task(owner)
+        assert (current.status, current.active_chain, current.active_fanout) == (TaskStatus.PENDING, None, None)
+        feedback = db.execute("SELECT output_summary FROM task_results WHERE task_id=? AND confidence_score=0", (owner,)).fetchall()
+        assert len(feedback) == 1
+        for part in (location, "codex", "shape", "builtin_model_aliases", "Valid options"):
+            assert part in feedback[0]["output_summary"]
+        assert org.orchestrator._queue._queue.get_nowait()[1] == owner
+        assert org.orchestrator._queue._queue.empty()
+        assert not [a for a in db.get_audit_logs(owner) if a["action"] in {"fanout_spawned", "chain_auto_advance"}]
+
+
+async def test_saved_override_refused_after_harness_change(tmp_path: Path) -> None:
+    async with fixture(tmp_path / "scratch") as (org, client):
+        created = await client.post(f"{PREFIX}/tasks", json={
+            "owner": "worker", "brief": "Saved before switch", "model": "opus"})
+        assert created.status_code == 200, created.text
+        task_id = created.json()["task_id"]
+        pin(org, "codex")
+        build = Mock(side_effect=AssertionError("stale model reached executor construction"))
+        with patch.object(org.orchestrator, "_build_executor", build):
+            result, report = org.orchestrator._run_agent_impl(
+                task_id, "worker", "Synthetic launch recheck", runtime_session_id="synthetic-launch")
+        build.assert_not_called()
+        assert not result.success and result.failure_category == "pre_launch" and report is None
+        assert result.error.startswith("saved model no longer valid for this agent:")
+        assert "codex" in result.error and "builtin_model_aliases" in result.error
+        assert (org.db.get_task(task_id).model_override, org.db.get_task(task_id).reasoning_effort_override) == ("opus", None)
+
+
+async def test_pinned_model_save_uses_existing_validator(tmp_path: Path) -> None:
+    async with fixture(tmp_path / "scratch") as (org, client):
+        pin(org, "codex")
+        definition = org.root / "org/agents/worker.md"
+        before = definition.read_bytes()
+        response = await client.put(f"{PREFIX}/agents/worker/model", json={"model": "opus"})
+        assert response.status_code == 422, response.text
+        assert response.json()["detail"]["code"] == "invalid_reasoning_effort"
+        assert "builtin_model_aliases" in response.text and definition.read_bytes() == before
+        response = await client.put(f"{PREFIX}/agents/worker/model", json={"model": "gpt-5"})
+        assert response.status_code == 200, response.text
+        assert prompt_loader.load_agent(OrgPaths(org.root), "worker").model == "gpt-5"
+
+
+async def test_custom_profile_keeps_its_model_contract(tmp_path: Path) -> None:
+    from runtime.orchestrator.adapter_store import AdapterEntry
+
+    async with fixture(tmp_path / "scratch") as (org, _):
+        pin(org, "codex")
+        agent = prompt_loader.load_agent(OrgPaths(org.root), "worker")
+        with pytest.raises(TaskSelectionError, match="model"):
+            resolve_task_selection(agent, "arbitrary-private", None)
+        entry = Mock(spec=AdapterEntry, input_options={"version": 2, "model_arg_template": ["--model", "{model}"]})
+        custom = ExecutorProfile(name="synthetic-custom", kind="custom", workspace_adapter_id="pi", adapter_id="pi",
+                                 command_adapter_id="custom-adapter:synthetic")
+        with patch.dict(get_registry()._profiles, {custom.name: custom}), patch(
+            "runtime.orchestrator.adapter_store.get_adapter", return_value=entry,
+        ):
+            assert resolve_task_selection(replace(agent, executor=custom.name), "arbitrary-private", None) == ("arbitrary-private", None)
