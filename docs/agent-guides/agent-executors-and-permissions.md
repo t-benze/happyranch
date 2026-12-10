@@ -383,10 +383,12 @@ changed their roster membership and demoted the former manager. Canonical names,
 providers, workspaces, runtime/provider memory, Git registrations and history
 remained in place.
 
-An attached pending bootstrap manager has no executable active definition
-or current manager-policy eligibility; approval/init use the existing lifecycle.
-The hosted Codex smoke stages that exact pending definition before attachment,
-then retains real authenticated approval and the genuine callback/launch witness.
+An attached legacy pending bootstrap manager has no executable active definition
+or current manager-policy eligibility; use the
+[offline promotion procedure](../operations/legacy-agent-promotion.md).
+The historical hosted Codex smoke staged that pending definition before attachment,
+then used authenticated approval and the genuine callback/launch witness. That
+retired approval path is not a current creation procedure.
 Founder is not an executor. Ordinary workers keep self-only delegation
 and acquire no manager/admin/policy/template powers. Existing supported
 materializers refresh declared generated instructions/skill links; their
@@ -549,8 +551,8 @@ approved/current custom-adapter eligibility check. The lock order is profile
 lease before org publication lease before existing writer locks; the shared
 `executor_profiles.yaml` mutation lock is the innermost leaf and covers only
 read/merge/atomic-replace. Multiple agents using one profile remain distinct
-consumer rows; removing one cannot erase another. Pending enrollment and rejection
-create no active requirement. Each lifecycle canonical segment acquires source
+consumer rows; removing one cannot erase another. Retained legacy pending records
+have no active requirement. Each lifecycle canonical segment acquires source
 and target profile leases before the org publisher gate, maintains the exact
 consumer relation, and restores the prior profile mirrors on pre-commit failure.
 These leases release before publication discovery and awaited workspace work.
@@ -612,7 +614,7 @@ Prompt-only founder saves reuse the registered profile's text renderer: Claude's
 
 Both adapter registration entry points (`register_adapter` and
 `submit_adapter`), approval/bind/removal, executor-profile removal,
-direct-connect projection/retry, active Founder creation and approval, manager
+direct-connect projection/retry, active Founder creation and manager enrollment, manager
 revision-CAS executor update, dedicated executor update, explicit termination,
 whole-definition repo/model writes, paired profile reads, and daemon startup participate at their existing mutation/read
 boundaries. Conformance probes finish before profile leases. A direct-connect
@@ -1509,7 +1511,7 @@ session ID, actual spawn purpose, executor, and nullable model; and
 `dream_started` records executor/model. A missing configured model remains
 NULL, never `"default"`, and legacy rows are not backfilled.
 
-Enrolling a worker with a non-default executor: set `"executor": "<profile-name>"` in the `happyranch manage-agent --from-file` payload where the profile name is a registered executor profile (built-in: `codex`, `opencode`, `pi`, or a custom profile registered in the machine-global runtime store). Founder approval bootstraps the right workspace surface. See `runtime/skills/bundled/manage-agent/SKILL.md`.
+Enrolling a worker with a non-default executor: set `"executor": "<profile-name>"` in the `happyranch manage-agent --from-file` payload where the profile name is a registered executor profile (built-in: `codex`, `opencode`, `pi`, or a custom profile registered in the machine-global runtime store). Active enrollment bootstraps the selected executor's workspace surface. See `runtime/skills/bundled/manage-agent/SKILL.md`.
 
 **THR-095:** Repos are configured in the **org/agents/<name>.md frontmatter**
 (``AgentDef.repos``) — the single authoritative store. The workspace

@@ -322,7 +322,7 @@ explicit later retry.
 
 `remove-participant` accepts the permanent ID or current ASCII name of an active
 or terminated participant in an open thread and prints the JSON response.
-Pending agents are ineligible; unknown addresses refuse locally with
+Legacy pending agents are ineligible; unknown addresses refuse locally with
 `unknown_identity` and exit 1. Former names do not forward, and daemon errors
 also exit nonzero.
 

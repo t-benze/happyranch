@@ -276,7 +276,7 @@ ambient credentials. Both paths preserve the AgentDef/workspace in `_terminated`
 and retain memory/history, with the same future-work cleanup and rollback.
 
 Founder may also retire a quiescent manager together with its empty team.
-All workers, including pending enrollments, must be resolved first
+All workers, including retained legacy pending records, must be resolved first
 (`team_not_empty`). A display/task routing team cannot retire
 (`default_team_retire_forbidden`, `task_default_team_retire_forbidden`), nor a
 team with pending/in-progress/escalated tasks (`team_has_open_tasks`).

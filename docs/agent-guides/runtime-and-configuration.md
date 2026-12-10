@@ -1669,11 +1669,12 @@ The offline roster utility was retired; moving agents between teams is no longer
 task pointers retain Engineering routing. Proven fresh org creation writes an
 empty Founder-managed Default and explicitly sets both pointers to Default.
 Attachment validates duplicate memberships and both registry→definition and
-definition→registry team/role agreement; pending enrollment keeps its supported
-semantics. Exactly matching pending bootstrap managers may attach, while missing,
-wrong-team/role and duplicate active/pending identities refuse. Pending managers
-remain non-executable and cannot make workflow authority ready; ordinary approval
-must promote them and publish the coherent active roster. Startup performs no roster move. Tagged managers have exactly kind
+definition→registry team/role agreement, including retained legacy pending records.
+Exactly matching legacy pending bootstrap managers may attach, while missing,
+wrong-team/role and duplicate active/pending identities refuse. Legacy pending managers
+remain non-executable and cannot make workflow authority ready; use
+[offline promotion](../operations/legacy-agent-promotion.md) before ordinary startup
+publishes the coherent active roster. Startup performs no roster move. Tagged managers have exactly kind
 and principal; human principal is founder and has no executable-agent name.
 New workflow authority snapshots use schema2 typed principals and pointers.
 Historical schema1 snapshots/bindings retain their original bytes and digests;
@@ -2178,10 +2179,10 @@ record keyed by the profile name. No ``shutil.which`` or PATH discovery is
 used for any profile. See
 [agent-executors-and-permissions.md](./agent-executors-and-permissions.md).
 
-Supported active roster creation, approval, revision-CAS executor updates,
+Supported active roster creation by Founder or manager, revision-CAS executor updates,
 dedicated executor updates and termination maintain exact per-agent profile
-requirements inside their canonical fence; pending enrollments do not bind.
-Prompt/model/repo updates preserve the current profile while composing only their intended delta inside the process writer gate. Init and active create/approval retain that gate through final current capture and bootstrap; executor switching retains a single gate through materialization, synchronous bootstrap, final mutation and compensation. Request cancellation and SSE disconnect drain started workers while retaining the gate; admitted request writes finish terminal reconciliation before propagating cancellation, including repeated cancellation. The short teams/canonical sections end before awaited host work.
+requirements inside their canonical fence; retained legacy pending records do not bind.
+Prompt/model/repo updates preserve the current profile while composing only their intended delta inside the process writer gate. Init and active creation retain that gate through final current capture and bootstrap; executor switching retains a single gate through materialization, synchronous bootstrap, final mutation and compensation. Request cancellation and SSE disconnect drain started workers while retaining the gate; admitted request writes finish terminal reconciliation before propagating cancellation, including repeated cancellation. The short teams/canonical sections end before awaited host work.
 Their profile leases release before ordinary publication capture and awaited
 bootstrap, including compensation exits. At daemon state construction, U2B rebuilds exact per-agent custom-profile
 dependencies for every loaded org and reconciles any interrupted coordinated
@@ -3538,8 +3539,9 @@ The disposable default roster exists before startup/registration so the real
 lifecycle initializes eligible manager selectors. Example-based two-org creation
 likewise supplies its declared roster, including `code_reviewer`, before POST.
 Reviewer-behavior fixtures explicitly configure their active reviewer; roster
-membership alone does not select one. The Codex bootstrap case uses
-the supported pending-manager approval path. Explicit task plans write bound JSON
+membership alone does not select one. The historical Codex bootstrap case uses
+the retired pending-manager approval path; it is not a current creation procedure.
+Explicit task plans write bound JSON
 payloads and invoke the tested-source CLI on one line with an absolute `--from-file`.
 Registered shell stubs restore their own temporary bin directory before identity
 admission, so uv or daemon PATH normalization cannot shadow that callback.

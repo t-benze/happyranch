@@ -429,7 +429,7 @@ read-only and remains fenced, while concurrent supersession is refused by the
 same binding checks. Selector initialization during whole-runtime state loading
 (covering daemon startup and runtime register/switch before state publication),
 before dynamic org attachment, founder creation
-of a new-team manager, pending bootstrap-manager approval, and the legacy
+of a new-team manager, and the legacy
 policy GET/release compatibility handlers uses the same coordinated canonical
 change. Repeated startup/dynamic checks and existing-team worker creation do
 not advance the generation or selector history beyond their own authority
@@ -466,9 +466,9 @@ critical section; the store-lock holder never acquires another lease, writer
 lock, or SQLite transaction. Publication paths never acquire a profile or
 store lease, and no profile/publication lease or SQLite transaction spans
 filesystem scanning, network, host launch, or callbacks. Active Founder creation,
-Founder approval, manager revision-CAS executor update, dedicated executor
+manager enrollment, manager revision-CAS executor update, dedicated executor
 update, and explicit termination maintain distinct per-agent dependency rows
-inside the canonical fence. Pending enrollment/rejection has no active profile
+inside the canonical fence. Retained legacy pending records have no active profile
 membership. Whole-definition repo/model writers also preserve this relation.
 Lifecycle profile leases cover only synchronous canonical mutation and its
 compensation, and release before publication capture or awaited bootstrap.

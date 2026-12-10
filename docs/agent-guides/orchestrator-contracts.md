@@ -1710,9 +1710,10 @@ and final-action ordering remain unchanged.
 
 The offline roster utility was retired; moving agents between teams is no longer supported.
 
-Attachment and executable authority are distinct. An exactly registered pending
+Attachment and executable authority are distinct. An exactly registered legacy pending
 bootstrap manager can attach without a current manager grant; owner admission and
-workflow capture still require its ordinary supported promotion to ACTIVE. Active/
+workflow capture still require [offline promotion](../operations/legacy-agent-promotion.md)
+and ordinary startup publication of the active roster. Active/
 pending duplicate identities or mismatched pending manager role/team refuse.
 
 Founder-managed teams use a human principal without an executable manager.
@@ -2511,7 +2512,7 @@ remain unchanged. See the current THR296 spec's separate online contract.
   No new profile lease is acquired under the adapter writer lock.
   Every supported active consumer creation, promotion, executor
   update and termination maintains its distinct requirement inside the same
-  canonical fence; pending-only enrollment/rejection has no active membership.
+  canonical fence; retained legacy pending records have no active membership.
   Dependency publication checks the actual captured active roster, so missing
   rows cannot prove zero requirements. Canonical discovery is outside all
   profile/publication leases and transactions, bracketed by the durable
