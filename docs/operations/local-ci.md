@@ -6712,6 +6712,10 @@ journal copy which must be invalidated and recharged after rollback.
 
 ## Startup history accounting (#2027 part 1)
 
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=history_reads`
+uses the same generator for 25 finished runs, checks default and startup complete
+reads, and checks that compatibility writer/cancellation accounting stays cumulative.
+
 Use the existing private schema-shell selector:
 
 ```bash

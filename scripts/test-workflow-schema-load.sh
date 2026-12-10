@@ -16809,7 +16809,7 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     class StatusReader(sqlite3.Connection):
                         def close(self):
                             assert self.total_changes == 0, 'P01 status connection wrote'
-                            assert self.execute('PRAGMA query_only').fetchone() == (1,)
+                            assert self.execute('PRAGMA query_only').fetchone() == (1,), 'P01 status connection not query_only'
                             super().close()
                     def observe_status_connect(filename, *args, **kwargs):
                         if str(filename).endswith('?mode=ro'):
