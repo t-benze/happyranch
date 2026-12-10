@@ -41,7 +41,8 @@ from runtime.adapters.pi import PiAdapter
 class BuiltinAdapterDescriptor:
     """Immutable declaration of a built-in first-party adapter profile.
 
-    Each field maps to an ``ExecutorProfile`` constructor argument.
+    Profile transport fields map to ``ExecutorProfile`` constructor arguments;
+    ``permission_posture`` supplies operator prose, never permission policy.
     ``adapter_cls`` is the D2 first-party adapter class used for argv
     construction in ``build_executor``.
 
@@ -74,6 +75,7 @@ class BuiltinAdapterDescriptor:
     adapter_cls: type
     reasoning_effort_values: tuple[str, ...] = ()
     effort_arg: tuple[str, ...] | None = None
+    permission_posture: str = "Permission posture unknown; wrapper-owned."
 
     @property
     def workspace_adapter_id(self) -> str:
@@ -105,6 +107,10 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=ClaudeAdapter,
         reasoning_effort_values=('low', 'medium', 'high', 'xhigh', 'max'),
         effort_arg=('--effort', '{effort}'),
+        permission_posture=(
+            "Claude uses permission-mode auto with an allow list generated "
+            "from the agent's allow_rules."
+        ),
     ),
     BuiltinAdapterDescriptor(
         name="codex",
@@ -115,6 +121,9 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=CodexAdapter,
         reasoning_effort_values=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'),
         effort_arg=('-c', 'model_reasoning_effort="{effort}"'),
+        permission_posture=(
+            "Codex uses an OS sandbox (workspace-write, network on); allow_rules ignored."
+        ),
     ),
     BuiltinAdapterDescriptor(
         name="opencode",
@@ -125,6 +134,10 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=OpencodeAdapter,
         reasoning_effort_values=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
         effort_arg=None,
+        permission_posture=(
+            "OpenCode is deny-by-default; only the generated allow list is permitted "
+            "({allow_count} command prefixes, including baseline happyranch)."
+        ),
     ),
     BuiltinAdapterDescriptor(
         name="pi",
@@ -135,6 +148,9 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=PiAdapter,
         reasoning_effort_values=('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
         effort_arg=('--thinking', '{effort}'),
+        permission_posture=(
+            "Pi has no HappyRanch-managed command gate; allow_rules ignored."
+        ),
     ),
 )
 
@@ -182,6 +198,14 @@ def get_first_party_adapter(name: str) -> type | None:
     return _FIRST_PARTY_ADAPTER_CATALOG.get(name.lower())
 
 
+def describe_permission_posture(name: str, *, allow_count: int) -> str:
+    """Describe built-ins only; a custom wrapper owns its command policy."""
+    descriptor = next((d for d in _BUILTIN_CATALOG if d.name == name.lower()), None)
+    if descriptor is None:
+        return "Permission posture unknown; wrapper-owned."
+    return descriptor.permission_posture.format(allow_count=allow_count)
+
+
 # Re-export for convenience — tests and type-checkers reference the concrete
 # adapter classes through the runtime.adapters package.
 __all__ = [
@@ -192,6 +216,7 @@ __all__ = [
     "PiAdapter",
     "get_builtin_catalog",
     "get_first_party_adapter",
+    "describe_permission_posture",
 ]
 
 

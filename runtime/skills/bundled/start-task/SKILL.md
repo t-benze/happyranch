@@ -938,7 +938,8 @@ change goes through the founder-approved central `manage-agent` workflow
 invoked by a **team manager** (never the affected worker editing itself); a
 worker, or a manager changing its own rules, escalates to the founder. The
 executor-specific effects — Claude applies a new `allow_rules` entry on the next
-session, opencode stays inert until a bootstrap-forcing refresh, and Codex/Pi
+session, opencode regenerates its existing workspace config when the accepted
+update changes the rules, and Codex/Pi
 are not covered by that rail — are documented in the **manage-agent** skill and
 `docs/agent-guides/agent-executors-and-permissions.md`.
 

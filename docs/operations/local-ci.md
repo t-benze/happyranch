@@ -37,6 +37,17 @@ its typed refusal preserves those proofs and every business/native/queue row.
 `--draft-review=C34` retains complete-reader before/Finished-zero observations
 and additionally forbids eligible close mutation from selecting org H.
 
+## Focused harness switch routes (THR-422 PR A)
+
+`uv run --frozen pytest scripts/test_executor_switch.py -v --tb=short` uses the
+existing synthetic ASGI fixture without server lifespan or provider launches.
+It checks persisted thread resume state and invalidation-audit rollback,
+target permission notices through route and CLI, and rule-only OpenCode config
+regeneration (including removal and the two Claude allow-rule projections).
+Canonical skill materialization is isolated; permission writers and database
+reset/transactions run normally. This focused command is outside required
+lint/static checks, retired units, general integration and Product E2E.
+
 ## PR3 logical audit (TASK-20800, D37 staged)
 
 TASK-20809 adds `--pr3=audit_partition`, `--pr3=audit_partition_notification`, `--pr3=audit_partition_rescan`, `--pr3=audit_partition_sink`, and

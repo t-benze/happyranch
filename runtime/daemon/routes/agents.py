@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, StrictStr, field_validator, model_validator
 from sse_starlette.sse import EventSourceResponse
 
+from runtime.adapters import describe_permission_posture
 from runtime.identities.registry import (
     naming_writer, require_new_id, read_name_metadata, summary_name_metadata,
     prepare_initial_agent_name, create_initial_agent_name,
@@ -65,6 +66,7 @@ from runtime.orchestrator.agent_def import AgentDef, AgentParseError, Executor, 
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
 from runtime.orchestrator.context_builder import ContextBuilder
 from runtime.orchestrator.workspace_adapters import (
+    bash_allow_prefixes_for_agent,
     InstructionPairConflict,
     _workspace_skills_transaction,
     materialize_workspace_skills,
@@ -1003,6 +1005,16 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                     updated.system_prompt,
                     provider=updated.executor,
                 )
+            elif workspace.exists() and updated.allow_rules != existing.allow_rules:
+                # Rule-only changes do not need a full bootstrap. Reuse the
+                # existing writer and canonical prefix source, including []
+                # revocations; session prompt refresh stays permission-free.
+                from runtime.orchestrator.executor_registry import get_registry
+                from runtime.orchestrator.workspace_adapters import OpencodeWorkspaceAdapter
+                profile = get_registry().get_profile(updated.executor)
+                if profile is not None and profile.workspace_adapter_id == "opencode":
+                    adapter = OpencodeWorkspaceAdapter(org.settings, paths, slug=org.slug)
+                    adapter.write_opencode_json(workspace, agent_name=body.name)
             # THR-200: a SUCCESSFUL executor switch invalidates every thread
             # participant session row for this agent — a later switch back to a
             # resume-capable executor must start from a fresh full-prompt launch,
@@ -2888,6 +2900,45 @@ async def set_agent_executor(
                             except OSError:
                                 authority_change.native_disposition.uncertain = True
 
+            # Match manage-agent: reset + invalidation audit are one DB-owned
+            # transaction, and only run after a changed executor was installed.
+            # Teams/DB locks still exclude competing route writers here.
+            if body.executor.lower() != before_org.lower():
+                try:
+                    org.db.reset_thread_sessions_for_agent(
+                        agent_name,
+                        audit_scope_id="founder",
+                        audit_agent="founder",
+                        audit_reason="executor_switch",
+                    )
+                except Exception as exc:
+                    logging.getLogger(__name__).exception(
+                        "Executor switch session invalidation failed for %s", agent_name,
+                    )
+                    with authority_change.canonical_change():
+                        fd, tmp = tempfile.mkstemp(
+                            prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir),
+                        )
+                        try:
+                            with os.fdopen(fd, "wb") as fh:
+                                fh.write(original_bytes)
+                            os.replace(tmp, active_path)
+                        except Exception:
+                            try:
+                                os.unlink(tmp)
+                            except FileNotFoundError:
+                                pass
+                            raise
+                    errors = rollback_journal.restore(workspace) if has_workspace else []
+                    if errors:
+                        authority_change.native_disposition.uncertain = True
+                    message = "Thread session invalidation failed; the previous executor was restored."
+                    if errors:
+                        message += " Bootstrap restore incomplete: " + _bounded_bootstrap_compensation_diagnostics(errors)
+                    raise HTTPException(status_code=400, detail={
+                        "code": "executor_session_invalidation_failed", "message": message,
+                    }) from exc
+
             AuditLogger(org.db).log_agent_managed(
                 scope_id="founder",
                 action="update",
@@ -2903,6 +2954,10 @@ async def set_agent_executor(
                 "stale_files": stale_files,
                 "cleaned": cleaned,
                 "removed": removed,
+                "permission_posture": describe_permission_posture(
+                    body.executor,
+                    allow_count=len(set(bash_allow_prefixes_for_agent(paths, agent_name))),
+                ),
             }
 
         return await _finish_consumer_write(finish_write(existing))
