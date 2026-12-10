@@ -23,6 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, ConfigDict, StrictStr, field_validator, model_validator
 from sse_starlette.sse import EventSourceResponse
 
+from runtime.adapters import describe_permission_posture
 from runtime.identities.registry import (
     naming_writer, require_new_id, read_name_metadata, summary_name_metadata,
     prepare_initial_agent_name, create_initial_agent_name,
@@ -65,6 +66,7 @@ from runtime.orchestrator.agent_def import AgentDef, AgentParseError, Executor, 
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
 from runtime.orchestrator.context_builder import ContextBuilder
 from runtime.orchestrator.workspace_adapters import (
+    bash_allow_prefixes_for_agent,
     InstructionPairConflict,
     _workspace_skills_transaction,
     materialize_workspace_skills,
@@ -1003,6 +1005,39 @@ async def manage_agent(slug: str, body: ManageAgentBody, org: OrgDep) -> dict:
                     updated.system_prompt,
                     provider=updated.executor,
                 )
+            elif workspace.exists() and updated.allow_rules != existing.allow_rules:
+                # Rule-only changes do not need a full bootstrap. Reuse the
+                # existing writer and canonical prefix source, including []
+                # revocations; session prompt refresh stays permission-free.
+                from runtime.orchestrator.executor_registry import get_registry
+                from runtime.orchestrator.workspace_adapters import OpencodeWorkspaceAdapter
+                profile = get_registry().get_profile(updated.executor)
+                if profile is not None and profile.workspace_adapter_id == "opencode":
+                    adapter = OpencodeWorkspaceAdapter(org.settings, paths, slug=org.slug)
+                    try:
+                        adapter.write_opencode_json(workspace, agent_name=body.name, preserve_existing=True)
+                    except Exception as exc:
+                        # A rejected regeneration must be retryable with the same
+                        # rules. Restore only the canonical revision we wrote;
+                        # never overwrite a competing accepted update.
+                        async with org.teams_lock:
+                            if active_path.read_bytes() == updated_bytes:
+                                with authority_change.canonical_change():
+                                    fd, tmp = tempfile.mkstemp(prefix=f".{body.name}.", suffix=".md", dir=str(paths.agents_dir))
+                                    try:
+                                        with os.fdopen(fd, "wb") as fh:
+                                            fh.write(original_bytes)
+                                        os.replace(tmp, active_path)
+                                    except Exception:
+                                        try:
+                                            os.unlink(tmp)
+                                        except FileNotFoundError:
+                                            pass
+                                        raise
+                        raise HTTPException(status_code=400, detail={
+                            "code": "opencode_permission_update_failed",
+                            "message": "OpenCode permission regeneration failed; the existing config was preserved.",
+                        }) from exc
             # THR-200: a SUCCESSFUL executor switch invalidates every thread
             # participant session row for this agent — a later switch back to a
             # resume-capable executor must start from a fresh full-prompt launch,
@@ -1872,6 +1907,7 @@ class _BootstrapCompensationOperation(StrEnum):
     RESTORE_LINK = "Failed to restore link"
     REMOVE_NEW_FILE = "Failed to remove new file"
     RESTORE_FILE = "Failed to restore file"
+    RESTORE_DIRECTORY = "Failed to restore directory"
     REMOVE_NEW_DIRECTORY = "Failed to remove new directory"
 
 
@@ -1935,6 +1971,11 @@ class _BootstrapRollbackJournal:
         mode: int
         uid: int
 
+    @dataclass(frozen=True)
+    class _DirectoryState:
+        mode: int
+        uid: int
+
     __slots__ = ("_files", "_uncapturable", "_dirs", "_links")
 
     def __init__(self) -> None:
@@ -1942,7 +1983,7 @@ class _BootstrapRollbackJournal:
             str, _BootstrapRollbackJournal._RegularFileState | None
         ] = {}
         self._uncapturable: set[str] = set()
-        self._dirs: set[str] = set()
+        self._dirs: dict[str, _BootstrapRollbackJournal._DirectoryState] = {}
         # THR-262 Slice B: exact raw link text for admitted symlink owned
         # paths (the canonical CLAUDE.md -> AGENTS.md link), so restore can
         # recreate the link rather than collapsing it to absent.
@@ -2082,11 +2123,26 @@ class _BootstrapRollbackJournal:
         for dirname in _BOOTSTRAP_OWNED_DIRS:
             d = workspace / dirname
             if d.is_dir() and not d.is_symlink():
-                journal._dirs.add(dirname)
+                st = d.stat()
+                journal._dirs[dirname] = cls._DirectoryState(st.st_mode & 0o7777, st.st_uid)
         return journal
 
     def restore(self, workspace: Path) -> list[_BootstrapCompensationFailure]:
         errors: list[_BootstrapCompensationFailure] = []
+        # Stale-settings cleanup may remove an emptied pre-existing .claude.
+        # Recreate only captured declared directories before restoring files.
+        for rel, original_dir in self._dirs.items():
+            directory = workspace / rel
+            try:
+                if not directory.exists():
+                    directory.mkdir(mode=original_dir.mode)
+                    if original_dir.uid != os.geteuid():
+                        os.chown(directory, original_dir.uid, -1)
+                    os.chmod(directory, original_dir.mode)
+            except OSError as exc:
+                errors.append(_BootstrapCompensationFailure(
+                    _BootstrapCompensationOperation.RESTORE_DIRECTORY, rel, exc,
+                ))
         for rel in sorted(self._uncapturable):
             # Never delete or overwrite a file whose original bytes were
             # never captured; compensation cannot be lossless, so surface
@@ -2833,77 +2889,131 @@ async def set_agent_executor(
             from runtime.orchestrator.agent_def import render_agent_text
             active_path = paths.agents_dir / f"{agent_name}.md"
             original_bytes = active_path.read_bytes()
-            fd, tmp = tempfile.mkstemp(prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir))
+            failure_code = "executor_switch_failed"
             try:
-                with authority_change.canonical_change():
-                    with os.fdopen(fd, "w") as fh:
-                        fh.write(render_agent_text(updated))
-                    os.replace(tmp, active_path)
-            except Exception:
+                fd, tmp = tempfile.mkstemp(prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir))
                 try:
-                    os.unlink(tmp)
-                except FileNotFoundError:
-                    pass
-                raise
+                    with authority_change.canonical_change():
+                        with os.fdopen(fd, "w") as fh:
+                            fh.write(render_agent_text(updated))
+                        os.replace(tmp, active_path)
+                except Exception:
+                    try:
+                        os.unlink(tmp)
+                    except FileNotFoundError:
+                        pass
+                    raise
 
-            after_ws = before_ws
-            stale_files: list[str] = []
-            removed: list[str] = []
-            cleaned = False
-
-            if has_workspace:
-                # THR-095: agent.yaml is no longer the source — skip the
-                # agent.yaml reconcile.  The .md frontmatter is the single
-                # source of truth.
                 after_ws = before_ws
+                stale_files: list[str] = []
+                removed: list[str] = []
+                cleaned = False
 
-                # 4. stale Claude-only files when switching AWAY from a Claude
-                #    adapter. Check the profile's canonical workspace_adapter_id (D6),
-                #    not the name — a custom profile might use the pi adapter but not
-                #    be named "pi".
-                from runtime.orchestrator.executor_registry import get_registry as _gr
-                profile = _gr().get_profile(body.executor)
-                if profile is not None and profile.workspace_adapter_id != "claude":
-                    stale_files = [
-                        name for name in _CLAUDE_ONLY_WORKSPACE_FILES
-                        if (workspace / name).exists()
-                    ]
-                    if stale_files and body.clean:
-                        for name in stale_files:
-                            target = workspace / name
-                            if target.is_dir():
-                                shutil.rmtree(target)
-                            else:
-                                target.unlink()
-                            removed.append(name)
-                        cleaned = True
-                        # THR-262 Slice B: the shared canonical instruction pair and
-                        # ``.claude/skills`` are preserved. Remove ``.claude`` only
-                        # when cleaning genuinely emptied it.
-                        claude_dir = workspace / ".claude"
-                        if claude_dir.is_dir() and not claude_dir.is_symlink():
-                            try:
-                                if not any(claude_dir.iterdir()):
-                                    claude_dir.rmdir()
-                            except OSError:
-                                authority_change.native_disposition.uncertain = True
+                if has_workspace:
+                    # THR-095: agent.yaml is no longer the source — skip the
+                    # agent.yaml reconcile.  The .md frontmatter is the single
+                    # source of truth.
+                    after_ws = before_ws
 
-            AuditLogger(org.db).log_agent_managed(
-                scope_id="founder",
-                action="update",
-                name=agent_name,
-                source="founder",
-                actor="founder",
-            )
+                    # 4. stale Claude-only files when switching AWAY from a Claude
+                    #    adapter. Check the profile's canonical workspace_adapter_id (D6),
+                    #    not the name — a custom profile might use the pi adapter but not
+                    #    be named "pi".
+                    from runtime.orchestrator.executor_registry import get_registry as _gr
+                    profile = _gr().get_profile(body.executor)
+                    if profile is not None and profile.workspace_adapter_id != "claude":
+                        stale_files = [
+                            name for name in _CLAUDE_ONLY_WORKSPACE_FILES
+                            if (workspace / name).exists()
+                        ]
+                        if stale_files and body.clean:
+                            for name in stale_files:
+                                target = workspace / name
+                                if target.is_dir():
+                                    shutil.rmtree(target)
+                                else:
+                                    target.unlink()
+                                removed.append(name)
+                            cleaned = True
+                            # THR-262 Slice B: the shared canonical instruction pair and
+                            # ``.claude/skills`` are preserved. Remove ``.claude`` only
+                            # when cleaning genuinely emptied it.
+                            claude_dir = workspace / ".claude"
+                            if claude_dir.is_dir() and not claude_dir.is_symlink():
+                                try:
+                                    if not any(claude_dir.iterdir()):
+                                        claude_dir.rmdir()
+                                except OSError:
+                                    authority_change.native_disposition.uncertain = True
 
-            return {
-                "agent": agent_name,
-                "before": {"org_executor": before_org, "workspace_executor": before_ws},
-                "after": {"org_executor": body.executor, "workspace_executor": after_ws},
-                "stale_files": stale_files,
-                "cleaned": cleaned,
-                "removed": removed,
-            }
+                # Keep the reset, both audit rows and response preparation in one
+                # transaction. Hold the DB's thread lock with no await so a
+                # threadpool writer cannot commit this route's pending work.
+                with org.db._lock:
+                    org.db.execute("BEGIN IMMEDIATE")
+                    try:
+                        if body.executor.lower() != before_org.lower():
+                            failure_code = "executor_session_invalidation_failed"
+                            rows = org.db._reset_thread_sessions_for_agent_uncommitted(agent_name)
+                            if rows:
+                                org.db.insert_audit_log_uncommitted(
+                                    task_id="founder", agent="founder",
+                                    action="thread_session_invalidated",
+                                    payload={"reason": "executor_switch", "rows": rows, "name": agent_name},
+                                )
+                        failure_code = "executor_switch_failed"
+                        AuditLogger(org.db).log_agent_managed(
+                            scope_id="founder",
+                            action="update",
+                            name=agent_name,
+                            source="founder",
+                            actor="founder",
+                            uncommitted=True,
+                        )
+                        result = {
+                            "agent": agent_name,
+                            "before": {"org_executor": before_org, "workspace_executor": before_ws},
+                            "after": {"org_executor": body.executor, "workspace_executor": after_ws},
+                            "stale_files": stale_files,
+                            "cleaned": cleaned,
+                            "removed": removed,
+                            "permission_posture": describe_permission_posture(
+                                body.executor,
+                                allow_count=len(set(bash_allow_prefixes_for_agent(paths, agent_name))),
+                                permission_mode=org.settings.permission_mode,
+                                codex_sandbox_mode=org.settings.codex_sandbox_mode,
+                            ),
+                        }
+                        org.db.commit()
+                    except BaseException:
+                        org.db.rollback()
+                        raise
+                return result
+            except Exception as exc:
+                logging.getLogger(__name__).exception("Executor switch failed for %s", agent_name)
+                with authority_change.canonical_change():
+                    fd, tmp = tempfile.mkstemp(
+                        prefix=f".{agent_name}.", suffix=".md", dir=str(paths.agents_dir),
+                    )
+                    try:
+                        with os.fdopen(fd, "wb") as fh:
+                            fh.write(original_bytes)
+                        os.replace(tmp, active_path)
+                    except Exception:
+                        try:
+                            os.unlink(tmp)
+                        except FileNotFoundError:
+                            pass
+                        raise
+                errors = rollback_journal.restore(workspace) if has_workspace else []
+                if errors:
+                    authority_change.native_disposition.uncertain = True
+                message = "Executor switch failed; the previous executor was restored."
+                if errors:
+                    message += " Bootstrap restore incomplete: " + _bounded_bootstrap_compensation_diagnostics(errors)
+                raise HTTPException(status_code=400, detail={
+                    "code": failure_code, "message": message,
+                }) from exc
 
         return await _finish_consumer_write(finish_write(existing))
 

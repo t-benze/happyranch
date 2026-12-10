@@ -145,6 +145,7 @@ export const setAgentExecutor = (
   before: { org_executor: string | null; workspace_executor: string | null };
   after: { org_executor: string; workspace_executor: string };
   stale_files: string[];
+  permission_posture?: string;
 }> =>
   request(`/orgs/${slug}/agents/${agentName}/executor`, {
     method: 'PUT',

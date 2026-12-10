@@ -671,6 +671,7 @@ class AuditLogger:
         name: str,
         source: str,
         actor: str,
+        uncommitted: bool = False,
     ) -> None:
         """Record a successful manage-agent call.
 
@@ -678,8 +679,11 @@ class AuditLogger:
         described at line 173): TASK-xxx for task-path calls.
         `source` is 'task' for quick filtering.
         `actor` is the manager_name resolved by the team-manager auth helper.
+        ``uncommitted`` joins a caller-owned transaction, including executor
+        switch invalidation; the caller must commit or roll back the operation.
         """
-        self._db.insert_audit_log(
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        insert(
             task_id=scope_id,
             agent=actor,
             action="agent_managed",

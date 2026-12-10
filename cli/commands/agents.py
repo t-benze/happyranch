@@ -390,6 +390,8 @@ def cmd_set_executor(args: argparse.Namespace) -> None:
 
     print(f"Executor switch for {identities.display(identities.labels(client, slug), result['agent'])}:")
     print(f"  org .md frontmatter:  {before['org_executor']} -> {after['org_executor']}")
+    if result.get("permission_posture"):
+        print(f"  Permissions: {result['permission_posture']}")
     stale = result.get("stale_files") or []
     if stale:
         if result.get("cleaned"):
