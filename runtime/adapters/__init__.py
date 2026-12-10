@@ -108,8 +108,8 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         reasoning_effort_values=('low', 'medium', 'high', 'xhigh', 'max'),
         effort_arg=('--effort', '{effort}'),
         permission_posture=(
-            "Claude uses permission-mode auto with an allow list generated "
-            "from the agent's allow_rules."
+            "Claude uses permission-mode {permission_mode} with an allow list generated "
+            "from the agent's allow_rules; the selected CLI mode determines permission handling."
         ),
     ),
     BuiltinAdapterDescriptor(
@@ -122,7 +122,7 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         reasoning_effort_values=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'),
         effort_arg=('-c', 'model_reasoning_effort="{effort}"'),
         permission_posture=(
-            "Codex uses an OS sandbox (workspace-write, network on); allow_rules ignored."
+            "Codex uses {codex_posture}; allow_rules ignored."
         ),
     ),
     BuiltinAdapterDescriptor(
@@ -198,12 +198,24 @@ def get_first_party_adapter(name: str) -> type | None:
     return _FIRST_PARTY_ADAPTER_CATALOG.get(name.lower())
 
 
-def describe_permission_posture(name: str, *, allow_count: int) -> str:
+def describe_permission_posture(
+    name: str, *, allow_count: int, permission_mode: str, codex_sandbox_mode: str,
+) -> str:
     """Describe built-ins only; a custom wrapper owns its command policy."""
     descriptor = next((d for d in _BUILTIN_CATALOG if d.name == name.lower()), None)
     if descriptor is None:
         return "Permission posture unknown; wrapper-owned."
-    return descriptor.permission_posture.format(allow_count=allow_count)
+    codex_posture = {
+        "workspace-write": "an OS sandbox (workspace-write, workspace writes permitted, network on)",
+        "read-only": (
+            "an OS sandbox (read-only filesystem; network follows CLI read-only policy, "
+            "off by default; the workspace-write network override does not apply)"
+        ),
+        "danger-full-access": "danger-full-access (no CLI sandbox, filesystem unrestricted, network on)",
+    }.get(codex_sandbox_mode, f"sandbox mode {codex_sandbox_mode} (filesystem/network policy is CLI-owned)")
+    return descriptor.permission_posture.format(
+        allow_count=allow_count, permission_mode=permission_mode, codex_posture=codex_posture,
+    )
 
 
 # Re-export for convenience — tests and type-checkers reference the concrete

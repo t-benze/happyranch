@@ -4424,6 +4424,7 @@ class OpencodeWorkspaceAdapter:
 
     def write_opencode_json(
         self, workspace: Path, agent_name: str | None = None,
+        *, preserve_existing: bool = False,
     ) -> None:
         """Write ``opencode.json`` with the agent's bash allow list.
 
@@ -4432,6 +4433,10 @@ class OpencodeWorkspaceAdapter:
         interactive prompt that will never arrive in headless mode. The
         sanctioned channel (``happyranch``) is always allowed; per-agent extras
         come from the same ``allow_rules`` frontmatter Claude reads.
+
+        Rule-only regeneration preserves every other JSON value and atomically
+        replaces the file. Missing files use bootstrap defaults; malformed JSON
+        or an incompatible object shape raises without touching existing bytes.
         """
         prefixes = bash_allow_prefixes_for_agent(self._paths, agent_name)
         permission_bash: dict[str, str] = {"*": "deny"}
@@ -4441,6 +4446,21 @@ class OpencodeWorkspaceAdapter:
             "$schema": "https://opencode.ai/config.json",
             "permission": {"bash": permission_bash},
         }
+        if preserve_existing:
+            target = workspace / "opencode.json"
+            try:
+                config = json.loads(target.read_text())
+            except FileNotFoundError:
+                pass
+            if not isinstance(config, dict):
+                raise ValueError("opencode.json must contain a JSON object")
+            permission = config.setdefault("permission", {})
+            if not isinstance(permission, dict):
+                raise ValueError("opencode.json permission must contain a JSON object")
+            permission["bash"] = permission_bash
+            mode = stat.S_IMODE(target.stat().st_mode) if target.exists() else 0o644
+            _atomic_write_regular(target, (json.dumps(config, indent=2) + "\n").encode("utf-8"), mode)
+            return
         (workspace / "opencode.json").write_text(
             json.dumps(config, indent=2) + "\n"
         )

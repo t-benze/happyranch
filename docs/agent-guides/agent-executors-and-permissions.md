@@ -1513,16 +1513,23 @@ executor or model winner returns `409 executor_switch_conflict`; unrelated
 fresh fields are retained, and a disappeared canonical definition returns 404.
 
 A successful harness change clears the agent's stored thread provider session
-IDs and resume watermarks in the database-owned reset/invalidation-audit
-transaction, just like `manage-agent`. An unchanged harness or a refused switch
-keeps them. If invalidation fails, the route restores the previous definition
-and declared bootstrap files before returning an error. The existing founder
-`agent_managed` audit stays after successful invalidation.
+IDs and resume watermarks exactly once. The reset, invalidation audit and final
+founder `agent_managed` audit share one transaction, in that order. An unchanged
+harness or a refused switch keeps sessions. Errors during canonical persistence,
+stale-settings cleanup, invalidation or the final audit restore the previous
+definition and declared bootstrap files and roll back pending database changes.
+This compensates route errors; it does not provide crash recovery.
 
 The additive `permission_posture` response field describes the target harness,
-and `happyranch set-executor` prints it: Claude uses permission-mode auto with
-the generated `allow_rules` list; Codex uses the OS sandbox (`workspace-write`,
-network on) and ignores `allow_rules`; Pi has no HappyRanch-managed command gate
+and `happyranch set-executor` prints it. Claude reports the effective
+`Settings.permission_mode` (default `auto`) and generated `allow_rules` list;
+the selected CLI mode determines permission handling. Codex reports
+`Settings.codex_sandbox_mode`: `workspace-write` permits workspace writes with
+network on; `read-only` restricts writes and follows the CLI's read-only network
+policy (off by default; HappyRanch's workspace-write network override does not
+apply); `danger-full-access` has no CLI sandbox and permits filesystem/network
+access. Unknown modes report CLI-owned policy. Codex ignores `allow_rules`.
+Pi has no HappyRanch-managed command gate
 and ignores `allow_rules`; OpenCode denies commands by default and permits only
 the generated allow list (the notice includes its distinct prefix count,
 including baseline `happyranch`). Custom profiles report unknown/wrapper-owned
@@ -1587,7 +1594,7 @@ executor:
 | `claude` | `--allowedTools` is rebuilt on every launch by `ClaudeExecutor.run` from `allow_rules_for_agent(..., cli=True)`, so the rule is live on the next session. The `.claude/settings.json` `permissions.allow` list is generated too but is not honoured in headless `-p` mode. |
 | `codex` | The effective surface is the CLI sandbox flag (`CodexExecutor.run`); `allow_rules` is not wired into it. A lasting Codex grant needs a concrete founder escalation to the actual permission-model surface. |
 | `pi` | `PiExecutor` exposes no HappyRanch-managed permission surface; a lasting Pi grant needs a concrete founder escalation, separate from Codex. |
-| `opencode` | The effective surface is the generated `opencode.json` (`OpencodeWorkspaceAdapter.write_opencode_json`). A successful `manage-agent` update that changes `allow_rules` regenerates this file in an existing OpenCode-adapter workspace, including removals and `[]`. No prompt/executor resend or init is needed. Missing workspaces receive current rules at normal bootstrap; session instruction refresh still does not regenerate permissions. |
+| `opencode` | The effective surface is `opencode.json` (`OpencodeWorkspaceAdapter.write_opencode_json`). A successful rule-only `manage-agent` update replaces only the generated `permission.bash` map in an existing OpenCode-adapter workspace, including removals and `[]`, preserving provider, MCP, model and other permission values with an atomic file replacement. A missing file receives bootstrap defaults; invalid JSON or incompatible object shapes are preserved and return `400 opencode_permission_update_failed`. A failed regeneration restores the update's canonical revision if it is still current, so the same rules can be retried. Full bootstrap behavior is unchanged. Missing workspaces receive current rules at normal bootstrap; session instruction refresh still does not regenerate permissions. |
 
 When adding orchestrator capabilities, keep them under the `happyranch` binary so they stay inside the baseline allow rule. Only add a raw-tool prefix when the operation cannot be wrapped in `happyranch`.
 

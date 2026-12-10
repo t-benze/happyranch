@@ -225,16 +225,24 @@ manager's) needs a **founder escalation**.
 | **Claude** | `--allowedTools` is rebuilt from `allow_rules` on every launch, so the new rule is live on the agent's next session. Generated `.claude/settings.json` `permissions.allow` is not honoured in headless `-p` mode. |
 | **Codex** | The effective surface is the CLI sandbox flag; `allow_rules` is not wired into it. A lasting Codex grant needs a concrete founder escalation to the actual permission-model surface. |
 | **Pi** | `PiExecutor` has no HappyRanch-managed permission surface. A lasting Pi grant needs a concrete founder escalation, separate from Codex. |
-| **opencode** | The effective surface is generated `opencode.json`. Changing `allow_rules` through an accepted update regenerates it in an existing OpenCode-adapter workspace, including removals and `[]`; no prompt/executor resend is needed. A missing workspace receives current rules at normal bootstrap. Session instruction refresh does not regenerate permissions. |
+| **opencode** | A rule-only `allow_rules` update atomically replaces only generated `opencode.json` `permission.bash`, including removals and `[]`, preserving provider/MCP/model and other permission values. A missing file receives bootstrap defaults. Invalid JSON or incompatible object shapes are preserved and return `400 opencode_permission_update_failed`; a failed regeneration restores the written canonical revision if still current, allowing a retry. Full bootstrap behavior is unchanged. Missing workspaces receive current rules at bootstrap; session instruction refresh does not regenerate permissions. |
 
 A successful executor change through either manage-agent or the founder's
 `set-executor` route clears stored thread provider sessions and resume watermarks.
 An unchanged or refused switch keeps them. The founder switch response includes
 `permission_posture`, which its CLI prints for the target harness: Claude's
-permission-mode auto and generated list, Codex's OS sandbox (`workspace-write`,
-network on; `allow_rules` ignored), Pi's absence of a HappyRanch-managed command
+effective `Settings.permission_mode` (default `auto`) and generated list, with
+permission handling determined by that CLI mode; Codex's effective
+`Settings.codex_sandbox_mode` (`workspace-write`: workspace writes/network on;
+`read-only`: writes restricted, network follows CLI read-only policy, off by
+default; `danger-full-access`: no CLI sandbox, filesystem/network unrestricted;
+unknown modes: CLI-owned policy; `allow_rules` ignored), Pi's absence of a HappyRanch-managed command
 gate (`allow_rules` ignored), or OpenCode's deny-by-default generated allow list
 with its prefix count. Custom profiles report unknown/wrapper-owned posture.
+The founder route commits reset/invalidation audit/final managed audit together,
+in their existing order. Persistence, cleanup or audit errors restore the previous
+executor and declared bootstrap state and roll back pending sessions/audits;
+this is route-error compensation, not crash recovery.
 
 Request the narrowest prefix plus the skill step that needs it and why a
 thread-authorized one-off job is insufficient. Authorization of one command

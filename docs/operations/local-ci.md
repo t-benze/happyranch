@@ -41,9 +41,10 @@ and additionally forbids eligible close mutation from selecting org H.
 
 `uv run --frozen pytest scripts/test_executor_switch.py -v --tb=short` uses the
 existing synthetic ASGI fixture without server lifespan or provider launches.
-It checks persisted thread resume state and invalidation-audit rollback,
-target permission notices through route and CLI, and rule-only OpenCode config
-regeneration (including removal and the two Claude allow-rule projections).
+It checks persisted thread resume state and rollback after cleanup, invalidation
+audit or final managed-audit failures, effective-settings notices through route
+and CLI, and rule-only OpenCode config regeneration (preserving unrelated JSON,
+missing/invalid files, safe-write failure, removal and both Claude projections).
 Canonical skill materialization is isolated; permission writers and database
 reset/transactions run normally. This focused command is outside required
 lint/static checks, retired units, general integration and Product E2E.
