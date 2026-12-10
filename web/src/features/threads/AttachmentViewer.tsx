@@ -1436,6 +1436,7 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
           <SharedArtifactLifecycle
             slug={slug}
             name={attachment.artifact_name}
+            sourceGone={access === 'expired' || access === 'deleted'}
             onRestored={access !== null ? retry : undefined}
           />
         )}

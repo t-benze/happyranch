@@ -9,9 +9,15 @@
  * - Explains the seven-day recovery window and that viewing/downloading never
  *   renews. Renew/Restore run only from the form's explicit submit.
  * - Remote targets: the remote surface denies renew/restore, so the control is
- *   replaced by "renew on {host}" copy instead of a request that must fail.
+ *   replaced by "renew/restore on {host}" copy instead of a request that must fail.
+ * - A source refusal (`sourceGone`: the file's GET answered 410) is newer than
+ *   the cached list read: GET can itself move an active file to recoverable.
+ *   The notice then re-reads the lifecycle (a read; never a renew/restore) and
+ *   offers no action until a read newer than the refusal arrives, so its copy,
+ *   deadline and action match the server's current state.
  */
-import { useId, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, History, Info, LoaderCircle, RotateCcw, Trash2, TriangleAlert, type LucideIcon } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { Input } from '@/design-system/primitives/Input';
@@ -24,7 +30,7 @@ import { formatDateShapeFor, type Locale, type MessageKey, type MessageParams } 
 import { useRemoteHost } from '@/lib/remotePolicy';
 import { useTranslation } from '@/hooks/i18n';
 import { grantExpiry, initialRetention, lifecycleView, type LifecycleView } from './sharedArtifactLifecycle';
-import { useGrantSharedArtifact, useSharedArtifactLifecycle } from './useSharedArtifactLifecycle';
+import { sharedArtifactLifecycleRoot, useGrantSharedArtifact, useSharedArtifactLifecycle } from './useSharedArtifactLifecycle';
 
 const K = (key: string) => `threads.sharedArtifact.${key}` as MessageKey;
 
@@ -139,30 +145,61 @@ function grantErrorText(t: Translate, locale: Locale, error: unknown): string {
   return t(K('error.network'));
 }
 
+/** A completed grant: kept as data and translated at render in the current locale. */
+interface GrantDone {
+  action: 'renew' | 'restore';
+  expiresAt: string | null;
+  /** When it succeeded; a grant newer than a source refusal supersedes it. */
+  at: number;
+}
+
 /**
  * Lifecycle notice + explicit Renew/Restore for one shared attachment.
  * `onRestored` runs after a successful Restore (the viewer re-checks access).
+ * `sourceGone` is true while the viewer's own read of the file was refused
+ * as expired/deleted (410).
  */
 export function SharedArtifactLifecycle({
   slug,
   name,
+  sourceGone = false,
   onRestored,
 }: {
   slug: string;
   name: string;
+  sourceGone?: boolean;
   onRestored?: () => void;
 }): JSX.Element {
   const { t, locale } = useTranslation();
   const query = useSharedArtifactLifecycle(slug, name);
+  const queryClient = useQueryClient();
   const remoteHost = useRemoteHost();
   const [formOpen, setFormOpen] = useState(false);
-  const [renewed, setRenewed] = useState<string | null>(null);
+  const [done, setDone] = useState<GrantDone | null>(null);
+  // When the source refusal was first seen; lifecycle data older than it is stale.
+  const [refusedAt, setRefusedAt] = useState<number | null>(null);
+  if (sourceGone && refusedAt === null) {
+    setRefusedAt(Date.now());
+    setFormOpen(false);
+  }
+  if (!sourceGone && refusedAt !== null) setRefusedAt(null);
+  useEffect(() => {
+    // Re-read every lifecycle projection for the org (viewer, chips, rail).
+    if (refusedAt !== null) void queryClient.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(slug) });
+  }, [refusedAt, slug, queryClient]);
+  // Owned here (not by the form) so its success callback survives the form unmounting.
+  const grant = useGrantSharedArtifact(slug, name);
+  const grantedSinceRefusal = refusedAt !== null && done !== null && done.at >= refusedAt;
+  const awaitingRead = refusedAt !== null && !grantedSinceRefusal && query.dataUpdatedAt < refusedAt;
+  const doneText = done?.expiresAt
+    ? t(K(done.action === 'restore' ? 'restored' : 'renewed'), { date: fullDate(locale, done.expiresAt) })
+    : null;
 
   let body: React.ReactNode;
   let tone: Tone = 'muted';
   let Icon: LucideIcon = Info;
-  if (query.isPending) {
-    body = <p className="text-text-secondary">{t(K('loading'))}</p>;
+  if (query.isPending || (awaitingRead && !query.isError)) {
+    body = <p className="text-text-secondary">{t(K(awaitingRead ? 'reconciling' : 'loading'))}</p>;
     Icon = LoaderCircle;
   } else if (query.isError) {
     Icon = TriangleAlert;
@@ -177,6 +214,20 @@ export function SharedArtifactLifecycle({
     );
   } else if (query.data === null) {
     body = <p className="text-text-secondary">{t(K('noRecord'))}</p>;
+  } else if (sourceGone && !grantedSinceRefusal && ['expires', 'noExpiry', 'pendingNoExpiry'].includes(lifecycleView(query.data).kind)) {
+    // A read newer than the refusal still says available: never offer Renew
+    // for a file the server just refused; let the user re-check instead.
+    Icon = TriangleAlert;
+    tone = 'warn';
+    body = (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <p className="text-text-secondary">{t(K('sourceMismatch'))}</p>
+        <Button variant="ghost" size="sm" className="min-h-11 sm:min-h-0" onClick={() => void query.refetch()}>
+          <RotateCcw aria-hidden="true" />
+          {t(K('retry'))}
+        </Button>
+      </div>
+    );
   } else {
     const entry = query.data;
     const view = lifecycleView(entry);
@@ -190,13 +241,13 @@ export function SharedArtifactLifecycle({
       <>
         <p className="text-text-primary font-semibold">{copy.title}</p>
         {copy.details.map((line) => <p key={line} className="text-text-secondary">{line}</p>)}
-        {renewed && <p className="text-text-primary">{renewed}</p>}
+        {doneText && <p className="text-text-primary">{doneText}</p>}
         {action && remoteHost && (
-          <p className="text-text-secondary">{t(K('remote'), { host: remoteHost })}</p>
+          <p className="text-text-secondary">{t(K(action === 'restore' ? 'remoteRestore' : 'remote'), { host: remoteHost })}</p>
         )}
         {action && !remoteHost && !formOpen && (
           <div className="pt-1">
-            <Button variant="outline" size="sm" className="min-h-11 sm:min-h-0" onClick={() => { setRenewed(null); setFormOpen(true); }}>
+            <Button variant="outline" size="sm" className="min-h-11 sm:min-h-0" onClick={() => { setDone(null); grant.reset(); setFormOpen(true); }}>
               <CalendarClock aria-hidden="true" />
               {t(K(action === 'restore' ? 'restore' : 'renew'))}
             </Button>
@@ -204,15 +255,13 @@ export function SharedArtifactLifecycle({
         )}
         {action && !remoteHost && formOpen && (
           <GrantForm
-            slug={slug}
+            grant={grant}
             entry={entry}
             action={action}
             onCancel={() => setFormOpen(false)}
             onDone={(next) => {
               setFormOpen(false);
-              setRenewed(next.expires_at
-                ? t(K(action === 'restore' ? 'restored' : 'renewed'), { date: fullDate(locale, next.expires_at) })
-                : null);
+              setDone({ action, expiresAt: next.expires_at ?? null, at: Date.now() });
               if (action === 'restore') onRestored?.();
             }}
           />
@@ -224,26 +273,26 @@ export function SharedArtifactLifecycle({
   return (
     <section
       aria-label={t(K('region'))}
-      data-lifecycle={query.data ? query.data.state : query.isError ? 'error' : query.isPending ? 'loading' : 'none'}
+      data-lifecycle={awaitingRead && !query.isError ? 'reconciling' : query.data ? query.data.state : query.isError ? 'error' : query.isPending ? 'loading' : 'none'}
       className="border-border-subtle shrink-0 border-b px-4 py-3 sm:px-6"
     >
       <div className={`text-body-sm flex gap-2 rounded-md border px-3 py-2 ${TONE_CLASS[tone]}`}>
         <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${ICON_CLASS[tone]}`} />
         <div className="flex min-w-0 flex-1 flex-col gap-1">{body}</div>
       </div>
-      <div className="sr-only" aria-live="polite" aria-atomic="true">{renewed ?? ''}</div>
+      <div className="sr-only" aria-live="polite" aria-atomic="true">{doneText ?? ''}</div>
     </section>
   );
 }
 
 function GrantForm({
-  slug,
+  grant,
   entry,
   action,
   onCancel,
   onDone,
 }: {
-  slug: string;
+  grant: ReturnType<typeof useGrantSharedArtifact>;
   entry: ArtifactLifecycle;
   action: 'renew' | 'restore';
   onCancel: () => void;
@@ -255,7 +304,6 @@ function GrantForm({
   const [continuingUse, setContinuingUse] = useState('');
   const [reason, setReason] = useState(entry.reference_reason ?? '');
   const [invalid, setInvalid] = useState<'use' | 'reason' | null>(null);
-  const grant = useGrantSharedArtifact(slug, entry.name);
   const useId_ = useId();
   const reasonId = useId();
   const errorId = useId();

@@ -460,8 +460,13 @@ and held `publication_pending` states, with only server-returned dates. The
 viewer explains the 7-day recovery window and offers explicit Renew (active)
 or Restore (recoverable) forms that POST `…/renew` / `…/restore` attributed to
 `ARTIFACT_WRITE_AGENT`. Viewing, listing and Download never call either. Remote
-targets show "renew on {host}" copy because the remote surface denies those
-routes. Task-scoped thread attachments are unchanged.
+targets show "renew/restore on {host}" copy because the remote surface denies
+those routes. When the viewer's own file read is refused as expired/deleted
+(410; a GET can move an active file to recoverable), the notice re-reads every
+lifecycle projection for the org and offers no action until a read newer than
+the refusal arrives. Success text is kept as data (action + expiry) and
+translated at render. Artifact byte reads use `cache: 'no-cache'` so a Retry
+after Restore reaches the daemon instead of a browser-cached 410. Task-scoped thread attachments are unchanged.
 
 
 ### Usage presentation locales (THR-118 W4d-2)

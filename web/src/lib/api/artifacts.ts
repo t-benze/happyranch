@@ -295,6 +295,9 @@ async function downloadWithToken(
       Authorization: `Bearer ${token}`,
     },
     credentials: 'same-origin',
+    // Always ask the daemon: browsers may keep a header-less 410 indefinitely,
+    // so a Retry after an explicit Restore would otherwise replay the refusal.
+    cache: 'no-cache',
     ...(signal ? { signal } : {}),
   }, pinned);
 }

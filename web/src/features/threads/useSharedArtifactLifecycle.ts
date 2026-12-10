@@ -16,6 +16,8 @@ const STALE_MS = 60_000;
  */
 const PER_NAME_LIMIT = 8;
 
+/** Prefix of every lifecycle read for an org (per-name and whole-list). */
+export const sharedArtifactLifecycleRoot = (slug: string) => ['sharedArtifactLifecycle', slug] as const;
 const lifecycleKey = (slug: string, name: string) => ['sharedArtifactLifecycle', slug, name] as const;
 const listKey = (slug: string) => ['sharedArtifactLifecycle', slug, '*list*'] as const;
 
@@ -78,7 +80,7 @@ export function useGrantSharedArtifact(slug: string, name: string) {
         : artifactsApi.renewArtifact(slug, name, args),
     onSuccess: (entry) => {
       queryClient.setQueryData(lifecycleKey(slug, name), entry);
-      void queryClient.invalidateQueries({ queryKey: ['sharedArtifactLifecycle', slug] });
+      void queryClient.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(slug) });
     },
   });
 }
