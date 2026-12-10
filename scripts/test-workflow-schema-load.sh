@@ -16065,123 +16065,127 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                         assert response.status_code == 200, ('A2 real POST route', response.status_code, response.text)
                         org = state.orgs['scratch']
                         db, conn = org.db, org.db._conn
-                        history = read_sequential_history(conn, expected_org_slug='scratch')
-                        assert history.layout.document == 'J' and history.layout.sequential and history.layout.ownership == 2 and history.layout.schema_version == 2, 'A2 route must initialize fresh combined J+Coding+sequential+ownership2'
-                        assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2, pending=not pr2_classic), 'A2 route differs from independent combined reference'
-                        assert list(org.teams.teams()) == ['default']
-                        manager = org.teams.manager_for_team('default')
-                        assert manager.kind == 'human' and manager.principal == 'founder' and manager.workers == ()
-                        assert list(OrgPaths(org.root).agents_dir.glob('*.md')) == []
-                        assert {key: json.loads(value) for key, value in db.get_reviewer_agents_pair().items()} == {'reviewer_agents': [], 'reviewer_agents_policy': {'version': 2}}, 'A2 fresh reviewer policy differs'
-                        from runtime.orchestrator.org_config import resolve_reviewer_configuration
-                        assert resolve_reviewer_configuration(db, known_agents=set()).state == 'none'
-                        for table in ('workflow_seq_settings', 'workflow_seq_settings_operations', 'workflow_seq_runs', 'workflow_seq_visits', 'tasks', 'workflow_coding_mappings'):
-                            assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 0, 'A2 fresh route allocated ' + table
-                        expected_pins = [
-                            ('release/happyranch/coding', 2,
-                             '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
-                             'a3b012d117c5905a1bac3c67a3158a8b1afa5a571acdba73c876ac7de24f790c',
-                             'workflow-sequential-compiler@1', 'workflow-sequential-validator@1',
-                             'workflow-sequential-interpreter@1', 'workflow-sequential-capabilities@1'),
-                            ('release/happyranch/coding', 3,
-                             'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36',
-                             '65b1045adf4f204f918a70a281b5a3c8cae7eaa7d9b603a3e7f3bd6242581dae',
-                             'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
-                             'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2'),
-                            ('release/happyranch/draft-review', 1,
-                             '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
-                             'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65',
-                             'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
-                             'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2')]
-                        assert [tuple(row) for row in conn.execute('SELECT identity,version,source_digest,definition_digest,compiler_pin,validator_pin,interpreter_pin,capability_pin FROM workflow_seq_definitions ORDER BY identity,version')] == expected_pins
-                        compiled = read_coding_release()
-                        expected_catalog = (('release/happyranch/coding', 2,
-                            '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
-                            'a3b012d117c5905a1bac3c67a3158a8b1afa5a571acdba73c876ac7de24f790c'),)
-                        assert PRESET_CATALOG == expected_catalog, 'A2 literal catalog grew or drifted'
-                        assert [tuple(r) for r in conn.execute('SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions WHERE version=2')] == list(expected_catalog), 'A2 reviewed catalog registration missing or changed'
-                        assert conn.execute('SELECT definition_bytes FROM workflow_seq_definitions WHERE version=2').fetchone()[0] == compiled.raw
-                        # Exclusive create refuses even a genuinely empty file;
-                        # no existence/absence observation supplies ownership.
-                        before = a2_inventory(conn)
-                        try:
-                            initialize_fresh_org_database(db.db_path, expected_org_slug='scratch')
-                        except FileExistsError:
-                            pass
-                        else:
-                            raise AssertionError('A2 fresh initializer reused an existing file')
-                        assert a2_inventory(conn) == before
-                        print('PASS A2-R real POST fresh combined literal reference; Default human/zero agents; none reviewer; Disabled/unset; exclusive create; seconds', round(time.monotonic()-started, 3), flush=True)
+                        # Dynamic attachment starts the dashboard's native reader.
+                        # Serialize raw-connection checks/mutations with that worker,
+                        # just as Database methods do; release before async teardown.
+                        with db._lock:
+                            history = read_sequential_history(conn, expected_org_slug='scratch')
+                            assert history.layout.document == 'J' and history.layout.sequential and history.layout.ownership == 2 and history.layout.schema_version == 2, 'A2 route must initialize fresh combined J+Coding+sequential+ownership2'
+                            assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2, pending=not pr2_classic), 'A2 route differs from independent combined reference'
+                            assert list(org.teams.teams()) == ['default']
+                            manager = org.teams.manager_for_team('default')
+                            assert manager.kind == 'human' and manager.principal == 'founder' and manager.workers == ()
+                            assert list(OrgPaths(org.root).agents_dir.glob('*.md')) == []
+                            assert {key: json.loads(value) for key, value in db.get_reviewer_agents_pair().items()} == {'reviewer_agents': [], 'reviewer_agents_policy': {'version': 2}}, 'A2 fresh reviewer policy differs'
+                            from runtime.orchestrator.org_config import resolve_reviewer_configuration
+                            assert resolve_reviewer_configuration(db, known_agents=set()).state == 'none'
+                            for table in ('workflow_seq_settings', 'workflow_seq_settings_operations', 'workflow_seq_runs', 'workflow_seq_visits', 'tasks', 'workflow_coding_mappings'):
+                                assert conn.execute('SELECT count(*) FROM ' + table).fetchone()[0] == 0, 'A2 fresh route allocated ' + table
+                            expected_pins = [
+                                ('release/happyranch/coding', 2,
+                                 '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
+                                 'a3b012d117c5905a1bac3c67a3158a8b1afa5a571acdba73c876ac7de24f790c',
+                                 'workflow-sequential-compiler@1', 'workflow-sequential-validator@1',
+                                 'workflow-sequential-interpreter@1', 'workflow-sequential-capabilities@1'),
+                                ('release/happyranch/coding', 3,
+                                 'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36',
+                                 '65b1045adf4f204f918a70a281b5a3c8cae7eaa7d9b603a3e7f3bd6242581dae',
+                                 'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
+                                 'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2'),
+                                ('release/happyranch/draft-review', 1,
+                                 '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
+                                 'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65',
+                                 'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
+                                 'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2')]
+                            assert [tuple(row) for row in conn.execute('SELECT identity,version,source_digest,definition_digest,compiler_pin,validator_pin,interpreter_pin,capability_pin FROM workflow_seq_definitions ORDER BY identity,version')] == expected_pins
+                            compiled = read_coding_release()
+                            expected_catalog = (('release/happyranch/coding', 2,
+                                '5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
+                                'a3b012d117c5905a1bac3c67a3158a8b1afa5a571acdba73c876ac7de24f790c'),)
+                            assert PRESET_CATALOG == expected_catalog, 'A2 literal catalog grew or drifted'
+                            assert [tuple(r) for r in conn.execute('SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions WHERE version=2')] == list(expected_catalog), 'A2 reviewed catalog registration missing or changed'
+                            assert conn.execute('SELECT definition_bytes FROM workflow_seq_definitions WHERE version=2').fetchone()[0] == compiled.raw
+                            # Exclusive create refuses even a genuinely empty file;
+                            # no existence/absence observation supplies ownership.
+                            before = a2_inventory(conn)
+                            try:
+                                initialize_fresh_org_database(db.db_path, expected_org_slug='scratch')
+                            except FileExistsError:
+                                pass
+                            else:
+                                raise AssertionError('A2 fresh initializer reused an existing file')
+                            assert a2_inventory(conn) == before
+                            print('PASS A2-R real POST fresh combined literal reference; Default human/zero agents; none reviewer; Disabled/unset; exclusive create; seconds', round(time.monotonic()-started, 3), flush=True)
 
-                        if a2_case in (None, 'registration'):
-                            store = SequentialBuiltinStore(org)
-                            # Existing exact definition takes no native reservation
-                            # and makes no writes to any table, including audits.
-                            before = a2_inventory(conn)
-                            changes = conn.total_changes
-                            store.ensure_registered()
-                            assert conn.total_changes == changes and a2_inventory(conn) == before, 'A2 exact existing catalog must write zero'
-                            print('PASS A2-C exact existing definition zero writes and complete typed-rowid/schema preservation', flush=True)
-                            # Private synthetic retained settings/history are never
-                            # launched. The real history reader authenticates them.
-                            from runtime.workflows.sequential_definition import compile_definition
-                            from scripts.setup_sequential_coding import _write
-                            raw = json.loads(compiled.raw)
-                            raw.update(identity='release/synthetic/retained', version=1)
-                            retained = compile_definition(_bytes(raw), source_digest='0' * 64)
-                            pin = retained.pin
-                            conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
-                                ('retained-definition', pin.identity, pin.version, retained.raw, pin.definition_digest,
-                                 pin.source_digest, pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
-                            saved = StorageSettings(format='workflow-sequential-settings-storage@1', definition=pin,
-                                bindings=[dict(role=role, principal='synthetic-' + role) for role, _ in retained.definition.roles],
-                                limits=retained.definition.limits, admission='Allowed')
-                            _write(conn, 'scratch', 'admission', SimpleNamespace(operation_key='retained-settings', expected_generation=0, definition=pin),
-                                dict(write=dict(definition_id='retained-definition', generation=1, raw=_bytes(saved.model_dump(mode='json')))))
-                            conn.commit()
-                            db.insert_task(TaskRecord(id='TASK-a2-retained', brief='Synthetic ordinary preserved task'))
-                            read_sequential_history(conn, expected_org_slug='scratch')
-                            a2_definition_fixture(db, "DELETE FROM workflow_seq_definitions WHERE identity='release/happyranch/coding' AND version=2")
-                            before = a2_inventory(conn)
-                            changes, statements = conn.total_changes, []
-                            with db.observe_trace(statements.append):
+                            if a2_case in (None, 'registration'):
+                                store = SequentialBuiltinStore(org)
+                                # Existing exact definition takes no native reservation
+                                # and makes no writes to any table, including audits.
+                                before = a2_inventory(conn)
+                                changes = conn.total_changes
                                 store.ensure_registered()
-                            after = a2_inventory(conn)
-                            assert conn.total_changes - changes == 1, 'A2 registrar wrote settings/roles/admission or other forbidden rows'
-                            assert before[0] == after[0] and before[1].keys() == after[1].keys()
-                            assert all(after[1][table] == rows for table, rows in before[1].items() if table != 'workflow_seq_definitions'), 'A2 registration changed existing settings/admission/history'
-                            assert after[1]['workflow_seq_definitions'][0] == before[1]['workflow_seq_definitions'][0] + 1
-                            assert not any('integrity_check' in sql.lower() or 'quick_check' in sql.lower() for sql in statements)
-                            read_sequential_history(conn, expected_org_slug='scratch')
-                            print('PASS A2-C absent definition inserts exactly one row; saved Allowed/settings/bindings and ordinary history byte/rowid exact; physical=0', flush=True)
-                            a2_definition_fixture(db, "UPDATE workflow_seq_definitions SET source_digest=? WHERE identity='release/happyranch/coding' AND version=2", ('1' * 64,))
-                            before = a2_inventory(conn)
-                            changes = conn.total_changes
-                            try:
-                                store.ensure_registered()
-                            except ValueError as exc:
-                                assert str(exc) == 'sequential_coding_definition_conflict', str(exc)
-                            else:
-                                raise AssertionError('A2 mismatched immutable definition accepted')
-                            assert conn.total_changes == changes and a2_inventory(conn) == before
-                            a2_definition_fixture(db, "UPDATE workflow_seq_definitions SET source_digest=? WHERE identity='release/happyranch/coding' AND version=2", (compiled.pin.source_digest,))
-                            print('PASS A2-C immutable mismatch refuses with zero writes', flush=True)
-                            # A lost real cache capability must refuse before the
-                            # absent definition is inserted, with no recovery here.
-                            a2_definition_fixture(db, "DELETE FROM workflow_seq_definitions WHERE identity='release/happyranch/coding' AND version=2")
-                            cache = dict(org.workflow_authority._cache)
-                            org.workflow_authority._cache.clear()
-                            before, changes = a2_inventory(conn), conn.total_changes
-                            try:
-                                store.ensure_registered()
-                            except RuntimeError as exc:
-                                assert str(exc) == 'authority_pointer_not_ready'
-                            else:
-                                raise AssertionError('A2 registrar ignored authority qualification')
-                            finally:
-                                org.workflow_authority._cache.update(cache)
-                            assert conn.total_changes == changes and a2_inventory(conn) == before
-                            print('PASS A2-C actual authority capability loss refuses zero writes', flush=True)
+                                assert conn.total_changes == changes and a2_inventory(conn) == before, 'A2 exact existing catalog must write zero'
+                                print('PASS A2-C exact existing definition zero writes and complete typed-rowid/schema preservation', flush=True)
+                                # Private synthetic retained settings/history are never
+                                # launched. The real history reader authenticates them.
+                                from runtime.workflows.sequential_definition import compile_definition
+                                from scripts.setup_sequential_coding import _write
+                                raw = json.loads(compiled.raw)
+                                raw.update(identity='release/synthetic/retained', version=1)
+                                retained = compile_definition(_bytes(raw), source_digest='0' * 64)
+                                pin = retained.pin
+                                conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+                                    ('retained-definition', pin.identity, pin.version, retained.raw, pin.definition_digest,
+                                     pin.source_digest, pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+                                saved = StorageSettings(format='workflow-sequential-settings-storage@1', definition=pin,
+                                    bindings=[dict(role=role, principal='synthetic-' + role) for role, _ in retained.definition.roles],
+                                    limits=retained.definition.limits, admission='Allowed')
+                                _write(conn, 'scratch', 'admission', SimpleNamespace(operation_key='retained-settings', expected_generation=0, definition=pin),
+                                    dict(write=dict(definition_id='retained-definition', generation=1, raw=_bytes(saved.model_dump(mode='json')))))
+                                conn.commit()
+                                db.insert_task(TaskRecord(id='TASK-a2-retained', brief='Synthetic ordinary preserved task'))
+                                read_sequential_history(conn, expected_org_slug='scratch')
+                                a2_definition_fixture(db, "DELETE FROM workflow_seq_definitions WHERE identity='release/happyranch/coding' AND version=2")
+                                before = a2_inventory(conn)
+                                changes, statements = conn.total_changes, []
+                                with db.observe_trace(statements.append):
+                                    store.ensure_registered()
+                                after = a2_inventory(conn)
+                                assert conn.total_changes - changes == 1, 'A2 registrar wrote settings/roles/admission or other forbidden rows'
+                                assert before[0] == after[0] and before[1].keys() == after[1].keys()
+                                assert all(after[1][table] == rows for table, rows in before[1].items() if table != 'workflow_seq_definitions'), 'A2 registration changed existing settings/admission/history'
+                                assert after[1]['workflow_seq_definitions'][0] == before[1]['workflow_seq_definitions'][0] + 1
+                                assert not any('integrity_check' in sql.lower() or 'quick_check' in sql.lower() for sql in statements)
+                                read_sequential_history(conn, expected_org_slug='scratch')
+                                print('PASS A2-C absent definition inserts exactly one row; saved Allowed/settings/bindings and ordinary history byte/rowid exact; physical=0', flush=True)
+                                a2_definition_fixture(db, "UPDATE workflow_seq_definitions SET source_digest=? WHERE identity='release/happyranch/coding' AND version=2", ('1' * 64,))
+                                before = a2_inventory(conn)
+                                changes = conn.total_changes
+                                try:
+                                    store.ensure_registered()
+                                except ValueError as exc:
+                                    assert str(exc) == 'sequential_coding_definition_conflict', str(exc)
+                                else:
+                                    raise AssertionError('A2 mismatched immutable definition accepted')
+                                assert conn.total_changes == changes and a2_inventory(conn) == before
+                                a2_definition_fixture(db, "UPDATE workflow_seq_definitions SET source_digest=? WHERE identity='release/happyranch/coding' AND version=2", (compiled.pin.source_digest,))
+                                print('PASS A2-C immutable mismatch refuses with zero writes', flush=True)
+                                # A lost real cache capability must refuse before the
+                                # absent definition is inserted, with no recovery here.
+                                a2_definition_fixture(db, "DELETE FROM workflow_seq_definitions WHERE identity='release/happyranch/coding' AND version=2")
+                                cache = dict(org.workflow_authority._cache)
+                                org.workflow_authority._cache.clear()
+                                before, changes = a2_inventory(conn), conn.total_changes
+                                try:
+                                    store.ensure_registered()
+                                except RuntimeError as exc:
+                                    assert str(exc) == 'authority_pointer_not_ready'
+                                else:
+                                    raise AssertionError('A2 registrar ignored authority qualification')
+                                finally:
+                                    org.workflow_authority._cache.update(cache)
+                                assert conn.total_changes == changes and a2_inventory(conn) == before
+                                print('PASS A2-C actual authority capability loss refuses zero writes', flush=True)
                 finally:
                     await state.close_all()
                     state.metrics_store.close()

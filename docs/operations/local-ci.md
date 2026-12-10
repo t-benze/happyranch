@@ -2461,6 +2461,15 @@ WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --fresh-ca
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --fresh-catalog=registration
 ```
 
+The real POST fixture holds `Database._lock` around its synchronous raw-SQL
+assertions and mutations, then releases it before asynchronous teardown. Dynamic
+org attachment also starts the dashboard projection reader; both users of the
+same SQLite connection must use that lock. The route/registration checks keep
+all catalog, zero-write, saved-history and native-UNKNOWN assertions, with the
+real background reader enabled. For an intermittent hang regression, repeat the
+registration selection serially with a fresh Python 3.14 environment and cold
+source caches; capture every hung thread before terminating the private case.
+
 The production package reader, compiler, A2 registrar, settings writer, current
 profile/authority coordinator and public start precheck operate on private data.
 `second_bundle` overrides manifest/package data only inside the harness; it
