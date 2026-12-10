@@ -682,6 +682,8 @@ Settings, permission files, persistent memory/index/history initialization and
 skill materialization keep their existing owners; prompt refresh does not run
 `ensure_workspace_ready` or regenerate settings.json/opencode.json.
 
+### Per-agent model pinning
+
 **Per-agent model selection (THR-067):** Each built-in profile carries a verified `model_arg` — the CLI flag the executor uses when the agent has a model set:
 
 | Executor | CLI flag | Verified syntax |
@@ -692,6 +694,46 @@ skill materialization keep their existing owners; prompt refresh does not run
 | `pi` | `--model` | `--model <pattern>` (pi --help, 2026-07-04) |
 
 When `model` is **unset** (the default for all existing agents), the executor launches with no model flag — each CLI uses its own default model. When `model` is **set** (via `happyranch set-model` or the agents route), the profile's `model_arg` template is substituted and injected as additive cmd elements after the binary, before permission flags. The model args never modify or reorder existing permission-bearing argv lines.
+
+**Model shapes (THR-422).** The shared `validate_reasoning_selection` checks a
+coarse shape even without effort. It covers task submission, thread dispatch,
+delegate/fanout/then selections, workflows, saved task overrides at launch, and
+set-model/manage-agent pinned-model saves through their existing calls. It does
+not maintain a model catalog or check native model/account availability.
+
+| Built-in | Accepted model shape |
+| --- | --- |
+| `claude` | Aliases `default`, `best`, `opusplan`, `sonnet`, `opus`, `haiku`, `fable`; `claude-...` IDs (including Vertex `@` versions); optional region + `anthropic.claude-...` Bedrock IDs or inference-profile ARNs; optional `[1m]` suffix |
+| `codex` | `gpt-...`, `chatgpt-...`, `codex-...`, or `o` + digits with an optional `-...` suffix; alphanumeric/dot/underscore/hyphen ID characters |
+| `opencode` | Nonempty `provider/model` components, optional further model path components and one nonempty `#variant`; no whitespace, control or format characters |
+| `pi` | One nonempty token without whitespace, control or format characters; bare IDs, provider/IDs, fuzzy/glob patterns and `:thinking` syntax remain possible |
+
+Exact fullmatch expressions live in the built-in adapter catalog. An unset
+model is not shape-checked. Custom executors retain their own declared model
+contract. A model-shape refusal uses the existing `invalid_task_selection`
+reason/executor/valid_options envelope; handoff feedback names the offending
+leg before any child allocation. Launch re-check refuses a stale saved override
+with `saved model no longer valid for this agent` before executor construction.
+Effort validation, retry predicates and audit payload shapes are unchanged.
+
+**Escape hatch:** add unusual/new names to optional daemon configuration
+`builtin_model_aliases`, mapping a built-in executor to exact, case-sensitive
+model strings. For example, in the existing `<daemon-home>/config.yaml`:
+
+```yaml
+builtin_model_aliases:
+  codex: [private-next]
+  claude: [my-foundry-deployment]
+```
+
+The existing environment settings surface also accepts
+`HAPPYRANCH_BUILTIN_MODEL_ALIASES='{"codex":["private-next"]}'` and takes precedence
+over YAML. These ordinary settings load with the daemon; no new required config
+or schema is introduced. Exact names extend only that built-in's shape check;
+the literal model argument is preserved and existing effort/composition rules
+still apply. This uses the established operator configuration surface so new
+gateway/local deployment names need no code release. Adding an alias does not
+establish that the selected native CLI/provider supports it.
 
 **THR-095:** Model is declared in the **org/agents/<name>.md frontmatter**
 (``AgentDef.model``) — the single authoritative store. The workspace

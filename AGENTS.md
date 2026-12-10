@@ -47,7 +47,7 @@ Coding v3 has Founder Workflows → Setup Allow/Disable, optional role-free API 
 
 ## Task model rules
 
-- Task-local and manager-handoff `model`/`reasoning_effort`, retry carry and explicit clear: [THR-356 contract](docs/specs/2026-11-13-task-model-reasoning-overrides.md).
+- Task-local and manager-handoff `model`/`reasoning_effort`, retry carry and explicit clear: [THR-356 contract](docs/specs/2026-11-13-task-model-reasoning-overrides.md). Shared validation checks built-in model shapes even without effort; [exact-name exceptions](docs/agent-guides/agent-executors-and-permissions.md#per-agent-model-pinning) use optional `builtin_model_aliases` configuration, not a model catalog.
 
 - Persisted sequential-visit ownership precedes ordinary decision/policy behavior, including manager Final; see [lifecycle boundaries](docs/agent-guides/contracts/runtime-lifecycle.md#sequential-original-owner-failure-boundaries-u1-hardening).
 - Task owners (`task_type='task'`) produce `decision` blocks; delegated subtask agents (`task_type='subtask'`) produce plain completions. Prose uses "task owner" and "subtask agent" rather than "team manager"/"worker".

@@ -50,15 +50,20 @@ Every creation surface resolves the TARGET agent's current executor and checks
 the effective pair through existing `validate_reasoning_selection`,
 `model_effort_args` and custom `AdapterInputOptions` contracts. Invalid choices
 refuse before any task row: HTTP422 `invalid_task_selection`, plain `reason`,
-`executor` and `valid_options` from that executor's existing effort values.
+`executor` and `valid_options`: model-shape refusals return the valid shape and
+exact-name configuration escape hatch; effort refusals retain existing effort values.
 
 Only an EXPLICIT TASK effort override must belong to
 `executor_registry.reasoning_effort_values`. Agent defaults are never subjected
 to this extra finite gate, including model-only overrides. Existing combination
 validation still applies to the effective pair. THR-298 agent-default plain-input
-grammar stays unchanged. There is no built-in model catalog: use existing
-nonempty-string/combination rules. Unknown native model failure uses the CLI's
-normal error path; never fall back to the default.
+grammar stays unchanged. THR-422 adds a coarse per-built-in model shape check
+in that same shared validator, including when effort is unset. It also covers
+agent pinned-model saves because set-model/manage-agent already use it. See
+[shapes and exact-name escape hatch](../agent-guides/agent-executors-and-permissions.md#per-agent-model-pinning).
+This is not a model catalog or availability check. Unset models and custom
+executor model contracts are unchanged. A right-shape name can still fail in
+the native CLI; never fall back to the default.
 
 | Executor | Existing selection transport |
 | --- | --- |
@@ -121,7 +126,7 @@ combinations anywhere refuse the WHOLE decision. The existing
 `_feedback_and_reenqueue` authoring-error path writes a feedback task result and
 feedback orchestration step, returns the owner to PENDING and enqueues it once.
 The manager sees the offending child/leg, target executor, plain reason and
-valid effort options, and can correct the decision. No silent fallback.
+valid model shapes/escape hatch or effort options, and can correct the decision. No silent fallback.
 
 Selected rows use source `manager`; ordinary unset handoffs use their target's
 own current agent defaults and never inherit the manager's override. Linked

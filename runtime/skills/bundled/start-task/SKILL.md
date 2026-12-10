@@ -425,7 +425,11 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    every `fanout`/`parallel` child (including a carrier's nested legs) accept
    optional `model` and `reasoning_effort`. Choose for the TARGET agent's
    current executor; unset means its own defaults, never the manager's task
-   override. Invalid choices anywhere reject the whole decision before any
+   override. Built-in model shapes are checked even without effort; unusual
+   names require an exact entry in daemon `builtin_model_aliases` config (see
+   `docs/agent-guides/agent-executors-and-permissions.md`, model pinning).
+   Unset models and custom executor model contracts retain their existing behavior.
+   Invalid choices anywhere reject the whole decision before any
    child, returning the existing feedback result/step with the offending leg,
    reason and valid options; correct it in the next owner session. A linked
    retry carries omitted fields/source; a value replaces that field and explicit

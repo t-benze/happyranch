@@ -17,7 +17,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING
+import unicodedata
 
 if TYPE_CHECKING:
     from runtime.config import Settings
@@ -673,12 +675,36 @@ def reasoning_effort_values(name: str) -> tuple[str, ...]:
     return tuple(AdapterInputOptions.model_validate(entry.input_options).reasoning_effort_values)
 
 
+class ModelShapeError(ValueError):
+    """Model refusal using the existing task-selection feedback envelope."""
+
+    def __init__(self, name: str, pattern: str) -> None:
+        escape = (
+            f"exact model names in builtin_model_aliases.{name} "
+            "(config.yaml or HAPPYRANCH_BUILTIN_MODEL_ALIASES)"
+        )
+        self.valid_options = (f"model shape: {pattern}", escape)
+        super().__init__(f"Invalid model shape for executor {name}; expected {pattern}; escape hatch: {escape}")
+
+
 def validate_reasoning_selection(name: str, model: str | None, effort: str | None) -> None:
-    if effort is None:
-        return
+    """Shared admission/save/launch checks; model shapes do not require effort."""
     profile = get_registry().get_profile(name)
     if profile is not None and profile.kind == "builtin":
-        from runtime.adapters import model_effort_args
+        from runtime.adapters import get_builtin_catalog, model_effort_args
+        from runtime.config import settings
+
+        descriptor = next((d for d in get_builtin_catalog() if d.name == profile.name), None)
+        if model is not None and descriptor is not None and descriptor.model_pattern is not None:
+            aliases = settings.builtin_model_aliases.get(profile.name, [])
+            if model not in aliases and (
+                not isinstance(model, str)
+                or re.fullmatch(descriptor.model_pattern, model) is None
+                or any(unicodedata.category(char) in ("Cc", "Cf") for char in model)
+            ):
+                raise ModelShapeError(profile.name, descriptor.model_pattern)
+        if effort is None:
+            return
         model_effort_args(profile.name, model, profile.model_arg, effort)
-    elif not isinstance(effort, str) or effort not in reasoning_effort_values(name):
+    elif effort is not None and (not isinstance(effort, str) or effort not in reasoning_effort_values(name)):
         raise ValueError(f"Unsupported reasoning_effort for {name}: {effort!r}")

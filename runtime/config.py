@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     # Pi executor
     pi_cli_path: str = "pi"
 
+    # Exact per-built-in model exceptions for gateways, local deployments and
+    # future native names. Extends shape admission only; effort rules still apply.
+    # config.yaml or HAPPYRANCH_BUILTIN_MODEL_ALIASES (JSON object).
+    builtin_model_aliases: dict[str, list[str]] = Field(default_factory=dict)
+
     # Retired setting retained for configuration/API compatibility. Only the old
     # default is accepted; custom source selection must never silently change.
     protocol_dir: str = "protocol"

@@ -76,6 +76,8 @@ class BuiltinAdapterDescriptor:
     reasoning_effort_values: tuple[str, ...] = ()
     effort_arg: tuple[str, ...] | None = None
     permission_posture: str = "Permission posture unknown; wrapper-owned."
+    # Coarse native naming syntax, never a model/account availability catalog.
+    model_pattern: str | None = None
 
     @property
     def workspace_adapter_id(self) -> str:
@@ -107,6 +109,11 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=ClaudeAdapter,
         reasoning_effort_values=('low', 'medium', 'high', 'xhigh', 'max'),
         effort_arg=('--effort', '{effort}'),
+        model_pattern=(
+            r"(?:default|best|opusplan|sonnet|opus|haiku|fable|claude-[A-Za-z0-9._:@-]+|"
+            r"(?:[A-Za-z0-9-]+\.)?anthropic\.claude-[A-Za-z0-9._:@-]+|"
+            r"arn:[^\s]+:inference-profile/[^\s]+)(?:\[1m\])?"
+        ),
         permission_posture=(
             "Claude uses permission-mode {permission_mode} with an allow list generated "
             "from the agent's allow_rules; the selected CLI mode determines permission handling."
@@ -121,6 +128,10 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=CodexAdapter,
         reasoning_effort_values=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'),
         effort_arg=('-c', 'model_reasoning_effort="{effort}"'),
+        model_pattern=(
+            r"(?:(?:gpt|chatgpt|codex)-[A-Za-z0-9][A-Za-z0-9._-]*|"
+            r"o[0-9]+(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?)"
+        ),
         permission_posture=(
             "Codex uses {codex_posture}; allow_rules ignored."
         ),
@@ -134,6 +145,7 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=OpencodeAdapter,
         reasoning_effort_values=('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
         effort_arg=None,
+        model_pattern=r"[^\s/#]+(?:/[^\s/#]+)+(?:#[^\s/#]+)?",
         permission_posture=(
             "OpenCode is deny-by-default; only the generated allow list is permitted "
             "({allow_count} command prefixes, including baseline happyranch)."
@@ -148,6 +160,8 @@ _BUILTIN_CATALOG: tuple[BuiltinAdapterDescriptor, ...] = (
         adapter_cls=PiAdapter,
         reasoning_effort_values=('off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'),
         effort_arg=('--thinking', '{effort}'),
+        # Pi resolves bare IDs, provider/IDs, fuzzy/glob patterns and :thinking.
+        model_pattern=r"\S+",
         permission_posture=(
             "Pi has no HappyRanch-managed command gate; allow_rules ignored."
         ),

@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from runtime.orchestrator.executor_registry import (
-    get_registry, reasoning_effort_values, validate_reasoning_selection,
+    ModelShapeError, get_registry, reasoning_effort_values, validate_reasoning_selection,
 )
 
 if TYPE_CHECKING:
@@ -25,7 +25,8 @@ def resolve_task_selection(
     """Validate the effective pair; finite membership applies ONLY to task effort.
 
     Agent-default grammar, custom input versions and argv composition remain
-    owned by their existing validators. There is deliberately no model catalog.
+    owned by their existing validators. Built-ins use coarse model shapes and
+    configured exact-name exceptions, without a model availability catalog.
     """
     name = agent.executor
     valid: tuple[str, ...] = ()
@@ -52,7 +53,9 @@ def resolve_task_selection(
             raise ValueError(f"executor {name} reasoning_effort must be one of: {', '.join(valid) or '(none)'}")
         validate_reasoning_selection(name, model, effort)
     except ValueError as exc:
-        raise TaskSelectionError(name, str(exc), valid) from exc
+        raise TaskSelectionError(
+            name, str(exc), exc.valid_options if isinstance(exc, ModelShapeError) else valid,
+        ) from exc
     return model, effort
 
 
