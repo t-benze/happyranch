@@ -19,7 +19,10 @@ process. Above 10 MiB/unknown-length Begin returns existing `usage_unavailable`
 until proven send then upload recovery and a successful restarted inventory
 started afterward complete. Old epochs never grant readiness. Unproven/failed
 recovery retries on the normal tick and cannot open it. Small-file recovery-time
-behavior, secret/content admission, disk and inode gates remain.
+behavior, secret/content admission, disk and inode gates remain. Known-size
+files at or below 10 MiB, including legacy multipart uploads, can reserve and
+write before a fresh org's first aggregate epoch; their disk/inode reservations
+remain enforced and usage/status does not report an unavailable epoch as zero.
 
 An unrecorded custody result closes readiness. Count in-process native/body and
 publication writers through actual drain, then require a new `restart=True`

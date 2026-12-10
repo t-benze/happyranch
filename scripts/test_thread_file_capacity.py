@@ -338,6 +338,46 @@ class CapacityChecks(unittest.TestCase):
         with self.fs(10_000_000_000 + first + incoming - 1):
             self.error(UploadCode.DISK_UNAVAILABLE, self.a.reserve, "floor-below", size, config, protocol=False)
 
+    def test_fresh_small_keeps_disk_inode_and_reservation_guards(self) -> None:
+        root = self.root / "orgs" / "fresh"
+        (root / "threads").mkdir(parents=True)
+        capacity = open_capacity(self.root, "fresh")
+        self.addCleanup(capacity.db._conn.close)
+        install_thread_file_schema(capacity.db)
+        config = UploadConfiguration()
+        floor = config.private_thread_free_disk_floor_bytes
+        size = SMALL_FILE_BYTES
+        budget = capacity.disk_budget(size, 1)
+        self.assertEqual(capacity.db._conn.execute(
+            "SELECT count(*) FROM thread_file_usage_v1 WHERE usage_id='@inventory'").fetchone()[0], 0)
+        for protocol in (True, False):
+            with self.subTest(protocol=protocol):
+                usage_id = f"small:{protocol}"
+                for available, inodes in ((floor + budget - 1, 1000), (floor + budget, 0)):
+                    with self.fs(available, inodes):
+                        self.error(UploadCode.DISK_UNAVAILABLE, capacity.reserve, "refused", size,
+                                   config, protocol=protocol)
+                with self.fs(floor + budget, 1):
+                    result = capacity.reserve(usage_id, size, config, protocol=protocol)
+                    self.assertTrue(result.enforced)
+                    row = capacity._row(capacity.db._conn, usage_id)
+                    self.assertEqual((row["reserved_bytes"], row["disk_reserved_bytes"], row["inode_reserved"]),
+                                     (size, budget, 1))
+                    capacity.reserve(usage_id, size, config, protocol=protocol)  # Exact replay.
+                    capacity.check_write(usage_id, config)
+                    self.error(UploadCode.DISK_UNAVAILABLE, capacity.reserve, "second", 1,
+                               config, protocol=protocol)
+                with self.fs(10**12, 1):
+                    self.error(UploadCode.DISK_UNAVAILABLE, capacity.reserve, "second-inode", 1,
+                               config, protocol=protocol)
+                for available, inodes in ((floor + budget - 1, 1000), (floor + budget, 0)):
+                    with self.fs(available, inodes):
+                        self.error(UploadCode.DISK_UNAVAILABLE, capacity.check_write, usage_id, config)
+                capacity.release(usage_id, proof=AbsenceProof(usage_id, None, None, 0, True, True, True))
+        with self.fs(10**12):
+            self.error(UploadCode.USAGE_UNAVAILABLE, capacity.reserve, "large", size + 1, config, protocol=True)
+        self.error(UploadCode.USAGE_UNAVAILABLE, capacity.usage, config)
+
     def test_floor_and_inodes(self) -> None:
         config = configuration(floor=10)
         budget = ThreadFileCapacity.disk_budget(100, 1)

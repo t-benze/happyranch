@@ -557,7 +557,7 @@ class ThreadFileCapacity:
         if existing is not None:
             if existing[0] != request:
                 raise UploadError(UploadCode.CONFLICT)
-            used, reserved = self._totals(conn)
+            used, reserved = self._write_totals(conn, requested_bytes, policy)
             return CapacityResult(True, used + reserved >= policy.warning_bytes,
                                   used, reserved, requested_bytes)
         admission, budget = self._admission(conn, requested_bytes, configuration)
@@ -582,13 +582,27 @@ class ThreadFileCapacity:
         with self.fenced(), self.db._lock:
             return self._admission(self.db._conn, requested_bytes, configuration)[0]
 
+    def _write_totals(self, conn: sqlite3.Connection, requested_bytes: int,
+                      policy: PrivateThreadStorage) -> tuple[int, int]:
+        try:
+            return self._totals(conn)
+        except UploadError as error:
+            if (error.code != UploadCode.USAGE_UNAVAILABLE or requested_bytes > SMALL_FILE_BYTES
+                    or policy.over_limit_policy != "refuse_files_over_10_mib"):
+                raise
+            # Exempt small writes do not need aggregate quota usage. These
+            # advisory counts grant no disk/inode allowance: callers still
+            # reserve and probe _disk. usage() continues to refuse unavailable
+            # epochs, so no status reports these counts as healthy usage.
+            return 0, 0
+
     def _admission(self, conn: sqlite3.Connection, requested_bytes: int,
                    configuration: UploadConfiguration) -> tuple[CapacityResult, int]:
         policy = configuration.private_thread_storage
         floor = configuration.private_thread_free_disk_floor_bytes
         if policy is None or floor is None:
             raise UploadError(UploadCode.UNCONFIGURED)
-        used, reserved = self._totals(conn)
+        used, reserved = self._write_totals(conn, requested_bytes, policy)
         if (used + reserved + requested_bytes > policy.limit_bytes
                 and (policy.over_limit_policy == "refuse_all_new_files"
                      or requested_bytes > SMALL_FILE_BYTES)):
@@ -625,7 +639,7 @@ class ThreadFileCapacity:
                 raise UploadError(UploadCode.CONFLICT)
             if row["released"] or row["settlement"] == "held":
                 raise UploadError(UploadCode.HELD)
-            self._totals(self.db._conn)
+            self._write_totals(self.db._conn, row["requested_bytes"], configuration.private_thread_storage)
             self._disk(self.db._conn, floor)
 
     def materialize(self, conn: sqlite3.Connection, usage_id: str, allocation: FileAllocation,

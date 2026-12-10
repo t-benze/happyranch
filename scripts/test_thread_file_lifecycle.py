@@ -843,6 +843,70 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
                 from scripts.test_thread_file_recovery import refresh
                 await asyncio.to_thread(refresh, org.thread_file_uploads)
 
+    async def test_fresh_small_begin_and_legacy_before_first_epoch(self) -> None:
+        from base64 import urlsafe_b64encode
+        from runtime.models import ThreadRecord
+
+        v = self.venue
+        entered, release = threading.Event(), threading.Event()
+        original = service_module.ThreadFileUploads.refresh_usage
+
+        def paused(service: Any, *args: Any, **kwargs: Any) -> Any:
+            # Pause before inventory takes any DB/filesystem custody.
+            entered.set()
+            if not release.wait(15):
+                raise AssertionError("first inventory barrier timed out")
+            return original(service, *args, **kwargs)
+
+        control = {"version": 1, "proof": {"kind": "founder"}}
+        encoded = urlsafe_b64encode(json.dumps(control).encode()).decode().rstrip("=")
+        headers = {"X-HappyRanch-File-Proof": encoded}
+        prefix = "/api/v1/orgs/alpha/thread-file-operations/"
+
+        async def begin(size: int) -> Any:
+            return await v.client.put(prefix + str(uuid4()), headers=headers, json={
+                **control, "destination": {"kind": "thread", "draft_id": str(uuid4()), "thread_id": "THR-1"},
+                "display_name": "synthetic.bin", "content_type": None, "size_bytes": size})
+
+        with patch.object(service_module.ThreadFileUploads, "refresh_usage", paused):
+            try:
+                await v.start()
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+                org = v.state.get_org("alpha")
+                org.db.insert_thread(ThreadRecord(id="THR-1", subject="Synthetic fresh org"))
+                self.assertTrue(org._thread_file_lifecycle.recovered)
+                self.assertEqual(org.db.execute(
+                    "SELECT count(*) FROM thread_file_usage_v1 WHERE usage_id='@inventory'").fetchone()[0], 0)
+                large = await begin(11 * 1024 * 1024)
+                self.assertEqual(large.status_code, 503, large.text)
+                self.assertEqual(large.json()["detail"]["code"], "usage_unavailable")
+                for path in ("begin", "legacy"):
+                    with self.subTest(path=path):
+                        if path == "begin":
+                            response = await begin(1024)
+                            self.assertEqual(response.status_code, 201, response.text)
+                            self.assertIsNone(response.json()["capacity"])
+                            # Also complete a small operation through real check/store/finalize.
+                            receipt = await ready(v, size=1024)
+                            self.assertEqual(receipt["state"], "ready")
+                            self.assertIsNone(receipt["capacity"])
+                        else:
+                            response = await v.client.post(
+                                "/api/v1/orgs/alpha/threads/THR-1/attachments?agent=founder",
+                                files={"file": ("small.txt", b"x" * 1024, "text/plain")})
+                            self.assertEqual(response.status_code, 200, response.text)
+                            self.assertEqual(response.json()["size_bytes"], 1024)
+                self.assertEqual(org.db.execute(
+                    "SELECT count(*) FROM thread_file_usage_v1 WHERE usage_id='@inventory'").fetchone()[0], 0)
+                with self.assertRaises(UploadError) as caught:
+                    await asyncio.to_thread(org.thread_file_uploads.capacity.usage,
+                                            org.thread_file_uploads.configuration)
+                self.assertEqual(caught.exception.code, "usage_unavailable")
+                await self.large_refused(org)
+            finally:
+                release.set()
+                await v.idle()
+
     async def test_previous_complete_epoch_cannot_admit_before_lifecycle_starts(self) -> None:
         v = self.venue
         await v.start()
