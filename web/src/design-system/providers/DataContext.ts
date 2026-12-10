@@ -391,12 +391,6 @@ export interface HealthApi {
 // in canned fixtures.
 // ---------------------------------------------------------------------------
 
-export type ApproveAgentArgs = Parameters<typeof agentsApi.approveAgent>[1];
-export type ApproveAgentResult = Awaited<ReturnType<typeof agentsApi.approveAgent>>;
-
-export type RejectAgentArgs = Parameters<typeof agentsApi.rejectAgent>[2];
-export type RejectAgentResult = Awaited<ReturnType<typeof agentsApi.rejectAgent>>;
-
 export type CreateAgentArgs = Parameters<typeof agentsApi.createAgent>[1];
 export type CreateAgentResult = Awaited<ReturnType<typeof agentsApi.createAgent>>;
 
@@ -427,9 +421,9 @@ export interface AgentsApi {
       isError: boolean;
     }>;
   };
-  /** Pending enrollments — `status` filter narrows the file scan. */
+  /** Enrollment history — `status` filter narrows the file scan. */
   useEnrollmentsList: (
-    params?: { status?: 'pending' | 'approved' },
+    params?: { status?: 'approved' | 'rejected' | 'terminated' },
   ) => QueryLike<{ enrollments: import('@/lib/api/agents').AgentEnrollment[] }>;
   /** Read-only learnings list for the agent detail drawer. */
   useAgentLearnings: (
@@ -444,11 +438,6 @@ export interface AgentsApi {
   };
 
   useCreateAgent: () => MutationLike<CreateAgentArgs, CreateAgentResult>;
-  useApproveAgent: () => MutationLike<ApproveAgentArgs, ApproveAgentResult>;
-  useRejectAgent: () => MutationLike<
-    { agentName: string; body?: { reason?: string } },
-    RejectAgentResult
-  >;
   useSetAgentExecutor: () => MutationLike<
     { agentName: string; body: SetAgentExecutorArgs },
     SetAgentExecutorResult
@@ -503,7 +492,6 @@ export interface AuthorityPolicyApi {
 
 export interface AgentsRoutes {
   inbox: () => string;
-  pending: () => string;
   detail: (agentName: string) => string;
   policy: (agentName: string) => string;
   inboxForOrg: (slug: string) => string;

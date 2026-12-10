@@ -6971,3 +6971,17 @@ latency, distinct attempts, reader refusals, full/default output parity, large
 brief byte savings and complete paging with fail-closed damaged pages. This is
 a manual focused check; no required CI check, build, Product E2E trigger or
 retired Python unit suite is added. It starts no daemon/provider or cleanup.
+
+### Active agent enrollment (THR-423)
+
+`uv run --frozen python -B -m scripts.test_agent_enrollment` uses the existing
+standalone synthetic-org ASGI/SQLite fixture, without daemon lifespan or provider
+launches. It observes manager own-team refusal, active roster/identity publication,
+removed approve/reject routes and retained setup failure with duplicate refusal.
+It is separate from the retired Python unit suite and the skipped integration suite.
+
+`uv run --frozen python -B -m scripts.test_legacy_agent_promotion` drives the
+offline operator entry point on a temp runtime. It observes default dry-run,
+explicit apply, rollback for bootstrap/repository/directory setup failure,
+real Claude settings from staged active allow-rules, idempotent rerun, and native
+daemon-home/org-lock refusal. All credentials and definitions are synthetic.

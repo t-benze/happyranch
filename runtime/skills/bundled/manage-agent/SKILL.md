@@ -1,14 +1,14 @@
 ---
 name: manage-agent
-description: Enroll, update, or terminate an agent. Write a JSON file and call happyranch manage-agent --from-file to keep the invocation single-line. Enrollment requires founder approval.
+description: Enroll, update, or terminate an agent. Write a JSON file and call happyranch manage-agent --from-file to keep the invocation single-line. Successful enrollment creates an active agent immediately.
 ---
 
 # manage-agent
 
 ## Purpose
 
-Manage the agent roster: **enroll** a new worker (requires founder approval),
-**update** an approved agent, or **terminate** a quiescent non-manager worker
+Manage the agent roster: **enroll** a new worker (active immediately),
+**update** an active agent, or **terminate** a quiescent non-manager worker
 (archives its definition and workspace). manage-agent cannot transfer teams or
 demote managers; update keeps the agent's team and role.
 Do not substitute termination/re-enrollment, direct roster writes or ambient
@@ -37,9 +37,16 @@ Use the `(task_id, session_id)` pair from your current task session.
 }
 ```
 
-Enrollment creates a pending request. The founder must run
-`happyranch approve-agent --org {ORG_SLUG} <name>` before the workspace is
-bootstrapped and the agent becomes available for delegation.
+Successful enrollment writes the active definition, adds own-team worker membership,
+and provisions the workspace and declared repos through the same owner as founder
+creation. The agent is immediately available for delegation and thread membership.
+`agent_setup_incomplete` means `agent_created: true`: the active record and team
+membership remain. Repair setup with `happyranch init-agent --org {ORG_SLUG} <name>`;
+do not enroll it again. `agent_creation_failed` reports `agent_created: false` after
+successful publication rollback; read the roster before deliberately retrying.
+Existing active, legacy pending and terminated names remain reserved. Legacy
+pending records require the offline operator procedure in the lifecycle guide;
+there are no approve/reject commands.
 
 Read the active roster before composing an update:
 ```bash
@@ -211,7 +218,7 @@ missing teams registry; see Errors.
 | --- | --- |
 | CLI exit 1, no request | Mandatory `--from-file` payload has missing or partial `task_id` / `session_id`; fix the pair. |
 | 403 | No active team-manager session; `recovery_purpose_forbidden` for a manager recovery session; no teams registry (no active runtime); `cross_team_forbidden` for a different team. |
-| 404 | Agent not found, including pending/non-approved agents on terminate, or on update after a syntactically valid revision. Missing/malformed update revision is 422 first. |
+| 404 | Agent not found, including legacy pending agents on terminate, or on update after a syntactically valid revision. Missing/malformed update revision is 422 first. |
 | 409 | `agent_name_unavailable` (active/pending/terminated name on enroll), `stale_agent_revision`, `manager_terminate_forbidden`, `agent_not_quiescent`, `archive_collision`, or profile-coordinator/naming conflicts (for example `profile_consumer_changed`, `profile_coordinator_unavailable`, `naming_unavailable`). Do not retry conflicts blindly. |
 | 409 (org dependency) | `no_active_runtime` when the daemon has no active runtime; org dependency resolution precedes manager authentication. |
 | 422 | Invalid permanent ID; enroll missing nonempty description/system_prompt; `invalid_executor`; allow-rule validation; `invalid_reasoning_effort` (invalid/unsupported/conflicting executor/model/effort); reserved headers in `system_prompt`; `expected_revision_required` for missing/null/malformed update revision; schema/type errors. Fix the payload. |
@@ -269,7 +276,7 @@ ambient credentials. Both paths preserve the AgentDef/workspace in `_terminated`
 and retain memory/history, with the same future-work cleanup and rollback.
 
 Founder may also retire a quiescent manager together with its empty team.
-All workers, including pending enrollments, must be resolved first
+All workers, including retained legacy pending records, must be resolved first
 (`team_not_empty`). A display/task routing team cannot retire
 (`default_team_retire_forbidden`, `task_default_team_retire_forbidden`), nor a
 team with pending/in-progress/escalated tasks (`team_has_open_tasks`).

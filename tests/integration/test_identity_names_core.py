@@ -1,6 +1,7 @@
 """Naming core assertions with explicit finite business selections.
 
-Historical direct nodes retain their original domain bodies. The current
+Historical read-compatibility cases remain; THR-423 retires approval/rejection
+cases and updates enrollment to active creation. The current
 naming entry selects literal case arguments without iterating that inventory.
 OrgState/SQL observations are core evidence, distinct from live-daemon/browser
 proof in test_identity_names_e2e.py. This authoring leg executes neither.
@@ -212,7 +213,6 @@ def test_a3_typed_owners(tmp_path):
         life=case if case in ('pending','terminated') else 'active'
         with owned_org(tmp_path/case,lifecycle=life) as org:
             if case=='absent-denied':
-                run(agents.reject_agent(org.slug,'maker',org)) if life=='pending' else None
                 path=OrgPaths(org.root).agents_dir/'maker.md';path.unlink();org.teams.remove_worker('engineering','maker')
                 assert names.refresh_names(org)
                 before=snapshot(org)
@@ -349,71 +349,10 @@ def test_a5_collision_isolation(tmp_path):
             record(node,case,org,tmp_path)
 
 
-def test_a6_pending_reuse(tmp_path,monkeypatch, case_ids=None):
-    node='test_a6_pending_reuse'
-    for case in cases(node, case_ids):
-        with owned_org(tmp_path/case,lifecycle='pending') as org:
-            if case in ('chosen-reject-dormant','same-id-chosen-spelling','stale-ABA'):
-                run(rename(org,'Alex'));run(rename(org,'Sam'))
-            if case=='approve-retained-bootstrap':
-                from runtime.orchestrator.context_builder import ContextBuilder
-                def fail(*a,**k):raise RuntimeError('bootstrap failed')
-                with monkeypatch.context() as local:
-                    local.setattr(ContextBuilder,'ensure_workspace_ready',fail)
-                    with pytest.raises(RuntimeError):run(agents.approve_agent(org.slug,'maker',org))
-                assert names.classify(org,'maker').lifecycle=='active'
-            elif case=='C08-injected-residue':
-                prompt_loader.reject_agent(OrgPaths(org.root),'maker');org.teams.remove_worker('engineering','maker')
-                assert names.refresh_names(org)
-                assert names.classify(org,'maker') is None
-            else:
-                old=names.classify(org,'maker').revision
-                run(agents.reject_agent(org.slug,'maker',org))
-                claims={r[0] for r in org.db.execute('SELECT * FROM identity_name_claims')}
-                if case in ('chosen-reject-dormant','same-id-chosen-spelling','stale-ABA'):
-                    assert {'maker','alex','sam'} <= claims
-                    assert names.classify(org,'Sam').classification=='former'
-                else:assert 'maker' not in claims
-                if case.startswith('same-id') or case=='stale-ABA':
-                    run(enroll(org,'maker'))
-                    current=names.classify(org,'maker')
-                    assert current.current_label==('maker' if case=='same-id-default' else 'Sam')
-                    assert current.revision>old
-                    before=snapshot(org)
-                    with pytest.raises(NamingError,match='stale_identity_revision'):run(rename(org,'Next',revision=old))
-                    assert snapshot(org)==before
-            record(node,case,org,tmp_path)
-
-
-def test_a6_approve_reject_race(tmp_path,monkeypatch):
-    node='test_a6_approve_reject_race'
-    from runtime.orchestrator.context_builder import ContextBuilder
-    def fail(*a,**k):raise RuntimeError('retained bootstrap fault')
-    monkeypatch.setattr(ContextBuilder,'ensure_workspace_ready',fail)
-    for case in cases(node):
-        with owned_org(tmp_path/case,lifecycle='pending') as org:
-            async def race():
-                await org.workflow_authority._async_writer_lock.acquire()
-                operations=[agents.approve_agent(org.slug,'maker',org),agents.reject_agent(org.slug,'maker',org)]
-                if case=='reject-first':operations.reverse()
-                pending=[asyncio.create_task(c) for c in operations]
-                queued=asyncio.Event()
-                asyncio.get_running_loop().call_soon(queued.set)
-                await queued.wait()
-                assert len([w for w in org.workflow_authority._async_writer_lock._waiters if not w.done()])==2
-                org.workflow_authority._async_writer_lock.release()
-                return await asyncio.gather(*pending,return_exceptions=True)
-            outcomes=run(race())
-            if case=='approve-first':assert names.classify(org,'maker').lifecycle=='active'
-            else:assert names.classify(org,'maker') is None
-            assert any(isinstance(outcome,HTTPException) for outcome in outcomes)
-            record(node,case,org,tmp_path,outcomes=[type(r).__name__ for r in outcomes])
-
-
 def test_a2_admission_readiness(tmp_path,monkeypatch):
     node='test_a2_admission_readiness'
     for case in cases(node):
-        lifecycle='pending' if case in ('same-id-reject','same-id-approve') else 'active'
+        lifecycle='active'
         with owned_org(tmp_path/case,lifecycle=lifecycle) as org:
             before_names=naming_snapshot(org)
             conn=org.db._conn
@@ -458,15 +397,6 @@ def test_a2_admission_readiness(tmp_path,monkeypatch):
                     with pytest.raises(HTTPException) as error:run(operation)
                     assert error.value.detail['code']=='naming_unavailable'
                     assert snapshot(org)==before
-                elif case=='same-id-reject':
-                    run(agents.reject_agent(org.slug,'maker',org));assert prompt_loader.load_pending_agent(OrgPaths(org.root),'maker') is None
-                elif case=='same-id-approve':
-                    from runtime.orchestrator.context_builder import ContextBuilder
-                    def fail(*a,**k):raise RuntimeError('bootstrap retained')
-                    with monkeypatch.context() as local:
-                        local.setattr(ContextBuilder,'ensure_workspace_ready',fail)
-                        with pytest.raises(RuntimeError):run(agents.approve_agent(org.slug,'maker',org))
-                    assert prompt_loader.load_agent(OrgPaths(org.root),'maker') is not None
                 elif case=='same-id-terminate':
                     run(terminate(org));assert prompt_loader.is_terminated(OrgPaths(org.root),'maker')
                 elif case=='same-id-update':
@@ -551,18 +481,17 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 before=snapshot(org)
                 with pytest.raises(NamingError,match='identity_owner_absent'):run(rename(org,'Alex'))
                 assert snapshot(org)==before
-            elif case in ('create-bootstrap-retained','approve-bootstrap-retained'):
+            elif case in ('create-bootstrap-retained','enroll-bootstrap-retained'):
                 from runtime.orchestrator.context_builder import ContextBuilder
                 def fail(*a,**k):raise RuntimeError('bootstrap retained')
                 with monkeypatch.context() as local:
                     local.setattr(ContextBuilder,'ensure_workspace_ready',fail)
-                    if case.startswith('create'):
-                        with pytest.raises(RuntimeError):run(founder_create(org,'new_id'))
-                        assert names.classify(org,'new_id').lifecycle=='active'
-                    else:
-                        run(enroll(org,'pending_id'))
-                        with pytest.raises(RuntimeError):run(agents.approve_agent(org.slug,'pending_id',org))
-                        assert names.classify(org,'pending_id').lifecycle=='active'
+                    operation=founder_create(org,'new_id') if case.startswith('create') else enroll(org,'new_id')
+                    with pytest.raises(HTTPException) as error:run(operation)
+                    assert error.value.status_code==500
+                    assert error.value.detail['code']=='agent_setup_incomplete'
+                    assert error.value.detail['agent_created'] is True
+                    assert names.classify(org,'new_id').lifecycle=='active'
             elif case in ('workspace-failure','cleanup-failure'):
                 before_names=naming_snapshot(org)
                 def fail(*a,**k):raise OSError('owned failure')
@@ -605,7 +534,7 @@ def test_a8_crash_cuts(tmp_path, case_ids=None):
     node='test_a8_crash_cuts'
     for case in cases(node, case_ids):
         parent=tmp_path/case
-        lifecycle='pending' if case in ('C08','C12','C13','C14','C15a','C15b') else 'active'
+        lifecycle='active'
         pending_c17b_receipt=None
         owner_context=owned_org(parent,lifecycle=lifecycle)
         if case=='C17b':
@@ -1477,11 +1406,12 @@ def test_scenario11_one_daemon_async_contention(tmp_path, monkeypatch):
 
 
 def test_scenario12_interrupted_lifecycle_and_reservations(tmp_path, monkeypatch):
-    """Actual persisted cuts, then reject/re-enroll ownership and CAS checks."""
-    test_a8_crash_cuts(tmp_path / 'cuts', case_ids=('C08', 'C12', 'C17b', 'C17c'))
-    test_a6_pending_reuse(tmp_path / 'reuse', monkeypatch, case_ids=(
-        'default-reject-release', 'chosen-reject-dormant',
-        'same-id-chosen-spelling', 'stale-ABA'))
+    """Retained termination cuts; removed approval/rejection cuts are retired.
+
+    Active creation and offline rollback are owned by the standalone enrollment
+    and legacy-promotion regressions documented in local-ci.md (THR-423).
+    """
+    test_a8_crash_cuts(tmp_path / 'cuts', case_ids=('C17b', 'C17c'))
 
 
 # Accepted finite F1 naming-owner regression source; behavior/proof unexecuted.

@@ -1,5 +1,9 @@
 # Parallel Multi-Org Runtime Design
 
+> Historical agent approval lifecycle: THR-423 supersedes pending creation and
+> approve/reject controls with active creation and offline legacy promotion. See
+> [the current lifecycle contract](../agent-guides/orchestrator-contracts.md#agent-lifecycle-creation-and-termination).
+
 **Status:** Draft
 **Author:** Founder + Claude
 **Date:** 2026-04-28

@@ -1,14 +1,12 @@
 """File-based agent loader.
 
 Reads agents from <runtime>/org/agents/<name>.md (active),
-<runtime>/org/agents/_pending/<name>.md (awaiting approval), and
+<runtime>/org/agents/_pending/<name>.md (legacy records, offline promotion only), and
 <runtime>/org/agents/_terminated/<name>.md (archived, read-only).
 """
 from __future__ import annotations
 
 import hashlib
-import os
-import tempfile
 from pathlib import Path
 
 from runtime.orchestrator._paths import OrgPaths
@@ -18,7 +16,6 @@ from runtime.orchestrator.agent_def import (
     AgentParseError,
     parse_agent_file,
     parse_agent_text,
-    render_agent_text,
 )
 
 
@@ -31,9 +28,6 @@ __all__ = [
     "list_agents",
     "list_pending",
     "load_pending_agent",
-    "write_pending_agent",
-    "approve_agent",
-    "reject_agent",
     "allow_rules_for_agent",
     "load_terminated_agent",
     "list_terminated",
@@ -136,50 +130,6 @@ def list_agents(paths: OrgPaths) -> list[AgentDef]:
 @coherent_paths_reader
 def list_pending(paths: OrgPaths) -> list[AgentDef]:
     return _list_dir(paths.pending_agents_dir)
-
-
-def write_pending_agent(paths: OrgPaths, agent: AgentDef) -> Path:
-    """Atomically write a pending agent file. Overwrites if the slug is reused."""
-    paths.pending_agents_dir.mkdir(parents=True, exist_ok=True)
-    target = _agent_path(paths, agent.name, pending=True)
-    fd, tmp = tempfile.mkstemp(prefix=f".{agent.name}.", suffix=".md", dir=str(target.parent))
-    try:
-        with os.fdopen(fd, "w") as fh:
-            fh.write(render_agent_text(agent))
-        os.replace(tmp, target)
-    except Exception:
-        try:
-            os.unlink(tmp)
-        except FileNotFoundError:
-            pass
-        raise
-    return target
-
-
-def approve_agent(paths: OrgPaths, name: str) -> AgentDef:
-    """Atomically move <name>.md from _pending/ to the active directory.
-
-    Raises:
-      FileNotFoundError: if no pending file exists.
-      FileExistsError: if an active agent with the same name already exists
-        (caller should resolve manually before retrying).
-    """
-    pending = _agent_path(paths, name, pending=True)
-    if not pending.exists():
-        raise FileNotFoundError(f"no pending agent: {name}")
-    active = _agent_path(paths, name, pending=False)
-    if active.exists():
-        raise FileExistsError(f"active agent already exists: {name}")
-    paths.agents_dir.mkdir(parents=True, exist_ok=True)
-    os.replace(pending, active)
-    return parse_agent_file(active)
-
-
-def reject_agent(paths: OrgPaths, name: str) -> None:
-    pending = _agent_path(paths, name, pending=True)
-    if not pending.exists():
-        raise FileNotFoundError(f"no pending agent: {name}")
-    pending.unlink()
 
 
 def load_terminated_agent(paths: OrgPaths, name: str) -> AgentDef | None:

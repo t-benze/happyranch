@@ -38,7 +38,7 @@ send its value. See the [org secrets guide](../../../agent-guides/org-secrets.md
         |   |-- config.yaml            # optional org-level overrides
         |   +-- agents/
         |       |-- <name>.md          # active agents
-        |       +-- _pending/<name>.md # awaiting founder approval
+        |       +-- _pending/<name>.md # legacy only; offline promotion
         |-- workspaces/<agent>/        # per-agent workspace
         |-- kb/                        # per-org knowledge base
 
@@ -153,9 +153,7 @@ The CLI does not take a runtime path — every command operates on whichever con
 |---------|-------------|
 | `happyranch resolve-escalation --org <slug> --task-id <id> --decision approve\|reject --rationale "..."` | Resolve an escalated task. Approve resumes; reject fails and cascades. |
 | `happyranch revisit --org <slug> <task-id> [--note "..." \| --note-file PATH] [--session-timeout-seconds N]` | Spawn a new root inheriting a terminal predecessor's brief. **TTY-gated.** |
-| `happyranch enrollments --org <slug> [--status pending]` | List agent enrollment requests |
-| `happyranch approve-agent --org <slug> <name>` | Approve a pending enrollment and bootstrap workspace |
-| `happyranch reject-agent --org <slug> <name>` | Reject a pending enrollment |
+| `happyranch enrollments --org <slug> [--status approved]` | List active or terminated enrollment history |
 
 `happyranch revisit` walks any task's lineage to its root and — if the root ended `failed`, `cancelled`, `escalated`, or `completed` — spawns a fresh root inheriting the original brief and team. The old tree stays frozen (read-only history); the new root's manager gets a prompt-header pointer back to it so it can inspect what happened via `happyranch details` / `happyranch audit` / `happyranch recall`. Only humans can trigger it. If a direct or transitive revisit successor is still
 live (including blocked or escalated), the command refuses and names that task.
@@ -324,7 +322,7 @@ explicit later retry.
 
 `remove-participant` accepts the permanent ID or current ASCII name of an active
 or terminated participant in an open thread and prints the JSON response.
-Pending agents are ineligible; unknown addresses refuse locally with
+Legacy pending agents are ineligible; unknown addresses refuse locally with
 `unknown_identity` and exit 1. Former names do not forward, and daemon errors
 also exit nonzero.
 
@@ -404,13 +402,13 @@ happyranch manage-repo --org <slug> update --agent <name> --repo-name docs --url
 
 ## Enrolling new agents
 
-A manager can propose new agents during task execution using the `manage-agent` skill. Enrollment requires founder approval:
-
-```bash
-happyranch enrollments --org <slug> --status pending     # founder reviews
-happyranch approve-agent --org <slug> content_writer     # bootstraps workspace, skills, repo clones
-happyranch reject-agent  --org <slug> content_writer
-```
+A team manager with an active task session can enroll own-team workers with
+`happyranch manage-agent --org <slug> --from-file /absolute/payload.json`.
+Successful enrollment creates an active agent immediately and provisions its
+workspace and repositories. No founder approval step remains.
+`agent_setup_incomplete` reports `agent_created: true`; repair with
+`happyranch init-agent --org <slug> <name>` rather than enrolling again.
+Legacy pending records use the [offline promotion procedure](../../../operations/legacy-agent-promotion.md).
 
 Agent names must be lowercase with underscores only (e.g., `content_writer`, `seo_agent`).
 
@@ -431,7 +429,7 @@ To enroll an agent with a non-default executor, the manager's `manage-agent` pay
 }
 ```
 
-After approval, the requested executor and repos are persisted to the agent's
+At creation, the requested executor and repos are persisted to the agent's
 `org/agents/<name>.md` frontmatter (`AgentDef`), the declared repos are cloned
 into the workspace, and every built-in executor workspace is bootstrapped with
 a regular `AGENTS.md` plus a raw relative `CLAUDE.md -> AGENTS.md` link. Startup

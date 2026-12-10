@@ -142,7 +142,8 @@ async def test_bootstrap_failure_returns_retained_identity(
             assert response.headers["content-type"].startswith("application/json"), response.text
             assert response.json() == {"detail": {
                 "code": "agent_setup_incomplete", "canonical_id": "new_colleague",
-                "team": team, "role": role,
+                "team": team, "role": role, "agent_created": True,
+                "recovery": "Repair setup with init-agent; do not enroll this name again.",
             }}
             assert names.classify(org, "New-Colleague").canonical_id == "new_colleague"
             assert (org.root / "org/agents/new_colleague.md").is_file()

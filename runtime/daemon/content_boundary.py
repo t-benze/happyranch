@@ -33,7 +33,6 @@ _GUARDED_OPERATIONS = frozenset({
     'add_version',
     'agent_create',
     'append_learning',
-    'approve_agent',
     'approve_registered_adapter',
     'archive_definition',
     'archive_thread_endpoint',

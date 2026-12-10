@@ -23,12 +23,6 @@ export const useAgentTasks: ReturnType<typeof useData>['agents']['useAgentTasks'
 export const useCleanupActivity: ReturnType<typeof useData>['agents']['useCleanupActivity'] = (agentName) =>
   useData().agents.useCleanupActivity(agentName);
 
-export const useApproveAgent: ReturnType<typeof useData>['agents']['useApproveAgent'] = () =>
-  useData().agents.useApproveAgent();
-
-export const useRejectAgent: ReturnType<typeof useData>['agents']['useRejectAgent'] = () =>
-  useData().agents.useRejectAgent();
-
 export const useCreateAgent: ReturnType<typeof useData>['agents']['useCreateAgent'] = () =>
   useData().agents.useCreateAgent();
 

@@ -31,11 +31,11 @@ Case-insensitive `default` is reserved and returns HTTP409
 duplicate checks. These checks precede membership and naming writes.
 Duplicate new teams retain HTTP409 `team_exists`; unknown worker teams retain
 HTTP404 `unknown_team`. Existing nonconforming team keys remain valid worker
-destinations. This tightens NEW team input only; the separate agent-initiated
-pending-worker enrollment and registered-team approval paths retain their rules.
+destinations. This tightens NEW team input only; manager-session enrollment
+retains its own-team worker authority and creates active agents directly.
 
 After enrollment commits, workspace bootstrap failure returns HTTP500
-`detail={"code":"agent_setup_incomplete","canonical_id":<id>,"team":<team>,"role":<role>}`.
+`detail={"code":"agent_setup_incomplete","canonical_id":<id>,"team":<team>,"role":<role>,"agent_created":true,"recovery":"Repair setup with init-agent; do not enroll this name again."}`.
 Agent definitions, membership and committed names remain retained; no rollback,
 deletion or automatic re-creation follows. Raised clone/workspace/directory
 errors are translated only around bootstrap, before the existing enrollment
@@ -302,10 +302,12 @@ Team managers may be existing agent names or closed tagged principals
 its executable manager is absent. Founder never enters AgentDef, all_agents,
 workspace, callback or executor identity. Attachment validates duplicates and
 both directions of active/pending roster and AgentDef role/team agreement.
-An exactly registered pending bootstrap manager may attach only with matching
+An exactly registered legacy pending bootstrap manager may attach only with matching
 team/manager role and a unique active-or-pending identity. It stays absent from
 the active launch roster and current policy eligibility; workflow authority
-remains fenced until ordinary authenticated approval publishes an ACTIVE manager.
+remains fenced until offline promotion and ordinary startup publish an active manager.
+Use the [offline promotion procedure](../../operations/legacy-agent-promotion.md);
+enrollment approve/reject actions are retired.
 Missing/mismatched definitions and active/pending duplicates refuse attachment.
 HTTP removal of a still-active declared worker is invalid and rolls back; native
 registry add/remove roundtrips are separate serialization coverage.

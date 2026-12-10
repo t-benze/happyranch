@@ -77,22 +77,9 @@ export const initAgents = (
 
 export const listEnrollments = (
   slug: string,
-  params?: { status?: 'pending' | 'approved'; team?: string },
+  params?: { status?: 'approved' | 'rejected' | 'terminated'; team?: string },
 ): Promise<{ enrollments: AgentEnrollment[] }> =>
   request(`/orgs/${slug}/agents/enrollments`, { params });
-
-export const approveAgent = (
-  slug: string,
-  agentName: string,
-): Promise<{ name: string }> =>
-  request(`/orgs/${slug}/agents/${agentName}/approve`, { method: 'POST' });
-
-export const rejectAgent = (
-  slug: string,
-  agentName: string,
-  body?: { reason?: string },
-): Promise<{ name: string }> =>
-  request(`/orgs/${slug}/agents/${agentName}/reject`, { method: 'POST', body });
 
 // ---------------------------------------------------------------------------
 // Per-agent memory — READ ONLY (writes are agent-subprocess only)

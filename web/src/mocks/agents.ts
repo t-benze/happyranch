@@ -4,7 +4,9 @@
  */
 import type { AgentSummary, AgentEnrollment } from '@/lib/api/agents';
 
-export const MOCK_AGENTS: AgentSummary[] = [
+export const MOCK_AGENTS: (
+  AgentSummary & Pick<AgentEnrollment, 'team' | 'role' | 'executor' | 'description'>
+)[] = [
   {
     name: 'engineering_head',
     team: 'engineering',
@@ -35,15 +37,13 @@ export const MOCK_AGENTS: AgentSummary[] = [
   },
 ];
 
-export const MOCK_ENROLLMENTS: AgentEnrollment[] = [
-  {
-    name: 'new_writer',
-    team: 'content',
-    role: 'worker',
-    executor: 'codex',
-    description: 'Drafts long-form blog posts.',
-    status: 'pending',
-    enrolled_by: 'content_manager',
-    created_at: '2026-05-18T19:00:00Z',
-  },
-];
+export const MOCK_ENROLLMENTS: AgentEnrollment[] = MOCK_AGENTS.map((agent) => ({
+  name: agent.name,
+  team: agent.team,
+  role: agent.role,
+  executor: agent.executor,
+  description: agent.description,
+  status: 'approved',
+  enrolled_by: 'founder',
+  created_at: '2026-05-18T19:00:00Z',
+}));

@@ -299,7 +299,7 @@ def build_capabilities_prompt(
         "inference masked past delegation bugs (TASK-013 / TASK-016).\n",
         "**manage-agent** -- Enroll, update, or terminate an agent:",
         "Use the manage-agent skill to write a JSON file and call `happyranch manage-agent --from-file <path>`.",
-        "Enrollment requires founder approval before the agent becomes active. "
+        "Successful enrollment creates an active agent immediately. "
         "This is a side-channel capability, not one of the decision shapes above — "
         "your `decision` field must use one of the supported decision shapes above.\n",
         "### Constraints\n",

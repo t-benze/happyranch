@@ -57,7 +57,7 @@ CATALOG = {'status': 'SOURCE_DERIVED_EXPECTATIONS_NOT_OBSERVED',
                 'version': '1.0.0',
                 'description': 'Agent roster governance — enroll, update, or terminate agents, '
                                'manage system prompts, executors, repos, and allow-rules. '
-                               'Enrollment requires founder approval.',
+                               'Successful enrollment creates an active agent immediately.',
                 'policy_class': 'high_impact_policy',
                 'status': 'enabled',
                 'owner': 'engineering_manager',

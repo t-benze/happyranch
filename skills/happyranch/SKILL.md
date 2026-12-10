@@ -100,12 +100,9 @@ scripts/happyranch tokens --json                                # raw JSON for p
 scripts/happyranch init-agent                  # all agents
 scripts/happyranch init-agent dev_agent        # specific agent
 
-# Enrollment flow (founder-gated) — the founder-side counterpart to the
-# agent-callback `manage-agent` subcommand.
-scripts/happyranch enrollments                                  # all enrollments
-scripts/happyranch enrollments --status pending                 # one of {pending,approved,rejected,terminated}
-scripts/happyranch approve-agent content_writer
-scripts/happyranch reject-agent  content_writer
+# Enrollment history; new creation/enrollment is immediately active.
+scripts/happyranch enrollments
+scripts/happyranch enrollments --status approved                # {approved,rejected,terminated}
 
 # Per-agent repos (founder-direct; agents usually go through manage-repo skill)
 scripts/happyranch manage-repo add    --agent dev_agent --repo-name docs --url https://github.com/t-benze/docs.git
@@ -244,7 +241,7 @@ scripts/happyranch threads forward --source THR-042 --recipients "engineering_he
 scripts/happyranch threads forward --source THR-001 --recipients "qa_engineer"
 ```
 
-Valid recipient names = active agents in `<runtime>/orgs/<slug>/org/agents/*.md` that ALSO have a workspace under `<runtime>/orgs/<slug>/workspaces/`. The daemon returns `404 {"code": "unknown_agent", "agent": "<name>"}` for any mismatch (typo, terminated agent, pending-approval agent without an `.md`). The CLI prints the same JSON, and the web UI surfaces the error.
+Valid recipient names = active agents in `<runtime>/orgs/<slug>/org/agents/*.md` that ALSO have a workspace under `<runtime>/orgs/<slug>/workspaces/`. The daemon returns `404 {"code": "unknown_agent", "agent": "<name>"}` for any mismatch (typo, terminated agent, legacy pending agent without an `.md`). The CLI prints the same JSON, and the web UI surfaces the error.
 
 `happyranch threads reply | decline | dispatch` are **agent-side** callbacks driven by the `thread` skill inside an invocation — the founder does not run them directly.
 
@@ -336,11 +333,15 @@ scripts/happyranch details TASK-007
 scripts/happyranch audit   TASK-007 --json | jq '.[] | select(.action == "escalation")'
 ```
 
-**Onboard a new agent proposed by the EH**
+**Inspect a newly enrolled agent**
 ```bash
-scripts/happyranch enrollments --status pending
-scripts/happyranch approve-agent <name>        # bootstraps workspace + clones repos
+scripts/happyranch agents list --org ORG --json
+scripts/happyranch init-agent --org ORG <name>  # repair setup if creation reported incomplete
 ```
+
+Founder creation and manager own-team worker enrollment share active creation;
+no approval step remains. Legacy pending records need stopped-daemon/exclusive-org
+operator promotion; see `docs/operations/legacy-agent-promotion.md`.
 
 **Record a founder-resolved precedent**
 ```bash
@@ -362,7 +363,6 @@ scripts/happyranch init-agent                                   # bootstrap work
 - **Confirm with user first:**
   - `use` — changes which container the daemon serves (affects all subsequent commands)
   - `orgs unload` — detaches an org from the daemon (files remain, but live state is dropped)
-  - `approve-agent` / `reject-agent` — irreversible enrollment state changes
   - `manage-repo remove` / `manage-repo update` — mutates agent workspace config
   - `kb add` / `kb update` — writes to shared KB (visible to every agent in that org; hard to un-ring)
   - `kb add --force-new-sibling` — bypasses near-duplicate detection; only after reviewing the candidates the daemon returned
@@ -389,5 +389,5 @@ scripts/happyranch init-agent                                   # bootstrap work
 - **Task silently ends as `failed`** → likely a blocked agent callback. Check `scripts/happyranch audit <id>` for the `session_end` event; the project's CLAUDE.md explains the `Bash(happyranch:*)` allowlist requirement and the single-line `--from-file` convention.
 - **Task sits in `in_progress(delegated)` forever** → a child task hasn't finished or its terminal event never arrived. `scripts/happyranch tasks` shows children; drill in with `scripts/happyranch details <child>`. The parent auto-resumes when the last child terminates.
 - **Task is in `escalated`** → waiting on founder resolution. Read the `note` field via `scripts/happyranch details <id>`, then use the resolve-escalation flow above.
-- **`compose failed: HTTP 404: {"code":"unknown_agent","agent":"..."}`** → the recipient is either a typo, a terminated agent, or a pending-approval agent without an active `.md` in `<runtime>/orgs/<slug>/org/agents/`. Confirm names in the web UI or under `<runtime>/orgs/<slug>/org/agents/`, then re-try.
+- **`compose failed: HTTP 404: {"code":"unknown_agent","agent":"..."}`** → the recipient is either a typo, a terminated agent, or a legacy pending agent without an active `.md` in `<runtime>/orgs/<slug>/org/agents/`. Confirm names in the web UI or under `<runtime>/orgs/<slug>/org/agents/`, then re-try.
 - **`No such file or directory`** / `uv: command not found` → install `uv` and ensure the project root resolution is working (set `HAPPYRANCH_PROJECT_DIR` if the skill is in an unusual location). Shim calls `uv --project` under the hood; nothing else is expected on PATH.

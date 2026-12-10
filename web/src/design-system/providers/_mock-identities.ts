@@ -1,6 +1,6 @@
 /** Deterministic prototype model only. These observations are not daemon/DB proof. */
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { MOCK_AGENTS, MOCK_ENROLLMENTS } from '@/mocks';
+import { MOCK_AGENTS } from '@/mocks';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { ApiError, type IdentityList, type IdentityView } from '@/lib/api';
 import { bodyAddresses, IdentityAddressError, isEditableAddressableName, type AddressPreflight } from '@/lib/api/identities';
@@ -10,7 +10,6 @@ type Model = { identities: IdentityView[]; claims: Record<string, { kind: Identi
 function seed(): Model {
   const identities: IdentityView[] = [
     ...MOCK_AGENTS.map((a) => ({ canonical_id: a.name, kind: 'agent' as const, lifecycle: 'active' as const, addressable_name: a.name, name_revision: 1, canonical_definition_revision: null, naming_status: 'ready' as const })),
-    ...MOCK_ENROLLMENTS.filter((a) => a.status === 'pending').map((a) => ({ canonical_id: a.name, kind: 'agent' as const, lifecycle: 'pending' as const, addressable_name: a.name, name_revision: 1, canonical_definition_revision: null, naming_status: 'ready' as const })),
     { canonical_id: 'founder', kind: 'founder', lifecycle: 'founder', addressable_name: 'founder', name_revision: 1, canonical_definition_revision: null, naming_status: 'ready' },
   ];
   return { identities, claims: Object.fromEntries(identities.map((i) => [i.canonical_id.toLowerCase(), { kind: i.kind, id: i.canonical_id }])) };

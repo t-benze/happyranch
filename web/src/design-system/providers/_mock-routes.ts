@@ -24,7 +24,6 @@ export function useMockAgentsRoutes(): AgentsRoutes {
   // escape into the real /orgs/... tree.
   return {
     inbox: () => PROTOTYPE_BASE,
-    pending: () => PROTOTYPE_BASE,
     detail: () => PROTOTYPE_BASE,
     policy: () => PROTOTYPE_BASE,
     inboxForOrg: () => PROTOTYPE_BASE,

@@ -5,8 +5,7 @@
  * The slug is read from URL params via `useParams` so the public hook
  * shape stays provider-agnostic. Five-minute staleTime since the org
  * roster changes infrequently within a session; enrollments use a
- * shorter staleTime because pending → approved transitions need to
- * reflect quickly after the founder clicks Approve.
+ * shorter staleTime to reflect roster changes quickly.
  */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
@@ -15,11 +14,8 @@ import type { AgentSummary, TaskRecord } from '@/lib/api/types';
 import { refreshAfterMutation } from '@/lib/freshReads';
 import type {
   AgentsApi,
-  ApproveAgentArgs,
-  ApproveAgentResult,
   CreateAgentArgs,
   CreateAgentResult,
-  RejectAgentResult,
 } from './DataContext';
 
 function useRealOrgSlug(): string {
@@ -133,37 +129,6 @@ export const realAgentsApi: AgentsApi = {
         // form can tell "Created; refresh unavailable" from a roster read
         // issued AFTER the create (in-flight earlier reads are retired first).
         await refreshAfterMutation(qc, [['agents', slug], ['agent-enrollments', slug], ['teams', slug], ['identities', slug]]);
-      },
-    });
-  },
-
-  useApproveAgent: () => {
-    const slug = useRealOrgSlug();
-    const qc = useQueryClient();
-    return useMutation({
-      mutationFn: (agentName: ApproveAgentArgs): Promise<ApproveAgentResult> =>
-        agentsApi.approveAgent(slug, agentName),
-      onSuccess: () => {
-        qc.invalidateQueries({ queryKey: ['agents', slug] });
-        qc.invalidateQueries({ queryKey: ['agent-enrollments', slug] });
-      },
-    });
-  },
-
-  useRejectAgent: () => {
-    const slug = useRealOrgSlug();
-    const qc = useQueryClient();
-    return useMutation({
-      mutationFn: ({
-        agentName,
-        body,
-      }: {
-        agentName: string;
-        body?: { reason?: string };
-      }): Promise<RejectAgentResult> =>
-        agentsApi.rejectAgent(slug, agentName, body),
-      onSuccess: () => {
-        qc.invalidateQueries({ queryKey: ['agent-enrollments', slug] });
       },
     });
   },

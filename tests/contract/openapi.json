@@ -496,30 +496,6 @@
         ]
       }
     },
-    "/api/v1/orgs/{slug}/agents/{agent_name}/approve": {
-      "POST": {
-        "params": [
-          [
-            "agent_name",
-            "path"
-          ],
-          [
-            "authorization",
-            "header"
-          ],
-          [
-            "slug",
-            "path"
-          ]
-        ],
-        "responses": [
-          "200",
-          "409",
-          "422",
-          "503"
-        ]
-      }
-    },
     "/api/v1/orgs/{slug}/agents/{agent_name}/cleanup-activity": {
       "GET": {
         "params": [
@@ -855,28 +831,6 @@
           "409",
           "422",
           "503"
-        ]
-      }
-    },
-    "/api/v1/orgs/{slug}/agents/{agent_name}/reject": {
-      "POST": {
-        "params": [
-          [
-            "agent_name",
-            "path"
-          ],
-          [
-            "authorization",
-            "header"
-          ],
-          [
-            "slug",
-            "path"
-          ]
-        ],
-        "responses": [
-          "200",
-          "422"
         ]
       }
     },

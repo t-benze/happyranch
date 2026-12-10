@@ -1696,7 +1696,7 @@ Former classification is a diagnostic and does not forward to a current recipien
 Founder has typed human ownership. Naming projection does not infer bootstrap,
 archive restoration or termination-cleanup success from canonical coherence.
 
-Current file-backed active/pending/terminated owners plus founder are enumerated
+Current file-backed active/legacy-pending/terminated owners plus founder are enumerated
 by the bounded naming API. Absent/history-only retained owners stay out of that
 roster. Resolver distinguishes resolved, former_name, unknown_identity,
 invalid_identity_address, ineligible_identity and naming_unavailable. Former
@@ -3719,7 +3719,7 @@ Unclaimed completion recovery retains the actual original return and SIDs while 
 ## Functional naming UI and API contract
 
 The existing org surface has an independent human-founder name editor. Active
-agent detail, pending enrollment and terminated identity surfaces expose agent
+agent detail and terminated identity surfaces expose agent
 name editors, keeping immutable ID and definition settings separate. Editable
 names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
 without trimming. PUT sends only `addressable_name` and positive
@@ -3858,8 +3858,9 @@ UNEXECUTED and FOUNDER-WAIVED139429/430; lint/static evidence is not behavioral
 acceptance.
 
 
-Naming namespace capture includes active/pending executable agent managers and
-workers. Mainline typed human Founder managers have no agent definition and are
+Naming namespace capture includes active and legacy pending agent managers and
+workers; legacy pending identities remain non-executable. Mainline typed human
+Founder managers have no agent definition and are
 excluded from that agent set; Founder remains the separate human naming owner.
 The combined I/roster/naming behavior remains unverified; see the current naming spec.
 

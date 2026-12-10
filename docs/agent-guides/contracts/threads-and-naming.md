@@ -107,7 +107,7 @@ Founder CLI: `happyranch threads remove-participant --org SLUG --thread-id THR-N
 `ADDRESS` accepts an active or terminated agent's permanent ID or current ASCII
 name and resolves to the permanent ID before posting `{"agent_name": ID}` to
 `/api/v1/orgs/SLUG/threads/THR-NNN/remove-participant`, using the same founder
-bearer path as `threads invite`. Pending agents are ineligible. An unknown
+bearer path as `threads invite`. Legacy pending agents are ineligible. An unknown
 address exits 1 with the CLI's `unknown_identity` diagnostic before removal;
 former names do not forward. Daemon errors also exit nonzero through the existing
 CLI error handler; success prints the JSON response. This adds no termination
@@ -623,7 +623,7 @@ See the dated `2026-11-11-thread-invocation-resolution.md` design addendum.
 ## Functional naming UI and API contract
 
 The existing org surface has an independent human-founder name editor. Active
-agent detail, pending enrollment and terminated identity surfaces expose agent
+agent detail and terminated identity surfaces expose agent
 name editors, keeping immutable ID and definition settings separate. Editable
 names use exact ASCII 1–64 grammar (first letter/digit, then letters/digits/_/-),
 without trimming. PUT sends only `addressable_name` and positive
@@ -689,8 +689,9 @@ twelve-scenario integration bodies/fixtures are preserved. Python units remain R
 general integration remains SKIPPED THR243seq42. Published source and maker verification do not establish independent acceptance,
 merge, deployment or whole-feature completion.
 
-Naming namespace capture includes active/pending executable agent managers and
-workers. Mainline typed human Founder managers have no agent definition and are
+Naming namespace capture includes active and legacy pending agent managers and
+workers; legacy pending identities remain non-executable. Mainline typed human
+Founder managers have no agent definition and are
 excluded from that agent set; Founder remains the separate human naming owner.
 The combined I/roster/naming behavior remains unverified; see the current naming spec.
 

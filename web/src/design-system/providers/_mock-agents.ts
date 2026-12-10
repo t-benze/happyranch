@@ -79,16 +79,6 @@ export const mockAgentsApi: AgentsApi = {
       },
     }),
 
-  useApproveAgent: () =>
-    useMutation({
-      mutationFn: async (_agentName: string) => ({ name: _agentName }),
-    }),
-
-  useRejectAgent: () =>
-    useMutation({
-      mutationFn: async ({ agentName }: { agentName: string }) => ({ name: agentName }),
-    }),
-
   useSetAgentExecutor: () =>
     useMutation({
       mutationFn: async ({

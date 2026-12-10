@@ -47,7 +47,6 @@ export function useRealAgentsRoutes(): AgentsRoutes {
     inbox: () => (slug ? `/orgs/${slug}/agents` : '#'),
     // Tab state rides on a query param so we never reserve a static path
     // segment that would shadow a real agent slug under `agents/:agent_name`.
-    pending: () => (slug ? `/orgs/${slug}/agents?view=pending` : '#'),
     detail: (agentName: string) =>
       slug ? `/orgs/${slug}/agents/${agentName}` : '#',
     policy: (agentName: string) =>
