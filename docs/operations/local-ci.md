@@ -2057,8 +2057,11 @@ Complete-outcome equality includes the retained inventory ledger: metadata
 denial, restored/changed native configuration, autocommit True and additional
 attachment reads compare the explicit startup mode introduced by #2028. Valid
 borrowed writer-fence/pinned-snapshot hits compare their primed startup inventory;
-autocommit False keeps the ordinary caller-transaction fallback. Runtime readers
-remain cumulative; no ledger field is excluded from equality.
+autocommit False keeps the ordinary caller-transaction fallback. Expected-value
+reference calls pass `settle_records` explicitly: True with startup accounting,
+False for public/caller-transaction fallbacks and refusal comparisons. The
+corruption matrix uses True only for eligible physical-corruption startup reads.
+No ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
 twelve cases from the same fault keeper: each original A/B/C2M and L32M native
@@ -2396,7 +2399,14 @@ field presence, native overrides/audits, replay and zero allocation on invalid
 choices. A test-side observer calls the real selection owner outside SQL
 ownership; it never implements the selection answer. Drift checks both creation-time refusal and the pure **unmounted**
 launch recheck without row/task mutation; it does not prove native Held.
-S4a/S4b own that transition. Record four answers per named case and one intended
+S4a/S4b own that transition. Synthetic Codex models use distinct `gpt-5-target`,
+`gpt-5-initiator`, `gpt-5-prior`, `gpt-5-chosen` and `gpt-5-changed` IDs that
+satisfy the built-in shape check and preserve the original fixture model byte
+lengths, keeping exact history-budget calibrations unchanged. They do not claim
+provider availability.
+The compatible-executor drift fixture uses Pi, which accepts the selected Codex
+model token and effort, so executor drift remains the refusal under test.
+Record four answers per named case and one intended
 pre-fix equality/field-drop mutation failure, byte-exact restoration and restored
 passing result in the PR. Retain affected start/authority/settings/history
 keepers and boundary-lint. Full schema suites and local_ci all remain the
@@ -6804,6 +6814,8 @@ triggers and actual bytes/rows/work/SQL as finished/unfinished history grows.
 The unchanged complete-reader/freshness/corruption selectors remain supported;
 the actual eligible-load count assertions now require eight schema reads and
 zero full/FK reads (D38). Classic compatibility retains the nine complete seams.
+The public complete-reader comparison explicitly uses `settle_records=False`,
+matching the cumulative non-load path even when `schema_only=True`.
 No cap/reservation change or new execution venue is introduced.
 `--pr3=audit_attach` checks one asynchronous bounded report-only handoff per
 real light load, duplicate suppression, daily-date independence and failure
