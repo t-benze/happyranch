@@ -2958,40 +2958,19 @@ Positive integers only. `<= 0` or non-int raises at parse time. The `agent_name`
 
 ## Thread upload file settings (P4 B1, P10)
 
-The org's `org/config.yaml` has three file-only top-level keys:
-`private_thread_storage`, `private_thread_free_disk_floor_bytes`, and
-`large_thread_uploads_enabled`. All must be explicitly present and strictly
-valid. Missing, partial, invalid or unreadable upload settings leave the service
-unconfigured, without preventing org attachment. Invalid values produce a
-content-free warning. Read once when the org loads; edits apply on its next load.
-These keys have no settings API/page, environment override or `org_settings`
-seed. Other settings saves preserve them. Unconfigured orgs perform no upload
-inventory walk. Configured orgs refresh the persisted usage epoch even while
-large uploads are off, because legacy small files also reserve capacity.
+Founder **THR-413 seq71 (2026-12-10)** makes private large uploads always on
+for every org. The built-in policy is exactly 50,000,000,000 bytes total,
+40,000,000,000 bytes warning, `refuse_files_over_10_mib`, and a
+10,000,000,000-byte free-disk floor. These values are founder-reserved: no
+configuration, environment, settings or API override and no on/off switch.
+`orgs init` no longer writes upload keys.
 
-Founder ruling **THR-413 seq45** ships the following policy through the existing
-fresh-org skeleton initializer (`orgs init`), in **decimal bytes**:
-
-```yaml
-private_thread_storage:
-  limit_bytes: 50000000000
-  warning_bytes: 40000000000
-  over_limit_policy: refuse_files_over_10_mib
-private_thread_free_disk_floor_bytes: 10000000000
-large_thread_uploads_enabled: false
-```
-
-New skeletons, including examples with no upload keys, receive this complete
-block. An example with any explicit upload key preserves its entire block,
-including partial/invalid values. Existing org attachment never seeds these
-values or rewrites a deployed config. Existing orgs need an explicit operator
-file change under the activation precautions below; this source change makes
-no live config change. All-or-none validation remains intentional: do not
-silently complete a partial policy or replace invalid values with defaults.
-Missing/invalid policy refuses large admission as `capacity_unconfigured`;
-legacy/guest files through 10,485,760 bytes keep their unconfigured behavior.
-The new upload protocol requires configured policy and the enabled switch for
-every size; the shipped false switch still returns `large_uploads_disabled`.
+The legacy top-level keys `private_thread_storage`,
+`private_thread_free_disk_floor_bytes` and `large_thread_uploads_enabled` are
+ignored, including partial/invalid blocks and a false switch. They are harmless
+and may be deleted by the operator. Loading never rewrites or strips them and
+emits no per-load warning. Settings saves retain them as unknown keys through
+the existing round-trip path. Every org inventories usage automatically.
 
 The 50 GB total applies to incoming files **over 10 MiB (10,485,760 bytes)**:
 `used + reserved + incoming <= 50,000,000,000` admits, including equality.
@@ -3006,9 +2985,8 @@ usage in the current org's response.
 
 There is no separate private-storage operations contract outside the
 P6-owned upload contract, so this section owns P10 operations guidance.
-The **10,000,000,000-byte free-disk floor** follows the spec recommendation;
-the founder approved the low-disk behavior without choosing a number. It is a
-starting safety margin, **not a provisioned storage guarantee**. Reserve it
+The **10,000,000,000-byte free-disk floor** is the fixed founder-reserved
+policy, **not a provisioned storage guarantee**. Reserve it
 once per filesystem (the maximum applicable floor), not once per org.
 `available - outstanding_unmaterialized - new_disk_reservation >= floor`
 admits at equality; one byte below refuses every configured writer, including
@@ -3026,20 +3004,31 @@ Refresh runs off-loop in bounded slices and then on the existing minute timer.
 No filenames, authored metadata or another org's usage appear in the warning.
 Incomplete/unsafe inventory remains `usage_unavailable`, never healthy zero.
 
-Before explicitly installing policy on an existing org, establish the P5
-org-wide writer/publication drain and fresh-inventory barrier described in the
-upload contract. After uninstrumented/uncertain writes, unrecorded legacy
-custody or restart uncertainty, keep configured admission and cached-epoch
-trust disabled until writers are drained/proven dead, safe storage/locks are
-restored and `inventory(restart=True)` completes under that barrier. A timeout
-or old complete epoch does not prove a drain. This PR neither activates an
-existing org nor authorizes a deploy/restart. No retention, expiry or automatic
-deletion of sent private files is introduced; existing files are never evicted
-to fit the total. The existing temporary staging lifecycle is unchanged.
+Each upload service starts with large admission **closed** on every process
+start and later org attach/re-attach. Files over 10 MiB (and unknown lengths)
+refuse with `usage_unavailable` until proven send/upload recovery finishes and
+a successful `restart=True` inventory, started afterward, completes. An old
+persisted complete epoch cannot open admission. Failed/unproven recovery and
+unavailable inventory keep it closed; the normal lifecycle tick retries.
+Small files retain their existing recovery-time behavior and all disk/inode and
+content checks. Capabilities still report enabled/configured throughout.
+
+An unrecorded legacy custody handle (`recorded=False`) closes admission in RAM.
+All already-admitted native writers/body lifetimes and publication workers,
+including that handle, must drain before a new restarted inventory can reopen
+it. An inventory started before drain cannot qualify, even if it completes later.
+Untracked/external writers cannot supply in-process drain proof: keep admission
+closed through that uncertainty until the next proven daemon-start recovery and
+fresh epoch. No timeout or cached epoch proves a drain. Later org attachments
+retain the existing no-borrowed-startup-proof rule; unproven attachment recovery
+keeps large admission closed until a proven daemon start.
+
+No retention, expiry or automatic deletion of sent private files is introduced;
+existing files are never evicted to fit the total. Temporary staging is unchanged.
 
 P5 reserves/materializes/releases through the same publication seam for
 standalone, multipart/private-compose and guest writers. See the
-[upload lifecycle contract](contracts/thread-file-uploads.md#b1-daemon-lifecycle-and-file-only-settings)
+[upload lifecycle contract](contracts/thread-file-uploads.md#b1-daemon-lifecycle-and-built-in-policy)
 for storage shape, actual lock-proof recovery, two P5 hooks, the later-loaded-org
 limit, off-loop minute refresh/expiry and joined close order.
 

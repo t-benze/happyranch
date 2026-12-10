@@ -18,9 +18,9 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any, Iterator, Literal
+from typing import Annotated, Any, Callable, Iterator, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 MAX_FILE_BYTES = 1_000_000_000
 SMALL_FILE_BYTES = 10 * 1024 * 1024
@@ -90,50 +90,101 @@ class UploadError(RuntimeError):
                     UploadCode.DISK_UNAVAILABLE, UploadCode.DISK_FULL)}
 
 
+class _AggregateUsageUnavailable(UploadError):
+    """No completed inventory; distinct from failed custody/epoch validation."""
+
+    def __init__(self) -> None:
+        super().__init__(UploadCode.USAGE_UNAVAILABLE)
+
+
 class _Closed(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True, hide_input_in_errors=True)
 
 
 PositiveInt = Annotated[int, Field(gt=0)]
-NonnegativeInt = Annotated[int, Field(ge=0)]
 
 
 class PrivateThreadStorage(_Closed):
-    """No provisioned/default byte values. This is a model, not activation."""
+    """Founder-reserved policy. No settings, environment or API override."""
 
-    limit_bytes: PositiveInt
-    warning_bytes: NonnegativeInt
-    over_limit_policy: Literal["refuse_all_new_files", "refuse_files_over_10_mib"]
-
-    @model_validator(mode="after")
-    def _warning_within_limit(self) -> PrivateThreadStorage:
-        if self.warning_bytes > self.limit_bytes:
-            raise ValueError("capacity_unconfigured")
-        return self
+    limit_bytes: Literal[50_000_000_000] = 50_000_000_000
+    warning_bytes: Literal[40_000_000_000] = 40_000_000_000
+    over_limit_policy: Literal["refuse_files_over_10_mib"] = "refuse_files_over_10_mib"
 
 
 class UploadConfiguration(_Closed):
-    private_thread_storage: PrivateThreadStorage | None = None
-    private_thread_free_disk_floor_bytes: PositiveInt | None = None
-    large_thread_uploads_enabled: bool = False
+    private_thread_storage: PrivateThreadStorage = PrivateThreadStorage()
+    private_thread_free_disk_floor_bytes: Literal[10_000_000_000] = 10_000_000_000
 
     @classmethod
     def from_mapping(cls, raw: object, *, legacy: bool = False) -> UploadConfiguration:
-        """Missing, malformed or unknown settings fail closed without echoing input."""
-        try:
-            return cls.model_validate(raw)
-        except ValidationError:
-            if legacy:
-                return cls()
-            raise UploadError(UploadCode.UNCONFIGURED) from None
+        """Compatibility reader: all legacy values are ignored, without I/O."""
+        return cls()
 
     def require_begin(self) -> PrivateThreadStorage:
-        # This order is part of the manager-approved contract, even for 0 bytes.
-        if self.private_thread_storage is None or self.private_thread_free_disk_floor_bytes is None:
-            raise UploadError(UploadCode.UNCONFIGURED)
-        if not self.large_thread_uploads_enabled:
-            raise UploadError(UploadCode.DISABLED)
         return self.private_thread_storage
+
+
+class LargeAdmissionBarrier:
+    """One service attachment's recovery, fresh epoch and writer-drain proof.
+
+    Only counters are locked here; never hold this lock during DB/filesystem I/O.
+    A failed custody record cannot be persisted, so every attachment starts closed.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._ready = False
+        self._recovered = False
+        self._generation = 0
+        self._writers = 0
+        self._inventory: int | None = None
+
+    def require_ready(self) -> None:
+        with self._lock:
+            if not self._ready:
+                raise UploadError(UploadCode.USAGE_UNAVAILABLE)
+
+    def invalidate(self) -> None:
+        with self._lock:
+            self._ready = False
+            self._generation += 1
+            self._inventory = None
+
+    def recovery_completed(self) -> None:
+        with self._lock:
+            self._recovered = True
+            self._ready = False
+            self._generation += 1
+            self._inventory = None
+
+    def recovery_deferred(self) -> None:
+        with self._lock:
+            self._recovered = False
+            self._ready = False
+            self._generation += 1
+            self._inventory = None
+
+    def enter_writer(self) -> None:
+        with self._lock:
+            self._writers += 1
+            self._generation += 1
+
+    def leave_writer(self) -> None:
+        with self._lock:
+            self._writers -= 1
+
+    def start_inventory(self, *, restart: bool) -> int | None:
+        with self._lock:
+            if restart:
+                self._inventory = (self._generation if self._recovered and self._writers == 0 else None)
+            return self._inventory
+
+    def finish_inventory(self, generation: int | None) -> None:
+        with self._lock:
+            if (generation is not None and generation == self._inventory == self._generation
+                    and self._recovered and self._writers == 0):
+                self._ready = True
 
 
 @dataclass(frozen=True)
@@ -149,18 +200,24 @@ class CapacityResult:
 class LegacyWriterCustody:
     """P5 retains until write AND publication finish; close is idempotent.
 
-    recorded=False requires the external P5/P10 drain/reconciliation barrier.
+    recorded=False closes the owning service's automatic admission barrier.
     Never duplicate or pass this descriptor to another process.
     """
 
-    def __init__(self, fd: int | None, *, recorded: bool) -> None:
+    def __init__(self, fd: int | None, *, recorded: bool, on_close: Callable[[], None] | None = None) -> None:
         self._fd = fd
         self.recorded = recorded
+        self._on_close = on_close
 
     def close(self) -> None:
         fd, self._fd = self._fd, None
-        if fd is not None:
-            os.close(fd)
+        on_close, self._on_close = self._on_close, None
+        try:
+            if fd is not None:
+                os.close(fd)
+        finally:
+            if on_close is not None:
+                on_close()
 
 
 class CapacityRefusal(UploadError):
@@ -239,6 +296,8 @@ class ThreadFileCapacity:
         self.device = self.org_root.lstat().st_dev
         self._writers_path = self.org_root / ".thread-file-writers.lock"
         self._local = threading.local()
+        # Installed by the upload service before exposing this owner to writers.
+        self.large_admission: LargeAdmissionBarrier | None = None
         self._fence_path = self.runtime_root / f".thread-file-capacity-{self.device}.lock"
         with _LOCKS_GUARD:
             self._lock = _LOCKS.setdefault(str(self._fence_path), threading.RLock())
@@ -288,18 +347,23 @@ class ThreadFileCapacity:
         # The append-only admission sequence survives a writer's crash/close and
         # invalidates epochs even when the capacity tables/fence are unavailable.
         fd = None
+        barrier = self.large_admission
+        if barrier is not None:
+            barrier.enter_writer()
+        on_close = barrier.leave_writer if barrier is not None else None
         try:
             fd = self._writers_file()
             fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             if os.write(fd, b"1") != 1:
                 raise OSError
             os.fsync(fd)
-            return LegacyWriterCustody(fd, recorded=True)
+            return LegacyWriterCustody(fd, recorded=True, on_close=on_close)
         except (OSError, UploadError):
             # Keep any acquired descriptor: even uncertain admission may retain
-            # useful exclusion. Legacy writes must still succeed. P5/P10 owns
-            # the external barrier when durable recording was impossible.
-            return LegacyWriterCustody(fd, recorded=False)
+            # useful exclusion. Never trust a cached epoch after this interval.
+            if barrier is not None:
+                barrier.invalidate()
+            return LegacyWriterCustody(fd, recorded=False, on_close=on_close)
 
     @contextmanager
     def _writers_idle(self) -> Iterator[list[int]]:
@@ -369,10 +433,10 @@ class ThreadFileCapacity:
         try:
             inventory = self._row(conn, "@inventory")
         except UploadError:
-            raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
-        if not inventory["complete"]:
-            raise UploadError(UploadCode.USAGE_UNAVAILABLE)
+            raise _AggregateUsageUnavailable() from None
         self._validate_epoch(json.loads(inventory["cursor_json"]), writers)
+        if not inventory["complete"]:
+            raise _AggregateUsageUnavailable()
         # At most one physical file occupies a device/inode. Receipts may refer
         # to an older occupant, so retain the larger extent. Outstanding intent
         # is ALWAYS added separately, never discounted by this union. Release
@@ -490,6 +554,8 @@ class ThreadFileCapacity:
         floor = configuration.private_thread_free_disk_floor_bytes
         if protocol:
             configuration.require_begin()
+            if requested_bytes > SMALL_FILE_BYTES and self.large_admission is not None:
+                self.large_admission.require_ready()
         if policy is None or floor is None:
             raise UploadError(UploadCode.UNCONFIGURED)
         request = _json([requested_bytes, operation_id, protocol])
@@ -498,7 +564,7 @@ class ThreadFileCapacity:
         if existing is not None:
             if existing[0] != request:
                 raise UploadError(UploadCode.CONFLICT)
-            used, reserved = self._totals(conn)
+            used, reserved = self._write_totals(conn, requested_bytes, policy)
             return CapacityResult(True, used + reserved >= policy.warning_bytes,
                                   used, reserved, requested_bytes)
         admission, budget = self._admission(conn, requested_bytes, configuration)
@@ -523,13 +589,28 @@ class ThreadFileCapacity:
         with self.fenced(), self.db._lock:
             return self._admission(self.db._conn, requested_bytes, configuration)[0]
 
+    def _write_totals(self, conn: sqlite3.Connection, requested_bytes: int,
+                      policy: PrivateThreadStorage) -> tuple[int, int]:
+        try:
+            return self._totals(conn)
+        except _AggregateUsageUnavailable:
+            if (requested_bytes > SMALL_FILE_BYTES
+                    or policy.over_limit_policy != "refuse_files_over_10_mib"):
+                raise
+            # Only absent/incomplete aggregate usage is optional for small
+            # writes; custody and root/epoch validation failures still refuse.
+            # Advisory counts grant no disk/inode allowance: callers still
+            # reserve and probe _disk. usage() continues to refuse unavailable
+            # epochs, so no status reports these counts as healthy usage.
+            return 0, 0
+
     def _admission(self, conn: sqlite3.Connection, requested_bytes: int,
                    configuration: UploadConfiguration) -> tuple[CapacityResult, int]:
         policy = configuration.private_thread_storage
         floor = configuration.private_thread_free_disk_floor_bytes
         if policy is None or floor is None:
             raise UploadError(UploadCode.UNCONFIGURED)
-        used, reserved = self._totals(conn)
+        used, reserved = self._write_totals(conn, requested_bytes, policy)
         if (used + reserved + requested_bytes > policy.limit_bytes
                 and (policy.over_limit_policy == "refuse_all_new_files"
                      or requested_bytes > SMALL_FILE_BYTES)):
@@ -566,7 +647,7 @@ class ThreadFileCapacity:
                 raise UploadError(UploadCode.CONFLICT)
             if row["released"] or row["settlement"] == "held":
                 raise UploadError(UploadCode.HELD)
-            self._totals(self.db._conn)
+            self._write_totals(self.db._conn, row["requested_bytes"], configuration.private_thread_storage)
             self._disk(self.db._conn, floor)
 
     def materialize(self, conn: sqlite3.Connection, usage_id: str, allocation: FileAllocation,

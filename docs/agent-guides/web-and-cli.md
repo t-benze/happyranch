@@ -265,7 +265,9 @@ P5 `file_commit` send **only** when `GET /thread-file-capabilities` reports
 `large_uploads_enabled` and `capacity_configured` both true. While that answer is
 loading, false, refused or the route is absent (older server), both composers keep
 the previous small-file flow (local chips, artifact upload at Send) unchanged. No
-server default changes; the switch stays off unless an org's file config enables it.
+client config is required: THR-413 seq71 makes both capabilities true for every
+org. Large Begin can still return `usage_unavailable` during automatic recovery
+and fresh inventory. Legacy upload config keys are ignored; no on/off switch.
 
 Owners: `web/src/lib/api/threadFiles.ts` (route wrappers over the generated
 `threadFiles.generated.ts`; founder Control proof in `X-HappyRanch-File-Proof`, sent

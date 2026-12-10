@@ -1,5 +1,42 @@
 # Large private thread attachments
 
+## 2026-12-10 amendment — THR-413 seq71
+
+This amendment supersedes historical default-off/configuration/activation text
+below without rewriting the original rollout design. Large private uploads are
+always on for every org, up to 1,000,000,000 bytes/file. The founder-reserved
+built-in values are exactly: limit 50,000,000,000 bytes, warning 40,000,000,000,
+policy `refuse_files_over_10_mib`, free-disk floor 10,000,000,000. No override
+through environment, config, settings or API; no switch. Org init stops seeding
+the old three keys. All existing values of `private_thread_storage`,
+`private_thread_free_disk_floor_bytes`, `large_thread_uploads_enabled` (including
+invalid/partial blocks and false) are ignored, harmless and may be removed by
+an operator. Loads neither rewrite/strip them nor warn per load; settings saves
+continue carrying unknown keys through.
+
+EM B1–B6: each org service starts CLOSED on every load/attach/re-attach in this
+process. Above 10 MiB/unknown-length Begin returns existing `usage_unavailable`
+until proven send then upload recovery and a successful restarted inventory
+started afterward complete. Old epochs never grant readiness. Unproven/failed
+recovery retries on the normal tick and cannot open it. Small-file recovery-time
+behavior, secret/content admission, disk and inode gates remain. Known-size
+files at or below 10 MiB, including legacy multipart uploads, can reserve and
+write before a fresh org's first aggregate epoch; their disk/inode reservations
+remain enforced and usage/status does not report an unavailable epoch as zero.
+This exception covers only absent/incomplete aggregate usage; custody and
+existing epoch/root-identity validation failures still refuse small admission,
+exact reservation replay and check_write.
+
+An unrecorded custody result closes readiness. Count in-process native/body and
+publication writers through actual drain, then require a new `restart=True`
+epoch; a pre-drain scan cannot qualify. Unprovable external drain stays closed
+until next proven daemon-start recovery and fresh epoch. Later attaches retain
+the existing no-borrowed-startup-proof rule. Capability flags stay true during
+reconciliation; usage is unavailable, never healthy zero. No schema, storage,
+retention, expiry or automatic deletion change. See the maintained upload
+contract for implementation and wire-compatibility details.
+
+
 Status: **implementation merged on `task/TASK-20531-integration` through `511febdf0`,
 not merged to main or released; large admission default-off**. Mac P3 is not yet delivered.
 Owner: Engineering, THR-413, current root TASK-20814 (original TASK-20531);

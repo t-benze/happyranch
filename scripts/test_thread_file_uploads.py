@@ -60,34 +60,22 @@ class UploadComponents(unittest.TestCase):
         return WholeFileCheck(Snapshot(7, "available", tuple(values)), name, mime, size)
 
     def test_capacity_configuration_gate(self) -> None:
-        """No numeric defaults; missing/invalid capacity precedes the off switch."""
-        self.error(UploadCode.UNCONFIGURED, UploadConfiguration().require_begin)
-        capacity = {"limit_bytes": 123_456, "warning_bytes": 123_455,
-                    "over_limit_policy": "refuse_all_new_files"}
-        complete = {"private_thread_storage": capacity, "private_thread_free_disk_floor_bytes": 1}
-        for field, bad_values in (("limit_bytes", (True, "123456", 0, -1, 1.5)),
-                                  ("warning_bytes", (False, "0", -1, 123_457)),
-                                  ("over_limit_policy", ("unknown", True))):
-            for bad in bad_values:
-                with self.subTest(field=field, kind=type(bad).__name__):
-                    self.error(UploadCode.UNCONFIGURED, UploadConfiguration.from_mapping,
-                               {**complete, "private_thread_storage": {**capacity, field: bad}})
-        for floor in (True, "1", 0, -1, 1.5):
-            self.error(UploadCode.UNCONFIGURED, UploadConfiguration.from_mapping,
-                       {**complete, "private_thread_free_disk_floor_bytes": floor})
-        self.error(UploadCode.UNCONFIGURED, UploadConfiguration.from_mapping,
-                   {**complete, "large_thread_uploads_enabled": "true"})
-        self.error(UploadCode.UNCONFIGURED, UploadConfiguration.from_mapping,
-                   {**complete, "unknown": 1})
-        for raw in ({"large_thread_uploads_enabled": True},
-                    {"private_thread_storage": capacity},
-                    {"private_thread_free_disk_floor_bytes": 1}):
-            self.error(UploadCode.UNCONFIGURED, UploadConfiguration.from_mapping(raw).require_begin)
-        self.error(UploadCode.DISABLED, UploadConfiguration.from_mapping(complete).require_begin)
-        enabled = UploadConfiguration.from_mapping({**complete, "large_thread_uploads_enabled": True})
-        self.assertEqual(enabled.require_begin().limit_bytes, 123_456)
-        self.assertIsNone(UploadConfiguration().private_thread_storage)
-        self.assertIsNone(UploadConfiguration().private_thread_free_disk_floor_bytes)
+        """The former switch/configuration test now owns fixed ignored-key policy."""
+        for raw in ({}, None, [], {"large_thread_uploads_enabled": False},
+                    {"private_thread_storage": "invalid"},
+                    {"private_thread_free_disk_floor_bytes": -1},
+                    {"private_thread_storage": {"limit_bytes": True}, "large_thread_uploads_enabled": "bad"}):
+            with self.subTest(raw=raw):
+                config = UploadConfiguration.from_mapping(raw)
+                self.assertEqual(config, UploadConfiguration())
+                self.assertEqual(config.require_begin().model_dump(), {
+                    "limit_bytes": 50_000_000_000, "warning_bytes": 40_000_000_000,
+                    "over_limit_policy": "refuse_files_over_10_mib"})
+                self.assertEqual(config.private_thread_free_disk_floor_bytes, 10_000_000_000)
+        with self.assertRaises(ValidationError):
+            UploadConfiguration(private_thread_free_disk_floor_bytes=1)
+        with self.assertRaises(ValidationError):
+            UploadConfiguration(large_thread_uploads_enabled=False)
 
     def test_typed_owner_and_destination(self) -> None:
         """Closed immutable binding stores a historical invocation ID, never its token."""

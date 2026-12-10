@@ -46,7 +46,7 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.mcp.aclose)
         self.db = self.org.db
         self.service = self.org.thread_file_uploads
-        self.service.configuration = configuration(enabled=False, limit=1024)
+        self.service.configuration = configuration(limit=1024)
         Fixture.refresh(self.service)
         self.db.insert_thread(ThreadRecord(id='THR-1', subject='Synthetic existing thread'))
 
@@ -103,7 +103,7 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
     async def _ended_guest_cleanup(self, ending: str) -> None:
         from datetime import datetime, timedelta, timezone
         from runtime.models import ThreadStatus
-        self.service.configuration = configuration(enabled=False, limit=3)
+        self.service.configuration = configuration(limit=3)
         joined = await self.guest()
         source = Path(joined['out_dir']) / 'cleanup.txt'
         source.write_bytes(b'abc')
@@ -129,7 +129,8 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
 
     async def test_historical_unaccounted_cleanup_after_unrelated_allocation(self) -> None:
         from runtime.infrastructure.thread_file_capacity import ThreadFileCapacity
-        self.service.configuration = UploadConfiguration()
+        from scripts.test_thread_file_capacity import historical_configuration
+        self.service.configuration = historical_configuration()
         joined = await self.guest()
         source = Path(joined['out_dir']) / 'historical.txt'
         for _ in range(2):
@@ -156,7 +157,7 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(guest_rows(), guest_ids)
         self.assertEqual(sum(path.exists() for path in paths), 1)
         self.assertTrue(Path(joined['out_dir']).parent.exists())
-        self.service.configuration = configuration(enabled=False, limit=1024)
+        self.service.configuration = configuration(limit=1024)
         Fixture.refresh(self.service)
         self.assertEqual((await self.upload()).status_code, 200)
         unrelated_usage = self.usage()
@@ -266,10 +267,11 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 0)
         self.service.configuration = UploadConfiguration()
         source.write_bytes(b'abc')
-        with patch.object(self.service.capacity, 'check_write', side_effect=AssertionError('unconfigured probe')):
+        with patch.object(self.service.capacity, 'check_write', wraps=self.service.capacity.check_write) as checks:
             self.assertEqual((await self.upload()).status_code, 200)
             self.assertEqual((await self.compose()).status_code, 200)
             self.assertFalse((await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name))['isError'])
+            self.assertEqual(checks.call_count, 6)
 
     async def test_absent_private_recovery_requires_parent_sync(self) -> None:
         import stat
@@ -356,7 +358,7 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.usage()), 1, 'posting existing private refs must not reserve again')
 
     async def test_refusal_has_no_file_row_or_outstanding_reservation(self) -> None:
-        self.service.configuration = configuration(enabled=False, limit=2)
+        self.service.configuration = configuration(limit=2)
         response = await self.upload()
         self.assertEqual(response.status_code, 413, response.text)
         self.assertEqual(response.json()['detail']['code'], 'attachment_quota_exceeded')
@@ -415,26 +417,22 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM thread_scoped_attachments').fetchone()[0], 0)
         self.assertEqual([p for p in (self.org.root / 'threads').rglob('*') if p.is_file()], [])
 
-    async def test_unconfigured_custody_zero_file_and_legacy_shapes(self) -> None:
+    async def test_builtin_enforced_custody_zero_file_and_legacy_shapes(self) -> None:
         self.service.configuration = UploadConfiguration.from_mapping({})
         original = self.db.private_thread_uploads
         observed = []
         @contextmanager
         def custody(*args: object, **kwargs: object) -> object:
             with original(*args, **kwargs) as batch:
-                fd = os.open(self.org.root / '.thread-file-writers.lock', os.O_RDWR | os.O_NOFOLLOW)
-                try:
-                    with self.assertRaises(BlockingIOError):
-                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    observed.append(True)
-                finally:
-                    os.close(fd)
+                self.assertTrue(any(row["reserved_bytes"] > 0 for row in self.usage()))
+                observed.append(True)
                 yield batch
         self.enterContext(patch.object(self.db, 'private_thread_uploads', custody))
         result = await self.upload()
         self.assertEqual(result.status_code, 200, result.text)
         self.assertEqual(set(result.json()), {'attachment_id','thread_id','display_name','size_bytes','content_type','uploaded_by'})
-        self.assertEqual(self.usage(), [])
+        self.assertTrue(all(row["settlement"] == "complete" for row in self.usage()))
+        self.assertGreater(len(self.usage()), 0)
 
         response = await self.compose()
         self.assertEqual(response.status_code, 200, response.text)
@@ -442,7 +440,8 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         zero = await self.client.post(PREFIX + '/threads', json=dict(subject='zero',recipients=['founder'],body_markdown='hello'))
         self.assertEqual(zero.status_code, 200, zero.text)
         self.assertNotIn('send_id', zero.json())
-        self.assertEqual(self.usage(), [])
+        self.assertTrue(all(row["settlement"] == "complete" for row in self.usage()))
+        self.assertGreater(len(self.usage()), 0)
         multipart_zero = await self.client.post(PREFIX + '/threads',
             data={'body': json.dumps(dict(subject='multipart zero',recipients=['founder'],body_markdown='hello'))},
             files={'unused': ('ignored.txt', b'ignored')})
@@ -456,7 +455,8 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
         guest = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
         self.assertFalse(guest['isError'], guest)
         self.assertFalse(source.exists())
-        self.assertEqual(self.usage(), [])
+        self.assertTrue(all(row["settlement"] == "complete" for row in self.usage()))
+        self.assertGreater(len(self.usage()), 0)
         self.assertEqual(observed, [True, True, True])
         fd = os.open(self.org.root / '.thread-file-writers.lock', os.O_RDWR | os.O_NOFOLLOW)
         try:
@@ -474,12 +474,13 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
                 if invalid:
                     path.write_text('private_thread_storage: {limit_bytes: invalid}\n')
                 self.service.configuration = test_thread_file_lifecycle.read_configuration(path)
-                with self.assertRaises(test_thread_file_lifecycle.UploadError) as caught:
-                    await asyncio.to_thread(self.service.begin, str(uuid4()),
-                        UploadOwner(actor_id='founder', kind='founder'),
-                        UploadDestination(kind='thread', draft_id=str(uuid4()), thread_id='THR-1'), lambda: True,
-                        display_name='large.txt', content_type=None, size_bytes=10_485_761)
-                self.assertEqual(caught.exception.code, 'capacity_unconfigured')
+                result = await asyncio.to_thread(self.service.begin, str(uuid4()),
+                    UploadOwner(actor_id='founder', kind='founder'),
+                    UploadDestination(kind='thread', draft_id=str(uuid4()), thread_id='THR-1'), lambda: True,
+                    display_name='large.txt', content_type=None, size_bytes=10_485_761)
+                self.assertEqual(result['state'], 'checking')
+                await asyncio.to_thread(self.service.cancel, result['operation_id'],
+                    UploadOwner(actor_id='founder', kind='founder'), lambda: True)
                 response = await self.upload(b'x' * 10_485_760)
                 self.assertEqual(response.status_code, 200, response.text)
                 self.assertEqual(response.json()['size_bytes'], 10_485_760)
@@ -487,7 +488,8 @@ class LegacyChecks(unittest.IsolatedAsyncioTestCase):
                 guest = await self.rpc('upload_attachment', guest_token=joined['guest_token'], file_name=source.name)
                 self.assertFalse(guest['isError'], guest)
                 self.assertFalse(source.exists())
-                self.assertEqual(self.usage(), [])
+                self.assertGreater(len(self.usage()), 0)
+                self.assertTrue(all(row["settlement"] == "complete" for row in self.usage()))
 
     async def test_mixed_legacy_guest_and_ready_send_at_bound(self) -> None:
         # Reuse the retained real two-pass upload fixture methods with this org.

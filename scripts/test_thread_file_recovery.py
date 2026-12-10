@@ -60,10 +60,7 @@ TERMINAL_INTENTS = {"cancel": ("cancelled", None), "failure": ("failed", "source
 
 
 def config() -> UploadConfiguration:
-    return UploadConfiguration.from_mapping({"private_thread_storage": {
-        "limit_bytes": 10_000_000_000, "warning_bytes": 9_000_000_000,
-        "over_limit_policy": "refuse_all_new_files"},
-        "private_thread_free_disk_floor_bytes": 4096, "large_thread_uploads_enabled": True})
+    return UploadConfiguration()
 
 
 def open_service(root: Path, stack: ExitStack, *, initialize: bool = False,
@@ -81,6 +78,11 @@ def open_service(root: Path, stack: ExitStack, *, initialize: bool = False,
 
 
 def refresh(service: ThreadFileUploads) -> None:
+    # Only prime empty offline fixtures. Never settle the pending journal that
+    # a recovery test is about to exercise.
+    if not service._large_recovery_completed and not service._recovery:
+        result = service.recover(LockProof(True, False, "synthetic-private-fixture", None))
+        assert result.proven and result.pending == 0, result
     for index in range(2000):
         try:
             service.refresh_usage(restart=index == 0)
@@ -669,9 +671,9 @@ class RecoveryChecks(unittest.TestCase):
                 self.assertEqual(result.pinned if defect == "pinned" else result.held, 1)
                 self.assertEqual(service.recover(proof), result)
 
-    def test_off_unconfigured_and_no_inventory(self) -> None:
+    def test_ignored_legacy_keys_recovery_does_not_inventory(self) -> None:
         for window in ("stored", "rename", "ready"):
-            for policy in (UploadConfiguration.from_mapping({}), config().model_copy(update={"large_thread_uploads_enabled": False})):
+            for policy in (UploadConfiguration.from_mapping({}), UploadConfiguration.from_mapping({"large_thread_uploads_enabled": False})):
                 with self.subTest(window=window, policy=policy):
                     _, _, service, proof = self.fixture(window)
                     service.configuration = policy

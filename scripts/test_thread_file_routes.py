@@ -166,10 +166,15 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         configs = {"alpha": CONFIG, "beta": CONFIG, "unconfigured": None}
         if self._testMethodName == "test_capacity_size_order_and_changed_bytes":
             configs["off"] = {**CONFIG, "large_thread_uploads_enabled": False}
-            configs["quota"] = {**CONFIG, "private_thread_storage": {
-                "limit_bytes": 1, "warning_bytes": 0, "over_limit_policy": "refuse_all_new_files"}}
+            configs["quota"] = None
         self.v = HTTPVenue(Path(self.temp.name), configs=configs)
         await self.v.start()
+        if "quota" in self.v.state.orgs:
+            quota = self.v.state.get_org("quota")
+            with (quota.root / "threads" / "existing.bin").open("wb") as stream:
+                stream.truncate(50_000_000_000)
+            from scripts.test_thread_file_recovery import refresh as refresh_service
+            await asyncio.to_thread(refresh_service, quota.thread_file_uploads)
 
     async def asyncTearDown(self) -> None:
         await self.v.close()
@@ -245,14 +250,18 @@ class Routes(unittest.IsolatedAsyncioTestCase):
         self.error(r, 413, "attachment_too_large")
         self.assertEqual(r.json()["detail"]["max_bytes"], 1_000_000_000)
         r = await self.v.client.put(BASE.replace("alpha", "unconfigured") + str(uuid4()), json=begin_body(20_000_000), headers=headers())
-        self.error(r, 503, "capacity_unconfigured")
+        self.assertEqual(r.status_code, 201, r.text)
+        cancelled = await self.v.client.post(str(r.request.url) + "/cancel", json=control(), headers=headers())
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
         r = await self.v.client.put(BASE.replace("alpha", "off") + str(uuid4()), json=begin_body(20_000_000), headers=headers())
-        self.error(r, 503, "large_uploads_disabled")
-        r = await self.v.client.put(BASE.replace("alpha", "quota") + str(uuid4()), json=begin_body(2), headers=headers())
+        self.assertEqual(r.status_code, 201, r.text)
+        cancelled = await self.v.client.post(str(r.request.url) + "/cancel", json=control(), headers=headers())
+        self.assertEqual(cancelled.status_code, 200, cancelled.text)
+        r = await self.v.client.put(BASE.replace("alpha", "quota") + str(uuid4()), json=begin_body(10_485_761), headers=headers())
         self.assertEqual(r.status_code, 413, r.text)
         self.assertEqual(r.json(), {"detail": {
             "code": "attachment_quota_exceeded", "max_bytes": None, "retryable": False,
-            "used_bytes": 0, "reserved_bytes": 0, "requested_bytes": 2, "limit_bytes": 1}})
+            "used_bytes": 50_000_000_000, "reserved_bytes": 0, "requested_bytes": 10_485_761, "limit_bytes": 50_000_000_000}})
         self.assertEqual(r.headers["cache-control"], "no-store")
         quota = self.v.state.get_org("quota")
         with quota.db._lock:

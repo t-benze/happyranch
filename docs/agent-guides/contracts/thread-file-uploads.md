@@ -6,9 +6,8 @@ send publication and P5-B legacy/guest publication**. B3 connector remains
 a separate slice.
 The approved [large attachment spec](../../specs/2026-12-04-large-thread-attachments.md)
 remains the contract. B2 supplies daemon routes and generated wire types; B3
-owns connector admission. A2 remains the synchronous domain service. Unconfigured existing
-10 MiB writers retain their behavior. Large uploads remain off by default; P10 seeds fresh-org
-capacity policy as described in [B1](#b1-daemon-lifecycle-and-file-only-settings).
+owns connector admission. A2 remains the synchronous domain service. THR-413 seq71 makes large uploads always on with the fixed built-in
+policy and automatic per-attachment recovery barrier in [B1](#b1-daemon-lifecycle-and-built-in-policy).
 
 ## Implemented owner and callable components
 
@@ -19,8 +18,8 @@ remain usable independently; the A2 service below owns slots and cancellation.
 
 | Callable | Contract |
 | --- | --- |
-| `UploadConfiguration.from_mapping(raw: object, *, legacy: bool = False) -> UploadConfiguration` | Closed strict model for exactly `private_thread_storage`, `private_thread_free_disk_floor_bytes`, `large_thread_uploads_enabled`; invalid input raises content-free `capacity_unconfigured`. No coercion of strings/Booleans to integers. `legacy=True` converts invalid settings into the unconfigured model so existing private writers can retain their current behavior. |
-| `configuration.require_begin() -> PrivateThreadStorage` | Missing capacity/floor raises `capacity_unconfigured` first; complete settings with switch off raise `large_uploads_disabled`, for every file size. This gate alone is insufficient to authorize Begin: usage, proof and capacity reservation are still required. |
+| `UploadConfiguration.from_mapping(raw: object, *, legacy: bool = False) -> UploadConfiguration` | Returns the fixed built-in policy regardless of legacy input. No file read, logging or rewrite. Validated models accept no alternate policy numbers or switch. |
+| `configuration.require_begin() -> PrivateThreadStorage` | Returns fixed policy. Begin also needs authenticated proof, the in-memory large-admission barrier, fresh usage, disk/inode headroom and an atomic reservation. |
 | `UploadOwner(...)` | Frozen authenticated permanent actor plus founder, task/session, or thread/integer invocation-row identity. Never accepts an invocation token or bearer. Caller authentication/revalidation is not implemented here. |
 | `UploadDestination(...)` | Frozen draft UUID and either a thread ID or canonical unique permanent recipient tuple, 1..100, each at most 200 ASCII bytes. No thread creation. |
 | `WholeFileCheck.from_org(root: Path, *, display_name: str, content_type: str | None, declared_size: int | None) -> WholeFileCheck` | After caller auth/config/capacity gates, select one `snapshot_for` snapshot and scan independently authored metadata. No operation/file/attachment allocation or persistence. |
@@ -106,7 +105,7 @@ Record the before/after process-lifetime peak (a past peak can dominate a later
 campaign), idle recovery and plateaus across file lengths/concurrency. RSS/PSS
 are not expected to equal payload bytes: explain the residual and independently
 bound/measure excluded queues. This diagnostic alone does not qualify T25 or the
-192 MiB budget; unmeasured allocations keep large admission default-off.
+192 MiB budget; unmeasured allocations remain qualification gaps; admission follows the automatic barrier below.
 
 Focused checks use the existing standalone component venue, without a daemon,
 lifespan, live org, provider, retired suite or general integration run:
@@ -274,7 +273,7 @@ calls cannot be preempted. Hash cursors and held descriptors resume across calls
 in one process; after a kill, hashes restart from zero against freshly reopened
 identity. Durable phase/outcome/release progress survives that kill. Recovery
 never resumes upload chunks and never starts a capacity inventory. It works with
-capacity unconfigured, switched off or incomplete. `_cleanup`, `StagingFile` and
+capacity unavailable or inventory incomplete. `_cleanup`, `StagingFile` and
 the existing capacity accounting remain the only deletion/release path: fresh
 row under the operation lock; filesystem fence -> DB lock -> transaction;
 reference check and unlink in one writer interval; descriptor relinquished before
@@ -511,51 +510,48 @@ most 200 characters, excluding `@` and `scan:` prefixes. For protocol Begin, A2
 uses known length or 1,000,000,000 for unknown length and the original operation
 FK. Legacy/guest callers use `protocol=False` and normally no operation FK.
 Reserve exact replay compares length, optional operation and protocol kind;
-changed replay refuses. Configuration changes do not evict or enlarge existing
-reservations. The large switch gates protocol Begin only. Complete valid
-capacity settings enforce both policies for **every** private writer even when
-large uploads are off. Missing/invalid settings refuse protocol Begin first as
-`capacity_unconfigured`; valid settings with the switch off give
-`large_uploads_disabled`. Legacy callers construct settings with `legacy=True`;
-unconfigured `reserve` returns `enforced=False` with an explicit `custody` handle
-only for files up to 10,485,760 bytes (10 MiB); larger requests refuse with
-`capacity_unconfigured`. Within that bound it does not change current
-file/seat/guest limits or require capacity storage availability. These callers
-still perform today's writes and checks.
+changed replay refuses. All orgs use the fixed built-in policy; legacy/guest
+writers enforce the same total, floor and inode gates. There is no operator
+activation or unconfigured/disabled state for normal orgs. The error enum and
+HTTP mappings retain `capacity_unconfigured` and `large_uploads_disabled` only
+for historical operation receipts and older wire consumers.
 
-**P5 unenforced order:** reserve, retain `result.custody`, perform the existing
-write and publication (or drain/finish rollback), then `custody.close()` in a
-finally block. For `enforced=False`, use the existing write/publication path;
-do not call configured `check_write`, `materialize` or `release` (no reservation
-row was created). Never close while a worker can still write; cancellation must
-first join/drain that worker. This path does no DB work and never waits for the
-filesystem fence or inventory. It takes a nonblocking shared kernel lock on the
-persistent per-org `.thread-file-writers.lock`, appends/fsyncs one content-free
-byte per admission, and holds the descriptor through publication. Do not unlink,
-truncate, replace, duplicate or transfer that lock/descriptor. The append size is
-a durable admission sequence, not a byte-usage estimate. Kernel process death
-releases custody; the next restarted inventory counts any crash leftovers.
-Inventory takes nonblocking exclusive custody at both checkpoints, held through
-COMMIT, and binds each epoch to the lock's device/inode/sequence. A writer that
-finishes during traversal still changes that sequence and invalidates the scan.
-Every cached-epoch use checks both exclusion and that sequence; missing tables
-or the filesystem fence do not defeat this independent custody mechanism.
+**Automatic unavailable-custody barrier (THR-413 seq71 / EM B1–B4):** each
+`ThreadFileUploads` attachment owns fresh in-memory readiness, initially CLOSED.
+Every Begin above 10,485,760 bytes, including unknown length, refuses with the
+existing `usage_unavailable` (503) shape while closed. Small files retain their
+recovery-time behavior without requiring a completed aggregate usage epoch,
+including on a fresh org before its first inventory. Their enforced reservations,
+disk floor, inode and content gates still apply. Only absent/incomplete aggregate
+usage is exempted: custody and existing epoch/root-identity validation failures
+still refuse small admission, exact reservation replay and check_write.
+Unavailable usage remains unavailable in status and cannot admit a file above
+10,485,760 bytes.
 
-**P5/P10 unavailable-custody rule:** unconfigured legacy admission within the
-10,485,760-byte bound always succeeds, including
-when the custody file cannot be opened/locked/updated/fsynced; the handle then
-has `recorded=False`. Such a result supplies no trustworthy invalidation proof.
-P5 must hold its own org-wide configured-admission/activation barrier before
-starting any unenforced writer, and keep configured admission and inventory
-trust disabled if any writer reports `recorded=False`. After *all* unenforced
-writers and publication workers have drained (or are positively dead), restore
-safe storage/locks and force `inventory(restart=True)` to completion under that
-barrier before configured admission can resume. Never restore an earlier cached
-epoch or infer a drain from a timeout. P10 must apply the same barrier/fresh-scan
-rule after every uninstrumented or uncertain period, including process restart
-where that uncertainty cannot be durably remembered. This module cannot record
-an obligation when all recording paths are unavailable. P5 must wire every
-private writer before activation; no such wiring or activation is in A1.
+Proven send recovery must precede proven upload recovery. Only a successful
+inventory started with `restart=True` **after** recovery completion and after
+already-admitted writers drained may open readiness. Persisted epochs from an
+earlier process or attachment never qualify. Failed/unproven recovery and failed
+inventory never open it; ordinary lifecycle passes retry without disabling
+recovery permanently. A failed inventory is never healthy zero.
+
+The retained low-level legacy-custody fallback still holds its nonblocking shared
+kernel descriptor through write/publication and appends/fsyncs the content-free
+admission sequence. Normal orgs use enforced reservations. If durable recording
+fails (`recorded=False`), the service immediately closes readiness. In-process
+native/body writers and legacy/publication workers are counted until actual
+return/close. A generation change during inventory disqualifies that scan;
+continuing a pre-drain epoch cannot reopen admission. After all these writers
+drain, a new successful `restart=True` epoch may reopen. A custody close is
+idempotent and does not retry a potentially reused descriptor.
+
+Untracked external/older-process writers cannot be proven drained by these RAM
+counts; uncertainty must stay closed until next proven daemon-start recovery
+and a fresh epoch. No timeout, old inventory or operator switch substitutes for
+proof. This rule replaces the former external P5/P10 activation/drain step.
+Inventory retains nonblocking exclusive writer custody at checkpoints/COMMIT and
+binds every epoch to the lock inode and admission sequence. No storage, retention,
+expiry, schema or deletion policy changes.
 
 Org accounting uses `used + reserved + incoming <= limit`; equality admits.
 `refuse_files_over_10_mib` bypasses only that inequality for files <=10 MiB,
@@ -574,7 +570,7 @@ inodes refuses, including chunk/finalize checks. A file already materialized
 is reflected in statvfs and is not reserved again. The floor is subtracted once,
 using the maximum of the supplied floor and active durable floors on this
 filesystem, rather than summing floors across orgs. No total, warning, floor or
-retention value is provisioned or recommended by this implementation.
+retention value is configurable; the fixed policy is specified in B1.
 
 Only reservation rows accept release/materialize/check_write; inventory object and
 cursor IDs cannot be used to zero observed bytes. Release requires an explicit `AbsenceProof` for the exact usage/device/inode and
@@ -648,7 +644,7 @@ capacity values must fit nonnegative signed SQLite counters.
 
 Capacity errors are `invalid_request` (malformed arguments), `operation_conflict`
 (changed replay, wrong transaction/fence or identity), `capacity_unconfigured`,
-`large_uploads_disabled`, `usage_unavailable`, `disk_capacity_unavailable`,
+`large_uploads_disabled` (retained wire codes only), `usage_unavailable`, `disk_capacity_unavailable`,
 `operation_held` and the closed 413 `attachment_quota_exceeded`. Retryability
 defaults false; only a caller with positive effect certainty may mark the generic
 unavailable errors retryable. SQLite materialization errors leave the transaction
@@ -674,46 +670,31 @@ to either owned table; preserve exact SQL constraint/index tokens rather than
 repair mismatches; include explicit chunk lengths in the compact manifest; scan
 both supplied MIME and the normalized/extension-derived MIME independently.
 Non-protocol writers may own a usage key without inventing an upload operation.
-No capacity value, retention policy or activation choice follows.
+These calls do not change the fixed capacity policy or add retention/activation choices.
 
 
-## B1: daemon lifecycle and file-only settings
+## B1: daemon lifecycle and built-in policy
 
-P10 seeds fresh org skeletons with the approved capacity policy: limit
-50,000,000,000 bytes, warning 40,000,000,000 bytes, free-disk floor
-10,000,000,000 bytes and `refuse_files_over_10_mib` (10,485,760 bytes).
-`large_thread_uploads_enabled` remains false. Examples with any explicit upload
-key preserve their entire block, including partial/invalid policy; existing orgs
-are never silently seeded. See [capacity policy](../runtime-and-configuration.md#thread-upload-file-settings-p4-b1-p10)
-and [operations](../runtime-and-configuration.md#private-thread-storage-operations)
-for existing-org installation and the unavailable-custody drain/fresh-scan barrier.
-There is no settings page, API field, environment override or seed into
-`org_settings` for these names. No live activation follows from source delivery.
+Founder **THR-413 seq71 (2026-12-10)** replaces P10 seeding with a built-in
+policy for every org: limit 50,000,000,000 bytes, warning 40,000,000,000 bytes,
+free-disk floor 10,000,000,000 bytes and `refuse_files_over_10_mib` (10,485,760 bytes).
+No on/off switch, settings/API/environment override, config edit or DB seed.
+Fresh `orgs init` adds none of the former upload keys.
 
-On each org load, `thread_file_lifecycle.read_configuration(path: Path) ->
-UploadConfiguration` projects exactly three existing top-level keys from
-`<runtime>/orgs/<slug>/org/config.yaml`: `private_thread_storage`,
-`private_thread_free_disk_floor_bytes`, `large_thread_uploads_enabled`. It passes
-them through `UploadConfiguration.from_mapping`. All three must be present and
-strictly valid; missing/partial/null/wrong-type/unreadable input leaves the whole
-service unconfigured. Invalid input logs one content-free warning for this
-reader, without paths, values or exception text. Ordinary missing settings are
-quiet. Complete valid settings with the switch off retain the disabled gate.
-Changes take effect only when the org is next loaded. Existing settings saves
-preserve these file keys; they neither seed nor rewrite them into the DB.
+`read_configuration(path)` is a compatibility entry point returning that policy
+without opening the file. Existing `private_thread_storage`,
+`private_thread_free_disk_floor_bytes` and `large_thread_uploads_enabled` keys
+are ignored, including valid, partial, invalid and false values. They are
+harmless, may be deleted by the operator, and never prevent org load, cause
+per-load warning spam or get rewritten/stripped by loading. Settings saves keep
+carrying unknown keys through the existing path.
 
-Only the unconfigured lifecycle skips the inventory walk and retains the legacy
-fallback through 10,485,760 bytes. Configured orgs inventory for small-file
-accounting even while large uploads are off; their legacy/guest writers enforce
-the configured total policy, disk floor and inode gates. Construction reads
-installed operation rows so old custody stays counted. Proven recovery may inspect those specific old
-journals. The first configured usage refresh
-starts immediately after recovery, beginning a fresh epoch rather than trusting
-a complete epoch from an earlier attachment. Each minute starts another fresh
-bounded epoch, covering cancellation/release and invalidated observations.
-Expiry's post-COMMIT bookkeeping waits for an unrelated DB writer before
-checking transaction state, then releases the DB lock before operation locks.
-It still refuses callers holding their own fence, DB lock or transaction.
+Every org inventories for accounting. Construction retains old operation rows.
+The automatic barrier above prevents large admission until proven recovery and
+a fresh post-recovery epoch complete. Each minute starts another bounded fresh
+epoch, covering cancellation/release and invalidated observations. Expiry waits
+for unrelated DB writers before post-COMMIT bookkeeping, then drops the DB lock
+before operation locks; it still rejects caller-held transaction/fence custody.
 
 B2 uses the exact admission interface below, retaining it through ingress and
 all joined worker returns (including disconnect/cancellation):
@@ -735,7 +716,7 @@ Startup order:
 
 1. Acquire the real daemon lifetime lock; load each org under its org-access fence.
 2. Install thread-file tables and construct `OrgState.thread_file_uploads`
-   using file settings and the P5 reference-check hook.
+   using built-in policy, CLOSED readiness and the P5 reference-check hook.
 3. Once usable, schedule each org's independent background lifecycle from
    lifespan runtime wiring (and after dynamic add/swap). Startup never awaits
    upload recovery/inventory; another org gets its own worker.
@@ -746,7 +727,7 @@ Startup order:
    supplies the installed P5 owner's both-table checks at construction. P5 also
    owns installation of its tables.
 5. Recover in <=100-operation, one-second cooperative slices until pending is
-   zero, then run the expiry/refresh tick. Refresh configured usage in <=256-entry
+   zero with a proven result, then run the expiry/refresh tick. Refresh usage in <=256-entry
    slices until complete. Hash/disk/SQLite work runs on workers; each pass holds
    org reader custody until native return.
 6. Expire once a minute after recovery completes, including between long refresh
@@ -758,8 +739,8 @@ Startup order:
 A later-loaded org (dynamic add, remove/re-add, runtime swap) has **no startup
 proof**, even in a process that acquired one for other orgs. Its historical rows
 stay counted and mutation-refused until the next daemon start; a content-free
-warning reports their count. New independent operations can still use complete
-accounting. No proof is invented or borrowed. P5 settlement may requeue an old
+warning reports their count. New independent small operations can still use complete
+accounting; large admission remains CLOSED until a proven daemon start. No proof is invented or borrowed. P5 settlement may requeue an old
 unpinned row through `after_commit`; only the original proven attachment may
 recover it in this process.
 
@@ -1037,9 +1018,9 @@ hash cursors, cooperative time, inode/tail proof details and process memory.
 only the legacy content-boundary parser/422 adapter, retain its secret-refusal
 OpenAPI documentation, and return the protocol's closed errors. No old upload,
 send, bind, guest, shared, connector or UI behavior changes. Large admission
-still requires file-only explicit capacity and the enabled switch; nothing is
-installed by B2. The new protocol (including small files) requires configuration;
-existing ≤10 MiB endpoints keep their prior behavior.
+uses the built-in capacity policy and automatic recovery barrier; nothing is
+installed by B2. Policy is built in for every org; existing ≤10 MiB endpoints
+retain their behavior and enforce the same disk/inode and content gates.
 
 Let `B=/api/v1/orgs/{slug}/thread-file-operations`. Every request requires the
 existing `Authorization: Bearer …` and `X-HappyRanch-File-Proof`. The latter is
@@ -1215,7 +1196,7 @@ P8 owns browser upload orchestration and UI, B3 connector forwarding, P6 CLI.
 `threads compose/reply/send --attach` first preflight all file sizes and discover
 capabilities with the original actor proof. Enabled/configured daemons use P4
 for every attached private file, including small/empty files. Old daemons
-(capabilities 404/405), disabled or unconfigured daemons retain the legacy
+(capabilities 404/405 or false flags) retain the legacy
 ≤10 MiB path and refuse larger files. `--shared` bypasses capability discovery
 and keeps the existing ≤10 MiB Shared Artifacts path, with no private-to-shared
 fallback. At most five refs (existing refs plus new operations) may be sent.
@@ -1279,10 +1260,10 @@ uv run --frozen python cli/tests/thread_files_cases.py --http
 ```
 
 The HTTP selection reuses P4's disposable lifetime-locked TCP fixture, synthetic
-principals, explicit fixture capacity and isolated HOME/runtime/port. It writes
+principals, built-in capacity and isolated HOME/runtime/port. It writes
 and counts a real 1 GB source, runs real CLI processes under `/usr/bin/time -v`,
 compares download bytes/SHA-256, asserts message count and no Shared Artifacts,
-checks +1 preflight/server 413, off/unconfigured paths, post-COMMIT 5xx/status
+checks +1 preflight/server 413, no-keys and ignored-legacy-key paths, post-COMMIT 5xx/status
 and corrupt-download cleanup. It stops the fixture and deletes source/download
 in `finally`. It is maker evidence; root combined QA and mixed-load memory
 qualification remain separate.
@@ -1299,7 +1280,7 @@ A later org attach has no startup recovery proof. It may read an empty send
 journal and retain the existing upload lifecycle behavior; an unfinished
 checking/committing send instead defers the pass and new file sends until a
 proven startup can settle it. This read never settles a send or borrows the
-original startup proof. The reference checker remains installed with uploads off,
+original startup proof. The reference checker remains installed for every org,
 without triggering inventory.
 
 P5-B's single joinable seam is `owner.publication(service,
@@ -1322,7 +1303,7 @@ and compose ID allocation includes pending private receipts. Files have one
 exclusive name, are completely written/fsynced before the row becomes visible,
 and a zero-byte create allocation records the owned inode before content writes.
 Configured legacy writers probe `capacity.check_write` before content writes
-and again at finalize, outside publication/DB locks; unconfigured writers skip
+and again at finalize, outside publication/DB locks; only retained low-level fallback writers skip
 these probes. Final allocations materialize in the same transaction as
 private/message, reference, delivery and audit rows. No file hash, write or fsync runs inside
 message publication. Guest source consumption follows successful publication.
@@ -1337,8 +1318,8 @@ Committed rows/files are preserved even when COMMIT raised after taking effect.
 The narrow create-before-inode-receipt crash window, replacement/link/reference
 uncertainty or failed removal stays held and counted, with an uncertain custody
 receipt; recovery never guesses ownership or discounts bytes. No automatic
-retry, delivery or legacy send replay is added. Ordinary unconfigured uploads
-still work, without a reservation row or materialization.
+retry, delivery or legacy send replay is added. Ordinary small uploads
+use enforced reservation and materialization for every org.
 
 Ended-seat cleanup selects accounting from each file's own completed legacy
 allocation, never an unrelated org allocation. It journals accounted private-row

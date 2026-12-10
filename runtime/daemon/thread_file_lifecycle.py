@@ -6,8 +6,6 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
 from runtime.infrastructure.thread_file_capacity import UploadCode, UploadConfiguration, UploadError
 from runtime.infrastructure.thread_file_upload_service import ReferenceCheck
 
@@ -17,29 +15,11 @@ if TYPE_CHECKING:
     from runtime.daemon.state import DaemonState
 
 logger = logging.getLogger(__name__)
-_KEYS = ("private_thread_storage", "private_thread_free_disk_floor_bytes", "large_thread_uploads_enabled")
 
 
 def read_configuration(path: Path) -> UploadConfiguration:
-    """Read exactly three file-only keys once. Never log input or exceptions."""
-    try:
-        try:
-            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return UploadConfiguration.from_mapping({})
-        if raw is None:
-            raw = {}
-        if not isinstance(raw, dict):
-            raise ValueError
-        values = {key: raw[key] for key in _KEYS if key in raw}
-        if not values:
-            return UploadConfiguration.from_mapping({})
-        if len(values) != len(_KEYS) or any(values[key] is None for key in _KEYS):
-            raise ValueError
-        return UploadConfiguration.from_mapping(values)
-    except (OSError, UnicodeError, yaml.YAMLError, ValueError, UploadError):
-        logger.warning("Thread upload configuration unavailable; uploads remain unconfigured")
-        return UploadConfiguration.from_mapping({})
+    """Compatibility entry point; policy never reads or rewrites org config."""
+    return UploadConfiguration()
 
 
 def reference_check_for(org: OrgState) -> ReferenceCheck | None:
@@ -85,7 +65,7 @@ class ThreadFileLifecycle:
         self.timer: asyncio.TimerHandle | None = None
         self.stopping = False
         self.settled_sends = False
-        self.recovery_allowed = True
+        self.recovered = False
         self.next_expiry = 0.0
 
     def start(self) -> None:
@@ -155,6 +135,7 @@ class ThreadFileLifecycle:
                 import json
                 if json.loads(after)["phase"] in ("walk", "verify"):
                     return "progress"
+            service.large_admission.invalidate()
             return "restart"
 
     async def _run(self) -> None:
@@ -177,7 +158,6 @@ class ThreadFileLifecycle:
                     else:
                         pending = await _native(self.org.db._thread_message_operations.pending)
                         if pending:
-                            self.recovery_allowed = False
                             logger.warning("Thread send recovery deferred until daemon restart; counted sends=%d", pending)
                             return
                         # A later attach may observe an empty send journal,
@@ -185,15 +165,17 @@ class ThreadFileLifecycle:
                         self.settled_sends = True
                 previous = None
                 stalls = 0
-                while self.recovery_allowed and not self.stopping:
+                while not self.stopping:
                     started = asyncio.get_running_loop().time()
                     result = await _native(service.recover, self.proof, max_seconds=1.0)
                     if not result.proven:
-                        self.recovery_allowed = False
                         if result.pending:
                             logger.warning("Thread upload recovery deferred until daemon restart; counted rows=%d", result.pending)
+                        # Small-file accounting may refresh, but this cannot
+                        # open the barrier without proven upload recovery.
                         break
-                    if result.pending == 0:
+                    if result.pending == 0 and result.reason != "recovery_busy":
+                        self.recovered = True
                         break
                     progress = (result.pending, result.settled, result.held, result.pinned)
                     stalls = stalls + 1 if progress == previous and asyncio.get_running_loop().time() - started < 0.05 else 0
@@ -208,8 +190,6 @@ class ThreadFileLifecycle:
                     return
                 await self._expire()
                 config = service.configuration
-                if config.private_thread_storage is None or config.private_thread_free_disk_floor_bytes is None:
-                    return
                 restarted = False
                 restart = True
                 while not self.stopping:
@@ -233,6 +213,7 @@ class ThreadFileLifecycle:
                     await asyncio.sleep(0.01)
         except Exception:
             # No paths, cells, authored metadata or exception strings in logs.
+            self.org.thread_file_uploads.large_admission.invalidate()
             logger.warning("Thread upload lifecycle pass deferred")
         finally:
             self.task = None

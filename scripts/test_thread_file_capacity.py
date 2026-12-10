@@ -27,16 +27,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from runtime.infrastructure.thread_file_capacity import (
     AbsenceProof, CapacityRefusal, FileAllocation, SMALL_FILE_BYTES, ThreadFileCapacity,
-    UploadCode, UploadConfiguration, UploadError,
+    UploadCode, UploadConfiguration, UploadError, PrivateThreadStorage,
 )
 from runtime.infrastructure.thread_file_operations import install_thread_file_schema
 
 
 def configuration(limit: int = 30_000_000, *, policy: str = "refuse_all_new_files",
-                  floor: int = 4096, enabled: bool = True) -> UploadConfiguration:
-    return UploadConfiguration.from_mapping({"private_thread_storage": {
-        "limit_bytes": limit, "warning_bytes": limit - 1, "over_limit_policy": policy},
-        "private_thread_free_disk_floor_bytes": floor, "large_thread_uploads_enabled": enabled})
+                  floor: int = 4096) -> UploadConfiguration:
+    # Synthetic arithmetic fixtures use Pydantic's unchecked construction only
+    # here. Validated production models accept only the founder-reserved policy.
+    return UploadConfiguration.model_construct(private_thread_storage=PrivateThreadStorage.model_construct(
+        limit_bytes=limit, warning_bytes=limit - 1, over_limit_policy=policy),
+        private_thread_free_disk_floor_bytes=floor)
+
+
+def historical_configuration() -> UploadConfiguration:
+    # Retained fallback/custody regression, not an org configuration path.
+    return UploadConfiguration.model_construct(private_thread_storage=None,
+                                                private_thread_free_disk_floor_bytes=None)
 
 
 SHIPPED_POLICY = {
@@ -62,7 +70,7 @@ def reserved_child(root: str, pipe: Any) -> None:
 
 def legacy_child(root: str, pipe: Any) -> None:
     capacity = open_capacity(Path(root), "alpha")
-    result = capacity.reserve("legacy-killed", 100, UploadConfiguration(), protocol=False)
+    result = capacity.reserve("legacy-killed", 100, historical_configuration(), protocol=False)
     (capacity.org_root / "threads" / "legacy-killed").write_bytes(b"x" * 100)
     pipe.send((result.enforced, result.custody.recorded))
     signal.pause()
@@ -162,7 +170,7 @@ class CapacityChecks(unittest.TestCase):
                 conn.commit()
 
     def test_legacy_custody_close_error_is_still_idempotent(self) -> None:
-        result = self.a.reserve("legacy-close", 1, UploadConfiguration(), protocol=False)
+        result = self.a.reserve("legacy-close", 1, historical_configuration(), protocol=False)
         custody = result.custody
         target = custody._fd
         with released_close(self.root, target) as calls:
@@ -316,9 +324,9 @@ class CapacityChecks(unittest.TestCase):
                     self.assertEqual(self.b.usage(config).used_bytes, 0)
                     self.assertEqual(old.stat().st_size, used, "admission never deletes existing bytes")
 
-    def test_shipped_floor_equality_shared_filesystem_and_off_switch(self) -> None:
+    def test_shipped_floor_equality_shared_filesystem_and_legacy_false_ignored(self) -> None:
         config = UploadConfiguration.from_mapping(SHIPPED_POLICY)
-        self.error(UploadCode.DISABLED, self.a.reserve, "off", 10_485_761, config, protocol=True)
+        self.assertEqual(config, UploadConfiguration())
         size = 10_485_761
         first = ThreadFileCapacity.disk_budget(77, 1)
         incoming = ThreadFileCapacity.disk_budget(size, 1)
@@ -329,6 +337,46 @@ class CapacityChecks(unittest.TestCase):
         self.a.release("floor-equality", proof=self.absent("floor-equality"))
         with self.fs(10_000_000_000 + first + incoming - 1):
             self.error(UploadCode.DISK_UNAVAILABLE, self.a.reserve, "floor-below", size, config, protocol=False)
+
+    def test_fresh_small_keeps_disk_inode_and_reservation_guards(self) -> None:
+        root = self.root / "orgs" / "fresh"
+        (root / "threads").mkdir(parents=True)
+        capacity = open_capacity(self.root, "fresh")
+        self.addCleanup(capacity.db._conn.close)
+        install_thread_file_schema(capacity.db)
+        config = UploadConfiguration()
+        floor = config.private_thread_free_disk_floor_bytes
+        size = SMALL_FILE_BYTES
+        budget = capacity.disk_budget(size, 1)
+        self.assertEqual(capacity.db._conn.execute(
+            "SELECT count(*) FROM thread_file_usage_v1 WHERE usage_id='@inventory'").fetchone()[0], 0)
+        for protocol in (True, False):
+            with self.subTest(protocol=protocol):
+                usage_id = f"small:{protocol}"
+                for available, inodes in ((floor + budget - 1, 1000), (floor + budget, 0)):
+                    with self.fs(available, inodes):
+                        self.error(UploadCode.DISK_UNAVAILABLE, capacity.reserve, "refused", size,
+                                   config, protocol=protocol)
+                with self.fs(floor + budget, 1):
+                    result = capacity.reserve(usage_id, size, config, protocol=protocol)
+                    self.assertTrue(result.enforced)
+                    row = capacity._row(capacity.db._conn, usage_id)
+                    self.assertEqual((row["reserved_bytes"], row["disk_reserved_bytes"], row["inode_reserved"]),
+                                     (size, budget, 1))
+                    capacity.reserve(usage_id, size, config, protocol=protocol)  # Exact replay.
+                    capacity.check_write(usage_id, config)
+                    self.error(UploadCode.DISK_UNAVAILABLE, capacity.reserve, "second", 1,
+                               config, protocol=protocol)
+                with self.fs(10**12, 1):
+                    self.error(UploadCode.DISK_UNAVAILABLE, capacity.reserve, "second-inode", 1,
+                               config, protocol=protocol)
+                for available, inodes in ((floor + budget - 1, 1000), (floor + budget, 0)):
+                    with self.fs(available, inodes):
+                        self.error(UploadCode.DISK_UNAVAILABLE, capacity.check_write, usage_id, config)
+                capacity.release(usage_id, proof=AbsenceProof(usage_id, None, None, 0, True, True, True))
+        with self.fs(10**12):
+            self.error(UploadCode.USAGE_UNAVAILABLE, capacity.reserve, "large", size + 1, config, protocol=True)
+        self.error(UploadCode.USAGE_UNAVAILABLE, capacity.usage, config)
 
     def test_floor_and_inodes(self) -> None:
         config = configuration(floor=10)
@@ -537,7 +585,7 @@ class CapacityChecks(unittest.TestCase):
             custody.close()
 
     def test_reviewer_unconfigured_inflight(self) -> None:
-        result = self.a.reserve("late-legacy", 100, UploadConfiguration(), protocol=False)
+        result = self.a.reserve("late-legacy", 100, historical_configuration(), protocol=False)
         self.assertFalse(result.enforced)
         try:
             for index in range(3):
@@ -551,21 +599,43 @@ class CapacityChecks(unittest.TestCase):
         self.error(UploadCode.QUOTA, self.a.reserve, "next", 1, configuration(50), protocol=False)
 
     def test_reviewer_replaced_private_root(self) -> None:
-        self.a.reserve("replay", 1, configuration(), protocol=False)
-        threads = self.a.org_root / "threads"
-        threads.rename(threads.with_name("old-threads"))
-        threads.mkdir()
-        (threads / "replacement").write_bytes(b"x" * 100)
-        checks = (
-            lambda: self.a.reserve("next", 1, configuration(50), protocol=False),
-            lambda: self.a.reserve("replay", 1, configuration(), protocol=False),
-            lambda: self.a.usage(configuration()),
-            lambda: self.a.check_write("replay", configuration()),
-            lambda: self.a.inventory(),
-        )
-        for index, check in enumerate(checks):
-            with self.subTest(use=index):
-                self.error(UploadCode.USAGE_UNAVAILABLE, check)
+        for capacity, config in ((self.a, configuration()), (self.b, UploadConfiguration())):
+            with self.fs(10**12):
+                for protocol in (True, False):
+                    capacity.reserve(f"replay:{protocol}", 1024, config, protocol=protocol)
+                threads = capacity.org_root / "threads"
+                for phase in ("complete", "incomplete"):
+                    if phase == "incomplete":
+                        self.error(UploadCode.USAGE_UNAVAILABLE, capacity.inventory,
+                                   restart=True, batch_entries=1)
+                        self.assertEqual(capacity._row(capacity.db._conn, "@inventory")["complete"], 0)
+                    original = threads.stat()
+                    saved = threads.with_name("old-threads")
+                    threads.rename(saved)
+                    threads.mkdir()
+                    self.assertEqual(threads.stat().st_dev, original.st_dev)
+                    self.assertNotEqual(threads.stat().st_ino, original.st_ino)
+                    (threads / "replacement").write_bytes(b"x" * 100)
+                    checks = {
+                        "preflight": lambda: capacity.preflight(1024, config),
+                        "usage": lambda: capacity.usage(config),
+                        "inventory": lambda: capacity.inventory(),
+                    }
+                    for protocol in (True, False):
+                        checks.update({
+                            f"new:{protocol}": lambda protocol=protocol: capacity.reserve(
+                                f"next:{phase}:{protocol}", 1024, config, protocol=protocol),
+                            f"replay:{protocol}": lambda protocol=protocol: capacity.reserve(
+                                f"replay:{protocol}", 1024, config, protocol=protocol),
+                            f"write:{protocol}": lambda protocol=protocol: capacity.check_write(
+                                f"replay:{protocol}", config),
+                        })
+                    for name, check in checks.items():
+                        with self.subTest(policy=config.private_thread_storage.over_limit_policy,
+                                          phase=phase, use=name):
+                            self.error(UploadCode.USAGE_UNAVAILABLE, check)
+                    threads.rename(threads.with_name(f"replacement-{phase}"))
+                    saved.rename(threads)
 
     def reused_inode(self, *, reserve_next: bool = False) -> tuple[Path, AbsenceProof]:
         path = self.a.org_root / "threads" / "old"
@@ -829,7 +899,7 @@ class CapacityChecks(unittest.TestCase):
         path.unlink()
         if scanned == "after-unlink":
             self.assert_census(old_reserved + new_reserved, exact=False)
-        legacy = (self.a.reserve("new", 100, UploadConfiguration(), protocol=False)
+        legacy = (self.a.reserve("new", 100, historical_configuration(), protocol=False)
                   if writer == "unconfigured" else None)
         replacement = path.with_name("replacement")
         try:
@@ -903,7 +973,7 @@ class CapacityChecks(unittest.TestCase):
                     self.a.db._conn.execute("ALTER TABLE thread_file_usage_v1 RENAME TO unavailable_usage")
                     self.a.db._conn.commit()
                     with patch.object(self.a, "_fence_path", self.root / "missing" / "lock"):
-                        result = self.admitted(self.a, "offline", 100, UploadConfiguration(), protocol=False)
+                        result = self.admitted(self.a, "offline", 100, historical_configuration(), protocol=False)
                     self.assertFalse(result.enforced)
                     self.assertTrue(result.custody.recorded)
                     (self.a.org_root / "threads" / "offline").write_bytes(b"x" * 100)
@@ -917,7 +987,7 @@ class CapacityChecks(unittest.TestCase):
         # No custody file: legacy still writes, and inventory cannot be trusted.
         self.a._writers_path.unlink()
         self.a._writers_path.mkdir()
-        result = self.a.reserve("no-lock", 1, UploadConfiguration(), protocol=False)
+        result = self.a.reserve("no-lock", 1, historical_configuration(), protocol=False)
         self.assertFalse(result.enforced)
         self.assertFalse(result.custody.recorded)
         (self.a.org_root / "threads" / "no-lock").write_bytes(b"x")
@@ -963,29 +1033,17 @@ class CapacityChecks(unittest.TestCase):
         self.assertEqual(self.scan(self.a, restart=True).used_bytes, 0)
 
     def test_configuration_and_unreadable_peer(self) -> None:
-        results = []
-        for raw in ({}, {"private_thread_storage": {"limit_bytes": "invalid"}}):
-            legacy = UploadConfiguration.from_mapping(raw, legacy=True)
-            result = self.a.reserve("legacy", 100, legacy, protocol=False)
-            results.append(result)
-            self.assertFalse(result.enforced)
-            self.error(UploadCode.UNCONFIGURED, self.a.reserve, "new", 100, legacy, protocol=True)
-            self.error(UploadCode.UNCONFIGURED, self.a.reserve, "large-legacy", 10_485_761, legacy, protocol=False)
-            small = self.a.reserve("small-boundary", 10_485_760, legacy, protocol=False)
-            self.assertFalse(small.enforced)
-            self.finish_legacy(small)
-        path = self.a.org_root / "threads" / "unenforced"
-        path.write_bytes(b"legacy")
-        for result in results:
-            self.finish_legacy(result)
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "later", 1, configuration(), protocol=False)
-        self.assertEqual(self.scan(self.a, restart=True).used_bytes, 6)
-        off = configuration(enabled=False)
-        self.error(UploadCode.DISABLED, self.a.reserve, "off", 1, off, protocol=True)
-        self.assertTrue(self.a.reserve("legacy-off", 1, off, protocol=False).enforced)
+        for index, raw in enumerate(({}, {"private_thread_storage": {"limit_bytes": "invalid"}},
+                                     {"large_thread_uploads_enabled": False}, SHIPPED_POLICY)):
+            config = UploadConfiguration.from_mapping(raw, legacy=True)
+            self.assertEqual(config, UploadConfiguration())
+            self.assertEqual(config.require_begin().limit_bytes, 50_000_000_000)
+            with self.fs(10**12):
+                result = self.a.reserve(f"legacy:{index}", 10_485_761, config, protocol=False)
+            self.assertTrue(result.enforced)
         self.b.db._conn.execute("DROP TABLE thread_file_usage_v1")
         self.b.db._conn.commit()
-        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "peer", 1, configuration(), protocol=False)
+        self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "peer", 1, UploadConfiguration(), protocol=False)
 
 
 if __name__ == "__main__":

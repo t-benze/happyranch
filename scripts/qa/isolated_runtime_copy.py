@@ -90,10 +90,7 @@ def initialize(root: Path, *, hold_native: bool = False) -> None:
     runtime = RuntimeDir.init(root / "runtime")
     org = runtime.orgs_dir / "alpha"
     _seed_skeleton(org, from_example=SOURCE / "e2e/template")
-    config = {"reviewer_agents": [], "large_thread_uploads_enabled": True,
-              "private_thread_storage": {"limit_bytes": 20_000_000_000,
-                  "warning_bytes": 19_000_000_000, "over_limit_policy": "refuse_all_new_files"},
-              "private_thread_free_disk_floor_bytes": 10_000_000_000}
+    config = {"reviewer_agents": []}
     (org / "org/config.yaml").write_text(yaml.safe_dump(config))
     db = initialize_fresh_org_database(org / "happyranch.db", expected_org_slug="alpha")
     try:
