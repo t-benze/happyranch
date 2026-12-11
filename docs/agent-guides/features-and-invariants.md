@@ -2915,12 +2915,15 @@ POST creates an exact active generation; replacement needs B's complete
 same-transaction reference proof. Legacy/unavailable names cannot be overwritten.
 GET/list preserve explanatory tombstones; GET of unavailable content returns410
 with date/owner/reason. Lifecycle POST renew/restore paths precede catch-all GET.
-DELETE is preview-only until B's rollout/reference gates are verified; there is
+DELETE remains subject to the cleanup safety/reference gates; there is
 no agent delete CLI. Current browser file/name/Founder-only uploads remain bounded
-provisional uploads until atomic binding at attachment. Scheduling and notice delivery remain subject to verified rollout. THR-417
-replaces reviewed legacy classification with online Founder policy activation,
-persisted preview evidence and fixed180-day grace. The separate enforce switch
-remains Founder-reserved; source delivery is not deployed policy.
+provisional uploads until atomic binding at attachment. Scheduling and notice delivery remain subject to verified rollout. THR-417 seq13–17
+replaces the manual activation/enforce controls with one default-ON org Boolean,
+`shared_artifacts.automatic_cleanup`. First effective ON records one fixed180-day
+legacy deadline; automatic safety acceptance retains the seven-day preview wait.
+OFF suspends expiry/recovery/deletion; re-enable gives overdue files seven days
+before expiry followed by full seven-day recovery. Viewing and toggles never
+reset the original legacy deadline. Source delivery is not deployed policy.
 
 The standalone web Artifacts page and its navigation entry are removed (THR-392). Shared storage, the daemon file API, `happyranch artifacts {put,list,get,renew,restore}`, and thread attachment upload/download links remain available. The legacy `/orgs/:slug/artifacts` URL redirects to that org's Threads; bare `/artifacts` redirects through the existing home/org selection.
 

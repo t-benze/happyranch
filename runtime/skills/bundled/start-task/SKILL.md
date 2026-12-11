@@ -163,10 +163,11 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
      below). Reserve Shared Artifacts for deliverables needed after task closure
      that must travel as downloadable files, with complete metadata and bounded
      retention per the [Shared Artifacts contract](../../../../docs/agent-guides/contracts/shared-artifacts.md).
-     Daily expiry/notices remain pending verified rollout and the separate Founder
-     enforce switch. THR-417 legacy policy activation gives old files one fixed
-     180-day grace deadline; it replaces reviewed import, never viewing-based
-     renewal. This is no upload requirement.
+     Shared Artifacts automatic cleanup is one org Boolean, default ON, with
+     automatic seven-day safety acceptance. First effective ON gives old files
+     one fixed 180-day grace deadline; OFF pauses expiry/deletion, and re-enable
+     grants overdue files the documented seven-day notice/recovery opportunity.
+     Viewing never renews. Source delivery does not establish live deployment. This is no upload requirement.
    - For your **own terminal tasks only**, after 14 days remove regenerable
      leftovers. Delete log, JSON and stdout/stderr files over 1 MB (including
      `.gz` variants) once the whole task tree that wrote them has been terminal

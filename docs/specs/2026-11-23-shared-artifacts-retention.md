@@ -14,46 +14,119 @@ only. No executable code, migrations, tests, builds, E2E triggers, deployment,
 restart, cleanup or configuration changes. `web/` and `e2e/` belong to the
 sibling page-removal slice and are excluded here.
 
-## THR-417 amendment (2026-12-10)
+## Automatic cleanup (THR-417 seq13–17 amendment)
 
-Founder THR-417 seq4/7 and product_lead seq8 supersede the original Q7 reviewed
-inventory/import prerequisite. The current [activation contract](../agent-guides/contracts/shared-artifacts.md#legacy-policy-activation-thr-417-amendment)
-is authoritative where the historical decisions below differ. New uploads stay
-90 days. Legacy rows receive one persisted activation+180 elapsed-day deadline;
-later discovery receives discovery+180 days, never earlier than activation+180.
-View/download/restart never change it. Owners stay unknown rather than invented.
-At expiry the existing actual-transition+7-day recovery and fresh absent-reference
-proof before deletion remain unchanged; live/indeterminate dependencies hold.
+`shared_artifacts.automatic_cleanup` is the sole org control: a strict boolean,
+default **true** when absent for new and existing orgs. The retired
+`shared_artifacts.cleanup_mode` key is accepted and ignored. Settings writes and
+hand edits take effect on the next evaluation without restart. The old manual
+activation CLI/route is removed. The existing org-bearer boundary is unchanged.
 
-The supported online Founder operation is
-`happyranch artifacts activate-legacy-policy --org ORG [--dry-run]`.
-Under the same writer fence as activation it requires rollout start+7 days,
->=7 complete preview receipts across >=7 daily windows since that start,
-no receipt with incomplete reference scope, and a most recent complete receipt
-within48h. Other incomplete passes are counted/reported and allowed. Exact
-Q3 reader-exclusion holds count as complete and remain held. Every failed
-condition refuses the whole act; dry-run reports all conditions and writes nothing.
+First effective ON atomically records immutable activation actor/time/count/bytes
+and converts unclassified legacy generations to active, unowned `legacy_grace`:
+one fixed expiry at first ON +180 elapsed days. Old mtimes do not shorten it.
+View/download/restart and toggles before expiry never reset it. Discovery after
+activation gets discovery +180 days. New uploads retain90 days. First default
+ON audits actor `system`, source `default_on`; explicit settings ON uses the
+settings actor. A first explicit OFF defers activation entirely.
 
-**The Founder act citing this persisted evidence IS independent verification
-acceptance**, as amended by THR-417. Activation sets source_protection_verified
-and preview_acceptance citing its UUID; these are rollout gates, never a
-substitute for fresh per-file negative proof. An additive immutable activation
-table stores actor/time/count/bytes and evidence (rollout start, qualifying
-receipt count+first/last audit IDs, distinct windows, other incomplete totals,
-latest Q3 total and predicate version `THR-417-preview-v1`). The table leaves
-all previous exact-checked layouts unchanged; previous installers ignore tables
-outside their known dictionary. The historical inventory review table/triggers
-and inventory_review_id column remain; all three enforce readers now require
-activation+source verification+preview acceptance+7 days. Activation does not
-change cleanup_mode; the enforce switch remains separately Founder-reserved.
+ON initially runs preview. Automatic one-time safety acceptance requires seven
+elapsed days from first ON, at least seven complete preview receipts at/after
+first ON on seven distinct daily windows/days, latest finished receipt complete
+within48h, and no receipt in that interval with incomplete reference scope.
+Other incomplete receipts are counted/reported. Invalid evidence or inspection
+budget exhaustion refuses acceptance. Exact Q3 reader-exclusion holds count as
+complete but remain protected. The system latches source verification and preview
+acceptance once, with the cited evidence in an audit row. Later toggles never
+restart this wait. All three enforce entry points retain `rollout_refusal` and
+fresh per-file negative reference proof; no operator acceptance remains.
 
-Legacy grace renews only through existing org-bearer grant authorization and
-bounds, converting to default/reference and refusing an expiry earlier than its
-current grace deadline. CLI list/get, API projections and notices show expiry,
-seven-day recovery and explicit renew/download commands. Web UI is a later task.
-The offline importer, manifest code and classification seams are removed.
-Historical source-baseline and delivery claims below describe their original
-slices and do not assert live deployment of this amendment.
+OFF means effective `off`: no automatic expiry, recovery transition or unlink.
+Quota, download, explicit renewal and restore continue. Recoverable files whose
+old deadline passed can still be explicitly restored while OFF if their exact
+bytes survive. Notices say automatic cleanup is off instead of promising deletion
+on a date. Persisted grant dates stay visible as metadata. Each destructive action
+rechecks the effective toggle under the writer fence, including immediately before
+unlink. Existing uncertain delete intents retain custody.
+
+OFF→ON rebases overdue active/provisional expiries to re-enable +7 days and
+recoverable purge eligibility earlier than re-enable +7 days to that time. Active
+files then receive their normal full seven-day recovery from actual expiry.
+Provisional browser uploads with no stored expiry use upload +90 days to detect
+overdue status; the atomic rebase counts them too. Later timeout materialization
+preserves the granted resume deadline instead of replacing it with upload +90 days.
+The transition and rebase are one database transaction, audited with counts.
+Matching-byte issued delete intents invalidated by rebase are aborted; uncertain
+intents remain held. The original immutable activation time is retained; this
+explicit resume rule can extend an overdue generation's stored deadline.
+
+API/CLI changes audit `config:shared_artifacts`, actor, old/new Boolean values,
+source `settings` and rebase counts. The next evaluator detects hand edits and
+audits source `config_file`, actor `system`. API/CLI writes persist in the org database alongside the lifecycle transition
+and audit, atomically. They do not rewrite YAML. An observed file-value marker
+allows a later hand edit (including adding/removing the key) to replace the
+saved preference on the next evaluation; unrelated file edits do not reset it.
+An unchanged file never overwrites an API/CLI preference on restart.
+New additive cleanup-state storage leaves every existing exact-checked table
+layout intact; previous installers only inspect their known table dictionary.
+
+`GET /settings` and `PUT /settings/org` expose `org.shared_artifacts`:
+
+```json
+{
+  "automatic_cleanup": true,
+  "effective_status": "on_waiting_for_safety_checks",
+  "visibility": {"available": true, "reason": null},
+  "safety_checks": {
+    "complete_preview_windows": 0,
+    "required_preview_windows": 7,
+    "refusal_reason": "preview_seven_days_required"
+  },
+  "first_effective_on_at": "2026-12-11T09:00:00+00:00",
+  "legacy_file_count": 7523,
+  "legacy_bytes": 123456,
+  "legacy_deadline": "2027-06-09T09:00:00+00:00",
+  "legacy_deadline_projected": false,
+  "earliest_possible_permanent_deletion_at": "2027-06-16T09:00:00+00:00"
+}
+```
+
+Effective status is exactly `off`, `on_waiting_for_safety_checks` or `active`.
+Dates are UTC ISO instants. Before first ON the time is null and legacy deadline
+is projected as now +180 days. Legacy count/bytes cover unclassified and remaining
+legacy-grace generations. Earliest permanent deletion is a lower bound across
+current generations and safety/recovery waits, not a deletion promise: references,
+notices, additional incomplete windows and scheduler timing can delay it. It is
+null while OFF or when no current generation can be deleted. The original legacy
+policy deadline remains first ON +180 days even when resume extends a generation.
+
+Artifact inventory/visibility failure does not fail general Settings GET or any
+Settings PUT response, including OFF and unrelated settings. `visibility.available`
+is false with a machine-readable `reason` (for example `known_bytes_changed`,
+`known_bytes_missing`, `symlink`, `scan_incomplete`, or
+`artifact_cleanup_visibility_incomplete`). `legacy_file_count`, `legacy_bytes`,
+`safety_checks.complete_preview_windows` and the earliest deletion time are null;
+null means unavailable, never zero. The saved preference remains visible. OFF
+stays `off`; ON is reported `on_waiting_for_safety_checks`, with
+`safety_checks.refusal_reason=artifact_visibility_unavailable`. Partial inventory
+observations roll back. A first-ON preference can be saved while inventory is
+unavailable, but activation and its safety clock wait for a complete scan.
+Existing activation and acceptance records remain unchanged. Cleanup retains its
+complete inventory, fresh reference and identity guards; visibility failure grants
+no destructive authority.
+
+Malformed YAML is normalized to `OrgConfigError`; mode evaluation holds preview
+with `configuration_unavailable`. Artifact GET/list/downloads remain available;
+projections do not treat invalid configuration as an OFF grant for restoration.
+The artifact Settings block reports visibility unavailable with the same reason.
+
+Write `{"shared_artifacts":{"automatic_cleanup":false}}` to `PUT /settings/org`.
+The org CLI has no prior generic settings wrapper; `happyranch orgs config ORG`
+reads this API and `--automatic-cleanup on|off` writes the same Boolean. It adds no
+second operator control. Web Settings → Organization → Storage is a later leg.
+Source delivery never authorizes live config changes, activation, deploy or restart.
+
+Historical decisions below are superseded where they conflict with this amendment.
 
 ## Assumptions & decided questions
 
@@ -440,8 +513,8 @@ audit/recheck it, and count it separately as `q3_deferred` in
 sweep incomplete. Any other indeterminate reason or reason list, including a
 Q3 reason combined with another failure, still marks reference scope incomplete
 and prevents the preview clock from starting. The original STOP required that exact source check to be implemented and
-independently verified. **Amended by THR-417:** the Founder activation citing the
-precise persisted evidence predicate above is that independent acceptance. Unreferenced sources are eligible only
+independently verified. **Amended by THR-417:** the system acceptance latch citing the
+precise persisted evidence predicate above is that acceptance. Unreferenced sources are eligible only
 through the current THR-417 legacy grace/ordinary retention; this adds no permanent source
 class. Dedicated-store relocation remains the separate engineering-owned
 follow-up, not a condition on design dispatch.
@@ -587,25 +660,25 @@ Org configuration proposal:
 
 ```yaml
 shared_artifacts:
-  cleanup_mode: preview  # default; allowed values preview, enforce, off
+  automatic_cleanup: true  # sole control; cleanup_mode is retired/ignored
 ```
 
-Unknown/unreadable mode holds mutation. `off` suspends cleanup while metadata,
+Unknown/unreadable configuration holds mutation; the old mode proposal is superseded by the amendment above. `off` suspends cleanup while metadata,
 quota and downloads still work. All three modes keep audited owner notices and
 quota controls. Preview plans expiry/deletion/restoration eligibility and emits
-`artifact_preview`; the preview sweep changes no artifact state/expiry or
-backing bytes, does not consume a recovery interval, and manual DELETE also
+`artifact_preview`; the preview sweep performs no expiry/unlink; first-ON activation and resume rebases
+are audited separately, does not consume a recovery interval, and manual DELETE also
 returns a preview without retirement. Ordinary uploads and explicit user
 renew/restore remain available; their real effects are audited as such.
 
-Persist the first successful complete preview time. **Amended by THR-417:**
-the first seven elapsed days remain mandatory preview. The online Founder
-activation and persisted evidence predicate above replace reviewed import and
-record independent verification plus preview acceptance atomically. Enforce also
-requires that activation record and the separate Founder-reserved config switch;
-seven days alone never activate deletion. No agent host-config editing is
-allowed. Returning to preview/off stops new destructive operations; issued
-unlink effects remain under journal custody until reconciled.
+**Amended by THR-417 seq13–17:** first effective ON records the immutable
+activation, and the first seven elapsed days remain mandatory preview. The
+automatic evidence predicate above replaces reviewed import and latches source
+verification plus preview acceptance atomically. `automatic_cleanup` is the sole
+org control; no separate activation or enforce switch remains. Seven days alone
+never activate deletion. Source delivery grants no live config-editing authority.
+OFF stops new destructive operations; issued unlink effects remain under journal
+custody until reconciled.
 
 ## Mutation ordering, recovery and audit records
 
@@ -673,8 +746,8 @@ an audit row alone is not delivery, byte-reclamation or activation proof.
 
 **Amended by THR-417.** The original D design required an exact reviewed
 manifest, authenticated manager task-result acceptance, seven preview days and
-per-item classification. That decision is superseded by the online Founder
-activation above. The offline importer and manifest/classification implementation
+per-item classification. That decision is superseded by first effective ON and
+automatic safety acceptance above. The offline importer and manifest/classification implementation
 are retired; this section preserves the original decision's meaning without an
 obsolete executable runbook. Historical review rows/triggers and their column
 remain for compatibility and audit.
@@ -776,8 +849,8 @@ outbox and lifecycle transition methods needed later are installed in A with
 destructive scheduling absent. Q1-Q7 are decided; design/implementation dispatch
 may proceed after manager design acceptance. Destructive activation still needs
 verified Q3 source protection, reviewed inventory and seven-day preview in the
-historical design. **THR-417 supersedes those D prerequisites with the online
-activation/evidence contract above; the following slice map is historical.** If implementation needs
+historical design. **THR-417 seq13–17 supersedes those D prerequisites with the
+first-ON/automatic safety contract above; the following slice map is historical.** If implementation needs
 overlapping files, manager must reslice before dispatch rather than promise
 disjointness falsely.
 

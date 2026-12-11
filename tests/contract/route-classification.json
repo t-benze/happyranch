@@ -217,7 +217,6 @@
     "POST /api/v1/orgs/{slug}/thread-message-operations/{send_id}/status"
   ],
   "excluded": {
-    "POST /api/v1/orgs/{slug}/artifacts/activate-legacy-policy": "Founder bearer-authorized online CLI activation; no browser client in THR-417 backend slice; agent/session identity refused.",
     "POST /api/v1/secrets/get": "cli-only audited live-agent secret read (THR-400 seq65)",
     "POST /api/v1/secrets/list": "cli-only live-agent names projection (THR-400 seq65)",
     "POST /api/v1/orgs/{slug}/guests/mcp": "loopback external-app MCP only; never browser-consumed or remotely allowed",

@@ -1279,24 +1279,6 @@
         ]
       }
     },
-    "/api/v1/orgs/{slug}/artifacts/activate-legacy-policy": {
-      "POST": {
-        "params": [
-          [
-            "authorization",
-            "header"
-          ],
-          [
-            "slug",
-            "path"
-          ]
-        ],
-        "responses": [
-          "200",
-          "422"
-        ]
-      }
-    },
     "/api/v1/orgs/{slug}/artifacts/{name}": {
       "DELETE": {
         "params": [
@@ -3169,7 +3151,35 @@
         "responses": [
           "200",
           "422"
-        ]
+        ],
+        "shared_artifacts": {
+          "fields": [
+            "automatic_cleanup",
+            "earliest_possible_permanent_deletion_at",
+            "effective_status",
+            "first_effective_on_at",
+            "legacy_bytes",
+            "legacy_deadline",
+            "legacy_deadline_projected",
+            "legacy_file_count",
+            "safety_checks",
+            "visibility"
+          ],
+          "nullable_fields": [
+            "earliest_possible_permanent_deletion_at",
+            "first_effective_on_at",
+            "legacy_bytes",
+            "legacy_file_count"
+          ],
+          "nullable_safety_fields": [
+            "complete_preview_windows",
+            "refusal_reason"
+          ],
+          "visibility_fields": [
+            "available",
+            "reason"
+          ]
+        }
       }
     },
     "/api/v1/orgs/{slug}/settings/daemon-capacity": {
@@ -3229,7 +3239,35 @@
           "409",
           "422",
           "503"
-        ]
+        ],
+        "shared_artifacts": {
+          "fields": [
+            "automatic_cleanup",
+            "earliest_possible_permanent_deletion_at",
+            "effective_status",
+            "first_effective_on_at",
+            "legacy_bytes",
+            "legacy_deadline",
+            "legacy_deadline_projected",
+            "legacy_file_count",
+            "safety_checks",
+            "visibility"
+          ],
+          "nullable_fields": [
+            "earliest_possible_permanent_deletion_at",
+            "first_effective_on_at",
+            "legacy_bytes",
+            "legacy_file_count"
+          ],
+          "nullable_safety_fields": [
+            "complete_preview_windows",
+            "refusal_reason"
+          ],
+          "visibility_fields": [
+            "available",
+            "reason"
+          ]
+        }
       }
     },
     "/api/v1/orgs/{slug}/settings/teams": {

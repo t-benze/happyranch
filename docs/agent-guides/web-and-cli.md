@@ -6551,6 +6551,15 @@ for the input example and exact boundaries.
 
 ## Shared Artifacts CLI/API (Slice A)
 
+Automatic cleanup is the single default-ON org setting. Read it with
+`happyranch orgs config ORG`; write it with
+`happyranch orgs config ORG --automatic-cleanup on|off`. These wrap GET `/settings`
+and PUT `/settings/org` with `shared_artifacts.automatic_cleanup`. First ON starts
+fixed180-day legacy grace; seven-day safety checks latch automatically. OFF stops
+expiry/deletion; overdue items receive the documented resume grace. The former
+manual activation command/route and cleanup mode control are retired. See the
+[settings shape and lifecycle contract](contracts/shared-artifacts.md#automatic-cleanup-thr-417-seq1317-amendment).
+
 The [Shared Artifacts contract](contracts/shared-artifacts.md) owns the complete
 metadata, provisional browser and transition rules. Agent/CLI upload:
 

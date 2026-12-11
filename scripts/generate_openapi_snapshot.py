@@ -40,6 +40,26 @@ def _summarize(schema: dict) -> dict:
             if path == '/api/v1/orgs/{slug}/workflows/activations' and method.upper() == 'POST':
                 body = op['requestBody']['content']['application/json']['schema']
                 path_summary['POST']['input_discriminators'] = [branch['properties']['inputs']['items']['discriminator'] for branch in body['anyOf']]
+            if (path, method.upper()) in {
+                ('/api/v1/orgs/{slug}/settings', 'GET'),
+                ('/api/v1/orgs/{slug}/settings/org', 'PUT'),
+            }:
+                # Pin artifact uncertainty in both Settings response shapes.
+                components = schema['components']['schemas']
+                response = op['responses']['200']['content']['application/json']['schema']
+                settings = components[response['$ref'].rsplit('/', 1)[1]]
+                org = components[settings['properties']['org']['$ref'].rsplit('/', 1)[1]]
+                artifacts = components[org['properties']['shared_artifacts']['$ref'].rsplit('/', 1)[1]]
+                visibility = components[artifacts['properties']['visibility']['$ref'].rsplit('/', 1)[1]]
+                safety = components[artifacts['properties']['safety_checks']['$ref'].rsplit('/', 1)[1]]
+                path_summary[method.upper()]['shared_artifacts'] = {
+                    'fields': sorted(artifacts['properties']),
+                    'visibility_fields': sorted(visibility['properties']),
+                    'nullable_fields': sorted(name for name, field in artifacts['properties'].items()
+                                             if {'type': 'null'} in field.get('anyOf', [])),
+                    'nullable_safety_fields': sorted(name for name, field in safety['properties'].items()
+                                                    if {'type': 'null'} in field.get('anyOf', [])),
+                }
         if path_summary:
             paths[path] = path_summary
     return {"paths": paths}
