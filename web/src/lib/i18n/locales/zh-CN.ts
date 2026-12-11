@@ -1757,7 +1757,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "threads.uploadQueue.preparing": "文件准备完成后即可发送。",
   'threads.uploadQueue.filesReady': "文件已就绪。准备好后可发送消息。",
   "threads.uploadQueue.recipientsLocked": "文件正在准备中或状态尚未确认，收件人已锁定。",
-  'threads.uploadQueue.reselect': "之前选择的文件需要重新选择。",
+  'threads.uploadQueue.reselect': "收件人已更改，为之前收件人准备的文件需要重新选择：{names}",
   'threads.uploadQueue.send.sending': "正在发送…",
   "threads.uploadQueue.send.failed": "消息未发送。草稿和已就绪的文件已保留，可随时再次发送。",
   "threads.uploadQueue.send.unknown": "无法确认消息是否已发送。请先检查状态，再次发送。",

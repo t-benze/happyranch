@@ -1832,7 +1832,7 @@ export const en = {
   "threads.uploadQueue.preparing": "Send is available when files finish preparing.",
   'threads.uploadQueue.filesReady': "Files ready. Send your message when you’re ready.",
   "threads.uploadQueue.recipientsLocked": "Recipients are locked while files are being prepared or their status is unresolved.",
-  'threads.uploadQueue.reselect': "Files from your earlier selection need to be chosen again.",
+  'threads.uploadQueue.reselect': "Recipients changed, so files prepared for the earlier recipients need to be chosen again: {names}",
   'threads.uploadQueue.send.sending': "Sending…",
   "threads.uploadQueue.send.failed": "Your message wasn’t sent. Your draft and ready files are kept — send again when you’re ready.",
   "threads.uploadQueue.send.unknown": "We couldn’t confirm whether your message was sent. Check its status before sending again.",

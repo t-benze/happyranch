@@ -239,9 +239,10 @@ export function SharedArtifactLifecycle({
     const copy = copyFor(t, locale, view);
     tone = copy.tone;
     Icon = copy.icon;
-    // THR-413 v2: Renew only when the server returned a deadline.
+    // Renew/Restore availability is unchanged from THR-417 (EM ruling d):
+    // pendingNoExpiry keeps Renew; noExpiry gets none.
     const action: 'renew' | 'restore' | null =
-      view.kind === 'expires' ? 'renew'
+      view.kind === 'expires' || view.kind === 'pendingNoExpiry' ? 'renew'
         : view.kind === 'recoverable' && view.canRestore ? 'restore' : null;
     summary = summaryFor(t, locale, view);
     if (action && !remoteHost) rowAction = action;

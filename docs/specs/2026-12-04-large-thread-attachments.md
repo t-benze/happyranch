@@ -1020,6 +1020,8 @@ API, storage, limits, preview budgets and access rules are unchanged.
 - **Shared Artifacts retention.** One compact row "Shared with org · Kept until
   …" with Retention details and Renew…/Restore…; the explanation and the
   existing renew/restore forms open in a bounded panel. Never shown on private
-  thread files; no Renew when the server returned no deadline; no hold state
-  is invented.
+  thread files. Renew/Restore availability is unchanged from THR-417: the
+  row adds no Renew where none existed (`noExpiry`), and a pending-policy file
+  without a deadline (`pendingNoExpiry`) keeps Renew; no hold state is
+  invented.
 - No routine limit helper text appears anywhere (founder THR-413 seq76).
