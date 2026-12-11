@@ -944,9 +944,19 @@ Guard ownership prevention (THR-307 seq355 item 3): both writer copies require
 an explicit nonempty task ID equal to the canonical worktree folder basename
 and branch exactly `task/<task_id>`. Missing IDs, folder/branch mismatches and
 detached/unavailable branches refuse before any writer effect. Retained
-continuations keep their original resource owner/baseline and verify; retry
+same-task resumptions keep their original resource owner/baseline and verify; retry
 lineage and PR branch reuse do not transfer that owner. New worktrees need
 matching task folders/branches; renamed/`-final` mismatches must be reported.
+When a new task continues an existing PR, create
+`.claude/worktrees/<own_task_id>` on `task/<own_task_id>` from the fetched
+`origin/task/<predecessor_task_id>` PR head, then set up the guard with the own
+task ID. Publish with the normal fast-forward refspec
+`git push origin task/<own_task_id>:task/<predecessor_task_id>` and read back the
+existing PR's full head SHA against the new commit. Never name the new folder
+or branch after the predecessor or check out its branch there. The
+[bundled continuation recipe](../../runtime/skills/bundled/make-worktree/SKILL.md#ownership-on-retries-and-continuations)
+preserves current branch ownership eligibility and every normal terminal,
+root/job, age, cleanliness, reachability and in-use gate.
 The sweeper continues to compare the folder ID and canonical roots with the
 guard. No existing guard repair, deletion or classification change follows.
 

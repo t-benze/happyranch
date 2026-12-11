@@ -321,8 +321,14 @@ A recovery visit receives a new task ID. Trusted recovery lineage carries
 predecessor visit IDs, not the predecessor task ID or Git branch; the supplement
 supplies the explicit Git references. The developer fetches and verifies them,
 continues from the named pushed head, keeps the existing PR where practical,
-and reports the exact starting head. Follow make-worktree ownership rules for
-an existing worktree or a new task worktree based on that head. Unverifiable
+and reports the exact starting head. The new task creates its own canonical
+folder and `task/<own_task_id>` branch from that head, setting up the guard with
+its own task ID; never check out the predecessor branch or name the folder
+after it. Use the
+[make-worktree continuation recipe](../../../runtime/skills/bundled/make-worktree/SKILL.md#ownership-on-retries-and-continuations)
+to fast-forward push `task/<own_task_id>:task/<predecessor_task_id>` to the
+existing PR, then read back its full head SHA against the new commit.
+Same-task resumptions verify the retained guard baseline. Unverifiable
 references or an ownership conflict require BLOCK, never a silent restart from
 main. These are agent duties; generic callback checks do not verify Git effects.
 
