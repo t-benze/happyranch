@@ -2018,6 +2018,7 @@ def run_gui(prefix: Path, home: Path) -> int:
             remote.close()
         if account_panel is not None:
             account_panel.close()
+            account_panel.wait_closed()
         cancel.set()
         if worker is not None:
             worker.join(8)

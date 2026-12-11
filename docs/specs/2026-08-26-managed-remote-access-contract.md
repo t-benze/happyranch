@@ -1605,6 +1605,17 @@ server confirmation fails. Fresh Secret Service readback is required to claim
 local deletion; uncertainty stays visible. A later sign-in is a new installation
 (the accepted Linux policy for parent coordination with Mac P22).
 
+Before presenting a one-use refresh, key-only custody must be confirmed. A failed
+pre-issuance custody write sends no refresh; a definite nonconsumption 503 may
+restore the predecessor. This prevents replay even after response/save loss.
+
+Close also seals admission/publication, then drains an issued refresh before
+advancing the epoch: successor custody or predecessor invalidation must settle
+before shutdown joins its tracked panel worker. Ambiguous output retains the key
+and requires sign-in again on reopen, never issued-old replay. GTK projection,
+Cancel and close admission do not take the custody-held lifecycle lock; the final
+join occurs after the GTK loop exits.
+
 This slice grants identity only. Retained LAN home mode (THR-327), home custody
 and the local daemon token stay untouched; there is no home fallback. P20/P21
 own join, tsnet, devices, leases, connector admission, Host/Client mode, Move and

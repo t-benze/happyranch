@@ -16,6 +16,7 @@ import ssl
 import sys
 import threading
 import time
+from types import MappingProxyType
 from urllib.parse import parse_qsl, urlsplit
 
 from cryptography.hazmat.primitives import serialization
@@ -133,20 +134,26 @@ class Account:
         self.environment, self.origin, self.ca = environment, origin, ca
         self.store = _store.AccountStore(environment, origin)
         self.lock = threading.Condition(threading.RLock())
+        self.control = threading.Lock()  # never held during custody or network I/O
         self.generation, self.attempt, self.record = 0, None, None
         self.refreshing, self.signing_out, self.closed = False, False, False
         self.usable, self.saved, self.removal_uncertain = False, False, False
         self.state, self.notice = "signed_out", ""
         self.threads = []
+        self._publish()
 
     def __repr__(self) -> str:
         return "Account(<redacted>)"
 
     def snapshot(self) -> dict:
-        with self.lock:
-            return dict(state=self.state, saved=self.saved, notice=self.notice,
-                        removal_uncertain=self.removal_uncertain,
-                        label=self.record["label"] if self.record else "")
+        return dict(self.projection)
+
+    def _publish(self) -> None:
+        with self.control:
+            if not self.closed:
+                self.projection = MappingProxyType(dict(state=self.state, saved=self.saved, notice=self.notice,
+                    removal_uncertain=self.removal_uncertain,
+                    label=self.record["label"] if self.record else ""))
 
     def _request(self, path: str, body: dict | None = None, access: str | None = None) -> tuple[int, dict]:
         import json
@@ -229,8 +236,10 @@ class Account:
                     value["session"] = session_json(value["session"], restored=True)
                 self.record, self.saved = value, True
                 self.state = "checking" if value["session"] else "signed_out"
+                self._publish()
             except (_store.StoreError, AccountError):
                 self.state = "sign_in_again"
+                self._publish()
                 return
         if value["session"]:
             self.recheck()
@@ -252,11 +261,28 @@ class Account:
         pending = self.attempt
         if pending is not None:
             pending.cancelled.set()  # also fences a save/readback currently holding the lock
+        with self.control:
+            if self.closed:
+                return
+            if self.projection["state"] == "waiting":
+                self.projection = MappingProxyType(dict(self.projection, state="signed_out"))
+        if self.lock.acquire(blocking=False):
+            try:
+                self._finish_cancel(pending)
+            finally:
+                self.lock.release()
+        else:
+            self._thread(self._finish_cancel, pending)
+
+    def _finish_cancel(self, pending: Attempt | None) -> None:
         with self.lock:
+            if pending is None or self.attempt is not pending:
+                return
             self.generation += 1
             self._stop_attempt()
             if self.state == "waiting":
                 self.state = "signed_out"
+            self._publish()
 
     def start(self, label: str = "HappyRanch Linux") -> None:
         if (type(label) is not str or len(label.encode("utf-8")) > 128
@@ -266,6 +292,7 @@ class Account:
             if self.closed or self.signing_out:
                 return
             self.cancel()
+            self.generation += 1
             self.state, self.notice = "waiting", ""
             if self.record is None:
                 self.record = self._new_record(label)
@@ -292,7 +319,12 @@ class Account:
             server.timeout = 0.2
             attempt = Attempt(self.generation, key, server)
             self.attempt = attempt
+            self._publish()  # GTK can render/Cancel while the provider is busy
             self._save()  # preserve installation identity even before exchange
+            if not self._current(attempt):
+                self._finish_cancel(attempt)
+                return
+            self._publish()
         try:
             status, reply = self._request("/auth/native/start", dict(challenge_method="S256",
                 challenge=_store.encode64(hashlib.sha256(attempt.verifier.encode("ascii")).digest()),
@@ -318,19 +350,21 @@ class Account:
                     category = exc.category if isinstance(exc, AccountError) else "protocol"
                     self.state = "sign_in_again" if category == "denied" else category
                     self._stop_attempt()
+                    self._publish()
 
     def _current(self, attempt: Attempt) -> bool:
         return (not self.closed and not self.signing_out and not attempt.cancelled.is_set() and self.attempt is attempt
                 and attempt.generation == self.generation)
 
-    def _thread(self, operation: object, *args: object) -> None:
-        with self.lock:
+    def _thread(self, operation: object, *args: object) -> bool:
+        with self.control:
             if self.closed:
-                return
+                return False
             self.threads = [thread for thread in self.threads if thread.is_alive()]
             thread = threading.Thread(target=operation, args=args, daemon=True)
             self.threads.append(thread)
             thread.start()
+            return True
 
     def _listen(self, attempt: Attempt) -> None:
         try:
@@ -341,6 +375,7 @@ class Account:
                     if time.time() >= attempt.deadline:
                         self.state = "sign_in_again"
                         self._stop_attempt()
+                        self._publish()
                         return
                 attempt.server.handle_request()
         except (OSError, ValueError):
@@ -409,14 +444,19 @@ class Account:
                     self._clear_session()
                     self.state = "signed_out"
                     self._stop_attempt()
+                    self._publish()
+                    return
+                if self.closed:
                     return
                 self.usable, self.state = True, "signed_in"
                 self._stop_attempt()
+                self._publish()
         except AccountError as exc:
             with self.lock:
                 if self._current(attempt):
                     self.state = "unavailable" if exc.category == "unavailable" else "sign_in_again"
                     self._stop_attempt()  # a consumed code is never replayed
+                    self._publish()
 
     def _refresh(self, previous: dict) -> None:
         with self.lock:
@@ -429,25 +469,47 @@ class Account:
                 return  # delayed 401 of a retired access token uses the winner
             self.refreshing = True
             generation = self.generation
+        issued, invalidated = False, False
         try:
+            with self.lock:
+                if generation != self.generation or self.record is None or self.record["session"] is not current:
+                    raise AccountError("denied")
+                # Confirm key-only custody before presenting a one-use refresh.
+                # A crash, lost response or later provider outage cannot leave
+                # an issued predecessor restorable. Failure here issues nothing.
+                try:
+                    self.store.save(_store.SecretRecord(self.record, session=None))
+                except _store.StoreError:
+                    self.saved = False
+                    raise AccountError("unavailable") from None
+                invalidated, self.saved = True, False
+                if self.closed:
+                    raise AccountError("denied")
+                issued = True
             status, reply = self._request("/auth/native/refresh", {"refresh_token": current["refresh_token"]})
             if status != 200:
                 raise AccountError("protocol")
             value = session_json(reply, current)
             with self.lock:
-                if generation != self.generation or self.closed:
+                if generation != self.generation:
                     raise AccountError("denied")
                 self.record["session"] = value
-                self._save()  # rotation save/readback finishes before waiters
+                self._save()  # save/readback before waiters; no stale predecessor remains
+                self._publish()
         except AccountError as exc:
             if exc.category == "protocol" and exc.status == 0:
                 exc = AccountError("unavailable")  # invalid successor is an ambiguous rotation
             with self.lock:
                 if generation == self.generation and self.record is not None:
-                    if exc.category == "denied" or exc.status != 503:
-                        self._clear_session()  # ambiguous => never replay issued refresh
+                    if invalidated:
+                        if issued and exc.status == 503:
+                            self._save()  # definite nonconsumption may retain the predecessor
+                        else:
+                            self.generation += 1
+                            self.record["session"], self.saved = None, True
                     self.state = "sign_in_again" if exc.category == "denied" else "unavailable"
                     self.usable = False
+                    self._publish()
             raise exc from None
         finally:
             with self.lock:
@@ -467,6 +529,8 @@ class Account:
                     raise
                 self._refresh(value)
                 with self.lock:
+                    if self.closed or self.signing_out:
+                        return False
                     if self.record is None or self.record["session"] is None:
                         raise AccountError("denied")
                     value = self.record["session"]
@@ -477,14 +541,16 @@ class Account:
                 if generation != self.generation or self.closed or self.signing_out:
                     return False
                 self.usable, self.state = True, "signed_in"
+                self._publish()
             return True
         except AccountError as exc:
             with self.lock:
-                if generation == self.generation and not self.signing_out:
+                if generation == self.generation and not self.signing_out and not self.closed:
                     self.usable = False
                     if exc.category == "denied":
                         self._clear_session()
                     self.state = "sign_in_again" if exc.category == "denied" else "unavailable" if exc.category == "unavailable" else "protocol"
+                    self._publish()
             return False
 
     def retry(self) -> None:
@@ -499,6 +565,8 @@ class Account:
         # Drain an already-issued refresh before selecting logout's winning
         # access generation. Block new refresh/access admission while draining.
         with self.lock:
+            if self.closed:
+                return
             if self.signing_out:
                 while self.signing_out:
                     self.lock.wait()
@@ -533,12 +601,28 @@ class Account:
                 self.record, self.saved = None, False
                 self.state, self.notice = "signed_out", "" if confirmed else "local_sign_out"
                 self.signing_out = False
+                self._publish()
                 self.lock.notify_all()
 
-    def close(self) -> None:
-        with self.lock:
+    def request_close(self) -> None:
+        """Seal admission/publication without waiting for a custody provider."""
+        with self.control:
             self.closed = True
-            self.cancel()
-        for thread in self.threads:
+            pending = self.attempt
+            if pending is not None:
+                pending.cancelled.set()
+
+    def close(self) -> None:
+        self.request_close()
+        with self.lock:
+            # Keep this epoch alive until an issued rotation has durably saved
+            # its successor or invalidated its predecessor (including ambiguity).
+            while self.refreshing:
+                self.lock.wait()
+            self.generation += 1
+            self._stop_attempt()
+        with self.control:
+            threads = tuple(self.threads)
+        for thread in threads:
             if thread is not threading.current_thread():
-                thread.join(timeout=0.5)
+                thread.join()

@@ -2586,6 +2586,22 @@ record deletion and an honest warning if deletion cannot be confirmed. A refresh
 refresh and one access retry for an access 401; stale concurrent 401s use the
 current winner. No retry extends original clocks.
 
+Before presenting a one-use refresh, key-only custody must be confirmed. A failed
+pre-issuance custody write sends no refresh; a definite nonconsumption 503 may
+restore the predecessor. This prevents replay even after response/save loss.
+
+Close seals admission and UI publication without waiting on the provider. GTK's
+render timer reads a published immutable snapshot; Cancel fences the attempt
+immediately even during save/readback. A tracked shutdown drain joins all panel
+workers after the GTK loop exits and before exit/relaunch. It settles an issued
+refresh before advancing the epoch: persist a valid successor, or invalidate an
+ambiguous/lost-response predecessor while retaining the installation key. Saved
+restart therefore cannot replay the issued-old refresh. Local custody failure
+retains the existing explicit uncertainty limits; a provider outage is not proof
+of durable deletion.
+
+
+
 Sign-out seals new admission, drains an issued rotation, selects its winning
 access, then bumps the lifecycle generation and fences exchange saves. Logout
 uses POST `{}` with current access (one refresh only if access is expired).

@@ -379,6 +379,81 @@ class AccountTests(unittest.TestCase):
         fresh = store.AccountStore("development", self.origin).load()["session"]
         self.assertEqual((fresh["generation"], fresh["refresh_generation"]), (2, 2))
         self.assertTrue(fresh == self.successor)
+        self.sign_in()
+        self.close_during_refresh(ambiguous=False)
+
+    def close_during_refresh(self, *, ambiguous: bool, response: bytes = b"{") -> None:
+        """C06/C08: issued rotation settles before close and saved restart."""
+        account = self.account
+        anchor = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(minutes=16)
+        previous = account.record["session"]
+        for field, delta in (("authenticated_at", timedelta()), ("last_user_activity_at", timedelta()),
+                             ("access_expires_at", timedelta(minutes=15)),
+                             ("idle_expires_at", timedelta(days=7)), ("absolute_expires_at", timedelta(days=30))):
+            previous[field] = (anchor + delta).isoformat().replace("+00:00", "Z")
+            self.successor[field] = previous[field]
+        self.successor["access_expires_at"] = (datetime.now(timezone.utc) + timedelta(minutes=14)).isoformat().replace("+00:00", "Z")
+        account.store.save(account.record)
+        key = account.record["private_key"]
+        issued, response_release = threading.Event(), threading.Event()
+        saving, save_release = threading.Event(), threading.Event()
+        def refresh(_body: dict) -> tuple:
+            issued.set()
+            response_release.wait(3)
+            return 200, response if ambiguous else self.successor
+        def sessions(_body: object) -> tuple:
+            return ((200, {"sessions": []}) if self.requests[-1][2].get("Authorization") ==
+                    "Bearer " + self.successor["access_token"] else (401, {"error": "credential_unavailable"}))
+        create = self.fake.create
+        def held_create(*args: object) -> object:
+            if issued.is_set():
+                saving.set()
+                save_release.wait(3)
+            return create(*args)
+        self.responses["/auth/native/refresh"] = refresh
+        self.responses["/auth/native/sessions"] = sessions
+        before = self.count("refresh")
+        closer = threading.Thread(target=account.close)
+        with patch.object(self.fake.Item, "create_sync", side_effect=held_create):
+            account._thread(account.recheck)
+            try:
+                self.assertTrue(issued.wait(2))
+                retained = store.AccountStore("development", self.origin).load()
+                self.assertTrue(retained["session"] is None, "issued refresh predecessor remained restorable")
+                self.assertTrue(retained["private_key"] == key)
+                closer.start()
+                self.wait(lambda: account.closed)
+                closed_projection = account.snapshot()
+                self.assertTrue(closer.is_alive(), "close escaped an issued refresh")
+                response_release.set()
+                if not ambiguous:
+                    self.assertTrue(saving.wait(1), "close discarded issued rotation without settling custody")
+                    self.assertTrue(closer.is_alive(), "close escaped successor save/readback")
+                    retained = store.AccountStore("development", self.origin).load()
+                    self.assertTrue(retained["session"] is None)
+                save_release.set()
+                closer.join(3)
+                self.assertFalse(closer.is_alive())
+                self.assertFalse(any(t.is_alive() for t in account.threads), "close left an account worker alive")
+                self.assertEqual(account.snapshot(), closed_projection, "closed account published a late UI state")
+            finally:
+                response_release.set()
+                save_release.set()
+                if closer.ident is not None:
+                    closer.join(3)
+        saved = account.store.load()
+        self.assertTrue(saved["private_key"] == key, "close must retain the installation key")
+        if ambiguous:
+            self.assertTrue(saved["session"] is None, "ambiguous close left the issued predecessor restorable")
+        else:
+            self.assertEqual(saved["session"]["generation"], 2)
+        replacement = protocol.Account(environment="development", origin=self.origin)
+        try:
+            replacement.restore()
+            self.assertEqual(replacement.snapshot()["state"], "signed_out" if ambiguous else "signed_in")
+            self.assertEqual(self.count("refresh") - before, 1, "restart replayed an issued refresh")
+        finally:
+            replacement.close()
 
     def test_c07_access_refresh_denial_removes_session_retains_key(self) -> None:
         for refresh_denied in (True, False):
@@ -517,7 +592,16 @@ class AccountTests(unittest.TestCase):
         self.fake.mode = "ok"
         self.sign_in()
         previous = deepcopy(self.account.record["session"])
-        self.fake.mode = "bad-readback"
+        before = self.count("refresh")
+        self.fake.mode = "denied"
+        with self.assertRaisesRegex(protocol.AccountError, "unavailable"):
+            self.account._refresh(previous)
+        self.assertEqual(self.count("refresh"), before, "unconfirmed invalidation issued a rotation")
+        self.fake.mode = "ok"
+        def fail_successor_save(_body: dict) -> tuple:
+            self.fake.mode = "bad-readback"  # after confirmed key-only pre-issuance custody
+            return 200, self.successor
+        self.responses["/auth/native/refresh"] = fail_successor_save
         self.account._refresh(previous)
         self.assertEqual(self.account.record["session"]["generation"], 2)
         self.assertFalse(self.account.snapshot()["saved"])
@@ -821,6 +905,14 @@ class AccountTests(unittest.TestCase):
         finally:
             replacement.close()
 
+        for response in (b"", b"{"):
+            with self.subTest(close_response_bytes=len(response)):
+                self.responses.clear()
+                if self.account.closed:
+                    self.account = protocol.Account(environment="development", origin=self.origin)
+                self.sign_in()
+                self.close_during_refresh(ambiguous=True, response=response)
+
     def test_c12_native_gtk_projection_actions_and_both_locales(self) -> None:
         self.gi.stop()
         try:
@@ -898,6 +990,57 @@ class AccountTests(unittest.TestCase):
                 settle(lambda: not panel.busy)
                 self.assertEqual(panel.status.get_text(), "Signed out")
                 self.assertTrue(self.account.store.load() is None, "expected absent account value")
+                # C12 owns the actual GTK main-loop boundary, not just snapshot().
+                arrived, release = threading.Event(), threading.Event()
+                heartbeat, timings = threading.Event(), {}
+                service = self.fake.service
+                def delayed_provider(*args: object) -> object:
+                    arrived.set()
+                    release.wait(3)
+                    return service(*args)
+                before = len(self.requests), len(self.launched)
+                with patch.object(self.fake.Service, "get_sync", side_effect=delayed_provider):
+                    panel.buttons.get_children()[0].emit("clicked")
+                    self.assertTrue(arrived.wait(2))
+                    started = time.monotonic()
+                    # Release independently so a broken main-loop callback can
+                    # fail with an assertion rather than hang this keeper.
+                    rescue = threading.Timer(0.9, release.set)
+                    rescue.start()
+                    def controls() -> bool:
+                        timings["heartbeat"] = time.monotonic() - started
+                        begin = time.monotonic()
+                        panel.buttons.get_children()[0].emit("clicked")  # actual Cancel
+                        panel.render()
+                        timings["cancel"] = time.monotonic() - begin
+                        timings["cancelled_text"] = panel.status.get_text()
+                        begin = time.monotonic()
+                        panel.close()
+                        timings["close"] = time.monotonic() - begin
+                        heartbeat.set()
+                        return False
+                    source = GLib.timeout_add(350, controls)
+                    try:
+                        deadline = time.monotonic() + 2
+                        while not heartbeat.is_set() and time.monotonic() < deadline:
+                            GLib.MainContext.default().iteration(False)
+                            time.sleep(0.005)
+                        self.assertTrue(heartbeat.is_set(), "GTK controls did not run")
+                        self.assertLess(timings["heartbeat"], 0.7, "custody blocked the GTK render timer/main loop")
+                        self.assertLess(timings["cancel"], 0.2, "Cancel blocked on custody")
+                        self.assertEqual(timings["cancelled_text"], "Signed out")
+                        self.assertLess(timings["close"], 0.2, "panel close blocked on custody")
+                        self.assertTrue(any(t.is_alive() for t in self.account.threads), "panel worker was not tracked")
+                        closed_projection = self.account.snapshot()
+                    finally:
+                        if not heartbeat.is_set():
+                            GLib.source_remove(source)
+                        release.set()
+                        rescue.join(2)
+                panel.wait_closed()
+                self.assertFalse(any(t.is_alive() for t in self.account.threads), "panel close left its worker alive")
+                self.assertEqual(self.account.snapshot(), closed_projection)
+                self.assertEqual((len(self.requests), len(self.launched)), before, "cancelled save released a start/browser request")
             finally:
                 panel.close()
                 self.gi.start()

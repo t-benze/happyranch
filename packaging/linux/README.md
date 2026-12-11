@@ -28,6 +28,17 @@ installation key and requires fresh sign-in, with no refresh replay. A valid
 successor whose saving fails remains memory-only; stale deletion failures are
 shown honestly. Errors never expose request/provider diagnostics.
 
+Before presenting a one-use refresh, key-only custody must be confirmed. A failed
+pre-issuance custody write sends no refresh; a definite nonconsumption 503 may
+restore the predecessor. This prevents replay even after response/save loss.
+
+Closing seals account admission and UI publication immediately. Shutdown joins
+the panel worker and drains issued refresh custody: a valid successor is saved;
+ambiguous output invalidates the predecessor while keeping the installation key.
+Reopening cannot replay that issued predecessor. GTK reads an immutable snapshot;
+rendering, Cancel and the close request do not wait on Secret Service I/O.
+
+
 Sign-out attempts server logout with current access, then deletes account tuple
 **and installation key**, even on server failure. The next sign-in is a new
 installation (the accepted P23 policy for parent coordination with Mac P22).

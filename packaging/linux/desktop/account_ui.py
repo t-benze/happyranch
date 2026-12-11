@@ -24,6 +24,7 @@ class AccountPanel:
         self.locale, self.protocol = sibling("app_locale"), sibling("account_signin")
         self.account = self.protocol.Account()
         self.closed, self.busy = False, False
+        self.closer = None
         self.last_projection = None
         self.box = Gtk.Expander(label=self.locale.account_text("title"))
         self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -52,11 +53,15 @@ class AccountPanel:
             except Exception:
                 # No exception text/tracebacks, request bytes or custody enter GTK.
                 with self.account.lock:
-                    self.account.state = "protocol"
+                    if not self.account.closed:
+                        self.account.state = "protocol"
+                        self.account._publish()
             finally:
                 self.busy = False
-                self.GLib.idle_add(self.render)
-        threading.Thread(target=work, daemon=True).start()
+                if not self.closed:
+                    self.GLib.idle_add(self.render)
+        if not self.account._thread(work):
+            self.busy = False
 
     def render(self) -> bool:
         if self.closed:
@@ -102,4 +107,11 @@ class AccountPanel:
         if not self.closed:
             self.closed = True
             self.GLib.source_remove(self.timer)
-            self.account.close()
+            self.account.request_close()
+            self.closer = threading.Thread(target=self.account.close, daemon=False)
+            self.closer.start()
+
+    def wait_closed(self) -> None:
+        """Join the custody drain after GTK exits, before process exit/relaunch."""
+        self.close()
+        self.closer.join()
