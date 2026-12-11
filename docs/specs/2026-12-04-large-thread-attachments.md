@@ -988,3 +988,38 @@ combined T01–T28 product acceptance remains NOT VERIFIED. Remaining evidence i
 product daemon RSS, worst-case matcher CPU, combined crash/ENOSPC/schema rollback,
 installed/native/remote delivery, Mac/Safari, non-WAV codecs, screen readers, deployment and
 backup. None of T01–T28 is certified by this docs update.
+
+## Web UI v2.0 (THR-413 seq106, 2026-12-11)
+
+The attachment UI follows the Thread attachments v2.0 design handoff. Server,
+API, storage, limits, preview budgets and access rules are unchanged.
+
+- **Composer.** The upload queue, the input and its controls render as one
+  group (reply composer) or one bordered group in the New thread Attachments
+  field. Rows are hairline-separated, at least 56 px, and quiet when ready.
+  The filename opens a Details disclosure: full name, exact bytes, type,
+  step detail ("Step n of 2 · a of b bytes confirmed in this step") and, for
+  a quota refusal, used / set-aside / this file / limit bytes.
+- **Progress (U03).** "Preparing file · Step 1 of 2" then "Saving file · Step 2
+  of 2" with "Preparation n%" on one continuous 4 px bar (confirmed work ÷
+  2 × file bytes); the size column shows the original file size; the final
+  check is an indeterminate "Checking file…" state.
+- **Storage failures.** `store_unavailable` / `operation_held` /
+  `usage_unavailable` (and `upload_busy`) render as neutral temporary
+  unavailability with Retry and the selection kept; the copy promises no
+  duration ("Try again later"). Confirmed `attachment_quota_exceeded` and
+  disk refusals offer Remove only. Unknown outcomes offer Check status only.
+- **Entries.** Message chips middle-truncate and keep the suffix and
+  extension; the Attachments list wraps the full name and adds type · size
+  (· Shared with org) and the sender line. Shared Artifacts draw a shared
+  glyph. Accessible names carry full name, type, size and scope.
+- **Viewer.** Two header rows at every width: middle-truncated title with
+  Download and Close (44 px targets), then scope (private files: "Private to
+  this thread", viewer only) · type · size · Details. Details holds full name,
+  exact bytes, MIME type, access and the supported-format help.
+- **Shared Artifacts retention.** One compact row "Shared with org · Kept until
+  …" with Retention details and Renew…/Restore…; the explanation and the
+  existing renew/restore forms open in a bounded panel. Never shown on private
+  thread files; no Renew when the server returned no deadline; no hold state
+  is invented.
+- No routine limit helper text appears anywhere (founder THR-413 seq76).
