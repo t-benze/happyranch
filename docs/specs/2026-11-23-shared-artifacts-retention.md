@@ -671,14 +671,14 @@ are audited separately, does not consume a recovery interval, and manual DELETE 
 returns a preview without retirement. Ordinary uploads and explicit user
 renew/restore remain available; their real effects are audited as such.
 
-Persist the first successful complete preview time. **Amended by THR-417:**
-the first seven elapsed days remain mandatory preview. The online Founder
-activation and persisted evidence predicate above replace reviewed import and
-record independent verification plus preview acceptance atomically. Enforce also
-requires that activation record and the separate Founder-reserved config switch;
-seven days alone never activate deletion. No agent host-config editing is
-allowed. Returning to preview/off stops new destructive operations; issued
-unlink effects remain under journal custody until reconciled.
+**Amended by THR-417 seq13–17:** first effective ON records the immutable
+activation, and the first seven elapsed days remain mandatory preview. The
+automatic evidence predicate above replaces reviewed import and latches source
+verification plus preview acceptance atomically. `automatic_cleanup` is the sole
+org control; no separate activation or enforce switch remains. Seven days alone
+never activate deletion. Source delivery grants no live config-editing authority.
+OFF stops new destructive operations; issued unlink effects remain under journal
+custody until reconciled.
 
 ## Mutation ordering, recovery and audit records
 
@@ -746,8 +746,8 @@ an audit row alone is not delivery, byte-reclamation or activation proof.
 
 **Amended by THR-417.** The original D design required an exact reviewed
 manifest, authenticated manager task-result acceptance, seven preview days and
-per-item classification. That decision is superseded by the online Founder
-activation above. The offline importer and manifest/classification implementation
+per-item classification. That decision is superseded by first effective ON and
+automatic safety acceptance above. The offline importer and manifest/classification implementation
 are retired; this section preserves the original decision's meaning without an
 obsolete executable runbook. Historical review rows/triggers and their column
 remain for compatibility and audit.
@@ -849,8 +849,8 @@ outbox and lifecycle transition methods needed later are installed in A with
 destructive scheduling absent. Q1-Q7 are decided; design/implementation dispatch
 may proceed after manager design acceptance. Destructive activation still needs
 verified Q3 source protection, reviewed inventory and seven-day preview in the
-historical design. **THR-417 supersedes those D prerequisites with the online
-activation/evidence contract above; the following slice map is historical.** If implementation needs
+historical design. **THR-417 seq13–17 supersedes those D prerequisites with the
+first-ON/automatic safety contract above; the following slice map is historical.** If implementation needs
 overlapping files, manager must reslice before dispatch rather than promise
 disjointness falsely.
 

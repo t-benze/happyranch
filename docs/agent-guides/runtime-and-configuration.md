@@ -2286,9 +2286,14 @@ when only an offset is derivable. The wall clock is an injectable `now` callable
 
 ## Org Config: Shared Artifacts cleanup (source only)
 
-`shared_artifacts.cleanup_mode` defaults to `preview`; allowed strings are
-`preview`, `enforce`, and `"off"` (quote off so YAML does not read a boolean).
-Unknown/unreadable config holds mutation with an audited refusal. The daily
+`shared_artifacts.automatic_cleanup` is the sole org control: a strict Boolean,
+default ON when absent for both existing and new orgs. The retired
+`shared_artifacts.cleanup_mode` key is accepted and ignored. Settings API/CLI
+writes persist the preference and actor audit atomically in the org database;
+hand edits take effect on the next evaluation without restart. Unknown/unreadable
+config holds mutation. Artifact inventory or store-initialization failure leaves
+general Settings and OFF usable, with artifact visibility unavailable and counts
+null; it grants no activation or deletion authority. The daily
 artifact scheduler is separate from workspace cleanup and the disk sweeper:
 04:00 in the effective org timezone, 30-second warm-up, latest-current-window
 catch-up only, fold0 for ambiguous occurrences and skip nonexistent ones.
@@ -2304,33 +2309,35 @@ Enforce/off retain per-batch proofs; enforce unlink still requires another fresh
 negative under the final writer fence after the delete intent COMMIT. The60s
 pass budget and reference caps are unchanged.
 
-Preview preserves existing artifact state/expiry/bytes and consumes no recovery
-interval. Inventory registration, notices, quota latch and audits still persist;
-legacy files receive null expiry before THR-417 activation and a fixed
-discovery-time +180-day deadline after it. Off suspends cleanup while notice/quota paths continue.
-A first complete preview stores its completion time. Exact
+First effective ON records immutable activation actor/time/count/bytes and
+converts unclassified legacy files to one fixed first-ON +180-day deadline.
+First explicit OFF defers activation; incomplete inventory also defers activation
+and its safety clock. Later discovery gets discovery +180 days. New uploads keep
+90 days by default, or up to180 days for eligible reference grants. Viewing,
+downloads, restarts and toggles before expiry never renew the legacy deadline.
+
+ON initially runs preview, consuming no recovery interval. Inventory registration,
+notices, quota latch and audits still persist. Exact
 `['Q3:reader_exclusion_unavailable']` holds count as complete, protected and
 quota-counted; all other indeterminate reference scope withholds completeness.
-Enforce stays effective preview until seven elapsed preview days, immutable
-activation, preview acceptance and source verification exist. All three gates
-share one predicate; historical inventory review is no longer required.
+Automatic one-time safety acceptance requires seven elapsed days from first ON,
+seven complete preview receipts on seven distinct daily windows since first ON,
+no reference-incomplete receipt in that interval, and the latest finished receipt
+complete within48h. Other incomplete passes are counted and allowed. The system
+latches verification and preview acceptance with audited evidence under the
+writer fence. All enforce entry points share the same predicate and retain fresh
+per-file negative reference proof. No manual activation or separate operator
+switch remains. Historical activation/review storage stays intact; deployment
+remains unverified by source delivery.
 
-The online [Founder activation](../operations/shared-artifacts-classification.md)
-evaluates persisted receipts in the same writer fence as conversion: at least
-seven complete preview receipts in seven daily windows since rollout start,
-no reference-incomplete receipt, and a latest complete receipt within48h.
-Other incomplete passes are counted and allowed. The Founder act citing that
-evidence constitutes independent source-protection acceptance under THR-417;
-per-file fresh negative proof remains required. Dry-run writes nothing. Apply
-sets verification and preview acceptance, records immutable evidence, and
-converts legacy rows without owners to fixed activation+180-day grace. It is
-idempotent and leaves cleanup mode unchanged. The importer is retired; historical
-review storage stays intact. Deployment and the separate Founder enforce switch
-remain prerequisites; source delivery establishes neither.
-
-Rollback to preview/off stops new destructive decisions. Already issued unlink
-custody remains in the durable journal until an exact safe reconciliation; mode
-rollback cannot resurrect bytes. The loop drains native work on cancellation
+OFF stops automatic expiry, recovery transitions and deletion while downloads,
+quota, explicit renewal and restore continue; notices say cleanup is off.
+OFF→ON gives overdue active/provisional files re-enable +7 days before expiry,
+followed by full seven-day recovery, and extends earlier recovery purge deadlines
+to re-enable +7 days. The atomic transition audits the rebase counts and retains
+the original activation time and completed safety acceptance. Already issued unlink
+custody remains in the durable journal until exact safe reconciliation; OFF
+cannot resurrect bytes. The loop drains native work on cancellation
 before the org database closes. See the [Shared Artifacts contract](contracts/shared-artifacts.md)
 for notice routing, final-fence behavior and verification commands.
 

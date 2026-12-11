@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from runtime.infrastructure.shared_artifact_service import DEFAULT_DAYS, SharedArtifactError, _date, _iso
 
@@ -117,21 +117,22 @@ def _audit(db: object, action: str, actor: str, **payload: object) -> None:
 
 
 def _first_on(db: object, conn: object, now: datetime, actor: str, source: str) -> str | None:
+    service = getattr(db, '_shared_artifact_service', None)
+    if service is None:
+        return 'artifact_store_unavailable'
     if activation_record(conn):
         return
-    service = getattr(db, '_shared_artifact_service', None)
-    if service is not None:
-        # A preference write must remain usable even when first activation cannot
-        # safely inventory the files. Roll back partial discoveries, retain the
-        # preference, and defer activation (and its safety clock) until complete.
-        conn.execute('SAVEPOINT artifact_first_on_inventory')
-        try:
-            service.reconcile_usage_uncommitted(conn)
-        except SharedArtifactError:
-            conn.execute('ROLLBACK TO artifact_first_on_inventory')
-            return 'artifact_usage_unavailable'
-        finally:
-            conn.execute('RELEASE artifact_first_on_inventory')
+    # A preference write must remain usable even when first activation cannot
+    # safely inventory the files. Roll back partial discoveries, retain the
+    # preference, and defer activation (and its safety clock) until complete.
+    conn.execute('SAVEPOINT artifact_first_on_inventory')
+    try:
+        service.reconcile_usage_uncommitted(conn)
+    except SharedArtifactError:
+        conn.execute('ROLLBACK TO artifact_first_on_inventory')
+        return 'artifact_usage_unavailable'
+    finally:
+        conn.execute('RELEASE artifact_first_on_inventory')
     count, size = conn.execute("SELECT COUNT(*),COALESCE(SUM(size_bytes),0) "
                               "FROM shared_artifact_generations WHERE state='legacy_unclassified'").fetchone()
     activation_id = str(uuid.uuid4())
@@ -268,9 +269,11 @@ def evaluate(org: object, conn: object, now: datetime) -> tuple[str, str | None]
 
 def settings_view(org: object, *, now: datetime | None = None) -> dict:
     """Artifact uncertainty must not take general Settings or its OFF control down."""
-    service = org.db._shared_artifact_service
-    now = now or service.clock()
+    service = getattr(org.db, '_shared_artifact_service', None)
+    now = now or (service.clock() if service is not None else datetime.now(timezone.utc))
     try:
+        if service is None:
+            raise SharedArtifactError(503, 'artifact_store_unavailable')
         return _settings_inventory_view(org, now=now)
     except (SharedArtifactError, OSError, ValueError) as exc:
         # The failed transaction has rolled back partial discoveries/transitions.
@@ -334,9 +337,9 @@ def _settings_inventory_view(org: object, *, now: datetime) -> dict:
 
 def write_setting(org: object, enabled: bool, *, actor: str = 'founder') -> None:
     """Atomically persist the preference, lifecycle rebase and actor audit."""
-    service = org.db._shared_artifact_service
+    service = getattr(org.db, '_shared_artifact_service', None)
     with org.db.shared_artifact_transaction() as conn:
-        now = service.clock()
+        now = service.clock() if service is not None else datetime.now(timezone.utc)
         file_enabled, marker, _default = _file_configuration(org.root)
         observed = conn.execute('SELECT config_file_value FROM shared_artifact_cleanup_state WHERE id=1').fetchone()
         if (observed and observed['config_file_value'] != marker) or (not observed and not file_enabled and enabled):

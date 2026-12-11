@@ -336,13 +336,20 @@ async def settings_visibility_case(root: Path) -> None:
     from runtime.infrastructure.shared_artifact_references import effective_mode, install_reference_seams
     # Review F2: real inventory failures and exhausted scan budget stay local to
     # the artifact block, including first ON and unrelated Settings writes.
-    for failure in ('changed','missing','unsafe','budget'):
+    for failure in ('root-unavailable','changed','missing','unsafe','budget'):
         async with fixture(root/('visibility-'+failure)) as (org, client):
-            svc = artifact_service(org)
-            install_reference_seams(org)
-            svc.store.put('known.bin',b'original')
-            assert (await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':False}})).status_code == 200
-            assert org.db.get_shared_artifact('known.bin')['state'] == 'legacy_unclassified'
+            if failure == 'root-unavailable':
+                artifact_root = org.root/'artifacts'
+                if artifact_root.exists():
+                    artifact_root.rmdir()
+                artifact_root.symlink_to(org.root/'unavailable-artifact-volume',target_is_directory=True)
+                assert not getattr(org.db,'_shared_artifact_service',None)
+            else:
+                svc = artifact_service(org)
+                install_reference_seams(org)
+                svc.store.put('known.bin',b'original')
+                assert (await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':False}})).status_code == 200
+                assert org.db.get_shared_artifact('known.bin')['state'] == 'legacy_unclassified'
             if failure == 'changed':
                 svc.store.put('known.bin',b'changed outside metadata')
             elif failure == 'missing':
@@ -351,23 +358,45 @@ async def settings_visibility_case(root: Path) -> None:
                 svc.store.path_for('unsafe.bin').symlink_to(svc.store.path_for('known.bin'))
             context = patch('runtime.infrastructure.shared_artifact_service.SCAN_SECONDS',0) if failure == 'budget' else ExitStack()
             with context:
-                expected_reason = dict(changed='known_bytes_changed',missing='known_bytes_missing',unsafe='symlink',budget='scan_incomplete')[failure]
+                expected_reason = dict(root_unavailable='artifact_store_unavailable',changed='known_bytes_changed',missing='known_bytes_missing',unsafe='symlink',budget='scan_incomplete')[failure.replace('-','_')]
+                enabled = failure == 'root-unavailable'
                 for method, body in (('GET',None),('PUT',{'shared_artifacts':{'automatic_cleanup':False}}),('GET',None),('PUT',{'session_timeout_seconds':7200}),('PUT',{'shared_artifacts':{'automatic_cleanup':True}})):
                     response = await client.request(method,PREFIX+('/settings' if method == 'GET' else '/settings/org'),**({'json':body} if body else {}))
                     assert response.status_code == 200, (failure,method,response.text)
+                    if body and 'shared_artifacts' in body:
+                        enabled = body['shared_artifacts']['automatic_cleanup']
                     view = response.json()['org']['shared_artifacts']
                     assert view['visibility'] == {'available':False,'reason':expected_reason}, view
                     assert view['legacy_file_count'] is None and view['legacy_bytes'] is None, view
+                    assert view['safety_checks']['complete_preview_windows'] is None, view
+                    assert view['safety_checks']['refusal_reason'] == 'artifact_visibility_unavailable', view
                     assert view['earliest_possible_permanent_deletion_at'] is None
-                    assert view['effective_status'] == ('on_waiting_for_safety_checks' if body == {'shared_artifacts':{'automatic_cleanup':True}} else 'off'), view
+                    assert view['automatic_cleanup'] is enabled, view
+                    assert view['effective_status'] == ('on_waiting_for_safety_checks' if enabled else 'off'), view
                     if body == {'shared_artifacts':{'automatic_cleanup':False}}:
-                        assert svc.automatic_cleanup() is False
+                        if failure != 'root-unavailable':
+                            assert svc.automatic_cleanup() is False
+                        assert org.db._conn.execute('SELECT automatic_cleanup FROM shared_artifact_cleanup_state WHERE id=1').fetchone()[0] == 0
+                        event = org.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='artifact_automatic_cleanup_changed' ORDER BY id DESC LIMIT 1").fetchone()
+                        payload = json.loads(event['payload'])
+                        assert event['task_id'] == 'config:shared_artifacts' and event['agent'] == 'founder', dict(event)
+                        assert payload['source'] == 'settings' and payload['old_value'] is True and payload['new_value'] is False, payload
                     if body == {'session_timeout_seconds':7200}:
                         assert response.json()['org']['session_timeout_seconds'] == 7200
+                        assert org.db.get_org_setting('session_timeout_seconds') == '7200'
                 assert activation_record(org.db._conn) is None, 'incomplete scan activated cleanup'
-                with org.db.shared_artifact_transaction() as conn:
-                    assert effective_mode(org,conn,now=NOW)[0] == 'preview'
-                assert org.db.get_shared_artifact('known.bin')['state'] == 'legacy_unclassified'
+                if failure == 'root-unavailable':
+                    assert not getattr(org.db,'_shared_artifact_service',None)
+                    with org.db.shared_artifact_transaction() as conn:
+                        assert effective_mode(org,conn,now=NOW)[0] == 'preview'
+                    assert activation_record(org.db._conn) is None, 'missing service activated cleanup'
+                    state = org.db._conn.execute('SELECT preview_acceptance,source_protection_verified FROM shared_artifact_org_state WHERE id=1').fetchone()
+                    assert not state['preview_acceptance'] and not state['source_protection_verified'], dict(state)
+                    assert artifact_root.is_symlink() and not artifact_root.exists()
+                else:
+                    with org.db.shared_artifact_transaction() as conn:
+                        assert effective_mode(org,conn,now=NOW)[0] == 'preview'
+                    assert org.db.get_shared_artifact('known.bin')['state'] == 'legacy_unclassified'
             print('PASS review inventory-settings: '+failure+'; GET/OFF/unrelated PUT/ON remain usable, null counts, no activation')
 
 

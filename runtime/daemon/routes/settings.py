@@ -450,7 +450,11 @@ def get_settings(slug: str, org: OrgDep) -> SettingsResponse:
     from runtime.infrastructure.shared_artifact_policy import settings_view
     from runtime.daemon.routes.artifacts import artifact_service
     if not getattr(org.db, '_shared_artifact_service', None):
-        artifact_service(org)
+        try:
+            artifact_service(org)
+        except OSError:
+            # The artifact projection reports an unavailable store below.
+            pass
     return SettingsResponse(
         system=SystemSettingsView.from_settings(global_settings),
         org=_org_config_to_view_from_resolved(
@@ -966,7 +970,11 @@ def put_org_settings(slug: str, org: OrgDep, patch: OrgSettingsPatch) -> Setting
             from runtime.infrastructure.shared_artifact_policy import write_setting
             from runtime.daemon.routes.artifacts import artifact_service
             if not getattr(org.db, '_shared_artifact_service', None):
-                artifact_service(org)
+                try:
+                    artifact_service(org)
+                except OSError:
+                    # Preference persistence does not require artifact bytes.
+                    pass
             write_setting(org, patch.shared_artifacts.automatic_cleanup)
 
         # Return updated snapshot from DB-resolved values.

@@ -213,10 +213,10 @@ notices, additional incomplete windows and scheduler timing can delay it. It is
 null while OFF or when no current generation can be deleted. The original legacy
 policy deadline remains first ON +180 days even when resume extends a generation.
 
-Artifact inventory/visibility failure does not fail general Settings GET or any
+Artifact store initialization or inventory/visibility failure does not fail general Settings GET or any
 Settings PUT response, including OFF and unrelated settings. `visibility.available`
 is false with a machine-readable `reason` (for example `known_bytes_changed`,
-`known_bytes_missing`, `symlink`, `scan_incomplete`, or
+`known_bytes_missing`, `symlink`, `scan_incomplete`, `artifact_store_unavailable`, or
 `artifact_cleanup_visibility_incomplete`). `legacy_file_count`, `legacy_bytes`,
 `safety_checks.complete_preview_windows` and the earliest deletion time are null;
 null means unavailable, never zero. The saved preference remains visible. OFF
