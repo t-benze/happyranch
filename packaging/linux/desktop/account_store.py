@@ -39,7 +39,7 @@ def decode64(value: str, size: int = 32) -> bytes:
     return raw
 
 
-def strict_json(raw: bytes) -> dict:
+def strict_json(raw: bytes, *, max_bytes: int = 8192) -> dict:
     def pairs(items: list) -> dict:
         result = {}
         for key, value in items:
@@ -47,7 +47,7 @@ def strict_json(raw: bytes) -> dict:
                 raise ValueError("invalid account data")
             result[key] = value
         return result
-    if not 0 < len(raw) <= 8192:
+    if not 0 < len(raw) <= max_bytes:
         raise ValueError("invalid account data")
     value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs,
                        parse_constant=lambda _v: (_ for _ in ()).throw(ValueError()))

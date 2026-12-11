@@ -37,7 +37,9 @@ the panel worker and drains issued refresh custody: a valid successor is saved;
 ambiguous output invalidates the predecessor while keeping the installation key.
 Reopening cannot replay that issued predecessor. GTK reads an immutable snapshot;
 rendering, Cancel and the close request do not wait on Secret Service I/O.
-
+Session-list success has a separate bounded 16 KiB JSON budget for ten nine-field
+rows and 128-byte labels with Go encoder expansion; other responses and keyring
+records retain their strict 8 KiB cap and duplicate/depth checks.
 
 Sign-out attempts server logout with current access, then deletes account tuple
 **and installation key**, even on server failure. The next sign-in is a new

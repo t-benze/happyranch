@@ -1614,7 +1614,9 @@ advancing the epoch: successor custody or predecessor invalidation must settle
 before shutdown joins its tracked panel worker. Ambiguous output retains the key
 and requires sign-in again on reopen, never issued-old replay. GTK projection,
 Cancel and close admission do not take the custody-held lifecycle lock; the final
-join occurs after the GTK loop exits.
+join occurs after the GTK loop exits. Successful session lists use a bounded
+16 KiB JSON budget for ten nine-field rows and maximally escaped 128-byte labels;
+other responses and keyring custody keep the strict 8 KiB budget.
 
 This slice grants identity only. Retained LAN home mode (THR-327), home custody
 and the local daemon token stay untouched; there is no home fallback. P20/P21

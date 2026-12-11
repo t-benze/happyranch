@@ -37,6 +37,9 @@ START_ID = "nsi_" + ID
 TIMES = ("authenticated_at", "access_expires_at", "last_user_activity_at", "idle_expires_at", "absolute_expires_at")
 SESSION_FIELDS = {"status", "access_token", "refresh_token", "session_id", "family_id", "generation",
                   "refresh_generation", "kind", "assurance", *TIMES}
+# Ten nine-field Services DTOs with 128-byte labels expanded up to sixfold
+# by Go's HTML-safe JSON encoder fit below 12 KiB. Keep 4 KiB of margin.
+SESSION_LIST_BYTES = 16384
 
 
 class AccountError(Exception):
@@ -177,8 +180,9 @@ class Account:
             reply = connection.getresponse()
             if reply.status == 204:
                 return 204, {}
-            raw = reply.read(8193)
-            value = _store.strict_json(raw)
+            limit = SESSION_LIST_BYTES if path == "/auth/native/sessions" and reply.status == 200 else 8192
+            raw = reply.read(limit + 1)
+            value = _store.strict_json(raw, max_bytes=limit)
             if reply.getheader("Content-Type", "").split(";", 1)[0].strip().lower() != "application/json":
                 raise ValueError()
             if reply.status >= 300:

@@ -2600,7 +2600,12 @@ restart therefore cannot replay the issued-old refresh. Local custody failure
 retains the existing explicit uncertainty limits; a provider outage is not proof
 of durable deletion.
 
-
+Successful session lists have a bounded 16 KiB parser budget, including margin
+above ten nine-field DTOs with 128-byte labels and Go's six-byte HTML escapes.
+Exchange, refresh, errors and keyring records retain the 8 KiB limit. Duplicate
+keys and excessive JSON depth remain refused in both budgets. C06/C08 own close
+ordering/restart and maximum-list cases; C12 delays the provider through actual
+GTK controls and observes main-loop, Cancel and close responsiveness.
 
 Sign-out seals new admission, drains an issued rotation, selects its winning
 access, then bumps the lifecycle generation and fences exchange saves. Logout

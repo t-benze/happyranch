@@ -495,6 +495,34 @@ class AccountTests(unittest.TestCase):
         self.responses.pop("/auth/native/start")
         self.responses.pop("/auth/native/sessions")
         self.assertTrue(self.account.recheck())
+        # Real Services maximum: ten nine-field DTOs, 128 UTF-8 byte labels.
+        # Go's default JSON encoder expands each ASCII <, > and & to six bytes.
+        for label in ("x" * 128, ("<>&" * 43)[:128]):
+            with self.subTest(list_label=label[:3]):
+                rows = [dict(session_id="sess_" + "b" * 24 + identity + "a", label=label,
+                    platform="linux", created_at="2026-12-11T14:00:00.123456Z",
+                    last_activity_at="2026-12-11T14:00:00.123456Z", current=i == 0,
+                    expires_at="2026-12-18T14:00:00.123456Z", idle_expires_at="2026-12-18T14:00:00.123456Z",
+                    absolute_expires_at="2027-01-10T14:00:00.123456Z") for i, identity in enumerate("abcdefghij")]
+                rows[0]["session_id"] = self.initial["session_id"]
+                raw = json.dumps({"sessions": rows}, separators=(",", ":"))
+                for char, escape in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026")):
+                    raw = raw.replace(char, escape)
+                payload = (raw + "\n").encode()
+                self.responses["/auth/native/sessions"] = (200, payload)
+                self.assertTrue(self.account.recheck(), "supported maximum Services list was refused")
+                self.assertEqual(self.account.snapshot()["state"], "signed_in")
+        # Keep independent, finite limits for list success and small responses.
+        for path, raw in (("sessions", b'{"sessions":[]}' + b' ' * 32768),
+                          ("sessions", b'{"sessions":[],"sessions":[]}'),
+                          ("sessions", b'{"sessions":' + b'[' * 20 + b']' * 20 + b'}'),
+                          ("refresh", b'{}' + b' ' * 8192), ("exchange", b'{}' + b' ' * 8192)):
+            with self.subTest(bounded_path=path, size=len(raw)):
+                self.responses["/auth/native/" + path] = (200, raw)
+                with self.assertRaises(protocol.AccountError):
+                    self.account._request("/auth/native/" + path, {} if path != "sessions" else None)
+        with self.assertRaises(ValueError):
+            store.strict_json(b'{}' + b' ' * 8192)
 
     def test_c08_f2_ambiguous_refresh_is_never_replayed(self) -> None:
         self.sign_in()
