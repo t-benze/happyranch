@@ -20,14 +20,17 @@ const GRANT_MARGIN_MS = 10 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export type LifecycleView =
-  /** Active (or pending-attribution) with a recorded expiry. */
-  | { kind: 'expires'; expiresAt: string; legacy: boolean; held: string | null; canRenew: true }
+  /**
+   * Active (or pending-attribution) with a recorded expiry. `cleanupOff`: the
+   * org's automatic cleanup is off, so the date is metadata, not a deadline.
+   */
+  | { kind: 'expires'; expiresAt: string; legacy: boolean; held: string | null; cleanupOff: boolean; canRenew: true }
   /** Pre-activation legacy file: the server has recorded no expiry yet. */
   | { kind: 'noExpiry' }
   /** Pending attribution without an expiry recorded yet. */
   | { kind: 'pendingNoExpiry'; canRenew: true }
   /** Expired, recoverable until `recoverableUntil`, then deleted. */
-  | { kind: 'recoverable'; expiredOn: string | null; recoverableUntil: string | null; canRestore: boolean }
+  | { kind: 'recoverable'; expiredOn: string | null; recoverableUntil: string | null; canRestore: boolean; cleanupOff: boolean }
   | { kind: 'deleted'; deletedAt: string | null }
   /** Held compose custody (`publication_pending`): null generation and expiry. */
   | { kind: 'held' }
@@ -36,14 +39,16 @@ export type LifecycleView =
 
 export function lifecycleView(entry: ArtifactLifecycle): LifecycleView {
   const held = entry.hold_reason ?? null;
+  // Only an explicit false from the server means OFF; an absent field keeps the dated copy.
+  const cleanupOff = entry.automatic_cleanup === false;
   switch (entry.state) {
     case 'active':
       return entry.expires_at
-        ? { kind: 'expires', expiresAt: entry.expires_at, legacy: entry.retention_class === 'legacy_grace', held, canRenew: true }
+        ? { kind: 'expires', expiresAt: entry.expires_at, legacy: entry.retention_class === 'legacy_grace', held, cleanupOff, canRenew: true }
         : { kind: 'other', state: entry.state };
     case 'pending-attribution':
       return entry.expires_at
-        ? { kind: 'expires', expiresAt: entry.expires_at, legacy: false, held, canRenew: true }
+        ? { kind: 'expires', expiresAt: entry.expires_at, legacy: false, held, cleanupOff, canRenew: true }
         : { kind: 'pendingNoExpiry', canRenew: true };
     case 'legacy_unclassified':
       return { kind: 'noExpiry' };
@@ -53,6 +58,7 @@ export function lifecycleView(entry: ArtifactLifecycle): LifecycleView {
         expiredOn: entry.expired_on ?? null,
         recoverableUntil: entry.recoverable_until ?? null,
         canRestore: entry.can_restore === true,
+        cleanupOff,
       };
     case 'deleted':
       return { kind: 'deleted', deletedAt: entry.deleted_at ?? null };

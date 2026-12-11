@@ -61,11 +61,13 @@ export function lifecycleNote(t: Translate, locale: Locale, entry: ArtifactLifec
   const view = lifecycleView(entry);
   switch (view.kind) {
     case 'expires':
+      if (view.cleanupOff) return { text: t(K('note.cleanupOff')), warn: false };
       return { text: t(K('note.expires'), { date: shortDate(locale, view.expiresAt) }), warn: false };
     case 'noExpiry':
     case 'pendingNoExpiry':
       return { text: t(K('note.noExpiry')), warn: false };
     case 'recoverable':
+      if (view.cleanupOff) return { text: t(K('note.recoverableCleanupOff')), warn: true };
       return {
         text: view.recoverableUntil
           ? t(K('note.recoverable'), { date: shortDate(locale, view.recoverableUntil) })
@@ -93,6 +95,13 @@ function copyFor(t: Translate, locale: Locale, view: LifecycleView): Copy {
   switch (view.kind) {
     case 'expires': {
       const date = fullDate(locale, view.expiresAt);
+      if (view.cleanupOff) {
+        // OFF (THR-417 seq13–17): no deletion date is promised; the stored date stays as metadata.
+        const offDetails = [t(K('cleanupOffDetail'), { date })];
+        if (view.legacy) offDetails.unshift(t(K('legacyDetail')));
+        if (view.held) offDetails.push(t(K('heldDetail'), { reason: view.held }));
+        return { icon: Info, tone: 'muted', title: t(K('cleanupOffTitle')), details: offDetails };
+      }
       const details = view.legacy ? [t(K('legacyDetail')), recovery] : [recovery];
       if (view.held) details.push(t(K('heldDetail'), { reason: view.held }));
       return {
@@ -110,7 +119,9 @@ function copyFor(t: Translate, locale: Locale, view: LifecycleView): Copy {
       const title = view.expiredOn
         ? t(K('recoverableTitle'), { date: fullDate(locale, view.expiredOn) })
         : t(K('recoverableTitleUndated'));
-      const detail = view.recoverableUntil
+      const detail = view.cleanupOff
+        ? t(K('recoverableDetailCleanupOff'))
+        : view.recoverableUntil
         ? t(K('recoverableDetail'), { date: fullDate(locale, view.recoverableUntil) })
         : t(K('recoverableDetailUndated'));
       const details = [detail];

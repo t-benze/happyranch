@@ -247,7 +247,19 @@ configuration; artifact operations keep their existing conservative holds.
 Write `{"shared_artifacts":{"automatic_cleanup":false}}` to `PUT /settings/org`.
 The org CLI has no prior generic settings wrapper; `happyranch orgs config ORG`
 reads this API and `--automatic-cleanup on|off` writes the same Boolean. It adds no
-second operator control. Web Settings → Organization → Storage is a later leg.
+second operator control. Web Settings → Organization → Storage has one
+"Shared Artifacts automatic cleanup" toggle that saves through the normal
+Settings save. A save sends only the sections the user changed, so a
+toggle-only save is exactly `{"shared_artifacts":{"automatic_cleanup":false}}`
+and turning OFF still works under `configuration_unavailable`; a 422 refusal
+shows the server message. Any cleanup write (success, failure or a resolved
+unknown outcome) refreshes the org's thread attachment lifecycle reads.
+It shows the saved effective status, the refusal
+reason for visibility/configuration holds, legacy file count and size, legacy
+deadline (marked projected), earliest possible permanent deletion and first-ON
+time in the viewer's locale/timezone; unavailable values render as dashes,
+never 0. While OFF, thread attachment notices state that automatic cleanup is
+off instead of a deletion date.
 Source delivery never authorizes live config changes, activation, deploy or restart.
 
 Files first discovered after activation receive discovery +180 elapsed days,
