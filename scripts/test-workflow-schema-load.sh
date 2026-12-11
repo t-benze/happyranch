@@ -2,7 +2,23 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-uv run --frozen --python "${WORKFLOW_SCHEMA_PYTHON:-3.14}" python - "$@" <<'PY'
+# A selector may exit early or fail while a synthetic native outcome still
+# retains its guardian. Teardown belongs to this private test invocation, after
+# every HOLD/receipt assertion; product EOF/parent-loss semantics stay intact.
+uv run --frozen --python "${WORKFLOW_SCHEMA_PYTHON:-3.14}" python -c '
+import sys
+from contextlib import ExitStack
+from runtime.daemon.sessions import OrgFenceGuardian
+_schema_guardians_before = set(OrgFenceGuardian._held)
+try:
+    exec(compile(sys.stdin.read(), "<stdin>", "exec"))
+finally:
+    _schema_guardians_owned = set(OrgFenceGuardian._held) - _schema_guardians_before
+    print("SCHEMA_GUARDIAN_TEARDOWN", len(_schema_guardians_owned), flush=True)
+    with ExitStack() as _schema_guardian_cleanup:
+        for _schema_guardian in _schema_guardians_owned:
+            _schema_guardian_cleanup.callback(_schema_guardian.close_confirmed)
+' "$@" <<'PY'
 from pathlib import Path
 from contextlib import ExitStack, contextmanager, closing
 from contextvars import copy_context
@@ -4491,6 +4507,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     value.update(reasoning_effort='low')
                 if case == 'rebrief_history':
                     value.update(model=None, reasoning_effort='low')
+                    original_brief = f.db.get_task(f.ids.visit_task_id).brief
                 if case == 'exhausted':
                     # Persisted sequence=2 already exceeds max_events=1. It must
                     # never gate metadata. A separate accepted-result fixture
@@ -4723,7 +4740,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         changed_task = f.db.get_task(changed['new_task_id'])
                         assert (changed_task.model_override, changed_task.reasoning_effort_override, changed_task.override_source) == (None, None, None)
                         assert json.loads(changed_task.brief)['supplement'] == 'Only the new supplement'
-                        assert f.db.get_task(f.ids.visit_task_id).brief == 'Private inert entry'
+                        assert f.db.get_task(f.ids.visit_task_id).brief == original_brief
                     elif case == 'cancel_resumed_running':
                         s4closed(f, new_visit, positive=False)
                         cancel = s4command(f, 'cancel')
@@ -14649,7 +14666,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     await asyncio.to_thread(inv.orch._run_agent, task.id, task.assigned_agent, task.brief)
             finally:
                 _invocation.reset(token)
-            assert prompts and 'Omit decision, waiting_on_job_ids, and manager_self_evaluation' in prompts[0]
+            assert prompts and ('A final node result omits decision, waiting_on_job_ids, '
+                'and manager_self_evaluation, including for managers.') in prompts[0]
             assert '## [RESERVED] Active Team Escalation Policy' not in prompts[0]
             summary = s4bytes(dict(format='workflow-sequential-callback@2', outcome='merged',
                 content_base64=base64.b64encode(b'{"report":"existing effect only"}').decode(), findings=[])).decode()
