@@ -127,6 +127,9 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
                      'licenses/headscale/go-runtime/LICENSE',
                      'python/bin/python3', 'web/dist/index.html',
                      'share/happyranch/desktop/happyranch_window.py',
+                     'share/happyranch/desktop/account_signin.py',
+                     'share/happyranch/desktop/account_store.py',
+                     'share/happyranch/desktop/account_ui.py',
                      'share/happyranch/desktop/host_bridge.py',
                      'share/happyranch/desktop/connection_contract.py',
                      'share/happyranch/desktop/native-connection-bridge.v1.json',
@@ -243,7 +246,7 @@ with tempfile.TemporaryDirectory(prefix='happyranch-deb-') as temporary:
         'Section: devel\nPriority: optional\n'
         'Homepage: https://github.com/t-benze/happyranch\n'
         f'Installed-Size: {installed_size}\n'
-        'Depends: python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 (>= 2.40), gir1.2-secret-1, '
+        'Depends: python3 (>= 3.10), python3-gi, python3-cryptography, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 (>= 2.40), gir1.2-secret-1, '
         'git, ca-certificates, systemd, coreutils, libc6 (>= 2.35), libgcc-s1, gir1.2-gstreamer-1.0\n'
         'Description: desktop and command-line workspace\n'
         ' Native GTK and WebKit window for the local HappyRanch web interface,\n'
