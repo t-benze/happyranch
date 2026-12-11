@@ -97,7 +97,7 @@ EXPECTED_REGISTERED_DEFINITIONS = (
      '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
      'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'),
 )
-DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy', 'task_ids', 'task_id_race', 'legacy_task_ids')
+DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy', 'task_ids', 'task_id_race', 'legacy_task_ids', 'run_numbers')
 draft_review_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
@@ -13616,6 +13616,66 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from dataclasses import replace
         from runtime.workflows import sequential_release as release
         from runtime.workflows.sequential_builtin import SequentialBuiltinStore, preset_catalog
+        if case == 'run_numbers':
+            from runtime.workflows.sequential_views import read_projection_v2
+            from runtime.workflows.sequential_source_pages import read_source_runs
+            async with dr_fixture() as f:
+                runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
+                expected = {row['id']: row['run_number'] for row in f.conn.execute(
+                    'SELECT id, rowid AS run_number FROM workflow_seq_runs')}
+                assert set(expected.values()) == {1, 2}, expected
+                listed = await read_projection_v2(f.org, kind='runs')
+                for view in listed.runs:
+                    assert view.run_number == expected[view.id]
+                    assert view.display_id == 'RUN-' + str(expected[view.id])
+                    detail = await read_projection_v2(f.org, kind='run', selected=view.id)
+                    assert detail.run.display_id == view.display_id and detail.run.id == view.id
+                row, body, decision, receipt = f.original_callback
+                before = tuple(f.conn.iterdump())
+                response = await f.client.post('/api/v1/orgs/scratch/tasks/' + f.source.id + '/completion', headers=f.auth, json=body)
+                assert response.status_code == 200, response.text
+                assert {item['run_id']: item['display_id'] for item in response.json()['workflow_runs']} == {
+                    key: 'RUN-' + str(number) for key, number in expected.items()}
+                assert tuple(f.conn.iterdump()) == before, 'start replay consumed a run number or changed persisted bytes'
+                run = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == DR_IDENTITY)
+                visit, rendered = await dr_visit(f, run['id'], 'produced')
+                assert '\nWorkflow run: RUN-' + str(expected[run['id']]) + '\n' in rendered, rendered
+                assert f.db.get_task(visit['task_id']).brief.startswith('Workflow run: RUN-' + str(expected[run['id']]) + '\n')
+                await dr_visit(f, run['id'], 'BLOCK')
+                await f.sid('run-number-continuation')
+                page = await read_source_runs(f.org, task_id=f.source.id, principal=f.source.assigned_agent,
+                    session_id=f.source.current_session_id, cursor=None, revalidate=lambda: None)
+                assert {item.run_id: item.display_id for item in page.runs} == {
+                    key: 'RUN-' + str(number) for key, number in expected.items()}
+                context = json.loads(f.db._workflow_continuation.prompt_context(f.source).split('\n')[-1])
+                assert all(item['display_id'] == 'RUN-' + str(expected[item['run_id']]) for item in context['runs'])
+                assert context['page']['notifications'], 'no actual delivered wake to inspect'
+                assert all(item['display_id'] == 'RUN-' + str(expected[item['run_id']]) for item in context['page']['notifications'])
+                assert f.conn.execute('SELECT max(rowid) FROM workflow_seq_runs').fetchone()[0] == 2
+            # Existing databases and rows have no run-number column. Reloading
+            # their genuine old admission still derives the display from rowid.
+            with s3_fixture() as f:
+                ids = f.admit(f.command)
+                assert 'run_number' not in {row[1] for row in f.conn.execute('PRAGMA table_info(workflow_seq_runs)')}
+                view = await read_projection_v2(f.org, kind='run', selected=ids.run_id)
+                assert view.run.run_number == 1 and view.run.display_id == 'RUN-1'
+            # A native task-insert failure after the run INSERT rolls back both
+            # rows and the implicit number; no standalone counter write exists.
+            with s3_fixture() as f:
+                before = tuple(f.conn.iterdump())
+                with patch.object(f.db, '_insert_task_row_uncommitted', side_effect=RuntimeError('synthetic task insert failure')):
+                    try:
+                        f.admit(f.command)
+                    except RuntimeError as exc:
+                        assert str(exc) == 'synthetic task insert failure'
+                    else:
+                        raise AssertionError('task insert fault did not run')
+                assert tuple(f.conn.iterdump()) == before, 'failed admission left a row or consumed a number'
+                ids = f.admit(f.command)
+                view = await read_projection_v2(f.org, kind='run', selected=ids.run_id)
+                assert view.run.run_number == 1 and view.run.display_id == 'RUN-1'
+            print('PASS run_numbers: atomic rowid allocation, exact replay, existing rows, views, briefs, headers and wake display', flush=True)
+            return
         if case == 'task_ids':
             import re
             async with dr_fixture() as f:

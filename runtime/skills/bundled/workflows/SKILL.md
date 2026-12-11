@@ -5,6 +5,19 @@ description: Use a bundled sequential workflow for an authorized repeatable proc
 
 # workflows
 
+## Readable run labels
+
+Use `RUN-<rowid>` in prose when a run projection, source-run header, start receipt
+or notice supplies it (`display_id`, with numeric `run_number`). Existing runs
+also derive the number from SQLite's implicit rowid; there is no schema change,
+migration or backfill, and numbers may have gaps. The run INSERT allocates the
+number atomically; an exact repeated start does not allocate another one.
+Always keep the original `seq-run-<sha256>` in `run_id`, controls, waits,
+callbacks, operation keys and journals. Never substitute the readable label.
+Its stability relies on the load-bearing invariant that the org database is
+never VACUUMed and `workflow_seq_runs` is never rebuilt or its runs deleted.
+The metrics store uses a separate database.
+
 ## Choose the mechanism and your lane
 
 Use a bundled sequential workflow for a well-scoped, repeatable process whose

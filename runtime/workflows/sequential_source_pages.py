@@ -14,10 +14,13 @@ from pydantic import Field
 from runtime.workflows.sequential_contracts import Closed, Token
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _decode, _require, _sql_budget
 from runtime.workflows.sequential_views import ProjectionRefusal
+from runtime.workflows.sequential_display import run_display
 
 
 class SourceRunHeader(Closed):
     run_id: Token
+    run_number: int
+    display_id: str
     state: Literal['running', 'held', 'finished']
     progress: str | None
     cas: Annotated[int, Field(ge=0)]
@@ -89,6 +92,7 @@ def _page(conn: Any, org: Any, task_id: str, principal: str, session_id: str,
             selected.sort(key=lambda item: item[0])
             runs = [row for _, row in selected[:32]]
             more = selected[31][0] if len(selected) > 32 else None
+    runs = [dict(row, **run_display(conn, row['run_id'])) for row in runs]
     return SourceRunsPage(org_slug=org.slug, source_task_id=task_id, has_unfinished=exists,
         runs=tuple(SourceRunHeader.model_validate(row) for row in runs),
         next_cursor=source_cursor(org.slug, task_id, more) if more is not None else None)

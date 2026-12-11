@@ -158,7 +158,7 @@ export function SequentialTaskBanner({ slug, taskId }: { slug: string; taskId: s
 function GenericLinkedRun({ run, taskId, base, relationships }: { run: GenericSequentialRun; taskId: string; base: string;
   relationships: GenericSequentialRun['tasks'] }): JSX.Element {
   const { t, render } = useTranslation();
-  const runLink = <Link className="text-accent-default font-mono hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{run.id}</Link>;
+  const runLink = <Link className="text-accent-default font-mono hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{run.display_id}</Link>;
   const task = <span className="font-mono">{taskId}</span>;
   return <BannerShell>
     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -252,7 +252,7 @@ function LinkedRun({ slug, taskId, runId, linkStale, refreshLink }: { slug: stri
       <span className="text-text-muted">{t('seqwf.banner.runState')}</span>
       <RunStateBadge state={run.state} />
       <span>{rel ? render(rel, {
-        run: <Link className="text-accent-default font-mono hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{run.id}</Link>,
+        run: <Link className="text-accent-default font-mono hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{run.display_id}</Link>,
         task: <span className="font-mono">{taskId}</span>,
       }) : null}</span>
       <Link className="text-accent-default hover:underline" to={`${base}/workflows/definitions/${encodeURIComponent(run.definition_id)}`}>

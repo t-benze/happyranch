@@ -1435,6 +1435,14 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
     sequential_start = False
     plural_start = bool(decision_payload is not None and decision_payload.get('action') == 'workflow_start'
         and 'workflows' in decision_payload)
+
+    def completion_receipt() -> dict:
+        if not plural_start:
+            return {'ok': True}
+        from runtime.workflows.sequential_display import start_receipt
+        with org.db.coherent_read_view() as conn:
+            return start_receipt(conn, task_id=task_id, principal=body.agent, session_id=body.session_id)
+
     if (decision_payload is not None and decision_payload.get('action') == 'workflow_start'
             and 'workflows' in decision_payload):
         from runtime.workflows.sequential_history import _ReadBudget, _bytes
@@ -1604,7 +1612,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                         local_ci_json=_json.dumps(body.local_ci) if body.local_ci is not None else None)):
                     raise HTTPException(status_code=409, detail={'code': 'sequential_start_operation_conflict'})
             if v2_admission is None:
-                return {"ok": True}
+                return completion_receipt()
             # Narrowed v2 retry seam: an exact transport retry is read-only
             # success only when the stored admitted attempt matches the
             # supplied contract/family references and assessment digest.
@@ -1625,7 +1633,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                     verdict=body.verdict,
                     local_ci_json=_json.dumps(body.local_ci) if body.local_ci is not None else None,
                 ):
-                    return {"ok": True}
+                    return completion_receipt()
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"code": "v2_attempt_missing", "task_id": task_id},
@@ -1676,7 +1684,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"code": "v2_attempt_payload_mismatch", "task_id": task_id},
                 )
-            return {"ok": True}
+            return completion_receipt()
         # No persisted row for this session -> genuinely-unknown / fabricated
         # session. Preserve the security gate: STILL 409.
         raise HTTPException(
@@ -1902,7 +1910,7 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
         "session_id": body.session_id,
         "status": body.status,
     })
-    return {"ok": True}
+    return completion_receipt()
 
 
 class ProgressBody(BaseModel):

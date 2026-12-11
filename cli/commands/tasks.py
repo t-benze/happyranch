@@ -1241,6 +1241,8 @@ def cmd_report_completion(args: argparse.Namespace) -> None:
     r = client.post(f"/api/v1/orgs/{args.org}/tasks/{task_id}/completion", json=body)
     if not _ok(r):
         return
+    if r.json().get('workflow_runs'):
+        print(json.dumps(r.json(), ensure_ascii=False))
 
 
 

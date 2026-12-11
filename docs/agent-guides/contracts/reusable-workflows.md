@@ -1,5 +1,25 @@
 # Reusable workflow contracts
 
+## Readable run IDs (THR-336)
+
+Run projections, source-run headers, start receipts, task briefs and initiator
+notices display `RUN-<rowid>`. The number is the SQLite implicit rowid of
+`workflow_seq_runs`, read explicitly as `rowid AS run_number`; the original run
+INSERT allocates it atomically with admission. Exact start replay inserts no
+second run and allocates no second number. Existing rows derive the same display
+without a schema change, migration or backfill. Numbers may have gaps.
+
+This label is display-only. The deterministic `seq-run-<sha256>` remains the
+identity for lookups, operation keys, callbacks, controls, waits and journals;
+the Web UI keeps that identity selectable beside the readable label. Never use
+a RUN number to address a workflow operation.
+
+**Load-bearing invariant:** never VACUUM the org database or rebuild
+`workflow_seq_runs`; implicit rowids without an INTEGER PRIMARY KEY can change.
+Runs are never deleted. Metrics-store VACUUM uses a separate database and does
+not affect these numbers.
+
+
 THR-336 cleanup B disconnects the old Coding start decision, callback,
 progression, cancellation and rediscovery mounts. Singular starts accept only
 `workflow-sequential-start@1`; unsupported formats refuse before persisting a

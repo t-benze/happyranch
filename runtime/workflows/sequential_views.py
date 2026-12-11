@@ -26,6 +26,7 @@ from runtime.workflows.sequential_coding_evidence import _current_authority
 from runtime.infrastructure.workflow_sequential_ownership import read_sequential_owner
 from runtime.workflows.sequential_run_validation import _prior_state
 from runtime.workflows.sequential_refusals import RefusalCause
+from runtime.workflows.sequential_display import run_display
 
 
 class ProjectionRefusal(ValueError):
@@ -83,6 +84,8 @@ class TaskLink(Closed):
 
 class RunView(Closed):
     id: str
+    run_number: int
+    display_id: str
     definition_id: str
     definition: DefinitionPin
     settings_id: str
@@ -340,7 +343,7 @@ def _run(conn: sqlite3.Connection, row: dict, capture: Any, budget: _ReadBudget
     links = [TaskLink(task_id=row['source_task_id'], relationship='source'),
              TaskLink(task_id=row['carrier_task_id'], relationship='carrier')]
     links.extend(TaskLink(task_id=item['task_id'], relationship='visit', visit_id=item['id']) for item in visits)
-    return RunView(id=row['id'], definition_id=row['definition_id'], definition=compiled.pin,
+    return RunView(**run_display(conn, row['id']), id=row['id'], definition_id=row['definition_id'], definition=compiled.pin,
         settings_id=row['settings_id'], settings=start.settings, state=row['state'], active_visit_id=row['active_visit_id'],
         counters=Counters(epoch=row['epoch'], content_returns=row['content_returns'],
             visits=row['visit_count'], events=row['event_count']), tasks=tuple(links)), visits, start, compiled
@@ -551,6 +554,8 @@ class GenericRunView(Closed):
     abi: Literal['@2'] = '@2'
     history_label: Literal['current_v2'] = 'current_v2'
     id: str
+    run_number: int
+    display_id: str
     definition_id: str
     definition: GenericDefinitionPin
     settings_id: str
@@ -772,7 +777,7 @@ def _projection_authority(conn: sqlite3.Connection, authority: Any, capture: Any
     budget.check()
 
 
-def _generic_run_view(row: dict, start: Any, visits: list[dict], events: list[dict],
+def _generic_run_view(conn: sqlite3.Connection, row: dict, start: Any, visits: list[dict], events: list[dict],
                       budget: _ReadBudget) -> GenericRunView:
     budget.work(len(events))
     hold = None
@@ -785,7 +790,7 @@ def _generic_run_view(row: dict, start: Any, visits: list[dict], events: list[di
             visit_id=event['source_visit_id'], cause=cause)
     links = (TaskLink(task_id=row['source_task_id'], relationship='source'),
              TaskLink(task_id=row['carrier_task_id'], relationship='carrier'))
-    return GenericRunView(**{key: row[key] for key in
+    return GenericRunView(**run_display(conn, row['id']), **{key: row[key] for key in
         ('id', 'definition_id', 'settings_id', 'state', 'terminal_outcome', 'progress', 'active_visit_id')},
         definition=start.definition, settings=start.settings, initiator_task_id=row['source_task_id'],
         initiator_agent_id=row['source_principal'], hold=hold, visits=row['visit_count'],
@@ -905,7 +910,7 @@ def _project_v2(conn: sqlite3.Connection, org: Any, kind: str, selected: str | N
         events = _engine_rows(conn, 'workflow_seq_events', budget, 'run_id=?', (row['id'],))
         budget.work(len(visits) * max(1, len(visits).bit_length()))
         visits.sort(key=lambda item: item['ordinal'])
-        run = _generic_run_view(row, start, visits, events, budget)
+        run = _generic_run_view(conn, row, start, visits, events, budget)
         if kind == 'run':
             return _generic_detail(conn, org, row, start, run, visits, events, budget)
         values.append(run)
