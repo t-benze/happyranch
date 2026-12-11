@@ -4,6 +4,7 @@ import HappyRanchSupervisor
 
 struct HappyRanchApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         WindowGroup {
@@ -32,6 +33,7 @@ struct HappyRanchApp: App {
                 Button(AppLocalePreference.shared.nativeChinese ? "连接…" : "Connection…") {
                     appDelegate.showConnection()
                 }
+                Button(NativeCopy.accountSignIn.text) { openWindow(id: "native-signin") }
             }
 
             CommandMenu(AppLocalePreference.shared.nativeChinese ? "后台服务" : "Daemon") {
@@ -74,6 +76,11 @@ struct HappyRanchApp: App {
                 Text("\(AppLocalePreference.shared.nativeChinese ? "状态" : "Status"): \(NativeCopy.localize(appDelegate.stateText))")
             }
         }
+
+        Window(NativeCopy.accountSignIn.text, id: "native-signin") {
+            NativeSignInView()
+        }
+        .defaultSize(width: 480, height: 260)
     }
 
     /// Execute a role switch without UI confirmation.
