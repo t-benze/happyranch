@@ -1441,7 +1441,8 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
             return {'ok': True}
         from runtime.workflows.sequential_display import start_receipt
         with org.db.coherent_read_view() as conn:
-            return start_receipt(conn, task_id=task_id, principal=body.agent, session_id=body.session_id)
+            return start_receipt(conn, org_slug=org.slug, task_id=task_id, principal=body.agent,
+                session_id=body.session_id, operation_keys=tuple(item['operation_key'] for item in decision_payload['workflows']))
 
     if (decision_payload is not None and decision_payload.get('action') == 'workflow_start'
             and 'workflows' in decision_payload):

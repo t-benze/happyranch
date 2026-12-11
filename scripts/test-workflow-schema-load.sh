@@ -13637,6 +13637,33 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert {item['run_id']: item['display_id'] for item in response.json()['workflow_runs']} == {
                     key: 'RUN-' + str(number) for key, number in expected.items()}
                 assert tuple(f.conn.iterdump()) == before, 'start replay consumed a run number or changed persisted bytes'
+                # Drive the real CLI against the same private ASGI routes;
+                # only HTTP transport is adapted, never the response behavior.
+                import httpx
+                from cli.main import build_parser
+                loop = asyncio.get_running_loop()
+                real_client = httpx.Client
+                def cli_transport(request):
+                    reply = asyncio.run_coroutine_threadsafe(f.client.send(request), loop).result(timeout=10)
+                    return httpx.Response(reply.status_code, content=reply.content, headers=reply.headers)
+                def invoke_cli(argv):
+                    out = io.StringIO()
+                    with redirect_stdout(out), patch.object(httpx, 'Client',
+                            lambda **kw: real_client(transport=httpx.MockTransport(cli_transport), **kw)):
+                        args = build_parser().parse_args(argv)
+                        args.func(args)
+                    return json.loads(out.getvalue())
+                path = Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'run-number-completion.json'
+                path.write_text(json.dumps(dict(task_id=f.source.id, session_id=body['session_id'],
+                    agent=body['agent'], status=body['status'], confidence=body['confidence'],
+                    summary=body['output_summary'], decision=body['decision'])))
+                cli_receipt = await asyncio.to_thread(invoke_cli, ['report-completion', '--org', 'scratch', '--from-file', str(path)])
+                assert cli_receipt == response.json(), cli_receipt
+                assert tuple(f.conn.iterdump()) == before, 'CLI replay allocated another number'
+                schema = f.app.openapi()['components']['schemas']
+                for name in ('RunView', 'GenericRunView', 'SourceRunHeader'):
+                    assert schema[name]['properties']['run_number']['type'] == 'integer'
+                    assert schema[name]['properties']['display_id']['type'] == 'string'
                 run = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == DR_IDENTITY)
                 visit, rendered = await dr_visit(f, run['id'], 'produced')
                 assert '\nWorkflow run: RUN-' + str(expected[run['id']]) + '\n' in rendered, rendered
@@ -13647,6 +13674,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     session_id=f.source.current_session_id, cursor=None, revalidate=lambda: None)
                 assert {item.run_id: item.display_id for item in page.runs} == {
                     key: 'RUN-' + str(number) for key, number in expected.items()}
+                cli_page = await asyncio.to_thread(invoke_cli, ['workflows', 'sequential', 'source-runs', '--org', 'scratch', '--session-id', f.source.current_session_id, '--json'])
+                assert cli_page == page.model_dump(mode='json'), cli_page
                 context = json.loads(f.db._workflow_continuation.prompt_context(f.source).split('\n')[-1])
                 assert all(item['display_id'] == 'RUN-' + str(expected[item['run_id']]) for item in context['runs'])
                 assert context['page']['notifications'], 'no actual delivered wake to inspect'
@@ -13659,6 +13688,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert 'run_number' not in {row[1] for row in f.conn.execute('PRAGMA table_info(workflow_seq_runs)')}
                 view = await read_projection_v2(f.org, kind='run', selected=ids.run_id)
                 assert view.run.run_number == 1 and view.run.display_id == 'RUN-1'
+            with s4fixture() as f:
+                ids = s7legacy(f)
+                view = await read_projection_v2(f.org, kind='run', selected=ids.run_id)
+                number = f.conn.execute('SELECT rowid AS run_number FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0]
+                assert view.detail.run.run_number == number
+                assert view.detail.run.display_id == 'RUN-' + str(number) and view.detail.run.id == ids.run_id
             # A native task-insert failure after the run INSERT rolls back both
             # rows and the implicit number; no standalone counter write exists.
             with s3_fixture() as f:

@@ -19,7 +19,6 @@ a RUN number to address a workflow operation.
 Runs are never deleted. Metrics-store VACUUM uses a separate database and does
 not affect these numbers.
 
-
 THR-336 cleanup B disconnects the old Coding start decision, callback,
 progression, cancellation and rediscovery mounts. Singular starts accept only
 `workflow-sequential-start@1`; unsupported formats refuse before persisting a

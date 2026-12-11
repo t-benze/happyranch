@@ -19,7 +19,6 @@ a RUN number to address a workflow operation.
 Runs are never deleted. Metrics-store VACUUM uses a separate database and does
 not affect these numbers.
 
-
 Initial daemon attachment retains the cumulative five-second full-history read.
 A deadline-only sequential progress-handler `SQLITE_INTERRUPT` now loads the org
 with `coding_startup_validation_pending` after a separate bounded comparison of
