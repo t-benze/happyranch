@@ -315,11 +315,29 @@ class ReviewerConfigurationView(BaseModel):
     missing_agents: list[str]
 
 
+class ArtifactSafetyChecksView(BaseModel):
+    complete_preview_windows: int
+    required_preview_windows: int
+    refusal_reason: str | None
+
+
+class SharedArtifactsSettingsView(BaseModel):
+    automatic_cleanup: bool
+    effective_status: Literal["off", "on_waiting_for_safety_checks", "active"]
+    safety_checks: ArtifactSafetyChecksView
+    first_effective_on_at: str | None
+    legacy_file_count: int
+    legacy_bytes: int
+    legacy_deadline: str
+    legacy_deadline_projected: bool
+    earliest_possible_permanent_deletion_at: str | None
+
+
 class OrgSettingsView(BaseModel):
     """Read-only view of selected org-level settings.
 
     ALLOW-LIST: only session_timeout_seconds, dreaming, threads,
-    working_hours, and reviewer_agents. feishu_notifications and any other
+    working_hours, reviewer_agents and shared_artifacts. feishu_notifications and any other
     OrgConfig field are excluded by construction — they have NO attribute on
     this model.
     """
@@ -330,6 +348,7 @@ class OrgSettingsView(BaseModel):
     working_hours: WorkingHoursSettingsView
     reviewer_agents: list[str]
     reviewer_configuration: ReviewerConfigurationView
+    shared_artifacts: SharedArtifactsSettingsView
 
 
 def _org_config_to_view_from_resolved(
@@ -340,6 +359,7 @@ def _org_config_to_view_from_resolved(
     wh_cfg,
     reviewer_agents: list[str],
     reviewer_configuration: ReviewerConfigurationView,
+    shared_artifacts: SharedArtifactsSettingsView,
 ) -> OrgSettingsView:
     """Build OrgSettingsView from DB-resolved values (THR-095 single-store)."""
     return OrgSettingsView(
@@ -375,6 +395,7 @@ def _org_config_to_view_from_resolved(
         ),
         reviewer_agents=list(reviewer_agents),
         reviewer_configuration=reviewer_configuration,
+        shared_artifacts=shared_artifacts,
     )
 
 
@@ -420,6 +441,10 @@ def get_settings(slug: str, org: OrgDep) -> SettingsResponse:
     reviewers = resolve_reviewer_configuration(
         org.db, known_agents=_resolve_agent_names(paths),
     )
+    from runtime.infrastructure.shared_artifact_policy import settings_view
+    from runtime.daemon.routes.artifacts import artifact_service
+    if not getattr(org.db, '_shared_artifact_service', None):
+        artifact_service(org)
     return SettingsResponse(
         system=SystemSettingsView.from_settings(global_settings),
         org=_org_config_to_view_from_resolved(
@@ -427,6 +452,7 @@ def get_settings(slug: str, org: OrgDep) -> SettingsResponse:
             dreaming_cfg=dreaming_cfg,
             threads_kwargs=threads_kwargs,
             wh_cfg=wh_cfg,
+            shared_artifacts=SharedArtifactsSettingsView(**settings_view(org)),
             reviewer_agents=list(reviewers.agents),
             reviewer_configuration=ReviewerConfigurationView(
                 state=reviewers.state, missing_agents=list(reviewers.missing_agents),
@@ -576,6 +602,11 @@ class WorkingHoursPatch(BaseModel):
     overrides: dict[str, WorkHoursLayerPatch] | None = None
 
 
+class SharedArtifactsSettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    automatic_cleanup: bool
+
+
 class OrgSettingsPatch(BaseModel):
     """Partial update of non-sensitive OrgConfig fields.
 
@@ -591,6 +622,7 @@ class OrgSettingsPatch(BaseModel):
     threads: ThreadsPatch | None = None
     working_hours: WorkingHoursPatch | None = None
     reviewer_agents: list[str] | None = None
+    shared_artifacts: SharedArtifactsSettingsPatch | None = None
 
     @field_validator("session_timeout_seconds")
     @classmethod
@@ -621,6 +653,8 @@ def _patch_to_raw_dict(patch: OrgSettingsPatch) -> dict:
     value untouched).
     """
     result: dict = {}
+    if patch.shared_artifacts is not None:
+        result["shared_artifacts"] = patch.shared_artifacts.model_dump()
     fields = patch.model_fields_set or set()
 
     # session_timeout_seconds: include if in fields_set (even if None)
@@ -921,6 +955,13 @@ def put_org_settings(slug: str, org: OrgDep, patch: OrgSettingsPatch) -> Setting
             if writer.no_effect_error is exc:
                 writer.no_effect_error = refusal
             raise refusal from exc
+
+        if patch.shared_artifacts is not None:
+            from runtime.infrastructure.shared_artifact_policy import write_setting
+            from runtime.daemon.routes.artifacts import artifact_service
+            if not getattr(org.db, '_shared_artifact_service', None):
+                artifact_service(org)
+            write_setting(org, patch.shared_artifacts.automatic_cleanup)
 
         # Return updated snapshot from DB-resolved values.
         return get_settings(slug, org)

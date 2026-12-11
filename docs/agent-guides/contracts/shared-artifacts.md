@@ -127,53 +127,93 @@ uncertainty; uncommitted SQL cannot survive it. Discovered unjournaled residue i
 legacy/held. THR-417 discovery grace can assign expiry after activation;
 reference uncertainty still holds expiry and deletion.
 
-## Legacy policy activation (THR-417 amendment)
+## Automatic cleanup (THR-417 seq13–17 amendment)
 
-THR-417 supersedes the reviewed inventory/import prerequisite. The offline
-importer, manifests and classification seams are retired. Historical inventory
-review rows, immutable triggers and `inventory_review_id` stay intact.
+`shared_artifacts.automatic_cleanup` is the sole org control: a strict boolean,
+default **true** when absent for new and existing orgs. The retired
+`shared_artifacts.cleanup_mode` key is accepted and ignored. Settings writes and
+hand edits take effect on the next evaluation without restart. The old manual
+activation CLI/route is removed. The existing org-bearer boundary is unchanged.
 
-The Founder uses the existing bearer-authorized online
-`happyranch artifacts activate-legacy-policy --org ORG [--dry-run]`. Agent/session
-identity is refused; there is no agent activation operation. As with existing
-Founder operations, shared bearer/same-UID custody is not exclusive human proof.
-No daemon stop is needed. Activation never changes cleanup configuration.
-See the [operator guide](../../operations/shared-artifacts-classification.md).
+First effective ON atomically records immutable activation actor/time/count/bytes
+and converts unclassified legacy generations to active, unowned `legacy_grace`:
+one fixed expiry at first ON +180 elapsed days. Old mtimes do not shorten it.
+View/download/restart and toggles before expiry never reset it. Discovery after
+activation gets discovery +180 days. New uploads retain90 days. First default
+ON audits actor `system`, source `default_on`; explicit settings ON uses the
+settings actor. A first explicit OFF defers activation entirely.
 
-Inside the same `shared_artifact_transaction()` writer fence as all activation
-writes, the operation evaluates `THR-417-preview-v1`:
+ON initially runs preview. Automatic one-time safety acceptance requires seven
+elapsed days from first ON, at least seven complete preview receipts at/after
+first ON on seven distinct daily windows/days, latest finished receipt complete
+within48h, and no receipt in that interval with incomplete reference scope.
+Other incomplete receipts are counted/reported. Invalid evidence or inspection
+budget exhaustion refuses acceptance. Exact Q3 reader-exclusion holds count as
+complete but remain protected. The system latches source verification and preview
+acceptance once, with the cited evidence in an audit row. Later toggles never
+restart this wait. All three enforce entry points retain `rollout_refusal` and
+fresh per-file negative reference proof; no operator acceptance remains.
 
-1. Persisted `rollout_started_at` exists and is at least seven elapsed days old.
-2. At least seven `artifact_sweep_finished` receipts at/after that time have
-   `effective_mode=preview`, `outcome=complete`, falsy `reference_incomplete`,
-   across at least seven distinct daily windows (org-local 04:00 occurrences
-   represented by the scheduler as UTC instants).
-3. No receipt at/after rollout start has truthy `reference_incomplete`.
-   Other incomplete passes, including deadline/notice pending, are allowed,
-   counted and reported.
-4. The latest finished receipt is complete and no more than 48 hours old.
+OFF means effective `off`: no automatic expiry, recovery transition or unlink.
+Quota, download, explicit renewal and restore continue. Recoverable files whose
+old deadline passed can still be explicitly restored while OFF if their exact
+bytes survive. Notices say automatic cleanup is off instead of promising deletion
+on a date. Persisted grant dates stay visible as metadata. Each destructive action
+rechecks the effective toggle under the writer fence, including immediately before
+unlink. Existing uncertain delete intents retain custody.
 
-Every failed condition has an explicit reason code; failure refuses the entire
-activation and all legacy conversion. Invalid evidence or exhausted inspection
-bounds (100,000 receipts, 32 MiB payload, 30 seconds) also refuse. Dry-run reports
-counts, bytes, deadline and predicate results and writes nothing.
+OFF→ON rebases overdue active/provisional expiries to re-enable +7 days and
+recoverable purge eligibility earlier than re-enable +7 days to that time. Active
+files then receive their normal full seven-day recovery from actual expiry.
+The transition and rebase are one database transaction, audited with counts.
+Matching-byte issued delete intents invalidated by rebase are aborted; uncertain
+intents remain held. The original immutable activation time is retained; this
+explicit resume rule can extend an overdue generation's stored deadline.
 
-The **Founder act citing these persisted receipts is the independent
-source-protection verification acceptance**, as amended by THR-417. Exact
-`['Q3:reader_exclusion_unavailable']` holds count as complete previews and stay
-held; activation never makes them deletable. This org rollout flag never replaces
-fresh per-file negative reference proof at expiry and immediately before unlink.
+API/CLI changes audit `config:shared_artifacts`, actor, old/new Boolean values,
+source `settings` and rebase counts. The next evaluator detects hand edits and
+audits source `config_file`, actor `system`. API/CLI writes persist in the org database alongside the lifecycle transition
+and audit, atomically. They do not rewrite YAML. An observed file-value marker
+allows a later hand edit (including adding/removing the key) to replace the
+saved preference on the next evaluation; unrelated file edits do not reset it.
+An unchanged file never overwrites an API/CLI preference on restart.
+New additive cleanup-state storage leaves every existing exact-checked table
+layout intact; previous installers only inspect their known table dictionary.
 
-One additive immutable `shared_artifact_policy_activations` row records UUID,
-Founder actor, activation time, converted row count/bytes, rollout start,
-qualifying receipt count and first/last audit IDs, distinct windows, incomplete
-pass count, latest Q3 total and predicate version. The same transaction sets
-`source_protection_verified` and sets `preview_acceptance` citing that UUID,
-audits `artifact_legacy_policy_activated` under `config:shared_artifacts`, and
-converts all `legacy_unclassified` generations to active `legacy_grace` with
-unowned attribution and expiry = activation +180 elapsed days. Old creation or
-modification times do not affect it. A repeat returns the original record with
-no writes; a failed audit/COMMIT rolls everything back.
+`GET /settings` and `PUT /settings/org` expose `org.shared_artifacts`:
+
+```json
+{
+  "automatic_cleanup": true,
+  "effective_status": "on_waiting_for_safety_checks",
+  "safety_checks": {
+    "complete_preview_windows": 0,
+    "required_preview_windows": 7,
+    "refusal_reason": "preview_seven_days_required"
+  },
+  "first_effective_on_at": "2026-12-11T09:00:00+00:00",
+  "legacy_file_count": 7523,
+  "legacy_bytes": 123456,
+  "legacy_deadline": "2027-06-09T09:00:00+00:00",
+  "legacy_deadline_projected": false,
+  "earliest_possible_permanent_deletion_at": "2027-06-16T09:00:00+00:00"
+}
+```
+
+Effective status is exactly `off`, `on_waiting_for_safety_checks` or `active`.
+Dates are UTC ISO instants. Before first ON the time is null and legacy deadline
+is projected as now +180 days. Legacy count/bytes cover unclassified and remaining
+legacy-grace generations. Earliest permanent deletion is a lower bound across
+current generations and safety/recovery waits, not a deletion promise: references,
+notices, additional incomplete windows and scheduler timing can delay it. It is
+null while OFF or when no current generation can be deleted. The original legacy
+policy deadline remains first ON +180 days even when resume extends a generation.
+
+Write `{"shared_artifacts":{"automatic_cleanup":false}}` to `PUT /settings/org`.
+The org CLI has no prior generic settings wrapper; `happyranch orgs config ORG`
+reads this API and `--automatic-cleanup on|off` writes the same Boolean. It adds no
+second operator control. Web Settings → Organization → Storage is a later leg.
+Source delivery never authorizes live config changes, activation, deploy or restart.
 
 Files first discovered after activation receive discovery +180 elapsed days,
 persisted once by inventory, list, GET or attachment-binding discovery, never
@@ -210,7 +250,7 @@ previous installers inspect only their named tables and tolerate its presence.
 All three enforce entry points use the same `rollout_refusal` predicate:
 activation record, source verification, preview acceptance and seven elapsed
 preview days; `inventory_review_id` is historical and no longer required.
-Enforce still needs the separate Founder-reserved config switch. Before
+The automatic toggle is the sole control; acceptance is system-latched. Before
 activation legacy null-expiry files remain outside automatic expiry. Expiry starts a
 full seven-day recovery at the actual unavailable transition. Preview/off never
 start an unavailable interval merely because a date passed. DELETE uses the same effective-mode/reference gates: preview/off returns a
@@ -239,9 +279,9 @@ gate or E2E trigger. Exact results, limitations and sensitivity evidence belong
 to the task/PR. The [TLA+ model](../../specs/formal/shared-artifacts/README.md) is
 bounded review evidence, not proof of Python execution or activation.
 
-`--case activation` in Slice A covers receipt predicates, atomic dry-run/refusal,
-activation deadlines/idempotence/audit rollback, discovery, restart/read behavior,
-Founder/agent boundary, projections and legacy renewal. Slice B retains the real
+`--case activation` in Slice A covers default ON, first OFF, automatic acceptance,
+fixed deadlines, audit rollback/actors, restart/read behavior, OFF protection,
+resume rebase, API shape, CLI toggle and removal of manual activation. Slice B retains the real
 expiry, recovery, reference and final-delete cases. These replace the removed
 importer script; no retired Python unit suite or Product E2E is run.
 
@@ -284,11 +324,10 @@ so the same conservative hold covers a previously selected recovery reader.
 An exact `['Q3:reader_exclusion_unavailable']` outcome from a completed
 projection is a decided deferral: protected, counted toward quota, audited and
 rechecked every sweep. It increments `q3_deferred` in `artifact_sweep_finished`
-without marking reference scope incomplete, so a complete preview can set
-`rollout_started_at`. Any other indeterminate reason list, including Q3 mixed
-with another failure, still makes the sweep incomplete and withholds that clock.
-Neither this module nor installation sets source_protection_verified, preview
-acceptance or inventory review. Full rollout remains separately held.
+without marking reference scope incomplete. Other indeterminate reason lists,
+including Q3 mixed with another failure, make the sweep incomplete and prevent
+automatic safety acceptance. First ON starts the safety clock; the evaluator
+latches source verification and preview acceptance from qualifying receipts.
 
 Preview collects every current-inventory outcome once before its own audit and
 notice writes, retaining the original `BEGIN IMMEDIATE` and Database RLock
@@ -312,7 +351,7 @@ engineering_manager; an unavailable route remains pending without false delivery
 Timeout notices use upload +24h and upload +90d expiry even during preview,
 without changing lifecycle metadata. A queued timeout receipt survives later binding;
 its historical upload-based expiry and the current expiry are both visible. Quota crossings include every file entry
-in bounded full-JSON chunks; pre-activation legacy entries direct managers to Founder policy activation.
+in bounded full-JSON chunks; legacy activation is automatic on first ON.
 Post-activation legacy-grace entries provide expiry, recovery and renew/download
 guidance; renew/restore commands follow the existing grant contract. All
 managers participate in one storage
@@ -334,7 +373,8 @@ passes are not replayed. Native work retains org lifetime and cancellation
 custody through its terminal result before database close.
 
 A's day-one accounting may register previously unseen legacy blobs; preview
-never changes existing lifecycle state, expiry, recovery interval or bytes. It
+never expires or unlinks files. First-ON activation and explicit resume rebases
+are separate audited metadata transitions. It
 can persist notices, audits, quota latch, inventory observations and a completed
 preview start. Before activation, legacy null-expiry files remain unclassified and are never
 automatically expired/deleted. After activation, fixed legacy-grace deadlines
@@ -349,10 +389,7 @@ bytes remain held. Final failure leaves the durable issued intent explainable.
 their prior behavior. `lifecycle_transition_uncommitted` accepts optional
 reclaimed_bytes for B's final deletion audit; omitted keeps its prior payload.
 
-Mode defaults to preview. YAML off must be written as `cleanup_mode: "off"`;
-boolean/invalid/unreadable config holds mutation. Enforce requires7 elapsed
-preview days, activation record, preview acceptance and independently verified
-source protection through the Founder activation described above. Source delivery
-sets none of those approval flags.
-Turning preview/off stops new destructive decisions; issued effects retain
-journal custody. No live activation, deploy or restart is part of this PR.
+The Boolean defaults ON, initially effective preview until automatic safety
+acceptance. Invalid/unreadable configuration holds mutation. OFF stops new
+destructive actions while issued effects retain journal custody. No live config
+write, deploy or restart is authorized by source delivery.

@@ -15,8 +15,6 @@ from datetime import datetime, timezone
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from runtime.infrastructure.artifact_store import ArtifactStore, InvalidArtifactName
-from runtime.orchestrator._paths import OrgPaths
-from runtime.orchestrator.org_config import load_org_config
 
 _TASK = re.compile(r"(?<![A-Za-z0-9_-])TASK-[0-9]+(?![A-Za-z0-9_-])")
 _ORG_TASK = re.compile(r"/(?:api/v1/)?orgs/([^/]+)/tasks/(?P<task>TASK-[0-9]+)(?=/|$)")
@@ -306,17 +304,8 @@ def audit_protection(org: object, row: dict, outcome: str, references: list[str]
 
 
 def effective_mode(org: object, conn: sqlite3.Connection, *, now: datetime | None = None) -> tuple[str, str | None]:
-    try:
-        mode = load_org_config(OrgPaths(org.root)).shared_artifacts_cleanup_mode
-    except (OSError, ValueError):
-        return 'preview', 'configuration_unavailable'
-    if mode != 'enforce':
-        return mode, None
-    from runtime.infrastructure.shared_artifact_policy import rollout_refusal
-    refusal = rollout_refusal(conn, now or datetime.now(timezone.utc))
-    if refusal:
-        return 'preview', refusal
-    return 'enforce', None
+    from runtime.infrastructure.shared_artifact_policy import evaluate
+    return evaluate(org, conn, now or datetime.now(timezone.utc))
 
 
 def install_reference_seams(org: object, *, origin: str | None = None) -> None:
@@ -330,7 +319,7 @@ def install_reference_seams(org: object, *, origin: str | None = None) -> None:
         return outcome
 
     def mode(conn: sqlite3.Connection) -> str:
-        chosen, reason = effective_mode(org, conn)
+        chosen, reason = effective_mode(org, conn, now=db._shared_artifact_service.clock())
         if reason:
             db.insert_audit_log_uncommitted(task_id='config:shared_artifacts', agent='daemon',
                 action='artifact_mode_refused', payload={'effective_mode': chosen, 'reason': reason})

@@ -112,6 +112,18 @@ def cmd_orgs(args: argparse.Namespace) -> None:
 
 
 
+def cmd_orgs_config(args: argparse.Namespace) -> None:
+    """Read org settings or write the single Shared Artifacts cleanup toggle."""
+    client = OpcClient.from_env()
+    if args.automatic_cleanup is None:
+        response = client.get(f"/api/v1/orgs/{args.slug}/settings")
+    else:
+        response = client.request("PUT", f"/api/v1/orgs/{args.slug}/settings/org",
+            json={"shared_artifacts": {"automatic_cleanup": args.automatic_cleanup == "on"}})
+    response.raise_for_status()
+    print(json.dumps(response.json(), indent=2))
+
+
 def cmd_orgs_init(args: argparse.Namespace) -> None:
     """Create a new org subfolder inside the active runtime."""
     try:
@@ -445,6 +457,11 @@ def register(sub) -> None:
 
     p_orgs_list = orgs_sub.add_parser("list", help="list orgs")
     p_orgs_list.set_defaults(func=cmd_orgs)
+
+    p_orgs_config = orgs_sub.add_parser("config", help="read settings or set automatic shared-artifact cleanup")
+    p_orgs_config.add_argument("slug")
+    p_orgs_config.add_argument("--automatic-cleanup", choices=("on", "off"), default=None)
+    p_orgs_config.set_defaults(func=cmd_orgs_config)
 
     p_orgs_init = orgs_sub.add_parser("init", help="create a new org")
     p_orgs_init.add_argument("slug")
