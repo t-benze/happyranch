@@ -483,6 +483,9 @@ class DebPackageTests(unittest.TestCase):
             'python/lib/module.py': '# fixture source',
             'python/lib/__pycache__/module.cpython-312.pyc': 'generated cache',
             'share/happyranch/desktop/happyranch_window.py': '# fixture',
+            'share/happyranch/desktop/account_signin.py': '# account fixture',
+            'share/happyranch/desktop/account_store.py': '# account fixture',
+            'share/happyranch/desktop/account_ui.py': '# account fixture',
             'share/happyranch/desktop/host_bridge.py': '# inert fixture',
             'share/happyranch/desktop/connection_contract.py': '# inert fixture',
             'share/happyranch/desktop/native-connection-bridge.v1.json': '{}',
@@ -820,12 +823,15 @@ class DebPackageTests(unittest.TestCase):
                               'gir1.2-webkit2-4.1', 'git, ca-certificates', 'libc6 (>= 2.35)', 'libgcc-s1'):
                     self.assertIn(field, fields)
                 self.assertEqual(subprocess.check_output(['dpkg-deb', '-f', deb, 'Depends'], text=True).strip(),
-                                 'python3 (>= 3.10), python3-gi, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 (>= 2.40), gir1.2-secret-1, '
-                                 'git, ca-certificates, systemd, coreutils, libc6 (>= 2.35), libgcc-s1')
+                                 'python3 (>= 3.10), python3-gi, python3-cryptography, gir1.2-gtk-3.0, gir1.2-webkit2-4.1 (>= 2.40), gir1.2-secret-1, '
+                                 'git, ca-certificates, systemd, coreutils, libc6 (>= 2.35), libgcc-s1, gir1.2-gstreamer-1.0')
                 listing = subprocess.check_output(['dpkg-deb', '-c', deb], text=True)
                 self.assertTrue(all(' root/root ' in line for line in listing.splitlines()))
                 installed = self.work / ('installed-' + debarch)
                 subprocess.run(['dpkg-deb', '-x', deb, installed], check=True)
+                for name in ('account_signin.py', 'account_store.py', 'account_ui.py'):
+                    self.assertEqual((installed / 'opt/happyranch-desktop/share/happyranch/desktop' / name).read_bytes(),
+                                     (self.work / f'happyranch-0.1.0-linux-{payload_arch}/share/happyranch/desktop' / name).read_bytes())
                 control = self.work / ('control-' + debarch)
                 subprocess.run(['dpkg-deb', '-e', deb, control], check=True)
                 self.assertEqual({p.name for p in control.iterdir()}, {'control', 'md5sums', 'postinst'})
@@ -964,6 +970,9 @@ class DebPackageTests(unittest.TestCase):
                                          'libexec/remote-access/helper_invite.py',
                                          'bin/happyranch-remote-access-policy-renew',
                                          'share/happyranch/desktop/host_bridge.py',
+                                         'share/happyranch/desktop/account_signin.py',
+                                         'share/happyranch/desktop/account_store.py',
+                                         'share/happyranch/desktop/account_ui.py',
                                          'share/happyranch/desktop/native-connection-bridge.v2.json')):
             with self.subTest(missing=missing):
                 archive = self.payload(version=f'0.3.{index}')
