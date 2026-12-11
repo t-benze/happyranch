@@ -92,6 +92,7 @@ async def activation_case(root: Path) -> None:
             assert response.status_code == 200, response.text
             view = response.json()['org']['shared_artifacts']
             assert view['automatic_cleanup'] and view['effective_status'] == 'on_waiting_for_safety_checks', view
+            assert view['visibility'] == {'available':True,'reason':None}, view
             assert view['safety_checks']['complete_preview_windows'] == 0, view
             assert view['safety_checks']['required_preview_windows'] == 7
             assert view['first_effective_on_at'] == NOW.isoformat()
@@ -284,6 +285,123 @@ async def activation_case(root: Path) -> None:
         assert on.status_code == 200, on.text
         assert activation_record(org.db._conn)['actor'] == 'founder'
         print('PASS first OFF defers activation; first explicit ON preserves actor')
+
+    await provisional_resume_case(root.parent/'provisional-resume')
+    await settings_visibility_case(root.parent)
+    await malformed_config_case(root.parent/'malformed-config')
+
+
+async def provisional_resume_case(root: Path) -> None:
+    from runtime.daemon.routes.artifacts import artifact_service
+    from runtime.daemon.shared_artifacts_scheduler import sweep
+    from runtime.infrastructure.shared_artifact_references import install_reference_seams
+    when = [NOW]
+    # Review F1: the browser compose path has no stored timeout/expiry while OFF.
+    with patch('runtime.infrastructure.shared_artifact_service._utc', side_effect=lambda: when[0]):
+        async with fixture(root) as (org, client):
+            artifact_service(org)
+            install_reference_seams(org)
+            activate_fixture(org.db, NOW)
+            assert (await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':False}})).status_code == 200
+            uploaded = await client.post(PREFIX+'/artifacts',params={'agent':'founder'},files={'file':('pending.bin',b'pending source')})
+            assert uploaded.status_code == 200, uploaded.text
+            before = org.db.get_shared_artifact('pending.bin')
+            assert before['state'] == 'pending-attribution' and before['expires_at'] is None and before['timeout_at'] is None
+            when[0] = NOW+timedelta(days=91)
+            resumed = await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':True}})
+            assert resumed.status_code == 200, resumed.text
+            expiry = when[0]+timedelta(days=7)
+            assert org.db.get_shared_artifact('pending.bin')['expires_at'] == expiry.isoformat(), 'NULL expiry missed resume grace'
+            event = json.loads(org.db._conn.execute("SELECT payload FROM audit_log WHERE action='artifact_automatic_cleanup_changed' ORDER BY id DESC LIMIT 1").fetchone()[0])
+            assert event['active_rebased'] == 1, event
+            sweep(org,when[0].isoformat())
+            after = org.db.get_shared_artifact('pending.bin')
+            assert after['expires_at'] == expiry.isoformat() and after['recovery_started_at'] is None, after
+            # A real GET materializes _timeout, but must preserve the resume grant.
+            response = await client.get(PREFIX+'/artifacts/pending.bin')
+            assert response.status_code == 200 and response.content == b'pending source'
+            assert org.db.get_shared_artifact('pending.bin')['timeout_at'] is not None
+            assert org.db.get_shared_artifact('pending.bin')['expires_at'] == expiry.isoformat()
+            when[0] = expiry
+            sweep(org,when[0].isoformat())
+            after = org.db.get_shared_artifact('pending.bin')
+            assert after['state'] == 'recoverable' and after['recovery_started_at'] == expiry.isoformat(), after
+            assert after['recoverable_until'] == (expiry+timedelta(days=7)).isoformat(), after
+            print('PASS review provisional-resume: 2027-02-22 enable; expiry 2027-03-01; recovery through 2027-03-08; audited count=1; timeout preserves grace')
+
+
+async def settings_visibility_case(root: Path) -> None:
+    from runtime.daemon.routes.artifacts import artifact_service
+    from runtime.infrastructure.shared_artifact_policy import activation_record
+    from runtime.infrastructure.shared_artifact_references import effective_mode, install_reference_seams
+    # Review F2: real inventory failures and exhausted scan budget stay local to
+    # the artifact block, including first ON and unrelated Settings writes.
+    for failure in ('changed','missing','unsafe','budget'):
+        async with fixture(root/('visibility-'+failure)) as (org, client):
+            svc = artifact_service(org)
+            install_reference_seams(org)
+            svc.store.put('known.bin',b'original')
+            assert (await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':False}})).status_code == 200
+            assert org.db.get_shared_artifact('known.bin')['state'] == 'legacy_unclassified'
+            if failure == 'changed':
+                svc.store.put('known.bin',b'changed outside metadata')
+            elif failure == 'missing':
+                svc.store.path_for('known.bin').unlink()
+            elif failure == 'unsafe':
+                svc.store.path_for('unsafe.bin').symlink_to(svc.store.path_for('known.bin'))
+            context = patch('runtime.infrastructure.shared_artifact_service.SCAN_SECONDS',0) if failure == 'budget' else ExitStack()
+            with context:
+                expected_reason = dict(changed='known_bytes_changed',missing='known_bytes_missing',unsafe='symlink',budget='scan_incomplete')[failure]
+                for method, body in (('GET',None),('PUT',{'shared_artifacts':{'automatic_cleanup':False}}),('GET',None),('PUT',{'session_timeout_seconds':7200}),('PUT',{'shared_artifacts':{'automatic_cleanup':True}})):
+                    response = await client.request(method,PREFIX+('/settings' if method == 'GET' else '/settings/org'),**({'json':body} if body else {}))
+                    assert response.status_code == 200, (failure,method,response.text)
+                    view = response.json()['org']['shared_artifacts']
+                    assert view['visibility'] == {'available':False,'reason':expected_reason}, view
+                    assert view['legacy_file_count'] is None and view['legacy_bytes'] is None, view
+                    assert view['earliest_possible_permanent_deletion_at'] is None
+                    assert view['effective_status'] == ('on_waiting_for_safety_checks' if body == {'shared_artifacts':{'automatic_cleanup':True}} else 'off'), view
+                    if body == {'shared_artifacts':{'automatic_cleanup':False}}:
+                        assert svc.automatic_cleanup() is False
+                    if body == {'session_timeout_seconds':7200}:
+                        assert response.json()['org']['session_timeout_seconds'] == 7200
+                assert activation_record(org.db._conn) is None, 'incomplete scan activated cleanup'
+                with org.db.shared_artifact_transaction() as conn:
+                    assert effective_mode(org,conn,now=NOW)[0] == 'preview'
+                assert org.db.get_shared_artifact('known.bin')['state'] == 'legacy_unclassified'
+            print('PASS review inventory-settings: '+failure+'; GET/OFF/unrelated PUT/ON remain usable, null counts, no activation')
+
+
+async def malformed_config_case(root: Path) -> None:
+    from runtime.daemon.routes.artifacts import artifact_service
+    from runtime.infrastructure.shared_artifact_policy import settings_view
+    from runtime.infrastructure.shared_artifact_references import effective_mode, install_reference_seams
+    # Review F3: use parser-invalid YAML, rather than a parseable wrong value.
+    async with fixture(root) as (org, client):
+        svc = artifact_service(org)
+        install_reference_seams(org)
+        svc.store.put('healthy.bin',b'healthy source')
+        assert (await client.get(PREFIX+'/settings')).status_code == 200
+        config = org.root/'org'/'config.yaml'
+        config.write_text('shared_artifacts: [\n')
+        from runtime.orchestrator.org_config import OrgConfigError
+        from runtime.infrastructure.shared_artifact_policy import configured_cleanup
+        try:
+            configured_cleanup(org.db,org.root)
+            raise AssertionError('malformed YAML accepted')
+        except OrgConfigError:
+            pass
+        with org.db.shared_artifact_transaction() as conn:
+            assert effective_mode(org,conn,now=NOW) == ('preview','configuration_unavailable')
+        download = await client.get(PREFIX+'/artifacts/healthy.bin')
+        assert download.status_code == 200 and download.content == b'healthy source'
+        listed = await client.get(PREFIX+'/artifacts')
+        assert listed.status_code == 200 and listed.json()['artifacts'][0]['name'] == 'healthy.bin'
+        view = settings_view(org,now=NOW)
+        assert view['visibility'] == {'available':False,'reason':'configuration_unavailable'}, view
+        assert view['effective_status'] == 'on_waiting_for_safety_checks'
+        assert view['safety_checks']['refusal_reason'] == 'configuration_unavailable'
+        assert svc.automatic_cleanup() is True, 'invalid YAML must not grant OFF restore privileges'
+        print('PASS review malformed-config-downloads: normalized OrgConfigError; preview/configuration_unavailable; GET/list bytes preserved')
 
 
 async def metadata_case(root: Path) -> None:

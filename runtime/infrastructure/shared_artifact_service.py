@@ -595,7 +595,10 @@ class SharedArtifactService:
     def _timeout(self, conn: object, row: dict) -> dict:
         if row['state'] == 'pending-attribution' and not row.get('timeout_at') and self.clock() >= _date(row['created_at']) + timedelta(hours=PROVISIONAL_HOURS):
             timeout = _date(row['created_at']) + timedelta(hours=PROVISIONAL_HOURS)
-            row.update(expires_at=_iso(_date(row['created_at'])+timedelta(days=DEFAULT_DAYS)),timeout_at=_iso(timeout))
+            expiry = _date(row['created_at'])+timedelta(days=DEFAULT_DAYS)
+            if row.get('expires_at'):
+                expiry = max(expiry, _date(row['expires_at']))
+            row.update(expires_at=_iso(expiry),timeout_at=_iso(timeout))
             conn.execute('UPDATE shared_artifact_generations SET expires_at=?,timeout_at=? WHERE name=? AND generation=?',(row['expires_at'],row['timeout_at'],row['name'],row['generation']))
             conn.execute('INSERT OR IGNORE INTO shared_artifact_notice_receipts(name,generation,expires_at,notice_kind,delivery_state,payload_json) VALUES(?,?,?,?,?,?)',
                 (row['name'],row['generation'],row['expires_at'],'attribution_timeout','pending',json.dumps({'owner_agent_id':row['owner_agent_id'],'timeout_at':row['timeout_at']})))

@@ -52,6 +52,9 @@ unlink. Existing uncertain delete intents retain custody.
 OFF→ON rebases overdue active/provisional expiries to re-enable +7 days and
 recoverable purge eligibility earlier than re-enable +7 days to that time. Active
 files then receive their normal full seven-day recovery from actual expiry.
+Provisional browser uploads with no stored expiry use upload +90 days to detect
+overdue status; the atomic rebase counts them too. Later timeout materialization
+preserves the granted resume deadline instead of replacing it with upload +90 days.
 The transition and rebase are one database transaction, audited with counts.
 Matching-byte issued delete intents invalidated by rebase are aborted; uncertain
 intents remain held. The original immutable activation time is retained; this
@@ -73,6 +76,7 @@ layout intact; previous installers only inspect their known table dictionary.
 {
   "automatic_cleanup": true,
   "effective_status": "on_waiting_for_safety_checks",
+  "visibility": {"available": true, "reason": null},
   "safety_checks": {
     "complete_preview_windows": 0,
     "required_preview_windows": 7,
@@ -95,6 +99,26 @@ current generations and safety/recovery waits, not a deletion promise: reference
 notices, additional incomplete windows and scheduler timing can delay it. It is
 null while OFF or when no current generation can be deleted. The original legacy
 policy deadline remains first ON +180 days even when resume extends a generation.
+
+Artifact inventory/visibility failure does not fail general Settings GET or any
+Settings PUT response, including OFF and unrelated settings. `visibility.available`
+is false with a machine-readable `reason` (for example `known_bytes_changed`,
+`known_bytes_missing`, `symlink`, `scan_incomplete`, or
+`artifact_cleanup_visibility_incomplete`). `legacy_file_count`, `legacy_bytes`,
+`safety_checks.complete_preview_windows` and the earliest deletion time are null;
+null means unavailable, never zero. The saved preference remains visible. OFF
+stays `off`; ON is reported `on_waiting_for_safety_checks`, with
+`safety_checks.refusal_reason=artifact_visibility_unavailable`. Partial inventory
+observations roll back. A first-ON preference can be saved while inventory is
+unavailable, but activation and its safety clock wait for a complete scan.
+Existing activation and acceptance records remain unchanged. Cleanup retains its
+complete inventory, fresh reference and identity guards; visibility failure grants
+no destructive authority.
+
+Malformed YAML is normalized to `OrgConfigError`; mode evaluation holds preview
+with `configuration_unavailable`. Artifact GET/list/downloads remain available;
+projections do not treat invalid configuration as an OFF grant for restoration.
+The artifact Settings block reports visibility unavailable with the same reason.
 
 Write `{"shared_artifacts":{"automatic_cleanup":false}}` to `PUT /settings/org`.
 The org CLI has no prior generic settings wrapper; `happyranch orgs config ORG`

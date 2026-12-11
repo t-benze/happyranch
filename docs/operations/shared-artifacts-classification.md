@@ -59,6 +59,7 @@ layout intact; previous installers only inspect their known table dictionary.
 {
   "automatic_cleanup": true,
   "effective_status": "on_waiting_for_safety_checks",
+  "visibility": {"available": true, "reason": null},
   "safety_checks": {
     "complete_preview_windows": 0,
     "required_preview_windows": 7,
@@ -81,6 +82,11 @@ current generations and safety/recovery waits, not a deletion promise: reference
 notices, additional incomplete windows and scheduler timing can delay it. It is
 null while OFF or when no current generation can be deleted. The original legacy
 policy deadline remains first ON +180 days even when resume extends a generation.
+
+If artifact inventory is unavailable, Settings and OFF remain usable. The artifact
+block reports `visibility.available=false` with a reason and null counts/deletion
+time; ON waits for safety checks. See the [contract](../agent-guides/contracts/shared-artifacts.md#automatic-cleanup-thr-417-seq1317-amendment)
+for uncertainty, deferred first activation and provisional resume-grace details.
 
 Write `{"shared_artifacts":{"automatic_cleanup":false}}` to `PUT /settings/org`.
 The org CLI has no prior generic settings wrapper; `happyranch orgs config ORG`

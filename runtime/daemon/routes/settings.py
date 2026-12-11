@@ -316,18 +316,24 @@ class ReviewerConfigurationView(BaseModel):
 
 
 class ArtifactSafetyChecksView(BaseModel):
-    complete_preview_windows: int
+    complete_preview_windows: int | None
     required_preview_windows: int
     refusal_reason: str | None
+
+
+class ArtifactVisibilityView(BaseModel):
+    available: bool
+    reason: str | None
 
 
 class SharedArtifactsSettingsView(BaseModel):
     automatic_cleanup: bool
     effective_status: Literal["off", "on_waiting_for_safety_checks", "active"]
     safety_checks: ArtifactSafetyChecksView
+    visibility: ArtifactVisibilityView
     first_effective_on_at: str | None
-    legacy_file_count: int
-    legacy_bytes: int
+    legacy_file_count: int | None
+    legacy_bytes: int | None
     legacy_deadline: str
     legacy_deadline_projected: bool
     earliest_possible_permanent_deletion_at: str | None

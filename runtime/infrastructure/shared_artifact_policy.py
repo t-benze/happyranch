@@ -6,7 +6,7 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-from runtime.infrastructure.shared_artifact_service import SharedArtifactError, _date, _iso
+from runtime.infrastructure.shared_artifact_service import DEFAULT_DAYS, SharedArtifactError, _date, _iso
 
 PREDICATE_VERSION = 'THR-417-preview-v2'
 LEGACY_DAYS = 180
@@ -116,12 +116,22 @@ def _audit(db: object, action: str, actor: str, **payload: object) -> None:
                                    action=action, payload=payload)
 
 
-def _first_on(db: object, conn: object, now: datetime, actor: str, source: str) -> None:
+def _first_on(db: object, conn: object, now: datetime, actor: str, source: str) -> str | None:
     if activation_record(conn):
         return
     service = getattr(db, '_shared_artifact_service', None)
     if service is not None:
-        service.reconcile_usage_uncommitted(conn)
+        # A preference write must remain usable even when first activation cannot
+        # safely inventory the files. Roll back partial discoveries, retain the
+        # preference, and defer activation (and its safety clock) until complete.
+        conn.execute('SAVEPOINT artifact_first_on_inventory')
+        try:
+            service.reconcile_usage_uncommitted(conn)
+        except SharedArtifactError:
+            conn.execute('ROLLBACK TO artifact_first_on_inventory')
+            return 'artifact_usage_unavailable'
+        finally:
+            conn.execute('RELEASE artifact_first_on_inventory')
     count, size = conn.execute("SELECT COUNT(*),COALESCE(SUM(size_bytes),0) "
                               "FROM shared_artifact_generations WHERE state='legacy_unclassified'").fetchone()
     activation_id = str(uuid.uuid4())
@@ -143,7 +153,7 @@ def _first_on(db: object, conn: object, now: datetime, actor: str, source: str) 
 
 
 def transition_uncommitted(db: object, conn: object, enabled: bool, now: datetime,
-                           *, actor: str, source: str, config_file_value: str, previous_value: bool | None = None) -> None:
+                           *, actor: str, source: str, config_file_value: str, previous_value: bool | None = None) -> str | None:
     """One writer fence owns observation, rebase, activation and audit."""
     if not conn.in_transaction:
         raise RuntimeError('artifact_cleanup_transition_requires_transaction')
@@ -153,19 +163,20 @@ def transition_uncommitted(db: object, conn: object, enabled: bool, now: datetim
         if prior['config_file_value'] != config_file_value:
             conn.execute('UPDATE shared_artifact_cleanup_state SET config_file_value=? WHERE id=1', (config_file_value,))
         if enabled:
-            _first_on(db, conn, now, actor, source)
+            return _first_on(db, conn, now, actor, source)
         return
     active_count = recovery_count = 0
     if enabled and old is False:
         deadline = _iso(now + timedelta(days=7))
+        overdue = "(state IN ('active','pending-attribution') AND (julianday(expires_at)<=julianday(?) OR " \
+            "(state='pending-attribution' AND expires_at IS NULL AND julianday(created_at)+?<=julianday(?))))"
+        overdue_args = (_iso(now), DEFAULT_DAYS, _iso(now))
         # Revision changes invalidate any issued delete intent captured before OFF.
         conn.execute("UPDATE shared_artifacts SET revision=revision+1 WHERE name IN "
-            "(SELECT name FROM shared_artifact_generations WHERE "
-            "(state IN ('active','pending-attribution') AND julianday(expires_at)<=julianday(?)) OR "
-            "(state='recoverable' AND julianday(recoverable_until)<julianday(?)))", (_iso(now),deadline))
+            f"(SELECT name FROM shared_artifact_generations WHERE {overdue} OR "
+            "(state='recoverable' AND julianday(recoverable_until)<julianday(?)))", (*overdue_args,deadline))
         active_count = conn.execute("UPDATE shared_artifact_generations SET expires_at=? "
-            "WHERE state IN ('active','pending-attribution') AND julianday(expires_at)<=julianday(?)",
-            (deadline,_iso(now))).rowcount
+            f"WHERE {overdue}", (deadline,*overdue_args)).rowcount
         recovery_count = conn.execute("UPDATE shared_artifact_generations SET recoverable_until=? "
             "WHERE state='recoverable' AND julianday(recoverable_until)<julianday(?)",
             (deadline,deadline)).rowcount
@@ -200,7 +211,7 @@ def transition_uncommitted(db: object, conn: object, enabled: bool, now: datetim
            old_value=old if old is not None else previous_value, new_value=enabled, changed_at=_iso(now),
            active_rebased=active_count, recoverable_rebased=recovery_count)
     if enabled:
-        _first_on(db, conn, now, actor, source)
+        return _first_on(db, conn, now, actor, source)
 
 
 def _file_configuration(root: object) -> tuple[bool, str, bool]:
@@ -208,7 +219,10 @@ def _file_configuration(root: object) -> tuple[bool, str, bool]:
     from runtime.orchestrator.org_config import _build_org_config, OrgConfigError
     import yaml
     path = OrgPaths(root).org_config_path
-    raw = (yaml.safe_load(path.read_text()) if path.exists() else {}) or {}
+    try:
+        raw = (yaml.safe_load(path.read_text()) if path.exists() else {}) or {}
+    except yaml.YAMLError as exc:
+        raise OrgConfigError(f'malformed YAML in {path}: {exc}') from exc
     if not isinstance(raw, dict):
         raise OrgConfigError(f'{path}: top-level must be a mapping')
     configured = _build_org_config(raw, str(path)).shared_artifacts_automatic_cleanup
@@ -232,9 +246,11 @@ def evaluate(org: object, conn: object, now: datetime) -> tuple[str, str | None]
     observed = conn.execute('SELECT automatic_cleanup,config_file_value FROM shared_artifact_cleanup_state WHERE id=1').fetchone()
     enabled = bool(observed['automatic_cleanup']) if observed and observed['config_file_value'] == marker else file_enabled
     source = 'default_on' if not observed and enabled and default_applies else 'config_file'
-    transition_uncommitted(org.db, conn, enabled, now, actor='system', source=source, config_file_value=marker)
+    refusal = transition_uncommitted(org.db, conn, enabled, now, actor='system', source=source, config_file_value=marker)
     if not enabled:
         return 'off', None
+    if refusal:
+        return 'preview', refusal
     state = conn.execute('SELECT preview_acceptance,source_protection_verified FROM shared_artifact_org_state WHERE id=1').fetchone()
     if not state[0] or not state[1]:
         evidence = preview_evidence(conn, now)
@@ -251,9 +267,36 @@ def evaluate(org: object, conn: object, now: datetime) -> tuple[str, str | None]
 
 
 def settings_view(org: object, *, now: datetime | None = None) -> dict:
+    """Artifact uncertainty must not take general Settings or its OFF control down."""
+    service = org.db._shared_artifact_service
+    now = now or service.clock()
+    try:
+        return _settings_inventory_view(org, now=now)
+    except (SharedArtifactError, OSError, ValueError) as exc:
+        # The failed transaction has rolled back partial discoveries/transitions.
+        # Read only persisted facts here; never retry reconciliation/evaluation.
+        reason = exc.detail.get('reason', exc.detail['code']) if isinstance(exc, SharedArtifactError) else 'configuration_unavailable'
+        try:
+            enabled = configured_cleanup(org.db, org.root)
+        except (OSError, ValueError):
+            enabled = True
+        with org.db.shared_artifact_transaction() as conn:
+            activation = activation_record(conn)
+        deadline = _date(activation['activated_at'])+timedelta(days=LEGACY_DAYS) if activation else now+timedelta(days=LEGACY_DAYS)
+        return dict(automatic_cleanup=enabled,
+            effective_status='on_waiting_for_safety_checks' if enabled else 'off',
+            visibility=dict(available=False,reason=reason),
+            safety_checks=dict(complete_preview_windows=None,required_preview_windows=7,
+                               refusal_reason='configuration_unavailable' if reason == 'configuration_unavailable' else 'artifact_visibility_unavailable'),
+            first_effective_on_at=activation['activated_at'] if activation else None,
+            legacy_file_count=None,legacy_bytes=None,legacy_deadline=_iso(deadline),
+            legacy_deadline_projected=activation is None,
+            earliest_possible_permanent_deletion_at=None)
+
+
+def _settings_inventory_view(org: object, *, now: datetime) -> dict:
     service = org.db._shared_artifact_service
     _file_configuration(org.root)
-    now = now or service.clock()
     with org.db.shared_artifact_transaction() as conn:
         service.reconcile_usage_uncommitted(conn)
         mode, reason = evaluate(org, conn, now)
@@ -280,6 +323,7 @@ def settings_view(org: object, *, now: datetime | None = None) -> dict:
                 candidates.append(deadline+timedelta(days=7))
         return dict(automatic_cleanup=mode != 'off',
             effective_status={'off':'off','preview':'on_waiting_for_safety_checks','enforce':'active'}[mode],
+            visibility=dict(available=True,reason=None),
             safety_checks=dict(complete_preview_windows=min(7,evidence['distinct_daily_windows']),
                                required_preview_windows=7,refusal_reason=reason),
             first_effective_on_at=activation['activated_at'] if activation else None,
