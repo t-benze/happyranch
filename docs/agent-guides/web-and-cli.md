@@ -33,6 +33,10 @@ hold timestamp, so the time-held line is omitted without a placeholder or native
 task timestamp substitution (EM ruling TASK-21376). Task Pause remains separate.
 All owned copy is EN/zh-CN, and light/dark semantic tokens, mobile wrapping,
 keyboard collapse, visible focus and polite status announcements apply.
+Shared step rows retain current/held highlighting with AA text contrast in both
+themes: highlighted task links and locally scoped badge foregrounds use stronger
+existing text tokens; unreached steps use secondary text. Native statuses and
+global badge tones are unchanged.
 
 
 ## File send receipt and reconciliation (P5-A)

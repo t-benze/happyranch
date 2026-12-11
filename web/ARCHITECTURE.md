@@ -47,6 +47,9 @@ the time-held line is omitted, with no placeholder or native-task-time substitut
 workflow write/control or authentication/authorization change accompanies this UI.
 The run groups use semantic theme tokens, EN/zh-CN copy, h3/list regions, wrapping
 mobile cards, 44px controls, visible focus and polite state announcements.
+Shared step rows keep their current/held fills and use stronger existing text
+tokens locally for links and status badges so small text meets AA in both themes;
+unreached steps use secondary text. Global badge tones are unchanged.
 
 ## Sequential Workflows (U8a/U8b)
 

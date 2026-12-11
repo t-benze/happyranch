@@ -27,14 +27,14 @@ export function WorkflowStepRow({ step, base }: { step: RunStep; base: string })
   const { t } = useTranslation();
   const roleLabel = useWorkflowRoleLabel();
   return <li aria-current={step.current || step.held ? 'step' : undefined}
-    className={`grid min-h-14 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-l-2 px-3 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-l-surface-raised'} ${!step.taskId ? 'text-text-muted' : ''}`}>
+    className={`grid min-h-14 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-l-2 px-3 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-l-surface-raised'} ${step.taskId ? 'text-text-primary' : 'text-text-secondary'}`}>
     <span className="min-w-0 font-medium wrap-anywhere">{roleLabel(step.role)}{step.attempt > 1 && <span className="text-text-secondary font-normal"> · {t('taskRuns.attempt', { count: step.attempt })}</span>}</span>
     <span className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
-      {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className="text-id-task inline-flex min-h-11 min-w-0 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"><span className="truncate select-all">{step.taskId}</span></Link>}
+      {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className={`${step.current || step.held ? 'text-text-primary' : 'text-id-task'} inline-flex min-h-11 min-w-0 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default`}><span className="truncate select-all">{step.taskId}</span></Link>}
       {step.agent && <span className="text-text-secondary min-w-0 break-all sm:hidden"><IdentityName canonicalId={step.agent} /></span>}
     </span>
     <span className="text-text-secondary hidden min-w-0 break-all sm:block">{step.agent && <IdentityName canonicalId={step.agent} />}</span>
-    <span className="col-start-2 row-start-1 flex max-w-48 flex-wrap justify-end gap-1 sm:col-start-4">
+    <span className="col-start-2 row-start-1 flex max-w-48 flex-wrap justify-end gap-1 sm:col-start-4 [&_.text-info]:text-text-primary [&_.text-status-archived]:text-text-secondary [&_.text-status-escalated]:text-text-primary">
       {step.taskId ? <StepResult step={step} /> : t('taskRuns.notStarted')}
       {step.held && <Pill tone="attention">{t('taskRuns.heldHere')}</Pill>}
       {step.current && <span className="text-accent-text text-xs">{t('taskRuns.current')}</span>}
