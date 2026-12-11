@@ -126,7 +126,8 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
     slug, `new:${slug ?? ''}:${openCount}`, 'new', open && largeUploads === true && queueOpen === openCount,
   );
   const custodyBlocksSend = useCustodyBlocksSend(slug, 'new');
-  const [uploadNotice, setUploadNotice] = useState<'reselect' | null>(null);
+  // THR-413 v2: names of files released for reselection (null = no notice).
+  const [uploadNotice, setUploadNotice] = useState<string[] | null>(null);
 
   const idBase = useId();
   const subjectId = `${idBase}-subject`;
@@ -236,10 +237,11 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
         const destination: UploadDestination = { kind: 'compose', draft_id: controller.draftId, recipients: resolved.recipients };
         // Audience changed since the files were prepared: never transplant
         // them — release (confirmed) and ask for reselection.
-        if (controller.readyRows().some((r) => !sameDestination(r.destination, destination))) {
+        const staleNames = controller.readyRows().filter((r) => !sameDestination(r.destination, destination)).map((r) => r.name);
+        if (staleNames.length > 0) {
           controller.unfreeze();
           await controller.releaseForDestination(destination);
-          if (isCurrent()) setUploadNotice('reselect');
+          if (isCurrent()) setUploadNotice(staleNames);
           return;
         }
         // R2-F3: the captured generation rides through the mutation into the
@@ -526,12 +528,16 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
           )}
           {uploadController && uploadState && (
             <>
-              {uploadNotice === 'reselect' && (
+              {uploadNotice && (
                 <p className="text-caption text-attention-text font-semibold" role="status">
-                  {t('threads.uploadQueue.reselect')}
+                  {t('threads.uploadQueue.reselect', { names: uploadNotice.join(', ') })}
                 </p>
               )}
-              <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />
+              {/* THR-413 v2: same hairline rows as the reply composer, in one
+                  group; an empty queue takes no space. */}
+              <div className="border-border-strong bg-surface-raised overflow-hidden rounded-md border has-[>[data-testid=upload-queue]:empty]:hidden">
+                <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />
+              </div>
             </>
           )}
           {!uploadController && pendingAttachments.length > 0 && (

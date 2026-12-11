@@ -82,3 +82,16 @@ export function formatAttachmentSize(sizeBytes: number | null | undefined, local
   const display = locale ? new Intl.NumberFormat(locale, { useGrouping: false, maximumFractionDigits: 1 }).format(Number(amount)) : amount;
   return `${display} ${SIZE_UNITS[unitIndex]}`;
 }
+
+/**
+ * THR-413 v2: split a filename for middle truncation. The head may be
+ * ellipsised by CSS; the tail (last few stem characters + extension) always
+ * stays visible so suffixes like "-v3.md" tell same-named files apart.
+ */
+export function splitNameForMiddleTruncation(name: string, keep = 6): { head: string; tail: string } {
+  const dot = name.lastIndexOf('.');
+  const extStart = dot > 0 && name.length - dot <= 12 ? dot : name.length;
+  const tailStart = Math.max(0, extStart - keep);
+  if (tailStart === 0) return { head: '', tail: name };
+  return { head: name.slice(0, tailStart), tail: name.slice(tailStart) };
+}

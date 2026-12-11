@@ -1,18 +1,21 @@
 /**
- * THR-413 P8 upload queue UI shared by the New thread dialog and the reply
- * composer. Copy and layout follow the v1.2 design rows (`.up`): icon, name,
- * size, status line with tone, optional progress bar, actions on the right
- * (wrapping under the row in narrow containers).
+ * THR-413 upload queue UI shared by the New thread dialog and the reply
+ * composer. v2.0 design rows: hairline-separated, icon → filename (opens a
+ * Details disclosure) → friendly original size → one state line → optional
+ * 4 px bar → adjacent actions (dropping under the text below 560 px with
+ * 44 px targets). Ready rows are quiet.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { File as FileIcon } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Clock, CloudOff, File as FileIcon, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n/catalog';
 import { getThreadFileCapabilities, type ThreadFileCapabilities } from '@/lib/api/threadFiles';
 import { useNativeAppStatus, useTargetGeneration, useTargetIdentity } from '@/lib/native/hooks';
 import { currentTargetIdentity } from '@/lib/native/target';
+import { formatAttachmentSize } from '@/lib/threadAttachments';
 import { cn } from '@/lib/utils';
+import { MiddleTruncatedName } from '@/design-system/patterns/MiddleTruncatedName';
 import {
   ThreadUploadController,
   rowProgress,
@@ -120,15 +123,25 @@ export function custodyBlocksSendNow(slug: string | null | undefined, scope: str
 const noopSubscribe = () => () => undefined;
 const nullSnapshot = () => null;
 
-type Tone = 'wait' | 'busy' | 'ok' | 'bad' | 'warn';
+type Tone = 'wait' | 'busy' | 'ok' | 'bad' | 'warn' | 'neutral';
 
+/**
+ * THR-413 v2 row view. `unavailable` / `usageRefresh` / `busy` are the
+ * temporary storage situations: neutral tone, Retry, selection kept, no
+ * duration promise (the server returns one 503 usage_unavailable reason, so
+ * only the generic copy ships). Quota / disk refusals are confirmed: danger,
+ * Remove only. Unknown outcomes: attention, Check status only.
+ */
 function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'indet' | null } {
   switch (row.state) {
     case 'queued': return { key: 'threads.uploadQueue.state.queued', tone: 'wait', bar: null };
     case 'uploading':
-      return row.sizeBytes === null
-        ? { key: 'threads.uploadQueue.state.uploadingIndeterminate', tone: 'busy', bar: 'indet' }
-        : { key: 'threads.uploadQueue.state.uploading', tone: 'busy', bar: 'det' };
+      if (row.sizeBytes === null || row.pass === null) {
+        return { key: 'threads.uploadQueue.state.preparing', tone: 'busy', bar: 'indet' };
+      }
+      return row.pass === 2
+        ? { key: 'threads.uploadQueue.state.saving', tone: 'busy', bar: 'det' }
+        : { key: 'threads.uploadQueue.state.preparingStep', tone: 'busy', bar: 'det' };
     case 'checking': return { key: 'threads.uploadQueue.state.checking', tone: 'busy', bar: 'indet' };
     case 'ready': return { key: 'threads.uploadQueue.state.ready', tone: 'ok', bar: null };
     case 'committed': return { key: 'threads.uploadQueue.state.committed', tone: 'ok', bar: null };
@@ -142,9 +155,10 @@ function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'i
         case 'tooLarge': return { key: 'threads.uploadQueue.state.tooLarge', tone: 'bad', bar: null };
         case 'quota': return { key: 'threads.uploadQueue.state.quota', tone: 'bad', bar: null };
         case 'disk': return { key: 'threads.uploadQueue.state.disk', tone: 'bad', bar: null };
-        case 'unavailable': return { key: 'threads.uploadQueue.state.unavailable', tone: 'bad', bar: null };
-        case 'busy': return { key: 'threads.uploadQueue.state.busy', tone: 'bad', bar: null };
-        case 'usageRefresh': return { key: 'threads.uploadQueue.state.usageRefresh', tone: 'bad', bar: null };
+        case 'unavailable':
+        case 'usageRefresh':
+          return { key: 'threads.uploadQueue.state.unavailable', tone: 'neutral', bar: null };
+        case 'busy': return { key: 'threads.uploadQueue.state.busy', tone: 'neutral', bar: null };
         case 'custodyRefused': return { key: 'threads.uploadQueue.state.custodyRefused', tone: 'bad', bar: null };
         case 'secret': return { key: 'threads.uploadQueue.state.secret', tone: 'bad', bar: null };
         case 'expired': return { key: 'threads.uploadQueue.state.expired', tone: 'bad', bar: null };
@@ -155,26 +169,43 @@ function rowView(row: UploadRow): { key: MessageKey; tone: Tone; bar: 'det' | 'i
   }
 }
 
-const TONE_BORDER: Record<Tone, string> = {
-  wait: 'border-border-default',
-  busy: 'border-border-default',
-  ok: 'border-accent-default/40',
-  bad: 'border-feedback-danger/45',
-  warn: 'border-border-default',
+/** Low-strength row tint; ready/busy/wait rows stay quiet (no tint). */
+const TONE_ROW: Record<Tone, string> = {
+  wait: '',
+  busy: '',
+  ok: '',
+  neutral: '',
+  bad: 'bg-danger-soft/40',
+  warn: 'bg-attention-soft/40',
 };
 const TONE_TEXT: Record<Tone, string> = {
   wait: 'text-text-secondary',
-  busy: 'text-info',
-  ok: 'text-accent-text font-semibold',
+  busy: 'text-text-secondary',
+  ok: 'text-feedback-success',
+  neutral: 'text-text-primary',
   bad: 'text-feedback-danger font-semibold',
   warn: 'text-attention-text font-semibold',
 };
+function ToneIcon({ tone }: { tone: Tone }): JSX.Element | null {
+  const cls = 'mt-px h-3.5 w-3.5 shrink-0';
+  if (tone === 'ok') return <Check className={cn(cls, 'text-feedback-success')} aria-hidden="true" />;
+  if (tone === 'busy') return <Clock className={cn(cls, 'text-text-secondary')} aria-hidden="true" />;
+  if (tone === 'neutral') return <CloudOff className={cn(cls, 'text-text-secondary')} aria-hidden="true" />;
+  if (tone === 'bad') return <CircleAlert className={cn(cls, 'text-feedback-danger')} aria-hidden="true" />;
+  if (tone === 'warn') return <TriangleAlert className={cn(cls, 'text-attention-text')} aria-hidden="true" />;
+  return null;
+}
 
-/** Retry is offered for U07/U11/U12t/U14 only (never U10 quota or U12r secret). */
+/**
+ * Retry for generic failure / temporary storage unavailability / cancelled /
+ * expired only. Confirmed quota or disk refusals offer Remove only (v2.0
+ * product default), as do secret / too-large / disabled.
+ */
 function canRetry(row: UploadRow): boolean {
   if (row.state === 'cancelled') return true;
   if (row.state !== 'failed') return false;
-  return row.failure !== 'quota' && row.failure !== 'secret' && row.failure !== 'tooLarge' && row.failure !== 'disabled';
+  return row.failure !== 'quota' && row.failure !== 'disk' && row.failure !== 'secret'
+    && row.failure !== 'tooLarge' && row.failure !== 'disabled';
 }
 
 interface QueueProps {
@@ -183,9 +214,23 @@ interface QueueProps {
   locale?: string;
 }
 
+/** Bytes confirmed inside the active pass (pass 2 starts after one full size). */
+function stepBytes(row: UploadRow): number {
+  if (row.sizeBytes === null) return row.confirmedBytes;
+  const inStep = row.pass === 2 ? row.confirmedBytes - row.sizeBytes : row.confirmedBytes;
+  return Math.max(0, Math.min(row.sizeBytes, inStep));
+}
+
 export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JSX.Element {
   const { t } = useTranslation();
   const fmt = useMemo(() => new Intl.NumberFormat(locale), [locale]);
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const [capOpen, setCapOpen] = useState(false);
+  const toggle = (rowId: string) => setOpen((prev) => {
+    const next = new Set(prev);
+    if (next.has(rowId)) next.delete(rowId); else next.add(rowId);
+    return next;
+  });
   const detached = controller.isDetached;
   const locked = !detached && controller.mutationsLocked();
   // Review F1: re-render when the journal's admission/save status changes.
@@ -202,102 +247,174 @@ export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JS
   const renderRow = (row: UploadRow) => {
     const view = rowView(row);
     const pct = rowProgress(row);
-    const total = row.sizeBytes === null ? 0 : row.sizeBytes * 2;
-    const status = view.key === 'threads.uploadQueue.state.uploading'
-      ? t(view.key, { pct: String(Math.floor((pct ?? 0) * 100)), sent: fmt.format(row.confirmedBytes), total: fmt.format(total) })
-      : t(view.key);
+    const pctText = pct === null ? null : t('threads.uploadQueue.state.preparationPct', { pct: String(Math.floor(pct * 100)) });
+    const status = row.busy
+      ? t('threads.uploadQueue.state.checkingOriginal')
+      : view.bar === 'det' && pctText ? `${t(view.key)} · ${pctText}` : t(view.key);
+    const size = formatAttachmentSize(row.sizeBytes, locale);
+    const detailsId = `upload-details-${row.rowId}`;
+    const isOpen = open.has(row.rowId);
+    const type = row.file?.type || null;
+    const quotaDetail = row.state === 'failed' ? row.capacityError : null;
+    const actionCls = 'min-h-11 @[35rem]:min-h-9';
+    // Narrow: an icon-only Remove stays inline at the right; text actions
+    // wrap below, indented under the filename (v2.0 mock-up at 390 px).
+    const iconOnly = !detached && (row.state === 'ready' || ((row.state === 'failed' || row.state === 'committed') && !canRetry(row)));
     return (
       <li
         key={row.rowId}
         data-testid="upload-row"
         data-state={row.state}
         data-failure={row.failure ?? undefined}
+        data-tone={view.tone}
         className={cn(
-          'bg-surface-raised grid grid-cols-[20px_minmax(0,1fr)] gap-x-2.5 gap-y-1 rounded-sm border px-2.5 py-2 @lg:grid-cols-[20px_minmax(0,1fr)_auto]',
-          TONE_BORDER[view.tone],
+          // shrink-0: the list is a height-capped flex column; rows must
+          // scroll, never compress (narrow rows wrap actions to a 2nd line).
+          'grid min-h-14 shrink-0 items-start gap-x-3 gap-y-1.5 px-3 py-2.5 @[35rem]:grid-cols-[18px_minmax(0,1fr)_auto]',
+          iconOnly ? 'grid-cols-[18px_minmax(0,1fr)_auto]' : 'grid-cols-[18px_minmax(0,1fr)]',
+          TONE_ROW[view.tone],
         )}
       >
-        <FileIcon className="text-text-secondary mt-0.5 h-4 w-4" aria-hidden="true" />
+        <FileIcon className="text-text-secondary mt-0.5 h-[18px] w-[18px]" aria-hidden="true" />
         <div className="min-w-0">
-          <div className="text-label font-semibold wrap-anywhere">{row.name}</div>
-          {row.sizeBytes !== null && (
-            <div className="text-caption text-text-secondary">
-              {row.state === 'refused'
-                ? t('threads.uploadQueue.state.tooLargeSize', { size: fmt.format(row.sizeBytes) })
-                : `${fmt.format(row.sizeBytes)} B`}
-            </div>
-          )}
-          {/* Size and tone on separate elements: tailwind-merge treats
-              text-caption and text-<colour> as one group. */}
-          <div className="text-caption mt-0.5" role="status">
-            <span className={TONE_TEXT[view.tone]}>
-              {row.busy ? t('threads.uploadQueue.state.checkingOriginal') : status}
+          <div className="flex min-w-0 items-baseline gap-2">
+            <button
+              type="button"
+              className="text-label text-text-primary flex min-w-0 items-center gap-1 rounded-sm text-left font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"
+              aria-expanded={isOpen}
+              aria-controls={detailsId}
+              aria-label={t('threads.uploadQueue.detailsFor', { name: row.name })}
+              onClick={() => toggle(row.rowId)}
+              data-testid="upload-row-name"
+            >
+              <MiddleTruncatedName name={row.name} />
+              <ChevronDown className={cn('h-3.5 w-3.5 shrink-0 text-text-secondary transition-transform motion-reduce:transition-none', isOpen && 'rotate-180')} aria-hidden="true" />
+            </button>
+            <span className="text-caption text-text-secondary shrink-0 whitespace-nowrap">
+              {size ?? t('threads.uploadQueue.sizeUnknown')}
             </span>
           </div>
-          {row.state === 'uploading' && row.pass !== null && row.sizeBytes !== null && (
-            <div className="text-caption text-text-secondary">
-              {t('threads.uploadQueue.state.uploadingPass', { pass: String(row.pass) })}
-            </div>
-          )}
-          {row.state === 'failed' && row.capacityError && (
-            <div className="text-caption text-text-secondary">
-              {t('threads.uploadQueue.state.quotaDetail', {
-                used: fmt.format(row.capacityError.used_bytes),
-                reserved: fmt.format(row.capacityError.reserved_bytes),
-                requested: fmt.format(row.capacityError.requested_bytes),
-                limit: fmt.format(row.capacityError.limit_bytes),
-              })}
-            </div>
-          )}
-          {view.bar && (
-            // Native <progress>: no `value` = indeterminate (U04/U05/U13).
+          {/* Size and tone on separate elements: tailwind-merge treats
+              text-caption and text-<colour> as one group. */}
+          <div className="text-caption mt-0.5 flex items-start gap-1.5" role="status">
+            <ToneIcon tone={view.tone} />
+            <span className={TONE_TEXT[view.tone]}>{status}</span>
+          </div>
+          {view.bar === 'det' && pct !== null && (
+            // One continuous bar over both steps: confirmed work ÷ (2 × file
+            // bytes); it never resets at the step change.
             <progress
-              className="bg-surface-sunken mt-1.5 block h-1.5 w-full appearance-none overflow-hidden rounded-sm [&::-moz-progress-bar]:bg-info [&::-webkit-progress-bar]:bg-surface-sunken [&::-webkit-progress-value]:bg-info"
+              className="bg-surface-sunken mt-1.5 block h-1 w-full max-w-[420px] appearance-none overflow-hidden rounded-sm [&::-moz-progress-bar]:bg-info [&::-webkit-progress-bar]:bg-surface-sunken [&::-webkit-progress-value]:bg-info"
               aria-label={t('threads.uploadQueue.progressAria', { name: row.name })}
               max={100}
-              {...(view.bar === 'det' && pct !== null ? { value: Math.floor(pct * 100) } : {})}
+              value={Math.floor(pct * 100)}
             />
           )}
+          {(view.bar === 'indet' || (view.bar === 'det' && pct === null)) && (
+            // Indeterminate (final check / no byte counts): a styled native
+            // <progress> without a value draws nothing in Chromium, so use a
+            // progressbar role with no value and a pulsing fill.
+            <div
+              role="progressbar"
+              aria-label={t('threads.uploadQueue.progressAria', { name: row.name })}
+              className="bg-surface-sunken mt-1.5 block h-1 w-full max-w-[420px] overflow-hidden rounded-sm"
+              data-testid="upload-progress-indeterminate"
+            >
+              <div className="bg-info/60 h-full w-full animate-pulse motion-reduce:animate-none" />
+            </div>
+          )}
+          {isOpen && (
+            <dl
+              id={detailsId}
+              className="text-caption bg-surface-sunken mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-sm px-2.5 py-2"
+              data-testid="upload-row-details"
+            >
+              <dt className="text-text-secondary">{t('threads.uploadQueue.details.fullName')}</dt>
+              <dd className="wrap-anywhere">{row.name}</dd>
+              <dt className="text-text-secondary">{t('threads.uploadQueue.details.size')}</dt>
+              <dd>
+                {row.sizeBytes === null
+                  ? t('threads.uploadQueue.sizeUnknown')
+                  : t('threads.uploadQueue.details.bytes', { n: fmt.format(row.sizeBytes) })}
+              </dd>
+              {type && (
+                <>
+                  <dt className="text-text-secondary">{t('threads.uploadQueue.details.type')}</dt>
+                  <dd className="font-mono wrap-anywhere">{type}</dd>
+                </>
+              )}
+              {row.state === 'uploading' && row.pass !== null && row.sizeBytes !== null && (
+                <>
+                  <dt className="text-text-secondary">{t('threads.uploadQueue.details.progress')}</dt>
+                  <dd>
+                    {t('threads.uploadQueue.details.confirmed', {
+                      step: String(row.pass), done: fmt.format(stepBytes(row)), total: fmt.format(row.sizeBytes),
+                    })}
+                  </dd>
+                </>
+              )}
+              {quotaDetail && (
+                <>
+                  <dt className="text-text-secondary">{t('threads.uploadQueue.capacity.used')}</dt>
+                  <dd>{t('threads.uploadQueue.details.bytes', { n: fmt.format(quotaDetail.used_bytes) })}</dd>
+                  <dt className="text-text-secondary">{t('threads.uploadQueue.capacity.pending')}</dt>
+                  <dd>{t('threads.uploadQueue.details.bytes', { n: fmt.format(quotaDetail.reserved_bytes) })}</dd>
+                  <dt className="text-text-secondary">{t('threads.uploadQueue.capacity.thisFile')}</dt>
+                  <dd>{t('threads.uploadQueue.details.bytes', { n: fmt.format(quotaDetail.requested_bytes) })}</dd>
+                  <dt className="text-text-secondary">{t('threads.uploadQueue.capacity.limit')}</dt>
+                  <dd>{t('threads.uploadQueue.details.bytes', { n: fmt.format(quotaDetail.limit_bytes) })}</dd>
+                </>
+              )}
+            </dl>
+          )}
         </div>
-        <div className="col-span-2 flex flex-wrap justify-start gap-1.5 self-center @lg:col-span-1 @lg:justify-end">
+        <div className={cn('flex flex-wrap gap-1.5', iconOnly ? 'justify-end' : 'col-start-2 justify-start @[35rem]:col-start-auto @[35rem]:justify-end')}>
           {(row.state === 'queued' || row.state === 'uploading' || row.state === 'checking') && (
-            <Button size="sm" variant="outline" disabled={locked} onClick={() => void controller.cancel(row.rowId)}>
+            <Button size="sm" variant="ghost" className={actionCls} disabled={locked} onClick={() => void controller.cancel(row.rowId)}>
               {t('threads.uploadQueue.action.cancel')}
             </Button>
           )}
           {row.state === 'cancelling' && (
-            <Button size="sm" variant="outline" disabled loading>
+            <Button size="sm" variant="outline" className={actionCls} disabled loading>
               {t('threads.uploadQueue.action.cancel')}
             </Button>
           )}
           {(row.state === 'unknown' || row.state === 'cancelUnknown') && (
-            <Button size="sm" variant="outline" disabled={row.busy || noRecovery} onClick={() => void controller.checkStatus(row.rowId)}>
+            <Button size="sm" variant="outline" className={actionCls} disabled={row.busy || noRecovery} onClick={() => void controller.checkStatus(row.rowId)}>
               {t('threads.uploadQueue.action.checkStatus')}
             </Button>
           )}
           {detached && (row.state === 'unknown' || row.state === 'cancelUnknown') && !inSend(row) && (
             // Custody only: cancel is safe on the ORIGINAL operation ID.
-            <Button size="sm" variant="outline" disabled={row.busy || noRecovery} onClick={() => void controller.cancel(row.rowId)}>
+            <Button size="sm" variant="outline" className={actionCls} disabled={row.busy || noRecovery} onClick={() => void controller.cancel(row.rowId)}>
               {t('threads.uploadQueue.action.cancel')}
             </Button>
           )}
           {!detached && canRetry(row) && (
-            <Button size="sm" variant="outline" disabled={locked || row.busy} onClick={() => void controller.retry(row.rowId)}>
+            <Button size="sm" variant="outline" className={actionCls} disabled={locked || row.busy} onClick={() => void controller.retry(row.rowId)}>
               {t('threads.uploadQueue.action.retry')}
             </Button>
           )}
           {row.state === 'ready' && !(detached && inSend(row)) && (
-            <Button size="sm" variant="ghost" disabled={locked} onClick={() => void controller.cancel(row.rowId)}>
-              {t('threads.uploadQueue.action.remove')}
+            <Button
+              size="icon" variant="ghost" className="size-11 @[35rem]:size-9"
+              aria-label={t('threads.uploadQueue.action.removeFor', { name: row.name })}
+              disabled={locked} onClick={() => void controller.cancel(row.rowId)}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
             </Button>
           )}
           {(row.state === 'failed' || row.state === 'cancelled' || row.state === 'committed') && (
-            <Button size="sm" variant="ghost" disabled={locked || row.busy} onClick={() => controller.dismiss(row.rowId)}>
-              {t('threads.uploadQueue.action.remove')}
+            <Button
+              size="icon" variant="ghost" className="size-11 @[35rem]:size-9"
+              aria-label={t('threads.uploadQueue.action.removeFor', { name: row.name })}
+              disabled={locked || row.busy} onClick={() => controller.dismiss(row.rowId)}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
             </Button>
           )}
           {row.state === 'refused' && (
-            <Button size="sm" variant="ghost" disabled={locked} onClick={() => controller.dismiss(row.rowId)}>
+            <Button size="sm" variant="ghost" className={actionCls} disabled={locked} onClick={() => controller.dismiss(row.rowId)}>
               {t('threads.uploadQueue.action.dismiss')}
             </Button>
           )}
@@ -310,42 +427,62 @@ export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JS
   const allReady = accepted.length > 0 && accepted.every((r) => r.state === 'ready');
 
   return (
-    <div className="@container flex flex-col gap-2 empty:hidden" data-testid="upload-queue">
+    <div className="@container divide-border-default flex flex-col divide-y empty:hidden" data-testid="upload-queue">
       {state.capacity?.warning && (
-        // F8: authoritative 40 GB warning from Status.capacity, separate
-        // from a 413 quota refusal on a row.
-        <p className="text-caption text-attention-text font-semibold" role="status" data-testid="upload-capacity-warning">
-          {t('threads.uploadQueue.quotaWarning', {
-            used: fmt.format(state.capacity.used_bytes),
-            limit: fmt.format(state.capacity.limit_bytes),
-          })}
-        </p>
+        // F8: authoritative warning from Status.capacity, separate from a 413
+        // quota refusal on a row. Values sit behind Storage details.
+        <div className="px-3 pt-2.5" data-testid="upload-capacity-warning">
+          <div className="text-caption flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-attention-text flex items-center gap-1.5 font-semibold" role="status">
+              <TriangleAlert className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              {t('threads.uploadQueue.quotaWarning')}
+            </span>
+            <button
+              type="button"
+              className="text-accent-text min-h-6 rounded-sm underline-offset-2 hover:underline"
+              aria-expanded={capOpen}
+              onClick={() => setCapOpen((v) => !v)}
+            >
+              {t('threads.uploadQueue.capacity.details')}
+            </button>
+          </div>
+          {capOpen && (
+            <dl className="text-caption bg-surface-sunken mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 rounded-sm px-2.5 py-2">
+              <dt className="text-text-secondary">{t('threads.uploadQueue.capacity.used')}</dt>
+              <dd>{t('threads.uploadQueue.details.bytes', { n: fmt.format(state.capacity.used_bytes) })}</dd>
+              <dt className="text-text-secondary">{t('threads.uploadQueue.capacity.pending')}</dt>
+              <dd>{t('threads.uploadQueue.details.bytes', { n: fmt.format(state.capacity.reserved_bytes) })}</dd>
+              <dt className="text-text-secondary">{t('threads.uploadQueue.capacity.limit')}</dt>
+              <dd>{t('threads.uploadQueue.details.bytes', { n: fmt.format(state.capacity.limit_bytes) })}</dd>
+            </dl>
+          )}
+        </div>
       )}
       {custodyRefused && (
-        <p className="text-caption text-feedback-danger font-semibold" role="status" data-testid="upload-custody-refused" data-custody={custodyStatus}>
+        <p className="text-caption text-feedback-danger px-3 pt-2.5 font-semibold" role="status" data-testid="upload-custody-refused" data-custody={custodyStatus}>
           {custodyStatus === 'unsaved'
             ? t('threads.uploadQueue.custodyUnsaved')
             : t('threads.uploadQueue.custodyFull', { max: MAX_CUSTODY_RECORDS })}
         </p>
       )}
       {accepted.length > 0 && (
-        <ul className="flex flex-col gap-1.5" aria-label={t('threads.uploadQueue.listAria')}>
+        <ul className="divide-border-default flex max-h-[38vh] flex-col divide-y overflow-y-auto @[35rem]:max-h-[300px]" aria-label={t('threads.uploadQueue.listAria')}>
           {accepted.map(renderRow)}
         </ul>
       )}
       {(notAdded.length > 0 || state.overLimit) && (
-        <div className="flex flex-col gap-1.5">
-          <p className="text-caption text-text-secondary font-semibold">{t('threads.uploadQueue.notAdded')}</p>
-          <ul className="flex flex-col gap-1.5">{notAdded.map(renderRow)}</ul>
+        <div className="flex flex-col">
+          <p className="text-caption text-text-secondary px-3 pt-2 font-semibold">{t('threads.uploadQueue.notAdded')}</p>
+          <ul className="divide-border-default flex flex-col divide-y">{notAdded.map(renderRow)}</ul>
           {state.overLimit && (
             <div
-              className="border-feedback-danger/45 bg-surface-raised flex flex-wrap items-center justify-between gap-2 rounded-sm border px-2.5 py-2"
+              className="bg-danger-soft/40 flex flex-wrap items-center justify-between gap-2 px-3 py-2"
               data-testid="upload-over-limit"
             >
               <span className="text-caption text-feedback-danger font-semibold" role="status">
                 {t('threads.uploadQueue.state.overLimit')}
               </span>
-              <Button size="sm" variant="ghost" onClick={() => controller.dismissOverLimit()}>
+              <Button size="sm" variant="ghost" className="min-h-11 @[35rem]:min-h-9" onClick={() => controller.dismissOverLimit()}>
                 {t('threads.uploadQueue.action.dismiss')}
               </Button>
             </div>
@@ -379,7 +516,7 @@ function SendStatus({ controller, state, preparing, allReady }: {
   }
   if (!key) return null;
   return (
-    <div className="flex flex-wrap items-center gap-2" data-testid="upload-send-status" data-send={state.send}>
+    <div className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="upload-send-status" data-send={state.send}>
       <span className="text-caption" role="status"><span className={TONE_TEXT[tone]}>{t(key)}</span></span>
       {state.send === 'unknown' && (
         <Button size="sm" variant="outline" disabled={noRecovery} onClick={() => void controller.checkSendStatus()}>

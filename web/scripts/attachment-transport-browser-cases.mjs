@@ -1402,7 +1402,10 @@ const sendRequests = (records) => records.filter((r) => r.method === 'POST' && /
 const shippingRows = (page, scope) => page.run((kind) => {
   const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
   return [...root.querySelectorAll('[data-testid="upload-row"]')].map((row) => ({
-    name: row.innerText, state: row.dataset.state, failure: row.dataset.failure ?? null,
+    // v2 middle truncation splits the visible filename across spans; the
+    // full name is carried by the truncated label's title attribute.
+    name: row.innerText, file: row.querySelector('[data-testid="upload-row-name"] [title]')?.getAttribute('title') ?? null,
+    state: row.dataset.state, failure: row.dataset.failure ?? null,
     buttons: [...row.querySelectorAll('button')].map((button) => ({ text: button.innerText, disabled: button.disabled })),
   }));
 }, scope);
@@ -1412,7 +1415,7 @@ const rowOperations = (records) => records.flatMap((record) => record.rows.map((
 async function shippingClick(page, scope, text, rowName = null) {
   await page.run((kind, label, filename) => {
     const root = kind === 'new' ? document.querySelector('[role="dialog"]') : document;
-    const row = filename ? [...root.querySelectorAll('[data-testid="upload-row"]')].find((node) => node.textContent.includes(filename)) : root;
+    const row = filename ? [...root.querySelectorAll('[data-testid="upload-row"]')].find((node) => node.querySelector('[data-testid="upload-row-name"] [title]')?.getAttribute('title') === filename) : root;
     const button = [...row.querySelectorAll('button')].find((node) => node.textContent.trim() === label || node.getAttribute('aria-label') === label);
     if (!button || button.disabled) throw new Error(`missing or disabled action: ${label}`);
     button.click();
@@ -1537,7 +1540,7 @@ async function shippingReadFault(scope, locale) {
     const file = await shippingSelect(page, scope, locale, `read-${scope}-${locale}.txt`);
     await until('Not started row', async () => (await shippingRows(page, scope)).some((row) => row.failure === 'custodyRefused'));
     const rows = await shippingRows(page, scope);
-    must(rows.length === 1 && rows[0].state === 'failed' && rows[0].buttons.some((button) => button.text === (locale === 'en' ? 'Retry upload' : '重试上传') && !button.disabled), JSON.stringify(rows));
+    must(rows.length === 1 && rows[0].state === 'failed' && rows[0].buttons.some((button) => button.text === (locale === 'en' ? 'Retry' : '重试') && !button.disabled), JSON.stringify(rows));
     const warning = await shippingWarning(page, scope, locale);
     const send = await shippingAttemptBlockedSend(page, scope, locale, scope === 'reply');
     const requests = state.records.slice(before);
@@ -1572,8 +1575,8 @@ async function shippingBindFault(scope) {
     const file = await shippingSelect(page, scope, 'en', `bind-${scope}.txt`);
     await until('bound ID withdrawn', async () => (await shippingRows(page, scope)).some((row) => row.failure === 'custodyRefused'));
     const rows = await shippingRows(page, scope);
-    const refused = rows.find((row) => row.name.includes(file.name));
-    must(refused?.state === 'failed' && refused.buttons.some((button) => button.text === 'Retry upload' && !button.disabled) && refused.name.includes('Not started'), JSON.stringify(rows));
+    const refused = rows.find((row) => row.file === file.name);
+    must(refused?.state === 'failed' && refused.buttons.some((button) => button.text === 'Retry' && !button.disabled) && refused.name.includes('Not started'), JSON.stringify(rows));
     const warning = await shippingWarning(page, scope, 'en');
     const send = await shippingAttemptBlockedSend(page, scope, 'en');
     const fault = await page.run(() => ({ writes: window.__shippingFault.writes, blocked: window.__shippingFault.blocked }));
@@ -1587,9 +1590,9 @@ async function shippingBindFault(scope) {
     must(beginRequests(requests).length === 0 && sendRequests(requests).length === 0, `requests before storage recovery: ${JSON.stringify(requests)}`);
     const screenshots = [await shippingShot(page, `shipping-bind-${scope}-unsaved-en`, scope)];
     await page.run(() => { window.__shippingFault.mode = 'ok'; });
-    await shippingClick(page, scope, 'Remove file', keeper.name);
+    await shippingClick(page, scope, `Remove ${keeper.name}`, keeper.name);
     await until('real write clears unsaved warning', () => page.run((kind) => !(kind === 'new' ? document.querySelector('[role="dialog"]') : document).querySelector('[data-testid="upload-custody-refused"]'), scope));
-    await until('keeper cancellation', async () => (await shippingRows(page, scope)).some((row) => row.name.includes(keeper.name) && row.state === 'cancelled'));
+    await until('keeper cancellation', async () => (await shippingRows(page, scope)).some((row) => row.file === keeper.name && row.state === 'cancelled'));
     const recovered = await page.run(() => window.__shippingFault.writes);
     const failedAt = recovered.findIndex((write) => write.refused);
     must(recovered.slice(failedAt + 1).some((write) => !write.refused), 'no successful product journal write after restoration');
@@ -1599,8 +1602,8 @@ async function shippingBindFault(scope) {
     // is deliberate; let it finish before the next independent admission case.
     await sleep(65_000);
     const retryMark = state.records.length;
-    await shippingClick(page, scope, 'Retry upload', file.name);
-    await until('Retry uses a fresh operation', async () => (await shippingRows(page, scope)).some((row) => row.name.includes(file.name) && row.state === 'ready'));
+    await shippingClick(page, scope, 'Retry', file.name);
+    await until('Retry uses a fresh operation', async () => (await shippingRows(page, scope)).some((row) => row.file === file.name && row.state === 'ready'));
     const retried = rowOperations(await shippingJournal(page));
     const retryRequests = state.records.slice(retryMark);
     must(retried.length === 1 && retried[0] !== withdrawn[0] && beginRequests(retryRequests).length === 1, 'Retry did not bind exactly one fresh ID');
@@ -1627,7 +1630,7 @@ async function shippingJourney(scope, reload = false) {
     await shippingDraft(page, scope, 'en', text);
     const before = state.records.length;
     const file = await shippingSelect(page, scope, 'en', name);
-    await until('shipping Ready', async () => (await shippingRows(page, scope)).some((row) => row.name.includes(name) && row.state === 'ready'));
+    await until('shipping Ready', async () => (await shippingRows(page, scope)).some((row) => row.file === name && row.state === 'ready'));
     const records = await shippingJournal(page);
     const ids = rowOperations(records);
     must(ids.length === 1, `original ID not saved: ${JSON.stringify(records)}`);
@@ -1642,7 +1645,7 @@ async function shippingJourney(scope, reload = false) {
       await sleep(1500); // Observe a settled app, including initial effects.
       const restored = await shippingJournal(page);
       const rows = await shippingRows(page, scope);
-      must(rowOperations(restored).join() === ids.join() && rows.some((row) => row.name.includes(name) && row.state === 'unknown'), `original ID/unknown row not restored: ${JSON.stringify({ restored, rows })}`);
+      must(rowOperations(restored).join() === ids.join() && rows.some((row) => row.file === name && row.state === 'unknown'), `original ID/unknown row not restored: ${JSON.stringify({ restored, rows })}`);
       const requests = state.records.slice(mark);
       must(uploadRequests(requests).length === 0 && sendRequests(requests).length === 0, `reload automatically queried/uploaded/sent: ${JSON.stringify(requests)}`);
       must(shippingDb('SELECT state FROM thread_file_operations_v1 WHERE operation_id=?', ids[0])[0]?.state === 'ready', 'reload changed daemon operation');
