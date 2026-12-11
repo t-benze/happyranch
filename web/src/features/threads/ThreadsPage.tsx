@@ -1580,6 +1580,7 @@ function DetailColumn({
   // obligation). Never inferred from per-message rows.
   const replyDelivery = thread.reply_delivery ?? [];
   const guests = thread.guests ?? [];
+  const railGuestLabels = guestLabelMap(guests);
   const manageGuests = remoteHost === null;
   const runGuestAction = async (guest: ThreadGuest, op: (scope: string) => Promise<void>) => {
     if (guestPendingId !== null) return;
@@ -1915,11 +1916,14 @@ function DetailColumn({
             <div>
               <h3 className={RAIL_LABEL}>{t('threads.page.rail.artifacts')}</h3>
               <ul>
-                {artifacts.map((a) => {
+                {artifacts.map((a, i) => {
                   const note = attachmentNote(a);
                   const meta = attachmentMeta(a);
                   const source = attachmentSources.get(a.thread_attachment_id ?? a.artifact_name);
                   const size = formatAttachmentSize(a.size_bytes, locale);
+                  // Sender/time line id: the button's aria-label replaces its
+                  // text, so the line is associated as its description.
+                  const sourceId = source ? `artifact-source-${thread.thread_id}-${i}` : undefined;
                   // THR-413 v2 list entry: the full name wraps, then
                   // type · size (· Shared with org) and the sender line, which
                   // tells duplicate names apart.
@@ -1941,13 +1945,13 @@ function DetailColumn({
                         )}
                       </span>
                       {source && (
-                        <span className="text-caption text-text-muted flex min-w-0 flex-wrap gap-x-1.5">
-                          {!isGuestSpeaker(source.speaker) && (
-                            <>
-                              <IdentityName canonicalId={source.speaker} founderNameOnly />
-                              <span aria-hidden="true">·</span>
-                            </>
+                        <span id={sourceId} className="text-caption text-text-muted flex min-w-0 flex-wrap gap-x-1.5">
+                          {isGuestSpeaker(source.speaker) ? (
+                            <span className="wrap-anywhere">{guestSpeakerLabel(source.speaker, railGuestLabels)}</span>
+                          ) : (
+                            <IdentityName canonicalId={source.speaker} founderNameOnly />
                           )}
+                          <span aria-hidden="true">·</span>
                           <span>{new Date(source.at).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
                         </span>
                       )}
@@ -1960,6 +1964,7 @@ function DetailColumn({
                         type="button"
                         aria-haspopup="dialog"
                         aria-label={meta.ariaLabel}
+                        aria-describedby={sourceId}
                         onClick={() => openViewer(a)}
                         className="text-body-sm hover:bg-surface-hover focus-visible:ring-ring flex w-full cursor-pointer flex-col gap-0.5 rounded-sm py-1.5 text-left focus-visible:ring-2 focus-visible:outline-none"
                       >

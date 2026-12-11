@@ -1011,15 +1011,19 @@ API, storage, limits, preview budgets and access rules are unchanged.
   disk refusals offer Remove only. Unknown outcomes offer Check status only.
 - **Entries.** Message chips middle-truncate and keep the suffix and
   extension; the Attachments list wraps the full name and adds type · size
-  (· Shared with org) and the sender line. Shared Artifacts draw a shared
-  glyph. Accessible names carry full name, type, size and scope.
+  (· Shared with org) and the sender line (agents by canonical identity,
+  guests by their seat label). Shared Artifacts draw a shared glyph.
+  Accessible names carry full name, type, size and scope; the sender line is
+  the list entry's accessible description.
 - **Viewer.** Two header rows at every width: middle-truncated title with
   Download and Close (44 px targets), then scope (private files: "Private to
   this thread", viewer only) · type · size · Details. Details holds full name,
   exact bytes, MIME type, access and the supported-format help.
 - **Shared Artifacts retention.** One compact row "Shared with org · Kept until
   …" with Retention details and Renew…/Restore…; the explanation and the
-  existing renew/restore forms open in a bounded panel. Never shown on private
+  existing renew/restore forms open in a bounded panel (the whole retention
+  section is capped at 45% of the viewer and the panel scrolls inside it, so
+  the reading region keeps its space). Never shown on private
   thread files. Renew/Restore availability is unchanged from THR-417: the
   row adds no Renew where none existed (`noExpiry`), and a pending-policy file
   without a deadline (`pendingNoExpiry`) keeps Renew; no hold state is

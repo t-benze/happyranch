@@ -277,11 +277,11 @@ export function SharedArtifactLifecycle({
     <section
       aria-label={t(K('region'))}
       data-lifecycle={awaitingRead && !query.isError ? 'reconciling' : query.data ? query.data.state : query.isError ? 'error' : query.isPending ? 'loading' : 'none'}
-      className="border-border-subtle shrink-0 border-b"
+      className="shared-retention border-border-subtle shrink-0 border-b"
     >
       {/* THR-413 v2 compact summary row (>= 40 px): scope + deadline +
           Retention details + Renew…/Restore… (when permitted). */}
-      <div className={`text-body-sm flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-5 py-1.5 ${urgent ? 'bg-attention-soft' : ''}`}>
+      <div className={`shared-retention-row text-body-sm flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-5 py-1.5 ${urgent ? 'bg-attention-soft' : ''}`}>
         <Icon aria-hidden="true" className={`size-4 shrink-0 ${ICON_CLASS[tone]}`} />
         <p className="text-text-primary min-w-0 flex-1" data-testid="retention-summary">
           <span className="font-semibold">{t(K('summary.shared'))}</span>
