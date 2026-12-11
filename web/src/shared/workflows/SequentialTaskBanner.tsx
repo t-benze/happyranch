@@ -60,11 +60,11 @@ export function ProjectionUnavailable({ value }: { value: SequentialProjectionUn
 }
 
 const STATE: Record<GenericSequentialRun['state'], [MessageKey, Tone]> = {
-  running: ['seqwf.v2.state.running', 'info'], held: ['seqwf.v2.state.held', 'attention'], finished: ['seqwf.v2.state.finished', 'neutral'],
+  running: ['taskRuns.running', 'info'], held: ['taskRuns.held', 'attention'], finished: ['taskRuns.finished', 'neutral'],
 };
 const PROGRESS: Record<NonNullable<GenericSequentialRun['progress']>, MessageKey> = {
-  queued: 'seqwf.v2.progress.queued', executing: 'seqwf.v2.progress.executing',
-  result_pending_settlement: 'seqwf.v2.progress.resultPendingSettlement', cancelling: 'seqwf.v2.progress.cancelling',
+  queued: 'taskRuns.queued', executing: 'taskRuns.executing',
+  result_pending_settlement: 'taskRuns.finishing', cancelling: 'taskRuns.cancelling',
 };
 const TERMINAL: Record<NonNullable<GenericSequentialRun['terminal_outcome']>, [MessageKey, Tone]> = {
   completed: ['seqwf.v2.outcome.completed', 'positive'], failed: ['seqwf.v2.outcome.failed', 'danger'], cancelled: ['seqwf.v2.outcome.cancelled', 'neutral'],
@@ -72,13 +72,13 @@ const TERMINAL: Record<NonNullable<GenericSequentialRun['terminal_outcome']>, [M
 /** Recorded state, separate progress, and terminal outcome only when Finished. Unknown tokens stay verbatim. */
 export function GenericRunState({ run }: { run: GenericSequentialRun }): JSX.Element {
   const { t } = useTranslation();
-  const state = Object.prototype.hasOwnProperty.call(STATE, run.state) ? STATE[run.state] : null;
+  const state: [MessageKey, Tone] | null = run.terminal_outcome === 'cancelled' ? ['taskRuns.cancelled', 'neutral'] : run.progress === 'cancelling' ? ['taskRuns.cancelling', 'info'] : Object.prototype.hasOwnProperty.call(STATE, run.state) ? STATE[run.state] : null;
   const progress = run.progress && Object.prototype.hasOwnProperty.call(PROGRESS, run.progress) ? PROGRESS[run.progress] : null;
   const terminal = run.state === 'finished' && run.terminal_outcome && Object.prototype.hasOwnProperty.call(TERMINAL, run.terminal_outcome) ? TERMINAL[run.terminal_outcome] : null;
   return <span className="inline-flex flex-wrap items-center gap-1">
     <Pill tone={state?.[1] ?? 'neutral'}>{state ? t(state[0]) : run.state}</Pill>
-    {run.progress && <Pill tone="neutral">{t('seqwf.v2.progress', { progress: progress ? t(progress) : run.progress })}</Pill>}
-    {run.state === 'finished' && run.terminal_outcome && <Pill tone={terminal?.[1] ?? 'neutral'}>{terminal ? t(terminal[0]) : run.terminal_outcome}</Pill>}
+    {run.progress && run.progress !== 'cancelling' && <Pill tone="neutral">{t('seqwf.v2.progress', { progress: progress ? t(progress) : run.progress })}</Pill>}
+    {run.state === 'finished' && run.terminal_outcome && run.terminal_outcome !== 'cancelled' && <Pill tone={terminal?.[1] ?? 'neutral'}>{terminal ? t(terminal[0]) : run.terminal_outcome}</Pill>}
   </span>;
 }
 

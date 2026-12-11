@@ -26,6 +26,14 @@ def _summarize(schema: dict) -> dict:
                 "params": params,
                 "responses": responses,
             }
+            if path == '/api/v1/orgs/{slug}/tasks/{task_id}' and method.upper() == 'GET':
+                components = schema['components']['schemas']
+                response = op['responses']['200']['content']['application/json']['schema']
+                model = components[response['$ref'].rsplit('/', 1)[1]]
+                projection = model['properties']['workflow_presentation']
+                reference = next(branch['$ref'] for branch in projection['anyOf'] if '$ref' in branch)
+                presentation = components[reference.rsplit('/', 1)[1]]
+                path_summary['GET']['workflow_presentation_fields'] = sorted(presentation['properties'])
             if path == '/api/v1/health' and method.upper() == 'GET':
                 # Pin the new read-only update contract as well as route shape.
                 components = schema['components']['schemas']

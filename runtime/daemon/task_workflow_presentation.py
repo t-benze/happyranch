@@ -52,10 +52,12 @@ def task_workflow_presentation(db: Any, task_id: str, org_slug: str) -> TaskWork
         pending.extend(db.get_children(current))
     task = db.get_task(task_id)
     parent = task.parent_task_id
-    if task_id in steps:
+    is_step, is_carrier = task_id in steps, task_id in carriers
+    if is_step:
         if parent is None or selected_owner(db._conn, parent, org_slug, targeted=True)[0] != 'seq_carrier':
             raise ValueError('task_presentation_parent_unavailable')
+        carriers.append(parent)
         parent = db.get_task(parent).parent_task_id
     return TaskWorkflowPresentation(task_ids=sorted(seen), carrier_task_ids=sorted(carriers),
         step_task_ids=sorted(steps), parent_task_id=parent,
-        is_step=task_id in steps, is_carrier=task_id in carriers)
+        is_step=is_step, is_carrier=is_carrier)

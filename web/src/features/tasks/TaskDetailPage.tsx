@@ -373,7 +373,7 @@ function ChainNodeItem({
         <p className="text-text-muted text-xs font-medium tracking-wider uppercase">
           {t(CHAIN_ROLE_KEY[node.role])}
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2 break-all">
           {node.state === 'current' ? (
             <IdBadge kind="task" id={node.id} />
           ) : (
@@ -922,7 +922,7 @@ export function TaskDetailPage(): JSX.Element {
     ? projectedEscalation.secondary
     : null;
   const rawRecall = !recall.isError ? selectedRecall(recall.data, taskId) : null;
-  const validRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, !workflowData) : null;
+  const validRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, workflowQuery.isError || isProjectionUnavailable(workflowQuery.data)) : null;
   const recallNode = validRecall && isAuthorityV2Refusal
     ? {
         ...validRecall,
@@ -1042,8 +1042,9 @@ export function TaskDetailPage(): JSX.Element {
             <div className="min-w-0 flex-1">
           {/* Header — identity card */}
           <header className="border-border-default border-b pb-4">
+            {presentation.is_step && stepRunId && <WorkflowStepContext runId={stepRunId} taskId={taskId} base={`/orgs/${slug}`} />}
             <h1 className="flex flex-wrap items-center gap-2">
-              <span className="font-display text-h1 text-text-primary font-medium">
+              <span className="font-display text-h1 text-text-primary min-w-0 max-w-full font-medium break-all">
                 {taskId}
               </span>
               {task.data && (
@@ -1110,7 +1111,6 @@ export function TaskDetailPage(): JSX.Element {
                 )}
               </div>
             )}
-            {presentation.is_step && stepRunId && <WorkflowStepContext runId={stepRunId} taskId={taskId} base={`/orgs/${slug}`} />}
             {presentation.is_step && !stepRunId && !workflowData && (workflowQuery.isError || isProjectionUnavailable(workflowQuery.data) ? <WorkflowUnavailable retry={() => workflowQuery.refetch()} /> : <WorkflowSkeleton />)}
             {failureNote && (
               <div
@@ -1174,7 +1174,7 @@ export function TaskDetailPage(): JSX.Element {
             {validRecall ? (validRecall.children.length > 0 || sourceRuns.length === 0 && workflowData ? <ExecutionSubtasks recall={validRecall} /> : null)
               : <RecallFallback recall={recall} loadingKey="tasks.detail.subtasks.loading" className="mt-6" />}
 
-            {workflowData ? <TaskWorkflowRuns entries={sourceRuns} base={`/orgs/${slug}`} paused={!!task.data?.pause?.effective_hold} />
+            {workflowData ? <TaskWorkflowRuns entries={sourceRuns} base={`/orgs/${slug}`} paused={!!task.data?.pause?.effective_hold} fallbackSteps={rawRecall && presentation ? presentTaskTree(rawRecall, presentation, true).children : []} />
               : workflowQuery.isError || isProjectionUnavailable(workflowQuery.data)
                 ? <WorkflowUnavailable retry={() => workflowQuery.refetch()} /> : <WorkflowSkeleton />}
 
@@ -1193,7 +1193,7 @@ export function TaskDetailPage(): JSX.Element {
               <h3 className="text-text-secondary mb-2 text-xs font-semibold tracking-wider uppercase">
                 {t('tasks.detail.activity.heading')}
               </h3>
-              <TaskEventsLog key={taskId} taskId={taskId} />
+              <TaskEventsLog key={taskId} taskId={taskId} hiddenTaskIds={presentation.carrier_task_ids} />
             </section>
 
             {jobsQuery.data && jobsQuery.data.jobs.length > 0 && (

@@ -9,6 +9,20 @@
 import type { Catalog } from '../catalog';
 
 export const en = {
+  "taskRuns.inProgress": "In progress",
+  "taskRuns.superseded": "Superseded",
+  "taskRuns.escalated": "Needs decision",
+  "taskRuns.blocked": "Blocked",
+  "taskRuns.statusLoading": "Loading task status…",
+  "taskRuns.statusUnavailable": "Task status unavailable",
+  "taskRuns.roleDeveloper": "Developer",
+  "taskRuns.roleReview": "Review",
+  "taskRuns.roleQA": "QA",
+  "taskRuns.roleFinal": "Final",
+  "taskRuns.roleDraft": "Draft",
+  "taskRuns.codingName": "Coding v{version}",
+  "taskRuns.draftName": "Draft → Review",
+  "taskRuns.stepTask": "Step task",
   "taskRuns.recordedDetails": "Recorded visit details and evidence",
   "taskRuns.heading": "Workflow runs",
   "taskRuns.steps": "Workflow steps",

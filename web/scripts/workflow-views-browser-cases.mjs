@@ -15,6 +15,31 @@ export async function runWorkflowViewCases(h, { org, fixture: f, selected }) {
       const route = surface === 'runs' ? 'workflows/runs' : `tasks/${f.seed.paging.task.id}`;
       let page = await openPage(`${base}/orgs/${org}/${route}`, { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
       check('first page mounted', await waitTrue(page, `Boolean(${runLink(firstId)})`, 'first page'), true);
+      if (surface === 'task') {
+        check('all task pages grouped together', await waitTrue(page, `Boolean(${runLink(lastId)}) && document.querySelectorAll('main h3 button[aria-expanded]').length === 33`, 'all grouped pages'), true);
+        check('task cursor GET carries original cursor', ledger.slice(from).some(r => r.path.endsWith('/sequential-workflows') && r.search.includes('cursor=')), true);
+        const toggle = "document.querySelector('main h3 button[aria-expanded]')";
+        const geometry = await evaluate(page, `(() => { const el=${toggle}; el.scrollIntoView({block:'center'}); el.focus(); const r=el.getBoundingClientRect(); return {bounds:r.left>=0&&r.right<=innerWidth+1,focus:document.activeElement===el,overflow:document.documentElement.scrollWidth>innerWidth+1}; })()`);
+        check('group collapse reachable/focused/no overflow', geometry, {bounds:true,focus:true,overflow:false});
+        await capture(page, `views-task-all-${locale}-${width}`, {locale,width,state:'all pages grouped',surface});
+        await closePage(page); f.reset(); f.setRead('denied-last');
+        page = await openPage(`${base}/orgs/${org}/${route}`, {width,height:width===390?844:900,init:seedLocale(locale)});
+        check('later page access denial discards every group', await waitTrue(page, `document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailable'))}) && !${runLink(firstId)} && !${runLink(lastId)}`, 'grouped later denial'), true);
+        await capture(page, `views-task-denied-${locale}-${width}`, {locale,width,state:'later page denied',surface});
+        f.setRead('ok'); await clickSrc(page, button(tr(locale,'taskRuns.retry')));
+        check('read Retry restarts all pages', await waitTrue(page, `Boolean(${runLink(firstId)}) && Boolean(${runLink(lastId)})`, 'grouped retry'), true);
+        await closePage(page); f.reset(); f.setRead('hold-last');
+        page = await openPage(`${base}/orgs/${org}/${route}`, {width,height:width===390?844:900,init:seedLocale(locale)});
+        await waitTrue(page, `document.body.textContent.includes(${quote(tr(locale,'taskRuns.loading'))})`, 'grouped loading');
+        f.setRead('denied');
+        await evaluate(page, "history.pushState({}, '', '/orgs/workflow-other/tasks/" + f.seed.paging.task.id + "'); window.dispatchEvent(new PopStateEvent('popstate'));");
+        await waitTrue(page, `document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailable'))})`, 'other org task denied');
+        f.releaseReads();
+        check('late prior-org task pages stay hidden', await waitTrue(page, `!${runLink(firstId)} && !${runLink(lastId)} && document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailable'))})`, 'task late fence'), true);
+        await capture(page, `views-task-late-${locale}-${width}`, {locale,width,surface,state:'late response'});
+        await closePage(page); endCase(); continue;
+      }
+
       const next = button(tr(locale, 'seqwf.page.next'));
       const refresh = button(tr(locale, 'seqwf.page.refresh'));
       if (!await waitTrue(page, `Boolean(${next})`, 'D34 next navigation')) throw new Error('D34 next navigation missing');

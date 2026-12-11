@@ -7020,3 +7020,28 @@ offline operator entry point on a temp runtime. It observes default dry-run,
 explicit apply, rollback for bootstrap/repository/directory setup failure,
 real Claude settings from staged active allow-rules, idempotent rerun, and native
 daemon-home/org-lock refusal. All credentials and definitions are synthetic.
+
+
+## Task-detail workflow grouping (THR-336 PR A)
+
+The existing `--s7a=task_scoped_data` private ASGI/SQLite case also checks the
+additive task GET classification, source/step/carrier mapping, unchanged native
+parent/status/recall, null classification refusal, bearer refusal and no writes.
+Run it with Python 3.14 through `scripts/test-workflow-schema-load.sh`.
+The OpenAPI summary additionally pins `workflow_presentation`'s six fields.
+
+The existing ordinary-bundle CDP runner supports `--slice workflow-setup`
+`--workflow-case W09-en-390-light` (grouping, all attempts, held/breadcrumb,
+legacy ABI/long ID, loading/denied/unavailable plain fallback, focus and no writes)
+and `W10-en-390-light` (queued/executing/finishing, cancelling/cancelled,
+completed/failed, loop-back, initiator finished and Task Pause). Substitute
+`zh-CN`, `1440` and `dark` independently. Use the existing first_save exported
+`--workflow-fixture`, `--dist`, `--out`, and exact `--head` arguments. Chrome
+profiles remain under task TMPDIR; on long Linux TMPDIR paths, `--chrome-temp`
+may name a fresh private short socket-only directory under `/tmp`.
+The browser fixture's run states are controlled response stimuli, not native
+admissions or a private-daemon QA verdict. W08 retains run-list paging and now
+checks task detail collecting all 33 runs, later-page refusal, Retry restart and
+late prior-org response rejection. Its paging export still needs combining with
+the first_save export as documented above. No CI trigger/check or retired suite
+is added. Full private-daemon state/theme/locale/device acceptance remains QA.

@@ -8,6 +8,20 @@
 import type { MessageKey, MessageValue } from '../catalog';
 
 export const zhCN: Record<MessageKey, MessageValue> = {
+  "taskRuns.inProgress": "进行中",
+  "taskRuns.superseded": "已被取代",
+  "taskRuns.escalated": "需要决策",
+  "taskRuns.blocked": "已阻塞",
+  "taskRuns.statusLoading": "正在加载任务状态…",
+  "taskRuns.statusUnavailable": "任务状态不可用",
+  "taskRuns.roleDeveloper": "开发",
+  "taskRuns.roleReview": "审查",
+  "taskRuns.roleQA": "质量检查",
+  "taskRuns.roleFinal": "最终处理",
+  "taskRuns.roleDraft": "起草",
+  "taskRuns.codingName": "编码 v{version}",
+  "taskRuns.draftName": "起草 → 审核",
+  "taskRuns.stepTask": "步骤任务",
   "taskRuns.recordedDetails": "已记录的访问详情与证据",
   "taskRuns.heading": "工作流运行",
   "taskRuns.steps": "工作流步骤",

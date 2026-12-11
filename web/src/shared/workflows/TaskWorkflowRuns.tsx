@@ -5,21 +5,30 @@ import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import { useTask } from '@/hooks/tasks';
 import { useSequentialRunV2, useSequentialDefinition } from '@/hooks/workflows';
+import type { TaskRecallNode } from '@/lib/api/types';
 import type { SequentialRunLinkV2, GenericHoldCause } from '@/lib/api/workflowSequential';
 import { taskRunView } from '@/lib/taskRunPresentation';
 import { IdentityName } from '@/shared/identities/IdentityName';
 import { HOLD_CAUSE, isProjectionUnavailable, Pill } from './SequentialTaskBanner';
-import { WorkflowRunSteps } from './WorkflowRunSteps';
+import { WorkflowRunSteps, useWorkflowRoleLabel } from './WorkflowRunSteps';
 
+function useWorkflowName() {
+  const { t } = useTranslation();
+  return (pin: { identity: string; version: number }) => pin.identity === 'release/happyranch/coding'
+    ? t('taskRuns.codingName', { version: pin.version }) : pin.identity === 'release/happyranch/draft-review'
+      ? t('taskRuns.draftName') : t('seqwf.versionLink', pin);
+}
 export function useTaskRunView(runId: string) {
   const query = useSequentialRunV2(runId);
   const accepted = !query.isError && query.data && !isProjectionUnavailable(query.data) ? query.data : null;
   const detail = accepted?.format === 'workflow-sequential-history-view@2' ? accepted.detail : accepted;
   const definition = useSequentialDefinition(detail?.format === 'workflow-sequential-run-view@1' ? detail.run.definition_id : '');
-  const unavailable = query.isError || isProjectionUnavailable(query.data) ||
+  const readUnavailable = query.isError || isProjectionUnavailable(query.data) ||
     detail?.format === 'workflow-sequential-run-view@1' && definition.isError;
-  const loading = !unavailable && (!detail || detail.format === 'workflow-sequential-run-view@1' && !definition.data);
-  const view = !unavailable && !loading && detail ? taskRunView(detail, definition.data?.definition_json) : null;
+  const loading = !readUnavailable && (!detail || detail.format === 'workflow-sequential-run-view@1' && !definition.data);
+  const parsed = !readUnavailable && !loading && detail ? taskRunView(detail, definition.data?.definition_json) : null;
+  const unavailable = readUnavailable || !!parsed && !parsed.definition;
+  const view = unavailable ? null : parsed;
   const retry = () => { void query.refetch(); if (detail?.format === 'workflow-sequential-run-view@1') void definition.refetch(); };
   return { query, detail: view ? detail : null, view, unavailable, loading, definition, retry };
 }
@@ -57,35 +66,42 @@ export function TaskRunStatus({ run }: { run: NonNullable<ReturnType<typeof useT
 }
 export function HeldRunPanel({ view }: { view: NonNullable<ReturnType<typeof useTaskRunView>['view']> }): JSX.Element {
   const { t, render } = useTranslation();
+  const roleLabel = useWorkflowRoleLabel();
   const initiator = useTask(view.sourceId ?? '');
   const agent = view.sourceAgent ?? initiator.data?.assigned_agent;
   const stopped = view.steps.find(s => s.held);
   const causeKey = view.heldCause && HOLD_CAUSE[view.heldCause as GenericHoldCause];
   return <div className="bg-attention-soft border-border-default space-y-2 border-t px-4 py-3 text-sm wrap-anywhere">
     {view.heldCause && <p className="font-medium">{causeKey ? t(causeKey) : view.heldCause}</p>}
-    {stopped && <p>{t('taskRuns.stopped', { role: stopped.role })}{stopped.agent && <> · <IdentityName canonicalId={stopped.agent} /></>}</p>}
+    {stopped && <p>{t('taskRuns.stopped', { role: roleLabel(stopped.role) })}{stopped.agent && <> · <IdentityName canonicalId={stopped.agent} /></>}</p>}
     {agent && <p>{render('taskRuns.waiting', { agent: <IdentityName canonicalId={agent} /> })}</p>}
     <p className="text-text-secondary">{t('taskRuns.recovery')}</p>
   </div>;
 }
-export function TaskWorkflowRuns({ entries, base, paused }: { entries: SequentialRunLinkV2[]; base: string; paused: boolean }): JSX.Element | null {
+export function TaskWorkflowRuns({ entries, base, paused, fallbackSteps }: { entries: SequentialRunLinkV2[]; base: string; paused: boolean; fallbackSteps: TaskRecallNode[] }): JSX.Element | null {
   const { t } = useTranslation();
   if (!entries.length) return null;
   return <section className="mt-6 min-w-0" aria-label={t('taskRuns.heading')}>
     <h2 className="text-text-secondary mb-3 text-xs font-semibold tracking-wider uppercase">{t('taskRuns.heading')}</h2>
     {paused && <p className="bg-info-soft mb-3 rounded-md p-3 text-sm">{t('taskRuns.paused')}</p>}
-    <div className="space-y-4">{entries.map(entry => <RunGroup key={entry.abi === '@1' ? entry.run.id : entry.id} entry={entry} base={base} count={entries.length} />)}</div>
+    <div className="space-y-4">{entries.map(entry => <RunGroup key={entry.abi === '@1' ? entry.run.id : entry.id} entry={entry} base={base} count={entries.length} fallbackSteps={fallbackSteps} />)}</div>
   </section>;
 }
-function RunGroup({ entry, base, count }: { entry: SequentialRunLinkV2; base: string; count: number }): JSX.Element {
+function RunGroup({ entry, base, count, fallbackSteps }: { entry: SequentialRunLinkV2; base: string; count: number; fallbackSteps: TaskRecallNode[] }): JSX.Element {
   const { t } = useTranslation();
+  const workflowName = useWorkflowName();
   const summary = entry.abi === '@1' ? entry.run : entry;
   const loaded = useTaskRunView(summary.id);
   const terminal = summary.state === 'finished' || ['completed', 'failed', 'cancelled'].includes(summary.state);
-  const [expanded, setExpanded] = useState<boolean | null>(null);
-  const open = expanded ?? (!terminal || count < 3);
+  const [open, setExpanded] = useState(() => !terminal || count < 3);
   const id = useId();
-  if (loaded.unavailable) return <WorkflowUnavailable retry={loaded.retry} />;
+  if (loaded.unavailable) {
+    const ids = new Set(summary.tasks.filter(link => link.relationship === 'visit').map(link => link.task_id));
+    const plain: TaskRecallNode[] = [];
+    const pending = [...fallbackSteps];
+    while (pending.length) { const node = pending.shift()!; if (ids.has(node.task_id)) plain.push(node); pending.push(...node.children); }
+    return <div><WorkflowUnavailable retry={loaded.retry} /><WorkflowRunSteps base={base} steps={plain.map(node => ({ key: node.task_id, nodeId: '', role: t('taskRuns.stepTask'), attempt: 0, taskId: node.task_id, agent: node.assigned_agent ?? null, state: node.status, outcome: null, current: false, held: false }))} /></div>;
+  }
   if (!loaded.detail || !loaded.view) return <WorkflowSkeleton />;
   const { run } = loaded.detail;
   const view = loaded.view;
@@ -96,38 +112,44 @@ function RunGroup({ entry, base, count }: { entry: SequentialRunLinkV2; base: st
           className="text-text-primary flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default">
           {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
           <span className="shrink-0 font-mono font-semibold">{run.display_id}</span><span aria-hidden="true">·</span>
-          <span className="min-w-0 break-words font-medium">{view.definition?.identity ?? run.definition.identity}</span>
+          <span className="min-w-0 break-words font-medium">{workflowName(run.definition)}</span>
           <TaskRunStatus run={run} />
           {view.position && <span className="text-text-secondary text-xs">{t('taskRuns.step', { position: view.position, total: view.definition!.nodes.length })}</span>}
         </button>
       </h3>
       <Link className="text-accent-text inline-flex min-h-11 min-w-11 items-center text-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{t('taskRuns.view')}</Link>
     </div>
-    <p aria-live="polite" className="sr-only">{t('taskRuns.updated', { run: run.display_id, state: run.state })}</p>
+    <p aria-live="polite" className="sr-only">{run.display_id} <TaskRunStatus run={run} /></p>
     {loaded.query.refreshFailed && <WorkflowUnavailable retry={() => loaded.query.refetch()} />}
+    {('terminal_outcome' in run ? run.terminal_outcome === 'failed' : run.state === 'failed') && view.failureCause && <p className="text-status-abandoned border-border-default border-t px-4 py-3 text-sm wrap-anywhere">{view.failureCause}</p>}
     <div id={`${id}-steps`} hidden={!open}>
-      {run.state === 'held' && <HeldRunPanel view={view} />}
-      <WorkflowRunSteps steps={view.steps} base={base} />
+      {open && <>
+        {run.state === 'held' && <HeldRunPanel view={view} />}
+        <WorkflowRunSteps steps={view.steps} base={base} />
+      </>}
     </div>
   </section>;
 }
 export function WorkflowStepContext({ runId, taskId, base }: { runId: string; taskId: string; base: string }): JSX.Element {
   const { t, render } = useTranslation();
+  const workflowName = useWorkflowName();
+  const roleLabel = useWorkflowRoleLabel();
   const loaded = useTaskRunView(runId);
+  const sourceTask = useTask(loaded.view?.sourceId ?? '');
   if (loaded.unavailable) return <WorkflowUnavailable retry={loaded.retry} />;
   if (!loaded.view || !loaded.detail) return <WorkflowSkeleton />;
   const view = loaded.view;
   const step = view.steps.find(s => s.taskId === taskId);
   const run = loaded.detail.run;
   if (!view.sourceId || !step) return <WorkflowUnavailable retry={() => loaded.query.refetch()} />;
-  const source = <Link className="text-id-task inline-flex min-h-11 min-w-0 items-center font-mono break-all hover:underline" to={`${base}/tasks/${encodeURIComponent(view.sourceId)}`}>{view.sourceId}</Link>;
+  const source = <Link className="text-id-task inline-flex min-h-11 min-w-0 items-center font-mono break-all hover:underline" to={`${base}/tasks/${encodeURIComponent(view.sourceId)}`}>{view.sourceId}<span className="ml-2 hidden max-w-64 truncate font-sans sm:inline" title={sourceTask.data?.brief}>{sourceTask.data?.brief.split('\n')[0]}</span></Link>;
   const runLink = <Link className="text-accent-text inline-flex min-h-11 shrink-0 items-center font-mono hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{run.display_id}</Link>;
   return <div className="mt-3 min-w-0 text-sm">
     <nav aria-label={t('taskRuns.breadcrumb')} className="flex min-w-0 flex-wrap items-center gap-x-2">
       {source}<span aria-hidden="true">›</span>{runLink}<span aria-hidden="true">›</span>
-      <Link to={`${base}/tasks/${encodeURIComponent(taskId)}`} aria-current="page" className="inline-flex min-h-11 items-center break-words hover:underline">{step.role}{step.attempt > 1 && <> ({t('taskRuns.attempt', { count: step.attempt })})</>}</Link>
+      <Link to={`${base}/tasks/${encodeURIComponent(taskId)}`} aria-current="page" className="inline-flex min-h-11 items-center break-words hover:underline">{roleLabel(step.role)}{<> ({t('taskRuns.attempt', { count: step.attempt })})</>}</Link>
     </nav>
-    <p className="text-text-secondary flex flex-wrap items-center gap-x-1">{render('taskRuns.partOf', { run: runLink, workflow: run.definition.identity, task: source })}</p>
+    <p className="text-text-secondary flex flex-wrap items-center gap-x-1">{render('taskRuns.partOf', { run: runLink, workflow: workflowName(run.definition), task: source })}</p>
     <div className="mt-1"><TaskRunStatus run={run} /></div>
   </div>;
 }

@@ -3857,6 +3857,14 @@
         "responses": [
           "200",
           "422"
+        ],
+        "workflow_presentation_fields": [
+          "carrier_task_ids",
+          "is_carrier",
+          "is_step",
+          "parent_task_id",
+          "step_task_ids",
+          "task_ids"
         ]
       }
     },

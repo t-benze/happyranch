@@ -488,7 +488,8 @@ function startServer(root) {
           // The row is captured before any body read; handlers attach to THIS row.
           const row = { method: request.method, path: p, search: url.search, t: Date.now() };
           LEDGER.push(row);
-          if (p.endsWith('/events') || p.includes('/stream') || p.endsWith('/tail')) {
+          if ((p.endsWith('/events') || p.includes('/stream') || p.endsWith('/tail'))
+              && !(selectedSlice === 'workflow-setup' && wfFixture.grouping.active && /\/tasks\/[^/]+\/events$/.test(p))) {
             response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
             HUNG.push(response);
             return;

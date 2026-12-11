@@ -14,8 +14,9 @@ The existing authenticated task GET adds nullable `workflow_presentation` with
 `task_ids`, `carrier_task_ids`, `step_task_ids`, `parent_task_id`, `is_step` and
 `is_carrier`. It is a read-only native classification of this task/subtree under
 the existing coherent read budget (maximum 10,000 nodes), independent of workflow
-projection reads; missing/invalid ownership or exhausted classification produces
-null, never an ordinary-task assumption. `parent_task_id` names the initiator for
+projection reads; missing/invalid ownership or the node bound produces null, never an
+ordinary-task assumption. Existing task-GET read-budget refusals retain their
+503 response. `parent_task_id` names the initiator for
 a workflow step. Native task fields, children and recall JSON remain unchanged.
 The web waits for classification, then filters only that known subtree snapshot;
 an unclassified/new row is withheld until a fresh classification read. Workflow
