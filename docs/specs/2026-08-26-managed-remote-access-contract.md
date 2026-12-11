@@ -1608,6 +1608,11 @@ local deletion; uncertainty stays visible. A later sign-in is a new installation
 Before presenting a one-use refresh, key-only custody must be confirmed. A failed
 pre-issuance custody write sends no refresh; a definite nonconsumption 503 may
 restore the predecessor. This prevents replay even after response/save loss.
+The expired-access sign-out rotation uses the same confirmed key-only gate.
+If the provider disappears after issuance and final deletion cannot be
+confirmed, reopening retains the installation key without an issued predecessor.
+Failed prerequisite confirmation sends no refresh; sign-out still attempts
+final tuple/key deletion and reports uncertainty.
 
 Close also seals admission/publication, then drains an issued refresh before
 advancing the epoch: successor custody or predecessor invalidation must settle

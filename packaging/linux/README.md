@@ -41,8 +41,11 @@ Session-list success has a separate bounded 16 KiB JSON budget for ten nine-fiel
 rows and 128-byte labels with Go encoder expansion; other responses and keyring
 records retain their strict 8 KiB cap and duplicate/depth checks.
 
-Sign-out attempts server logout with current access, then deletes account tuple
-**and installation key**, even on server failure. The next sign-in is a new
+Sign-out attempts server logout with current access. If access is expired, its
+single refresh must first confirm the same key-only custody; failed confirmation
+sends no refresh. Provider loss after issuance therefore cannot leave an issued
+predecessor for startup restore, even when final deletion fails. Sign-out deletes
+account tuple **and installation key**, even on server failure. The next sign-in is a new
 installation (the accepted P23 policy for parent coordination with Mac P22).
 Deletion is confirmed through a fresh Secret Service read. An inaccessible item
 or missing server confirmation is reported explicitly. Home custody, local

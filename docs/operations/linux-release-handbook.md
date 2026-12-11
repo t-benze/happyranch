@@ -2610,6 +2610,13 @@ GTK controls and observes main-loop, Cancel and close responsiveness.
 Sign-out seals new admission, drains an issued rotation, selects its winning
 access, then bumps the lifecycle generation and fences exchange saves. Logout
 uses POST `{}` with current access (one refresh only if access is expired).
+That sign-out-owned refresh first confirms key-only custody, just like ordinary
+recheck/restore/retry rotation. Unconfirmed custody sends no refresh or logout;
+final deletion still runs. If the provider disappears after issuance and logout
+and deletion fail, reopening sees the retained installation key without a
+replayable predecessor. C11 covers successful, empty and malformed rotation
+output followed by provider loss/deletion uncertainty/reopen, and refused
+pre-issuance custody.
 Finally, account tuple **and installation key** are deleted regardless of server
 outcome; fresh collection discovery must confirm absence. Unconfirmed server or
 local deletion is visible. The next sign-in is a new installation. This is the

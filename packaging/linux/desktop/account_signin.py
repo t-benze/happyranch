@@ -587,13 +587,19 @@ class Account:
             if value is not None:
                 # Only expired access needs a refresh. No refresh replay/retry.
                 if timestamp(value["access_expires_at"]) <= time.time():
+                    with self.lock:
+                        # Logout owns this rotation while admission is sealed.
+                        # Confirm key-only custody before issuing its predecessor,
+                        # even if the provider fails before final deletion.
+                        self.store.save(_store.SecretRecord(self.record, session=None))
+                        self.saved = False
                     status, reply = self._request("/auth/native/refresh", {"refresh_token": value["refresh_token"]})
                     if status != 200:
                         raise AccountError("protocol")
                     value = session_json(reply, value)
                 status, _reply = self._request("/auth/native/logout", {}, value["access_token"])
                 confirmed = status == 204
-        except AccountError:
+        except (AccountError, _store.StoreError):
             confirmed = False
         finally:
             with self.lock:

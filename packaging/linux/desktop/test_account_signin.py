@@ -723,6 +723,64 @@ class AccountTests(unittest.TestCase):
         self.assertTrue(self.account.store.load() is None)
         self.assertEqual(self.account.snapshot()["notice"], "")
 
+        for response in (successor, b"", b"{"):
+            with self.subTest(rotation="success" if isinstance(response, dict) else response):
+                self.sign_in()
+                key = self.account.record["private_key"]
+                before = self.count("refresh")
+                custody_at_issue = []
+                def provider_lost(_body: dict) -> tuple:
+                    custody_at_issue.append(self.account.store.load())
+                    self.fake.mode = "unavailable"  # after issuance, before logout/deletion
+                    return 200, response
+                self.responses["/auth/native/refresh"] = provider_lost
+                self.responses["/auth/native/logout"] = (503, {"error": "authorization_unavailable"})
+                with patch.object(protocol.time, "time", return_value=decision):
+                    self.account.sign_out()
+                self.assertEqual(self.count("refresh") - before, 1)
+                self.assertTrue(self.account.snapshot()["removal_uncertain"])
+                self.assertEqual(self.account.snapshot()["notice"], "local_sign_out")
+                self.assertEqual(self.account.snapshot()["state"], "signed_out")
+                self.assertFalse(self.account.snapshot()["saved"])
+                if isinstance(response, dict):
+                    request = [r for r in self.requests if r[1].endswith("logout")][-1]
+                    self.assertTrue(request[2]["Authorization"] == "Bearer " + successor["access_token"])
+                self.fake.mode = "ok"
+                self.account.close()
+                self.account = protocol.Account(environment="development", origin=self.origin)
+                self.responses["/auth/native/sessions"] = (401, {"error": "credential_unavailable"})
+                self.responses["/auth/native/refresh"] = (401, {"error": "credential_unavailable"})
+                self.account.restore()
+                self.assertEqual(self.count("refresh") - before, 1,
+                                 "restart replayed an issued refresh during expired-access sign-out")
+                self.assertTrue(custody_at_issue[0]["session"] is None,
+                                "sign-out issued refresh before confirming key-only custody")
+                retained = self.account.store.load()
+                self.assertTrue(retained["private_key"] == key, "ambiguous deletion lost installation identity")
+                self.assertTrue(retained["session"] is None, "issued predecessor remained restorable")
+                self.assertEqual(self.account.snapshot()["state"], "signed_out")
+                self.responses.clear()
+
+        for mode in ("denied", "locked", "unavailable", "bad-readback"):
+            with self.subTest(prerequisite=mode):
+                self.sign_in()
+                before = self.count("refresh"), self.count("logout")
+                self.fake.mode = mode
+                try:
+                    with patch.object(protocol.time, "time", return_value=decision):
+                        self.account.sign_out()
+                finally:
+                    self.fake.mode = "ok"
+                self.assertEqual((self.count("refresh"), self.count("logout")), before,
+                                 "unconfirmed sign-out custody issued a rotation")
+                self.assertEqual(self.account.snapshot()["state"], "signed_out")
+                self.assertEqual(self.account.snapshot()["notice"], "local_sign_out")
+                self.assertFalse(self.account.snapshot()["saved"])
+                if mode in ("locked", "unavailable"):
+                    self.assertTrue(self.account.snapshot()["removal_uncertain"])
+                else:
+                    self.assertTrue(self.account.store.load() is None, "final sign-out deletion was skipped")
+
     def test_c13_redacted_errors_reprs_and_transport_failures(self) -> None:
         self.sign_in()
         value = deepcopy(self.account.record)

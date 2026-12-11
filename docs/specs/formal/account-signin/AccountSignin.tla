@@ -48,10 +48,31 @@ Cancel == /\ epoch < 2 /\ exchange >= 0 /\ epoch' = epoch + 1
 RequestSignout == /\ ~closing /\ ~closed /\ ~leaving /\ ~signedOut /\ leaving' = TRUE
                   /\ UNCHANGED <<epoch, key, stored, token, spent, refresh, exchange, signedOut, usable, closing, closed>>
 
-FinishSignout == /\ leaving /\ refresh = "idle" /\ epoch < 3
+IssueSignoutRefresh == /\ leaving /\ refresh = "idle" /\ token > 0 /\ token < 3 /\ token \notin spent
+                       /\ refresh' = "logout-issued" /\ stored' = 0 /\ usable' = FALSE
+                       /\ UNCHANGED <<epoch, key, token, spent, exchange, leaving, signedOut, closing, closed>>
+
+SignoutSuccessor == /\ refresh = "logout-issued"
+                    /\ refresh' = "logout-done" /\ spent' = spent \cup {token} /\ token' = token + 1
+                    /\ UNCHANGED <<epoch, key, stored, exchange, leaving, signedOut, usable, closing, closed>>
+
+SignoutAmbiguous == /\ refresh = "logout-issued"
+                    /\ refresh' = "logout-done" /\ spent' = spent \cup {token} /\ token' = 0
+                    /\ UNCHANGED <<epoch, key, stored, exchange, leaving, signedOut, usable, closing, closed>>
+
+Signout503 == /\ refresh = "logout-issued" /\ refresh' = "logout-done"
+              /\ UNCHANGED <<epoch, key, stored, token, spent, exchange, leaving, signedOut, usable, closing, closed>>
+
+UncertainSignout == /\ leaving /\ refresh = "logout-done" /\ epoch < 3
+                    /\ epoch' = epoch + 1 /\ token' = 0 /\ leaving' = FALSE /\ usable' = FALSE
+                    /\ refresh' = "idle"
+                    /\ UNCHANGED <<key, stored, spent, exchange, signedOut, closing, closed>>
+
+FinishSignout == /\ leaving /\ refresh \in {"idle", "logout-done"} /\ epoch < 3
                  /\ epoch' = epoch + 1 /\ key' = FALSE /\ stored' = 0 /\ token' = 0
                  /\ signedOut' = TRUE /\ leaving' = FALSE /\ usable' = FALSE
-                 /\ UNCHANGED <<spent, refresh, exchange, closing, closed>>
+                 /\ refresh' = "idle"
+                 /\ UNCHANGED <<spent, exchange, closing, closed>>
 
 RequestClose == /\ ~closing /\ ~closed /\ epoch < 3
                 /\ closing' = TRUE /\ usable' = FALSE
@@ -67,11 +88,12 @@ Reopen == /\ closed /\ closed' = FALSE /\ token' = stored /\ usable' = FALSE
 
 Next == IssueRefresh \/ SaveSuccessor \/ SaveFailed \/ Ambiguous \/ Definite503
         \/ BeginExchange \/ FinishExchange \/ Cancel \/ RequestSignout \/ FinishSignout
+        \/ IssueSignoutRefresh \/ SignoutSuccessor \/ SignoutAmbiguous \/ Signout503 \/ UncertainSignout
         \/ RequestClose \/ FinishClose \/ Reopen
 Spec == Init /\ [][Next]_vars
 NoResurrection == signedOut => ~key /\ stored = 0 /\ token = 0 /\ ~usable
 NoRefreshReplay == token = 0 \/ token \notin spent
 NoOfflineCustody == token = 0 => ~usable
-NoStoredReplay == refresh = "idle" => stored = 0 \/ stored \notin spent
+NoStoredReplay == stored = 0 \/ stored \notin spent
 ClosedAdmission == (closing \/ closed) => ~usable
 =============================================================================
