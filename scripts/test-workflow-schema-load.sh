@@ -4491,6 +4491,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     value.update(reasoning_effort='low')
                 if case == 'rebrief_history':
                     value.update(model=None, reasoning_effort='low')
+                    original_brief = f.db.get_task(f.ids.visit_task_id).brief
                 if case == 'exhausted':
                     # Persisted sequence=2 already exceeds max_events=1. It must
                     # never gate metadata. A separate accepted-result fixture
@@ -4723,7 +4724,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         changed_task = f.db.get_task(changed['new_task_id'])
                         assert (changed_task.model_override, changed_task.reasoning_effort_override, changed_task.override_source) == (None, None, None)
                         assert json.loads(changed_task.brief)['supplement'] == 'Only the new supplement'
-                        assert f.db.get_task(f.ids.visit_task_id).brief == 'Private inert entry'
+                        assert f.db.get_task(f.ids.visit_task_id).brief == original_brief
                     elif case == 'cancel_resumed_running':
                         s4closed(f, new_visit, positive=False)
                         cancel = s4command(f, 'cancel')
