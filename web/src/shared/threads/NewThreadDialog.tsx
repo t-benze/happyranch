@@ -531,7 +531,11 @@ export function NewThreadDialog({ open, onClose, prefill, onCreated, agents = []
                   {t('threads.uploadQueue.reselect')}
                 </p>
               )}
-              <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />
+              {/* THR-413 v2: same hairline rows as the reply composer, in one
+                  group; an empty queue takes no space. */}
+              <div className="border-border-strong bg-surface-raised overflow-hidden rounded-md border has-[>[data-testid=upload-queue]:empty]:hidden">
+                <ThreadUploadQueue controller={uploadController} state={uploadState} locale={locale} />
+              </div>
             </>
           )}
           {!uploadController && pendingAttachments.length > 0 && (
