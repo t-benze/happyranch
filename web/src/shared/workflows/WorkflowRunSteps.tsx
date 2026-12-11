@@ -50,7 +50,8 @@ function StepResult({ step }: { step: RunStep }): JSX.Element {
 export function WorkflowTaskStatusBadge({ status, waitingQualifier }: { status: TaskRecord['status']; waitingQualifier?: string | null }): JSX.Element {
   const { t } = useTranslation();
   const label = TASK_STATUS[status] ? t(TASK_STATUS[status]) : status;
-  return <StatusBadge tone={status === 'pending' ? 'neutral' : STATUS_TONE[status]} label={<>{label}{waitingQualifier && <> · {waitingQualifier}</>}</>} />;
+  const tone = status === 'pending' ? 'neutral' : STATUS_TONE[status];
+  return <StatusBadge tone={tone} label={<span className={tone === 'info' ? 'text-text-primary' : undefined}>{label}{waitingQualifier && <> · {waitingQualifier}</>}</span>} />;
 }
 function NativeStepStatus({ step }: { step: RunStep }): JSX.Element {
   const { t } = useTranslation();

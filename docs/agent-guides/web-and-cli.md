@@ -39,6 +39,9 @@ existing text tokens; unreached steps use secondary text. Native statuses and
 global badge tones are unchanged.
 The Engine-authenticated label in recorded visit details uses primary text on
 its existing info fill for AA contrast in both themes.
+Run status pills (including generic/historical run pages) and task-status labels
+in detail headers, rails and lineage also use primary text on info fills; their
+status words and shared global tones stay unchanged.
 
 
 ## File send receipt and reconciliation (P5-A)

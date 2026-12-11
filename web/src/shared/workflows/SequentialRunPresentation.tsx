@@ -18,7 +18,7 @@ const RUN_STATE: Record<SequentialRun['state'], [MessageKey, Tone]> = {
 export function RunStateBadge({ state }: { state: SequentialRun['state'] }): JSX.Element {
   const { t } = useTranslation();
   const [key, tone] = RUN_STATE[state] ?? ['seqwf.state.unknown', 'neutral'];
-  return <span className={`${TONE_CLASS[tone]} inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium`}>{t(key)}</span>;
+  return <span className={`${TONE_CLASS[tone]} inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium`}><span className={tone === 'info' ? 'text-text-primary' : undefined}>{t(key)}</span></span>;
 }
 
 const OUTCOME: Record<string, [MessageKey, Tone]> = {

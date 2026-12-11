@@ -76,7 +76,7 @@ export function GenericRunState({ run }: { run: GenericSequentialRun }): JSX.Ele
   const progress = run.progress && Object.prototype.hasOwnProperty.call(PROGRESS, run.progress) ? PROGRESS[run.progress] : null;
   const terminal = run.state === 'finished' && run.terminal_outcome && Object.prototype.hasOwnProperty.call(TERMINAL, run.terminal_outcome) ? TERMINAL[run.terminal_outcome] : null;
   return <span className="inline-flex flex-wrap items-center gap-1">
-    <Pill tone={state?.[1] ?? 'neutral'}>{state ? t(state[0]) : run.state}</Pill>
+    <Pill tone={state?.[1] ?? 'neutral'}><span className={state?.[1] === 'info' ? 'text-text-primary' : undefined}>{state ? t(state[0]) : run.state}</span></Pill>
     {run.progress && run.progress !== 'cancelling' && <Pill tone="neutral">{t('seqwf.v2.progress', { progress: progress ? t(progress) : run.progress })}</Pill>}
     {run.state === 'finished' && run.terminal_outcome && run.terminal_outcome !== 'cancelled' && <Pill tone={terminal?.[1] ?? 'neutral'}>{terminal ? t(terminal[0]) : run.terminal_outcome}</Pill>}
   </span>;

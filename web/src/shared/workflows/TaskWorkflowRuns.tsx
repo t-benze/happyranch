@@ -59,8 +59,9 @@ export function TaskRunStatus({ run }: { run: NonNullable<ReturnType<typeof useT
   const finished = generic ? run.state === 'finished' : ['completed', 'failed'].includes(run.state);
   const failed = generic ? run.terminal_outcome === 'failed' : run.state === 'failed';
   const label = cancelled ? 'taskRuns.cancelled' : cancelling ? 'taskRuns.cancelling' : finished ? 'taskRuns.finished' : run.state === 'held' ? 'taskRuns.held' : 'taskRuns.running';
+  const tone = run.state === 'held' ? 'attention' : failed ? 'danger' : finished || cancelled ? 'neutral' : 'info';
   return <span className="inline-flex flex-wrap items-center gap-1">
-    <Pill tone={run.state === 'held' ? 'attention' : failed ? 'danger' : finished || cancelled ? 'neutral' : 'info'}>{t(label)}</Pill>
+    <Pill tone={tone}><span className={tone === 'info' ? 'text-text-primary' : undefined}>{t(label)}</span></Pill>
     {finished && !cancelled && <Pill tone={failed ? 'danger' : 'positive'}>{t(failed ? 'taskRuns.failed' : 'taskRuns.completed')}</Pill>}
     {generic && !cancelling && run.progress && <span className="text-text-secondary text-xs">{t(run.progress === 'queued' ? 'taskRuns.queued' : run.progress === 'executing' ? 'taskRuns.executing' : 'taskRuns.finishing')}</span>}
   </span>;

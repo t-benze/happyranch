@@ -52,6 +52,9 @@ tokens locally for links and status badges so small text meets AA in both themes
 unreached steps use secondary text. Global badge tones are unchanged.
 The recorded-visit Engine-authenticated label uses primary text on its existing
 info fill for AA contrast in both themes.
+Run status pills (including generic/historical run pages) and task-status labels
+in detail headers, rails and lineage also use primary text on info fills; their
+status words and shared global tones stay unchanged.
 
 ## Sequential Workflows (U8a/U8b)
 
