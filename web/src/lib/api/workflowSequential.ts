@@ -43,6 +43,7 @@ export interface SequentialStartContext {
   }[];
 }
 export interface SequentialRun {
+  run_number: number; display_id: string;
   id: string; definition_id: string; definition: DefinitionPin; settings_id: string;
   settings: { generation: number; snapshot_digest: string };
   state: 'active' | 'held' | 'completed' | 'failed' | 'cancelled'; active_visit_id: string | null;
@@ -244,6 +245,7 @@ export type GenericHoldCause = 'task_failed_without_result' | 'task_timed_out_wi
   | 'undeclared_outcome' | 'limit_exhausted' | 'settlement_unverified' | 'output_evidence_mismatch'
   | 'exhausted' | 'required_input_unavailable' | 'terminal_evidence_unavailable';
 export interface GenericSequentialRun {
+  run_number: number; display_id: string;
   abi: '@2'; history_label: 'current_v2'; id: string; definition_id: string; definition: GenericDefinitionPin;
   settings_id: string; settings: SequentialRun['settings']; initiator_task_id: string; initiator_agent_id: string;
   state: 'running' | 'held' | 'finished'; terminal_outcome: 'completed' | 'failed' | 'cancelled' | null;

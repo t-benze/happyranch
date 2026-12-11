@@ -40,7 +40,7 @@ const source = (task_id: string): Task => ({ task_id, relationship: 'source', vi
 const visitLink = (task_id: string, visit_id: string): Task => ({ task_id, relationship: 'visit', visit_id });
 function generic(id: string, over: Partial<Seq.GenericSequentialRun>): Seq.GenericSequentialRun {
   return {
-    abi: '@2', history_label: 'current_v2', id, definition_id: 'DEF-0002', definition: pin,
+    abi: '@2', history_label: 'current_v2', id, run_number: Number(id.slice(4)), display_id: id, definition_id: 'DEF-0002', definition: pin,
     settings_id: 'SET-0002', settings: { generation: 3, snapshot_digest: digest(3) },
     initiator_task_id: 'TASK-1100', initiator_agent_id: 'engineering_manager',
     state: 'running', terminal_outcome: null, progress: 'executing', active_visit_id: null, hold: null,
@@ -64,7 +64,7 @@ const RUN_FAILED = generic('RUN-0007', { state: 'finished', terminal_outcome: 'f
 const RUN_CANCELLED = generic('RUN-0008', { state: 'finished', terminal_outcome: 'cancelled', progress: null, visits: 1, result_events: 1, stored_events: 4,
   tasks: [source('TASK-1100'), visitLink('TASK-1801', 'VIS-0801')] });
 const HISTORICAL_RUN: Seq.SequentialRun = {
-  id: 'RUN-H001', definition_id: 'DEF-CODING-2', definition: { ...pin, identity: 'coding', version: 2, compiler: 'workflow-sequential-compiler@1',
+  run_number: 1, display_id: 'RUN-1', id: 'RUN-H001', definition_id: 'DEF-CODING-2', definition: { ...pin, identity: 'coding', version: 2, compiler: 'workflow-sequential-compiler@1',
     validator: 'workflow-sequential-validator@1', interpreter: 'workflow-sequential-interpreter@1', capabilities: 'workflow-sequential-capabilities@1' },
   settings_id: 'SET-CODING', settings: { generation: 1, snapshot_digest: digest(4) }, state: 'completed', active_visit_id: null,
   counters: { epoch: 1, content_returns: 0, visits: 4, events: 8 },

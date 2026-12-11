@@ -1,5 +1,31 @@
 # Coding workflow contracts
 
+## Readable run IDs (THR-336)
+
+Run projections, source-run headers, plural Start@2 receipts, task briefs and initiator
+notices display `RUN-<rowid>`. The number is the SQLite implicit rowid of
+`workflow_seq_runs`, read explicitly as `rowid AS run_number`; the original run
+INSERT allocates it atomically with admission. Exact start replay inserts no
+second run and allocates no second number. Existing rows derive the same display
+without a schema change, migration or backfill. Numbers may have gaps.
+
+Singular Start@1 (legacy Coding v2) keeps its initial completion receipt as
+callback acceptance only: its run row is created later by the committed-result
+consumer. Admission and receipt timing are unchanged. Once created, these runs
+show the same readable ID in run views, CLI run/source-runs reads, Web, wake
+notices and step task text. Plural Start@2 receipts and completion CLI output
+include `workflow_runs` entries with `run_id`, `run_number` and `display_id` at start.
+
+This label is display-only. The deterministic `seq-run-<sha256>` remains the
+identity for lookups, operation keys, callbacks, controls, waits and journals;
+the Web UI keeps that identity selectable beside the readable label. Never use
+a RUN number to address a workflow operation.
+
+**Load-bearing invariant:** never VACUUM the org database or rebuild
+`workflow_seq_runs`; implicit rowids without an INTEGER PRIMARY KEY can change.
+Runs are never deleted. Metrics-store VACUUM uses a separate database and does
+not affect these numbers.
+
 Initial daemon attachment retains the cumulative five-second full-history read.
 A deadline-only sequential progress-handler `SQLITE_INTERRUPT` now loads the org
 with `coding_startup_validation_pending` after a separate bounded comparison of

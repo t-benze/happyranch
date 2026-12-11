@@ -6,6 +6,8 @@ pure validation only; they neither commit nor launch, notify or settle anything.
 """
 from __future__ import annotations
 
+from runtime.workflows.sequential_display import run_display
+
 import hashlib
 import json
 import sqlite3
@@ -233,6 +235,8 @@ def admit_uncommitted(conn: sqlite3.Connection, db: Database, *, org_slug: str,
          source.assigned_agent, source.current_session_id, source.result_row_id, carrier_task.id,
          admission.command.operation_key, start, hashlib.sha256(start).hexdigest(),
          _bytes(original_limits.model_dump()), ids.event_id))
+    header = 'Workflow run: ' + run_display(conn, ids.run_id)['display_id'] + '\n'
+    carrier_task = carrier_task.model_copy(update={'brief': header + carrier_task.brief})
     db._insert_task_row_uncommitted(carrier_task, ownership=('seq_carrier', ids.run_id), record_empty_admission=True)
     adopt_sequential_source_uncommitted(db, source.task_id, ids.run_id)
     return activate_uncommitted(conn, db, org_slug=org_slug, admission=admission)
@@ -257,6 +261,8 @@ def activate_uncommitted(conn: sqlite3.Connection, db: Database, *, org_slug: st
         '(id,run_id,node_id,ordinal,epoch,predecessor_event_id,task_id,principal,input_selection_bytes,'
         'input_selection_digest,state,selected) VALUES (?,?,?,1,1,NULL,?,?,?,?,\'queued\',1)',
         (ids.visit_id, ids.run_id, node, task.id, task.assigned_agent, selection, hashlib.sha256(selection).hexdigest()))
+    header = 'Workflow run: ' + run_display(conn, ids.run_id)['display_id'] + '\n'
+    task = task.model_copy(update={'brief': header + task.brief})
     db._insert_task_row_uncommitted(task, ownership=('seq_visit', ids.visit_id), record_empty_admission=True)
     event = _bytes(dict(format='workflow-sequential-storage-event@1', kind='admitted', run_id=ids.run_id,
                         sequence=1, operation_key=command.operation_key, prior_digest='0' * 64))
@@ -764,6 +770,9 @@ def _write_generic_admission(conn: sqlite3.Connection, db: Database, prepared: d
         "VALUES (?,?,2,?,1,NULL,?,?,?,?,'queued',1,?,1)",
         (ids.visit_id, run_id, entry['node'], visit_task.id, entry['principal'], selection,
          assignment_digest(selection), _identity('assignment', run_id, entry['node'], '1')))
+    header = 'Workflow run: ' + run_display(conn, run_id)['display_id'] + '\n'
+    carrier_task = carrier_task.model_copy(update={'brief': header + carrier_task.brief})
+    visit_task = visit_task.model_copy(update={'brief': header + visit_task.brief})
     db._insert_task_row_uncommitted(carrier_task, ownership=('seq_carrier', run_id), record_empty_admission=True)
     db._insert_task_row_uncommitted(visit_task.model_copy(update=entry['selection']), ownership=('seq_visit', ids.visit_id), record_empty_admission=True)
     event = _bytes(dict(format='workflow-sequential-storage-event@2', kind='admitted', run_id=run_id,

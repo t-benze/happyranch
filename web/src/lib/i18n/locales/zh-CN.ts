@@ -63,6 +63,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "workflows.refresh": "刷新",
   "shell.nav.workflows": "工作流",
   "seqwf.title": "工作流",
+  "seqwf.identity": "运行标识",
   "seqwf.breadcrumb": "面包屑导航",
   "seqwf.tab.definitions": "定义",
   "seqwf.tab.runs": "运行",

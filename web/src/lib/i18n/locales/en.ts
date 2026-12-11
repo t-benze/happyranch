@@ -64,6 +64,7 @@ export const en = {
   "workflows.refresh": "Refresh",
   "shell.nav.workflows": "Workflows",
   "seqwf.title": "Workflows",
+  "seqwf.identity": "Run identity",
   "seqwf.breadcrumb": "Breadcrumb",
   "seqwf.tab.definitions": "Definitions",
   "seqwf.tab.runs": "Runs",

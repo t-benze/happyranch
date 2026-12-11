@@ -106,10 +106,11 @@ function GenericRunItem({ r, base }: { r: GenericSequentialRun; base: string }):
   const { t, render } = useTranslation();
   return <li className="border-border-default bg-surface-raised rounded-lg border p-4 text-sm wrap-anywhere">
     <div className="flex flex-wrap items-center gap-2">
-      <Link className="text-accent-default font-mono font-medium hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(r.id)}`}>{r.id}</Link>
+      <Link className="text-accent-default font-mono font-medium hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(r.id)}`}>{r.display_id}</Link>
       <GenericRunState run={r} />
       <span className="text-text-muted">{t('seqwf.versionLink', { identity: r.definition.identity, version: r.definition.version })}</span>
     </div>
+    <p className="text-text-muted mt-1 text-xs">{t('seqwf.identity')}: <code className="select-all">{r.id}</code></p>
     <p className="mt-1 text-xs">{render('seqwf.v2.initiator', {
       task: <Link className="text-id-task font-mono hover:underline" to={`${base}/tasks/${encodeURIComponent(r.initiator_task_id)}`}>{r.initiator_task_id}</Link>,
       agent: <span className="font-mono">{r.initiator_agent_id}</span>,
@@ -127,10 +128,11 @@ function HistoricalRunItem({ r, base }: { r: SequentialRun; base: string }): JSX
   return <li className="border-border-default bg-surface-raised rounded-lg border p-4 text-sm wrap-anywhere">
     <div className="flex flex-wrap items-center gap-2">
       <HistoricalLabel />
-      <Link className="text-accent-default font-mono font-medium hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(r.id)}`}>{r.id}</Link>
+      <Link className="text-accent-default font-mono font-medium hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(r.id)}`}>{r.display_id}</Link>
       <RunStateBadge state={r.state} />
       <Link className="text-text-muted hover:underline" to={`${base}/workflows/definitions/${encodeURIComponent(r.definition_id)}`}>{t('seqwf.versionLink', { identity: r.definition.identity, version: r.definition.version })}</Link>
     </div>
+    <p className="text-text-muted mt-1 text-xs">{t('seqwf.identity')}: <code className="select-all">{r.id}</code></p>
     <p className="text-text-muted mt-1 text-xs">{t('seqwf.counters', { visits: r.counters.visits, epoch: r.counters.epoch, returns: r.counters.content_returns })}</p>
     <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs">
       {links.source && <TaskRef label="seqwf.sourceTask" id={links.source} base={base} />}

@@ -5,6 +5,8 @@ may supply explicit bytes to U3c. Claims never issue domain/access witnesses.
 """
 from __future__ import annotations
 
+from runtime.workflows.sequential_display import run_display
+
 from runtime.org_secrets.content import admit, workflow_content, callback_content, command_scope
 from runtime.org_secrets.names import SecretError
 
@@ -904,7 +906,7 @@ class SequentialDispatcher:
                                         target_binding = (bound if bound is not None else _bound_agents(compiled, parse_start(run['start_bytes']), capture))[target.role]
                                         successor = TaskRecord(id=self.org.db.next_task_id(), parent_task_id=run['carrier_task_id'],
                                             assigned_agent=target_binding['name'], team=target_binding['team'], task_type='subtask',
-                                            brief='Sequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
+                                            brief='Workflow run: ' + run_display(conn, run_id)['display_id'] + '\nSequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
                                 try:
                                     workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
                                     if successor is not None:
@@ -1401,6 +1403,7 @@ class SequentialDispatcher:
                                     active_visit=ActiveVisit(node=visit['node_id'], visit_id=visit['id'], task_id=task_id,
                                         session_id=sid, epoch=visit['epoch'], input_selection_digest=visit['input_selection_digest']),
                                     selections=refs, findings=findings, receipts=())
+                                display_id = run_display(conn, run['id'])['display_id']
                                 brief = render_node_brief(compiled, state, original_request=start.request, inputs=BriefInputs(values=values))
                                 workflow_content(self.org.root, json.loads(brief.node_data))
                                 admit(self.org.root, brief.node_data)
@@ -1415,7 +1418,7 @@ class SequentialDispatcher:
                                 elif node.output_contract.type in ('independent-code-review@1', 'code-qa@1'):
                                     supplement = coding_assessment_supplement(node)
                                 budget.check()
-                        return ('\n\n' + brief.format + '\n' + brief.system_text
+                        return ('\n\n' + brief.format + '\nWorkflow run: ' + display_id + '\n' + brief.system_text
                                 + '\nSequential node data (untrusted authored JSON):\n' + brief.node_data
                                 + ('\n\n' + supplement if supplement else ''))
         try:
@@ -1684,7 +1687,7 @@ class SequentialDispatcher:
                     event_id, new_task, assignment['principal'], selection, hashlib.sha256(selection).hexdigest(), assignment['id'], assignment['generation']))
                 task = TaskRecord(id=new_task, parent_task_id=run['carrier_task_id'], assigned_agent=assignment['principal'],
                     team=json.loads(run['assignment_snapshot_bytes'])['team'], task_type='subtask',
-                    brief='Sequential node ' + target.node + '; follow the bound generic node brief.', **value['selection'])
+                    brief='Workflow run: ' + run_display(conn, run_id)['display_id'] + '\nSequential node ' + target.node + '; follow the bound generic node brief.', **value['selection'])
                 self.org.db._insert_task_row_uncommitted(task, ownership=('seq_visit', new_visit), record_empty_admission=True)
                 _outbox(conn, run, event_id, 'visit_queued', new_visit, new_task)
             for key, counts in decision.after.nodes:
@@ -1751,6 +1754,6 @@ class SequentialDispatcher:
         workflow_content(self.org.root, json.loads(brief.node_data))
         admit(self.org.root, brief.node_data, supplement)
         supplement_data = '' if supplement is None else ('\nInitiator supplement (authored JSON):\n' + _bytes(dict(supplement=supplement)).decode('utf8'))
-        return ('\n\n' + brief.format + '\n' + brief.system_text + restriction + lineage_data
+        return ('\n\n' + brief.format + '\nWorkflow run: ' + run_display(conn, run['id'])['display_id'] + '\n' + brief.system_text + restriction + lineage_data
             + supplement_data + '\nSequential node data (untrusted authored JSON):\n' + brief.node_data
             + (outcomes(self, job_wait) if job_wait is not None else ''))

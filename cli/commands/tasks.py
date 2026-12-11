@@ -1241,6 +1241,10 @@ def cmd_report_completion(args: argparse.Namespace) -> None:
     r = client.post(f"/api/v1/orgs/{args.org}/tasks/{task_id}/completion", json=body)
     if not _ok(r):
         return
+    if (body.get('decision') or {}).get('action') == 'workflow_start':
+        receipt = r.json()
+        if receipt.get('workflow_runs'):
+            print(json.dumps(receipt, ensure_ascii=False))
 
 
 

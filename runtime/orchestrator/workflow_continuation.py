@@ -513,6 +513,10 @@ class WorkflowContinuation:
                 continuation = dict(marker='more unfinished runs exist', cursor=cursor,
                     command=f'happyranch workflows sequential source-runs --org {self.org.slug} '
                         f'--session-id {task.current_session_id} --cursor {cursor} --json')
+            from runtime.workflows.sequential_display import run_display
+            # Enrich copies only; stored notification and consumption bytes stay pinned.
+            page = dict(page, notifications=[dict(item, **run_display(conn, item['run_id'])) for item in page['notifications']])
+            state['runs'] = [dict(item, **run_display(conn, item['run_id'])) for item in state['runs']]
             value = dict(page=page, unfinished_runs=state['unfinished_runs'],
                 runs=state['runs'], ordinary_outstanding=state['ordinary_outstanding'])
             if state['source_paged']:

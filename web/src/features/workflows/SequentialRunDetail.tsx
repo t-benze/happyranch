@@ -28,12 +28,14 @@ const REVIEW_TYPES = new Set(['independent-code-review@1', 'document-review@1'])
  * @1 view inside a labelled history wrapper; a generic @2 run renders its attributed detail.
  */
 export function SequentialRunDetail({ slug, runId, setupCard }: { slug: string; runId: string; setupCard: ReactNode }): JSX.Element {
+  const { t } = useTranslation();
   const q = useSequentialRunV2(runId);
   const value = !q.isError && q.data && !isProjectionUnavailable(q.data) ? q.data : null;
   return <>
     <V2ReadState q={q}>{d => <div className="flex flex-wrap items-center gap-2">
-      <h1 className="font-display text-h1 text-text-primary font-mono wrap-anywhere">{d.format === 'workflow-sequential-history-view@2' ? d.detail.run.id : d.run.id}</h1>
+      <h1 className="font-display text-h1 text-text-primary font-mono wrap-anywhere">{d.format === 'workflow-sequential-history-view@2' ? d.detail.run.display_id : d.run.display_id}</h1>
       {d.format === 'workflow-sequential-history-view@2' ? <><HistoricalLabel /><RunStateBadge state={d.detail.run.state} /></> : <GenericRunState run={d.run} />}
+      <p className="text-text-muted basis-full text-xs wrap-anywhere">{t('seqwf.identity')}: <code className="select-all">{d.format === 'workflow-sequential-history-view@2' ? d.detail.run.id : d.run.id}</code></p>
     </div>}</V2ReadState>
     {setupCard}
     {value && (value.format === 'workflow-sequential-history-view@2'
