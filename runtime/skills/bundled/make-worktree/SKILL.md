@@ -32,6 +32,8 @@ git rev-parse origin/<base>               # record this base SHA
 mkdir -p .claude/worktrees
 git worktree add .claude/worktrees/<task_id> -b task/<task_id> origin/<base>
 # Never reset the primary checkout.
+# Continuing an existing PR: use its fetched head as <base>, while keeping
+# your OWN task ID for the folder, branch and guard. See continuation below.
 
 # 2. Compute canonical absolute roots
 cd .claude/worktrees/<task_id>
@@ -101,16 +103,48 @@ the PR branch's task ID to bypass a mismatch. The read-only review recipe below
 retains its original guard after detaching; never run `setup` while detached.
 
 Ownership describes the resource's canonical task folder, not the current
-session, retry link or PR. A continuation using an existing worktree keeps its
-original owner and baseline: inspect the guard's task ID and canonical roots,
+session, retry link or PR. A same-task resumption using an existing worktree
+keeps its original owner and baseline: inspect the guard's task ID and canonical roots,
 folder and branch, then use `verify` without re-running `setup`. Do not
 re-snapshot a predecessor baseline to hide primary drift. If those identities
 disagree, stop and report the exact mismatch; do not repair existing guards or
-rename resources as a workaround. When a retry needs its own worktree, create
-its matching task folder/branch. Reusing a predecessor's PR branch in a new
-task folder does not satisfy setup; report that conflict to the manager.
+rename resources as a workaround.
 
-For an existing worktree, use these three steps with literal absolute paths:
+A new task continuing another task's PR creates its **own** folder AND branch
+from the fetched PR head. Never name a new folder or branch after the PR's or
+predecessor's task ID, and never check out the predecessor branch in that folder.
+Use the predecessor ID only for the remote base and publication destination:
+
+```bash
+# From the primary checkout, after verifying the existing PR's repository,
+# head branch and full head SHA against the handoff:
+git fetch origin task/<predecessor_task_id>
+git rev-parse origin/task/<predecessor_task_id>  # record and compare PR base SHA
+git worktree add .claude/worktrees/<own_task_id> -b task/<own_task_id> origin/task/<predecessor_task_id>
+```
+
+Run the normal setup steps above in that new folder with
+`--task-id <own_task_id>`. Folder, checked-out branch and guard all belong to the
+creating task. Make changes, verify the guard and commit there using normal
+hooks. Publish to the existing PR with a normal fast-forward refspec push:
+
+```bash
+# From the new task's worktree; use a job when required by the jobs skill:
+git push origin task/<own_task_id>:task/<predecessor_task_id>
+git rev-parse HEAD
+gh pr view <existing-pr-number> --json headRefName,headRefOid
+```
+
+Read back that `headRefName` is `task/<predecessor_task_id>` and `headRefOid`
+equals your full local commit SHA before claiming the PR was updated. If the
+push is rejected or readback disagrees, preserve the work and report the exact
+conflict; never force-push, bypass hooks or substitute the predecessor ID at
+setup. Keep the local branch `task/<own_task_id>` after publication. Current
+sweeper ownership accepts this shape; all normal terminal/root/job, age,
+registration, reachability, cleanliness and in-use rules still apply.
+
+For an existing same-task worktree, use these three steps with literal
+absolute paths:
 
 1. Run `git -C <primary-root> worktree list --porcelain` and identify the exact
    registered worktree, its folder and `task/<task_id>` branch.
@@ -249,6 +283,10 @@ git -C <wt> status --porcelain                  # must be empty
 git -C <wt> branch -r --contains HEAD           # must be non-empty
 gh pr list --head task/<id> --state all --json state,mergedAt
 ```
+
+For a continuation, also query the existing PR's destination branch
+`task/<predecessor_task_id>`; it carries the PR even though your local branch
+is `task/<own_task_id>`.
 
 An open PR or a closed PR without `mergedAt` requires preservation. These
 probes do not establish the other preservation facts above. Any fact you cannot
