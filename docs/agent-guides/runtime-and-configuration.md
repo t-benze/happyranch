@@ -2293,7 +2293,15 @@ writes persist the preference and actor audit atomically in the org database;
 hand edits take effect on the next evaluation without restart. Unknown/unreadable
 config holds mutation. Artifact inventory or store-initialization failure leaves
 general Settings and OFF usable, with artifact visibility unavailable and counts
-null; it grants no activation or deletion authority. The daily
+null; it grants no activation or deletion authority.
+Malformed YAML likewise leaves Settings GET, OFF PUT and timeout-only PUT
+available (200). SQLite OFF wins in the Settings projection; repeated OFF is
+idempotent. OFF saves its actor audit without activation or safety acceptance.
+The DB-backed `session_timeout_seconds` scalar can be saved without repairing or
+rewriting YAML; other sections keep their existing validation. ON refuses 422
+while configuration is unavailable, before any writes in a combined patch.
+Artifact operations retain conservative holds even when Settings displays OFF.
+The daily
 artifact scheduler is separate from workspace cleanup and the disk sweeper:
 04:00 in the effective org timezone, 30-second warm-up, latest-current-window
 catch-up only, fold0 for ambiguous occurrences and skip nonexistent ones.

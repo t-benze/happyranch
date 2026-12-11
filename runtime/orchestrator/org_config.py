@@ -1572,7 +1572,17 @@ def write_org_setting_to_db(
     Raises OrgConfigError on validation failure."""
     from contextlib import nullcontext
     with writer.validation() if writer is not None else nullcontext():
-        org_cfg = load_org_config(paths)
+        writable = _ORG_WRITABLE_KEYS.intersection(patch)
+        if not writable:
+            return  # Artifact preferences have their own persistence/validation.
+        try:
+            org_cfg = load_org_config(paths)
+        except OrgConfigError:
+            if writable != {"session_timeout_seconds"}:
+                raise
+            # This scalar replaces a DB value (or its code default); malformed
+            # YAML cannot prevent saving it. Other sections retain preflight.
+            org_cfg = OrgConfig()
     effects_started = False
 
     # Helper to get the full effective value for a section in config.yaml shape.

@@ -282,7 +282,9 @@ def settings_view(org: object, *, now: datetime | None = None) -> dict:
         try:
             enabled = configured_cleanup(org.db, org.root)
         except (OSError, ValueError):
-            enabled = True
+            with org.db._lock:
+                saved = org.db._conn.execute('SELECT automatic_cleanup FROM shared_artifact_cleanup_state WHERE id=1').fetchone()
+                enabled = bool(saved['automatic_cleanup']) if saved else True
         with org.db.shared_artifact_transaction() as conn:
             activation = activation_record(conn)
         deadline = _date(activation['activated_at'])+timedelta(days=LEGACY_DAYS) if activation else now+timedelta(days=LEGACY_DAYS)
@@ -340,8 +342,16 @@ def write_setting(org: object, enabled: bool, *, actor: str = 'founder') -> None
     service = getattr(org.db, '_shared_artifact_service', None)
     with org.db.shared_artifact_transaction() as conn:
         now = service.clock() if service is not None else datetime.now(timezone.utc)
-        file_enabled, marker, _default = _file_configuration(org.root)
-        observed = conn.execute('SELECT config_file_value FROM shared_artifact_cleanup_state WHERE id=1').fetchone()
+        observed = conn.execute('SELECT automatic_cleanup,config_file_value FROM shared_artifact_cleanup_state WHERE id=1').fetchone()
+        try:
+            file_enabled, marker, _default = _file_configuration(org.root)
+        except (OSError, ValueError):
+            if enabled:
+                raise
+            # OFF needs no configuration authority. Preserve the last observed
+            # YAML marker so repairing an unchanged file cannot undo saved OFF.
+            file_enabled = bool(observed['automatic_cleanup']) if observed else True
+            marker = observed['config_file_value'] if observed else json.dumps([False, True])
         if (observed and observed['config_file_value'] != marker) or (not observed and not file_enabled and enabled):
             transition_uncommitted(org.db, conn, file_enabled, now, actor='system',
                                    source='config_file', config_file_value=marker)

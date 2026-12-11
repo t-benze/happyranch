@@ -232,6 +232,17 @@ Malformed YAML is normalized to `OrgConfigError`; mode evaluation holds preview
 with `configuration_unavailable`. Artifact GET/list/downloads remain available;
 projections do not treat invalid configuration as an OFF grant for restoration.
 The artifact Settings block reports visibility unavailable with the same reason.
+Settings GET still returns 200 and shows a saved SQLite preference: saved OFF
+reports `automatic_cleanup=false` and `effective_status=off`. Without a saved
+preference it retains default ON with conservative holds. OFF PUT returns 200,
+saves the preference and actor/source/old/new audit atomically, and is idempotent
+when repeated. It does not activate cleanup or accept safety checks. A
+`session_timeout_seconds`-only update also returns 200 and persists in the
+DB without rewriting the malformed YAML. Other sections retain their validation.
+ON PUT refuses with 422 while configuration is unavailable; preflight precedes
+all settings writes, so a combined ON/timeout patch has no partial commit.
+Saved OFF is a Settings projection, not restoration authority under invalid
+configuration; artifact operations keep their existing conservative holds.
 
 Write `{"shared_artifacts":{"automatic_cleanup":false}}` to `PUT /settings/org`.
 The org CLI has no prior generic settings wrapper; `happyranch orgs config ORG`

@@ -432,6 +432,78 @@ async def malformed_config_case(root: Path) -> None:
         assert svc.automatic_cleanup() is True, 'invalid YAML must not grant OFF restore privileges'
         print('PASS review malformed-config-downloads: normalized OrgConfigError; preview/configuration_unavailable; GET/list bytes preserved')
 
+    # QA F1: exercise the shipping Settings routes before first activation,
+    # including a saved OFF, instead of stopping at the artifact projection.
+    from runtime.infrastructure.shared_artifact_policy import activation_record
+    for prior_off in (False, True):
+        label = 'saved-off' if prior_off else 'no-preference'
+        async with fixture(root.parent/('malformed-settings-'+label)) as (org, client):
+            svc = artifact_service(org)
+            install_reference_seams(org)
+            svc.store.put('held.bin',b'held source')
+            if prior_off:
+                saved = await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':False}})
+                assert saved.status_code == 200, saved.text
+            config = org.root/'org'/'config.yaml'
+            config.write_text('shared_artifacts: [\n')
+            response = await client.get(PREFIX+'/settings')
+            assert response.status_code == 200, response.text
+            view = response.json()['org']['shared_artifacts']
+            assert view['automatic_cleanup'] is (not prior_off), view
+            assert view['effective_status'] == ('off' if prior_off else 'on_waiting_for_safety_checks'), view
+
+            # Refuse ON before any writes, including a combined DB-backed patch.
+            state_before = list(org.db._conn.execute('SELECT * FROM shared_artifact_cleanup_state'))
+            audits_before = list(org.db._conn.execute("SELECT * FROM audit_log WHERE task_id IN ('config:shared_artifacts','config:session_timeout_seconds')"))
+            timeout_before = org.db.get_org_setting('session_timeout_seconds')
+            for body in ({'shared_artifacts':{'automatic_cleanup':True}},
+                         {'shared_artifacts':{'automatic_cleanup':True},'session_timeout_seconds':8888}):
+                refused = await client.put(PREFIX+'/settings/org',json=body)
+                assert refused.status_code == 422 and 'malformed YAML' in refused.text, (label,refused.text)
+                assert list(org.db._conn.execute('SELECT * FROM shared_artifact_cleanup_state')) == state_before
+                assert list(org.db._conn.execute("SELECT * FROM audit_log WHERE task_id IN ('config:shared_artifacts','config:session_timeout_seconds')")) == audits_before
+                assert org.db.get_org_setting('session_timeout_seconds') == timeout_before
+
+            off = await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':False}})
+            assert off.status_code == 200, (label,'OFF must persist under malformed YAML',off.text)
+            saved_state = list(org.db._conn.execute('SELECT * FROM shared_artifact_cleanup_state'))
+            assert len(saved_state) == 1 and saved_state[0]['automatic_cleanup'] == 0
+            events = list(org.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='artifact_automatic_cleanup_changed' ORDER BY id"))
+            assert len(events) == 1, [dict(row) for row in events]
+            event = events[0]
+            payload = json.loads(event['payload'])
+            assert event['task_id'] == 'config:shared_artifacts' and event['agent'] == 'founder', dict(event)
+            assert payload['source'] == 'settings' and payload['old_value'] is True and payload['new_value'] is False, payload
+            repeated = await client.put(PREFIX+'/settings/org',json={'shared_artifacts':{'automatic_cleanup':False}})
+            assert repeated.status_code == 200, repeated.text
+            assert list(org.db._conn.execute('SELECT * FROM shared_artifact_cleanup_state')) == saved_state
+            assert list(org.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='artifact_automatic_cleanup_changed' ORDER BY id")) == events
+            timeout = await client.put(PREFIX+'/settings/org',json={'session_timeout_seconds':7200})
+            assert timeout.status_code == 200, (label,timeout.text)
+            assert timeout.json()['org']['session_timeout_seconds'] == 7200
+            assert org.db.get_org_setting('session_timeout_seconds') == '7200'
+            timeout_audit = org.db._conn.execute("SELECT agent,payload FROM audit_log WHERE task_id='config:session_timeout_seconds' ORDER BY id DESC LIMIT 1").fetchone()
+            assert timeout_audit['agent'] == 'founder' and json.loads(timeout_audit['payload'])['after'] == {'value':7200}, dict(timeout_audit)
+            fetched = await client.get(PREFIX+'/settings')
+            for result in (off,repeated,timeout,fetched):
+                assert result.status_code == 200, result.text
+                view = result.json()['org']['shared_artifacts']
+                assert view['automatic_cleanup'] is False and view['effective_status'] == 'off', view
+                assert view['visibility'] == {'available':False,'reason':'configuration_unavailable'}, view
+                assert view['safety_checks']['refusal_reason'] == 'configuration_unavailable', view
+                assert view['safety_checks']['complete_preview_windows'] is None
+                assert view['legacy_file_count'] is None and view['legacy_bytes'] is None
+                assert view['earliest_possible_permanent_deletion_at'] is None
+            assert activation_record(org.db._conn) is None
+            state = org.db._conn.execute('SELECT preview_acceptance,source_protection_verified FROM shared_artifact_org_state WHERE id=1').fetchone()
+            assert not state['preview_acceptance'] and not state['source_protection_verified'], dict(state)
+            with org.db.shared_artifact_transaction() as conn:
+                assert effective_mode(org,conn,now=NOW) == ('preview','configuration_unavailable')
+            assert svc.automatic_cleanup() is True, 'saved OFF must not grant restore authority under invalid YAML'
+            assert svc.store.path_for('held.bin').read_bytes() == b'held source'
+            assert config.read_text() == 'shared_artifacts: [\n'
+            print('PASS QA malformed-settings: '+label+'; GET/OFF/repeated OFF/timeout 200, saved OFF and actor audit, ON 422 without partial commit, no activation/acceptance/deletion')
+
 
 async def metadata_case(root: Path) -> None:
     async with fixture(root) as (org,client):

@@ -944,6 +944,15 @@ def put_org_settings(slug: str, org: OrgDep, patch: OrgSettingsPatch) -> Setting
         # Validate the complete patch before any nested publication writer/fence.
         # The actual writer repeats native validation; partial writes retain unknown.
         try:
+            if patch.shared_artifacts is not None and patch.shared_artifacts.automatic_cleanup:
+                from runtime.infrastructure.shared_artifact_policy import configured_cleanup
+                with writer.validation():
+                    try:
+                        configured_cleanup(org.db, org.root)
+                    except (OSError, ValueError) as exc:
+                        raise OrgConfigError(
+                            f"Cannot enable Shared Artifacts cleanup while org configuration is unavailable: {exc}"
+                        ) from exc
             write_org_setting_to_db(paths, org.db, patch_raw, writer=writer, validate_only=True)
         except OrgConfigError as exc:
             refusal = HTTPException(status_code=422, detail=str(exc))
