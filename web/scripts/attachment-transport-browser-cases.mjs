@@ -1540,7 +1540,7 @@ async function shippingReadFault(scope, locale) {
     const file = await shippingSelect(page, scope, locale, `read-${scope}-${locale}.txt`);
     await until('Not started row', async () => (await shippingRows(page, scope)).some((row) => row.failure === 'custodyRefused'));
     const rows = await shippingRows(page, scope);
-    must(rows.length === 1 && rows[0].state === 'failed' && rows[0].buttons.some((button) => button.text === (locale === 'en' ? 'Retry upload' : '重试上传') && !button.disabled), JSON.stringify(rows));
+    must(rows.length === 1 && rows[0].state === 'failed' && rows[0].buttons.some((button) => button.text === (locale === 'en' ? 'Retry' : '重试') && !button.disabled), JSON.stringify(rows));
     const warning = await shippingWarning(page, scope, locale);
     const send = await shippingAttemptBlockedSend(page, scope, locale, scope === 'reply');
     const requests = state.records.slice(before);
@@ -1576,7 +1576,7 @@ async function shippingBindFault(scope) {
     await until('bound ID withdrawn', async () => (await shippingRows(page, scope)).some((row) => row.failure === 'custodyRefused'));
     const rows = await shippingRows(page, scope);
     const refused = rows.find((row) => row.file === file.name);
-    must(refused?.state === 'failed' && refused.buttons.some((button) => button.text === 'Retry upload' && !button.disabled) && refused.name.includes('Not started'), JSON.stringify(rows));
+    must(refused?.state === 'failed' && refused.buttons.some((button) => button.text === 'Retry' && !button.disabled) && refused.name.includes('Not started'), JSON.stringify(rows));
     const warning = await shippingWarning(page, scope, 'en');
     const send = await shippingAttemptBlockedSend(page, scope, 'en');
     const fault = await page.run(() => ({ writes: window.__shippingFault.writes, blocked: window.__shippingFault.blocked }));
@@ -1590,7 +1590,7 @@ async function shippingBindFault(scope) {
     must(beginRequests(requests).length === 0 && sendRequests(requests).length === 0, `requests before storage recovery: ${JSON.stringify(requests)}`);
     const screenshots = [await shippingShot(page, `shipping-bind-${scope}-unsaved-en`, scope)];
     await page.run(() => { window.__shippingFault.mode = 'ok'; });
-    await shippingClick(page, scope, 'Remove file', keeper.name);
+    await shippingClick(page, scope, `Remove ${keeper.name}`, keeper.name);
     await until('real write clears unsaved warning', () => page.run((kind) => !(kind === 'new' ? document.querySelector('[role="dialog"]') : document).querySelector('[data-testid="upload-custody-refused"]'), scope));
     await until('keeper cancellation', async () => (await shippingRows(page, scope)).some((row) => row.file === keeper.name && row.state === 'cancelled'));
     const recovered = await page.run(() => window.__shippingFault.writes);
@@ -1602,7 +1602,7 @@ async function shippingBindFault(scope) {
     // is deliberate; let it finish before the next independent admission case.
     await sleep(65_000);
     const retryMark = state.records.length;
-    await shippingClick(page, scope, 'Retry upload', file.name);
+    await shippingClick(page, scope, 'Retry', file.name);
     await until('Retry uses a fresh operation', async () => (await shippingRows(page, scope)).some((row) => row.file === file.name && row.state === 'ready'));
     const retried = rowOperations(await shippingJournal(page));
     const retryRequests = state.records.slice(retryMark);

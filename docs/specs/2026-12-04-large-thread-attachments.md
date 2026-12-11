@@ -798,7 +798,7 @@ for original-dialog versus detached settlement and recovery details.
 | U08 | >1,000,000,000 local preflight or authoritative 413; clear exact maximum, no truncation. |
 | U09 | Sixth selected/ref-count >5; preserve existing five. Count all private/shared refs together. |
 | U10 | Confirmed org quota refusal, distinguish warning from refusal; no automatic policy change. |
-| U11 | Free-disk floor/inode/ENOSPC; a confirmed disk refusal offers Remove only (THR-413 v2), like U10; the user may choose the file again after capacity recovers. |
+| U11 | Free-disk floor/inode/ENOSPC; a confirmed disk refusal (`disk_full`) offers Remove only (THR-413 v2), like U10; `disk_capacity_unavailable` (capacity or storage type cannot be read) is shown as temporarily unavailable with Retry; the user may choose the file again after capacity recovers. |
 | U12t | Store/scanner temporarily unavailable (`store_unavailable`, `operation_held`, `usage_unavailable`); no Ready; neutral “Try again later” copy with Retry and the selection kept, no duration promise (THR-413 v2); Retry confirms the original by Status before a new operation. |
 | U12r | Secret/content refusal; fixed localized copy, retain draft, remove/reselect corrected file; no automatic replay or secret detail. |
 | U13 | Cancelling request, disable duplicate Cancel/Send; wait for operation outcome rather than assuming abort means deletion. |
@@ -1005,10 +1005,10 @@ API, storage, limits, preview budgets and access rules are unchanged.
   2 × file bytes); the size column shows the original file size; the final
   check is an indeterminate "Checking file…" state.
 - **Storage failures.** `store_unavailable` / `operation_held` /
-  `usage_unavailable` (and `upload_busy`) render as neutral temporary
+  `usage_unavailable` / `disk_capacity_unavailable` (and `upload_busy`) render as neutral temporary
   unavailability with Retry and the selection kept; the copy promises no
   duration ("Try again later"). Confirmed `attachment_quota_exceeded` and
-  disk refusals offer Remove only. Unknown outcomes offer Check status only.
+  `disk_full` refusals offer Remove only. Unknown outcomes offer Check status only.
 - **Entries.** Message chips middle-truncate and keep the suffix and
   extension; the Attachments list wraps the full name and adds type · size
   (· Shared with org) and the sender line (agents by canonical identity,
