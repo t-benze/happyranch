@@ -455,8 +455,14 @@ LegacyWriterCustody.close() -> None
 already have installed/validated the two v1 tables. `org_root` is an immediate
 child of `<runtime_root>/orgs`. The runtime org directory is the exhaustive
 same-filesystem ledger catalogue, including orgs not currently active. Every
-org on that device must have readable usage storage; missing/unreadable storage
-refuses as `usage_unavailable`, never contributes zero. Other devices do not
+org on that device must have readable usage storage. Reserved non-org names
+from `runtime.runtime._RESERVED_ORG_SLUGS` (`_pending`, `_archive`) are skipped;
+they still count toward the unchanged 1,000-entry scan bound. A real org's
+missing, linked, non-regular or unreadable DB, including a DB without
+`thread_file_usage_v1`, refuses as `usage_unavailable`, never contributes zero.
+Disk-ledger scan/probe unavailability emits a fixed WARNING reason
+`disk_ledger_unavailable`, at most once per minute per capacity owner, without
+paths, org names or exception strings. Other devices do not
 share this fence. All cooperative processes on this runtime use the same
 persistent `.thread-file-capacity-<device>.lock`; never unlink it.
 

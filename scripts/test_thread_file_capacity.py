@@ -1045,6 +1045,51 @@ class CapacityChecks(unittest.TestCase):
         self.b.db._conn.commit()
         self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve, "peer", 1, UploadConfiguration(), protocol=False)
 
+    def test_reserved_non_orgs_allow_preflight_and_reservation(self) -> None:
+        for name in ("_pending", "_archive"):
+            (self.root / "orgs" / name).mkdir()
+        config = UploadConfiguration()
+        with self.fs(10**12):
+            for size in (SMALL_FILE_BYTES, 20 * 1024 * 1024):
+                for action in ("preflight", "reserve"):
+                    with self.subTest(size=size, action=action):
+                        if action == "preflight":
+                            result = self.a.preflight(size, config)
+                        else:
+                            usage_id = f"reserved-dir:{size}"
+                            result = self.a.reserve(usage_id, size, config, protocol=True)
+                            row = self.row(usage_id)
+                            self.assertEqual((row["reserved_bytes"], row["requested_bytes"]), (size, size))
+                            self.assertGreater(row["disk_reserved_bytes"], size)
+                        self.assertTrue(result.enforced)
+                        self.assertEqual(result.requested_bytes, size)
+
+    def test_missing_org_database_refuses_with_bounded_warning(self) -> None:
+        (self.root / "orgs" / "missing-db").mkdir()
+        config = UploadConfiguration()
+        with self.fs(10**12), patch("runtime.infrastructure.thread_file_capacity.time.monotonic", return_value=0) as clock:
+            with self.assertLogs("runtime.infrastructure.thread_file_capacity", level="WARNING") as logs:
+                for size in (SMALL_FILE_BYTES, 20 * 1024 * 1024):
+                    for action in ("preflight", "reserve"):
+                        with self.subTest(size=size, action=action):
+                            if action == "preflight":
+                                error = self.error(UploadCode.USAGE_UNAVAILABLE, self.a.preflight, size, config)
+                            else:
+                                error = self.error(UploadCode.USAGE_UNAVAILABLE, self.a.reserve,
+                                                   "missing-db", size, config, protocol=True)
+                            self.assertEqual(error.status, 503)
+                clock.return_value = 59
+                self.error(UploadCode.USAGE_UNAVAILABLE, self.a.preflight, 1, config)
+                self.assertEqual(len(logs.records), 1)
+                clock.return_value = 60
+                self.error(UploadCode.USAGE_UNAVAILABLE, self.a.preflight, 1, config)
+            self.assertEqual([record.getMessage() for record in logs.records], [
+                "Thread upload disk-ledger scan refused; reason=disk_ledger_unavailable"] * 2)
+            self.assertTrue(all(record.levelname == "WARNING" and record.exc_info is None
+                                for record in logs.records))
+        self.assertEqual(self.a.db._conn.execute(
+            "SELECT count(*) FROM thread_file_usage_v1 WHERE kind='reservation'").fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

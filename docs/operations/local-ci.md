@@ -787,7 +787,10 @@ warning/exact/+1 boundaries, deterministic statvfs/inode limits, eight real thre
 across two orgs contending for one remaining reservation, replay/rollback/held
 accounting, SIGKILL after a committed reservation, and no-follow persisted-cursor
 inventory (historical and staging files, hardlinks, symlinks, replacement,
-concurrent writer, 100,001 actual entries and time exhaustion). The statvfs and
+concurrent writer, 100,001 actual entries and time exhaustion). It also covers
+small/large preflight and persisted reservation
+with reserved non-org directories, plus missing real-org DB refusal and its
+content-free, once-per-minute warning. The statvfs and
 clock substitutions are test-side deterministic fault venues; real ledger,
 filesystem identity, locks and subprocess death remain production code.
 No daemon/listener, retired suite, Product E2E, new trigger or required CI check.

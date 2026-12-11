@@ -8,6 +8,7 @@ import fcntl
 import heapq
 import itertools
 import json
+import logging
 import os
 import sqlite3
 import stat
@@ -21,6 +22,10 @@ from pathlib import Path
 from typing import Annotated, Any, Callable, Iterator, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from runtime.runtime import _RESERVED_ORG_SLUGS
+
+logger = logging.getLogger(__name__)
 
 MAX_FILE_BYTES = 1_000_000_000
 SMALL_FILE_BYTES = 10 * 1024 * 1024
@@ -296,6 +301,7 @@ class ThreadFileCapacity:
         self.device = self.org_root.lstat().st_dev
         self._writers_path = self.org_root / ".thread-file-writers.lock"
         self._local = threading.local()
+        self._next_disk_warning = 0.0
         # Installed by the upload service before exposing this owner to writers.
         self.large_admission: LargeAdmissionBarrier | None = None
         self._fence_path = self.runtime_root / f".thread-file-capacity-{self.device}.lock"
@@ -480,7 +486,11 @@ class ThreadFileCapacity:
                     raise UploadError(UploadCode.USAGE_UNAVAILABLE)
             with os.scandir(self.runtime_root / "orgs") as entries:
                 for index, entry in enumerate(entries):
-                    if index >= 1000 or not entry.is_dir(follow_symlinks=False):
+                    if index >= 1000:
+                        raise UploadError(UploadCode.USAGE_UNAVAILABLE)
+                    if entry.name in _RESERVED_ORG_SLUGS:
+                        continue
+                    if not entry.is_dir(follow_symlinks=False):
                         raise UploadError(UploadCode.USAGE_UNAVAILABLE)
                     if entry.stat(follow_symlinks=False).st_dev != self.device:
                         continue
@@ -510,7 +520,15 @@ class ThreadFileCapacity:
             if (fs.f_bavail * fs.f_frsize - outstanding - incoming < effective_floor
                     or fs.f_favail <= 0 or fs.f_favail - inodes - incoming_inodes < 0):
                 raise UploadError(UploadCode.DISK_UNAVAILABLE)
-        except (OSError, sqlite3.Error):
+        except (OSError, sqlite3.Error, UploadError) as error:
+            if isinstance(error, UploadError) and error.code != UploadCode.USAGE_UNAVAILABLE:
+                raise
+            # The filesystem fence serializes this owner's warning budget.
+            # No paths, org names, authored metadata or exception strings.
+            now = time.monotonic()
+            if now >= self._next_disk_warning:
+                self._next_disk_warning = now + 60
+                logger.warning("Thread upload disk-ledger scan refused; reason=disk_ledger_unavailable")
             raise UploadError(UploadCode.USAGE_UNAVAILABLE) from None
 
     @staticmethod
