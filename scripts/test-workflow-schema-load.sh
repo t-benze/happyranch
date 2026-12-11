@@ -2,22 +2,13 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-# A selector may exit early or fail while a synthetic native outcome still
-# retains its guardian. Teardown belongs to this private test invocation, after
-# every HOLD/receipt assertion; product EOF/parent-loss semantics stay intact.
+# Test-only process ownership covers assertion failure and killed runners;
+# the production guardian still retains its fence on EOF/parent loss.
 uv run --frozen --python "${WORKFLOW_SCHEMA_PYTHON:-3.14}" python -c '
 import sys
-from contextlib import ExitStack
-from runtime.daemon.sessions import OrgFenceGuardian
-_schema_guardians_before = set(OrgFenceGuardian._held)
-try:
+from scripts.org_fence_test_support import guardian_test_scope
+with guardian_test_scope():
     exec(compile(sys.stdin.read(), "<stdin>", "exec"))
-finally:
-    _schema_guardians_owned = set(OrgFenceGuardian._held) - _schema_guardians_before
-    print("SCHEMA_GUARDIAN_TEARDOWN", len(_schema_guardians_owned), flush=True)
-    with ExitStack() as _schema_guardian_cleanup:
-        for _schema_guardian in _schema_guardians_owned:
-            _schema_guardian_cleanup.callback(_schema_guardian.close_confirmed)
 ' "$@" <<'PY'
 from pathlib import Path
 from contextlib import ExitStack, contextmanager, closing
@@ -15760,7 +15751,7 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                 finally:
                     # Only this synthetic guardian and its own new process group.
                     if unknown.process.poll() is None:
-                        os.killpg(unknown.process.pid, signal.SIGKILL)
+                        os.killpg(unknown.process.pid, signal.SIGTERM)
                     unknown.process.wait(timeout=5)
                     unknown.process.stdout.close()
                     OrgFenceGuardian._held.remove(unknown)
