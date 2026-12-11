@@ -2,12 +2,19 @@
 
 ## Readable run IDs (THR-336)
 
-Run projections, source-run headers, start receipts, task briefs and initiator
+Run projections, source-run headers, plural Start@2 receipts, task briefs and initiator
 notices display `RUN-<rowid>`. The number is the SQLite implicit rowid of
 `workflow_seq_runs`, read explicitly as `rowid AS run_number`; the original run
 INSERT allocates it atomically with admission. Exact start replay inserts no
 second run and allocates no second number. Existing rows derive the same display
 without a schema change, migration or backfill. Numbers may have gaps.
+
+Singular Start@1 (legacy Coding v2) keeps its initial completion receipt as
+callback acceptance only: its run row is created later by the committed-result
+consumer. Admission and receipt timing are unchanged. Once created, these runs
+show the same readable ID in run views, CLI run/source-runs reads, Web, wake
+notices and step task text. Plural Start@2 receipts and completion CLI output
+include `workflow_runs` entries with `run_id`, `run_number` and `display_id` at start.
 
 This label is display-only. The deterministic `seq-run-<sha256>` remains the
 identity for lookups, operation keys, callbacks, controls, waits and journals;
@@ -608,8 +615,10 @@ is authorized by this source delivery.
 
 ## S7a: additive Founder read projections @2
 
-The existing @1 definition/settings/run/detail/singular-task-link APIs keep their
-original wire records, settings operations and R-M3-6 accepted Final redaction.
+The existing @1 definition/settings APIs keep their original wire records and
+settings operations. Run/detail/singular-task-link projections add the
+display-only `run_number` and `display_id` fields; their original fields,
+identity semantics and R-M3-6 accepted Final redaction remain unchanged.
 They select @1 records in mixed storage; no generic record is cast into @1.
 The own-task start context remains Start@1. S7a adds only these Founder-bearer
 GETs under `/api/v1/orgs/{slug}`:
@@ -648,7 +657,9 @@ inputs keep the original complete org/detail or source-closure task reader.
 Ordinary/pre-wait-set sources identified as legacy by the existing indexed task
 ownership reader also keep that source reader. Pages slice the same authenticated
 complete result/order there; compatibility is never chosen after a caught error.
-@1 shapes/content and historical wrappers stay unchanged. Lists preserve every
+@1 projected run records, including those nested in historical wrappers, add
+the display-only `run_number` and `display_id` fields. Other fields and stored
+@1 content remain unchanged. Lists preserve every
 source/initiator, carrier or visit run link across pages. An initiator owning
 several runs receives several entries. Generic entries
 carry `abi=@2`, `history_label=current_v2`, the immutable definition/settings pins,

@@ -2,12 +2,19 @@
 
 ## Readable run IDs (THR-336)
 
-Run projections, source-run headers, start receipts, task briefs and initiator
+Run projections, source-run headers, plural Start@2 receipts, task briefs and initiator
 notices display `RUN-<rowid>`. The number is the SQLite implicit rowid of
 `workflow_seq_runs`, read explicitly as `rowid AS run_number`; the original run
 INSERT allocates it atomically with admission. Exact start replay inserts no
 second run and allocates no second number. Existing rows derive the same display
 without a schema change, migration or backfill. Numbers may have gaps.
+
+Singular Start@1 (legacy Coding v2) keeps its initial completion receipt as
+callback acceptance only: its run row is created later by the committed-result
+consumer. Admission and receipt timing are unchanged. Once created, these runs
+show the same readable ID in run views, CLI run/source-runs reads, Web, wake
+notices and step task text. Plural Start@2 receipts and completion CLI output
+include `workflow_runs` entries with `run_id`, `run_number` and `display_id` at start.
 
 This label is display-only. The deterministic `seq-run-<sha256>` remains the
 identity for lookups, operation keys, callbacks, controls, waits and journals;

@@ -906,7 +906,7 @@ class SequentialDispatcher:
                                         target_binding = (bound if bound is not None else _bound_agents(compiled, parse_start(run['start_bytes']), capture))[target.role]
                                         successor = TaskRecord(id=self.org.db.next_task_id(), parent_task_id=run['carrier_task_id'],
                                             assigned_agent=target_binding['name'], team=target_binding['team'], task_type='subtask',
-                                            brief='Sequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
+                                            brief='Workflow run: ' + run_display(conn, run_id)['display_id'] + '\nSequential node ' + target.id + '; follow only the bound node brief and domain supplement.')
                                 try:
                                     workflow_content(self.org.root, compiled.definition.model_dump(mode='json'))
                                     if successor is not None:

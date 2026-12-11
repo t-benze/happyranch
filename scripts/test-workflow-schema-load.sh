@@ -13694,6 +13694,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 number = f.conn.execute('SELECT rowid AS run_number FROM workflow_seq_runs WHERE id=?', (ids.run_id,)).fetchone()[0]
                 assert view.detail.run.run_number == number
                 assert view.detail.run.display_id == 'RUN-' + str(number) and view.detail.run.id == ids.run_id
+                for task_id in (ids.carrier_task_id, ids.visit_task_id):
+                    assert f.db.get_task(task_id).brief.startswith('Workflow run: RUN-' + str(number) + '\n'), (
+                        'legacy Start@1 task missing readable run label', task_id, f.db.get_task(task_id).brief)
             # A native task-insert failure after the run INSERT rolls back both
             # rows and the implicit number; no standalone counter write exists.
             with s3_fixture() as f:
