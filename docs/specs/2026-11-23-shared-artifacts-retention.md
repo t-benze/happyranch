@@ -123,7 +123,10 @@ The artifact Settings block reports visibility unavailable with the same reason.
 Write `{"shared_artifacts":{"automatic_cleanup":false}}` to `PUT /settings/org`.
 The org CLI has no prior generic settings wrapper; `happyranch orgs config ORG`
 reads this API and `--automatic-cleanup on|off` writes the same Boolean. It adds no
-second operator control. Web Settings → Organization → Storage is a later leg.
+second operator control. Web Settings → Organization → Storage has the one
+"Shared Artifacts automatic cleanup" toggle; a toggle-only save sends just this
+block, with status and legacy visibility as in the
+[Shared Artifacts contract](../agent-guides/contracts/shared-artifacts.md).
 Source delivery never authorizes live config changes, activation, deploy or restart.
 
 Historical decisions below are superseded where they conflict with this amendment.
