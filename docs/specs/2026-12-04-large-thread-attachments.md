@@ -788,7 +788,7 @@ for original-dialog versus detached settlement and recovery details.
 
 | Design state | Protocol/UI meaning and permitted action |
 | --- | --- |
-| U01 | No selection; show exact decimal limit and five count, capability/capacity warning where relevant. |
+| U01 | No selection; show no idle file-count or size-limit helper and leave no empty queue gap (THR-413 seq76/seq81). Keep capability/capacity warnings where relevant; U08/U09 still explain limits when hit. |
 | U02 | Client queued; no body being read; Cancel removes only this row or cancels its existing reservation. |
 | U03 | Reliable byte progress across **both** passes, denominator 2×original length. Label pass and network bytes clearly; no fake “file sent” at first-pass 100%. Raw XHR upload progress where supported; otherwise server-confirmed chunk counters. |
 | U04 | Unknown length/unmeasurable transport; indeterminate Uploading, no invented percentage. |

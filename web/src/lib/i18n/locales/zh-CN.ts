@@ -1722,7 +1722,6 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'threads.page.composer.placeholder': '向会话发送消息 · 输入 @ 指定智能体',
   'threads.page.composer.hint': '会话中的每位参与者都能看到这里的消息。',
   'threads.page.composer.closed': '会话已关闭。',
-  'threads.uploadQueue.limit': "最多 5 个文件。每个文件最大 1 GB（1,000,000,000 字节）。",
   'threads.uploadQueue.quotaWarning': "附件存储空间即将用满（已用 {used} / {limit} 字节）。",
   'threads.uploadQueue.listAria': "此消息的文件",
   'threads.uploadQueue.notAdded': "未添加",

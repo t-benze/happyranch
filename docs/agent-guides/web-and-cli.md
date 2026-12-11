@@ -282,6 +282,9 @@ generation is Not sent after a target switch instead of being repinned.
 
 Behaviour:
 
+- The reply composer and New thread dialog show no idle file-count or size-limit
+  helper (THR-413 seq76/seq81). An empty queue with no warning is hidden and leaves
+  no extra gap. Limit-hit refusals and capacity/custody warnings remain visible.
 - One transfer at a time per composer. A row is uploaded when selected: Begin,
   check pass (hashing), `checked`, store pass, `finalize`. Progress is
   server-confirmed `check_bytes + store_bytes` over 2 × size, labelled Pass 1/2;
@@ -421,7 +424,7 @@ Frontend acceptance mapping (states from the spec's *Web state mapping*):
 
 | State | Where | Evidence (TASK-20739 output) |
 | --- | --- | --- |
-| U01 limit helper | `ThreadUploadQueue` (no rows) | `U01-empty-reply-composer.png` |
+| U01 original limit helper (superseded by THR-413 seq76/seq81) | `ThreadUploadQueue` (no rows) | `U01-empty-reply-composer.png` (historical; does not verify the current idle state) |
 | U02 queued, U03 two-pass progress | controller `transfer`, `rowProgress` | `U02-U03-uploading-and-queued.png`, `U03-pass2-progress.png` |
 | U04 unmeasurable | `rowView` indeterminate when size is null | N/A in browsers: `File.size` is always known |
 | U05 checking, U06 ready | finalize → `applyStatus` | `U05-checking.png`, `U06-ready.png`, `U06-ready-390.png` |
