@@ -1024,4 +1024,7 @@ API, storage, limits, preview budgets and access rules are unchanged.
   row adds no Renew where none existed (`noExpiry`), and a pending-policy file
   without a deadline (`pendingNoExpiry`) keeps Renew; no hold state is
   invented.
+- **Reselect.** When New thread recipients change after files settled, the
+  released files are named in the notice ("Recipients changed, so files
+  prepared for the earlier recipients need to be chosen again: {names}").
 - No routine limit helper text appears anywhere (founder THR-413 seq76).

@@ -6,7 +6,7 @@
  * 44 px targets). Ready rows are quiet.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { ChevronDown, CircleAlert, CloudOff, File as FileIcon, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronDown, CircleAlert, Clock, CloudOff, File as FileIcon, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n/catalog';
@@ -181,13 +181,15 @@ const TONE_ROW: Record<Tone, string> = {
 const TONE_TEXT: Record<Tone, string> = {
   wait: 'text-text-secondary',
   busy: 'text-text-secondary',
-  ok: 'text-text-secondary',
+  ok: 'text-feedback-success',
   neutral: 'text-text-primary',
   bad: 'text-feedback-danger font-semibold',
   warn: 'text-attention-text font-semibold',
 };
 function ToneIcon({ tone }: { tone: Tone }): JSX.Element | null {
   const cls = 'mt-px h-3.5 w-3.5 shrink-0';
+  if (tone === 'ok') return <Check className={cn(cls, 'text-feedback-success')} aria-hidden="true" />;
+  if (tone === 'busy') return <Clock className={cn(cls, 'text-text-secondary')} aria-hidden="true" />;
   if (tone === 'neutral') return <CloudOff className={cn(cls, 'text-text-secondary')} aria-hidden="true" />;
   if (tone === 'bad') return <CircleAlert className={cn(cls, 'text-feedback-danger')} aria-hidden="true" />;
   if (tone === 'warn') return <TriangleAlert className={cn(cls, 'text-attention-text')} aria-hidden="true" />;
@@ -255,6 +257,9 @@ export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JS
     const type = row.file?.type || null;
     const quotaDetail = row.state === 'failed' ? row.capacityError : null;
     const actionCls = 'min-h-11 @[35rem]:min-h-9';
+    // Narrow: an icon-only Remove stays inline at the right; text actions
+    // wrap below, indented under the filename (v2.0 mock-up at 390 px).
+    const iconOnly = !detached && (row.state === 'ready' || ((row.state === 'failed' || row.state === 'committed') && !canRetry(row)));
     return (
       <li
         key={row.rowId}
@@ -263,7 +268,10 @@ export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JS
         data-failure={row.failure ?? undefined}
         data-tone={view.tone}
         className={cn(
-          'grid min-h-14 grid-cols-[18px_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5 px-3 py-2.5 @[35rem]:grid-cols-[18px_minmax(0,1fr)_auto]',
+          // shrink-0: the list is a height-capped flex column; rows must
+          // scroll, never compress (narrow rows wrap actions to a 2nd line).
+          'grid min-h-14 shrink-0 items-start gap-x-3 gap-y-1.5 px-3 py-2.5 @[35rem]:grid-cols-[18px_minmax(0,1fr)_auto]',
+          iconOnly ? 'grid-cols-[18px_minmax(0,1fr)_auto]' : 'grid-cols-[18px_minmax(0,1fr)]',
           TONE_ROW[view.tone],
         )}
       >
@@ -292,16 +300,28 @@ export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JS
             <ToneIcon tone={view.tone} />
             <span className={TONE_TEXT[view.tone]}>{status}</span>
           </div>
-          {view.bar && (
-            // Native <progress>: no `value` = indeterminate (final check / no
-            // byte counts). One continuous bar over both steps: confirmed
-            // work ÷ (2 × file bytes); it never resets at the step change.
+          {view.bar === 'det' && pct !== null && (
+            // One continuous bar over both steps: confirmed work ÷ (2 × file
+            // bytes); it never resets at the step change.
             <progress
               className="bg-surface-sunken mt-1.5 block h-1 w-full max-w-[420px] appearance-none overflow-hidden rounded-sm [&::-moz-progress-bar]:bg-info [&::-webkit-progress-bar]:bg-surface-sunken [&::-webkit-progress-value]:bg-info"
               aria-label={t('threads.uploadQueue.progressAria', { name: row.name })}
               max={100}
-              {...(view.bar === 'det' && pct !== null ? { value: Math.floor(pct * 100) } : {})}
+              value={Math.floor(pct * 100)}
             />
+          )}
+          {(view.bar === 'indet' || (view.bar === 'det' && pct === null)) && (
+            // Indeterminate (final check / no byte counts): a styled native
+            // <progress> without a value draws nothing in Chromium, so use a
+            // progressbar role with no value and a pulsing fill.
+            <div
+              role="progressbar"
+              aria-label={t('threads.uploadQueue.progressAria', { name: row.name })}
+              className="bg-surface-sunken mt-1.5 block h-1 w-full max-w-[420px] overflow-hidden rounded-sm"
+              data-testid="upload-progress-indeterminate"
+            >
+              <div className="bg-info/60 h-full w-full animate-pulse motion-reduce:animate-none" />
+            </div>
           )}
           {isOpen && (
             <dl
@@ -348,9 +368,9 @@ export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JS
             </dl>
           )}
         </div>
-        <div className="col-span-2 flex flex-wrap justify-start gap-1.5 @[35rem]:col-span-1 @[35rem]:justify-end">
+        <div className={cn('flex flex-wrap gap-1.5', iconOnly ? 'justify-end' : 'col-start-2 justify-start @[35rem]:col-start-auto @[35rem]:justify-end')}>
           {(row.state === 'queued' || row.state === 'uploading' || row.state === 'checking') && (
-            <Button size="sm" variant="outline" className={actionCls} disabled={locked} onClick={() => void controller.cancel(row.rowId)}>
+            <Button size="sm" variant="ghost" className={actionCls} disabled={locked} onClick={() => void controller.cancel(row.rowId)}>
               {t('threads.uploadQueue.action.cancel')}
             </Button>
           )}
@@ -385,8 +405,12 @@ export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JS
             </Button>
           )}
           {(row.state === 'failed' || row.state === 'cancelled' || row.state === 'committed') && (
-            <Button size="sm" variant="ghost" className={actionCls} disabled={locked || row.busy} onClick={() => controller.dismiss(row.rowId)}>
-              {t('threads.uploadQueue.action.remove')}
+            <Button
+              size="icon" variant="ghost" className="size-11 @[35rem]:size-9"
+              aria-label={t('threads.uploadQueue.action.removeFor', { name: row.name })}
+              disabled={locked || row.busy} onClick={() => controller.dismiss(row.rowId)}
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
             </Button>
           )}
           {row.state === 'refused' && (

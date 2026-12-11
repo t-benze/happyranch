@@ -1749,7 +1749,6 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "threads.uploadQueue.state.checkingOriginal": "正在检查之前的上传…",
   "threads.uploadQueue.action.cancel": "取消",
   "threads.uploadQueue.action.retry": "重试",
-  "threads.uploadQueue.action.remove": "移除",
   'threads.uploadQueue.action.dismiss': "关闭提示",
   'threads.uploadQueue.action.checkStatus': "检查状态",
   'threads.uploadQueue.action.checkSendStatus': "检查消息状态",

@@ -1824,7 +1824,6 @@ export const en = {
   "threads.uploadQueue.state.checkingOriginal": "Checking the earlier attempt…",
   "threads.uploadQueue.action.cancel": "Cancel",
   "threads.uploadQueue.action.retry": "Retry",
-  "threads.uploadQueue.action.remove": "Remove",
   'threads.uploadQueue.action.dismiss': "Dismiss",
   'threads.uploadQueue.action.checkStatus': "Check status",
   'threads.uploadQueue.action.checkSendStatus': "Check message status",

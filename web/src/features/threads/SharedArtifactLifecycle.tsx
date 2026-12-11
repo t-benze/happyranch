@@ -284,7 +284,7 @@ export function SharedArtifactLifecycle({
       <div className={`text-body-sm flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-5 py-1.5 ${urgent ? 'bg-attention-soft' : ''}`}>
         <Icon aria-hidden="true" className={`size-4 shrink-0 ${ICON_CLASS[tone]}`} />
         <p className="text-text-primary min-w-0 flex-1" data-testid="retention-summary">
-          <span className="text-text-secondary">{t(K('summary.shared'))}</span>
+          <span className="font-semibold">{t(K('summary.shared'))}</span>
           {summary && (
             <>
               <span className="text-text-secondary" aria-hidden="true"> · </span>
