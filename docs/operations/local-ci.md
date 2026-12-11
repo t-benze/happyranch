@@ -6908,6 +6908,14 @@ keeps the first leaf refusal, observes both selected validations plus the native
 parent seam, and requires the later parent wake without workflow DML. No retired
 suite, new test venue, admission-cap patch or per-PR QA is introduced.
 
+D41's `--s6b=targeted_discovery_cost` retains finished-history sizes 0/4/12
+and unfinished counts 1/2. Point/member/single-run rows, work and SQL remain
+exactly equal. Consumed bytes allow only the RUN-label digit-width difference
+at the existing task-brief reads: 225 bytes per extra digit for point/single-run,
+50 for member capture. Pre-label production is flat; the 20-byte RUN-1 header
+accounts for exactly 4,500/1,000/4,500 additional bytes. Source expansion remains
+exactly equal at each unfinished count; total source cost includes native history.
+
 D42 old-layout cancellation uses the existing private S6b venue:
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=targeted_old_layout`.
 It admits real source-wait-set runs on F storage without the pending suffix,

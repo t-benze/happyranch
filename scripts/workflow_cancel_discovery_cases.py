@@ -144,6 +144,8 @@ def cost_cases(ns, *, unfinished_counts=(1, 2)):
                 _batch(ns, f, 'discovery-live-0000')
                 ns['s5release'](f)
                 target = f.ids
+                label_digits = len(str(f.conn.execute(
+                    'SELECT rowid FROM workflow_seq_runs WHERE id=?', (target.run_id,)).fetchone()[0]))
                 if unfinished == 2:
                     _batch(ns, f, 'discovery-live-0001')
                     ns['s5release'](f)
@@ -206,7 +208,7 @@ def cost_cases(ns, *, unfinished_counts=(1, 2)):
                         saved.backup(f.conn)
                     assert row['status'] == 'returned', row
                     record = dict(finished=finished, unfinished=unfinished, operation=operation,
-                        totals=row['totals'], expansion=expansion)
+                        label_digits=label_digits, totals=row['totals'], expansion=expansion)
                     records.append(record)
                     print('D41_COST ' + json.dumps(record, sort_keys=True), flush=True)
     for unfinished in unfinished_counts:
@@ -215,10 +217,19 @@ def cost_cases(ns, *, unfinished_counts=(1, 2)):
             assert all(row['expansion'] == rows[0]['expansion'] for row in rows), (operation, rows)
             assert rows[0]['expansion'] == dict(workflow_seq_runs=2 * unfinished, workflow_seq_source_memberships=unfinished), rows
     print('PASS D41 source expansion keys/full-runs/memberships flat at fixed unfinished count', flush=True)
-    for operation in ('point', 'member', 'single_run'):
+    # Carrier/visit task briefs contain the real RUN-N header. Moving from
+    # RUN-1/5 to RUN-13 adds one byte at each existing brief acquisition:
+    # 225 for point/single-run, 50 for member. Pre-header production is flat;
+    # its difference from RUN-1 is exactly 20 times these same read counts.
+    # Permit only that exact input-byte delta; rows, work and SQL stay equal.
+    label_byte_reads = dict(point=225, member=50, single_run=225)
+    for operation, reads in label_byte_reads.items():
         rows = [r for r in records if r['operation'] == operation]
-        assert all(row['totals'] == rows[0]['totals'] for row in rows), (operation, rows)
-    print('PASS D41 exact point/member/single-run costs; source expansion flat, total source cost grows with native subtree', flush=True)
+        for row in rows:
+            expected = dict(rows[0]['totals'])
+            expected['consumed'] += reads * (row['label_digits'] - rows[0]['label_digits'])
+            assert row['totals'] == expected, (operation, row, expected)
+    print('PASS D41 exact point/member/single-run costs with RUN digit bytes; source expansion flat, total source cost grows with native subtree', flush=True)
 
 
 def old_layout_cases(ns):
