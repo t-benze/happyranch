@@ -63,13 +63,12 @@ final class NativeSignInCallback: CustomStringConvertible, CustomDebugStringConv
         }
     }
 
-    func arm(until deadline: Date) {
+    func arm(until deadline: ContinuousClock.Instant) {
         guard live else { return }
         armed = true
         expiryTask?.cancel()
-        let seconds = max(0, min(deadline.timeIntervalSinceNow, 15 * 60))
         expiryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             self?.cancel(.signInAgain)
         }
     }

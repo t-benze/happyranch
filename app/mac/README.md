@@ -96,6 +96,16 @@ Locked/denied/changed-identity custody cannot report a saved sign-in. Mutable
 seed/key/HTTP/encoded-record buffers are cleared; Swift/Foundation may retain
 temporary string/data copies, so this is not a claim of complete memory erasure.
 
+Timestamp admission tolerates at most 30 seconds of positive server skew for
+activity and the 15-minute response lifetime. This tolerance adds no grace:
+local use reserves 30 seconds from server expiries and is capped at 15 minutes
+from request send, with a monotonic deadline that receipt, custody work or a
+wall-clock rollback cannot renew. Start bounds the callback timer this way.
+Tuple use and refresh scheduling take the earliest access, idle and absolute
+expiry before applying those local bounds. Services refresh may return access
+expiry after the unchanged idle expiry; that live successor is saved before
+use, and idle authority is never extended. Expired local bounds refuse use.
+
 503, TLS/DNS/timeout, empty and non-JSON responses display exactly
 `authorization unavailable`. An unrecoverable refresh 401 clears local custody
 and asks for sign-in again; 429 has separate rate-limit copy. All new native

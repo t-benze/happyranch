@@ -160,17 +160,31 @@ final class NativeSignInProtocolTests: XCTestCase {
             return try JSONDecoder().decode(NativeSignInStart.self, from: bytes)
         }
         let url = "https://test.happyranch.ai/signin/native/\(start)"
-        XCTAssertEqual(try response(url).validated(configuration: .test, now: now).absoluteString, url)
+        let valid = try response(url).validated(configuration: .test, requestSentAt: now, now: now)
+        XCTAssertEqual(valid.url.absoluteString, url)
+        XCTAssertEqual(valid.deadline, Date(timeIntervalSince1970: 1_893_456_870))
+        // PostgreSQL is one second ahead of the client; this is still a 15-minute start.
+        let offset = try response(url, expiry: "2030-01-01T00:15:01Z")
+            .validated(configuration: .test, requestSentAt: now, now: now.addingTimeInterval(0.1))
+        XCTAssertEqual(offset.url.absoluteString, url)
+        XCTAssertEqual(offset.deadline, Date(timeIntervalSince1970: 1_893_456_871))
+        // Time spent sending/processing the request cannot replenish the local lifetime.
+        let delayed = try response(url, expiry: "2030-01-01T00:15:45Z")
+            .validated(configuration: .test, requestSentAt: now, now: now.addingTimeInterval(45))
+        XCTAssertEqual(delayed.deadline, Date(timeIntervalSince1970: 1_893_456_900))
         for bad in [url + "?extra=x", url + "#fragment", url + "/",
                     url.replacingOccurrences(of: "https:", with: "http:"),
                     url.replacingOccurrences(of: "test.happyranch.ai", with: "test.happyranch.ai.evil.example"),
                     "https://test.happyranch.ai@evil.example/signin/native/\(start)"] {
-            XCTAssertThrowsError(try response(bad).validated(configuration: .test, now: now))
+            XCTAssertThrowsError(try response(bad).validated(configuration: .test, requestSentAt: now, now: now))
         }
-        XCTAssertThrowsError(try response(url, status: "signed_in").validated(configuration: .test, now: now))
-        XCTAssertThrowsError(try response(url, expiry: "2000-01-01T00:00:00Z").validated(configuration: .test, now: now))
-        XCTAssertThrowsError(try response(url, expiry: "2099-01-01T00:00:00Z").validated(configuration: .test, now: now))
-        XCTAssertThrowsError(try response(url, id: "nsi_AAAAAAAAAAAAAAAAAAAAAAAAAA").validated(configuration: .test, now: now))
+        for expiry in ["2000-01-01T00:00:00Z", "2030-01-01T00:00:00Z", "2030-01-01T00:00:30Z",
+                       "2030-01-01T00:15:31Z", "2099-01-01T00:00:00Z"] {
+            XCTAssertThrowsError(try response(url, expiry: expiry).validated(configuration: .test, requestSentAt: now, now: now), expiry)
+        }
+        XCTAssertThrowsError(try response(url).validated(configuration: .test, requestSentAt: now, now: now.addingTimeInterval(900)))
+        XCTAssertThrowsError(try response(url, status: "signed_in").validated(configuration: .test, requestSentAt: now, now: now))
+        XCTAssertThrowsError(try response(url, id: "nsi_AAAAAAAAAAAAAAAAAAAAAAAAAA").validated(configuration: .test, requestSentAt: now, now: now))
     }
 
     func testHTTPAndTransportFailuresMapToPresentationStates() {
@@ -207,27 +221,56 @@ final class NativeSignInProtocolTests: XCTestCase {
     func testTupleValidationAndRotationPreserveBindingsAndClocks() throws {
         let now = Date(timeIntervalSince1970: 1_893_456_000)
         let old = try tuple()
-        XCTAssertNoThrow(try old.validate(status: "signed_in", now: now))
+        XCTAssertEqual(try old.validate(status: "signed_in", now: now, requestSentAt: now),
+                       Date(timeIntervalSince1970: 1_893_456_870))
+        let offset = try tuple([
+            "authenticated_at": "2030-01-01T00:00:01Z", "last_user_activity_at": "2030-01-01T00:00:01Z",
+            "access_expires_at": "2030-01-01T00:15:01Z", "idle_expires_at": "2030-01-08T00:00:01Z",
+            "absolute_expires_at": "2030-01-31T00:00:01Z",
+        ])
+        XCTAssertEqual(try offset.validate(status: "signed_in", now: now, requestSentAt: now),
+                       Date(timeIntervalSince1970: 1_893_456_871))
+        XCTAssertEqual(try tuple(["access_expires_at": "2030-01-01T00:15:45Z"])
+            .validate(status: "signed_in", now: now.addingTimeInterval(45), requestSentAt: now),
+                       Date(timeIntervalSince1970: 1_893_456_900))
         let rotation: [String: Any] = [
             "status": "refreshed", "generation": 2, "refresh_generation": 2,
             "access_token": "hrna1.sess_aaaaaaaaaaaaaaaaaaaaaaaaaa.2.BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             "refresh_token": "hrnr1.rfam_aaaaaaaaaaaaaaaaaaaaaaaaaa.2.CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
         ]
         let next = try tuple(rotation)
-        XCTAssertNoThrow(try next.validateRotation(from: old, now: now))
+        XCTAssertNoThrow(try next.validateRotation(from: old, now: now, requestSentAt: now))
+        // Services refresh preserves idle even when its new access lifetime ends later.
+        let nearIdle = Date(timeIntervalSince1970: 1_894_060_200) // Jan 7 23:50 UTC
+        var nearIdleRotation = rotation
+        nearIdleRotation["access_expires_at"] = "2030-01-08T00:05:00Z"
+        let nearIdleNext = try tuple(nearIdleRotation)
+        XCTAssertEqual(try nearIdleNext.validateRotation(from: old, now: nearIdle, requestSentAt: nearIdle),
+                       Date(timeIntervalSince1970: 1_894_060_770)) // min(access, idle, absolute), less skew reserve
+        XCTAssertThrowsError(try nearIdleNext.validateRotation(from: old,
+            now: Date(timeIntervalSince1970: 1_894_060_770), requestSentAt: nearIdle))
+        XCTAssertThrowsError(try nearIdleNext.validateRotation(from: old,
+            now: Date(timeIntervalSince1970: 1_894_060_800), requestSentAt: nearIdle))
+        var staleRotation = nearIdleRotation
+        staleRotation["access_expires_at"] = "2030-01-07T23:50:00Z"
+        XCTAssertThrowsError(try tuple(staleRotation).validateRotation(from: old, now: nearIdle, requestSentAt: nearIdle))
+        var overlongRotation = nearIdleRotation
+        overlongRotation["access_expires_at"] = "2030-01-08T00:05:31Z"
+        XCTAssertThrowsError(try tuple(overlongRotation).validateRotation(from: old, now: nearIdle, requestSentAt: nearIdle))
         let bad: [[String: Any]] = [
             ["status": "started"], ["kind": "browser"], ["assurance": "other"],
             ["generation": 0], ["refresh_generation": 2], ["session_id": "sess_baaaaaaaaaaaaaaaaaaaaaaaaa"],
             ["family_id": "rfam_baaaaaaaaaaaaaaaaaaaaaaaaa"], ["access_expires_at": "2030-01-01T00:00:00Z"],
+            ["access_expires_at": "2030-01-01T00:15:31Z"],
             ["idle_expires_at": "2030-01-09T00:00:00Z"], ["absolute_expires_at": "2030-02-01T00:00:00Z"],
             ["authenticated_at": "2030-01-02T00:00:00Z"], ["last_user_activity_at": "2030-01-01T00:01:00Z"],
             ["authenticated_at": "not-a-date"], ["access_token": "not-an-envelope"],
         ]
         for fields in bad { XCTAssertThrowsError(try tuple(fields).validate(status: "signed_in", now: now), "\(fields.keys)") }
-        XCTAssertThrowsError(try old.validateRotation(from: old, now: now))
+        XCTAssertThrowsError(try old.validateRotation(from: old, now: now, requestSentAt: now))
         var changedClock = rotation
         changedClock["idle_expires_at"] = "2030-01-07T00:00:00Z"
-        XCTAssertThrowsError(try tuple(changedClock).validateRotation(from: old, now: now))
+        XCTAssertThrowsError(try tuple(changedClock).validateRotation(from: old, now: now, requestSentAt: now))
         let later = now.addingTimeInterval(16 * 60)
         XCTAssertThrowsError(try old.validate(status: "signed_in", now: later))
         XCTAssertNoThrow(try old.validate(status: "signed_in", now: later, requireFreshAccess: false))

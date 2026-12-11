@@ -41,6 +41,13 @@ public enum NativeSignInFailure: Error, Equatable, Sendable {
 
 public enum NativeSignInProtocol {
     public static let callbackPath = "/happyranch/signin/callback"
+    static let clockSkew: TimeInterval = 30
+    static let requestLifetime: TimeInterval = 15 * 60
+
+    /// Skew is an admission tolerance, never additional local authority.
+    static func localDeadline(expiry: Date, requestSentAt: Date) -> Date {
+        min(expiry.addingTimeInterval(-clockSkew), requestSentAt.addingTimeInterval(requestLifetime))
+    }
 
     public static func base64URL(_ bytes: Data) -> String {
         bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
@@ -171,13 +178,15 @@ struct NativeSignInStart: Decodable, Sendable {
     let browser_url: String
     let expires_at: String
 
-    func validated(configuration: NativeSignInConfiguration, now: Date) throws -> URL {
+    func validated(configuration: NativeSignInConfiguration, requestSentAt: Date, now: Date) throws -> (url: URL, deadline: Date) {
         guard status == "started", NativeSignInProtocol.validID(start_id, prefix: "nsi"),
               browser_url == configuration.origin + "/signin/native/" + start_id,
-              let expiry = NativeSignInProtocol.date(expires_at), expiry > now,
-              expiry <= now.addingTimeInterval(15 * 60),
+              requestSentAt <= now, let expiry = NativeSignInProtocol.date(expires_at),
+              expiry <= now.addingTimeInterval(NativeSignInProtocol.requestLifetime + NativeSignInProtocol.clockSkew),
               let url = URL(string: browser_url) else { throw NativeSignInFailure.authorizationUnavailable }
-        return url
+        let deadline = NativeSignInProtocol.localDeadline(expiry: expiry, requestSentAt: requestSentAt)
+        guard deadline > now else { throw NativeSignInFailure.authorizationUnavailable }
+        return (url, deadline)
     }
 }
 
@@ -201,7 +210,9 @@ struct NativeSignInTuple: Codable, Sendable, CustomStringConvertible, CustomDebu
     var debugDescription: String { description }
     var customMirror: Mirror { Mirror(self, children: ["contents": "<redacted>"]) }
 
-    func validate(status expected: String, now: Date, requireFreshAccess: Bool = true) throws {
+    @discardableResult
+    func validate(status expected: String, now: Date, requestSentAt: Date? = nil, requireFreshAccess: Bool = true) throws -> Date {
+        let sentAt = requestSentAt ?? now // Saved custody is validated only to attempt one online rotation.
         guard ["signed_in", "refreshed"].contains(expected), status == expected, kind == "native", assurance == "email_control",
               let access = NativeSignInProtocol.envelope(access_token, refresh: false),
               let refresh = NativeSignInProtocol.envelope(refresh_token, refresh: true),
@@ -213,19 +224,28 @@ struct NativeSignInTuple: Codable, Sendable, CustomStringConvertible, CustomDebu
               let accessExpiry = NativeSignInProtocol.date(access_expires_at),
               let idle = NativeSignInProtocol.date(idle_expires_at),
               let absolute = NativeSignInProtocol.date(absolute_expires_at),
-              authenticated <= activity, activity <= now, (!requireFreshAccess || accessExpiry > now),
-              idle > now, absolute > now,
-              accessExpiry <= idle, idle <= absolute,
+              sentAt <= now, authenticated <= activity,
+              activity <= now.addingTimeInterval(NativeSignInProtocol.clockSkew),
+              idle.addingTimeInterval(-NativeSignInProtocol.clockSkew) > now,
+              absolute.addingTimeInterval(-NativeSignInProtocol.clockSkew) > now,
+              accessExpiry <= absolute, idle <= absolute,
+              (expected != "signed_in" || accessExpiry <= idle),
               absolute <= authenticated.addingTimeInterval(30 * 86400),
               idle <= activity.addingTimeInterval(7 * 86400),
-              accessExpiry <= now.addingTimeInterval(15 * 60) else {
+              accessExpiry <= now.addingTimeInterval(NativeSignInProtocol.requestLifetime + NativeSignInProtocol.clockSkew) else {
             throw NativeSignInFailure.authorizationUnavailable
         }
         if expected == "signed_in", generation != 1 { throw NativeSignInFailure.authorizationUnavailable }
+        // Refresh access is independent of idle; all three still bound local use.
+        let expiry = min(accessExpiry, min(idle, absolute))
+        let deadline = NativeSignInProtocol.localDeadline(expiry: expiry, requestSentAt: sentAt)
+        guard !requireFreshAccess || deadline > now else { throw NativeSignInFailure.authorizationUnavailable }
+        return deadline
     }
 
-    func validateRotation(from old: Self, now: Date) throws {
-        try validate(status: "refreshed", now: now)
+    @discardableResult
+    func validateRotation(from old: Self, now: Date, requestSentAt: Date) throws -> Date {
+        let deadline = try validate(status: "refreshed", now: now, requestSentAt: requestSentAt)
         guard old.generation < UInt64.max, generation == old.generation + 1,
               session_id == old.session_id, family_id == old.family_id,
               authenticated_at == old.authenticated_at, last_user_activity_at == old.last_user_activity_at,
@@ -233,5 +253,6 @@ struct NativeSignInTuple: Codable, Sendable, CustomStringConvertible, CustomDebu
               access_token != old.access_token, refresh_token != old.refresh_token else {
             throw NativeSignInFailure.authorizationUnavailable
         }
+        return deadline
     }
 }

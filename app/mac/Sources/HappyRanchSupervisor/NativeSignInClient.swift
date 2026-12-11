@@ -87,6 +87,9 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
             listener = callback
             let callbackURL = try await callback.bind()
             try check(attempt)
+            let clock = ContinuousClock()
+            let startSent = clock.now
+            let startSentAt = Date()
             var startBytes = try await http.post("/auth/native/start", json: [
                 "challenge_method": "S256", "challenge": NativeSignInProtocol.challenge(verifier),
                 "state": stateValue, "installation_key": publicKey, "label": label,
@@ -95,34 +98,37 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
             defer { startBytes.resetBytes(in: 0..<startBytes.count) }
             try check(attempt)
             let start = try JSONDecoder().decode(NativeSignInStart.self, from: startBytes)
-            let browserURL = try start.validated(configuration: configuration, now: Date())
-            guard let deadline = NativeSignInProtocol.date(start.expires_at) else {
-                throw NativeSignInFailure.authorizationUnavailable
-            }
+            let validated = try start.validated(configuration: configuration, requestSentAt: startSentAt, now: Date())
+            let deadline = startSent.advanced(by: .seconds(validated.deadline.timeIntervalSince(startSentAt)))
+            guard clock.now < deadline else { throw NativeSignInFailure.signInAgain }
             callback.arm(until: deadline)
-            guard openBrowser(browserURL) else { throw NativeSignInFailure.authorizationUnavailable }
+            guard openBrowser(validated.url) else { throw NativeSignInFailure.authorizationUnavailable }
             state = .waiting
             let code = try await callback.wait()
             try check(attempt)
-            guard Date() < deadline else { throw NativeSignInFailure.signInAgain }
+            guard clock.now < deadline, Date() < validated.deadline else { throw NativeSignInFailure.signInAgain }
             var frame = try NativeSignInProtocol.exchangeFrame(configuration: configuration, startID: start.start_id,
                 code: code, verifier: verifier, state: stateValue, callback: callbackURL, installationKey: publicKey)
             defer { frame.resetBytes(in: 0..<frame.count) }
             let signature = NativeSignInProtocol.base64URL(try key.signature(for: frame))
+            let exchangeSent = clock.now
+            let exchangeSentAt = Date()
             var bytes = try await http.post("/auth/native/exchange", json: [
                 "start_id": start.start_id, "code": code, "verifier": verifier, "state": stateValue, "signature": signature,
             ])
             defer { bytes.resetBytes(in: 0..<bytes.count) }
             try check(attempt)
             let tuple = try JSONDecoder().decode(NativeSignInTuple.self, from: bytes)
-            try tuple.validate(status: "signed_in", now: Date())
+            try tuple.validate(status: "signed_in", now: Date(), requestSentAt: exchangeSentAt)
             let saved = NativeSignInRecord(configuration: configuration, installationKey: publicKey, tuple: tuple)
             try await store.save(saved, configuration: configuration)
             try check(attempt)
-            try tuple.validate(status: "signed_in", now: Date())
+            let useUntil = try tuple.validate(status: "signed_in", now: Date(), requestSentAt: exchangeSentAt)
+            let useDeadline = exchangeSent.advanced(by: .seconds(useUntil.timeIntervalSince(exchangeSentAt)))
+            guard clock.now < useDeadline else { throw NativeSignInFailure.signInAgain }
             record = saved
             state = .signedIn
-            scheduleRefresh(tuple)
+            scheduleRefresh(until: useDeadline)
         } catch {
             // Cancellation cannot undo a server commit, but can prevent local use.
             await fail(generation == attempt ? error : NativeSignInFailure.cancelled, clear: true)
@@ -149,24 +155,30 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
 
     private func rotate() async throws {
         guard let old = record, !old.refreshPending else { throw NativeSignInFailure.signInAgain }
+        try old.tuple.validate(status: old.tuple.status, now: Date(), requireFreshAccess: false)
         let attempt = generation
         let pending = NativeSignInRecord(configuration: configuration, installationKey: old.installationKey,
             tuple: old.tuple, refreshPending: true)
         try await store.replace(old, with: pending, configuration: configuration)
         record = nil // No outgoing access/refresh is usable after this point.
         try check(attempt)
+        let clock = ContinuousClock()
+        let requestSent = clock.now
+        let requestSentAt = Date()
         var bytes = try await http.post("/auth/native/refresh", json: ["refresh_token": old.tuple.refresh_token])
         defer { bytes.resetBytes(in: 0..<bytes.count) }
         try check(attempt)
         let tuple = try JSONDecoder().decode(NativeSignInTuple.self, from: bytes)
-        try tuple.validateRotation(from: old.tuple, now: Date())
+        let useUntil = try tuple.validateRotation(from: old.tuple, now: Date(), requestSentAt: requestSentAt)
         let saved = NativeSignInRecord(configuration: configuration, installationKey: old.installationKey, tuple: tuple)
         try await store.replace(pending, with: saved, configuration: configuration)
         try check(attempt)
-        try tuple.validate(status: "refreshed", now: Date())
+        try tuple.validate(status: "refreshed", now: Date(), requestSentAt: requestSentAt)
+        let useDeadline = requestSent.advanced(by: .seconds(useUntil.timeIntervalSince(requestSentAt)))
+        guard clock.now < useDeadline else { throw NativeSignInFailure.signInAgain }
         record = saved // New credentials become usable only after readback.
         state = .signedIn
-        scheduleRefresh(tuple)
+        scheduleRefresh(until: useDeadline)
     }
 
     public func signOut() async {
@@ -211,11 +223,10 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
         guard generation == attempt, !Task.isCancelled else { throw NativeSignInFailure.cancelled }
     }
 
-    private func scheduleRefresh(_ tuple: NativeSignInTuple) {
+    private func scheduleRefresh(until deadline: ContinuousClock.Instant) {
         expiryTask?.cancel()
-        guard let expiry = NativeSignInProtocol.date(tuple.access_expires_at) else { return }
         expiryTask = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(max(0, expiry.timeIntervalSinceNow - 30))) } catch { return }
+            do { try await Task.sleep(until: deadline.advanced(by: .seconds(-30)), clock: .continuous) } catch { return }
             await self?.refresh()
         }
     }
