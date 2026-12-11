@@ -76,5 +76,5 @@ export function AgentReported(): JSX.Element {
 }
 export function EngineAuthenticated(): JSX.Element {
   const { t } = useTranslation();
-  return <Pill tone="info">{t('seqwf.v2.engineAuthenticated')}</Pill>;
+  return <Pill tone="info"><span className="text-text-primary">{t('seqwf.v2.engineAuthenticated')}</span></Pill>;
 }

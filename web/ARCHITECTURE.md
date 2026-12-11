@@ -50,6 +50,8 @@ mobile cards, 44px controls, visible focus and polite state announcements.
 Shared step rows keep their current/held fills and use stronger existing text
 tokens locally for links and status badges so small text meets AA in both themes;
 unreached steps use secondary text. Global badge tones are unchanged.
+The recorded-visit Engine-authenticated label uses primary text on its existing
+info fill for AA contrast in both themes.
 
 ## Sequential Workflows (U8a/U8b)
 

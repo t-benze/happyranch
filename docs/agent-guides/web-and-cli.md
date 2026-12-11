@@ -37,6 +37,8 @@ Shared step rows retain current/held highlighting with AA text contrast in both
 themes: highlighted task links and locally scoped badge foregrounds use stronger
 existing text tokens; unreached steps use secondary text. Native statuses and
 global badge tones are unchanged.
+The Engine-authenticated label in recorded visit details uses primary text on
+its existing info fill for AA contrast in both themes.
 
 
 ## File send receipt and reconciliation (P5-A)
