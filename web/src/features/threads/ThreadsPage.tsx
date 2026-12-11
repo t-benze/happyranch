@@ -18,7 +18,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Archive, CircleCheck, CircleX, Info, RotateCcw, Send, TriangleAlert, UserMinus, UserPlus, type LucideIcon } from 'lucide-react';
+import { Archive, CircleCheck, CircleX, Info, RotateCcw, Send, Share2, TriangleAlert, UserMinus, UserPlus, type LucideIcon } from 'lucide-react';
 import { Avatar } from '@/design-system/primitives/Avatar';
 import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
@@ -99,6 +99,7 @@ import { ResumeButton } from './ResumeButton';
 import { selectInFlightResponders } from './inFlightResponders';
 import { TypingBubble } from '@/design-system/patterns/TypingBubble';
 import { useTranslation } from '@/hooks/i18n';
+import { formatAttachmentSize } from '@/lib/threadAttachments';
 import { formatCountFor, type Locale, type MessageKey, type MessageParams } from '@/lib/i18n';
 import { formatElapsed } from '@/lib/elapsed';
 import {
@@ -381,6 +382,39 @@ function collectThreadArtifacts(messages: ThreadMessage[]): ThreadAttachment[] {
     }
   }
   return [...seen.values()];
+}
+
+/** THR-413 v2: first message carrying each attachment (list sender line). */
+function collectAttachmentSources(messages: ThreadMessage[]): Map<string, { speaker: string; at: string }> {
+  const out = new Map<string, { speaker: string; at: string }>();
+  for (const m of messages) {
+    for (const a of m.attachments ?? []) {
+      const key = a.thread_attachment_id ?? a.artifact_name;
+      if (!out.has(key)) out.set(key, { speaker: m.speaker, at: m.created_at });
+    }
+  }
+  return out;
+}
+
+/** True for an existing Shared Artifact (no thread-scoped attachment ID). */
+function isSharedAttachment(a: ThreadAttachment): boolean {
+  return !a.thread_attachment_id && Boolean(a.artifact_name);
+}
+
+/** THR-413 v2 friendly type label from the filename extension. */
+export function attachmentTypeLabel(
+  t: (key: MessageKey, params?: MessageParams) => string, name: string,
+): string {
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  const EXT = ext.toUpperCase();
+  if (ext === 'md' || ext === 'markdown') return t('threads.attachment.type.markdown');
+  if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)) return t('threads.attachment.type.image', { ext: EXT });
+  if (['mp4', 'webm', 'mov'].includes(ext)) return t('threads.attachment.type.video', { ext: EXT });
+  if (['mp3', 'wav', 'ogg', 'm4a'].includes(ext)) return t('threads.attachment.type.audio', { ext: EXT });
+  if (['zip', 'tar', 'gz', 'tgz', '7z'].includes(ext)) return t('threads.attachment.type.archive', { ext: EXT });
+  if (ext && ext.length <= 5) return EXT;
+  return t('threads.attachment.type.file');
 }
 
 /**
@@ -1422,6 +1456,18 @@ function DetailColumn({
     const entry = lifecycles.get(a.artifact_name);
     return entry ? lifecycleNote(t, locale, entry) : null;
   };
+  // THR-413 v2: entry accessible name carries full name, type, size and
+  // scope; Shared Artifacts draw the shared glyph.
+  const attachmentMeta = (a: ThreadAttachment) => {
+    const shared = isSharedAttachment(a);
+    const parts = [attachmentTypeLabel(t, a.display_name), formatAttachmentSize(a.size_bytes, locale)];
+    if (shared) parts.push(t('threads.attachment.scope.shared'));
+    return {
+      ariaLabel: t('threads.attachment.openAria', { name: a.display_name, details: parts.filter(Boolean).join(', ') }),
+      sharedLabel: shared ? t('threads.attachment.scope.shared') : null,
+    };
+  };
+  const attachmentSources = useMemo(() => collectAttachmentSources(messages), [messages]);
   // THR-413: the attachment shown in the in-page viewer (message chips and the
   // rail Attachments list open the same viewer); null = closed. The selection
   // is bound to the org, thread and native target generation it was opened
@@ -1650,6 +1696,7 @@ function DetailColumn({
               guests={guests}
               onOpenAttachment={openViewer}
               attachmentNote={attachmentNote}
+              attachmentMeta={attachmentMeta}
             />
           </div>
           {/* THR-376 .composer: border-top wrapper, padding 12/28/16 (14px sides
@@ -1884,22 +1931,56 @@ function DetailColumn({
               <ul>
                 {artifacts.map((a) => {
                   const note = attachmentNote(a);
+                  const meta = attachmentMeta(a);
+                  const source = attachmentSources.get(a.thread_attachment_id ?? a.artifact_name);
+                  const size = formatAttachmentSize(a.size_bytes, locale);
+                  // THR-413 v2 list entry: the full name wraps, then
+                  // type · size (· Shared with org) and the sender line, which
+                  // tells duplicate names apart.
+                  const body = (
+                    <>
+                      <span className="text-text-primary block font-semibold wrap-anywhere">{a.display_name}</span>
+                      <span className="text-caption text-text-secondary flex flex-wrap items-center gap-x-1.5">
+                        <span>{attachmentTypeLabel(t, a.display_name)}</span>
+                        {size && <span aria-hidden="true">·</span>}
+                        {size && <span>{size}</span>}
+                        {meta.sharedLabel && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-1" data-testid="attachment-shared-scope">
+                              <Share2 className="h-3 w-3" aria-hidden="true" />
+                              {meta.sharedLabel}
+                            </span>
+                          </>
+                        )}
+                      </span>
+                      {source && (
+                        <span className="text-caption text-text-muted flex min-w-0 flex-wrap gap-x-1.5">
+                          {!isGuestSpeaker(source.speaker) && (
+                            <>
+                              <IdentityName canonicalId={source.speaker} founderNameOnly />
+                              <span aria-hidden="true">·</span>
+                            </>
+                          )}
+                          <span>{new Date(source.at).toLocaleString(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+                        </span>
+                      )}
+                    </>
+                  );
                   return (
-                  <li key={a.thread_attachment_id ?? a.artifact_name}>
+                  <li key={a.thread_attachment_id ?? a.artifact_name} className="border-border-default border-b last:border-b-0">
                     {slug && threadId ? (
                       <button
                         type="button"
                         aria-haspopup="dialog"
+                        aria-label={meta.ariaLabel}
                         onClick={() => openViewer(a)}
-                        className="text-text-secondary text-body-sm hover:text-text-primary focus-visible:ring-ring block w-full cursor-pointer truncate rounded-sm py-0.5 text-left focus-visible:ring-2 focus-visible:outline-none"
-                        title={a.display_name}
+                        className="text-body-sm hover:bg-surface-hover focus-visible:ring-ring flex w-full cursor-pointer flex-col gap-0.5 rounded-sm py-1.5 text-left focus-visible:ring-2 focus-visible:outline-none"
                       >
-                        {a.display_name}
+                        {body}
                       </button>
                     ) : (
-                      <span className="text-text-secondary text-body-sm block truncate py-0.5" title={a.display_name}>
-                        {a.display_name}
-                      </span>
+                      <span className="text-body-sm flex flex-col gap-0.5 py-1.5">{body}</span>
                     )}
                     {note && (
                       <p className={`text-caption pb-1 ${note.warn ? 'text-attention-text' : 'text-text-muted'}`}>{note.text}</p>
@@ -1976,9 +2057,10 @@ interface TranscriptProps {
   onOpenAttachment?: (attachment: ThreadAttachment) => void;
   /** THR-417 Shared Artifact chip note (expiry/lifecycle), localized. */
   attachmentNote?: (attachment: ThreadAttachment) => { text: string; warn: boolean } | null;
+  attachmentMeta?: (attachment: ThreadAttachment) => { ariaLabel: string; sharedLabel: string | null };
 }
 
-function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote }: TranscriptProps): JSX.Element {
+function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, replyDelivery, guests, onOpenAttachment, attachmentNote, attachmentMeta }: TranscriptProps): JSX.Element {
   const { t, locale } = useTranslation();
   const guestLabels = useMemo(() => guestLabelMap(guests), [guests]);
   const endRef = useRef<HTMLDivElement>(null);
@@ -2124,6 +2206,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
               formatTimestampTitle={formatTitle}
               onAttachmentOpen={slug && threadId ? onOpenAttachment : undefined}
               attachmentNote={attachmentNote}
+              attachmentMeta={attachmentMeta}
             />
           );
           const receipts = m.kind === 'message' && (

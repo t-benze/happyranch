@@ -15,7 +15,7 @@ import { useNativeAppStatus, useTargetGeneration, useTargetIdentity } from '@/li
 import { currentTargetIdentity } from '@/lib/native/target';
 import { formatAttachmentSize } from '@/lib/threadAttachments';
 import { cn } from '@/lib/utils';
-import { MiddleTruncatedName } from './MiddleTruncatedName';
+import { MiddleTruncatedName } from '@/design-system/patterns/MiddleTruncatedName';
 import {
   ThreadUploadController,
   rowProgress,
