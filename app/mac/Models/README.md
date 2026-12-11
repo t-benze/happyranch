@@ -1,5 +1,18 @@
 # Attachment Save lifecycle model
 
+## P22 native sign-in
+
+`NativeSignIn.tla` models cancellation generations, persistence before use,
+one refresh in flight, a durable pending marker before sending, and deletion
+after a lost refresh reply or restart with pending custody. It deliberately
+abstracts HTTP, Keychain ACLs/consent and real clocks; source review and future
+Mac execution must qualify those. The P22 edit boundary keeps the model here.
+Use the pinned command below with `NativeSignIn.cfg NativeSignIn`.
+Pinned TLC 2.19 / OpenJDK 21.0.13.1, one worker/fp 0/seed 1/512 MiB:
+exit 0, four invariants, 43 generated / 27 distinct states, depth 14,
+empty queue. Receipt: dev_agent `output/TASK-21431/tlc-signin.txt`.
+This finite result never proves Swift behavior.
+
 The TASK-20607 file boundary permits app/mac and excludes docs/specs/formal;
 this model therefore lives here instead of the general coding-practice location.
 It models direct native cancellation wakeup, folder release, no new GET after
