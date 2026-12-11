@@ -229,10 +229,8 @@ export function failureKindOf(error: unknown): UploadFailureKind {
     case 'attachment_quota_exceeded':
       return 'quota';
     case 'disk_full':
-      return 'disk';
-    // THR-413 v2: capacity that cannot be read is a temporary situation
-    // (server-retryable 503), not a confirmed disk refusal: Retry stays.
     case 'disk_capacity_unavailable':
+      return 'disk';
     case 'store_unavailable':
     case 'operation_held':
       return 'unavailable';

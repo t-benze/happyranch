@@ -298,8 +298,7 @@ Behaviour:
   Exhaustion shows *Too many uploads are open at once…* (send or remove prepared
   files, or resolve earlier uploads, then Retry). A Begin refused with 503
   `usage_unavailable` (usage being reconciled, e.g. after a cancellation, until the
-  per-org minute refresh), `store_unavailable`, `operation_held` or
-  `disk_capacity_unavailable` (capacity cannot be read) shows the generic
+  per-org minute refresh), `store_unavailable` or `operation_held` shows the generic
   *Uploads are temporarily unavailable. Your selected files and draft are kept here.
   Try again later.* in a neutral tone with Retry and the selection kept; no duration
   is promised (THR-413 v2). Neither busy nor unavailable is retried automatically.
@@ -312,7 +311,8 @@ Behaviour:
   or ambiguous response marks the row *unknown*; only **Check status** (POST status
   on the original operation ID) is offered. Retry first confirms the original is
   terminal (status, then cancel if still live) and then starts a new operation UUID
-  at byte 0. Confirmed quota (U10) and disk (U11: `disk_full`) refusals, secret refusal (U12r), over-maximum (U08)
+  at byte 0. Confirmed quota (U10) and disk (U11: `disk_full`,
+  `disk_capacity_unavailable`) refusals, secret refusal (U12r), over-maximum (U08)
   and large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
   with a message*, never as Ready.
 - Each composer instance is pinned to the native target generation captured when it
