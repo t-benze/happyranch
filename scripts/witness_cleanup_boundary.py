@@ -19,7 +19,7 @@ import sys
 import tempfile
 from typing import Any
 
-CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'J1', 'P1', 'R1', 'R2', 'R3')
+CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'B1', 'B2', 'J1', 'P1', 'R1', 'R2', 'R3')
 MARKER = 'HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)'
 
 
@@ -383,6 +383,64 @@ def o3(w: Witness) -> None:
             and seq.get('write_errors') and (missing_output / 'journal.jsonl').is_file(),
             'native_post_receipt_write_failure_retains_batch_and_sequence')
     w.missing.append('O3 proves sequencing with native refusals, never deletion or scanner authority.')
+
+
+def b1(w: Witness) -> None:
+    first = w.candidate('TASK-10284')
+    second = w.candidate('TASK-10306', dt.datetime.now(dt.timezone.utc).isoformat())
+    w.check(w.run(['git', '-C', first['containing'], 'checkout', '-b', 'different-branch'])['exit_code'] == 0,
+            'B1_real_containing_branch_mismatch')
+    # Equal advertised sizes make the literal TASK names determine row order.
+    manifest = w.write(w.root / 'manifest.json', [dict(
+        candidate=row['candidate'], containing=row['containing'], kind=row['kind'], allocated_bytes=0,
+    ) for row in (first, second)])
+    output = w.workspace / 'output/TASK-actor/batch'
+    receipt = w.run([sys.executable, str(w.scripts / 'run_cleanup_batch.py'),
+                     '--manifest', str(manifest), '--history-exclusions', str(w.history),
+                     '--journal', str(output / 'journal.jsonl'), '--evidence-dir', str(output),
+                     '--deadline-seconds', '30', '--candidate-timeout-seconds', '10'])
+    w.check(receipt['exit_code'] == 0, 'B1_early_refusal_batch_continues')
+    rows = [json.loads(line) for line in (output / 'journal.jsonl').read_text().splitlines()]
+    w.check(len(rows) == 2 and rows[0]['candidate'] == first['candidate']
+            and rows[0]['exit_code'] == 2 and rows[0]['error'] is None
+            and rows[0]['receipt'] == {'decision': 'refused', 'reason': 'task_mapping_branch'},
+            'B1_branch_refusal_journaled_exit2')
+    w.check(rows[1]['candidate'] == second['candidate'] and rows[1]['exit_code'] == 2
+            and rows[1]['receipt'] == {'decision': 'refused', 'reason': 'gate:retention-age'},
+            'B1_next_row_reaches_eligibility')
+    attempt = output / 'attempts/1'
+    scratch = list(attempt.glob('gates.*'))
+    w.check(len(scratch) == 1 and scratch[0].is_dir() and not list(scratch[0].iterdir())
+            and json.loads((attempt / 'terminal-native.json').read_text())['native_inputs'] == []
+            and (attempt / 'ack.json').is_file() and (output / 'attempts/2/ack.json').is_file(),
+            'B1_empty_native_namespace_acknowledged')
+    w.check(all(Path(row['candidate']).is_dir() for row in (first, second)), 'B1_candidates_preserved')
+
+
+def b2(w: Witness) -> None:
+    rows = [w.candidate(task) for task in ('TASK-10284', 'TASK-10306')]
+    manifest = w.write(w.root / 'manifest.json', [dict(
+        candidate=row['candidate'], containing=row['containing'], kind=row['kind'], allocated_bytes=0,
+    ) for row in rows])
+    scripts = w.copy_scripts('missing-namespace')
+    # Fault only the runner's namespace creation: a non-refusal return with no
+    # namespace must retain the native publication cause and stop admission.
+    w.mutate(scripts, 'run_cleanup_candidate.sh',
+             '  if ! WC_TMP="$(mktemp -d "$WC_ATTEMPT/gates.XXXXXX")"; then\n'
+             '    { _wc_refuse "scratch"; return 2; }\n  fi\n', '  return 0\n')
+    output = w.workspace / 'output/TASK-actor/batch'
+    receipt = w.run([sys.executable, str(scripts / 'run_cleanup_batch.py'),
+                     '--manifest', str(manifest), '--history-exclusions', str(w.history),
+                     '--journal', str(output / 'journal.jsonl'), '--evidence-dir', str(output),
+                     '--deadline-seconds', '30', '--candidate-timeout-seconds', '10'])
+    failure = json.loads(receipt['stdout'])
+    w.check(receipt['exit_code'] == 3 and failure.get('kind') == 'cleanup_terminal_publication_failure'
+            and failure['error'] == 'ValueError:native_gate_namespace_missing'
+            and failure['row']['exit_code'] == 0 and failure['row']['receipt'] is None
+            and (output / 'journal.jsonl').read_bytes() == b''
+            and not (output / 'attempts/1/ack.json').exists()
+            and not (output / 'attempts/2').exists(), 'B2_missing_namespace_non_refusal_halts')
+    w.check(all(Path(row['candidate']).is_dir() for row in rows), 'B2_candidates_preserved')
 
 
 def j1(w: Witness) -> None:

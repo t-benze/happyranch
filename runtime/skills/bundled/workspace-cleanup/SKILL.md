@@ -680,6 +680,11 @@ terminal status and exit, complete output totals/truncation independently.
 The local evidence ordering is attempt envelope → fresh native gates → canonical
 eligibility → first mutation → native terminal outcome → verified fsynced journal
 append → canonical reference-only acknowledgement → whole-coverage admission.
+After successful attempt binding validation, the runner creates exactly one
+`gates.*` directory before any pre-action refusal. An early refusal may leave
+that directory empty: its exit-2 receipt is journaled and acknowledged before
+the next row is admitted. Missing or duplicate namespaces, including failed
+scratch creation, remain publication failures that halt the batch.
 The batch journal is the sole ordered outcome ledger. Direct Bash use needs the
 same bound manifest/history/journal/evidence sink; stdout alone grants no action.
 Cache isolation-directory creation is mutation. Failed rename/rmdir causes and
