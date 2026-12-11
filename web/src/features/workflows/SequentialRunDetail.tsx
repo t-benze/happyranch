@@ -19,6 +19,9 @@ import { GenericRunState, HistoricalLabel, HoldFacts, isAccessRefusal, isProject
 import { AgentReported, EngineAuthenticated, ReadOnlyNote, RunTaskLinks, StaleNotice, TaskRef, V2ReadState } from './SequentialCommon';
 import { reviewDiagnostic } from './strings';
 
+import { WorkflowRunSteps } from '@/shared/workflows/WorkflowRunSteps';
+import { taskRunView } from '@/lib/taskRunPresentation';
+
 const ASSESSMENT_TYPES = new Set(['independent-code-review@1', 'code-qa@1', 'document-review@1']);
 const REVIEW_TYPES = new Set(['independent-code-review@1', 'document-review@1']);
 
@@ -105,10 +108,13 @@ function GenericLoaded({ slug, detail }: { slug: string; detail: Generic }): JSX
     <section aria-labelledby="seqwf-v2-visits" className="mt-4 text-sm">
       <h2 id="seqwf-v2-visits" className="text-h2 text-text-primary">{t('seqwf.v2.visits')}</h2>
       <p className="text-text-muted text-xs">{t('seqwf.v2.provenanceNote')}</p>
+      <WorkflowRunSteps steps={taskRunView(detail).steps} base={base} />
+      <details className="mt-3"><summary className="min-h-11 cursor-pointer py-3">{t('taskRuns.recordedDetails')}</summary>
       {detail.visits.length === 0 ? <p className="text-text-muted mt-2">{t('seqwf.v2.visitsEmpty')}</p>
         : <ul className="mt-2 flex flex-col gap-3">{genericVisitAssignments(detail).map(({ visit, assignment }) =>
           <GenericVisit key={visit.id} visit={visit} assignment={assignment} outputs={detail.outputs.filter(o => o.visit_id === visit.id)}
             base={base} active={run.active_visit_id === visit.id} />)}</ul>}
+      </details>
       {orphanOutputs.length > 0 && <div className="mt-3"><p className="text-text-muted text-xs">{t('seqwf.v2.otherOutputs')}</p>
         {orphanOutputs.map(o => <OutputItem key={o.id} o={o} />)}</div>}
     </section>
@@ -298,7 +304,6 @@ function Loaded({ slug, detail }: { slug: string; detail: Detail }): JSX.Element
       <span>{t('seqwf.settingsGeneration', { generation: run.settings.generation })}</span>
       <span>{t('seqwf.counters', { visits: run.counters.visits, epoch: run.counters.epoch, returns: run.counters.content_returns })}</span>
       {links.source && <TaskRef label="seqwf.sourceTask" id={links.source} base={base} />}
-      {links.carrier && <TaskRef label="seqwf.carrierTask" id={links.carrier} base={base} />}
     </div>
     <ReadOnlyNote />
     {defQ.refreshFailed && def && <StaleNotice message="seqwf.defStale" error={defQ.refreshError} refetch={defQ.refetch} />}
@@ -370,22 +375,14 @@ function Bindings({ detail, def }: { detail: Detail; def: DefView | null }): JSX
 function Process({ slug, detail, def, facts }: { slug: string; detail: Detail; def: DefView; facts: RunFacts }): JSX.Element {
   const { t } = useTranslation();
   const base = `/orgs/${slug}`;
-  const principal = (role: string) => detail.bindings.find(b => b.role === role)?.principal ?? '—';
   return <section aria-labelledby="seqwf-run-process" className="mt-4 text-sm">
     <h2 id="seqwf-run-process" className="text-h2 text-text-primary">{t('seqwf.process')}</h2>
     <p className="text-text-muted text-xs">{t('seqwf.processBody')}</p>
-    <ol className="mt-2 flex flex-col gap-3">{def.nodes.map(n => {
-      const visits = facts.byNode.get(n.id) ?? [];
-      const exhaustedHere = facts.headline.kind === 'exhausted' && facts.headline.target.id === n.id;
-      return <li key={n.id} className="border-border-default rounded-lg border p-3 wrap-anywhere">
-        <h3 className="font-medium">{t('seqwf.nodeRole', { node: n.id, role: n.role })} — <span className="font-mono">{principal(n.role)}</span></h3>
-        {visits.length === 0 && !exhaustedHere && <p className="text-text-muted mt-1">{t('seqwf.notCreated')}</p>}
-        <ul className="mt-2 flex flex-col gap-2">{visits.map(v => <VisitRow key={v.id} v={v} base={base} detail={detail} active={facts.active?.id === v.id} />)}</ul>
-        {exhaustedHere && <p className="bg-attention-soft mt-2 rounded-md px-3 py-2">{facts.headline.kind === 'exhausted' && facts.headline.limit !== 'revision'
-          ? t('seqwf.noFurtherTaskCeiling', { role: n.role, limit: t(facts.headline.limit === 'visits' ? 'seqwf.limit.visits' : 'seqwf.limit.events') })
-          : t('seqwf.noFurtherTask', { role: n.role })}</p>}
-      </li>;
-    })}</ol>
+    <WorkflowRunSteps steps={taskRunView(detail, undefined, def).steps} base={base} />
+    {facts.headline.kind === 'exhausted' && <p className="bg-attention-soft mt-2 rounded-md px-3 py-2">{t('seqwf.noFurtherTask', { role: facts.headline.target.role })}</p>}
+    <details className="mt-3"><summary className="min-h-11 cursor-pointer py-3">{t('taskRuns.recordedDetails')}</summary>
+      <ul className="mt-2 flex flex-col gap-2">{[...detail.visits].sort((a, b) => a.ordinal - b.ordinal).map(v => <VisitRow key={v.id} v={v} base={base} detail={detail} active={facts.active?.id === v.id} />)}</ul>
+    </details>
   </section>;
 }
 

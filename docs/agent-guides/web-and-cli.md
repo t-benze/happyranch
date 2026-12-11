@@ -1,5 +1,36 @@
 # Web And CLI
 
+## Carrier-free task detail and workflow runs (THR-336 PR A)
+
+Task detail separates ordinary Subtasks from Workflow runs, ordered newest first
+by the recorded RUN number. Each expandable run has its own status, declared-step
+progress and View run link. Earlier retry/loop-back visits remain visible, with
+attempts counted per node. Run detail uses the same step rows. Step detail links
+the initiating task, run and role/attempt; its lineage parent is labelled Initiator.
+Carrier task rows/links are hidden on these surfaces, including the execution tree.
+Task list/dashboard/search changes are reserved for PR B.
+
+The existing authenticated task GET adds nullable `workflow_presentation` with
+`task_ids`, `carrier_task_ids`, `step_task_ids`, `parent_task_id`, `is_step` and
+`is_carrier`. It is a read-only native classification of this task/subtree under
+the existing coherent read budget (maximum 10,000 nodes), independent of workflow
+projection reads; missing/invalid ownership or exhausted classification produces
+null, never an ordinary-task assumption. `parent_task_id` names the initiator for
+a workflow step. Native task fields, children and recall JSON remain unchanged.
+The web waits for classification, then filters only that known subtree snapshot;
+an unclassified/new row is withheld until a fresh classification read. Workflow
+loading/errors cannot flash a carrier. Unavailable/denied run reads show a fixed
+message with Retry and retain only permitted plain native step rows, no run metadata.
+
+Held run badges/panels use recorded run state/cause and the stopped role/agent,
+with Waiting for the initiating agent and recovery explained as text. There are
+no browser retry/reassign/cancel/start controls for runs. There is no recorded
+hold timestamp, so the time-held line is omitted without a placeholder or native
+task timestamp substitution (EM ruling TASK-21376). Task Pause remains separate.
+All owned copy is EN/zh-CN, and light/dark semantic tokens, mobile wrapping,
+keyboard collapse, visible focus and polite status announcements apply.
+
+
 ## File send receipt and reconciliation (P5-A)
 
 JSON thread compose/compose-as-agent/reply/send may include closed

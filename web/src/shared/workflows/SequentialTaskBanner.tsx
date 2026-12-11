@@ -82,7 +82,7 @@ export function GenericRunState({ run }: { run: GenericSequentialRun }): JSX.Ele
   </span>;
 }
 
-const CAUSE: Record<GenericHoldCause, MessageKey> = {
+export const HOLD_CAUSE: Record<GenericHoldCause, MessageKey> = {
   task_failed_without_result: 'seqwf.v2.cause.taskFailedWithoutResult',
   task_timed_out_without_result: 'seqwf.v2.cause.taskTimedOutWithoutResult',
   task_failed_after_result: 'seqwf.v2.cause.taskFailedAfterResult',
@@ -106,7 +106,7 @@ const CAUSE: Record<GenericHoldCause, MessageKey> = {
 /** Held always names its recorded finite cause and original event/node/visit; nothing is inferred. */
 export function HoldFacts({ hold }: { hold: NonNullable<GenericSequentialRun['hold']> }): JSX.Element {
   const { t } = useTranslation();
-  const key = Object.prototype.hasOwnProperty.call(CAUSE, hold.cause) ? CAUSE[hold.cause] : null;
+  const key = Object.prototype.hasOwnProperty.call(HOLD_CAUSE, hold.cause) ? HOLD_CAUSE[hold.cause] : null;
   return <dl className="bg-attention-soft grid grid-cols-1 gap-x-3 gap-y-1 rounded-md px-3 py-2 text-sm sm:grid-cols-2 wrap-anywhere">
     <div className="sm:col-span-2"><dt className="text-text-muted text-xs">{t('seqwf.v2.hold.cause')}</dt>
       <dd>{key ? t(key) : hold.cause} <span className="font-mono text-xs">({hold.cause})</span></dd></div>

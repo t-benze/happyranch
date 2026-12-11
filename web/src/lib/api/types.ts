@@ -257,7 +257,17 @@ export interface EscalationReason {
 }
 
 /** Envelope returned by `GET /api/v1/orgs/{slug}/tasks/{task_id}`. */
+export interface TaskWorkflowPresentation {
+  task_ids: string[];
+  carrier_task_ids: string[];
+  step_task_ids: string[];
+  parent_task_id: string | null;
+  is_step: boolean;
+  is_carrier: boolean;
+}
+
 export interface TaskDetailResponse {
+  workflow_presentation: TaskWorkflowPresentation | null;
   pause?: TaskPauseProjection;
   task: TaskRecord;
   results: unknown[] | null;

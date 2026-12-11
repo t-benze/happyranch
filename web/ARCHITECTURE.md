@@ -11,6 +11,40 @@ handoff and revision API mirrors and their exclusive DTOs. Current sequential
 definitions, runs, settings and addressed output views use their existing typed
 clients below. Historical SQL bytes are retained without a legacy browser route.
 
+## Task detail workflow groups (THR-336 PR A)
+
+Task detail waits for the task GET's read-only `workflow_presentation` before
+rendering task relationships or recall rows. The field classifies the native
+subtree independently of workflow history/authority reads: unknown or missing
+classification withholds the tree, never treats it as ordinary. Native children,
+recall JSON and task ownership/storage are unchanged. Direct carrier detail URLs
+return to the initiating task. Flat task lists are a separate follow-up.
+
+`TaskWorkflowRuns` replaces the detail banner with newest-first run groups and
+`WorkflowRunSteps` is shared with generic and historical run detail. Visits stay
+in ordinal order; attempts count visits to the declared node, including retries
+and loop-backs. Unreached declared nodes have no fabricated task identity.
+Progress uses the active/held node's declared position, never the visit count.
+Terminal full progress requires a completed last declared step. Each run keeps
+its own state, independently of the initiator and native step status.
+
+Task detail collects all task-run cursor pages before sorting by `run_number`;
+a later-page refusal discards the projection. Loading uses skeletons; unavailable
+reads offer Retry and promote permitted native steps through hidden carrier nodes
+as a plain fallback, without run metadata or a false empty-runs claim. Nested run
+reads also have explicit loading/error states. Groups expand by default except
+terminal groups when the initiator owns at least three runs. Collapse state and
+focus survive locale changes. Step detail substitutes the initiator in the parent
+lineage and shows the run/role/attempt breadcrumb. Run pages omit carrier links.
+
+Held panels show the recorded cause, stopped role/agent and initiating agent as
+recovery owner; recovery is explanatory text only. **No hold timestamp is stored**:
+the time-held line is omitted, with no placeholder or native-task-time substitute
+(EM ruling for TASK-21376). Task Pause is explained separately. No engine, schema,
+workflow write/control or authentication/authorization change accompanies this UI.
+The run groups use semantic theme tokens, EN/zh-CN copy, h3/list regions, wrapping
+mobile cards, 44px controls, visible focus and polite state announcements.
+
 ## Sequential Workflows (U8a/U8b)
 
 `features/workflows/SequentialWorkflowsPage` mounts the read-only Definitions,
