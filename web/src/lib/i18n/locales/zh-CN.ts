@@ -2250,7 +2250,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'tasks.detail.flavor.exhausted': '已耗尽',
   'tasks.detail.blocker.fanout': '等待 {count} 个子任务',
   'tasks.detail.blocker.delegation': '委派',
-  'tasks.detail.subtasks.heading': '执行子任务',
+  'tasks.detail.subtasks.heading': '子任务',
   'tasks.detail.subtasks.none': '没有子任务。',
   'tasks.detail.subtasks.noBrief': '无简报',
   'tasks.detail.tracks.label': '轨道',

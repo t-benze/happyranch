@@ -2332,7 +2332,7 @@ export const en = {
   'tasks.detail.flavor.exhausted': 'exhausted',
   'tasks.detail.blocker.fanout': 'waiting on {count} subtasks',
   'tasks.detail.blocker.delegation': 'delegation',
-  'tasks.detail.subtasks.heading': 'Execution subtasks',
+  'tasks.detail.subtasks.heading': 'Subtasks',
   'tasks.detail.subtasks.none': 'No subtasks.',
   'tasks.detail.subtasks.noBrief': 'No brief',
   'tasks.detail.tracks.label': 'Track',

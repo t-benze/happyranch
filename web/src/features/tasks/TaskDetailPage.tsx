@@ -21,6 +21,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/design-system/primitives/Button';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
 import { IdBadge } from '@/design-system/patterns/IdBadge';
+import { WorkflowTaskStatusBadge } from '@/shared/workflows/WorkflowRunSteps';
 import { StatusBadge } from '@/design-system/patterns/StatusBadge';
 import type { Tone } from '@/design-system/patterns/semanticTone';
 import { CurrentAgentChip as AgentChip } from '@/shared/identities/CurrentAgentChip';
@@ -183,7 +184,7 @@ function SubtaskRow({ node, depth = 0 }: SubtaskRowProps): JSX.Element {
         </div>
         <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 pl-4 break-all sm:w-auto sm:shrink-0 sm:pl-0 [&>a]:min-w-0 [&>a]:max-w-full">
           <IdBadge kind="task" id={node.task_id} to={routes.detail(node.task_id)} />
-          <StatusBadge status={node.status} />
+          <WorkflowTaskStatusBadge status={node.status} />
         </div>
       </div>
       {node.children.map((c) => (
@@ -379,7 +380,7 @@ function ChainNodeItem({
           ) : (
             <IdBadge kind="task" id={node.id} to={detailHref} />
           )}
-          {current && <StatusBadge status={current.status} />}
+          {current && <WorkflowTaskStatusBadge status={current.status} />}
         </div>
         {current?.title && (
           <p className="text-text-secondary mt-1 truncate text-sm">
@@ -780,9 +781,8 @@ export function TaskStatusCard({
         <dl className="space-y-3 text-sm">
           <RailRow label={t('tasks.rail.status')}>
             <span className="inline-flex max-w-full flex-wrap">
-              <StatusBadge
+              <WorkflowTaskStatusBadge
                 status={task.status}
-                blockKind={task.block_kind} waitingLabels={{blocked_on_job: t('tasks.waiting.jobs')}}
                 waitingQualifier={detailWaitingQualifier(task, blockedOnJobs, t)}
               />
             </span>
@@ -1048,9 +1048,8 @@ export function TaskDetailPage(): JSX.Element {
                 {taskId}
               </span>
               {task.data && (
-                <StatusBadge
+                <WorkflowTaskStatusBadge
                   status={task.data.status}
-                  blockKind={task.data.block_kind} waitingLabels={{blocked_on_job: t('tasks.waiting.jobs')}}
                   waitingQualifier={detailWaitingQualifier(task.data, chainQuery.data?.blockedOnJobs ?? null, t)}
                 />
               )}

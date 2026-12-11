@@ -43,7 +43,7 @@ export function WorkflowSkeleton(): JSX.Element {
   const { t } = useTranslation();
   return <div role="status" className="border-border-default mt-3 space-y-2 rounded-md border p-4">
     <span className="sr-only">{t('taskRuns.loading')}</span>
-    <div className="bg-surface-sunken h-6 w-3/4 animate-pulse rounded" /><div className="bg-surface-sunken h-12 animate-pulse rounded" />
+    <div className="bg-surface-sunken h-6 w-3/4 animate-pulse rounded-md" /><div className="bg-surface-sunken h-12 animate-pulse rounded-md" />
   </div>;
 }
 export function RunHeldBadge({ count }: { count: number }): JSX.Element | null {
@@ -109,7 +109,7 @@ function RunGroup({ entry, base, count, fallbackSteps }: { entry: SequentialRunL
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
       <h3 id={`${id}-heading`} className="min-w-0 flex-1">
         <button type="button" aria-expanded={open} aria-controls={`${id}-steps`} onClick={() => setExpanded(!open)}
-          className="text-text-primary flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default">
+          className="text-text-primary flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default">
           {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
           <span className="shrink-0 font-mono font-semibold">{run.display_id}</span><span aria-hidden="true">·</span>
           <span className="min-w-0 break-words font-medium">{workflowName(run.definition)}</span>
@@ -150,6 +150,6 @@ export function WorkflowStepContext({ runId, taskId, base }: { runId: string; ta
       <Link to={`${base}/tasks/${encodeURIComponent(taskId)}`} aria-current="page" className="inline-flex min-h-11 items-center break-words hover:underline">{roleLabel(step.role)}{<> ({t('taskRuns.attempt', { count: step.attempt })})</>}</Link>
     </nav>
     <p className="text-text-secondary flex flex-wrap items-center gap-x-1">{render('taskRuns.partOf', { run: runLink, workflow: workflowName(run.definition), task: source })}</p>
-    <div className="mt-1"><TaskRunStatus run={run} /></div>
+    <div className="mt-1"><span className="text-text-secondary mr-2">{t('seqwf.banner.runState')}</span><TaskRunStatus run={run} /></div>
   </div>;
 }

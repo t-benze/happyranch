@@ -6,6 +6,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
 import { StatusBadge, STATUS_TONE } from '@/design-system/patterns/StatusBadge';
 import { Pill } from './SequentialTaskBanner';
 import type { MessageKey } from '@/lib/i18n';
+import type { TaskRecord } from '@/lib/api/types';
 import type { RunStep } from '@/lib/taskRunPresentation';
 
 const RESULT: Record<string, MessageKey> = {
@@ -26,7 +27,7 @@ export function WorkflowStepRow({ step, base }: { step: RunStep; base: string })
   const { t } = useTranslation();
   const roleLabel = useWorkflowRoleLabel();
   return <li aria-current={step.current || step.held ? 'step' : undefined}
-    className={`grid min-h-14 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-l-2 px-3 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-transparent'} ${!step.taskId ? 'text-text-muted' : ''}`}>
+    className={`grid min-h-14 min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-l-2 px-3 py-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-l-surface-raised'} ${!step.taskId ? 'text-text-muted' : ''}`}>
     <span className="min-w-0 font-medium wrap-anywhere">{roleLabel(step.role)}{step.attempt > 1 && <span className="text-text-secondary font-normal"> · {t('taskRuns.attempt', { count: step.attempt })}</span>}</span>
     <span className="col-span-2 col-start-1 row-start-2 flex min-w-0 flex-wrap items-center gap-x-2 sm:col-span-1 sm:col-start-2 sm:row-start-1">
       {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className="text-id-task inline-flex min-h-11 min-w-0 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"><span className="truncate select-all">{step.taskId}</span></Link>}
@@ -46,13 +47,15 @@ function StepResult({ step }: { step: RunStep }): JSX.Element {
   if (result) return <Pill tone={['REQUEST_CHANGES', 'FAIL', 'REVISE'].includes(step.outcome!) ? 'attention' : 'positive'}>{t(result)}</Pill>;
   return <NativeStepStatus step={step} />;
 }
+export function WorkflowTaskStatusBadge({ status, waitingQualifier }: { status: TaskRecord['status']; waitingQualifier?: string | null }): JSX.Element {
+  const { t } = useTranslation();
+  const label = TASK_STATUS[status] ? t(TASK_STATUS[status]) : status;
+  return <StatusBadge tone={status === 'pending' ? 'neutral' : STATUS_TONE[status]} label={<>{label}{waitingQualifier && <> · {waitingQualifier}</>}</>} />;
+}
 function NativeStepStatus({ step }: { step: RunStep }): JSX.Element {
   const { t } = useTranslation();
   const task = useTask(step.taskId!);
-  if (task.data?.task_id === step.taskId && !task.isError) {
-    const status = task.data.status;
-    return <StatusBadge tone={status === 'pending' ? 'neutral' : STATUS_TONE[status]} label={TASK_STATUS[status] ? t(TASK_STATUS[status]) : status} />;
-  }
+  if (task.data?.task_id === step.taskId && !task.isError) return <WorkflowTaskStatusBadge status={task.data.status} />;
   return <span className="text-text-secondary text-xs">{t(task.isError ? 'taskRuns.statusUnavailable' : 'taskRuns.statusLoading')}</span>;
 }
 export function WorkflowRunSteps({ steps, base }: { steps: RunStep[]; base: string }): JSX.Element {

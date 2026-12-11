@@ -174,6 +174,7 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   page=await open('tasks/TASK-4206');
   await waitTrue(page,contains('RUN-42'),'step breadcrumb');
   check('step links to initiator, run and QA attempt 2',await evaluate(page,`Boolean(document.querySelector('main nav[aria-label] a[href$="/tasks/TASK-501"]')) && ${contains(tr(actualLocale,'taskRuns.attempt',{count:2}))}`),true);
+  check('native failure stays separate from held run',await evaluate(page,`${contains(tr(actualLocale,'taskRuns.failed'))} && ${contains(tr(actualLocale,'taskRuns.held'))}`),true);
   check('no carrier on step detail',await evaluate(page,noCarrier),true);
   check('step page no overflow',await evaluate(page,overflow),true);
   await shot(page,'step-held');await closePage(page);
