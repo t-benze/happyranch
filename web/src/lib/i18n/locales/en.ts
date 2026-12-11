@@ -1797,7 +1797,6 @@ export const en = {
   'threads.page.composer.placeholder': 'Message the thread · @ to address an agent',
   'threads.page.composer.hint': 'Every participant sees messages in this thread.',
   'threads.page.composer.closed': 'Thread is closed.',
-  'threads.uploadQueue.limit': "Up to 5 files. Maximum 1 GB (1,000,000,000 bytes) per file.",
   'threads.uploadQueue.quotaWarning': "Attachment storage is nearly full ({used} of {limit} bytes used).",
   'threads.uploadQueue.listAria': "Files for this message",
   'threads.uploadQueue.notAdded': "Not added",

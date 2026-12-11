@@ -181,11 +181,9 @@ interface QueueProps {
   controller: ThreadUploadController;
   state: UploadControllerState;
   locale?: string;
-  /** Hide the U01 limit helper (e.g. when the caller renders it itself). */
-  hideLimit?: boolean;
 }
 
-export function ThreadUploadQueue({ controller, state, locale, hideLimit }: QueueProps): JSX.Element {
+export function ThreadUploadQueue({ controller, state, locale }: QueueProps): JSX.Element {
   const { t } = useTranslation();
   const fmt = useMemo(() => new Intl.NumberFormat(locale), [locale]);
   const detached = controller.isDetached;
@@ -312,10 +310,7 @@ export function ThreadUploadQueue({ controller, state, locale, hideLimit }: Queu
   const allReady = accepted.length > 0 && accepted.every((r) => r.state === 'ready');
 
   return (
-    <div className="@container flex flex-col gap-2" data-testid="upload-queue">
-      {!hideLimit && !detached && rows.length === 0 && (
-        <p className="text-caption text-text-secondary">{t('threads.uploadQueue.limit')}</p>
-      )}
+    <div className="@container flex flex-col gap-2 empty:hidden" data-testid="upload-queue">
       {state.capacity?.warning && (
         // F8: authoritative 40 GB warning from Status.capacity, separate
         // from a 413 quota refusal on a row.
@@ -445,7 +440,7 @@ export function UnresolvedUploadsPanel({ slug, scopes, exclude, locale }: {
       {warning}
       {entries.map((c) => (
         <div key={c.instanceId} className="flex flex-col gap-1.5" data-testid="upload-custody-entry">
-          <ThreadUploadQueue controller={c} state={c.getSnapshot()} locale={locale} hideLimit />
+          <ThreadUploadQueue controller={c} state={c.getSnapshot()} locale={locale} />
           {c.resolved() && (
             <div>
               <Button size="sm" variant="ghost" onClick={() => c.dismissCustody()}>
