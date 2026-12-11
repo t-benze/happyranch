@@ -790,7 +790,7 @@ for original-dialog versus detached settlement and recovery details.
 | --- | --- |
 | U01 | No selection; show no idle file-count or size-limit helper and leave no empty queue gap (THR-413 seq76/seq81). Keep capability/capacity warnings where relevant; U08/U09 still explain limits when hit. |
 | U02 | Client queued; no body being read; Cancel removes only this row or cancels its existing reservation. |
-| U03 | Reliable byte progress across **both** passes, denominator 2×original length. Label pass and network bytes clearly; no fake “file sent” at first-pass 100%. Raw XHR upload progress where supported; otherwise server-confirmed chunk counters. |
+| U03 | Reliable byte progress across **both** passes on one continuous bar, denominator 2×original length. Label the step clearly (“Preparing file · Step 1 of 2”, then “Saving file · Step 2 of 2”, THR-413 v2) and show the original file size; no fake “file sent” at first-pass 100%. Raw XHR upload progress where supported; otherwise server-confirmed chunk counters. |
 | U04 | Unknown length/unmeasurable transport; indeterminate Uploading, no invented percentage. |
 | U05 | Whole-file end-check / fsync / finalize; indeterminate Checking file. Transferred 100% still cannot send until ready Status. |
 | U06 | Server Ready, original destination only; Remove cancels unsent staging, no auto-send. |
@@ -798,8 +798,8 @@ for original-dialog versus detached settlement and recovery details.
 | U08 | >1,000,000,000 local preflight or authoritative 413; clear exact maximum, no truncation. |
 | U09 | Sixth selected/ref-count >5; preserve existing five. Count all private/shared refs together. |
 | U10 | Confirmed org quota refusal, distinguish warning from refusal; no automatic policy change. |
-| U11 | Free-disk floor/inode/ENOSPC; retry only after failed terminal status/capacity recovery. |
-| U12t | Store/scanner temporarily unavailable; no Ready; explicit status then safe Retry. |
+| U11 | Free-disk floor/inode/ENOSPC; a confirmed disk refusal offers Remove only (THR-413 v2), like U10; the user may choose the file again after capacity recovers. |
+| U12t | Store/scanner temporarily unavailable (`store_unavailable`, `operation_held`, `usage_unavailable`); no Ready; neutral “Try again later” copy with Retry and the selection kept, no duration promise (THR-413 v2); Retry confirms the original by Status before a new operation. |
 | U12r | Secret/content refusal; fixed localized copy, retain draft, remove/reselect corrected file; no automatic replay or secret detail. |
 | U13 | Cancelling request, disable duplicate Cancel/Send; wait for operation outcome rather than assuming abort means deletion. |
 | U14 | Confirmed cancelled/no owned staging; Retry new UUID at byte zero. |

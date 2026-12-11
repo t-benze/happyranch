@@ -287,16 +287,21 @@ Behaviour:
   no extra gap. Limit-hit refusals and capacity/custody warnings remain visible.
 - One transfer at a time per composer. A row is uploaded when selected: Begin,
   check pass (hashing), `checked`, store pass, `finalize`. Progress is
-  server-confirmed `check_bytes + store_bytes` over 2 × size, labelled Pass 1/2;
-  finalize shows indeterminate *Checking file*. Only a `ready` Status enables Send.
+  server-confirmed `check_bytes + store_bytes` over 2 × size on one continuous bar,
+  labelled *Preparing file · Step 1 of 2* then *Saving file · Step 2 of 2*; the size
+  column shows the original file size and the filename's Details disclosure shows the
+  bytes confirmed in the current step. Finalize shows indeterminate *Checking file…*.
+  Only a `ready` Status enables Send (THR-413 v2).
 - `upload_busy` 429 is resent after 1 s (positive non-admission), up to 30 times.
   The busy budget is not raised: the actor's five live operations include Ready
   files held by other drafts and unresolved entries, which waiting cannot free.
   Exhaustion shows *Too many uploads are open at once…* (send or remove prepared
   files, or resolve earlier uploads, then Retry). A Begin refused with 503
   `usage_unavailable` (usage being reconciled, e.g. after a cancellation, until the
-  per-org minute refresh) shows *Storage usage is being rechecked. Wait about a
-  minute, then retry*; neither is retried automatically.
+  per-org minute refresh), `store_unavailable` or `operation_held` shows the generic
+  *Uploads are temporarily unavailable. Your selected files and draft are kept here.
+  Try again later.* in a neutral tone with Retry and the selection kept; no duration
+  is promised (THR-413 v2). Neither busy nor unavailable is retried automatically.
   A definite refusal of Begin means nothing was admitted. A definite refusal of a
   later chunk, `checked` or `finalize` (including exhausted 429 and closed 503
   codes) is **not** terminal for the operation: the row reads Status on the
@@ -306,8 +311,9 @@ Behaviour:
   or ambiguous response marks the row *unknown*; only **Check status** (POST status
   on the original operation ID) is offered. Retry first confirms the original is
   terminal (status, then cancel if still live) and then starts a new operation UUID
-  at byte 0. Quota (U10), secret refusal (U12r), over-maximum (U08) and
-  large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
+  at byte 0. Confirmed quota (U10) and disk (U11: `disk_full`,
+  `disk_capacity_unavailable`) refusals, secret refusal (U12r), over-maximum (U08)
+  and large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
   with a message*, never as Ready.
 - Each composer instance is pinned to the native target generation captured when it
   was created; every Begin/chunk/status/cancel/send-status call carries that pin,
