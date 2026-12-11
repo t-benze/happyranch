@@ -1058,6 +1058,9 @@ run_cleanup_candidate() {
   fi
   python3 "$_WC_RUNNER_SKILL_DIR/scripts/prepare_cleanup.py" attempt-check \
     --attempt "$WC_ATTEMPT" || { _wc_evidence_failure "attempt_binding_invalid"; return 3; }
+  if ! WC_TMP="$(mktemp -d "$WC_ATTEMPT/gates.XXXXXX")"; then
+    { _wc_refuse "scratch"; return 2; }
+  fi
   case "${CLEANUP_MARKER:-}" in
     "HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)"|\
     "HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (daemon-triggered)") ;;
@@ -1082,9 +1085,6 @@ run_cleanup_candidate() {
     { _wc_refuse "task_mapping_branch"; return 2; }
   fi
 
-  if ! WC_TMP="$(mktemp -d "$WC_ATTEMPT/gates.XXXXXX")"; then
-    { _wc_refuse "scratch"; return 2; }
-  fi
   TASK_JSON="$WC_TMP/task.json"; export TASK_JSON
   if ! _wc_native "$WC_TMP/task.native.json" happyranch recall --org "$ORG" "$TASK" > "$TASK_JSON" 2>/dev/null; then
     { _wc_refuse "authoritative_task_unavailable"; return 2; }

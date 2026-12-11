@@ -1,5 +1,17 @@
 # Local CI
 
+## Focused cleanup batch refusals (THR-407)
+
+Run `python3 scripts/witness_cleanup_boundary.py --case B1 --source-root "$PWD" --evidence-dir "$TMPDIR/cleanup-b1"`
+from the task worktree, with a fresh evidence directory; select `B2` with a
+different evidence directory for the missing-namespace negative. B1 drives the
+shipping batch over two disposable Git worktrees: TASK-10284 on a mismatched
+branch must journal exit 2 / `task_mapping_branch`, then the next row reaches
+its retention gate. B2 injects a non-refusal runner return without a namespace
+and requires publication failure, no journal row and no next attempt. These
+manual witnesses do not run retired units, integration or Product E2E and add
+no CI trigger. They prove refusal sequencing, not live deletion eligibility.
+
 D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
 `--s7a=start_preflight` (eight independent prospective meters and exact replay),
 `--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`
