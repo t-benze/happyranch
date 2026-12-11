@@ -105,6 +105,11 @@ Tuple use and refresh scheduling take the earliest access, idle and absolute
 expiry before applying those local bounds. Services refresh may return access
 expiry after the unchanged idle expiry; that live successor is saved before
 use, and idle authority is never extended. Expired local bounds refuse use.
+Renewal is scheduled only for an access-bound deadline that advances beyond
+the previous monotonic deadline, with a wake strictly in the future. Idle or
+absolute bounds (including ties), nonadvancing successors and elapsed refresh
+wakes arm local expiry at the existing conservative deadline instead; expiry
+clears local custody and asks the user to sign in again.
 
 503, TLS/DNS/timeout, empty and non-JSON responses display exactly
 `authorization unavailable`. An unrecoverable refresh 401 clears local custody

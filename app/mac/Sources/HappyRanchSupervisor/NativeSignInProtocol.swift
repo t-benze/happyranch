@@ -49,6 +49,25 @@ public enum NativeSignInProtocol {
         min(expiry.addingTimeInterval(-clockSkew), requestSentAt.addingTimeInterval(requestLifetime))
     }
 
+    enum NextAction: Equatable, Sendable {
+        case refreshAt(ContinuousClock.Instant)
+        case expireAt(ContinuousClock.Instant)
+    }
+
+    /// Renewal must advance authority and have a future wake; terminal bounds never renew.
+    static func nextAction(for tuple: NativeSignInTuple, until deadline: ContinuousClock.Instant,
+                           previousDeadline: ContinuousClock.Instant? = nil,
+                           now: ContinuousClock.Instant) -> NextAction {
+        let refreshAt = deadline.advanced(by: .seconds(-30))
+        guard let access = date(tuple.access_expires_at),
+              let idle = date(tuple.idle_expires_at),
+              let absolute = date(tuple.absolute_expires_at),
+              access < min(idle, absolute),
+              previousDeadline.map({ deadline > $0 }) ?? true,
+              refreshAt > now else { return .expireAt(deadline) }
+        return .refreshAt(refreshAt)
+    }
+
     public static func base64URL(_ bytes: Data) -> String {
         bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")

@@ -23,6 +23,7 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
     private var generation = UUID()
     private var listener: NativeSignInCallback?
     private var record: NativeSignInRecord?
+    private var useDeadline: ContinuousClock.Instant?
     private var busy = false
     private var expiryTask: Task<Void, Never>?
 
@@ -128,7 +129,7 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
             guard clock.now < useDeadline else { throw NativeSignInFailure.signInAgain }
             record = saved
             state = .signedIn
-            scheduleRefresh(until: useDeadline)
+            scheduleRefresh(for: tuple, until: useDeadline)
         } catch {
             // Cancellation cannot undo a server commit, but can prevent local use.
             await fail(generation == attempt ? error : NativeSignInFailure.cancelled, clear: true)
@@ -155,6 +156,7 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
 
     private func rotate() async throws {
         guard let old = record, !old.refreshPending else { throw NativeSignInFailure.signInAgain }
+        let previousDeadline = useDeadline
         try old.tuple.validate(status: old.tuple.status, now: Date(), requireFreshAccess: false)
         let attempt = generation
         let pending = NativeSignInRecord(configuration: configuration, installationKey: old.installationKey,
@@ -178,7 +180,7 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
         guard clock.now < useDeadline else { throw NativeSignInFailure.signInAgain }
         record = saved // New credentials become usable only after readback.
         state = .signedIn
-        scheduleRefresh(until: useDeadline)
+        scheduleRefresh(for: tuple, until: useDeadline, previousDeadline: previousDeadline)
     }
 
     public func signOut() async {
@@ -189,6 +191,7 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
         listener?.cancel()
         let access = record?.tuple.access_token
         record = nil
+        useDeadline = nil
         state = .signingOut
         defer { busy = false }
         // Settle local deletion first, so a lost logout reply cannot restore it.
@@ -203,6 +206,7 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
 
     private func fail(_ error: Error, clear: Bool) async {
         record = nil
+        useDeadline = nil
         expiryTask?.cancel()
         let failure = NativeSignInFailure.transport(error)
         if clear {
@@ -223,11 +227,21 @@ public final class NativeSignInClient: CustomStringConvertible, CustomDebugStrin
         guard generation == attempt, !Task.isCancelled else { throw NativeSignInFailure.cancelled }
     }
 
-    private func scheduleRefresh(until deadline: ContinuousClock.Instant) {
+    private func scheduleRefresh(for tuple: NativeSignInTuple, until deadline: ContinuousClock.Instant,
+                                 previousDeadline: ContinuousClock.Instant? = nil) {
         expiryTask?.cancel()
+        useDeadline = deadline
         expiryTask = Task { [weak self] in
-            do { try await Task.sleep(until: deadline.advanced(by: .seconds(-30)), clock: .continuous) } catch { return }
-            await self?.refresh()
+            let action = NativeSignInProtocol.nextAction(for: tuple, until: deadline,
+                previousDeadline: previousDeadline, now: ContinuousClock().now)
+            switch action {
+            case .refreshAt(let wake):
+                do { try await Task.sleep(until: wake, clock: .continuous) } catch { return }
+                await self?.refresh()
+            case .expireAt(let expiry):
+                do { try await Task.sleep(until: expiry, clock: .continuous) } catch { return }
+                await self?.fail(NativeSignInFailure.signInAgain, clear: true)
+            }
         }
     }
 }

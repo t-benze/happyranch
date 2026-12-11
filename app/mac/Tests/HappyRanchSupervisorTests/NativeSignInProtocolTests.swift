@@ -223,6 +223,19 @@ final class NativeSignInProtocolTests: XCTestCase {
         let old = try tuple()
         XCTAssertEqual(try old.validate(status: "signed_in", now: now, requestSentAt: now),
                        Date(timeIntervalSince1970: 1_893_456_870))
+        // A fixed monotonic origin makes every scheduling expectation a literal offset.
+        let tick = ContinuousClock().now
+        let accessDeadline = tick.advanced(by: .seconds(870)) // Jan 1 00:14:30
+        XCTAssertEqual(NativeSignInProtocol.nextAction(for: old, until: accessDeadline, now: tick),
+                       .refreshAt(tick.advanced(by: .seconds(840)))) // Jan 1 00:14:00
+        XCTAssertEqual(NativeSignInProtocol.nextAction(for: old, until: accessDeadline,
+            previousDeadline: accessDeadline, now: tick), .expireAt(accessDeadline))
+        XCTAssertEqual(NativeSignInProtocol.nextAction(for: old, until: accessDeadline,
+            previousDeadline: tick.advanced(by: .seconds(871)), now: tick), .expireAt(accessDeadline))
+        for elapsed in [840, 841] {
+            XCTAssertEqual(NativeSignInProtocol.nextAction(for: old, until: accessDeadline,
+                now: tick.advanced(by: .seconds(elapsed))), .expireAt(accessDeadline))
+        }
         let offset = try tuple([
             "authenticated_at": "2030-01-01T00:00:01Z", "last_user_activity_at": "2030-01-01T00:00:01Z",
             "access_expires_at": "2030-01-01T00:15:01Z", "idle_expires_at": "2030-01-08T00:00:01Z",
@@ -240,6 +253,15 @@ final class NativeSignInProtocolTests: XCTestCase {
         ]
         let next = try tuple(rotation)
         XCTAssertNoThrow(try next.validateRotation(from: old, now: now, requestSentAt: now))
+        var accessRotation = rotation
+        accessRotation["access_expires_at"] = "2030-01-01T00:16:00Z"
+        let accessNext = try tuple(accessRotation)
+        let accessRequest = Date(timeIntervalSince1970: 1_893_456_060) // Jan 1 00:01
+        XCTAssertEqual(try accessNext.validateRotation(from: old, now: accessRequest, requestSentAt: accessRequest),
+                       Date(timeIntervalSince1970: 1_893_456_930))
+        XCTAssertEqual(NativeSignInProtocol.nextAction(for: accessNext, until: tick.advanced(by: .seconds(930)),
+            previousDeadline: accessDeadline, now: tick.advanced(by: .seconds(60))),
+                       .refreshAt(tick.advanced(by: .seconds(900)))) // Jan 1 00:15:00
         // Services refresh preserves idle even when its new access lifetime ends later.
         let nearIdle = Date(timeIntervalSince1970: 1_894_060_200) // Jan 7 23:50 UTC
         var nearIdleRotation = rotation
@@ -247,6 +269,26 @@ final class NativeSignInProtocolTests: XCTestCase {
         let nearIdleNext = try tuple(nearIdleRotation)
         XCTAssertEqual(try nearIdleNext.validateRotation(from: old, now: nearIdle, requestSentAt: nearIdle),
                        Date(timeIntervalSince1970: 1_894_060_770)) // min(access, idle, absolute), less skew reserve
+        let terminalDeadline = tick.advanced(by: .seconds(570)) // Jan 7 23:59:30 from 23:50 request
+        for previous in [540, 570] {
+            XCTAssertEqual(NativeSignInProtocol.nextAction(for: nearIdleNext, until: terminalDeadline,
+                previousDeadline: tick.advanced(by: .seconds(previous)), now: tick), .expireAt(terminalDeadline))
+        }
+        // Valid tuples require idle <= absolute: both may terminate at Jan 31 00:00.
+        let nearAbsolute = Date(timeIntervalSince1970: 1_896_047_400) // Jan 30 23:50
+        let absoluteOld = try tuple([
+            "last_user_activity_at": "2030-01-25T00:00:00Z", "idle_expires_at": "2030-01-31T00:00:00Z",
+            "access_expires_at": "2030-01-30T23:55:00Z",
+        ])
+        var absoluteRotation = rotation
+        absoluteRotation["last_user_activity_at"] = "2030-01-25T00:00:00Z"
+        absoluteRotation["idle_expires_at"] = "2030-01-31T00:00:00Z"
+        absoluteRotation["access_expires_at"] = "2030-01-31T00:00:00Z"
+        let absoluteNext = try tuple(absoluteRotation)
+        XCTAssertEqual(try absoluteNext.validateRotation(from: absoluteOld, now: nearAbsolute, requestSentAt: nearAbsolute),
+                       Date(timeIntervalSince1970: 1_896_047_970)) // Jan 30 23:59:30
+        XCTAssertEqual(NativeSignInProtocol.nextAction(for: absoluteNext, until: terminalDeadline,
+            previousDeadline: tick.advanced(by: .seconds(270)), now: tick), .expireAt(terminalDeadline))
         XCTAssertThrowsError(try nearIdleNext.validateRotation(from: old,
             now: Date(timeIntervalSince1970: 1_894_060_770), requestSentAt: nearIdle))
         XCTAssertThrowsError(try nearIdleNext.validateRotation(from: old,
