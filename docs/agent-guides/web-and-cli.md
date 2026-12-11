@@ -25,7 +25,10 @@ message with Retry and retain only permitted plain native step rows, no run meta
 
 Held run badges/panels use recorded run state/cause and the stopped role/agent,
 with Waiting for the initiating agent and recovery explained as text. There are
-no browser retry/reassign/cancel/start controls for runs. There is no recorded
+no browser retry/reassign/cancel/start controls for runs. Retained @1 holds use
+the historical cause translations, their recorded next owner/action and an
+explicit cannot-resume notice, without promising retry/rebrief/reassignment.
+There is no recorded
 hold timestamp, so the time-held line is omitted without a placeholder or native
 task timestamp substitution (EM ruling TASK-21376). Task Pause remains separate.
 All owned copy is EN/zh-CN, and light/dark semantic tokens, mobile wrapping,

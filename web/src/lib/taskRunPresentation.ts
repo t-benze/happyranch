@@ -12,6 +12,7 @@ export interface RunStep {
 export interface TaskRunView {
   steps: RunStep[]; definition: SetupDefView | null; position: number | null;
   sourceId: string | null; sourceAgent: string | null; heldCause: string | null; failureCause: string | null;
+  historical: boolean; legacyHold: SequentialRunDetail['holds'][number] | null;
 }
 export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDetail, definitionText?: string, definitionOverride?: SetupDefView): TaskRunView {
   const generic = detail.format === 'workflow-sequential-run-view@2';
@@ -44,10 +45,11 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
   const lastVisit = ordered.at(-1);
   const edge = definition?.nodes.find(n => n.id === lastVisit?.node_id)?.outcomes.find(o => o.outcome === lastVisit?.outcome)?.edge;
   const failureCause = lastVisit?.findings[0] ?? (edge?.action === 'fail' ? edge.code : null);
-  return { failureCause, steps, definition, position: index >= 0 ? index + 1 : null,
+  const legacyHold = !generic && detail.run.state === 'held' ? detail.holds.find(h => h.visit_id === heldId) ?? null : null;
+  return { failureCause, steps, definition, historical: !generic, legacyHold, position: index >= 0 ? index + 1 : null,
     sourceId: generic ? detail.run.initiator_task_id : detail.run.tasks.find(t => t.relationship === 'source')?.task_id ?? null,
     sourceAgent: generic ? detail.run.initiator_agent_id : null,
-    heldCause: generic ? detail.run.hold?.cause ?? null : detail.run.state === 'held' ? detail.holds.find(h => h.visit_id === heldId)?.cause ?? null : null };
+    heldCause: generic ? detail.run.hold?.cause ?? null : legacyHold?.cause ?? null };
 }
 
 /** Whitelist the classified snapshot, hide carrier nodes and optionally promote

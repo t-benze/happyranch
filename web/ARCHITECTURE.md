@@ -38,7 +38,10 @@ focus survive locale changes. Step detail substitutes the initiator in the paren
 lineage and shows the run/role/attempt breadcrumb. Run pages omit carrier links.
 
 Held panels show the recorded cause, stopped role/agent and initiating agent as
-recovery owner; recovery is explanatory text only. **No hold timestamp is stored**:
+recovery owner; recovery is explanatory text only. Retained @1 holds reuse the
+historical cause translations and display their recorded next owner and action,
+with an explicit notice that these historical runs cannot resume. They never
+promise the @2 retry/rebrief/reassign options. **No hold timestamp is stored**:
 the time-held line is omitted, with no placeholder or native-task-time substitute
 (EM ruling for TASK-21376). Task Pause is explained separately. No engine, schema,
 workflow write/control or authentication/authorization change accompanies this UI.

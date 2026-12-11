@@ -10,6 +10,7 @@ import type { SequentialRunLinkV2, GenericHoldCause } from '@/lib/api/workflowSe
 import { taskRunView } from '@/lib/taskRunPresentation';
 import { IdentityName } from '@/shared/identities/IdentityName';
 import { HOLD_CAUSE, isProjectionUnavailable, Pill } from './SequentialTaskBanner';
+import { useRecordedToken } from './SequentialRunPresentation';
 import { WorkflowRunSteps, useWorkflowRoleLabel } from './WorkflowRunSteps';
 
 function useWorkflowName() {
@@ -67,15 +68,22 @@ export function TaskRunStatus({ run }: { run: NonNullable<ReturnType<typeof useT
 export function HeldRunPanel({ view }: { view: NonNullable<ReturnType<typeof useTaskRunView>['view']> }): JSX.Element {
   const { t, render } = useTranslation();
   const roleLabel = useWorkflowRoleLabel();
+  const recordedToken = useRecordedToken();
   const initiator = useTask(view.sourceId ?? '');
   const agent = view.sourceAgent ?? initiator.data?.assigned_agent;
   const stopped = view.steps.find(s => s.held);
   const causeKey = view.heldCause && HOLD_CAUSE[view.heldCause as GenericHoldCause];
   return <div className="bg-attention-soft border-border-default space-y-2 border-t px-4 py-3 text-sm wrap-anywhere">
-    {view.heldCause && <p className="font-medium">{causeKey ? t(causeKey) : view.heldCause}</p>}
+    {view.heldCause && <p className="font-medium">{causeKey ? t(causeKey) : recordedToken(view.heldCause)}</p>}
     {stopped && <p>{t('taskRuns.stopped', { role: roleLabel(stopped.role) })}{stopped.agent && <> · <IdentityName canonicalId={stopped.agent} /></>}</p>}
     {agent && <p>{render('taskRuns.waiting', { agent: <IdentityName canonicalId={agent} /> })}</p>}
-    <p className="text-text-secondary">{t('taskRuns.recovery')}</p>
+    {view.historical ? <div className="text-text-secondary space-y-1">
+      {view.legacyHold && <>
+        <p>{t('seqwf.hold.nextOwner')}: {recordedToken(view.legacyHold.next_owner)}</p>
+        <p>{t('seqwf.hold.action')}: {recordedToken(view.legacyHold.action)}</p>
+      </>}
+      <p>{t('taskRuns.historicalRecovery')}</p>
+    </div> : <p className="text-text-secondary">{t('taskRuns.recovery')}</p>}
   </div>;
 }
 export function TaskWorkflowRuns({ entries, base, paused, fallbackSteps }: { entries: SequentialRunLinkV2[]; base: string; paused: boolean; fallbackSteps: TaskRecallNode[] }): JSX.Element | null {

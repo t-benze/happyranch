@@ -69,6 +69,15 @@ export function createTaskRunGroupingFixture(seed, org) {
       Object.assign(old,{format:'workflow-sequential-history-view@2',run:legacyRun,abi:'@1',history_label:'historical_v1',detail:{format:'workflow-sequential-run-view@1',run:legacyRun,request:'Legacy synthetic run',bindings:roles.map((role,i)=>({role,principal:['s3_author','s3_reviewer','s3_qa','s3_manager'][i]})),inputs:[],holds:[],limits,effective_limits:limits,reducer_counters:legacyRun.counters,visits,outputs:[]}});
       if (state === 'paused') tasks.get(source).pause = {org_slug:org,root_task_id:source,lifecycle_status:'in_progress',held:true,effective_hold:true,generation:1,control_state:'paused',paused_at:'2026-12-11T08:00:00+00:00',resumed_at:null,blockers:[],evidence_complete:true,observed_at:'2026-12-11T08:01:00+00:00'};
     },
+    setLegacyHold(cause, action) {
+      fixture.set('held');
+      const old = details.find(d => d.run.run_number === 3);
+      old.run.state = 'held';
+      const visit = old.detail.visits[0];
+      visit.state = 'held';
+      tasks.get(visit.task_id).status = 'completed';
+      old.detail.holds = [{ visit_id: visit.id, cause, next_owner: 'accountable_manager', action }];
+    },
     setRead(value) { mode = value; }, release() { mode='ok'; held.splice(0).forEach(f=>f()); },
     handle(req,res,leaf) {
       const json=(status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
@@ -196,6 +205,29 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
     if(mode!=='loading')check(mode+' plain native step fallback',await evaluate(page,contains('TASK-4206')),true);
     await shot(page,'initiator-'+mode);
     if(mode==='loading')g.release();
+    await closePage(page);
+  }
+  for (const [cause, causeKey, action, actionKey] of [
+    ['sequential_output_access_unavailable', 'seqwf.cause.outputAccess', 'no_automatic_retry', 'seqwf.action.noRetry'],
+    ['sequential_capability_unavailable', 'seqwf.cause.capability', 'no_automatic_retry', 'seqwf.action.noRetry'],
+    ['sequential_repository_subject_changed', 'seqwf.cause.subjectChanged', 'new_authorized_run_required_no_automatic_retry', 'seqwf.action.newRun'],
+  ]) {
+    g.setLegacyHold(cause, action);
+    page = await open(`tasks/${g.source}`);
+    await waitTrue(page,contains('RUN-3'),'historical held group');
+    const group = "[...document.querySelectorAll('main section[aria-labelledby]')].find(s=>s.querySelector('h3 button')?.textContent.includes('RUN-3'))";
+    check(cause+' localized on initiator', await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,causeKey))}) && !${group}.textContent.includes(${quote(cause)})`),true);
+    check(cause+' recorded owner/action and unavailable resume', await evaluate(page, ['seqwf.owner.accountableManager',actionKey,'taskRuns.historicalRecovery'].map(key=>`${group}.textContent.includes(${quote(tr(actualLocale,key))})`).join(' && ')),true);
+    check(cause+' no generic recovery promise or controls',await evaluate(page,`!${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.recovery'))}) && ${group}.querySelectorAll('button').length===1`),true);
+    check(cause+' carrier absent and responsive',await evaluate(page,`${noCarrier} && ${overflow}`),true);
+    await evaluate(page,`${group}.scrollIntoView({block:'center'})`);
+    await shot(page,'legacy-held-'+cause);
+    await closePage(page);
+    page=await open('workflows/runs/synthetic-run-3');
+    await waitTrue(page,contains(tr(actualLocale,causeKey)),'historical run cause');
+    check(cause+' run detail preserves recorded action',await evaluate(page,contains(tr(actualLocale,actionKey))),true);
+    check(cause+' run detail carrier absent and responsive',await evaluate(page,`${noCarrier} && ${overflow}`),true);
+    await shot(page,'legacy-run-'+cause);
     await closePage(page);
   }
   check('no workflow mutations',ledger.slice(from).filter(r=>r.method!=='GET'&&r.path.includes('/workflows/')),[]);

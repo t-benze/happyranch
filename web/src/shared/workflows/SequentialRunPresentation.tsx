@@ -62,6 +62,7 @@ const CAUSE: Record<string, MessageKey> = {
 const TOKEN: Record<string, MessageKey> = {
   accountable_manager: 'seqwf.owner.accountableManager',
   no_automatic_retry: 'seqwf.action.noRetry',
+  new_authorized_run_required_no_automatic_retry: 'seqwf.action.newRun',
   resolve_cause_before_editing_no_automatic_retry: 'seqwf.action.resolveBeforeEditing',
 };
 /** Localized explanation for a recorded token, with the raw token kept beside it. */

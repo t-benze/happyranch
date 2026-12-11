@@ -7032,7 +7032,8 @@ The OpenAPI summary additionally pins `workflow_presentation`'s six fields.
 
 The existing ordinary-bundle CDP runner supports `--slice workflow-setup`
 `--workflow-case W09-en-390-light` (grouping, all attempts, held/breadcrumb,
-legacy ABI/long ID, loading/denied/unavailable plain fallback, focus and no writes)
+legacy ABI/long ID, retained @1 business/repository hold translations and recorded
+recovery restrictions, loading/denied/unavailable plain fallback, focus and no writes)
 and `W10-en-390-light` (queued/executing/finishing, cancelling/cancelled,
 completed/failed, loop-back, initiator finished and Task Pause). Substitute
 `zh-CN`, `1440` and `dark` independently. Use the existing first_save exported
