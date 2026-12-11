@@ -7020,3 +7020,23 @@ offline operator entry point on a temp runtime. It observes default dry-run,
 explicit apply, rollback for bootstrap/repository/directory setup failure,
 real Claude settings from staged active allow-rules, idempotent rerun, and native
 daemon-home/org-lock refusal. All credentials and definitions are synthetic.
+
+### Disposable org-fence helper cleanup
+
+Run the focused process fixture with
+`PYTHONPATH=$PWD uv run --frozen pytest scripts/test_org_fence_cleanup.py -q -s`.
+It uses private roots below pytest's TMPDIR, records only its own guardian PGIDs,
+and checks normal, failed, SIGTERM and SIGKILL runner exits. Linux /proc supplies
+PPID/PGID/cwd evidence; macOS process cleanup needs separate verification.
+This adds no required check and runs no general integration or Product E2E.
+
+The root pytest session fixture, shared `scripts.test_agent_retirement.fixture`
+(for standalone callers), and schema-load shell install the same test-only
+launcher. Normal teardown stops only recorded invocation-owned groups; the
+launcher observes parent loss independently of stdin to cover runner timeouts
+and SIGKILL. It runs the real guardian script/handshake and preserves EOF HOLD
+while the parent lives. Production and daily E2E do not use it. The existing
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --org-access-guardian`
+selection retains positive-close and EOF-HOLD assertions and lets the test
+watcher reap its sleep descendant during teardown. No production release rule,
+CI trigger or required check changes.
