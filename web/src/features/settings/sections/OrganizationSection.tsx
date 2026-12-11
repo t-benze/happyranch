@@ -61,6 +61,8 @@ import { useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
 import { features } from '@/config/features';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
+import { ApiError } from '@/lib/api';
+import { SharedArtifactsCleanupStatus } from './SharedArtifactsCleanupStatus';
 
 interface FieldState {
   timeout: string;
@@ -72,6 +74,8 @@ interface FieldState {
   dreamInclude: string;
   dreamExclude: string;
   threadsTimeout: string;
+  /** Shared Artifacts automatic cleanup (THR-417); sent only when changed. */
+  sharedCleanup: boolean;
 }
 
 type SaveState =
@@ -94,6 +98,7 @@ function buildFieldState(org: OrgSettings): FieldState {
       org.threads.invocation_timeout_seconds === null
         ? ''
         : String(org.threads.invocation_timeout_seconds),
+    sharedCleanup: org.shared_artifacts.automatic_cleanup,
   };
 }
 
@@ -124,6 +129,7 @@ function patchApplied(patch: OrgSettingsPatch, org: OrgSettings): boolean {
     if (threads.enabled !== undefined && threads.enabled !== org.threads.enabled) return false;
     if (threads.invocation_timeout_seconds !== undefined && threads.invocation_timeout_seconds !== org.threads.invocation_timeout_seconds) return false;
   }
+  if (patch.shared_artifacts && patch.shared_artifacts.automatic_cleanup !== org.shared_artifacts.automatic_cleanup) return false;
   return true;
 }
 
@@ -242,7 +248,8 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       fields.dreamMode !== lastSaved.dreamMode ||
       filteredInclude !== savedInclude ||
       filteredExclude !== savedExclude ||
-      fields.threadsTimeout !== lastSaved.threadsTimeout
+      fields.threadsTimeout !== lastSaved.threadsTimeout ||
+      fields.sharedCleanup !== lastSaved.sharedCleanup
     );
   }, [fields, lastSaved, rosterNames, identityOptions]);
 
@@ -312,8 +319,12 @@ export function OrganizationSection({ org }: Props): JSX.Element {
     };
     // reviewer_agents is never sent: the Organization page has no reviewer
     // control (THR-336), so a save never sends, clears or prunes it.
+    // Shared Artifacts cleanup is sent only when the toggle changed.
+    if (fields.sharedCleanup !== lastSaved.sharedCleanup) {
+      patch.shared_artifacts = { automatic_cleanup: fields.sharedCleanup };
+    }
     return patch;
-  }, [fields, rosterNames]);
+  }, [fields, lastSaved.sharedCleanup, rosterNames]);
 
   const handleSave = useCallback(async () => {
     if (savingLatch.current || !orgSlug || readOnlyHost !== null) return;
@@ -348,7 +359,10 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       setSaveState(result.current ? { phase: 'saved' } : { phase: 'idle' });
     } catch (err: unknown) {
       if (orgGeneration.current !== generation) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      // A 422 refusal (e.g. cleanup ON while configuration is unavailable)
+      // shows the server's message verbatim.
+      const msg = err instanceof ApiError && err.status === 422 ? extractServerErrors(err).join('; ')
+        : err instanceof Error ? err.message : String(err);
       const naming = namingAddressError(err);
       if (naming) { setIdentityError(naming); setSaveState({ phase: 'idle' }); }
       // Org-secret refusal: render the fixed catalog copy, never the error text.
@@ -475,6 +489,19 @@ export function OrganizationSection({ org }: Props): JSX.Element {
             className="bg-surface-sunken border-border-default text-text-primary w-28 rounded-lg border px-2 py-0.5 text-sm"
           />
         </EditableRow>
+      </div>
+
+      {/* Storage: Shared Artifacts automatic cleanup (THR-417 seq13–17). */}
+      <h4 className="mb-2 text-sm font-medium">{t('settings.organization.storage.heading')}</h4>
+      <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border" data-testid="storage-controls">
+        <EditableRow label={t('settings.organization.storage.cleanup')} labelId="shared-artifacts-cleanup-label" badge={t('settings.organization.badge.live')}>
+          <BooleanToggle
+            aria-labelledby="shared-artifacts-cleanup-label"
+            value={fields.sharedCleanup}
+            onChange={(v) => update('sharedCleanup', v)}
+          />
+        </EditableRow>
+        <SharedArtifactsCleanupStatus value={org.shared_artifacts} unsaved={fields.sharedCleanup !== org.shared_artifacts.automatic_cleanup} />
       </div>
 
       {/* ── Operating controls ── */}
