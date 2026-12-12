@@ -12073,6 +12073,32 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         body = asyncio.run(s7read(f, task_path))
                     assert [row['id'] for row in body['runs']] == [f.ids.run_id]
                     assert body['runs'][0]['tasks'][2]['task_id'] == f.ids.visit_task_id
+                    # THR-336: native presentation classification is independent
+                    # of workflow authority/history and cannot write task state.
+                    before_native = s4snap(f)
+                    from runtime.workflows import sequential_views as presentation_views
+                    with patch.object(presentation_views, 'read_projection_v2',
+                            side_effect=AssertionError('native classification called run projection')):
+                        native = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id)).json()
+                        step = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.ids.visit_task_id)).json()
+                        carrier = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.ids.carrier_task_id)).json()
+                    assert native['workflow_presentation']['carrier_task_ids'] == [f.ids.carrier_task_id], 'carrier classification lost'
+                    assert native['workflow_presentation']['step_task_ids'] == [f.ids.visit_task_id], 'step classification lost'
+                    assert step['workflow_presentation']['parent_task_id'] == f.source.id, 'step display parent is not initiator'
+                    assert step['workflow_presentation']['is_step'] is True
+                    assert step['task']['parent_task_id'] == f.ids.carrier_task_id, 'native parent changed'
+                    assert carrier['workflow_presentation']['is_carrier'] is True
+                    assert carrier['task']['status'] == 'pending', 'native carrier status changed'
+                    recall = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id + '/recall?tree=true')).json()
+                    assert f.ids.carrier_task_id in [child['task_id'] for child in recall['children']], 'recall carrier changed'
+                    assert s4snap(f) == before_native, 'presentation GET changed persisted state'
+                    with patch('runtime.daemon.task_workflow_presentation.selected_owner', side_effect=ValueError('synthetic classification refusal')):
+                        refused_native = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id)).json()
+                    assert refused_native['workflow_presentation'] is None, 'unknown ownership exposed as ordinary'
+                    assert s4snap(f) == before_native, 'refused classification wrote state'
+                    denied = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id, headers={}, expected=401))
+                    assert denied.status_code == 401, 'task read authorization changed'
+                    print('PASS THR336 task presentation native source/carrier/step/recall/no-write/auth', flush=True)
                     old = s7legacy(f)
                     for ids in (f.ids, old):
                         selected = scoped(f, run_ids=frozenset((ids.run_id,)))

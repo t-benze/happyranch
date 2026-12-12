@@ -61,7 +61,7 @@ export function TaskRecallTree({ node, depth = 0 }: { node: TaskRecallNode; dept
   const pl = DEPTH_PL[Math.min(depth, DEPTH_PL.length - 1)];
   return (
     <div className={`${pl} py-2`}>
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm break-all [&>a]:max-w-full">
         <IdBadge kind="task" id={node.task_id} to={routes.detail(node.task_id)} />
         {node.assigned_agent && (
           <span className="text-text-secondary"><IdentityName canonicalId={node.assigned_agent} /></span>
