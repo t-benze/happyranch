@@ -72,7 +72,8 @@ def snapshot(f: Any) -> tuple:
 
 
 def run_cases(fixture: Callable[..., Any], land: Callable[..., Any], page: Callable[..., Any],
-              ordinary: Callable[..., Any], fenced: Callable[..., Any], damage_row: Callable[..., Any]) -> None:
+              ordinary: Callable[..., Any], fenced: Callable[..., Any], damage_row: Callable[..., Any],
+              finish: Callable[..., Any]) -> None:
     from runtime.orchestrator.task_pause import TaskInvocation
     from runtime.orchestrator.launch_refusals import settle_refusal
     from runtime.workflows.coding_start_history import _sequential_completion_audit
@@ -80,7 +81,13 @@ def run_cases(fixture: Callable[..., Any], land: Callable[..., Any], page: Calla
 
     for layout in ('F', 'J'):
         for damage in ('none', 'membership', 'task_drift', 'foreign_child'):
-            with fixture(layout=layout) as f:
+            with fixture(layout=layout, width=3) as f:
+                # Keep original Held A and live B. A third, finished run supplies
+                # the consumed receipt without dismissing A's pending Held wake.
+                returned = f.batch_ids[2]
+                finish(f, 2)
+                f.batch_ids = f.batch_ids[:2]
+                f.ids = f.batch_ids[0]
                 f.org.orchestrator._sessions = f.org.sessions
                 with f.db.coherent_read_view() as conn:
                     observed = read_sequential_layout(conn)
@@ -100,7 +107,7 @@ def run_cases(fixture: Callable[..., Any], land: Callable[..., Any], page: Calla
                 notifications = page(f, 'wait-after-hold', write=True)['notifications']
                 assert notifications
                 land(f, 'wait-after-hold', dict(action='workflow_wait', run_ids=[ids.run_id for ids in f.batch_ids],
-                    consume_notifications=[n['notification_id'] for n in notifications]))
+                    consume_notifications=[n['notification_id'] for n in notifications if n['run_id'] == returned.run_id]))
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] > 0
                 # Genuine refused preparation; no provider, process or systemd call.
                 f.db.update_task(f.source.id, status='pending', block_kind=None)

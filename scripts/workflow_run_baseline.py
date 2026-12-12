@@ -315,7 +315,10 @@ def _operations(ns: dict[str, Any], f: Any) -> list[tuple[str, Callable[[], Any]
         f.source = f.db.get_task(f.source.id)
 
     def delivered() -> None:
-        pending()
+        released()
+        ns['s5finish'](f)
+        ns['s5newsession'](f, 'baseline-notification-session')
+        f.source = f.db.get_task(f.source.id)
         page = ns['s5page'](f, f.source.current_session_id, write=True)
         assert page['notifications'], 'consumption baseline must have a real delivery page'
 
@@ -504,8 +507,8 @@ def _notifications(ns: dict[str, Any], *, smoke: bool = False) -> None:
     # synthetic current-session observations as the existing S5 venue.
     with ns['s5fixture'](recoveries=2) as f:
         ns['s5release'](f)
-        ns['s5hold'](f, 0)
-        ns['s5hold'](f, 1)
+        ns['s5finish'](f, 0)
+        ns['s5finish'](f, 1)
         pages = []
         for sid in ('baseline-redelivery-1', 'baseline-redelivery-2'):
             ns['s5newsession'](f, sid)
