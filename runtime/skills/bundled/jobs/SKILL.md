@@ -285,10 +285,17 @@ captured by that Pause generation has the existing auto-run exception, subject
 to fresh exact task/agent/SID and generation checks. Resume never enables manual
 run. A pre-request snapshot grants no exception; duplicate Pause never renews
 capture. Job-owned unknown journals are excluded from ordinary crash recovery;
-periodic/startup paths do not re-probe them. Only post-reap proof of the original
-group and session both empty may close the job entry; missing handles or failed
-tails stay unknown. Terminal status/PID absence cannot settle them. Descendants
-escaping via setsid/daemonization remain outside full containment. See the
+periodic/startup paths do not re-probe them. Only post-reap positive Linux scope
+cgroup emptiness may close a scoped job entry, including
+setsid/daemonize descendants. The duplicate org-fence fd closes only after that
+positive proof; unit/cgroup read errors retain custody. Daemon-owned fence
+guardians stay outside job scopes. macOS and Linux without a healthy scope
+backend retain THR-359 OPTION A (original group AND session empty, with its
+setsid/daemonize blind spot); Linux fallback is visible in saved stderr.
+Missing handles or failed tails stay unknown; terminal status/PID absence cannot
+settle them. A running Linux job scope survives daemon loss independently; its
+guardian retains its budget/cleanup, and retained recovery requires fresh scope
+emptiness without signalling it. See the
 [task Pause contract](../../../../docs/agent-guides/contracts/task-orchestration.md#root-task-pause-and-resume-thr-292).
 
 ## Normal publication

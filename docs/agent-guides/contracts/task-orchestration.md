@@ -252,15 +252,19 @@ their history.
 
 ## Root task Pause and Resume (THR-292)
 
-At job end, only a post-reap single observation confirming both the
-launch-captured original process group (killpg ESRCH) and original session empty
-closes the job Pause entry under the existing terminal CAS/audit/root writer.
-All unconfirmable cases, live group/session descendants, failed tails and missing
-handles stay unknown; periodic/startup do not re-probe jobs. Restart/legacy
-entries and historical unknowns stay as-is. Founder THR-359 seq13 OPTION A
-accepts the blind spot: setsid/daemonize descendants escape into a new session.
-This is not full descendant containment, and terminal status/PID absence alone
-never proves closure.
+At job end, Linux jobs launched with a healthy systemd user-scope backend
+stop their own transient scope and require fresh generation-bound whole-cgroup
+emptiness after leader reap before closing the job Pause entry. This covers
+setsid/daemonize descendants and the original group/session. Any scope/unit read
+error refuses closure. The duplicate org-fence fd closes only after that positive
+proof; daemon-owned fence guardians remain outside job scopes.
+macOS and Linux hosts without a healthy scope backend retain THR-359 OPTION A:
+killpg ESRCH plus complete original-session emptiness, with the accepted
+setsid/daemonize escape blind spot. Linux fallback is recorded in saved stderr
+and a containment sidecar. All unconfirmable cases, failed tails, missing handles,
+restart/legacy Pause entries and historical unknowns remain unknown; periodic/
+startup do not re-probe those entries. Terminal status/PID absence never proves
+closure. See the [job scope contract](jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513).
 
 THR-350's narrow ordinary unknown-session exception permits existing startup
 failure or periodic flag/TTL recovery only with positive death proof and no

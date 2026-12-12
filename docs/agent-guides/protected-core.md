@@ -52,6 +52,8 @@ The host supervisor listed above also owns host session supervision.
 | --- | --- |
 | `runtime/daemon/zombie_reaper.py` | Sweeps dead sessions and settles tasks; database work or lock waits here can freeze the daemon event loop. |
 | `runtime/daemon/job_guardian.py` | Supervises original job process groups and deadlines independently of daemon survival, preserving identity and launch evidence. |
+| `runtime/daemon/job_scope.py` | Selects Linux transient job scopes and authenticates native scope identity and positive closure before fence release. |
+| `runtime/daemon/job_death.py` | Requires original process/fence death proof plus recorded Linux scope emptiness for retained-job settlement. |
 
 ### Cleanup recovery
 

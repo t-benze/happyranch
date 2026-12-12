@@ -117,9 +117,14 @@ Lost CAS has no duplicate effects; rollback/ambiguous COMMIT retains unknown
 ownership. Stop200 is a real owned signal request, never terminal or hold clearance.
 Startup retains unproven running jobs rather than inventing orphan/cleanup proof.
 
-At job end, after waiting/reaping the leader, the original job owner observes
-its launch-captured process group and session once, outside the root/DB writer.
-Only `killpg(pgid, 0)` returning ESRCH AND a complete native session enumeration
+At job end, Linux jobs launched in a healthy transient user scope stop that
+scope and require fresh generation-bound whole-cgroup emptiness after leader
+reap, outside the root/DB writer. This includes setsid/daemonize descendants;
+unit/cgroup read errors refuse closure. Only positive proof closes the duplicate
+org-fence fd. Daemon-owned fence guardians stay outside job scopes.
+macOS and Linux without a healthy scope backend retain OPTION A: the original
+job owner observes its launch-captured group/session once. Linux fallback is
+visible in saved stderr. Only `killpg(pgid, 0)` returning ESRCH AND a complete native session enumeration
 finding no member permit removal of that job's Pause entry in the existing
 serialized terminal CAS/audit/journal transaction. Linux enumerates `/proc`;
 macOS enumerates PIDs with libproc and queries their session IDs. A single
@@ -128,9 +133,11 @@ session. Duplicate zeros, negative PIDs, errno/call errors, nonpositive or
 unaligned response sizes, full/truncated buffers and missing own PID all refuse
 closure. Success from killpg, permission denial, malformed/unavailable enumeration,
 probe exceptions, missing launch handles and failed tails all retain phase `unknown`. PID/group
-reuse can only report nonempty and refuse closure. This is original-group/session
-emptiness, not descendant containment: founder OPTION A (THR-359 seq13) explicitly
-accepts that setsid/daemonize descendants can escape into their own session.
+reuse can only report nonempty and refuse fallback closure. Founder OPTION A
+(THR-359 seq13) retains the setsid/daemonize escape blind spot on macOS and
+Linux fallback; THR-307 seq513 replaces it with scope containment on healthy
+Linux hosts. [Job scopes](../agent-guides/contracts/jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513)
+also describes guardian budgets and scope survival across daemon restart.
 Live descendants at this observation stay unknown forever; there is no polling
 or later re-probe. Restart/legacy entries have no launch proof and stay unknown;
 periodic/startup paths keep skipping job entries. Historical unknowns are left
@@ -218,10 +225,11 @@ descendant cleanup unconfirmed” / “作业子进程清理尚未确认”. The
 job cleanup unconfirmed separately from known running sessions/jobs and other
 unresolved items. IDs/raw reasons remain literal. A terminal job, exit0 or PID
 absence alone never closes uncertainty. The job-owned terminal producer removes
-only an entry whose original group AND session are positively confirmed empty
-after leader reap, under the rule above. Everything else stays unknown, including
-restart/legacy entries and historical unknowns. setsid/daemonize descendants
-escape this check by the founder-accepted blind spot. TASK-11345 and its16
+only an entry whose Linux scope cgroup (or fallback original group AND session)
+is positively confirmed empty after leader reap, under the rule above.
+Everything else stays unknown, including restart/legacy entries and historical
+unknowns. setsid/daemonize descendants remain an accepted blind spot only on
+macOS and Linux without a healthy scope backend. TASK-11345 and its16
 historical unknowns remain held; no historical closure is performed.
 Backend/race/restart/Pause/R/E04 and protected red/mutation/repetition/test-authoring
 proof remain UNEXECUTED/held. Python units RETIRED; integration and actual CLI
