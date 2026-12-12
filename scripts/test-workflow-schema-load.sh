@@ -6674,13 +6674,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     old=s5page(f,sid,write=True)['notifications'][0]['notification_id']
                     # A second fully bound private writer, not a bare SQLite
                     # connection or an actor from the original start result.
-                    from copy import copy
+                    from runtime.orchestrator.orchestrator import Orchestrator
                     from runtime.infrastructure.task_pause_controls import TaskPauseStore
                     other_db=Database(Path(f.conn.execute('PRAGMA database_list').fetchone()[2]))
                     other_db._task_ownership_org='scratch'
                     other_db._task_pause_store=TaskPauseStore(other_db,'scratch')
-                    other_orchestrator=copy(f.org.orchestrator)
-                    other_orchestrator._db=other_db
+                    other_orchestrator=Orchestrator(db=other_db,settings=f.org.settings,paths=OrgPaths(f.root),
+                        slug='scratch',teams=f.org.teams)
                     # Bind the actual second Database and authority owner
                     # without reacquiring OrgState.load's singleton upload
                     # attachment. No serving daemon/startup is run here.
@@ -6690,7 +6690,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         coordinator=ProfileCoordinator(daemon_home=f.root.parents[2],orgs={'scratch':other_org})
                         other_org._profile_coordinator=other_org.workflow_authority._profile_coordinator=coordinator
                         coordinator.synchronize_all_dependencies()
-                        other_org.workflow_authority.verify_admission_ready()
+                        other_org.workflow_authority.recover_or_publish()
                         other=SimpleNamespace(**dict(vars(f),org=other_org,db=other_org.db,conn=other_org.db._conn,
                             coordinator=coordinator,queue=TaskQueue()))
                         other_org.orchestrator._queue=other.queue
@@ -6773,9 +6773,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     if not empty:
                         f.ids=a
                         s4closed(f,a.visit_id,summary=s4bsummary('finish'),terminal='success');s4baccept(f)
+                    else:
+                        s5hold(f,1)  # [] must also ignore a delivered unrelated Held notice
                     sid='s6-page-bound';s6sid(f,sid)
                     page=s5page(f,sid,write=True)
-                    s5hold(f,1)  # late, outside this SID's immutable page
+                    if not empty:
+                        s5hold(f,1)  # late, outside this SID's immutable page
                     f.ids=a
                     value=(dict(action='workflow_control',workflow=s4command(f,'cancel'),consume_notifications=[])
                         if empty else dict(action='workflow_wait',run_ids=[b.run_id]))
