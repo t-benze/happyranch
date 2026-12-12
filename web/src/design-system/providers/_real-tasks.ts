@@ -10,6 +10,7 @@ import { useParams } from 'react-router-dom';
 import { ApiError, subscribeSSE, tasks as tasksApi } from '@/lib/api';
 import type { TaskEvent } from '@/lib/api/types';
 import type { AttributeFilter } from '@/lib/api/taskRootsFilters';
+import { retryTransientTaskList, TASK_LIST_RETRY_DELAY_MS } from './_task-list-retry';
 import type {
   CancelTaskArgs,
   CancelTaskResult,
@@ -198,6 +199,10 @@ function useTaskListStream(
       }, attributes),
     getNextPageParam: (last) => last.next_cursor ?? undefined,
     enabled: active,
+    // THR-404: one quiet retry for a transient daemon 503 (census contention);
+    // every other failure keeps the global retry:false and shows the error box.
+    retry: retryTransientTaskList,
+    retryDelay: TASK_LIST_RETRY_DELAY_MS,
   });
   const latest = useRef(q);
   latest.current = q;
