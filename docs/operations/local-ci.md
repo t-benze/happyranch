@@ -12,6 +12,18 @@ and requires publication failure, no journal row and no next attempt. These
 manual witnesses do not run retired units, integration or Product E2E and add
 no CI trigger. They prove refusal sequencing, not live deletion eligibility.
 
+The same command supports `B3` (held zombie and already-reaped group members)
+and `B4` (zombie leader with a live thread, live member, mixed zombie/live
+membership, denied, malformed and empty `ps`
+evidence), each with a fresh evidence directory. These Linux-only process
+witnesses synchronize on real `/proc` states, then drive the shipping batch,
+runner, journal and acknowledgement. B3 must acknowledge two ordinary refusals
+and finish; B4 must journal a residue halt and never admit row two. Test-side
+process birth keeps each runner group in the private witness session so the
+witness can own/reap the synthetic member; shipping group classification and
+termination are unchanged. Every synthetic child must be dead before witness
+teardown and is reaped. No existing workspace worktree or live cleanup is used.
+
 D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
 `--s7a=start_preflight` (eight independent prospective meters and exact replay),
 `--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`

@@ -19,7 +19,7 @@ import sys
 import tempfile
 from typing import Any
 
-CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'B1', 'B2', 'J1', 'P1', 'R1', 'R2', 'R3')
+CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'B1', 'B2', 'B3', 'B4', 'J1', 'P1', 'R1', 'R2', 'R3')
 MARKER = 'HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)'
 
 
@@ -441,6 +441,116 @@ def b2(w: Witness) -> None:
             and not (output / 'attempts/1/ack.json').exists()
             and not (output / 'attempts/2').exists(), 'B2_missing_namespace_non_refusal_halts')
     w.check(all(Path(row['candidate']).is_dir() for row in rows), 'B2_candidates_preserved')
+
+
+def batch_group(w: Witness, mode: str) -> None:
+    if sys.platform != 'linux':
+        raise RuntimeError('group witness requires Linux /proc state synchronization')
+    rows = [w.candidate('TASK-' + mode + '-' + str(index), dt.datetime.now(dt.timezone.utc).isoformat())
+            for index in (1, 2)]
+    manifest = w.write(w.root / ('manifest-' + mode + '.json'), [dict(
+        candidate=row['candidate'], containing=row['containing'], kind=row['kind'], allocated_bytes=0,
+    ) for row in rows])
+    output = w.workspace / 'output/TASK-actor' / mode
+    # Keep the runner in this private witness session so this parent can own
+    # and reap a second real child in its group. Only process birth changes;
+    # the shipping runner, classifier, stop, journal and acknowledgement run.
+    script = '''
+import json, os, pathlib, signal, subprocess, sys, time
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import run_cleanup_batch as batch
+mode, state_path = sys.argv[2:4]
+original = subprocess.Popen
+children, states = [], []
+def spawn(command, *args, **kwargs):
+    candidate = isinstance(command, list) and command[:1] == ['bash']
+    if candidate:
+        kwargs['start_new_session'] = False
+        kwargs['process_group'] = 0
+    process = original(command, *args, **kwargs)
+    if candidate:
+      for member in (('zombie', 'live') if mode == 'mixed' else (mode,)):
+        code = ('import os,signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                'os.write(1,bytes([82])); ' +
+                ('os._exit(0)' if member in ('zombie', 'reaped') else 'time.sleep(30)'))
+        if member == 'threaded':
+            code = ('import ctypes,os,signal,threading,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
+                    'threading.Thread(target=time.sleep,args=(30,)).start(); '
+                    'os.write(1,bytes([82])); ctypes.CDLL(None).pthread_exit(None)')
+        child = original([sys.executable, '-c', code], process_group=process.pid,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        children.append(child)
+        if child.stdout.read(1) != b'R':
+            raise RuntimeError('child readiness missing')
+        child.stdout.close()
+        if member in ('zombie', 'reaped', 'threaded'):
+            deadline = time.monotonic() + 2
+            while pathlib.Path('/proc', str(child.pid), 'stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z':
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('child never reached zombie state')
+                time.sleep(.005)
+        states.append({'pid': child.pid, 'pgid': os.getpgid(child.pid), 'runner': process.pid,
+                       'state': pathlib.Path('/proc', str(child.pid), 'stat').read_text().rsplit(')', 1)[1].split()[0]})
+        if mode == 'reaped':
+            child.wait(timeout=2)
+    return process
+subprocess.Popen = spawn
+try:
+    result = batch.main(sys.argv[4:])
+finally:
+    terminal_codes = [child.poll() for child in children]
+    for child in children:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=2)
+    pathlib.Path(state_path).write_text(json.dumps({'children': states, 'terminal_codes': terminal_codes, 'all_reaped': all(
+        not pathlib.Path('/proc', str(child.pid)).exists() for child in children)}))
+raise SystemExit(result)
+'''
+    ps = w.fixtures / 'ps'
+    if mode in ('ps-denied', 'ps-malformed', 'ps-empty'):
+        ps.write_text('#!/bin/sh\n' + {'ps-denied': 'exit 1\n', 'ps-malformed': 'echo malformed\n',
+                                       'ps-empty': 'exit 0\n'}[mode])
+        ps.chmod(0o700)
+    state_path = w.root / ('group-' + mode + '.json')
+    try:
+        receipt = w.run([sys.executable, '-c', script, str(w.scripts), mode, str(state_path),
+                         '--manifest', str(manifest), '--history-exclusions', str(w.history),
+                         '--journal', str(output / 'journal.jsonl'), '--evidence-dir', str(output),
+                         '--deadline-seconds', '30', '--candidate-timeout-seconds', '10'])
+    finally:
+        if ps.exists():
+            ps.unlink()
+    states = json.loads(state_path.read_text())
+    w.check(states['all_reaped'] and all(row['pgid'] == row['runner'] for row in states['children']),
+            'group_children_owned_and_reaped:' + mode)
+    journal = [json.loads(line) for line in (output / 'journal.jsonl').read_text().splitlines()]
+    expected_count = 2 if mode in ('zombie', 'reaped') else 1
+    w.check(bool(journal) and all(row['exit_code'] == 2 and row['receipt'] == {
+        'decision': 'refused', 'reason': 'gate:retention-age'} for row in journal),
+        'group_ordinary_refusals:' + mode)
+    if mode in ('zombie', 'reaped'):
+        w.check(receipt['exit_code'] == 0 and len(journal) == 2 and all(row['error'] is None for row in journal)
+                and json.loads(receipt['stdout']) == {'invoked': 2, 'remaining': 0, 'stop_reason': 'complete'},
+                'exited_group_members_allow_next_row:' + mode)
+    else:
+        w.check(receipt['exit_code'] == 3 and len(journal) == 1 and journal[0]['error'].startswith('runner_group_residue:')
+                and not (output / 'attempts/2').exists(), 'live_or_unknown_group_halts:' + mode)
+    w.check(all(code in (0, -9) for code in states['terminal_codes']), 'no_live_child_needed_witness_rescue:' + mode)
+    w.check(all((output / 'attempts' / str(index) / 'ack.json').is_file()
+                for index in range(1, expected_count + 1)), 'group_terminal_rows_acknowledged:' + mode)
+    w.check(all(Path(row['candidate']).is_dir() for row in rows), 'group_candidates_preserved:' + mode)
+
+
+def b3(w: Witness) -> None:
+    for mode in ('zombie', 'reaped'):
+        batch_group(w, mode)
+
+
+def b4(w: Witness) -> None:
+    for mode in ('threaded', 'live', 'mixed', 'ps-denied', 'ps-malformed', 'ps-empty'):
+        batch_group(w, mode)
 
 
 def j1(w: Witness) -> None:
@@ -900,7 +1010,14 @@ def main(argv: list[str] | None = None) -> int:
                                                 'Credible lexical/coercion/cap/admission/exit/publication regression or explicitly missing control.',
                                                 'Existing scanner/batch tests cover different boundaries; retired units unused.',
                                                 'Shipping subprocesses and external declarative commands; no production test seam.']}
-    if args.case == 'R2':
+    if args.case in ('B3', 'B4'):
+        evidence['four_answers'] = [
+            'B3 zombie/reaped: two acknowledged exit-2 refusals and batch exit0; B4 zombie leader with live thread/live/mixed/denied/malformed/empty ps: one acknowledged residue halt, exit3, row two absent.',
+            'Bare killpg(0) rejects held zombies; skipping the group guard admits a second row with a live TERM-ignoring child or unknown membership.',
+            'B1 covers early branch refusal and B2 missing namespaces; neither keeps an exited or live process in the runner group after receipt completion.',
+            'No production seam. Test-side Popen birth keeps synthetic child ownership in the private witness session; actual shipping batch/runner/classifier/stop/publication execute, all children reaped. Linux-only state synchronization; Darwin execution NOT RUN.',
+        ]
+    elif args.case == 'R2':
         evidence['requirements'] = [
             {'finding': 'R2.1', 'scenario': 'Exact original inventory/preparation/manifest/history bytes, valid original/copy hashes and no-action keeper before/after each isolated fault',
              'input': 'Changed inventory listing, manifest content, history bytes and substantive exclusions',
