@@ -6724,10 +6724,10 @@ venue (focused only, no providers, network or real systemd):
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=terminal_layout
 ```
 
-It covers F+Coding and J periodic terminal-source closure after a consumed Held
-notification, a completed ordinary child, a failed first visit and an unclosed
-source preparation. An unrelated admitted start with a large native summary
-exhausts the unchanged complete-reader allowance. Membership damage and native
+It covers F+Coding and J periodic terminal-source closure with Held A and live B,
+a consumed terminal notification from a third finished run, a completed ordinary
+child, a failed first visit and an unclosed source preparation. An unrelated
+admitted start with a large native summary exhausts the unchanged complete-reader allowance. Membership damage and native
 row drift roll back; a point stop refuses a live foreign child. Replay preserves
 the original unknown journal and proofs. Completion-audit exhaustion retains its
 causal meter for both complete and absence-reader callers.

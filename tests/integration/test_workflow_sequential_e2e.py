@@ -255,7 +255,9 @@ def _source_actor(private: Path, root: Path, case: dict, payload: dict, prompt: 
         _callback(private, payload, name=sid + ("-consume" if delivered else "-done"))
         return
     else:
-        payload.update(decision=dict(action="workflow_wait", run_ids=[r["id"] for r in runs if r["state"] != "finished"]),
+        # A wait retains unhandled Held wakes for a later same-run control.
+        payload.update(decision=dict(action="workflow_wait", run_ids=[r["id"] for r in runs if r["state"] != "finished"],
+                           **(dict(consume_notifications=[]) if any(r["state"] == "held" for r in runs) else {})),
                        manager_self_evaluation=assessment)
         _callback(private, payload, name=sid + "-wait")
         return
