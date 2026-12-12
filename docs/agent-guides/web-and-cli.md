@@ -3329,8 +3329,11 @@ The live `ThreadDetailTranscript` (THR-376 PR2) renders a centred stream
   and attachments keep their existing rendering.
 - **Responder receipts.** Pills under the founder message, from the existing
   `responder_status` only: replied, declined, failed, founder-aborted and
-  **working**. Working receipts now show alongside the tail typing row
-  (restyled as an agent meta row plus a card-styled dots bubble); queued stays
+  **working**. A working receipt is hidden while a tail typing row (an agent
+  meta row plus a card-styled dots bubble, from the pair projection or an
+  inferred reply/followup/bootstrap wake) renders for the same agent, so one
+  reply shows one in-progress indicator (THR-404); with no tail row for that
+  agent the working pill stays. Terminal pills are never hidden; queued stays
   off the strip.
 - **System events.** Centred chips with an inline icon, task links and the
   time (`participant_added` reads "{agent} joined the thread"); a screen-reader
