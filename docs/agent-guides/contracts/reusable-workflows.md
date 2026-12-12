@@ -4191,6 +4191,8 @@ therefore uses exactly start-context/v2's own current ordinary executable
 team-manager SID/CLI audience, binding lease, native ancestry/Pause checks and
 current authority revalidation, including a final recheck. Bearer, browser,
 foreign, ended and recovery sessions have no audience. It performs no writes.
+The Mac remote-surface allow-list denies this GET in both prefixed and
+unprefixed forms, following the shared excluded-route classification.
 `StartContextV2` and its strict composer parser are unchanged.
 
 `happyranch workflows sequential source-runs --org ORG --session-id SID --json`

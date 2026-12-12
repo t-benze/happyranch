@@ -499,7 +499,9 @@ APIs and the CLI remain available. Thread artifact attachments continue using
 Shared Artifacts retention in threads (THR-417): a shared attachment
 (`artifact_name`, no `thread_attachment_id`) shows its lifecycle from the list
 route (`GET …/artifacts?prefix=`, exact name kept) in the attachment viewer
-(`features/threads/SharedArtifactLifecycle.tsx`), on message chips and in the
+(`features/threads/SharedArtifactLifecycle.tsx`, with the pure presentation model
+in `features/threads/sharedArtifactLifecycleModel.ts`; distinct module basenames
+keep imports unambiguous on case-insensitive filesystems), on message chips and in the
 rail Attachments list: expiry date, legacy 180-day grace, recoverable/deleted
 and held `publication_pending` states, with only server-returned dates. The
 viewer explains the 7-day recovery window and offers explicit Renew (active)
