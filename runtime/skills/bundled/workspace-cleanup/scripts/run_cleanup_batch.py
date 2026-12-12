@@ -248,6 +248,39 @@ def _text(value: str | bytes | None) -> str:
 
 
 def _group_exists(process_group: int) -> bool:
+    """Retain live or unknown groups, excluding positively observed dead members."""
+    try:
+        os.killpg(process_group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    # killpg(0) also succeeds for zombies awaiting their parent's waitpid.
+    # They cannot execute or retain descriptors; a normal receipt must not
+    # become an anomaly merely because an exited descendant is not yet reaped.
+    # Include Linux threads: an exited leader can still have live siblings.
+    # Any incomplete observation remains residue, including a still-existing
+    # group absent from the table.
+    try:
+        result = subprocess.run(
+            ['ps', '-A', *(['-L'] if sys.platform == 'linux' else []), '-o', 'pgid=,stat='], stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, text=True, timeout=0.5,
+        )
+        if result.returncode or len(result.stdout) > 1 << 20:
+            return True
+        found = False
+        for line in result.stdout.splitlines():
+            fields = line.split()
+            if len(fields) != 2 or not fields[0].isascii() or not fields[0].isdigit():
+                return True
+            if int(fields[0]) == process_group:
+                found = True
+                if fields[1][0] not in {'Z', 'X'}:
+                    return True
+        if found:
+            return False
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return True
     try:
         os.killpg(process_group, 0)
     except ProcessLookupError:
