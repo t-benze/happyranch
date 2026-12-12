@@ -6,12 +6,13 @@ adapter does not inspect credentials, decide permissions or scan content.
 from __future__ import annotations
 
 from json import JSONDecodeError
-from fastapi.exceptions import RequestValidationError
+from fastapi.exceptions import HTTPException, RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute, request_response
 from pydantic import ValidationError
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from runtime.daemon.roots_diagnostics import log_roots_refusal
 from runtime.org_secrets.content import REFUSAL_CODE, REFUSAL_MESSAGE, command_scope
 from runtime.org_secrets.names import SecretError
 
@@ -152,19 +153,26 @@ def _boundary(handler):
                     parser = MemoryMultipartParser(request.headers, request.stream(), max_files=5)
                     request._form = await parser.parse()
                 return await handler(request)
+            except HTTPException as exc:
+                log_roots_refusal(request, exc.status_code, exc.detail, exc.__cause__ or exc)
+                raise
             except SecretError as exc:
+                log_roots_refusal(request, exc.status, exc.code, exc)
                 return _closed(exc.code, exc.status,
                                REFUSAL_MESSAGE if exc.code == REFUSAL_CODE else None)
-            except (RequestValidationError, ValidationError, JSONDecodeError, UnicodeError):
+            except (RequestValidationError, ValidationError, JSONDecodeError, UnicodeError) as exc:
+                log_roots_refusal(request, 422, 'invalid_request', exc)
                 # Neither Pydantic's input/ctx/loc nor JSON parser previews are
                 # safe diagnostics. Handwritten owner errors retain their status.
                 return _closed('invalid_request', 422)
             except MultiPartException as exc:
                 if exc.message.startswith('Too many files.'):
+                    log_roots_refusal(request, 422, 'too_many_attachments', exc)
                     return _closed('too_many_attachments', 422)
-                return _closed('attachment_too_large' if exc.message == 'attachment_too_large'
-                               else 'invalid_request',
-                               413 if exc.message == 'attachment_too_large' else 400)
+                code, status = (('attachment_too_large', 413) if exc.message == 'attachment_too_large'
+                                else ('invalid_request', 400))
+                log_roots_refusal(request, status, code, exc)
+                return _closed(code, status)
             finally:
                 await request.close()
     return guarded

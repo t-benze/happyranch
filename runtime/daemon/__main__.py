@@ -704,6 +704,8 @@ def _publish_v2_generations_on_startup(org, queue: TaskQueue) -> None:
 
 @_startup_span("build_state")
 def _build_state(settings: Settings, *, lock_proof: LockProof | None = None) -> DaemonState:
+    from runtime.workflows.sequential_history import prepare_layout_references
+    prepare_layout_references()
     reg = runtimes.load()
     if reg.active is None:
         # Auto-provision a default runtime on first launch so the daemon

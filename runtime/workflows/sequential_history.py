@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from typing import Annotated, ClassVar, Literal, TypeVar, TYPE_CHECKING
 
 from pydantic import BeforeValidator, Field, WithJsonSchema, field_serializer, model_validator
@@ -23,7 +24,7 @@ from pydantic import BeforeValidator, Field, WithJsonSchema, field_serializer, m
 from runtime.workflows._read_exhaustion import ReadExhaustion, check as _budget_check
 
 from runtime.infrastructure.workflow_schema import (
-    _candidate_structure, _canonical_connection, _execute_ddl, _read_workflow_schema,
+    _candidate_reserve, _candidate_structure, _canonical_connection, _execute_ddl, _read_workflow_schema,
     _sequential_legacy_read,
     _schema_snapshot, _structure_cells,
 )
@@ -446,6 +447,79 @@ def read_sequential_layout(conn: sqlite3.Connection, *, deadline: float | None =
         return layout
 
 
+@dataclass(frozen=True)
+class _LiteralReference:
+    structure: tuple
+    work: int
+    rows: int
+    size: int
+    sql_steps: int
+
+    def charge(self, budget: _ReadBudget) -> None:
+        # Preserve the complete B debit even though no reference SQL runs.
+        # _candidate_reserve itself consumes one work step.
+        _candidate_reserve(budget, self.size)
+        budget.work(self.work - 1)
+        for _ in range(self.rows):
+            budget.candidate()
+            # _structure_cells also requires room for the next fetch (even EOF).
+            if budget.accepted_rows >= _CALL_ROW_LIMIT:
+                from runtime.workflows._read_exhaustion import refuse
+                refuse(ValueError('workflow_owner_budget_exhausted'), budget, 'rows', 1, 0)
+        for _ in range(0, self.sql_steps, 1000):
+            if budget.progress():
+                raise sqlite3.OperationalError('interrupted') from budget._sql_exhaustion
+        budget.check()
+
+
+@cache
+def _literal_row(row: tuple) -> tuple:
+    """Share identical immutable metadata rows across the finite DDL variants."""
+    return row
+
+
+@cache
+def _literal_reference(layout: SequentialLayout) -> _LiteralReference:
+    """Only literal DDL and scalar tuples survive. Never accept an org connection."""
+    document = layout.document
+    assert document is not None
+    meter = _ReadBudget()
+    with _canonical_connection(document, coding_extension=layout.coding,
+                               owner_indexed=layout.owner_indexed) as expected:
+        with _sql_budget(expected, meter):
+            if layout.sequential:
+                _execute_ddl(expected, sequential_ddl(layout.schema_version))
+            if layout.ownership == 2:
+                expected.execute(sequential_ownership_ddl(layout.schema_version))
+                expected.execute(sequential_binding_view_ddl(document, coding_extension=layout.coding,
+                                                             schema_version=layout.schema_version))
+            elif layout.ownership:
+                expected.execute(OWNERSHIP_DDL)
+                expected.execute(binding_view_ddl(document, coding_extension=layout.coding))
+            if layout.pending:
+                expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
+                expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
+                _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
+            structure = _candidate_structure(expected, meter)[0]
+    structure = tuple(tuple(_literal_row(row) for row in part) for part in structure)
+    return _LiteralReference(structure, meter.traversed, meter.accepted_rows, meter.consumed, meter.sql_steps)
+
+
+def prepare_layout_references() -> None:
+    """Warm every dimension selected by _read_layout before daemon org loading."""
+    for document in 'FEGHIJ':
+        for coding in (False, True):
+            if document in 'IJ' and coding != (document == 'J'):
+                continue
+            for indexed in (False, True):
+                for sequential, ownership, pending in (
+                    (False, 0, False), (False, 1, False), (True, 0, False),
+                    (True, 1, False), (True, 2, False), (True, 2, True),
+                ):
+                    _literal_reference(SequentialLayout(document, coding, indexed, ownership,
+                                                        sequential, 2 if sequential else 1, pending))
+
+
 def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
                  reference: _ReadBudget, data: _ReadBudget) -> tuple[SequentialLayout, dict[str, tuple[tuple, ...]]]:
     """Compare the ENTIRE owned schema against independently built references.
@@ -487,30 +561,15 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
         if pending and ownership != 2:
             continue
         reference.step()
-        with _canonical_connection(document, coding_extension=coding,
-                                   owner_indexed=indexed) as expected:
-            # Fixed literal construction before yield is deadline-bracketed only;
-            # subsequent metadata and comparison consume reference allowance B.
-            with _sql_budget(expected, reference):
-                if sequential:
-                    _execute_ddl(expected, sequential_ddl(schema_version))
-                if ownership:
-                    expected.execute(sequential_ownership_ddl(schema_version) if ownership == 2 else OWNERSHIP_DDL)
-                    expected.execute(sequential_binding_view_ddl(document, coding_extension=coding, schema_version=schema_version)
-                                     if ownership == 2 else binding_view_ddl(document, coding_extension=coding))
-                if pending:
-                    # Reference-only native projection needed by the layout-owned index.
-                    expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
-                    expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
-                    _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
-                expected_structure = _candidate_structure(expected, reference)[0]
-                reference.work(sum(len(part) for part in actual) + sum(len(part) for part in expected_structure))
-                if actual == expected_structure:
-                    # Retain the already acquired, fully matched column tuples
-                    # for row reads in the SAME snapshot; the map consumes C.
-                    data.reserve(128 * len(actual[1]))
-                    metadata = {table: columns for table, columns, _ in actual[1]}
-                    return SequentialLayout(document, coding, indexed, ownership, sequential, schema_version, pending), metadata
+        layout = SequentialLayout(document, coding, indexed, ownership, sequential, schema_version, pending)
+        expected = _literal_reference(layout)
+        expected.charge(reference)
+        reference.work(sum(len(part) for part in actual) + sum(len(part) for part in expected.structure))
+        if actual == expected.structure:
+            # Use only the matching candidate's columns in this snapshot.
+            data.reserve(128 * len(actual[1]))
+            metadata = {table: columns for table, columns, _ in actual[1]}
+            return layout, metadata
     raise ValueError('workflow_seq_complete_layout_mismatch')
 
 

@@ -1,5 +1,9 @@
 # Local CI
 
+## Focused roots and settlement diagnostics
+
+Run `uv run --frozen pytest scripts/test_roots_settlement.py -q --tb=short` for standalone synthetic SQLite and ASGI checks without lifespan.
+
 ## Focused cleanup batch refusals (THR-407)
 
 Run `python3 scripts/witness_cleanup_boundary.py --case B1 --source-root "$PWD" --evidence-dir "$TMPDIR/cleanup-b1"`
