@@ -1644,7 +1644,12 @@ queue hints may be redelivered/coalesced across boots. Terminal/unavailable
 initiators are logged and never replaced by another recipient. Wiring calls
 `rediscover(diagnostics=False)` to defer its separate diagnostic dependency
 observations until the normal periodic sweep. Periodic/default rediscovery keeps
-unavailable/pending reporting; `wake` always performs its own fresh source fence,
+unavailable/pending reporting. A pending `initiator_terminal` warning appears
+once per org source per daemon, and again after observing a different
+disposition. Every diagnostic pass still observes the source. Before loading orgs the
+daemon builds immutable schema references from literal DDL. Each read charges
+reference work and compares the complete current candidate.
+`wake` always performs its own fresh source fence,
 cancellation drain and readiness check. No diagnostic result feeds wake. Full
 startup/load/bootstrap sequential-history certification (STOP-1), all protecting
 checks and all reader/size/deadline limits stay unchanged.

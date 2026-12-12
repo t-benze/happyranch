@@ -575,6 +575,8 @@ def create_app(state: DaemonState) -> FastAPI:
     @app.exception_handler(TeamMoveError)
     @app.exception_handler(DeferredTeamMove)
     async def team_move_task_conflict(request: Request, exc: DeferredTeamMove | TeamMoveError) -> JSONResponse:
+        from runtime.daemon.roots_diagnostics import log_roots_refusal
+        log_roots_refusal(request, 409, exc.code, exc)
         return JSONResponse(status_code=409, content={"detail": {
             "code": exc.code, "operation_id": getattr(exc, "operation_id", None),
             "required_action": "Resolve the owning team-move hold or named admission owner before retrying",

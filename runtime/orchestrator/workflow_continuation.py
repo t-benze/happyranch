@@ -6,6 +6,7 @@ callback, invents a result identity, or treats an inbox wake as task completion.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import AsyncIterator
 from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
@@ -18,6 +19,23 @@ from runtime.workflows.sequential_history import _bytes, _require
 
 _control_capture: ContextVar[Any] = ContextVar('workflow_continuation_capture', default=None)
 _start_capture: ContextVar[Any] = ContextVar('workflow_start_capture', default=None)
+
+
+# Shared across callback/orchestrator bridges and reattachments for this daemon.
+_terminal_warnings: set[tuple[str, str]] = set()
+_warning_lock = threading.Lock()
+
+
+def _warn_initiator(org: Any, task_id: str, value: dict | None) -> bool:
+    key = (str(org.root), task_id)
+    with _warning_lock:
+        if not value or value['disposition'] != 'initiator_terminal':
+            _terminal_warnings.discard(key)
+            return bool(value and value['pending'] and value['disposition'] == 'unavailable')
+        if not value['pending'] or key in _terminal_warnings:
+            return False
+        _terminal_warnings.add(key)
+        return True
 
 
 def decision_schemas() -> list[dict]:
@@ -596,7 +614,7 @@ class WorkflowContinuation:
                 # rechecks its own source fencing, drains and readiness below.
                 if diagnostics:
                     value = observation(self.db, task_id)
-                    if value and value['pending'] and value['disposition'] in ('initiator_terminal', 'unavailable'):
+                    if _warn_initiator(self.org, task_id, value):
                         log.warning('initiator_unavailable org=%s task=%s reason=%s', self.org.slug, task_id, value['disposition'])
                 self.wake(task_id, queue=queue)
             except Exception as exc:
