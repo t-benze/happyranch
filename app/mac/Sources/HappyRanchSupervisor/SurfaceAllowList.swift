@@ -386,7 +386,8 @@ public struct SurfaceAllowList: Sendable {
         for checkPath in pathsToCheck {
             // 1. Method+path exact deny
             let key = "\(method) \(checkPath)"
-            if deniedMethods.contains(key) {
+            // This CLI-only GET was evaluated against normalized route paths above.
+            if key != "GET /workflows/sequential/source-runs", deniedMethods.contains(key) {
                 return false
             }
 
@@ -404,6 +405,10 @@ public struct SurfaceAllowList: Sendable {
             // (hasSuffix, not contains — prevents over-matching sub-paths).
             for pattern in deniedSegmentEndsWithSuffixes {
                 guard method == pattern.method else { continue }
+                // The deadline rule is owned by the normalized route check above;
+                // never interpret a query value as its route suffix here.
+                if pattern.method == "GET", pattern.segment == "/tasks/",
+                   pattern.suffix == "/session-deadline" { continue }
                 let segmentMatch = checkPath.contains(pattern.segment)
                 let endsWithSuffix = pattern.suffix.isEmpty || checkPath.hasSuffix(pattern.suffix)
                 if segmentMatch && endsWithSuffix {

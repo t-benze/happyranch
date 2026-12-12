@@ -293,9 +293,16 @@ struct SurfaceAllowListDriftGuardTests {
             #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
             if method == "GET", ["/tasks", "/workflows/sequential/runs"].contains(normalizedPath) {
                 for form in [concretePath, normalizedPath] {
-                    let raw = form + "?next=/tasks/TASK-123/session-deadline&source=/workflows/sequential/source-runs"
-                    #expect(policy.isAllowed(method: method, path: DaemonPathNormalizer.stripApiPrefix(raw), rawPath: raw),
-                            "\(method) \(raw) should remain ALLOWED")
+                    for query in [
+                        "?next=/tasks/TASK-123/session-deadline&source=/workflows/sequential/source-runs",
+                        "?source=/workflows/sequential/source-runs&next=/tasks/TASK-123/session-deadline",
+                        "?before=/tasks/TASK-123/session-deadline",
+                        "?before=/workflows/sequential/source-runs",
+                    ] {
+                        let raw = form + query
+                        #expect(policy.isAllowed(method: method, path: DaemonPathNormalizer.stripApiPrefix(raw), rawPath: raw),
+                                "\(method) \(raw) should remain ALLOWED")
+                    }
                 }
             }
         }
