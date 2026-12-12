@@ -16,23 +16,30 @@ export function ResponderStatusStrip({
   statuses,
   nowMs,
   align = 'start',
+  hideWorkingFor,
 }: {
   statuses: ResponderStatusEntry[];
   nowMs?: number;
   /** Row alignment: `end` under a founder bubble, `center` under a system
    *  event, `start` under an agent card (THR-376 mockup .rcpt). */
   align?: ResponderStripAlign;
+  /** Agents with a TypingBubble rendered at the transcript tail (THR-404).
+   *  Their `working` pill is hidden so one reply shows one in-progress
+   *  indicator; terminal pills are never filtered. */
+  hideWorkingFor?: ReadonlySet<string>;
 }): JSX.Element | null {
   const { t } = useTranslation();
   // THR-376 receipt pills (mockup .rc): replied / working / declined / failed
   // (plus the neutral founder-abort). Queued stays off the strip: the tail
-  // TypingBubble is its only surface. Working is shown here as a receipt pill
-  // beside the tail TypingBubble, as the mockup's live state does; both read
-  // the same existing responder_status data.
+  // TypingBubble is its only surface. Working shows here only while no tail
+  // TypingBubble renders for that agent (THR-404): when one does, the bubble
+  // is the single in-progress indicator and the working pill is hidden, so no
+  // reply shows two timers. Without a tail bubble the pill stays, so no
+  // in-progress state disappears.
   const shown = statuses.filter(
     (s) =>
       s.status === 'replied' ||
-      s.status === 'working' ||
+      (s.status === 'working' && !hideWorkingFor?.has(s.agent_name)) ||
       s.status === 'declined' ||
       s.status === 'failed',
   );

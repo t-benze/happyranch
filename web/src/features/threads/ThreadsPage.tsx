@@ -2086,6 +2086,13 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
       ),
     [messages, pairLiveAgents],
   );
+  // Agents with a TypingBubble rendered at the tail (pair or inferred,
+  // including followup/bootstrap wakes). Their `working` receipt pill is
+  // hidden so a reply shows exactly one in-progress indicator (THR-404).
+  const tailBubbleAgents = useMemo<ReadonlySet<string>>(
+    () => new Set([...pairLiveAgents, ...inferredInFlight.map((s) => s.agent_name)]),
+    [pairLiveAgents, inferredInFlight],
+  );
   const inFlightKey =
     pairLive.map((e) => `${e.agent_name}:${e.state}`).join(',') +
     '|' +
@@ -2161,7 +2168,12 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
                     formatTitle={formatTitle}
                   />
                 )}
-                <ResponderStatusStrip statuses={m.responder_status ?? []} nowMs={nowMs} align="center" />
+                <ResponderStatusStrip
+                  statuses={m.responder_status ?? []}
+                  nowMs={nowMs}
+                  align="center"
+                  hideWorkingFor={tailBubbleAgents}
+                />
               </div>
             );
           }
@@ -2205,6 +2217,7 @@ function ThreadDetailTranscript({ messages, loading, slug, threadId, nowMs, repl
               statuses={m.responder_status ?? []}
               nowMs={nowMs}
               align={variant === 'founder' ? 'end' : 'start'}
+              hideWorkingFor={tailBubbleAgents}
             />
           );
           if (variant === 'founder') {
