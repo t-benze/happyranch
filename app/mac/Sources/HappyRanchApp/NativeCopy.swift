@@ -1,8 +1,27 @@
 import Foundation
+import HappyRanchSupervisor
 
 /// App-owned presentation only. Protocol codes, log output and protected
 /// records stay with their existing owners and are never rewritten here.
 enum NativeCopy: String {
+    case accountSignIn = "Account sign-in…"
+    case accountSignInScope = "Use your HappyRanch account."
+    case signIn = "Sign in"
+    case signOut = "Sign out"
+    case accountSignedOut = "Signed out"
+    case accountSigningIn = "Signing in…"
+    case accountWaiting = "Browser opened. Complete sign-in there, then return here."
+    case accountSignedIn = "Signed in"
+    case accountSigningOut = "Signing out…"
+    case authorizationUnavailable = "authorization unavailable"
+    case accountSignInAgain = "Sign in again"
+    case accountRateLimited = "Too many attempts. Try again later."
+    case accountSessionLimit = "Sign out of another session, then sign in again."
+    case accountKeychainDenied = "Sign-in wasn't saved. Allow login Keychain access and try again."
+    case accountKeychainIdentity = "Sign-in needs Keychain permission after this update. Unlock/Allow and try again."
+    case accountNotSaved = "Sign-in wasn't saved. Check login Keychain access and try again."
+    case accountDeletionFailed = "Local sign-out is incomplete. Check login Keychain access and retry Sign out."
+    case accountCancelled = "Sign-in cancelled"
     case runtimeReachable = "Runtime reachable."
     case observingAccess = "Observing access; Ctrl-C disconnects."
     case diagnostics = "Diagnostics"
@@ -167,6 +186,24 @@ enum NativeCopy: String {
     @MainActor func text(locale: AppLocalePreference) -> String {
         guard locale.nativeChinese else { return rawValue }
         switch self {
+        case .accountSignIn: return "账户登录…"
+        case .accountSignInScope: return "使用你的 HappyRanch 账户。"
+        case .signIn: return "登录"
+        case .signOut: return "退出登录"
+        case .accountSignedOut: return "已退出登录"
+        case .accountSigningIn: return "正在登录…"
+        case .accountWaiting: return "浏览器已打开。请在浏览器中完成登录，然后返回此处。"
+        case .accountSignedIn: return "已登录"
+        case .accountSigningOut: return "正在退出登录…"
+        case .authorizationUnavailable: return "authorization unavailable"
+        case .accountSignInAgain: return "请重新登录"
+        case .accountRateLimited: return "尝试次数过多，请稍后再试。"
+        case .accountSessionLimit: return "请先退出另一个会话，然后重新登录。"
+        case .accountKeychainDenied: return "登录信息未保存。请允许访问登录钥匙串，然后重试。"
+        case .accountKeychainIdentity: return "此次更新后，登录信息需要钥匙串许可。请解锁 / 允许并重试。"
+        case .accountNotSaved: return "登录信息未保存。请检查登录钥匙串访问权限，然后重试。"
+        case .accountDeletionFailed: return "本地退出登录尚未完成。请检查登录钥匙串访问权限，然后重试退出登录。"
+        case .accountCancelled: return "已取消登录"
         case .runtimeReachable: return "运行时可连接。"
         case .observingAccess: return "正在检查访问权限；按 Ctrl-C 断开连接。"
         case .diagnostics: return "诊断"
@@ -325,6 +362,21 @@ enum NativeCopy: String {
         case .stopping: return "正在停止"
         case .crashed: return "已崩溃"
         case .daemonFailedState: return "失败"
+        }
+    }
+
+    static func signInFailure(_ failure: NativeSignInFailure) -> NativeCopy {
+        switch failure {
+        case .authorizationUnavailable, .invalidResponse: return .authorizationUnavailable
+        case .signInAgain: return .accountSignInAgain
+        case .rateLimited: return .accountRateLimited
+        case .sessionLimit: return .accountSessionLimit
+        case .locked: return .unlockKeychain
+        case .denied: return .accountKeychainDenied
+        case .identityChanged: return .accountKeychainIdentity
+        case .cancelled: return .accountCancelled
+        case .notSaved: return .accountNotSaved
+        case .deletionFailed: return .accountDeletionFailed
         }
     }
 
