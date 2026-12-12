@@ -7077,3 +7077,19 @@ while the parent lives. Production and daily E2E do not use it. The existing
 selection retains positive-close and EOF-HOLD assertions and lets the test
 watcher reap its sleep descendant during teardown. No production release rule,
 CI trigger or required check changes.
+
+## Linux job scope focused checks
+
+`uv run --frozen python -B -m unittest scripts.test_job_guardian.JobScopeTests -v`
+runs disposable user scopes, setsid descendants, real duplicate fence-fd ordering,
+unreadable-cgroup refusal, explicit backend-unavailable fallback and launcher-loss/
+retained-recovery checks. It uses temporary synthetic orgs and test-owned
+subreaper cleanup; run outside a PID sandbox that cannot observe its own native
+scope. It changes no host config and signals only its own fixtures.
+`uv run --frozen python -B -m unittest scripts.test_task_pause_jobs -v` retains
+OPTION A pgid/sid and Darwin observation cases with an explicitly unavailable
+Linux scope backend. Healthy Linux scope closure is owned by JobScopeTests.
+These focused checks do not start a daemon or run the retired unit suite,
+general integration or Product E2E. Protected-core restart-on-copy QA is still
+a separate independent gate. The job-scope TLA+ model uses the existing pinned
+TLC venue in `docs/specs/formal/job-settlement/README.md`.

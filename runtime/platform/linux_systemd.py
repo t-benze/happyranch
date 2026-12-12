@@ -294,17 +294,7 @@ class LinuxSystemdBackend:
         spec_cwd: str,
         spec_env,
     ) -> subprocess.Popen:
-        cmd = [
-            self._systemd_run,
-            "--user",
-            "--scope",
-            f"--unit={unit}",
-            f"--slice={slice_name}",
-        ]
-        for name, value in properties:
-            cmd.append(f"--property={name}={value}")
-        cmd.append("--")
-        cmd.extend(argv)
+        cmd = self.scope_argv(unit, slice_name, argv, properties=properties)
         env = dict(os.environ)
         if spec_env:
             env.update(spec_env)
@@ -317,6 +307,27 @@ class LinuxSystemdBackend:
             stderr=spec_stderr,
             text=spec_text,
         )
+
+    def scope_argv(
+        self, unit: str, slice_name: str, argv: tuple[str, ...], *,
+        properties: tuple[tuple[str, str], ...] = (),
+        quiet: bool = False,
+    ) -> list[str]:
+        """Shared native launch for synchronous sessions and asyncio jobs."""
+        cmd = [
+            self._systemd_run,
+            "--user",
+            "--scope",
+            f"--unit={unit}",
+            f"--slice={slice_name}",
+        ]
+        if quiet:
+            cmd.append('--quiet')
+        for name, value in properties:
+            cmd.append(f"--property={name}={value}")
+        cmd.append("--")
+        cmd.extend(argv)
+        return cmd
 
     # ── capability probe (real operations, no residue) ─────────────
 

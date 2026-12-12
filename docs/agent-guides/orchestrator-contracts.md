@@ -4989,15 +4989,19 @@ Pause reads all current non-recovery tracker bindings inside the serialized root
 
 Retained Pause retries admitted through v2 preserve their original tagged generation and authenticate full already-settled proof at rediscovery, adoption and final commitment. Ordinary-purpose running entitlement includes normal v2-admitted managers; workflow document-only and completion-recovery sessions remain excluded. Unheld pending auto-jobs require the original server submission audit and immutable job digest after session settlement. Late genuine callbacks use existing result consumers while held without launching a provider. Interrupted result-processing tails retain unknown tree evidence after producer settlement.
 
-At job end, only a post-reap single observation confirming both the
-launch-captured original process group (killpg ESRCH) and original session empty
-closes the job Pause entry under the existing terminal CAS/audit/root writer.
-All unconfirmable cases, live group/session descendants, failed tails and missing
-handles stay unknown; periodic/startup do not re-probe jobs. Restart/legacy
-entries and historical unknowns stay as-is. Founder THR-359 seq13 OPTION A
-accepts the blind spot: setsid/daemonize descendants escape into a new session.
-This is not full descendant containment, and terminal status/PID absence alone
-never proves closure. Only affirmative failure before runner entry closes a no-launch reservation.
+At job end, Linux jobs launched with a healthy systemd user-scope backend
+stop their own transient scope and require fresh generation-bound whole-cgroup
+emptiness after leader reap before closing the job Pause entry. This covers
+setsid/daemonize descendants and the original group/session. Any scope/unit read
+error refuses closure. The duplicate org-fence fd closes only after that positive
+proof; daemon-owned fence guardians remain outside job scopes.
+macOS and Linux hosts without a healthy scope backend retain THR-359 OPTION A:
+killpg ESRCH plus complete original-session emptiness, with the accepted
+setsid/daemonize escape blind spot. Linux fallback is recorded in saved stderr
+and a containment sidecar. All unconfirmable cases, failed tails, missing handles,
+restart/legacy Pause entries and historical unknowns remain unknown; periodic/
+startup do not re-probe those entries. Terminal status/PID absence never proves
+closure. See the [job scope contract](contracts/jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513). Only affirmative failure before runner entry closes a no-launch reservation.
 
 Unclaimed completion recovery retains the actual original return and SIDs while held, with no running deadline. Its 120-second deadline is pinned atomically with the accepted real admission/claim, binding and launch journal. Preclaim/admission waiting spends nothing; claimed recovery retains its expiry across Resume, duplicates, retry and restart, including committed no-launch failure. Unresolved original host/tree evidence is separately retained under the original session/owner/generation before recovery conversion. It remains an unknown drain blocker after callbacks, terminal lifecycle, restart or quiescent recovery, without owning a new producer. Known-quiescent originals add no unknown blocker, and deferred unclaimed recovery alone is not execution.
 

@@ -135,6 +135,7 @@ class _JobRegistration:
     org_fence_fd: int | None = None
     process_stderr_path: str = ''
     shutdown_term_at: float | None = None
+    scope_unit: str | None = None
 
     @property
     def key(self):
@@ -201,10 +202,12 @@ def _darwin_session_empty(sid: int) -> bool:
 def confirm_job_processes_empty(registration: _JobRegistration) -> bool:
     """Single post-reap observation, outside root/DB ownership; errors refuse.
 
-    start_new_session makes the launch PID the original PGID and SID. Never
+    Linux scopes require fresh, generation-bound whole-cgroup emptiness,
+    including setsid/daemonize descendants. macOS and Linux without a healthy
+    scope backend retain THR-359 OPTION A. start_new_session makes the launch
+    PID the original PGID and SID. Never
     re-derive them from a possibly reused PID. Reuse can only add a matching
-    group/session member and refuse closure. This is deliberately NOT full
-    descendant containment: setsid/daemonize descendants escape (THR-359 A).
+    group/session member and refuse fallback closure.
     """
     try:
         if (not registration.observed or registration.process is None
@@ -214,16 +217,25 @@ def confirm_job_processes_empty(registration: _JobRegistration) -> bool:
         pgid, sid = registration.original_group_session
         if pgid <= 0 or sid != pgid:
             return False
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError:
-            pass  # ESRCH is the ONLY affirmative group-empty outcome.
+        if registration.scope_unit is not None:
+            from runtime.daemon.job_guardian import read_process_record
+            from runtime.daemon.job_scope import job_scope_empty
+            identity = read_process_record(Path(registration.process_stderr_path + '.process.json'), registration.job_id)
+            if (sys.platform != 'linux' or identity['pid'] != pgid
+                    or identity.get('scope', {}).get('unit') != registration.scope_unit):
+                return False
+            empty = job_scope_empty(identity)
         else:
-            return False
-        empty = (_linux_session_empty(sid) if sys.platform == "linux" else
-                 _darwin_session_empty(sid) if sys.platform == "darwin" else False)
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                pass  # ESRCH is the ONLY affirmative group-empty outcome.
+            else:
+                return False
+            empty = (_linux_session_empty(sid) if sys.platform == "linux" else
+                     _darwin_session_empty(sid) if sys.platform == "darwin" else False)
         if empty and registration.org_fence_fd is not None:
-            # Only this existing POSITIVE original-session closure releases the
+            # Only this POSITIVE scope (or fallback original-session) closure releases the
             # parent's inherited-description holder. Process return alone cannot.
             os.close(registration.org_fence_fd)
             registration.org_fence_fd = None
@@ -807,8 +819,10 @@ async def run_job(
     composition before publishing its durable terminal hint.
     Every named production job requires its actual registration.
 
-    `max_runtime_seconds=None` keeps the direct, unbounded launch. Positive
-    budgets use an independent guardian, including after daemon loss, with
+    `max_runtime_seconds=None` remains unbounded. Healthy Linux launches use
+    an independent scope guardian even without a deadline; other launches keep
+    the direct unbounded path. Positive budgets use an independent guardian,
+    including after daemon loss, with
     SIGTERM then whole-group SIGKILL after five seconds. Its durable timeout
     marker and the daemon's fallback wait report the same ``"timeout"`` reason.
     External Stop/shutdown retains the daemon's escalation grace. Missing
@@ -842,6 +856,7 @@ async def run_job(
     scratch_token = None
     admission_read = None
     admission_write = None
+    scope_unit = None
     from runtime.orchestrator.producer_move import producer_preparation_effects
     if task_id is not None and workspace_root is not None:
         with producer_preparation_effects(move_owner):
@@ -879,16 +894,27 @@ async def run_job(
             fence.assert_held()
             registration.org_fence_fd = os.dup(fence.fd)
             inherited = (registration.org_fence_fd,)
+        if sys.platform == 'linux':
+            from runtime.daemon.job_scope import prepare_job_scope
+            scope_unit = await joined_thread(prepare_job_scope, stderr_path, job_id or 'anonymous')
+        if registration is not None:
+            registration.scope_unit = scope_unit
         command = [binary, '-']
-        if max_runtime_seconds is not None:
+        guarded = max_runtime_seconds is not None or scope_unit is not None
+        if guarded:
             admission_fd, admission_write = os.pipe()
             admission_read = os.fdopen(admission_fd, 'rb', buffering=0)
             os.set_blocking(admission_fd, False)
-            command = [*helper_argv(), '--seconds', str(max_runtime_seconds),
+            command = [*helper_argv(),
+                       *(['--seconds', str(max_runtime_seconds)] if max_runtime_seconds is not None else []),
+                       *(['--scope-unit', scope_unit] if scope_unit is not None else []),
                        '--stderr-path', stderr_path, '--job-id', job_id or 'anonymous',
                        '--admission-fd', str(admission_write),
                        *(['--fence-fd', str(inherited[0])] if inherited else []),
                        *command]
+        if scope_unit is not None:
+            from runtime.platform.linux_systemd import LinuxSystemdBackend
+            command = LinuxSystemdBackend().scope_argv(scope_unit, 'happyranch.slice', tuple(command), quiet=True)
         if registration is not None:
             registration.process_stderr_path = stderr_path
         proc = await asyncio.create_subprocess_exec(
@@ -916,7 +942,7 @@ async def run_job(
         registration.original_group_session = (proc.pid, proc.pid)
         _validate_registration(registration, running_task=True)
         _INFLIGHT[registration.key] = registration
-    if max_runtime_seconds is None:
+    if not guarded:
         # Keep the direct/unbounded launch; only add read-only identity evidence.
         try:
             write_record(Path(stderr_path + '.process.json'),
@@ -1000,13 +1026,24 @@ async def run_job(
     watcher = asyncio.create_task(_watch_cap())
 
     reason: str | None = None
+    async def wait_and_cleanup() -> None:
+        if scope_unit is not None:
+            from runtime.daemon.job_scope import cleanup_job_scope
+            # asyncio Process.wait can wait for pipe EOF after leader reap.
+            # Escapes can retain those pipes, so close the scope on native exit
+            # before joining pumps, including Stop/timeout/output-cap paths.
+            while proc.returncode is None:
+                await asyncio.sleep(.05)
+            await joined_thread(cleanup_job_scope, stderr_path, job_id or 'anonymous', scope_unit, proc.pid)
+        await proc.wait()
+
     try:
         if max_runtime_seconds is None:
-            await proc.wait()
+            await wait_and_cleanup()
         else:
             # Guardian owns the original budget independently. This fallback
             # only bounds failed supervision and uses the SAME timeout reason.
-            await asyncio.wait_for(proc.wait(), timeout=max_runtime_seconds + GRACE_SECONDS + 2)
+            await asyncio.wait_for(wait_and_cleanup(), timeout=max_runtime_seconds + GRACE_SECONDS + 2)
         # Child exit does not end owned buffered output. Await the actual
         # pumps/publications; a fixed drain deadline would cut off a verbose
         # but legitimate tail. Shutdown/cancellation still reconciles below.
@@ -1018,12 +1055,17 @@ async def run_job(
         elif cap_event.is_set():
             status = "failed"
             reason = "output_cap"
-        elif max_runtime_seconds is not None and (
+        elif guarded and (
                 admission_read.read(1) != b'1' or not launch_observed(stderr_path)):
             status, reason = 'failed', 'spawn_failed'
         else:
             status = "completed"
         exit_code = proc.returncode
+        if scope_unit is not None and exit_code == -signal.SIGKILL:
+            from runtime.daemon.job_scope import scope_script_exit
+            script_exit = scope_script_exit(stderr_path, job_id or 'anonymous', proc.pid)
+            if script_exit is not None:
+                exit_code = script_exit
     except asyncio.TimeoutError:
         reason = "timeout"
         if registration is not None and registration.cause is None:
@@ -1033,14 +1075,14 @@ async def run_job(
         except ProcessLookupError:
             pass
         try:
-            await asyncio.wait_for(proc.wait(), timeout=5)
+            await asyncio.wait_for(wait_and_cleanup(), timeout=5)
         except asyncio.TimeoutError:
             try:
                 signal_child(signal.SIGKILL)
             except ProcessLookupError:
                 pass
             try:
-                await asyncio.wait_for(proc.wait(), timeout=2)
+                await asyncio.wait_for(wait_and_cleanup(), timeout=2)
             except asyncio.TimeoutError:
                 pass
         # Drain pumps briefly; ignore errors.

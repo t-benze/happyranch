@@ -151,6 +151,10 @@ def prove_job_dead(home: Path, org_root: Path, job_id: str) -> dict | None:
     try:
         path = org_root / 'jobs' / f'{job_id}.err.process.json'
         identity = read_process_record(path, job_id)
+        if 'scope' in identity:
+            from runtime.daemon.job_scope import job_scope_empty
+            if not job_scope_empty(identity, deadline=deadline):
+                return None
         boot = read(Path('/proc/sys/kernel/random/boot_id'), 128).strip()
         if str(uuid.UUID(boot)) != boot:
             return None

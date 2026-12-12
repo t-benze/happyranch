@@ -77,3 +77,37 @@ exit 12), unsafe-visit-no-rediscovery.cfg (EventuallyAdmitted, exit 13), and
 unsafe-visit-double-consume.cfg (SIDPairConsistent, exit 12). These counterexamples
 are intentional failures. The model abstracts authentic native facts and does
 not prove Python refinement, real process death, resource bounds or V28 latency.
+
+## Linux job-scope closure
+
+`JobScope.tla` covers THR-307 seq513: the job guardian and script share a
+transient user scope, escaped descendants remain scope members, original root
+reap precedes positive closure and closing the duplicate fence fd. Fallback
+retains OPTION A's group/session blind spot. `ReadError` prevents positive proof;
+`Crash` changes no scope membership, so parent loss alone never empties it.
+`ScopeKill` abstracts the independent guardian budget and daemon post-reap
+teardown. The daemon and its OrgFenceGuardians are outside the scope by launch
+construction; this finite model does not simulate OS PID reuse, systemd I/O,
+unit-generation validation, pipe draining, SQLite or actual lock custody.
+
+Map: Launch → shared backend scope argv + guardian membership binding;
+Escape → setsid/daemonize descendant; RootExit/Reap → native Process exit/reap;
+ScopeKill → whole-scope KILL/stop; Close → confirm_job_processes_empty;
+ReadError → failed native unit/hierarchical cgroup observation; Crash → daemon
+loss while the user-manager scope/independent guardian survive. Existing
+JobSettlement and retained-job-stop own terminal CAS and proof rechecks.
+
+Use the pinned TLC recipe above, from this directory with private metadirs:
+
+```sh
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/job-scope-safe" -config scope-safe.cfg JobScope
+/usr/bin/java -XX:+UseParallelGC -Xmx512m -cp "$TASK_TMP/tla2tools.jar" tlc2.TLC -workers 1 -fp 0 -seed 1 -metadir "$TASK_TMP/job-scope-unsafe" -config scope-unsafe-group-proof.cfg JobScope
+```
+
+Safe must exit 0; unsafe must violate ScopeCoversEscape (exit 12): root reap
+and original-group emptiness leave an escaped scope member, yet close the fd.
+This is design review evidence, not a new CI gate or proof of Python refinement.
+
+Author TLC2.19 / Java21.0.13.1 results (2026-12-12): scope-safe.cfg exit 0,
+133 generated / 68 distinct states, depth 8; scope-unsafe-group-proof.cfg exit
+12 at ScopeCoversEscape, 90 generated / 51 distinct states, depth 6.

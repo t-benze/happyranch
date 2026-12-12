@@ -66,7 +66,10 @@ class JobPauseTests(unittest.IsolatedAsyncioTestCase):
             "print(child.stdout.readline().decode(),end='',flush=True)\n"
             "child.stdout.close()\n"
         )
-        with tempfile.TemporaryDirectory() as temp:
+        # These cases own OPTION A's pgid/sid observation, including Darwin.
+        # Healthy Linux whole-scope closure is exercised by JobScopeTests.
+        with tempfile.TemporaryDirectory() as temp, patch(
+                'runtime.daemon.job_scope.prepare_job_scope', return_value=None):
             async with fixture(Path(temp) / "org") as (org, client):
                 root_id, job_id = "TASK-901", "JOB-901"
                 # Parked ordinary root; no task executor or provider is launched.
@@ -206,7 +209,7 @@ class JobPauseTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(failure=failure):
                 await self.check_job("empty", failure=failure)
 
-    async def test_setsid_descendant_DOCUMENTING_THE_ACCEPTED_BLIND_SPOT(self) -> None:
+    async def test_fallback_setsid_descendant_documents_option_a_blind_spot(self) -> None:
         await self.check_job("setsid")
 
     async def test_historical_unknown_is_not_retroactively_closed(self) -> None:

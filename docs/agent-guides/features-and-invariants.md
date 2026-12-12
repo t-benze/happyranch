@@ -3707,9 +3707,13 @@ identity; completed reports on in_progress rows do not rewrite those rows or
 prove consumed results. Capped/unread evidence is unavailable, not empty.
 Detail unknown/job blockers say descendant cleanup unconfirmed; no terminal-job,
 exit0 or absent-PID heuristic discharges them. The job terminal owner now closes
-only a positively confirmed-empty original group AND session after leader reap (THR-359 OPTION A). Unconfirmable cases,
-restart/legacy entries and historical unknowns stay fail-closed. The accepted
-blind spot is setsid/daemonize descendants escaping into their own session.
+only fresh positive whole-scope cgroup emptiness after leader reap on Linux
+with a healthy user-scope backend, including setsid/daemonize descendants.
+macOS and unavailable Linux scope backends retain THR-359 OPTION A (original
+group AND session empty, with its setsid/daemonize blind spot). Linux fallback
+is visible in saved stderr. Scope-read errors, unconfirmable cases, restart/legacy
+entries and historical unknowns remain fail-closed. The duplicate org-fence fd
+closes only after positive proof; see [Linux job scopes](contracts/jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513).
 Seven fanout row categories and genuine prior audit attribution never infer
 running/queued/succeeded or parent resumed/completed. Backend/protected proof
 remains unexecuted; synthetic frontend observations establish only that boundary.

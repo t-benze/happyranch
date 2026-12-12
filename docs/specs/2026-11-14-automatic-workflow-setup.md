@@ -397,7 +397,7 @@ refuses before registry/directory/close effects. Shutdown remains enabled; only 
 separate process startup reconstructs the map. No setup path borrows a later
 profile lease.
 
-The original native JOB owner is **`runtime/daemon/jobs_runner.py`**: `create_subprocess_exec` inherits the original fence description via pass_fds and its parent duplicate is retained through the existing positive `confirm_job_processes_empty` path. Registration, producer commitment, Process/output attribution, terminal persistence and the documented process-group/session closure scope are unchanged; process return alone does not release this holder. `routes/jobs.py` does not need an edit.
+The original native JOB owner is **`runtime/daemon/jobs_runner.py`**: `create_subprocess_exec` inherits the original fence description via pass_fds and its parent duplicate is retained through the existing positive `confirm_job_processes_empty` path. Registration, producer commitment, Process/output attribution, and terminal persistence are unchanged. Healthy Linux jobs now require whole-scope cgroup emptiness; macOS and unavailable Linux scope backends retain original group/session proof (THR-359 OPTION A). Process return alone does not release this holder. `routes/jobs.py` does not need an edit.
 
 Bounded-job guardians leave external Stop/shutdown escalation to the daemon,
 without duplicate TERM or a shorter shutdown grace. Their independent runtime

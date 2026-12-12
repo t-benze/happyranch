@@ -2263,3 +2263,14 @@ allowed when those proofs record no node callback; arbitrary native results are
 still refused. Positive outer closure produces the causal failure Hold, or
 finishes running cancellation only after original jobs and native owners drain.
 Missing or uncertain closure remains UNKNOWN, including on a rotated SID.
+
+## Linux background job scopes (THR-307 seq513)
+
+Healthy Linux jobs run in transient user scopes, including setsid/daemonize
+descendants; daemon-owned OrgFenceGuardians remain outside them. Scope stop and
+fresh cgroup emptiness precede duplicate fence-fd closure. Unit/cgroup read
+errors remain unknown. macOS and Linux without a healthy backend retain
+THR-359 OPTION A; Linux fallback is visible in saved stderr. A scope is owned
+by the user manager and survives daemon loss; its guardian retains its budget
+and cleanup. Restart observes retained scope identity and never settles a
+populated/unreadable scope. See the [job scope contract](jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513).

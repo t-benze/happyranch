@@ -121,9 +121,10 @@ confirmation also covers timeout-sidecar reservation, identity publication or
 inner launch failure. The helper emits the error on
 stderr before exiting. A helper exit code alone never proves script completion;
 confirmed script nonzero exits retain `completed` and their actual exit code.
-Unbounded jobs retain direct launch and their existing lifetime behavior.
-Escaping the original session/group with setsid/daemonization remains outside
-the existing containment guarantee.
+Unbounded jobs retain no deadline. On healthy Linux they also use the scope
+guardian described below; on macOS and unavailable Linux backends they retain
+direct launch. THR-359 OPTION A's setsid/daemonize escape blind spot now applies
+only to macOS and Linux fallback.
 
 New launches record PID/PGID, session, timestamp and Linux boot ID/start ticks in
 `jobs/JOB-NNN.err.process.json`, without a schema change. On boot, retained
@@ -965,3 +966,50 @@ repairs only: all eligibility, retention ages, process observation, preservation
 publication and deletion rules remain unchanged. Source delivery is not live
 cleanup proof: merge and a separately Founder-approved restart precede the
 scheduled run that demonstrates both launch/census gates are passed.
+
+### Linux job scopes (THR-307 seq513)
+
+Every new Linux job probes the existing systemd/cgroup backend. When whole-tree
+cleanup is healthy, `systemd-run --user --scope` launches the job guardian and
+script in a fresh `happyranch-job-<uuid>.scope` under `happyranch.slice`. It
+preserves the original session/group leader and inherited fence description.
+Only this job tree enters the scope: the daemon and its OrgFenceGuardians stay
+in their existing cgroups. There are no unit files, host configuration changes,
+root operations or job resource-limit changes.
+
+The guardian authenticates its live unit generation and cgroup membership before
+publishing the additive `scope` identity in `JOB-NNN.err.process.json` and
+starting the script. At normal completion it durably publishes the script exit
+code in `.result.json`, then kills the whole scope, including itself and escaped
+setsid/daemonize descendants. The runner uses that script result, preserving
+nonzero/signal exits. Bounded jobs keep their original independent deadline and
+five-second group TERM grace, ending with whole-scope KILL. Unbounded/persistent
+jobs gain no deadline. Stop, task end, output caps and daemon shutdown keep
+their existing first-cause/group-signal/grace rules; after leader reap the runner
+stops and empties the scope before joining inherited output pipes.
+
+Closure is separate from process/script success. `confirm_job_processes_empty`
+requires fresh generation-bound terminal-unit AND hierarchical cgroup-empty
+proof, using the existing backend's bounded no-follow observation. A positively
+absent collected unit/cgroup is empty; read errors, partial observations and
+changed identities are not. Only then is `registration.org_fence_fd` closed,
+before the existing terminal CAS/Pause writer. Failed output tails and historical
+unknowns keep their existing conservative treatment. Scope status or script exit
+alone never authorizes fence release.
+
+If the Linux backend probe is unhealthy or cannot guarantee tree cleanup, the
+job still launches with today's pgid/sid behavior (OPTION A). Saved stderr and
+the daemon log explicitly report the fallback; `.containment.json` records the
+selected mode. macOS and other platforms do not change. After an attempted
+scope launch, missing/ambiguous launch evidence remains spawn-failed/unknown;
+there is no speculative second launch.
+
+A scope belongs to the systemd user manager, **not the daemon's child cgroup**.
+It therefore survives an abrupt daemon restart while the user manager remains
+available. The job guardian also survives, retains its original budget, and
+cleans the scope at job end. Graceful shutdown retains its existing job grace
+and terminal handling. Restart does not relaunch the job or signal its scope:
+retained-job death proof additionally requires the recorded scope proven empty.
+If the guardian itself is lost and descendants remain, recovery keeps the job
+unknown; it does not guess cleanup or release historical Pause/fence custody.
+Prior-boot scope identity requires fresh native absence on the current host.

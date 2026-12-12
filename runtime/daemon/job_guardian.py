@@ -1,4 +1,4 @@
-"""Independent job budget, using the original job process group (POSIX)."""
+"""Independent job budget and Linux whole-scope cleanup after parent loss."""
 from __future__ import annotations
 
 import argparse
@@ -83,6 +83,18 @@ def read_process_record(path: Path, job_id: str) -> dict:
             or not isinstance(value.get('started_at'), str)
             or datetime.fromisoformat(value['started_at']).utcoffset() is None):
         raise ValueError('job_identity_unavailable')
+    try:
+        plan = read_record(Path(str(path).removesuffix('.process.json') + '.containment.json'))
+    except FileNotFoundError:
+        plan = None  # Legacy launches and standalone guardian callers.
+    if plan is not None:
+        if (plan.get('format') != 'job-containment@1' or plan.get('job_id') != job_id
+                or plan.get('mode') not in ('linux-scope', 'pgid-sid-fallback')
+                or plan['mode'] == 'linux-scope' and (
+                    not isinstance(value.get('scope'), dict)
+                    or value['scope'].get('unit') != plan.get('unit'))
+                or plan['mode'] == 'pgid-sid-fallback' and ('scope' in value or plan.get('unit') is not None)):
+            raise ValueError('job_containment_identity_unavailable')
     return value
 
 
@@ -136,16 +148,19 @@ def _others_alive(group: int) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument('--seconds', type=int, required=True)
+    parser.add_argument('--seconds', type=int)
+    parser.add_argument('--scope-unit')
     parser.add_argument('--stderr-path', type=Path, required=True)
     parser.add_argument('--job-id', required=True)
     parser.add_argument('--fence-fd', type=int)
     parser.add_argument('--admission-fd', type=int)
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
-    if args.seconds <= 0 or not args.command or os.getpgrp() != os.getpid():
+    if ((args.seconds is None and args.scope_unit is None)
+            or args.seconds is not None and args.seconds <= 0
+            or not args.command or os.getpgrp() != os.getpid()):
         parser.error('positive budget, command and original group leader required')
-    deadline = time.monotonic() + args.seconds
+    deadline = time.monotonic() + args.seconds if args.seconds is not None else None
     group = os.getpgrp()
 
     def requested(_sig: int, _frame: object) -> None:
@@ -160,10 +175,23 @@ def main(argv: list[str] | None = None) -> int:
     marker_fd = None
     child = None
     launched = False
+    scope_backend = None
     try:
-        marker_fd = os.open(str(args.stderr_path) + '.timeout.json',
-                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        if args.seconds is not None:
+            marker_fd = os.open(str(args.stderr_path) + '.timeout.json',
+                                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         identity = process_identity(os.getpid()) | {'job_id': args.job_id}
+        if args.scope_unit is not None:
+            if sys.platform != 'linux':
+                raise OSError('job_scope_platform_unavailable')
+            # helper_argv also executes this file directly from arbitrary job
+            # cwd; import the same source tree as the launching daemon.
+            if not getattr(sys, 'frozen', False):
+                sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+            from runtime.daemon.job_scope import bind_job_scope
+            from runtime.platform.linux_systemd import LinuxSystemdBackend
+            identity['scope'] = bind_job_scope(args.scope_unit)
+            scope_backend = LinuxSystemdBackend()
         write_record(Path(str(args.stderr_path) + '.process.json'), identity)
         inherited = () if args.fence_fd is None else (args.fence_fd,)
         child = subprocess.Popen(args.command, pass_fds=inherited)
@@ -185,13 +213,23 @@ def main(argv: list[str] | None = None) -> int:
         end_grace = None
         while True:
             code = child.poll()
-            if code is not None and not _others_alive(group):
+            if code is not None and (args.seconds is None or not _others_alive(group)):
+                if scope_backend is not None:
+                    # The guardian is itself in the scope. Publish the original
+                    # script outcome durably before killing ALL scope members,
+                    # including setsid/double-fork escapes and this guardian.
+                    # The daemon still needs fresh positive emptiness before
+                    # releasing its duplicate fence fd; this result is no proof.
+                    write_record(Path(str(args.stderr_path) + '.result.json'),
+                        dict(format='job-scope-result@1', job_id=args.job_id, pid=group, exit_code=code))
+                    scope_backend._systemctl('kill', '--kill-who=all', '--signal=KILL', args.scope_unit, timeout=2)
+                    raise OSError('job_scope_kill_unconfirmed')
                 if code < 0:
                     signal.signal(-code, signal.SIG_DFL)
                     os.kill(os.getpid(), -code)
                 return code
             now = time.monotonic()
-            if end_grace is None and now >= deadline:
+            if end_grace is None and deadline is not None and now >= deadline:
                 marker = dict(reason='timeout', job_id=args.job_id, pid=group,
                               pgid=group, max_runtime_seconds=args.seconds,
                               exhausted_at=datetime.now(timezone.utc).isoformat())
@@ -209,6 +247,8 @@ def main(argv: list[str] | None = None) -> int:
                 end_grace = now + GRACE_SECONDS
                 os.killpg(group, signal.SIGTERM)
             if end_grace is not None and now >= end_grace:
+                if scope_backend is not None:
+                    scope_backend._systemctl('kill', '--kill-who=all', '--signal=KILL', args.scope_unit, timeout=2)
                 os.killpg(group, signal.SIGKILL)  # Includes guardian; no reused PGID.
             time.sleep(.05)
     except BaseException as exc:
@@ -222,6 +262,8 @@ def main(argv: list[str] | None = None) -> int:
             except OSError:
                 pass
         if child is not None:
+            if scope_backend is not None:
+                scope_backend._systemctl('kill', '--kill-who=all', '--signal=KILL', args.scope_unit, timeout=2)
             os.killpg(group, signal.SIGKILL)
         raise
     finally:

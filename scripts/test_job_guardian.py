@@ -349,6 +349,7 @@ fault = sys.argv.pop(1)
 helper = sys.argv.pop(1)
 original = os.open
 original_fsync = os.fsync
+original_popen = subprocess.Popen
 launch_fd = parent_fd = None
 def admission_open(path, *args, **kwargs):
     global launch_fd, parent_fd
@@ -368,9 +369,13 @@ def admission_fsync(fd):
             and stat.S_ISREG(os.fstat(fd).st_mode)) or (fault == 'launch_dir_fsync' and fd == parent_fd):
         raise OSError(errno.EIO, 'synthetic guardian ' + fault)
     return original_fsync(fd)
+def inner_popen(argv, *args, **kwargs):
+    if len(argv) == 2 and argv[-1] == '-':
+        raise OSError(errno.EAGAIN, 'synthetic guardian popen')
+    return original_popen(argv, *args, **kwargs)
 with patch('os.open', side_effect=admission_open), patch('os.fsync', side_effect=admission_fsync):
     if fault == 'popen':
-        with patch('subprocess.Popen', side_effect=OSError(errno.EAGAIN, 'synthetic guardian popen')):
+        with patch('subprocess.Popen', side_effect=inner_popen):
             runpy.run_path(helper, run_name='__main__')
     else:
         runpy.run_path(helper, run_name='__main__')
@@ -2320,6 +2325,313 @@ asyncio.run(main())
             self.assertEqual(org.db.get_job('JOB-901').reason, 'orphaned_process_dead')
             self.assertEqual(org.orchestrator._queue._queue.qsize(), 1)
             self.assertEqual(len(org.db.execute("SELECT 1 FROM audit_log WHERE action='job_run_failed'").fetchall()), 1)
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'Linux transient user-scope process venue')
+class JobScopeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        import ctypes
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        original = ctypes.c_int()
+        self.assertEqual(self.libc.prctl(37, ctypes.byref(original), 0, 0, 0), 0)
+        self.assertEqual(self.libc.prctl(36, 1, 0, 0, 0), 0)
+        self.addCleanup(self.libc.prctl, 36, original.value, 0, 0, 0)
+
+    async def exercise(self, *, read_error: bool = False, fallback: bool = False,
+                       budget: int | None = None, lost_scope: bool = False) -> None:
+        from scripts.test_agent_retirement import fixture
+        from runtime.daemon import jobs_runner
+        from runtime.daemon.routes import jobs
+        from runtime.daemon.sessions import OrgFenceGuardian
+        from runtime.platform.linux_systemd import LinuxSystemdBackend
+        release, observed = asyncio.Event(), asyncio.Event()
+        original_spawn = jobs._spawn_job
+        results = []
+        registration = None
+        child_pid = None
+
+        async def hold_terminal(**kwargs):
+            try:
+                result = await original_spawn(**kwargs)
+                results.append(result)
+                return result
+            finally:
+                observed.set()
+                await release.wait()
+
+        script = ("import subprocess,sys\n"
+                  "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'], "
+                  "start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+                  "print(child.pid,flush=True)\n"
+                  "sys.exit(7)\n") if not fallback else "print('fallback')\n"
+        with tempfile.TemporaryDirectory(prefix='job-scope-') as temp:
+            async with fixture(Path(temp) / 'org') as (org, _client):
+                daemon_guardian = OrgFenceGuardian(org.db._org_access_fence)
+                org.db.insert_task(TaskRecord(id='TASK-901', brief='Disposable scope fixture',
+                    assigned_agent='worker', team='retiring', status=TaskStatus.IN_PROGRESS,
+                    current_session_id='sess-synthetic-scope'))
+                org.db.insert_job(JobRecord(id='JOB-901', task_id='TASK-901', agent_name='worker',
+                    title='Disposable scope fixture', rationale='Linux job closure', script_text=script,
+                    interpreter=JobInterpreter.PYTHON3, persistent=True, max_runtime_seconds=budget,
+                    created_at='2026-12-12T00:00:00+00:00'))
+                try:
+                    with ExitStack() as stack:
+                        if fallback:
+                            stack.enter_context(patch.object(LinuxSystemdBackend, 'probe',
+                                return_value=LinuxSystemdBackend()._unhealthy(time.monotonic(), 'synthetic unavailable')))
+                        stack.enter_context(patch.object(jobs, '_spawn_job', side_effect=hold_terminal))
+                        launched = await jobs._run_job_core(org, job_id='JOB-901', cwd_override=None, timeout_override=None)
+                        self.assertEqual(launched['status'], 'running')
+                        registration = jobs_runner._RUNNER_TASKS[(org.db, 'JOB-901')]
+                        await asyncio.wait_for(observed.wait(), 15)
+                        self.assertTrue(results, org.db.get_job('JOB-901'))
+                        result = results[0]
+                        self.assertEqual((result.status, result.exit_code), ('completed', 0 if fallback else 7), result)
+                        self.assertIsNotNone(registration.process.returncode)
+                        fd = registration.org_fence_fd
+                        self.assertIsNotNone(fd, 'process return alone released the duplicate fence fd')
+                        os.fstat(fd)
+                        if not fallback:
+                            child_pid = int(result.stdout_head.strip())
+                            try:
+                                state = Path(f'/proc/{child_pid}/stat').read_text().rpartition(')')[2].split()[0]
+                            except FileNotFoundError:
+                                state = 'absent'
+                            self.assertIn(state, ('absent', 'Z'), 'setsid descendant survived job end')
+                            identity = read_record(Path(registration.process_stderr_path + '.process.json'))
+                            scope = identity['scope']
+                            self.assertTrue(LinuxSystemdBackend()._observe_cleanup(scope['unit'], scope['cgroup'],
+                                time.monotonic()+2, expected_invocation=scope['invocation_id']).quiescent)
+                            self.assertNotEqual(LinuxSystemdBackend()._proc_cgroup(os.getpid()), scope['cgroup'])
+                            self.assertIsNone(daemon_guardian.process.poll(), 'job teardown killed the daemon fence guardian')
+                            self.assertNotEqual(LinuxSystemdBackend()._proc_cgroup(daemon_guardian.process.pid), scope['cgroup'])
+                        else:
+                            self.assertIn('fallback', Path(registration.process_stderr_path).read_text())
+                        if lost_scope:
+                            identity_path = Path(registration.process_stderr_path + '.process.json')
+                            damaged = read_record(identity_path)
+                            del damaged['scope']
+                            identity_path.write_text(json.dumps(damaged))
+                        with ExitStack() as native:
+                            if read_error:
+                                native.enter_context(patch.object(LinuxSystemdBackend, '_cleanup_members',
+                                    side_effect=PermissionError('synthetic cgroup read denial')))
+                            release.set()
+                            await asyncio.wait_for(asyncio.shield(registration.task), 10)
+                        if read_error or lost_scope:
+                            self.assertEqual(registration.org_fence_fd, fd)
+                            os.fstat(fd)  # Native unreadability must leave the original duplicate open.
+                        else:
+                            self.assertIsNone(registration.org_fence_fd)
+                            with self.assertRaises(OSError):
+                                os.fstat(fd)
+                        self.assertEqual(org.db.get_job('JOB-901').exit_code, 0 if fallback else 7)
+                finally:
+                    release.set()
+                    if registration is not None:
+                        if registration.process is not None and registration.process.returncode is None:
+                            os.killpg(registration.process.pid, signal.SIGKILL)
+                            await asyncio.wait_for(registration.process.wait(), 5)
+                        if not registration.task.done():
+                            registration.task.cancel()
+                        await asyncio.gather(registration.task, return_exceptions=True)
+                        if registration.org_fence_fd is not None:
+                            os.close(registration.org_fence_fd)
+                            registration.org_fence_fd = None
+                    if child_pid is None and results and not fallback:
+                        child_pid = int(results[0].stdout_head.strip())
+                    if child_pid is not None:
+                        try:
+                            if os.waitpid(child_pid, os.WNOHANG)[0] == 0:
+                                os.kill(child_pid, signal.SIGKILL)
+                                os.waitpid(child_pid, 0)
+                        except ChildProcessError:
+                            pass
+                    if registration is not None and registration.process is not None:
+                        while True:
+                            try:
+                                if os.waitpid(-registration.process.pid, os.WNOHANG)[0] == 0:
+                                    break
+                            except ChildProcessError:
+                                break
+                    if daemon_guardian.process.poll() is None:
+                        daemon_guardian.close_confirmed()
+                    await asyncio.sleep(0)
+
+    async def test_setsid_escape_and_fence_ordering(self) -> None:
+        await self.exercise()
+
+    async def test_bounded_setsid_escape_preserves_exit(self) -> None:
+        await self.exercise(budget=20)
+
+    async def test_scope_read_error_keeps_fence_open(self) -> None:
+        await self.exercise(read_error=True)
+
+    async def test_lost_scope_identity_keeps_fence_open(self) -> None:
+        await self.exercise(lost_scope=True)
+
+    async def test_backend_unavailable_uses_visible_option_a_fallback(self) -> None:
+        await self.exercise(fallback=True)
+
+    async def check_launcher_loss(self, *, kill_group: bool = False, lost_scope: bool = False) -> None:
+        from runtime.daemon.job_death import prove_job_dead
+        from runtime.daemon.job_scope import job_scope_empty, prepare_job_scope
+        from runtime.platform.linux_systemd import LinuxSystemdBackend
+        backend = LinuxSystemdBackend()
+        with tempfile.TemporaryDirectory(prefix='job-scope-restart-') as temp:
+            root = Path(temp)
+            home, org = root / 'home', root / 'org'
+            (home / 'org-access-fences').mkdir(parents=True)
+            (org / 'jobs').mkdir(parents=True)
+            (home / 'org-access-fences' / (org_access_key(org) + '.lock')).touch(mode=0o600)
+            err, ready = org / 'jobs/JOB-901.err', root / 'ready.json'
+            unit = prepare_job_scope(str(err), 'JOB-901')
+            self.assertIsNotNone(unit, 'healthy Linux scope venue required')
+            payload = ("import json,os,signal,subprocess,sys,time; "
+                "signal.signal(signal.SIGTERM,signal.SIG_IGN); "
+                "child=subprocess.Popen([sys.executable,'-c','import signal,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(60)'],start_new_session=True); "
+                f"open({str(ready)!r},'w').write(json.dumps([os.getpid(),child.pid])); "
+                "time.sleep(60)")
+            command = backend.scope_argv(unit, 'happyranch.slice', tuple([
+                *helper_argv(), '--seconds', '2', '--scope-unit', unit,
+                '--stderr-path', str(err), '--job-id', 'JOB-901', sys.executable, '-c', payload]))
+            launcher = ("import json,subprocess,sys,time; "
+                "child=subprocess.Popen(json.loads(sys.argv[1]),start_new_session=True,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
+                "print(child.pid,flush=True); time.sleep(60)")
+            parent = subprocess.Popen([sys.executable, '-c', launcher, json.dumps(command)], stdout=subprocess.PIPE, text=True)
+            owned = []
+            scope = None
+            try:
+                guardian = int(parent.stdout.readline())
+                owned.append(guardian)
+                end = time.monotonic() + 3
+                while not ready.exists() and time.monotonic() < end:
+                    await asyncio.sleep(.02)
+                self.assertTrue(ready.exists(), 'scoped script did not start')
+                owned.extend(json.loads(ready.read_text()))
+                identity_path = Path(str(err) + '.process.json')
+                identity_bytes = identity_path.read_bytes()
+                identity = read_record(identity_path)
+                scope = identity['scope']
+                parent.kill()  # Only this fixture's direct, unreaped launcher.
+                self.assertEqual(parent.wait(timeout=2), -signal.SIGKILL)
+                self.assertEqual(backend._cleanup_unit(unit, time.monotonic()+2).active, 'active')
+                self.assertFalse(job_scope_empty(identity), 'parent death falsely emptied the job scope')
+                self.assertIsNone(prove_job_dead(home, org, 'JOB-901'))
+                if kill_group:
+                    # Model an abrupt original-group kill: the setsid child is
+                    # still in the scope after BOTH group/session members reap.
+                    os.killpg(guardian, signal.SIGKILL)
+                    for pid in owned[:2]:
+                        os.waitpid(pid, 0)
+                    del owned[:2]
+                    self.assertFalse(job_scope_empty(identity))
+                    if lost_scope:
+                        damaged = dict(identity)
+                        del damaged['scope']
+                        identity_path.write_text(json.dumps(damaged))
+                    self.assertIsNone(prove_job_dead(home, org, 'JOB-901'),
+                        'retained recovery ignored the surviving scope member')
+                    backend._teardown_and_verify(unit, scope['cgroup'], 1)
+                # Otherwise the guardian's original budget survives parent loss.
+                end = time.monotonic() + 9
+                while not job_scope_empty(identity) and time.monotonic() < end:
+                    await asyncio.sleep(.05)
+                if not kill_group:
+                    self.assertTrue(timeout_observed(str(err)))
+                self.assertTrue(job_scope_empty(identity), 'independent guardian left scope populated after budget')
+                for pid in owned:
+                    os.waitpid(pid, 0)
+                owned.clear()
+                # Whole-scope KILL also kills the guardian's systemctl child.
+                # Reap adopted test-owned members of this original group.
+                while True:
+                    try:
+                        os.waitpid(-guardian, 0)
+                    except ChildProcessError:
+                        break
+                identity_path.write_bytes(identity_bytes)
+                self.assertIsNotNone(prove_job_dead(home, org, 'JOB-901'))
+            finally:
+                if parent.poll() is None:
+                    parent.kill()
+                parent.wait(timeout=2)
+                parent.stdout.close()
+                if ready.exists():
+                    owned.extend(pid for pid in json.loads(ready.read_text()) if pid not in owned)
+                cg = scope['cgroup'] if scope is not None else backend._cleanup_unit(unit, time.monotonic()+2).cgroup
+                if cg:
+                    backend._teardown_and_verify(unit, cg, 1)
+                for pid in owned:
+                    try:
+                        if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                            os.kill(pid, signal.SIGKILL)
+                            os.waitpid(pid, 0)
+                    except ChildProcessError:
+                        pass
+                if owned:
+                    while True:
+                        try:
+                            if os.waitpid(-guardian, os.WNOHANG)[0] == 0:
+                                break
+                        except ChildProcessError:
+                            break
+
+    async def test_scope_survives_launcher_loss_and_guardian_cleans_escape(self) -> None:
+        await self.check_launcher_loss()
+
+    async def test_retained_recovery_requires_scope_empty_after_group_reap(self) -> None:
+        await self.check_launcher_loss(kill_group=True)
+
+    async def test_retained_recovery_rejects_lost_scope_identity(self) -> None:
+        await self.check_launcher_loss(kill_group=True, lost_scope=True)
+
+    async def test_output_cap_cleans_escape_holding_output_pipes(self) -> None:
+        from runtime.daemon.job_scope import job_scope_empty
+        from runtime.platform.linux_systemd import LinuxSystemdBackend
+        with tempfile.TemporaryDirectory(prefix='job-scope-cap-') as temp:
+            root = Path(temp)
+            err, ready = root / 'job.err', root / 'ready'
+            script = ("import subprocess,sys,time\n"
+                "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(60)'],start_new_session=True)\n"
+                f"open({str(ready)!r},'w').write(str(child.pid))\n"
+                "print('x'*10000,flush=True)\n"
+                "time.sleep(60)\n")
+            identity = None
+            try:
+                result = await asyncio.wait_for(run_job(script_text=script, interpreter='python3', cwd=temp,
+                    stdout_path=str(root / 'job.out'), stderr_path=str(err), max_runtime_seconds=None,
+                    max_output_bytes=100, publish=lambda event: None), 10)
+                self.assertEqual((result.status, result.reason, result.exit_code), ('failed', 'output_cap', -signal.SIGKILL))
+                identity = read_record(Path(str(err) + '.process.json'))
+                self.assertTrue(job_scope_empty(identity), 'cap-killed group left the escaped pipe holder alive')
+                pid = int(ready.read_text())
+                try:
+                    state = Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[0]
+                except FileNotFoundError:
+                    state = 'absent'
+                self.assertIn(state, ('absent', 'Z'))
+            finally:
+                if identity is None and Path(str(err) + '.process.json').exists():
+                    identity = read_record(Path(str(err) + '.process.json'))
+                if identity is not None:
+                    scope = identity['scope']
+                    LinuxSystemdBackend()._teardown_and_verify(scope['unit'], scope['cgroup'], 1)
+                if ready.exists():
+                    pid = int(ready.read_text())
+                    try:
+                        if os.waitpid(pid, os.WNOHANG)[0] == 0:
+                            os.kill(pid, signal.SIGKILL)
+                            os.waitpid(pid, 0)
+                    except ChildProcessError:
+                        pass
+                if identity is not None:
+                    while True:
+                        try:
+                            if os.waitpid(-identity['pid'], os.WNOHANG)[0] == 0:
+                                break
+                        except ChildProcessError:
+                            break
 
 
 if __name__ == '__main__':

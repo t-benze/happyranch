@@ -4298,3 +4298,8 @@ terminal visit is a quiet no-op wake: no new SID, ordinary decision, node result
 visit/run settlement or workflow error escalation. The job itself settles
 normally. PR2013 retains its death proof, running-only CAS and independent waiter
 rediscovery; other producer/root uncertainty is preserved.
+Linux jobs with a healthy user-scope backend include setsid/daemonize descendants
+in fresh cgroup closure proof; unit/cgroup errors never close a fence fd or
+Pause entry. macOS and unavailable Linux backends retain THR-359 OPTION A,
+with visible Linux fallback. The scope survives daemon loss independently;
+retained death proof also requires scope emptiness. See [job scopes](jobs-and-cleanup.md#linux-job-scopes-thr-307-seq513).
