@@ -71,7 +71,7 @@ class SharedArtifactNotices:
                          (thread_id,agent,_iso(self.db._shared_artifact_service.clock()),'system'))
         return thread_id
 
-    def _file_payload(self, row: dict, agent: str, now: datetime) -> dict:
+    def _file_payload(self, row: dict, agent: str, now: datetime, *, mode: str | None = None) -> dict:
         name = shlex.quote(row['name'])
         actor = shlex.quote(agent)
         legacy = row.get('retention_class') == 'legacy_grace'
@@ -79,12 +79,15 @@ class SharedArtifactNotices:
         base = f'{name} --org {shlex.quote(self.org.slug)} --agent {actor} --continuing-use '+shlex.quote('<describe continuing use>')+f' --expires-at {expiry}'
         if legacy:
             base += ' --retention reference --reason '+shlex.quote('<continuing reference use>')
-        return dict(file_name=row['name'], expiry_date=row.get('expires_at'),
+        enabled = mode != 'off' if mode is not None else self.db._shared_artifact_service.automatic_cleanup()
+        return dict(file_name=row['name'], expiry_date=row.get('expires_at') if enabled else None,
+                    automatic_cleanup=enabled,
+                    cleanup_notice=None if enabled else 'Automatic cleanup is off; no automatic expiry or permanent deletion is scheduled.',
                     owner_kind=row.get('owner_kind'),owner=row.get('owner'),purpose=row.get('purpose'),
-                    recovery_deadline=row.get('recoverable_until'),
+                    recovery_deadline=row.get('recoverable_until') if enabled else None,
                     renew_command=None if row.get('state') == 'legacy_unclassified' else 'happyranch artifacts renew '+base,
                     restore_command=None if row.get('state') == 'legacy_unclassified' else 'happyranch artifacts restore '+base,
-                    action_required='founder_legacy_policy_activation' if row.get('state') == 'legacy_unclassified' else None,
+                    action_required=None,
                     **(dict(download_command=f'happyranch artifacts get {name} --org {shlex.quote(self.org.slug)} --output '+shlex.quote('<local-path>'),
                             recovery_explanation='Recoverable for 7 full days from the actual expiry transition. Viewing or downloading never renews it.') if legacy else {}))
 
@@ -123,11 +126,11 @@ class SharedArtifactNotices:
                     notice_kind=kind,outcome='pending',reason=str(exc))
                 raise
             thread_id = self._thread(conn,[agent],'owner')
-            payload = {**self._file_payload(row,agent,now), 'notice_type':'artifact_'+kind,
+            payload = {**self._file_payload(row,agent,now,mode=mode), 'notice_type':'artifact_'+kind,
                 'notice_service':'shared_artifacts','notice_channel':'owner',
                 'routing':dict(agent=agent,reason=reason,thread_id=thread_id),
                 'notice_due_at':_iso(due),'delivered_at':_iso(now),'late_delivery':now > due,
-                'current_expiry':current_expiry,'attribution_status':row.get('attribution_status'),
+                'current_expiry':current_expiry if mode != 'off' else None,'attribution_status':row.get('attribution_status'),
                 'effective_mode':mode}
             self.db.shared_artifact_notice_uncommitted(name=row['name'],generation=row['generation'],
                 expires_at=row['expires_at'],notice_kind=kind,destination_thread_id=thread_id,payload=payload)
@@ -154,7 +157,7 @@ class SharedArtifactNotices:
                 raise NoticeUnavailable('quota_notice_budget_exhausted')
             if row['state'] == 'deleted':
                 continue
-            entry = self._file_payload(row,agents[0],now)
+            entry = self._file_payload(row,agents[0],now,mode=mode)
             if len(json.dumps(dict(base,files=[*files,entry])).encode()) > limit-256:
                 if not files:
                     raise NoticeUnavailable('quota_file_entry_too_large')

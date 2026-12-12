@@ -52,15 +52,16 @@ def finish_delete(org: object, operation_id: str, *, deadline: float,
     """
     db, svc = org.db, org.db._shared_artifact_service
     with db.shared_artifact_transaction() as conn:
+        mode, _refusal = effective_mode(org,conn,now=svc.clock())
         intent = conn.execute("SELECT * FROM shared_artifact_operations WHERE operation_id=? AND operation='delete' AND phase='issued'",(operation_id,)).fetchone()
         if not intent:
             return False
         row = db._shared_artifact_uncommitted(conn,intent['name'],intent['generation'])
         current = conn.execute('SELECT current_generation FROM shared_artifacts WHERE name=?',(intent['name'],)).fetchone()
-        mode, _refusal = effective_mode(org,conn,now=svc.clock())
         if (not row or not current or current[0] != intent['generation']
             or row['revision'] != intent['expected_revision'] or mode != 'enforce'
-            or row['state'] != 'recoverable' or time.monotonic() >= deadline
+            or row['state'] != 'recoverable' or not row['recoverable_until']
+            or svc.clock() < _date(row['recoverable_until']) or time.monotonic() >= deadline
             or (stop and stop.is_set())):
             return False
         outcome, refs = reference_outcomes(org,conn,[row],deadline=deadline,origin=origin)[row['name'],row['generation']]
@@ -99,6 +100,8 @@ def finish_delete(org: object, operation_id: str, *, deadline: float,
                 if (leaf.st_dev,leaf.st_ino,leaf.st_size,leaf.st_mtime_ns,leaf.st_nlink) != (
                     expected['device'],expected['inode'],expected['size_bytes'],expected['mtime_ns'],1):
                     raise SharedArtifactError(503,'artifact_delete_held',reason='final_identity_changed')
+                if effective_mode(org,conn,now=svc.clock())[0] != 'enforce':
+                    return False
                 os.unlink(path.name,dir_fd=parent_fd)
                 os.fsync(parent_fd)
             finally:
@@ -232,6 +235,9 @@ def sweep(org: object, window: str, *, deadline: float | None = None,
                 conn.execute('UPDATE shared_artifact_org_state SET rollout_started_at=COALESCE(rollout_started_at,?) WHERE id=1',(_iso(svc.clock()),))
         result['deadline_exhausted'] = time.monotonic() >= deadline
         _audit(org,'artifact_sweep_finished',result)
+        if result['complete'] and result['effective_mode'] == 'preview':
+            # The just-published seventh receipt may complete safety acceptance.
+            effective_mode(org,conn,now=svc.clock())
     return result
 
 

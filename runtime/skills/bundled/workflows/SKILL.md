@@ -208,10 +208,15 @@ does not make incomplete checks PASS or waive independent review/QA at a new hea
 When a retry/recovery supplement names a predecessor repository, branch, full
 pushed head and PR (if any), the developer fetches and verifies those references
 and continues from that head, keeping the existing PR where practical. Report
-the exact head used as the starting point. Follow make-worktree ownership rules
-when continuing an existing worktree or creating the new task's worktree from
-that head. If references cannot be verified or ownership prevents continuation,
-return BLOCK with the conflict; do not silently restart from main.
+the exact head used as the starting point. A new task creates its own canonical
+folder and `task/<own_task_id>` branch from that head, with its own guard ID;
+never check out the predecessor branch or name the folder after it. Follow the
+[make-worktree continuation recipe](../make-worktree/SKILL.md#ownership-on-retries-and-continuations):
+fast-forward push `task/<own_task_id>:task/<predecessor_task_id>` to the existing
+PR and read back its full head SHA against the new commit. Same-task resumptions
+verify the retained guard baseline. If references cannot be verified or
+ownership prevents continuation, return BLOCK with the conflict; do not silently
+restart from main.
 
 The Final manager follows the [existing guarded merge tools](../jobs/SKILL.md#pr-ci-and-guarded-merge):
 `runtime.daemon.pr_ci_waiter` observes CI only; `runtime.daemon.pr_ci_merge`

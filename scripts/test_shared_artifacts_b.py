@@ -34,7 +34,11 @@ async def manual_delete_case(root: Path, *, mode: str, live: bool = False) -> No
     with patch('runtime.infrastructure.shared_artifact_service._utc', return_value=NOW):
         async with fixture(root) as (org, client):
             (org.root/'org'/'config.yaml').write_text(
-                'reviewer_agents: [other]\nshared_artifacts:\n  cleanup_mode: '+repr(mode)+'\n')
+                'reviewer_agents: [other]\nshared_artifacts:\n  automatic_cleanup: '+('false' if mode == 'off' else 'true')+'\n')
+            if mode == 'enforce':
+                from runtime.daemon.routes.artifacts import artifact_service
+                artifact_service(org)
+                activate_fixture(org.db, NOW)
             install_reference_seams(org)
             org.db.insert_thread(ThreadRecord(id='THR-origin', subject='Synthetic origin'))
             put = await client.post(
@@ -76,7 +80,7 @@ async def manual_delete_case(root: Path, *, mode: str, live: bool = False) -> No
                 if live:
                     assert response.json()['protected'] is True
                 else:
-                    assert response.json()['effective_mode'] == 'preview', response.text
+                    assert response.json()['effective_mode'] == ('off' if mode == 'off' else 'preview'), response.text
                     assert snapshot(org) == before, 'preview/off DELETE changed lifecycle rows or bytes'
             events = org.db._conn.execute(
                 "SELECT action,payload FROM audit_log WHERE task_id=? "
@@ -192,6 +196,9 @@ async def references_case(root: Path) -> None:
     with patch('runtime.infrastructure.shared_artifact_service._utc', return_value=NOW):
         async with fixture(root) as (org, client):
             db = org.db
+            from runtime.daemon.routes.artifacts import artifact_service
+            artifact_service(org)
+            activate_fixture(db, NOW)
             install_reference_seams(org, origin='http://synthetic.test')
             db.insert_thread(ThreadRecord(id='THR-ref', subject='Reference acceptance'))
             response = await client.post(PREFIX+'/artifacts',
@@ -609,7 +616,7 @@ async def live_cap_case(root: Path) -> None:
                 "SELECT payload FROM audit_log WHERE task_id='artifact:capped.bin' AND action='artifact_protected'").fetchall()
             assert audits and all(json.loads(r[0])['reason'] == 'dependency_check_unavailable' for r in audits)
             print('PASS live-cap:34603008 live handoff/result bytes;replacement503;'
-                  'incomplete sweep;protected/counting/audit;rollout unset;bytes unchanged')
+                  'incomplete sweep;protected/counting/audit;safety acceptance held;bytes unchanged')
 
 
 async def notices_case(root: Path) -> None:
@@ -742,6 +749,9 @@ async def sweep_case(root: Path) -> None:
             when=[NOW+timedelta(hours=2)]
             svc.clock=lambda:when[0]
             install_reference_seams(org)
+            from runtime.infrastructure.shared_artifact_policy import evaluate
+            with db.shared_artifact_transaction() as conn:
+                evaluate(org,conn,when[0]-timedelta(days=8))
             before=snapshot(org)
             result=sweep(org,(NOW-timedelta(days=1)).isoformat())
             assert result['complete'] and result['effective_mode']=='preview',result
@@ -749,7 +759,7 @@ async def sweep_case(root: Path) -> None:
             assert db._conn.execute('SELECT rollout_started_at FROM shared_artifact_org_state').fetchone()[0]==when[0].isoformat()
             assert sweep(org,(NOW-timedelta(days=1)).isoformat())['outcome']=='already_serviced'
             config=org.root/'org'/'config.yaml'
-            config.write_text('reviewer_agents: [other]\nshared_artifacts: {cleanup_mode: enforce}\n')
+            config.write_text('reviewer_agents: [other]\nshared_artifacts: {automatic_cleanup: true}\n')
             result=sweep(org,NOW.isoformat())
             assert result['effective_mode']=='preview' and snapshot(org)==before
             activate_fixture(db, when[0])
@@ -868,11 +878,11 @@ async def sweep_case(root: Path) -> None:
             assert writer_done.is_set() and errors==[410]
             assert db.get_shared_artifact('fence.bin')['state']=='deleted'
             # Default/off/invalid and deadline exhaustion never retire bytes.
-            config.write_text('reviewer_agents: [other]\nshared_artifacts: {cleanup_mode: \"off\"}\n')
+            config.write_text('reviewer_agents: [other]\nshared_artifacts: {automatic_cleanup: false}\n')
             when[0]=NOW+timedelta(days=17)
             assert sweep(org,'off')['effective_mode']=='off'
             assert db.get_shared_artifact('expire.bin')['state']=='recoverable'
-            config.write_text('reviewer_agents: [other]\nshared_artifacts: {cleanup_mode: invalid}\n')
+            config.write_text('reviewer_agents: [other]\nshared_artifacts: {automatic_cleanup: invalid}\n')
             assert sweep(org,'invalid')['effective_mode']=='preview'
             assert db.get_shared_artifact('expire.bin')['state']=='recoverable'
             result=sweep(org,'exhausted',deadline=time.monotonic()-1)
@@ -886,7 +896,7 @@ async def sweep_case(root: Path) -> None:
 
 
 async def sweep_completeness_case(root: Path, *, q3_only: bool) -> None:
-    """Accounted Q3 holds complete preview; unknown evidence never starts rollout."""
+    """Accounted Q3 holds complete preview; unknown evidence never permits safety acceptance."""
     from runtime.daemon.shared_artifacts_scheduler import sweep
     scenarios = ('q3',) if q3_only else ('malformed', 'snapshot', 'other', 'mixed')
     for scenario in scenarios:
@@ -991,18 +1001,18 @@ async def sweep_shape_case(root: Path) -> None:
         finally:
             db._conn.set_trace_callback(None)
         elapsed=monotonic()-started
-        assert result['complete'] and result['processed']==7500 and result['legacy']==7500,result
+        assert result['complete'] and result['processed']==7500 and result['legacy']==0,result
         batches = [i for i, boundary in enumerate(boundaries) if boundary == 'batch']
         assert len(batches) == 31 and set(boundaries[batches[0]:batches[-1]+1]) == {'batch'}, boundaries
         assert result['protected']==1 and not result.get('reference_incomplete'), result
         assert db._conn.execute('SELECT rollout_started_at FROM shared_artifact_org_state').fetchone()[0]
         assert result['used_bytes']==7500*226667
-        assert org.db._conn.execute('SELECT COUNT(*) FROM shared_artifact_generations WHERE expires_at IS NOT NULL').fetchone()[0]==0
+        assert org.db._conn.execute('SELECT COUNT(*) FROM shared_artifact_generations WHERE expires_at IS NOT NULL').fetchone()[0]==7500
         assert len(list(svc.store.root.glob('legacy-*.bin')))==7500
         messages=org.db._conn.execute("SELECT system_payload_json FROM thread_messages WHERE kind='system'").fetchall()
         payloads=[json.loads(m[0]) for m in messages]
         assert sum(len(p['files']) for p in payloads)==7500
-        assert all(f['action_required']=='founder_legacy_policy_activation' and f['renew_command'] is None and f['restore_command'] is None for p in payloads for f in p['files'])
+        assert all(f['action_required'] is None and 'artifacts renew' in f['renew_command'] and 'artifacts restore' in f['restore_command'] for p in payloads for f in p['files'])
         assert all(len(m[0].encode())<=32*1024 for m in messages)
         assert org.db._conn.execute("SELECT COUNT(*) FROM audit_log WHERE action='artifact_quota_alert'").fetchone()[0]==1
         assert elapsed<60

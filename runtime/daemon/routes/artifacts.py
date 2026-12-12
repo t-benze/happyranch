@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict
 from fastapi.exceptions import RequestValidationError
 from collections.abc import AsyncIterator
 
-from runtime.daemon.auth import require_token, _require_human
+from runtime.daemon.auth import require_token
 from runtime.daemon.org_state import OrgState
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.infrastructure.artifact_store import ArtifactStore, InvalidArtifactName, MAX_ARTIFACT_BYTES
@@ -64,31 +64,6 @@ async def artifact_error_boundary(request: Request) -> AsyncIterator[None]:
 
 
 router.dependencies.append(Depends(artifact_error_boundary))
-
-
-class LegacyPolicyBody(BaseModel):
-    model_config = ConfigDict(extra='forbid', strict=True)
-    dry_run: bool = False
-
-
-@router.post('/artifacts/activate-legacy-policy', dependencies=[Depends(_require_human)],
-    openapi_extra={'requestBody':{'required':True,'content':{
-        'application/json':{'schema':LegacyPolicyBody.model_json_schema()}}}})
-async def activate_legacy_policy(slug: str, request: Request, org: OrgDep) -> dict:
-    from runtime.infrastructure.shared_artifact_policy import activate_legacy_policy as activate
-    try:
-        body = await request.json()
-    except ValueError as exc:
-        raise HTTPException(422, detail={'code':'legacy_policy_invalid_request'}) from exc
-    identities = {'agent', 'agent_id', 'as_agent', 'session_id', 'task_id', 'invocation_token'}
-    if set(request.query_params) & identities or isinstance(body, dict) and set(body) & identities:
-        raise HTTPException(403, detail={'code':'human_only'})
-    from pydantic import ValidationError
-    try:
-        parsed = LegacyPolicyBody.model_validate(body)
-    except ValidationError as exc:
-        raise HTTPException(422, detail={'code':'legacy_policy_invalid_request'}) from exc
-    return await asyncio.to_thread(activate, artifact_service(org), dry_run=parsed.dry_run)
 
 
 @router.post('/artifacts')

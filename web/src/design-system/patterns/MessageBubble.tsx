@@ -17,6 +17,8 @@
  */
 import React from 'react';
 import { Markdown } from './Markdown';
+import { Share2 } from 'lucide-react';
+import { MiddleTruncatedName } from './MiddleTruncatedName';
 import { formatAttachmentSize } from '@/lib/threadAttachments';
 import type { ThreadAttachment } from '@/lib/api/types';
 
@@ -48,6 +50,10 @@ interface MessageBubbleProps {
    *  or lifecycle state). `warn` uses the attention text colour. Omitted or
    *  null shows no note. */
   attachmentNote?: (attachment: ThreadAttachment) => { text: string; warn: boolean } | null;
+  /** Optional localized chip metadata (THR-413 v2): the full accessible name
+   *  (full name, type, size, scope) and the Shared Artifact scope label that
+   *  draws the shared glyph. Null `sharedLabel` = no glyph. */
+  attachmentMeta?: (attachment: ThreadAttachment) => { ariaLabel: string; sharedLabel: string | null };
   /**
    * Optional localized product copy (THR-118 W3a). Omitted fields keep the
    * historical English copy.
@@ -109,6 +115,7 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
     attachments,
     onAttachmentOpen,
     attachmentNote,
+    attachmentMeta,
   } = props;
 
   const attachmentRow = variant !== 'decline' && attachments && attachments.length > 0 && (
@@ -116,17 +123,23 @@ export function MessageBubble(props: MessageBubbleProps): JSX.Element {
       {attachments.map((attachment) => {
         const formattedSize = formatAttachmentSize(attachment.size_bytes);
         const note = attachmentNote?.(attachment) ?? null;
+        const meta = attachmentMeta?.(attachment) ?? null;
         return (
           <button
             type="button"
             key={attachment.thread_attachment_id ?? attachment.artifact_name}
             onClick={() => onAttachmentOpen?.(attachment)}
             aria-haspopup="dialog"
+            aria-label={meta?.ariaLabel}
             className="border-border-subtle bg-surface-raised text-caption hover:bg-surface-hover inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded-md border px-2 py-1 text-left cursor-pointer"
           >
-            <span className="max-w-64 truncate">{attachment.display_name}</span>
+            {/* THR-413 v2: middle truncation keeps the suffix + extension. */}
+            <MiddleTruncatedName name={attachment.display_name} className="max-w-64" />
             {formattedSize && (
               <span className="text-text-muted shrink-0">{formattedSize}</span>
+            )}
+            {meta?.sharedLabel && (
+              <Share2 className="text-text-muted h-3 w-3 shrink-0" aria-hidden="true" data-testid="attachment-shared-glyph" />
             )}
             {note && (
               <span className={`min-w-0 ${note.warn ? 'text-attention-text' : 'text-text-muted'}`}>· {note.text}</span>

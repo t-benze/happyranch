@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 
 import httpx
@@ -26,7 +25,8 @@ def cmd_artifacts_put(args: argparse.Namespace) -> None:
         purpose=args.purpose, retention=args.retention, reason=args.reason,
         expires_at=args.expires_at, operation_id=args.operation_id,
     )
-    print(f"uploaded {info['name']} ({info['size_bytes']}B) generation={info['generation']} expires={info['expires_at']}")
+    expiry = f"expires={info['expires_at']}" if info.get('automatic_cleanup', True) else 'automatic cleanup is off'
+    print(f"uploaded {info['name']} ({info['size_bytes']}B) generation={info['generation']} {expiry}")
 
 
 
@@ -41,15 +41,18 @@ def cmd_artifacts_list(args: argparse.Namespace) -> None:
         print("no artifacts")
         return
     for a in artifacts:
-        print(f"{a['name']}\t{a['size_bytes']}\t{a['modified_at']}\t{a.get('state')}\t{a.get('owner')}\t{a.get('expires_at')}")
+        print(f"{a['name']}\t{a['size_bytes']}\t{a['modified_at']}\t{a.get('state')}\t{a.get('owner')}\t{a.get('expires_at') if a.get('automatic_cleanup', True) else 'automatic cleanup is off'}")
         if a.get('state') == 'publication_pending':
             print(f"held: {a['hold_reason']}; reason: {a['reason']}; operation: {a['operation_id']}")
         _legacy_notice(a, org_slug)
 
 
 def _legacy_notice(row: dict, slug: str) -> None:
+    if row.get('cleanup_notice'):
+        print(row['cleanup_notice'])
     if row.get('retention_class') == 'legacy_grace':
-        print(f"expires={row['expires_at']}. {row['recovery_explanation']}")
+        if row.get('automatic_cleanup', True):
+            print(f"expires={row['expires_at']}. {row['recovery_explanation']}")
         print(row['renew_command'] + f' --org {slug}')
         print(row['download_command'] + f' --org {slug}')
 
@@ -70,6 +73,9 @@ def cmd_artifacts_get(args: argparse.Namespace) -> None:
         except (ValueError,KeyError):
             raise
         if isinstance(detail,dict) and detail.get("code") in ("artifact_unavailable","artifact_operation_pending"):
+            if detail.get('automatic_cleanup') is False:
+                print(detail['cleanup_notice'], file=sys.stderr)
+                raise SystemExit(1) from exc
             print(f"{args.name} unavailable; state: {detail.get('state','publication_pending')}; "
                   f"expired on: {detail.get('expired_on') or detail.get('expires_at')}; "
                   f"owner: {detail.get('owner')}; reason: {detail.get('reason')}; "
@@ -96,25 +102,13 @@ def cmd_artifacts_grant(args: argparse.Namespace) -> None:
     response = client.post(f"/api/v1/orgs/{slug}/artifacts/{args.name}/{args.artifacts_cmd}",json=payload)
     response.raise_for_status()
     body = response.json()
-    print(f"{body['name']} state={body['state']} expires={body['expires_at']}")
-
-
-def cmd_artifacts_activate_legacy_policy(args: argparse.Namespace) -> None:
-    client = OpcClient.from_env()
-    slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
-    response = client.post(f'/api/v1/orgs/{slug}/artifacts/activate-legacy-policy', json={'dry_run':args.dry_run})
-    response.raise_for_status()
-    print(json.dumps(response.json(), indent=2))
+    expiry = f"expires={body['expires_at']}" if body.get('automatic_cleanup', True) else 'automatic cleanup is off'
+    print(f"{body['name']} state={body['state']} {expiry}")
 
 
 def register(sub) -> None:
     p_artifacts = sub.add_parser("artifacts", help="Org-shared artifact blobs (put/list/get)")
     artifacts_sub = p_artifacts.add_subparsers(dest="artifacts_cmd", required=True)
-    activate = artifacts_sub.add_parser('activate-legacy-policy', help='Founder: activate fixed 180-day legacy grace after verified preview')
-    activate.add_argument('--org', default=None)
-    activate.add_argument('--dry-run', action='store_true')
-    activate.set_defaults(func=cmd_artifacts_activate_legacy_policy)
-
     p_artifacts_put = artifacts_sub.add_parser("put", help="Upload a local file to the org's shared artifacts")
     p_artifacts_put.add_argument("local_path", type=Path, help="Local file to upload")
     p_artifacts_put.add_argument("--name", default=None, help="Override stored filename (default: local basename)")

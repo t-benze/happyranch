@@ -91,13 +91,15 @@ destructive eligibility. Required checks and workflows remain unchanged.
 
 ## THR-417 legacy activation companion
 
-`LegacyPolicy.tla` models a single legacy row, atomic one-time activation after
-seven days with accepted evidence, fixed180-day grace, pure observation and
-idempotent/dry-run actions, and the existing full7-day recovery with absent-only
-expiry/deletion. Evidence is abstracted as a Boolean; receipt parsing, actual
-Founder authority, discovery, grants, SQLite rollback and final-unlink races are
-owned by private Python cases and `LifecycleSweep.tla`, not proved by this model.
-The model promises no deletion liveness while references remain indeterminate.
+`LegacyPolicy.tla` models default ON, one-time first-ON activation, automatic
+safety acceptance after seven elapsed days with qualifying evidence, OFF holding
+destruction, and overdue OFF→ON rebase. Activation time never changes; generation
+expiry may extend only under the explicit resume rule. Observe/download/restart
+never renew. Full seven-day actual-transition recovery and absent-only deletion
+remain. Evidence is abstracted as a Boolean; receipt parsing, actors, discovery,
+grants, SQLite/file publication and final-unlink races belong to the private
+behavior cases and `LifecycleSweep.tla`. The model promises no deletion liveness
+while references remain indeterminate. It supersedes the manual activation model.
 
 Use the same pinned jar and Java recipe above:
 

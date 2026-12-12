@@ -595,7 +595,10 @@ class SharedArtifactService:
     def _timeout(self, conn: object, row: dict) -> dict:
         if row['state'] == 'pending-attribution' and not row.get('timeout_at') and self.clock() >= _date(row['created_at']) + timedelta(hours=PROVISIONAL_HOURS):
             timeout = _date(row['created_at']) + timedelta(hours=PROVISIONAL_HOURS)
-            row.update(expires_at=_iso(_date(row['created_at'])+timedelta(days=DEFAULT_DAYS)),timeout_at=_iso(timeout))
+            expiry = _date(row['created_at'])+timedelta(days=DEFAULT_DAYS)
+            if row.get('expires_at'):
+                expiry = max(expiry, _date(row['expires_at']))
+            row.update(expires_at=_iso(expiry),timeout_at=_iso(timeout))
             conn.execute('UPDATE shared_artifact_generations SET expires_at=?,timeout_at=? WHERE name=? AND generation=?',(row['expires_at'],row['timeout_at'],row['name'],row['generation']))
             conn.execute('INSERT OR IGNORE INTO shared_artifact_notice_receipts(name,generation,expires_at,notice_kind,delivery_state,payload_json) VALUES(?,?,?,?,?,?)',
                 (row['name'],row['generation'],row['expires_at'],'attribution_timeout','pending',json.dumps({'owner_agent_id':row['owner_agent_id'],'timeout_at':row['timeout_at']})))
@@ -700,6 +703,10 @@ class SharedArtifactService:
     def _lookup_row_in(self, conn: Any, row: dict) -> dict:
         """Existing lifecycle/eligibility effects, without byte lookup or hashing."""
         name, generation = row['name'], row['generation']
+        mode_provider = getattr(self.db, '_shared_artifact_effective_mode', None)
+        if mode_provider:
+            mode_provider(conn)
+            row = self._row(conn,name,generation)
         if row['state'] not in ('active','recoverable','deleted','pending-attribution','legacy_unclassified'):
             raise SharedArtifactError(503,'artifact_unavailable',name=name,state='reconciliation_pending',reason='unknown_metadata_state')
         row = self._timeout(conn,row)
@@ -719,7 +726,7 @@ class SharedArtifactService:
             transition = self.lifecycle_transition_uncommitted(conn,name=name,generation=row['generation'],
                 expected_revision=row['revision'],action='expire',reason='retention_expired',
                 reference_outcome=outcome,effective_mode=mode(conn),operation_id=str(uuid.uuid4()))
-            if outcome not in ('absent','live') and transition.get('effective_mode') != 'preview':
+            if outcome not in ('absent','live') and transition.get('effective_mode') not in ('preview','off'):
                 raise SharedArtifactError(503,'artifact_unavailable',**{**self.projection(row),'state':'reconciliation_pending','reason':'dependency_check_unavailable'})
             row = self._row(conn,name,generation)
         if row['state'] in ('recoverable','deleted'):
@@ -793,7 +800,7 @@ class SharedArtifactService:
             if row['state'] == 'deleted':
                 raise SharedArtifactError(410,'artifact_unavailable',**self.projection(row))
             if restore:
-                if row['state'] != 'recoverable' or not row['recoverable_until'] or self.clock() >= _date(row['recoverable_until']):
+                if row['state'] != 'recoverable' or not row['recoverable_until'] or (self.automatic_cleanup() and self.clock() >= _date(row['recoverable_until'])):
                     raise SharedArtifactError(409,'artifact_restore_unavailable',**self.projection(row))
                 try:
                     identity = self.identity(self.store.path_for(name))
@@ -824,13 +831,27 @@ class SharedArtifactService:
                         verified_hash=row['sha256'] if restore else None,before_state=previous_state,outcome='committed')
             return self.projection(row)
 
+    def automatic_cleanup(self) -> bool:
+        from runtime.infrastructure.shared_artifact_policy import configured_cleanup
+        try:
+            return configured_cleanup(self.db, self.store.root.parent)
+        except (OSError, ValueError):
+            # Invalid configuration is not an explicit OFF grant for restore.
+            return True
+
+    def cleanup_guidance(self) -> dict:
+        enabled = self.automatic_cleanup()
+        return dict(automatic_cleanup=enabled,
+                    cleanup_notice=None if enabled else 'Automatic cleanup is off; no automatic expiry or permanent deletion is scheduled.')
+
     def projection(self, row: dict) -> dict:
         keys = ('name','generation','owner_kind','owner','owner_agent_id','origin_task_id','origin_thread_id',
                 'purpose','retention_class','reference_reason','expires_at','state','expired_on',
                 'recovery_started_at','recoverable_until','deleted_at','reason','hold_reason','size_bytes',
                 'attribution_status','bound_at','timeout_at')
         return {**{key:row.get(key) for key in keys},
-                'can_restore': bool(row.get('state') == 'recoverable' and row.get('recoverable_until') and self.clock() < _date(row['recoverable_until'])),
+                **self.cleanup_guidance(),
+                'can_restore': bool(row.get('state') == 'recoverable' and row.get('recoverable_until') and (not self.automatic_cleanup() or self.clock() < _date(row['recoverable_until']))),
                 'modified_at':row.get('renewed_at') or row.get('created_at'),
                 **self.legacy_guidance(row),
                 'download_url':f"{self.download_prefix}/{row['name']}?generation={row['generation']}" if row.get('generation') else f"{self.download_prefix}/{row['name']}"}
@@ -840,7 +861,7 @@ class SharedArtifactService:
             return {}
         name = shlex.quote(row['name'])
         expiry = max(self.clock()+timedelta(days=DEFAULT_DAYS), _date(row['expires_at']))
-        return dict(recovery_explanation='At expiry the file becomes unavailable, then recoverable for 7 full days from the actual transition. Viewing or downloading never renews it.',
+        return dict(recovery_explanation=('At expiry the file becomes unavailable, then recoverable for 7 full days from the actual transition. Viewing or downloading never renews it.' if self.automatic_cleanup() else 'Automatic cleanup is off; no automatic expiry or permanent deletion is scheduled.'),
                     renew_command=f'happyranch artifacts renew {name} --agent "<authorized-agent>" --continuing-use "<describe continuing use>" --retention reference --reason "<continuing reference use>" --expires-at {_iso(expiry)}',
                     download_command=f'happyranch artifacts get {name} --output "<local-path>"')
 
@@ -848,13 +869,14 @@ class SharedArtifactService:
         """Manual DELETE uses B's same mode/reference gates; never unlinks here."""
         self.lookup(name)
         with self.db.shared_artifact_transaction() as conn:
+            mode = getattr(self.db,'_shared_artifact_effective_mode',None)
+            selected_mode = mode(conn) if mode else 'preview'
             row = self._row(conn,name)
             checker = getattr(self.db,'_shared_artifact_reference_checker',None)
-            mode = getattr(self.db,'_shared_artifact_effective_mode',None)
             return self.lifecycle_transition_uncommitted(conn,name=name,generation=row['generation'],
                 expected_revision=row['revision'],action='retire',reason='manual_retirement',
                 reference_outcome=checker(conn,row) if checker else 'indeterminate',
-                effective_mode=mode(conn) if mode else 'preview',operation_id=str(uuid.uuid4()),actor=agent,operation_source='manual')
+                effective_mode=selected_mode,operation_id=str(uuid.uuid4()),actor=agent,operation_source='manual')
 
     def prepare_delete_uncommitted(
         self, conn: object, *, name: str, generation: int, expected_revision: int,
@@ -864,11 +886,13 @@ class SharedArtifactService:
         """B persists this exact intent before its separately fenced unlink."""
         if conn is not self.db._conn or not conn.in_transaction:
             raise RuntimeError('artifact_delete_intent_requires_transaction')
-        row = self._row(conn,name,generation)
         from runtime.infrastructure.shared_artifact_policy import rollout_refusal
+        mode_provider = getattr(self.db, '_shared_artifact_effective_mode', None)
+        fresh_mode = mode_provider(conn) if mode_provider else 'preview'
+        row = self._row(conn,name,generation)
         if (not row or row['revision'] != expected_revision or row['state'] != 'recoverable'
             or not row['recoverable_until'] or self.clock() < _date(row['recoverable_until'])
-            or effective_mode != 'enforce' or reference_outcome != 'absent'
+            or fresh_mode != 'enforce' or effective_mode != 'enforce' or reference_outcome != 'absent'
             or rollout_refusal(conn, self.clock()) is not None):
             raise SharedArtifactError(409,'artifact_delete_held')
         prior = conn.execute('SELECT * FROM shared_artifact_operations WHERE operation_id=?',(operation_id,)).fetchone()
@@ -914,6 +938,8 @@ class SharedArtifactService:
         """
         if not conn.in_transaction:
             raise RuntimeError('artifact_transition_requires_transaction')
+        mode_provider = getattr(self.db, '_shared_artifact_effective_mode', None)
+        fresh_mode = mode_provider(conn) if mode_provider else 'preview'
         row = self._row(conn,name,generation)
         if not row:
             raise SharedArtifactError(404,'artifact_not_found',name=name)
@@ -922,11 +948,11 @@ class SharedArtifactService:
         if action == 'timeout':
             return self._timeout(conn,row)
         from runtime.infrastructure.shared_artifact_policy import rollout_refusal
-        allowed = effective_mode == 'enforce' and rollout_refusal(conn, self.clock()) is None
+        allowed = fresh_mode == 'enforce' and effective_mode == 'enforce' and rollout_refusal(conn, self.clock()) is None
         if not allowed or row['state'] == 'legacy_unclassified':
             self._event(row,'artifact_preview',actor,operation_id,source=operation_source,mutated=False,
                         effective_mode='preview',outcome='would_'+action,reason=reason)
-            return {**self.projection(row),'mutated':False,'effective_mode':'preview'}
+            return {**self.projection(row),'mutated':False,'effective_mode':'off' if fresh_mode == 'off' else 'preview'}
         if reference_outcome != 'absent':
             conn.execute('UPDATE shared_artifact_generations SET hold_reason=? WHERE name=? AND generation=?',
                          (reason,name,generation))
