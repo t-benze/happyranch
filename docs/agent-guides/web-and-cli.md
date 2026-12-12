@@ -3226,7 +3226,16 @@ every concurrent move. Grouping changes issue no requests and keep every owner's
 depth. A failed owner stays visibly incomplete with its own Retry (scoped by its
 status name when more than one owner is selected) while successful siblings keep
 their rows, and still-loading owners are named. Only every selected owner failing
-initially shows the single error state. `No tasks` and `End of list` require every
+initially shows the single error state. Before an owner (ordinary or attention)
+reports a failed request, it retries that request exactly once after about
+300 ms, and only for HTTP 503 whose reason — structured code or string detail —
+is exactly `census_database_busy`, `census_database_deadline`,
+`census_read_deadline` or `task_thread_origin_unavailable` (Founder THR-404).
+Every other failure, including other 503s, any 4xx and a second transient
+failure, shows at once; the API client's own native `busy`/429 retries are
+unchanged. The policy lives in `providers/_task-list-retry.ts`; focused check:
+`node --experimental-transform-types --test web/scripts/task-list-retry.test.mjs`.
+`No tasks` and `End of list` require every
 selected owner and the attention traversal to have succeeded and been exhausted,
 with no visible attention rows; until then neither claim is shown. Repeated Retry while an owner is fetching is coalesced,
 continuation never starts while that owner is refreshing, and an invalidation that
