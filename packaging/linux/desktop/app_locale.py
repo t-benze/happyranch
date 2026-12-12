@@ -38,6 +38,29 @@ _lock = threading.Lock()
 _state: dict[str, str | bool] | None = None
 _limit = 64
 
+ACCOUNT_COPY = {
+    "title": ("Account", "账户"),
+    "signed_out": ("Signed out", "未登录"),
+    "waiting": ("Waiting for browser", "等待浏览器完成登录"),
+    "signed_in": ("Signed in", "已登录"),
+    "checking": ("Checking account authorization…", "正在检查账户授权…"),
+    "unavailable": ("authorization unavailable", "授权不可用"),
+    "sign_in_again": ("Sign in again", "请重新登录"),
+    "protocol": ("Sign-in could not be completed. Try again.", "无法完成登录。请重试。"),
+    "rate_limited": ("Too many sign-in attempts. Try again later.", "登录尝试过于频繁。请稍后重试。"),
+    "saved": ("Saved in the login keyring", "已保存到登录密钥环"),
+    "memory_only": ("not saved — you'll need to sign in again after closing", "未保存 — 关闭后需要重新登录"),
+    "local_sign_out": ("Sign-out finished locally; server confirmation was unavailable.", "已在本机退出登录；无法获得服务器确认。"),
+    "removal_uncertain": ("Saved account removal could not be confirmed. Check your login keyring.", "无法确认已移除保存的账户。请检查登录密钥环。"),
+    "sign_in": ("Sign in", "登录"), "sign_out": ("Sign out", "退出登录"),
+    "cancel": ("Cancel", "取消"), "retry": ("Retry", "重试"),
+    "recheck": ("Recheck authorization", "重新检查授权"),
+}
+
+
+def account_text(key: str) -> str:
+    return ACCOUNT_COPY[key][1 if current()["current"] == "zh-CN" else 0]
+
 
 def _config_directory() -> Path:
     xdg = Path(os.environ.get("XDG_CONFIG_HOME", ""))

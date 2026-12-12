@@ -1578,3 +1578,55 @@ other devices remain usable. Existing unattributed/DIY paths keep their versione
 semantics. Request, WebSocket and SSE admission wiring is explicitly deferred to
 slice 2b after PR #1572. No UI/helper/socket/installer, live Headscale or host change
 is delivered or authorized by this subsection.
+
+### Linux native account sign-in (P23)
+
+The GTK system-Python shell owns the fixed `test` / `https://test.happyranch.ai`
+native sign-in consumer, system-browser flow, loopback callback, Ed25519
+installation key, serial rotation and sign-out. It requires system
+`python3-cryptography` alongside GI; it uses Ed25519/raw serialization compatible
+with the authorized Jammy 3.4.8 API and hashlib S256. Account credentials never
+enter the daemon, WebKit, argv, environment, CLI output or diagnostics.
+
+Account key/session custody uses only the unlocked default login Secret Service
+collection in a separate environment/origin-bound schema. Unavailable/locked/
+denied custody is visibly memory-only; there is no plaintext/0600 fallback.
+Stored bytes require current Services validation, with no offline grace.
+Definite 503 and TLS/DNS/connect/timeout/no-body/unparseable failures show
+“authorization unavailable”. Ambiguous refresh output invalidates the local
+session tuple, keeps the installation key and requires fresh sign-in without
+replay; failed successor saving keeps the successor in memory and attempts to
+remove stale custody. A refresh 401 requires new sign-in.
+
+Cancellation/generation fencing and one lifecycle lock protect exchange/rotation
+saves. Sign-out seals admission, drains an issued refresh and logs out its winning
+access generation, then deletes account tuple **and installation key**, even if
+server confirmation fails. Fresh Secret Service readback is required to claim
+local deletion; uncertainty stays visible. A later sign-in is a new installation
+(the accepted Linux policy for parent coordination with Mac P22).
+
+Before presenting a one-use refresh, key-only custody must be confirmed. A failed
+pre-issuance custody write sends no refresh; a definite nonconsumption 503 may
+restore the predecessor. This prevents replay even after response/save loss.
+The expired-access sign-out rotation uses the same confirmed key-only gate.
+If the provider disappears after issuance and final deletion cannot be
+confirmed, reopening retains the installation key without an issued predecessor.
+Failed prerequisite confirmation sends no refresh; sign-out still attempts
+final tuple/key deletion and reports uncertainty.
+
+Close also seals admission/publication, then drains an issued refresh before
+advancing the epoch: successor custody or predecessor invalidation must settle
+before shutdown joins its tracked panel worker. Ambiguous output retains the key
+and requires sign-in again on reopen, never issued-old replay. GTK projection,
+Cancel and close admission do not take the custody-held lifecycle lock; the final
+join occurs after the GTK loop exits. Successful session lists use a bounded
+16 KiB JSON budget for ten nine-field rows and maximally escaped 128-byte labels;
+other responses and keyring custody keep the strict 8 KiB budget.
+
+This slice grants identity only. Retained LAN home mode (THR-327), home custody
+and the local daemon token stay untouched; there is no home fallback. P20/P21
+own join, tsnet, devices, leases, connector admission, Host/Client mode, Move and
+removal. Real-network/TEST-host and stock-distro acceptance remain **NOT RUN**;
+local protocol/keyring/widget checks do not qualify those boundaries. See the
+[Linux release handbook](../operations/linux-release-handbook.md#linux-native-account-sign-in-p23)
+for implementation placement, dependency, custody and supported focused venues.
