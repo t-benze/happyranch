@@ -357,7 +357,6 @@ export function Composer({
           Name truncates; the File's size (already held client-side) follows in
           ink-2. Remove: 2px padding, 12px X, danger-soft/danger on hover. */}
       {notice}
-      {uploads?.panel}
       {!uploads && attachments.length > 0 && (
         <div className="flex flex-wrap gap-2">
           {attachments.map((item) => {
@@ -394,7 +393,16 @@ export function Composer({
           ~200px wide) the textarea takes its own full-width first row and the
           controls wrap to a row beneath it, so the input never collapses to a
           few characters wide. */}
-      <div className="border-border-strong bg-surface-raised focus-within:border-accent-default focus-within:ring-accent-soft flex flex-wrap items-end gap-2 rounded-md border py-2.25 pr-2.5 pl-1.5 transition-colors focus-within:ring-3">
+      {/* THR-413 v2: the upload queue, the input and its controls are ONE
+          group — queue rows sit directly above the text, separated by
+          hairlines; an empty queue takes no space. */}
+      <div className="border-border-strong bg-surface-raised focus-within:border-accent-default focus-within:ring-accent-soft flex flex-col overflow-hidden rounded-md border transition-colors focus-within:ring-3">
+      {uploads && (
+        <div className="border-border-default border-b has-[>[data-testid=upload-queue]:empty]:hidden">
+          {uploads.panel}
+        </div>
+      )}
+      <div className="flex flex-wrap items-end gap-2 py-2.25 pr-2.5 pl-1.5">
         <label
           className="text-text-secondary hover:text-text-primary hover:bg-surface-hover mb-0.25 inline-flex h-7.5 w-7.5 shrink-0 cursor-pointer items-center justify-center rounded-sm transition-colors"
           title={L.attachFiles}
@@ -469,6 +477,7 @@ export function Composer({
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
+      </div>
       </div>
 
       {/* Send error surfaces below the box; the broadcast copy is the placeholder.

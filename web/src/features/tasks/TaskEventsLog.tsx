@@ -1,4 +1,5 @@
 import { IdentityName } from '@/shared/identities/IdentityName';
+import { presentEventPayload } from '@/lib/taskRunPresentation';
 import { useCallback, useRef, useState } from 'react';
 import { useTaskTailSSE } from '@/hooks/tasks';
 import type { TaskEvent } from '@/lib/api/types';
@@ -66,7 +67,7 @@ function rowTone(label: string): string {
   return 'text-text-primary';
 }
 
-export function TaskEventsLog({ taskId }: { taskId: string }): JSX.Element {
+export function TaskEventsLog({ taskId, hiddenTaskIds = [] }: { taskId: string; hiddenTaskIds?: string[] }): JSX.Element {
   const { locale, t } = useTranslation();
   const [events, setEvents] = useState<TaskEvent[]>([]);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -138,7 +139,7 @@ export function TaskEventsLog({ taskId }: { taskId: string }): JSX.Element {
             </button>
             {hasPayload && isOpen && (
               <pre className="bg-surface-sunken text-text-secondary mt-1 ml-4 overflow-x-auto rounded-sm p-2 font-mono text-xs whitespace-pre-wrap">
-                {JSON.stringify(ev.payload, null, 2)}
+                {JSON.stringify(presentEventPayload(ev.payload, new Set(hiddenTaskIds)), null, 2)}
               </pre>
             )}
           </li>

@@ -80,3 +80,23 @@ export const useTaskSequentialWorkflows = (id: string) => useSequentialPage('tas
 
 export const useSequentialSetupDefinitions: ReturnType<typeof useData>['workflows']['useSequentialSetupDefinitions'] = () => useData().workflows.useSequentialSetupDefinitions();
 export const useSequentialSetupSettings: ReturnType<typeof useData>['workflows']['useSequentialSetupSettings'] = (id) => useData().workflows.useSequentialSetupSettings(id);
+
+/** Task detail groups all cursor pages before sorting by the existing run number.
+ * A refused later page discards the whole projection; no partial empty claim. */
+export const useTaskRunGroups = (id: string) => useSequentialProjection('task-groups', id, async (slug, signal) => {
+  const first = await getTaskSequentialWorkflows(slug, id, signal);
+  if (!('runs' in first)) return first;
+  const runs = [...first.runs];
+  const cursors = new Set<string>();
+  let cursor = first.next_cursor;
+  while (cursor) {
+    if (cursors.has(cursor)) throw new Error('sequential_cursor_repeated');
+    cursors.add(cursor);
+    const page = await getTaskSequentialWorkflows(slug, id, signal, cursor);
+    if (!('runs' in page)) return page;
+    runs.push(...page.runs);
+    cursor = page.next_cursor;
+  }
+  runs.sort((a, b) => (b.abi === '@1' ? b.run.run_number : b.run_number) - (a.abi === '@1' ? a.run.run_number : a.run_number));
+  return { ...first, runs, next_cursor: null };
+});

@@ -29,7 +29,7 @@ import type { ArtifactLifecycle } from '@/lib/api/types';
 import { formatDateShapeFor, type Locale, type MessageKey, type MessageParams } from '@/lib/i18n';
 import { useRemoteHost } from '@/lib/remotePolicy';
 import { useTranslation } from '@/hooks/i18n';
-import { grantExpiry, initialRetention, lifecycleView, type LifecycleView } from './sharedArtifactLifecycle';
+import { grantExpiry, initialRetention, lifecycleView, type LifecycleView } from './sharedArtifactLifecycleModel';
 import { sharedArtifactLifecycleRoot, useGrantSharedArtifact, useSharedArtifactLifecycle } from './useSharedArtifactLifecycle';
 
 const K = (key: string) => `threads.sharedArtifact.${key}` as MessageKey;
@@ -37,11 +37,6 @@ const K = (key: string) => `threads.sharedArtifact.${key}` as MessageKey;
 type Translate = (key: MessageKey, params?: MessageParams) => string;
 type Tone = 'info' | 'warn' | 'muted';
 
-const TONE_CLASS: Record<Tone, string> = {
-  info: 'border-info bg-info-soft',
-  warn: 'border-attention bg-attention-soft',
-  muted: 'border-border-subtle bg-surface-sunken',
-};
 const ICON_CLASS: Record<Tone, string> = {
   info: 'text-info',
   warn: 'text-attention-text',
@@ -61,11 +56,13 @@ export function lifecycleNote(t: Translate, locale: Locale, entry: ArtifactLifec
   const view = lifecycleView(entry);
   switch (view.kind) {
     case 'expires':
+      if (view.cleanupOff) return { text: t(K('note.cleanupOff')), warn: false };
       return { text: t(K('note.expires'), { date: shortDate(locale, view.expiresAt) }), warn: false };
     case 'noExpiry':
     case 'pendingNoExpiry':
       return { text: t(K('note.noExpiry')), warn: false };
     case 'recoverable':
+      if (view.cleanupOff) return { text: t(K('note.recoverableCleanupOff')), warn: true };
       return {
         text: view.recoverableUntil
           ? t(K('note.recoverable'), { date: shortDate(locale, view.recoverableUntil) })
@@ -93,6 +90,13 @@ function copyFor(t: Translate, locale: Locale, view: LifecycleView): Copy {
   switch (view.kind) {
     case 'expires': {
       const date = fullDate(locale, view.expiresAt);
+      if (view.cleanupOff) {
+        // OFF (THR-417 seq13–17): no deletion date is promised; the stored date stays as metadata.
+        const offDetails = [t(K('cleanupOffDetail'), { date })];
+        if (view.legacy) offDetails.unshift(t(K('legacyDetail')));
+        if (view.held) offDetails.push(t(K('heldDetail'), { reason: view.held }));
+        return { icon: Info, tone: 'muted', title: t(K('cleanupOffTitle')), details: offDetails };
+      }
       const details = view.legacy ? [t(K('legacyDetail')), recovery] : [recovery];
       if (view.held) details.push(t(K('heldDetail'), { reason: view.held }));
       return {
@@ -110,7 +114,9 @@ function copyFor(t: Translate, locale: Locale, view: LifecycleView): Copy {
       const title = view.expiredOn
         ? t(K('recoverableTitle'), { date: fullDate(locale, view.expiredOn) })
         : t(K('recoverableTitleUndated'));
-      const detail = view.recoverableUntil
+      const detail = view.cleanupOff
+        ? t(K('recoverableDetailCleanupOff'))
+        : view.recoverableUntil
         ? t(K('recoverableDetail'), { date: fullDate(locale, view.recoverableUntil) })
         : t(K('recoverableDetailUndated'));
       const details = [detail];
@@ -175,6 +181,9 @@ export function SharedArtifactLifecycle({
   const queryClient = useQueryClient();
   const remoteHost = useRemoteHost();
   const [formOpen, setFormOpen] = useState(false);
+  // THR-413 v2: explanation and forms open on request (Retention details).
+  const [expanded, setExpanded] = useState(false);
+  const panelId = useId();
   const [done, setDone] = useState<GrantDone | null>(null);
   // When the source refusal was first seen; lifecycle data older than it is stale.
   const [refusedAt, setRefusedAt] = useState<number | null>(null);
@@ -196,13 +205,18 @@ export function SharedArtifactLifecycle({
     : null;
 
   let body: React.ReactNode;
+  // One-line summary for the compact row; null = the body is the summary.
+  let summary: string | null = null;
+  let rowAction: 'renew' | 'restore' | null = null;
   let tone: Tone = 'muted';
   let Icon: LucideIcon = Info;
   if (query.isPending || (awaitingRead && !query.isError)) {
-    body = <p className="text-text-secondary">{t(K(awaitingRead ? 'reconciling' : 'loading'))}</p>;
+    summary = t(K(awaitingRead ? 'reconciling' : 'loading'));
+    body = null;
     Icon = LoaderCircle;
   } else if (query.isError) {
     Icon = TriangleAlert;
+    summary = t(K('loadFailed'));
     body = (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <p className="text-text-secondary">{t(K('loadFailed'))}</p>
@@ -213,12 +227,14 @@ export function SharedArtifactLifecycle({
       </div>
     );
   } else if (query.data === null) {
-    body = <p className="text-text-secondary">{t(K('noRecord'))}</p>;
+    summary = t(K('noRecord'));
+    body = null;
   } else if (sourceGone && !grantedSinceRefusal && ['expires', 'noExpiry', 'pendingNoExpiry'].includes(lifecycleView(query.data).kind)) {
     // A read newer than the refusal still says available: never offer Renew
     // for a file the server just refused; let the user re-check instead.
     Icon = TriangleAlert;
     tone = 'warn';
+    summary = t(K('sourceMismatch'));
     body = (
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <p className="text-text-secondary">{t(K('sourceMismatch'))}</p>
@@ -234,9 +250,13 @@ export function SharedArtifactLifecycle({
     const copy = copyFor(t, locale, view);
     tone = copy.tone;
     Icon = copy.icon;
+    // Renew/Restore availability is unchanged from THR-417 (EM ruling d):
+    // pendingNoExpiry keeps Renew; noExpiry gets none.
     const action: 'renew' | 'restore' | null =
       view.kind === 'expires' || view.kind === 'pendingNoExpiry' ? 'renew'
         : view.kind === 'recoverable' && view.canRestore ? 'restore' : null;
+    summary = summaryFor(t, locale, view);
+    if (action && !remoteHost) rowAction = action;
     body = (
       <>
         <p className="text-text-primary font-semibold">{copy.title}</p>
@@ -244,14 +264,6 @@ export function SharedArtifactLifecycle({
         {doneText && <p className="text-text-primary">{doneText}</p>}
         {action && remoteHost && (
           <p className="text-text-secondary">{t(K(action === 'restore' ? 'remoteRestore' : 'remote'), { host: remoteHost })}</p>
-        )}
-        {action && !remoteHost && !formOpen && (
-          <div className="pt-1">
-            <Button variant="outline" size="sm" className="min-h-11 sm:min-h-0" onClick={() => { setDone(null); grant.reset(); setFormOpen(true); }}>
-              <CalendarClock aria-hidden="true" />
-              {t(K(action === 'restore' ? 'restore' : 'renew'))}
-            </Button>
-          </div>
         )}
         {action && !remoteHost && formOpen && (
           <GrantForm
@@ -270,19 +282,70 @@ export function SharedArtifactLifecycle({
     );
   }
 
+  const openForm = () => { setDone(null); grant.reset(); setExpanded(true); setFormOpen(true); };
+  const urgent = tone === 'warn';
   return (
     <section
       aria-label={t(K('region'))}
       data-lifecycle={awaitingRead && !query.isError ? 'reconciling' : query.data ? query.data.state : query.isError ? 'error' : query.isPending ? 'loading' : 'none'}
-      className="border-border-subtle shrink-0 border-b px-4 py-3 sm:px-6"
+      className="shared-retention border-border-subtle shrink-0 border-b"
     >
-      <div className={`text-body-sm flex gap-2 rounded-md border px-3 py-2 ${TONE_CLASS[tone]}`}>
-        <Icon aria-hidden="true" className={`mt-0.5 size-4 shrink-0 ${ICON_CLASS[tone]}`} />
-        <div className="flex min-w-0 flex-1 flex-col gap-1">{body}</div>
+      {/* THR-413 v2 compact summary row (>= 40 px): scope + deadline +
+          Retention details + Renew…/Restore… (when permitted). */}
+      <div className={`shared-retention-row text-body-sm flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 px-5 py-1.5 ${urgent ? 'bg-attention-soft' : ''}`}>
+        <Icon aria-hidden="true" className={`size-4 shrink-0 ${ICON_CLASS[tone]}`} />
+        <p className="text-text-primary min-w-0 flex-1" data-testid="retention-summary">
+          <span className="font-semibold">{t(K('summary.shared'))}</span>
+          {summary && (
+            <>
+              <span className="text-text-secondary" aria-hidden="true"> · </span>
+              <span className={urgent ? 'text-attention-text font-semibold' : ''}>{summary}</span>
+            </>
+          )}
+        </p>
+        {body !== null && (
+          <button
+            type="button"
+            className="text-accent-text focus-visible:ring-ring min-h-11 rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none sm:min-h-8"
+            aria-expanded={expanded}
+            aria-controls={panelId}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            {t(K(expanded ? 'summary.hide' : 'summary.details'))}
+          </button>
+        )}
+        {rowAction && !formOpen && (
+          <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={openForm}>
+            {t(K(rowAction === 'restore' ? 'restore' : 'renew'))}
+          </Button>
+        )}
       </div>
+      {body !== null && expanded && (
+        <div id={panelId} className="shared-retention-panel text-body-sm flex flex-col gap-1 overflow-auto px-5 pb-3" data-testid="retention-panel">
+          {body}
+        </div>
+      )}
+      {body !== null && !expanded && <span id={panelId} hidden />}
       <div className="sr-only" aria-live="polite" aria-atomic="true">{doneText ?? ''}</div>
     </section>
   );
+}
+
+/** The compact summary line; only returned dates, never derived ones. */
+function summaryFor(t: Translate, locale: Locale, view: LifecycleView): string {
+  switch (view.kind) {
+    case 'expires': return t(K('summary.keptUntil'), { date: fullDate(locale, view.expiresAt) });
+    case 'recoverable':
+      return view.recoverableUntil
+        ? t(K('summary.recoverable'), { date: fullDate(locale, view.recoverableUntil) })
+        : t(K('recoverableTitleUndated'));
+    case 'deleted': return t(K('summary.deleted'));
+    case 'other': return t(K('otherTitle'), { state: view.state });
+    case 'noExpiry':
+    case 'pendingNoExpiry':
+    case 'held':
+      return t(K('summary.missingDate'));
+  }
 }
 
 function GrantForm({

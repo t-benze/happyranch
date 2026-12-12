@@ -783,6 +783,19 @@ and closed native coverage schema. The batch observer records real BSD mount
 command evidence and boot identity without GNU findmnt or synthetic procfs keys.
 All three BSD mount parsers refuse empty/malformed/incomplete tables.
 
+**Completed workspace-cleanup runner groups (THR-407).** The batch reaps its
+runner before checking for residue. `killpg(..., 0)` alone also sees zombies;
+the shared batch/observer probe uses a bounded `ps -A -o pgid=,stat=` table
+(with `-L` on Linux to include live threads behind a zombie leader) to exclude
+positively observed exited `Z`/`X` members. A vanished/reaped group is
+also clear. Any live member or unavailable, timed-out, capped, malformed or
+missing membership observation for a still-existing group retains the existing
+stop path. After normal runner completion that path journals
+`runner_group_residue:<termination-result>` and halts before the next row,
+even with a valid exit-2 refusal. Candidate timeouts, signals and publication
+failures keep their existing halt semantics; classifying exited members does
+not turn a timeout or prior anomaly into success.
+
 The read-only scanner, `observe --phase before` and `preserved`/`snapshot` preview
 individual gates only; candidate-runner idle eligibility is not proven. Neither
 the candidate runner nor observer `run` is a dry-run. Installed skill scripts
@@ -920,7 +933,9 @@ The bundled workspace-cleanup skill reads the current ordinary session's
 launch evidence with `happyranch session-deadline TASK --org ORG --agent AGENT
 --session-id SID [--json]`. The default output is the aware absolute deadline;
 JSON additionally retains the task/session/attempt/PID, timeout, observation and
-audit identity. The existing bearer boundary is unchanged. The reader requires
+audit identity. The underlying `GET /tasks/{task_id}/session-deadline` is CLI-only;
+the Mac remote-surface allow-list denies its prefixed and unprefixed forms.
+The existing bearer boundary is unchanged. The reader requires
 the current live org/task/owner/session binding, an in-progress matching task,
 and the current executor PID. Missing, ended, recovery, mismatched, pre-producer,
 malformed and expired evidence refuses; current settings never fill a gap.

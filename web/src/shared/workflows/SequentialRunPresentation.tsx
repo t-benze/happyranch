@@ -18,7 +18,7 @@ const RUN_STATE: Record<SequentialRun['state'], [MessageKey, Tone]> = {
 export function RunStateBadge({ state }: { state: SequentialRun['state'] }): JSX.Element {
   const { t } = useTranslation();
   const [key, tone] = RUN_STATE[state] ?? ['seqwf.state.unknown', 'neutral'];
-  return <span className={`${TONE_CLASS[tone]} inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium`}>{t(key)}</span>;
+  return <span className={`${TONE_CLASS[tone]} inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium`}><span className={tone === 'info' ? 'text-text-primary' : undefined}>{t(key)}</span></span>;
 }
 
 const OUTCOME: Record<string, [MessageKey, Tone]> = {
@@ -62,6 +62,7 @@ const CAUSE: Record<string, MessageKey> = {
 const TOKEN: Record<string, MessageKey> = {
   accountable_manager: 'seqwf.owner.accountableManager',
   no_automatic_retry: 'seqwf.action.noRetry',
+  new_authorized_run_required_no_automatic_retry: 'seqwf.action.newRun',
   resolve_cause_before_editing_no_automatic_retry: 'seqwf.action.resolveBeforeEditing',
 };
 /** Localized explanation for a recorded token, with the raw token kept beside it. */

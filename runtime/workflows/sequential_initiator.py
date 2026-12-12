@@ -361,6 +361,20 @@ def consume_decision_uncommitted(conn: sqlite3.Connection, *, initiator_task_id:
         for key in consumed:
             _require(not _rows(conn, 'workflow_seq_consumed_notifications', budget,
                 'initiator_task_id=? AND notification_id=?', (initiator_task_id, key)), 'initiator_already_consumed')
+        # Admission-time guard only: historical receipts above keep their exact
+        # replay semantics. Inspect the entire effective page before any effect.
+        for key in consumed:
+            notices = _rows(conn, 'workflow_seq_inbox', budget,
+                'initiator_task_id=? AND notification_id=?', (initiator_task_id, key))
+            _require(len(notices) == 1, 'initiator_delivery_conflict')
+            notice = notices[0]
+            body = _decode(_hashed(notice['notification_bytes'], notice['notification_digest']), budget)
+            if body['kind'] == 'held':
+                runs = _rows(conn, 'workflow_seq_runs', budget, 'id=?', (notice['run_id'],))
+                _require(len(runs) == 1, 'initiator_membership_conflict')
+                _require(runs[0]['state'] != 'held' or (value.get('action') == 'workflow_control'
+                    and value.get('workflow', {}).get('run_id') == notice['run_id']),
+                    'initiator_consume_unhandled_hold')
         effects = apply()
         _require(type(effects) is dict, 'initiator_effects_invalid')
         raw = _bytes(dict(format='workflow-sequential-decision-receipt@2',

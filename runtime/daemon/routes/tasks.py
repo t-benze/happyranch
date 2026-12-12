@@ -40,6 +40,9 @@ from runtime.task_attribute_filters import AttributeFilter, AttributeFilterError
 from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
 from runtime.daemon.work_status import derive_work_status
+from runtime.daemon.task_workflow_presentation import (
+    TaskDetailPresentationResponse, task_workflow_presentation,
+)
 from runtime.workflows.sequential_start import sequential_start_decision_schema
 from runtime.workflows.sequential_refusals import RefusalCause
 from runtime.infrastructure.db.tasks import InvalidLineage, TaskThreadOriginUnavailable, _RetryEvidenceRefusal
@@ -1094,7 +1097,7 @@ async def resume_task(task_id: str, body: TaskPauseControlRequest, org: OrgDep) 
     return await _control_pause(task_id, body, org, held=False)
 
 
-@router.get("/tasks/{task_id}")
+@router.get("/tasks/{task_id}", response_model=TaskDetailPresentationResponse)
 def get_task(task_id: str, org: OrgDep) -> dict:
     try:
         with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
@@ -1148,7 +1151,12 @@ def get_task(task_id: str, org: OrgDep) -> dict:
                     break
 
             origins = org.db.get_task_thread_origins([task.id])
+            try:
+                presentation = task_workflow_presentation(org.db, task_id, org.slug)
+            except (sqlite3.Error, ValueError, TypeError, AttributeError):
+                presentation = None
             result = {
+                "workflow_presentation": presentation,
                 "task": _task_to_dict(task, org, ChildWaitBudget(), origins),
                 "results": org.db.get_task_results(task_id),
                 "audit_log": audit_log,

@@ -60,11 +60,11 @@ export function ProjectionUnavailable({ value }: { value: SequentialProjectionUn
 }
 
 const STATE: Record<GenericSequentialRun['state'], [MessageKey, Tone]> = {
-  running: ['seqwf.v2.state.running', 'info'], held: ['seqwf.v2.state.held', 'attention'], finished: ['seqwf.v2.state.finished', 'neutral'],
+  running: ['taskRuns.running', 'info'], held: ['taskRuns.held', 'attention'], finished: ['taskRuns.finished', 'neutral'],
 };
 const PROGRESS: Record<NonNullable<GenericSequentialRun['progress']>, MessageKey> = {
-  queued: 'seqwf.v2.progress.queued', executing: 'seqwf.v2.progress.executing',
-  result_pending_settlement: 'seqwf.v2.progress.resultPendingSettlement', cancelling: 'seqwf.v2.progress.cancelling',
+  queued: 'taskRuns.queued', executing: 'taskRuns.executing',
+  result_pending_settlement: 'taskRuns.finishing', cancelling: 'taskRuns.cancelling',
 };
 const TERMINAL: Record<NonNullable<GenericSequentialRun['terminal_outcome']>, [MessageKey, Tone]> = {
   completed: ['seqwf.v2.outcome.completed', 'positive'], failed: ['seqwf.v2.outcome.failed', 'danger'], cancelled: ['seqwf.v2.outcome.cancelled', 'neutral'],
@@ -72,17 +72,17 @@ const TERMINAL: Record<NonNullable<GenericSequentialRun['terminal_outcome']>, [M
 /** Recorded state, separate progress, and terminal outcome only when Finished. Unknown tokens stay verbatim. */
 export function GenericRunState({ run }: { run: GenericSequentialRun }): JSX.Element {
   const { t } = useTranslation();
-  const state = Object.prototype.hasOwnProperty.call(STATE, run.state) ? STATE[run.state] : null;
+  const state: [MessageKey, Tone] | null = run.terminal_outcome === 'cancelled' ? ['taskRuns.cancelled', 'neutral'] : run.progress === 'cancelling' ? ['taskRuns.cancelling', 'info'] : Object.prototype.hasOwnProperty.call(STATE, run.state) ? STATE[run.state] : null;
   const progress = run.progress && Object.prototype.hasOwnProperty.call(PROGRESS, run.progress) ? PROGRESS[run.progress] : null;
   const terminal = run.state === 'finished' && run.terminal_outcome && Object.prototype.hasOwnProperty.call(TERMINAL, run.terminal_outcome) ? TERMINAL[run.terminal_outcome] : null;
   return <span className="inline-flex flex-wrap items-center gap-1">
-    <Pill tone={state?.[1] ?? 'neutral'}>{state ? t(state[0]) : run.state}</Pill>
-    {run.progress && <Pill tone="neutral">{t('seqwf.v2.progress', { progress: progress ? t(progress) : run.progress })}</Pill>}
-    {run.state === 'finished' && run.terminal_outcome && <Pill tone={terminal?.[1] ?? 'neutral'}>{terminal ? t(terminal[0]) : run.terminal_outcome}</Pill>}
+    <Pill tone={state?.[1] ?? 'neutral'}><span className={state?.[1] === 'info' ? 'text-text-primary' : undefined}>{state ? t(state[0]) : run.state}</span></Pill>
+    {run.progress && run.progress !== 'cancelling' && <Pill tone="neutral">{t('seqwf.v2.progress', { progress: progress ? t(progress) : run.progress })}</Pill>}
+    {run.state === 'finished' && run.terminal_outcome && run.terminal_outcome !== 'cancelled' && <Pill tone={terminal?.[1] ?? 'neutral'}>{terminal ? t(terminal[0]) : run.terminal_outcome}</Pill>}
   </span>;
 }
 
-const CAUSE: Record<GenericHoldCause, MessageKey> = {
+export const HOLD_CAUSE: Record<GenericHoldCause, MessageKey> = {
   task_failed_without_result: 'seqwf.v2.cause.taskFailedWithoutResult',
   task_timed_out_without_result: 'seqwf.v2.cause.taskTimedOutWithoutResult',
   task_failed_after_result: 'seqwf.v2.cause.taskFailedAfterResult',
@@ -106,7 +106,7 @@ const CAUSE: Record<GenericHoldCause, MessageKey> = {
 /** Held always names its recorded finite cause and original event/node/visit; nothing is inferred. */
 export function HoldFacts({ hold }: { hold: NonNullable<GenericSequentialRun['hold']> }): JSX.Element {
   const { t } = useTranslation();
-  const key = Object.prototype.hasOwnProperty.call(CAUSE, hold.cause) ? CAUSE[hold.cause] : null;
+  const key = Object.prototype.hasOwnProperty.call(HOLD_CAUSE, hold.cause) ? HOLD_CAUSE[hold.cause] : null;
   return <dl className="bg-attention-soft grid grid-cols-1 gap-x-3 gap-y-1 rounded-md px-3 py-2 text-sm sm:grid-cols-2 wrap-anywhere">
     <div className="sm:col-span-2"><dt className="text-text-muted text-xs">{t('seqwf.v2.hold.cause')}</dt>
       <dd>{key ? t(key) : hold.cause} <span className="font-mono text-xs">({hold.cause})</span></dd></div>

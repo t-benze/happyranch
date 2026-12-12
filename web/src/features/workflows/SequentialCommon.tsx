@@ -60,7 +60,7 @@ export function V2ReadState<T>({ q, children }: { q: V2Query<T>; children: (valu
 export function RunTaskLinks({ tasks, base }: { tasks: SequentialRun['tasks']; base: string }): JSX.Element {
   const { t, render } = useTranslation();
   if (!tasks.length) return <p className="text-text-muted text-xs">{t('seqwf.v2.noLinks')}</p>;
-  return <ul aria-label={t('seqwf.v2.links')} className="flex flex-wrap gap-x-4 gap-y-1 text-xs">{tasks.map((link, i) => {
+  return <ul aria-label={t('seqwf.v2.links')} className="flex flex-wrap gap-x-4 gap-y-1 text-xs">{tasks.filter(link => link.relationship !== 'carrier').map((link, i) => {
     const task = <Link className="text-id-task font-mono hover:underline" to={`${base}/tasks/${encodeURIComponent(link.task_id)}`}>{link.task_id}</Link>;
     return <li key={`${i}:${link.relationship}:${link.task_id}:${link.visit_id ?? ''}`}>{link.relationship === 'source' ? render('seqwf.v2.rel.source', { task })
       : link.relationship === 'carrier' ? render('seqwf.v2.rel.carrier', { task })
@@ -76,5 +76,5 @@ export function AgentReported(): JSX.Element {
 }
 export function EngineAuthenticated(): JSX.Element {
   const { t } = useTranslation();
-  return <Pill tone="info">{t('seqwf.v2.engineAuthenticated')}</Pill>;
+  return <Pill tone="info"><span className="text-text-primary">{t('seqwf.v2.engineAuthenticated')}</span></Pill>;
 }

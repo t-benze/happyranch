@@ -257,7 +257,17 @@ export interface EscalationReason {
 }
 
 /** Envelope returned by `GET /api/v1/orgs/{slug}/tasks/{task_id}`. */
+export interface TaskWorkflowPresentation {
+  task_ids: string[];
+  carrier_task_ids: string[];
+  step_task_ids: string[];
+  parent_task_id: string | null;
+  is_step: boolean;
+  is_carrier: boolean;
+}
+
 export interface TaskDetailResponse {
+  workflow_presentation: TaskWorkflowPresentation | null;
   pause?: TaskPauseProjection;
   task: TaskRecord;
   results: unknown[] | null;
@@ -544,6 +554,9 @@ export interface ArtifactLifecycle {
   attribution_status?: string | null;
   can_restore?: boolean;
   operation_id?: string | null;
+  /** Org automatic cleanup (THR-417 seq13–17). False: no automatic expiry or deletion. */
+  automatic_cleanup?: boolean;
+  cleanup_notice?: string | null;
 }
 
 export interface ThreadAttachmentRef {
@@ -1122,6 +1135,30 @@ export interface OrgSettings {
   dreaming: DreamingSettings;
   threads: ThreadsSettings;
   working_hours: WorkingHoursSettings;
+  shared_artifacts: SharedArtifactsSettings;
+}
+
+/**
+ * `org.shared_artifacts` (THR-417 seq13–17): the one automatic-cleanup org
+ * setting plus its read-only status and dry-run visibility. Contract:
+ * docs/agent-guides/contracts/shared-artifacts.md. Every nullable count, size
+ * and date means UNAVAILABLE (never zero). Dates are UTC ISO instants.
+ */
+export interface SharedArtifactsSettings {
+  automatic_cleanup: boolean;
+  effective_status: 'off' | 'on_waiting_for_safety_checks' | 'active';
+  visibility: { available: boolean; reason: string | null };
+  safety_checks: {
+    complete_preview_windows: number | null;
+    required_preview_windows: number;
+    refusal_reason: string | null;
+  };
+  first_effective_on_at: string | null;
+  legacy_file_count: number | null;
+  legacy_bytes: number | null;
+  legacy_deadline: string | null;
+  legacy_deadline_projected: boolean;
+  earliest_possible_permanent_deletion_at: string | null;
 }
 
 export interface SettingsSnapshot {
@@ -1197,6 +1234,8 @@ export interface OrgSettingsPatch {
   dreaming?: DreamingPatch;
   threads?: ThreadsPatch;
   working_hours?: WorkingHoursPatch;
+  /** Sent only when the automatic-cleanup toggle changed. */
+  shared_artifacts?: { automatic_cleanup: boolean };
 }
 
 // ---------------------------------------------------------------------------

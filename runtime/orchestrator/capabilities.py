@@ -340,6 +340,7 @@ def build_capabilities_prompt(
             "Use workflow_control with workflow-sequential-control@2: run_id, operation_key, expected_cas, expected_held_event_id, action.",
             "Actions: retry; rebrief with bounded supplement; reassign with target_agent_id for the stopped occurrence; cancel.",
             "Use workflow_wait with owned run_ids. consume_notifications may contain only IDs actually delivered to this SID.",
+            "A notice for a currently Held run requires same-run workflow_control to consume; omission checks the stored page, [] checks nothing. See workflows skill for zero-write 409 correction and historical replay.",
             "After runs and ordinary dependencies drain, submit your own genuine done; done refuses while any remain.\n",
         ])
 

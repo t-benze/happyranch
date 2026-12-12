@@ -7,6 +7,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams } from 'react-router-dom';
 import { settings as settingsApi } from '@/lib/api';
+import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
 import type {
   DaemonCapacitySnapshot,
   NextWakesResponse,
@@ -58,6 +59,14 @@ function useUpdateOrgSettings() {
     onMutate: () => ({ slug }),
     onSuccess: (data: SettingsSnapshot, _patch: OrgSettingsPatch, context: { slug: string } | undefined) => {
       qc.setQueryData(['settings', context?.slug ?? slug], data);
+    },
+    // A cleanup-setting write (THR-417) changes every lifecycle entry's
+    // automatic_cleanup copy. Refresh the org's per-name and whole-list
+    // lifecycle reads after success, and after a failed or unknown outcome
+    // too (the write may have applied), so thread chips never keep the
+    // opposite mode.
+    onSettled: (_data: SettingsSnapshot | undefined, _error: unknown, patch: OrgSettingsPatch, context: { slug: string } | undefined) => {
+      if (patch.shared_artifacts) void qc.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(context?.slug ?? slug) });
     },
   });
 }

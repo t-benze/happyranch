@@ -2,22 +2,13 @@
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-# A selector may exit early or fail while a synthetic native outcome still
-# retains its guardian. Teardown belongs to this private test invocation, after
-# every HOLD/receipt assertion; product EOF/parent-loss semantics stay intact.
+# Test-only process ownership covers assertion failure and killed runners;
+# the production guardian still retains its fence on EOF/parent loss.
 uv run --frozen --python "${WORKFLOW_SCHEMA_PYTHON:-3.14}" python -c '
 import sys
-from contextlib import ExitStack
-from runtime.daemon.sessions import OrgFenceGuardian
-_schema_guardians_before = set(OrgFenceGuardian._held)
-try:
+from scripts.org_fence_test_support import guardian_test_scope
+with guardian_test_scope():
     exec(compile(sys.stdin.read(), "<stdin>", "exec"))
-finally:
-    _schema_guardians_owned = set(OrgFenceGuardian._held) - _schema_guardians_before
-    print("SCHEMA_GUARDIAN_TEARDOWN", len(_schema_guardians_owned), flush=True)
-    with ExitStack() as _schema_guardian_cleanup:
-        for _schema_guardian in _schema_guardians_owned:
-            _schema_guardian_cleanup.callback(_schema_guardian.close_confirmed)
 ' "$@" <<'PY'
 from pathlib import Path
 from contextlib import ExitStack, contextmanager, closing
@@ -122,6 +113,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
 AUDIT_CASES = ('audit', 'audit_attach', 'audit_partition', 'audit_partition_notification', 'audit_partition_rescan', 'audit_partition_sink', 'audit_retry_bound', 'audit_sources', 'audit_deliveries', 'audit_sources_resume', 'audit_sources_singleton', 'audit_ownership', 'audit_ownership_resume', 'audit_foreign', 'audit_compatibility', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_unavailable', 'audit_cadence', 'audit_semantic', 'audit_semantic_resume', 'audit_auxiliary', 'audit_receipts', 'audit_receipts_resume', 'audit_settings', 'audit_settings_resume') + tuple('audit_sources_' + name for name in ('member_missing', 'member_orphan', 'wait_empty', 'wait_missing', 'wait_principal', 'batch_missing', 'batch_extra', 'native_decision')) + tuple('audit_deliveries_' + name for name in ('wake', 'orphan', 'membership', 'principal')) + tuple('audit_compatibility_' + name for name in ('engine1', 'retained_owner', 'workflow_coding_mappings', 'old_layout')) + tuple('audit_ownership_' + name for name in ('mark_missing', 'native_missing', 'org', 'owner', 'parent', 'principal', 'sid', 'hidden_binding')) + tuple('audit_settings_' + name for name in ('gap', 'operation_missing', 'operation_orphan', 'request', 'receipt', 'definition', 'org')) + tuple('audit_receipts_' + name for name in ('missing', 'extra', 'outside_page', 'substitution', 'identity', 'native', 'page', 'orphan')) + tuple('audit_semantic_' + name for name in ('projection', 'transition', 'hold', 'control', 'assignment', 'counter', 'output')) + tuple('audit_auxiliary_' + name for name in ('wake_missing', 'wake_extra', 'visit_notification_missing', 'visit_notification_extra', 'output_native', 'control_receipt'))
 START2_CASES = ('no-count', 'no-count-200', 'audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
+START2_CASES += ('held_consume_start',)
 start2_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
     start2_case = sys.argv[1].split('=', 1)[1]
@@ -191,6 +183,9 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     assert s6b_case in ('all', *S6B_CASES)
     sys.argv[1:] = ['--assignments']
 S6A_CASES = ('control_result_binding', 'workflow_wait', 'done_outstanding_refused', 'fanout_not_joined',
+    'held_consume_dead_end', 'held_consume_recovery', 'held_consume_omitted', 'held_consume_wait',
+    'held_consume_mixed', 'held_consume_state_moved', 'held_consume_rehold', 'held_consume_page_bound',
+    'held_consume_controls', 'held_consume_history',
     'chain_preserved', 'manager_event_race', 'control_live_chain_child', 'wait_live_fanout_child',
     'sibling_finishes_run_B_live', 'pause_live_initiator', 'read_waiting_children',
     'initiator_event_run_B_live', 'ordinary_done_lag', 'modern_missing_no_fallback', 'final_done_after_drain',
@@ -5473,7 +5468,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             action='continue_same_root', confidence=0.5, uncertainty_codes=[])
 
     @contextmanager
-    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False):
+    def s5fixture(*, admitted=True, annotated=False, recoveries=0, packaged=False, layout='J', maximum_identities=False, document=False, width=2):
         definition = s3_definition()
         if document:
             for node in definition['nodes']:
@@ -5496,15 +5491,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             f.source = f.db.get_task(f.source.id)
             result = f.conn.execute('SELECT id FROM task_results WHERE task_id=?', (f.source.id,)).fetchone()[0]
             f.actor = RetryClaim.from_task(f.source, result_row_id=result)
-            commands = [deepcopy(f.command), deepcopy(f.command)]
-            for label, command in zip(('A', 'B'), commands):
+            commands = [deepcopy(f.command) for _ in range(width)]
+            for label, command in zip(('A', 'B', 'X'), commands):
                 command['operation_key'] = 's5-start-' + label
             f.value = dict(action='workflow_start', workflows=commands)
             f.decision = s4bytes(f.value)
             saved_decision = dict(f.value, _manager_self_evaluation=s5assessment(f.source.current_session_id)) if annotated else f.value
             f.conn.execute('UPDATE task_results SET decision_json=?,confidence_score=80 WHERE id=?', (s4bytes(saved_decision).decode(), result))
             f.conn.commit()
-            f.remaining = GenericLimits(max_visits=6, max_events=16, max_recoveries=2 * recoveries, node_revisions={})
+            f.remaining = GenericLimits(max_visits=3 * width, max_events=8 * width, max_recoveries=width * recoveries, node_revisions={})
             f.captures = prepare_generic_batch(f.org, decision=f.decision, source=f.actor)
             def batch(*, captures=None, remaining=None):
                 selected = captures or f.captures
@@ -6387,7 +6382,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 s5release(f)
                 sid = 's5-empty-admitted'; s5newsession(f, sid)
                 assert s5page(f, sid, write=True) == dict(notifications=[], cursor=None)
-                s5hold(f)  # Late arrival after the empty page was committed.
+                # A terminal wake still exercises late delivery and the crash
+                # point without freshly discarding an unhandled Held notice.
+                s4closed(f, f.ids.visit_id, summary=s4bsummary('finish'), terminal='success'); s4baccept(f)
                 with s5reopen(f) as conn:
                     changes = conn.total_changes
                     assert delivered_page(conn, f.source.id, f.source.assigned_agent, sid) == dict(notifications=[], cursor=None)
@@ -6401,12 +6398,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 def effect():
                     f.conn.execute("UPDATE tasks SET note='s5-effect' WHERE id='s5-parent'")
                     return dict(parent_note='s5-effect')
+                fault_reached = False
                 try:
                     s5consume(f, sid, dict(action='workflow_wait', consume_notifications=[page['notifications'][0]['notification_id']]), effect, crash=True)
                 except RuntimeError as exc:
+                    fault_reached = True
                     assert str(exc) == 'deterministic crash before result/receipt COMMIT'
                 else:
                     raise AssertionError('crash before result commit did not happen')
+                assert fault_reached, 'new earlier refusal impersonated crash-before-ack'
                 assert s5snap(f) == before, case + ': crash retained result/receipt/effect'
                 # A second wake during this session remains outside its snapshot.
                 s5hold(f, 1)
@@ -6424,7 +6424,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert len(ids) == 2 and ids == sorted(ids), case + ': pending events lost or unordered'
         elif case == 'crash_after_ack':
             with s5fixture() as f:
-                s5release(f); s5hold(f)
+                s5release(f)
+                s4closed(f, f.ids.visit_id, summary=s4bsummary('finish'), terminal='success'); s4baccept(f)
                 sid = 's5-after-crash'; s5newsession(f, sid)
                 page = s5page(f, sid, write=True)
                 calls = []
@@ -6535,8 +6536,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         return f.db.get_task(child.id)
 
     @contextmanager
-    def s6fixture(*, hold=True, recoveries=0, layout='J'):
-        with s5fixture(recoveries=recoveries, layout=layout) as f:
+    def s6fixture(*, hold=True, recoveries=0, layout='J', width=2):
+        with s5fixture(recoveries=recoveries, layout=layout, width=width) as f:
             s5release(f)
             # These are the actual initially published visit IDs. Dequeue them
             # without driving providers; later assertions inspect new queue IDs.
@@ -6551,7 +6552,253 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     for case in (S6A_CASES if s6a_case or not sys.argv[1:] else ()):
         if s6a_case not in (None, 'all', case):
             continue
-        if case == 'control_result_binding':
+        if case == 'held_consume_history':
+            # Genuine committed S5 history generated with production at
+            # d2a412b3fe62370cdb24fc929323d1f6aec0bce5 (before this guard).
+            raw = Path('scripts/fixtures/held-consume-prechange.sql').read_bytes()
+            assert hashlib.sha256(raw).hexdigest() == '80db7773444c034bc8ba69fe41b99d8336ec40678e963133240b615e12a09aa7'
+            with closing(sqlite3.connect(':memory:')) as imported, tempfile.TemporaryDirectory() as tmp:
+                imported.executescript(raw.decode())
+                with closing(sqlite3.connect(Path(tmp) / 'historical.db')) as conn:
+                    imported.backup(conn)
+                    conn.row_factory = sqlite3.Row
+                    conn.execute('PRAGMA foreign_keys=ON')
+                    before = tuple(conn.iterdump())
+                    conn.execute('BEGIN')
+                    # The complete reader includes validate_session_history;
+                    # historical now-forbidden consumption stays valid.
+                    assert read_sequential_history(conn, expected_org_slug='scratch').run_ids
+                    row = dict(conn.execute('SELECT * FROM workflow_seq_consumption_receipts').fetchone())
+                    def forbidden_apply():
+                        raise AssertionError('historical exact replay applied effects')
+                    assert consume_decision_uncommitted(conn, initiator_task_id=row['initiator_task_id'],
+                        principal=row['principal'], session_id=row['session_id'], result_id=row['result_id'],
+                        decision=row['decision_bytes'], apply=forbidden_apply) == row['receipt_bytes']
+                    conn.commit()
+                    assert tuple(conn.iterdump()) == before, 'historical replay changed committed history'
+        elif case in ('held_consume_dead_end', 'held_consume_recovery', 'held_consume_omitted', 'held_consume_wait'):
+            variants = (False, True) if case == 'held_consume_wait' else (case == 'held_consume_omitted',)
+            for omitted in variants:
+                with s6fixture() as f:
+                    from fastapi import HTTPException
+                    from runtime.daemon.routes.tasks import CompletionBody, submit_completion
+                    sid = 's6-held-consume'
+                    s6sid(f, sid)
+                    f.org.sessions.set_active(f.source.id, f.source.assigned_agent, sid, org_slug='scratch')
+                    page = s5page(f, sid, write=True)
+                    assert len(page['notifications']) == 1 and not s6queue(f)
+                    notice = page['notifications'][0]['notification_id']
+                    a, b = f.batch_ids
+                    assert s4row(f, 'workflow_seq_visits', b.visit_id)['session_id'] is None
+                    assert not observation(f.db, f.source.id)['ordinary_outstanding']
+                    f.ids = b
+                    value = (dict(action='workflow_wait', run_ids=[b.run_id]) if case == 'held_consume_wait'
+                        else dict(action='workflow_control', workflow=s4command(f, 'cancel')))
+                    if not omitted:
+                        value['consume_notifications'] = [notice]
+                    def body(value):
+                        return CompletionBody(session_id=sid, agent=f.source.assigned_agent, status='completed',
+                            confidence=80, output_summary='Private Held consume correction', decision=value)
+                    before = tuple(f.conn.iterdump())
+                    active = f.org.sessions.get_active(f.source.id, f.source.assigned_agent)
+                    try:
+                        asyncio.run(submit_completion(f.source.id, body(value), f.org))
+                    except HTTPException as exc:
+                        assert exc.status_code == 409 and exc.detail['code'] == 'workflow_seq_initiator_consume_unhandled_hold', exc.detail
+                    else:
+                        # The same post-fix assertion fails on main, with a
+                        # finite observable dead-end diagnostic, without sleeps.
+                        state = observation(f.db, f.source.id)
+                        report = f.db.get_latest_task_result(f.source.id, f.source.assigned_agent, sid)
+                        _consume_completion_report(f.org.orchestrator, f.source.id,
+                            completion_report_from_result_row(f.source.id, report, fallback_agent=f.source.assigned_agent), result_row_id=report['id'])
+                        f.source = f.db.get_task(f.source.id)
+                        s5release(f)
+                        f.db._workflow_continuation.rediscover()
+                        print('HELD_CONSUME_MAIN_DEAD_END', dict(A=s4row(f,'workflow_seq_runs',a.run_id)['state'],
+                            B=s4row(f,'workflow_seq_runs',b.run_id)['terminal_outcome'], pending=state['pending'],
+                            ready=ready(f.org.orchestrator,f.db.get_task(f.source.id)), queue=s6queue(f),
+                            consumed=f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0]), flush=True)
+                        raise AssertionError('still-Held notice consumed without controlling its run: expected workflow_seq_initiator_consume_unhandled_hold')
+                    assert tuple(f.conn.iterdump()) == before, 'Held refusal committed native/result/claim/effect/receipt/consumption'
+                    assert f.org.sessions.get_active(f.source.id, f.source.assigned_agent) == active
+                    assert observation(f.db, f.source.id)['pending']
+                    assert f.db.get_latest_task_result(f.source.id, f.source.assigned_agent, sid) is None
+                    if case == 'held_consume_recovery':
+                        f.ids = a
+                        corrected = dict(action='workflow_control', workflow=s4command(f, 'cancel'), consume_notifications=[notice])
+                        asyncio.run(submit_completion(f.source.id, body(corrected), f.org))
+                        assert f.org.sessions.get_active(f.source.id, f.source.assigned_agent) is None
+                        assert s4row(f,'workflow_seq_runs',a.run_id)['terminal_outcome'] == 'cancelled'
+                        assert s4row(f,'workflow_seq_runs',b.run_id)['state'] == 'running'
+                        assert f.conn.execute('SELECT count(*) FROM task_results WHERE session_id=?', (sid,)).fetchone()[0] == 1
+                        assert f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications').fetchone()[0] == notice
+        elif case == 'held_consume_mixed':
+            for variant in ('explicit', 'omitted', 'nonheld_first', 'own_only'):
+                with s6fixture(width=3 if variant=='nonheld_first' else 2) as f:
+                    a, b = f.batch_ids[:2]
+                    extra = []
+                    if variant == 'nonheld_first':
+                        f.ids = f.batch_ids[2]
+                        s4closed(f, f.ids.visit_id, summary=s4bsummary('finish'), terminal='success'); s4baccept(f)
+                        extra = [r[0] for r in f.conn.execute('SELECT notification_id FROM workflow_seq_inbox WHERE run_id=?', (f.ids.run_id,))]
+                        assert len(extra)==1
+                    s5hold(f, 1)
+                    sid = 's6-mixed-consume'; s6sid(f, sid)
+                    page = s5page(f, sid, write=True)
+                    held = {item['run_id']:item['notification_id'] for item in page['notifications'] if item['kind']=='held'}
+                    f.ids = a
+                    value = dict(action='workflow_control', workflow=s4command(f, 'cancel'))
+                    if variant == 'nonheld_first':
+                        value['consume_notifications'] = extra+[held[a.run_id],held[b.run_id]]
+                    elif variant != 'omitted':
+                        value['consume_notifications'] = [held[a.run_id]] + ([] if variant=='own_only' else [held[b.run_id]])
+                    before = tuple(f.conn.iterdump())
+                    if variant == 'own_only':
+                        s6callback(f, sid, value)
+                        assert f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications').fetchone()[0] == held[a.run_id]
+                        s6sid(f, 's6-mixed-next')
+                        assert [x['notification_id'] for x in s5page(f,'s6-mixed-next',write=True)['notifications']] == [held[b.run_id]]
+                    else:
+                        try:
+                            s6callback(f, sid, value)
+                        except ValueError as exc:
+                            assert str(exc) == 'workflow_seq_initiator_consume_unhandled_hold', str(exc)
+                        else:
+                            raise AssertionError('whole mixed list was not refused')
+                        assert tuple(f.conn.iterdump()) == before, 'mixed refusal partially applied/consumed'
+        elif case == 'held_consume_state_moved':
+            for outcome in ('running', 'completed', 'failed', 'cancelled'):
+                with s6fixture(recoveries=1) as f:
+                    sid='s6-moved-earlier';s6sid(f,sid)
+                    old=s5page(f,sid,write=True)['notifications'][0]['notification_id']
+                    # A second fully bound private writer, not a bare SQLite
+                    # connection or an actor from the original start result.
+                    from runtime.orchestrator.orchestrator import Orchestrator
+                    from runtime.infrastructure.task_pause_controls import TaskPauseStore
+                    other_db=Database(Path(f.conn.execute('PRAGMA database_list').fetchone()[2]))
+                    other_db._task_ownership_org='scratch'
+                    other_db._task_pause_store=TaskPauseStore(other_db,'scratch')
+                    other_orchestrator=Orchestrator(db=other_db,settings=f.org.settings,paths=OrgPaths(f.root),
+                        slug='scratch',teams=f.org.teams)
+                    # Bind the actual second Database and authority owner
+                    # without reacquiring OrgState.load's singleton upload
+                    # attachment. No serving daemon/startup is run here.
+                    other_org=OrgState(slug='scratch',root=f.root,db=other_db,teams=f.org.teams,
+                        settings=f.org.settings,orchestrator=other_orchestrator)
+                    try:
+                        coordinator=ProfileCoordinator(daemon_home=f.root.parents[2],orgs={'scratch':other_org})
+                        other_org._profile_coordinator=other_org.workflow_authority._profile_coordinator=coordinator
+                        coordinator.synchronize_all_dependencies()
+                        other_org.workflow_authority.recover_or_publish()
+                        other=SimpleNamespace(**dict(vars(f),org=other_org,db=other_org.db,conn=other_org.db._conn,
+                            coordinator=coordinator,queue=TaskQueue()))
+                        other_org.orchestrator._queue=other.queue
+                        row=s6callback(other,sid,dict(action='workflow_control',workflow=s4command(other,'retry'),consume_notifications=[]))
+                        effect=json.loads(other.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',
+                            (row['id'],)).fetchone()[0])['effects']
+                        other.ids=SimpleNamespace(run_id=f.ids.run_id,carrier_task_id=f.ids.carrier_task_id,visit_id=effect['new_visit_id'])
+                        if outcome=='cancelled':
+                            # A distinct genuine source session controls the
+                            # Running replacement; the next SID consumes nR.
+                            cancel_sid='s6-moved-cancel';s6sid(other,cancel_sid)
+                            s5page(other,cancel_sid,write=True)
+                            s6callback(other,cancel_sid,dict(action='workflow_control',workflow=s4command(other,'cancel'),consume_notifications=[]))
+                        sid='s6-moved-current';s6sid(f,sid)
+                        assert old in [x['notification_id'] for x in s5page(f,sid,write=True)['notifications']]
+                        errors=[]
+                        entered,changed=Event(),Event()
+                        original=f.db.admit_task_completion_callback
+                        def transition():
+                            try:
+                                assert entered.wait(timeout=5)
+                                s4closed(other,other.ids.visit_id,summary=s4bsummary('finish' if outcome=='completed' else 'reject'),terminal='success')
+                                s4baccept(other)
+                            except BaseException as exc:
+                                errors.append(exc)
+                            finally:
+                                changed.set()
+                        def delayed(**kwargs):
+                            entered.set()
+                            assert changed.wait(timeout=5)
+                            assert not errors, errors
+                            return original(**kwargs)
+                        if outcome in ('completed','failed'):
+                            worker=Thread(target=transition);worker.start()
+                            try:
+                                with patch.object(f.db,'admit_task_completion_callback',delayed):
+                                    s6callback(f,sid,dict(action='workflow_wait',run_ids=[],consume_notifications=[old]))
+                            finally:
+                                entered.set();worker.join(timeout=5)
+                            assert not worker.is_alive() and not errors, errors
+                        else:
+                            s6callback(f,sid,dict(action='workflow_wait',run_ids=[],consume_notifications=[old]))
+                        run=s4row(f,'workflow_seq_runs',f.ids.run_id)
+                        assert (run['state'],run['terminal_outcome'])==(('running',None) if outcome=='running' else ('finished',outcome))
+                        assert f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications').fetchone()[0]==old
+                    finally:
+                        other_org.close()
+        elif case == 'held_consume_rehold':
+            with s6fixture(recoveries=1) as f:
+                a = f.batch_ids[0]
+                sid = 's6-rehold-retry'; s6sid(f, sid)
+                old = s5page(f,sid,write=True)['notifications'][0]['notification_id']
+                row = s6callback(f,sid,dict(action='workflow_control',workflow=s4command(f,'retry'),consume_notifications=[]))
+                effect=json.loads(f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',(row['id'],)).fetchone()[0])['effects']
+                f.ids=SimpleNamespace(run_id=a.run_id,carrier_task_id=a.carrier_task_id,visit_id=effect['new_visit_id'])
+                s4closed(f,f.ids.visit_id)
+                run=s4row(f,'workflow_seq_runs',a.run_id)
+                capture=f.org.workflow_authority.capture_admission()
+                with f.org.workflow_authority.admission_writer(capture) as writer:
+                    hold_and_wake_uncommitted(writer,f.db,org_slug='scratch',run_id=a.run_id,visit_id=f.ids.visit_id,
+                        expected_cas=run['cas'],compiled=f.compiled,authority=f.org.workflow_authority,capture=capture)
+                sid='s6-reheld';s6sid(f,sid)
+                page=s5page(f,sid,write=True)
+                assert len(page['notifications'])==2
+                before=tuple(f.conn.iterdump())
+                try:
+                    s6callback(f,sid,dict(action='workflow_wait',run_ids=[a.run_id],consume_notifications=[old]))
+                except ValueError as exc:
+                    assert str(exc)=='workflow_seq_initiator_consume_unhandled_hold'
+                else:
+                    raise AssertionError('old held notice ignored current rehold')
+                assert tuple(f.conn.iterdump())==before
+                s6callback(f,sid,dict(action='workflow_control',workflow=s4command(f,'cancel'),
+                    consume_notifications=[x['notification_id'] for x in page['notifications']]))
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0]==2
+        elif case == 'held_consume_page_bound':
+            for empty in (False, True):
+                with s6fixture(hold=empty) as f:
+                    a,b=f.batch_ids
+                    if not empty:
+                        f.ids=a
+                        s4closed(f,a.visit_id,summary=s4bsummary('finish'),terminal='success');s4baccept(f)
+                    else:
+                        s5hold(f,1)  # [] must also ignore a delivered unrelated Held notice
+                    sid='s6-page-bound';s6sid(f,sid)
+                    page=s5page(f,sid,write=True)
+                    if not empty:
+                        s5hold(f,1)  # late, outside this SID's immutable page
+                    f.ids=a
+                    value=(dict(action='workflow_control',workflow=s4command(f,'cancel'),consume_notifications=[])
+                        if empty else dict(action='workflow_wait',run_ids=[b.run_id]))
+                    s6callback(f,sid,value)
+                    consumed=[r[0] for r in f.conn.execute('SELECT notification_id FROM workflow_seq_consumed_notifications')]
+                    assert consumed==([] if empty else [page['notifications'][0]['notification_id']])
+                    s6sid(f,'s6-page-next')
+                    pending=s5page(f,'s6-page-next',write=True)['notifications']
+                    assert any(x['run_id']==b.run_id and x['kind']=='held' for x in pending)
+        elif case == 'held_consume_controls':
+            for action in ('retry','rebrief','reassign','cancel'):
+                with s6fixture(recoveries=1) as f:
+                    sid='s6-held-'+action;s6sid(f,sid)
+                    page=s5page(f,sid,write=True)
+                    s6callback(f,sid,dict(action='workflow_control',workflow=s4command(f,action),
+                        consume_notifications=[page['notifications'][0]['notification_id']]))
+                    assert f.conn.execute('SELECT count(*) FROM workflow_seq_controls').fetchone()[0]==1
+                    assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0]==1
+                    assert s4row(f,'workflow_seq_runs',f.ids.run_id)['state']==('finished' if action=='cancel' else 'running')
+        elif case == 'control_result_binding':
             with s6fixture() as f:
                 sid = 's6-control'
                 s6sid(f, sid)
@@ -6754,7 +7001,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 finally:
                     other.close()
         elif case in ('chain_preserved', 'fanout_not_joined'):
-            with s6fixture() as f:
+            with s6fixture(hold=False) as f:
+                # A returned wake owns the same ordinary-chain/fanout join
+                # boundary without abandoning a currently Held member.
+                s4closed(f,f.ids.visit_id,summary=s4bsummary('finish'),terminal='success');s4baccept(f)
                 child = s6ordinary(f, parent=f.source.id)
                 f.conn.execute("UPDATE tasks SET created_at='2020-01-01T00:00:00+00:00' WHERE id=?", (child.id,))
                 f.conn.commit()
@@ -6794,6 +7044,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s6queue(f) == [], 'admission released an enclosing task'
                 delivered = [row[0] for row in f.conn.execute('SELECT notification_id FROM workflow_seq_inbox_deliveries WHERE session_id=?',
                     (inv.session_id,))]
+                assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == 0
                 s6callback(f, inv.session_id, dict(action='workflow_wait', run_ids=[f.batch_ids[1].run_id],
                     consume_notifications=delivered))
                 assert f.db.admit_task_completion_callback(task_id=child.id, agent=child.assigned_agent,
@@ -8872,7 +9123,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
 
     START2_PUBLIC_CASES = ('admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief',
         'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout',
-        'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources')
+        'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'held_consume_start')
 
     async def start2_public(case, *, b_first=True, scope_case=None, capacity_width=8):
         import httpx
@@ -9265,7 +9516,26 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         while not f.queue._queue.empty(): f.queue._queue.get_nowait()
                         originals={x.run_id:(s4row(f,'workflow_seq_runs',x.run_id)['start_bytes'],
                             s4row(f,'workflow_seq_runs',x.run_id)['original_limits_bytes']) for x in f.batch_ids}
-                        if case in ('admission','rollback','replay','crash_reopen','native_bounds','related_sources','settings_race'):
+                        if case == 'held_consume_start':
+                            s5hold(f,0)
+                            await sid('public-held-consume')
+                            page=s5page(f,f.source.current_session_id)
+                            notice=page['notifications'][0]['notification_id']
+                            later=deepcopy(value)
+                            later['workflows']=later['workflows'][:1]
+                            later['workflows'][0]['operation_key']='held-consume-later'
+                            before=inventory()
+                            active=f.org.sessions.get_active(f.source.id,'s3_manager')
+                            for command in (dict(later,consume_notifications=[notice]),later):
+                                response,_=await post(command,code=409)
+                                assert response.json()['detail']['code']=='workflow_seq_initiator_consume_unhandled_hold',response.text
+                                assert inventory()==before,'start refusal leaked result/claim/attempt/task/run/batch/membership/event/outbox/receipt/pending/source state'
+                                assert f.org.sessions.get_active(f.source.id,'s3_manager')==active
+                            await post(dict(later,consume_notifications=[]))
+                            assert len(members())==3
+                            assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0]==0
+                            assert observation(f.db,f.source.id)['pending']
+                        elif case in ('admission','rollback','replay','crash_reopen','native_bounds','related_sources','settings_race'):
                             s5hold(f,0)
                             assert s5page(f,'public-first')['notifications']==[],'B22 late event resnapshotted empty delivery'
                             before=inventory()
@@ -9273,6 +9543,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert inventory()==before
                             await sid('public-later')
                             later=deepcopy(value)
+                            later['consume_notifications']=[]  # independent start retains A's Held wake
                             for command in later['workflows']: command['operation_key']+='-later'
                             if case=='replay':
                                 before=inventory();await post(later,code=409);assert inventory()==before
@@ -9312,24 +9583,33 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             if case=='rollback':
                                 await faults(later,'later')
                             if case=='admission':
+                                # Move the existing B completion before these
+                                # receipt faults so an authenticated terminal
+                                # notice reaches the intended fault seam.
+                                finish(f.batch_ids[1])
+                                await sid('public-receipt-fault')
                                 page=s5page(f,f.source.current_session_id)
                                 delivered=[item['notification_id'] for item in page['notifications']]
+                                terminal=[item['notification_id'] for item in page['notifications'] if item['kind']!='held']
+                                assert len(terminal)==1
                                 assert delivered
                                 for ids,code in ((['not-delivered'],409),(delivered*2,422)):
                                     before=inventory();await post(dict(later,consume_notifications=ids),code=code);assert inventory()==before
                                 from runtime.workflows import sequential_initiator as initiator
                                 original_consume=initiator.consume_decision_uncommitted
-                                for ids in ([],delivered[:1]):
+                                for ids in ([],terminal):
+                                    fault_reached=[]
                                     def receipt_fault(*args,**kw):
                                         result=original_consume(*args,**kw)
                                         receipt=json.loads(f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',
                                             (kw['result_id'],)).fetchone()[0])
                                         assert receipt['consume_notifications']==ids
+                                        fault_reached.append(True)
                                         raise ValueError('workflow_deliberate_after_consumption_variant')
                                     before=inventory()
                                     with patch.object(initiator,'consume_decision_uncommitted',receipt_fault):
                                         await post(dict(later,consume_notifications=ids),code=409)
-                                    assert inventory()==before
+                                    assert fault_reached and inventory()==before,'receipt fault not reached or rollback changed inventory'
                             if case=='native_bounds':
                                 for bad in (dict(later,remaining=64),dict(later,workflows=later['workflows']*5)):
                                     before=inventory();await post(bad,code=422);assert inventory()==before
@@ -9429,7 +9709,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                 f.db._workflow_continuation.rediscover(queue=f.queue)
                                 assert not any(x.visit_task_id in s6queue(f) for x in members() if x.run_id not in originals),'B22 later entry released before its original source settlement'
                             if case=='admission':
-                                finish(f.batch_ids[1])
                                 await sid('public-after-finish')
                                 fitting_later=deepcopy(later)
                                 fitting_later['workflows'][0]['operation_key']='after-finish'
@@ -12082,6 +12361,32 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         body = asyncio.run(s7read(f, task_path))
                     assert [row['id'] for row in body['runs']] == [f.ids.run_id]
                     assert body['runs'][0]['tasks'][2]['task_id'] == f.ids.visit_task_id
+                    # THR-336: native presentation classification is independent
+                    # of workflow authority/history and cannot write task state.
+                    before_native = s4snap(f)
+                    from runtime.workflows import sequential_views as presentation_views
+                    with patch.object(presentation_views, 'read_projection_v2',
+                            side_effect=AssertionError('native classification called run projection')):
+                        native = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id)).json()
+                        step = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.ids.visit_task_id)).json()
+                        carrier = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.ids.carrier_task_id)).json()
+                    assert native['workflow_presentation']['carrier_task_ids'] == [f.ids.carrier_task_id], 'carrier classification lost'
+                    assert native['workflow_presentation']['step_task_ids'] == [f.ids.visit_task_id], 'step classification lost'
+                    assert step['workflow_presentation']['parent_task_id'] == f.source.id, 'step display parent is not initiator'
+                    assert step['workflow_presentation']['is_step'] is True
+                    assert step['task']['parent_task_id'] == f.ids.carrier_task_id, 'native parent changed'
+                    assert carrier['workflow_presentation']['is_carrier'] is True
+                    assert carrier['task']['status'] == 'pending', 'native carrier status changed'
+                    recall = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id + '/recall?tree=true')).json()
+                    assert f.ids.carrier_task_id in [child['task_id'] for child in recall['children']], 'recall carrier changed'
+                    assert s4snap(f) == before_native, 'presentation GET changed persisted state'
+                    with patch('runtime.daemon.task_workflow_presentation.selected_owner', side_effect=ValueError('synthetic classification refusal')):
+                        refused_native = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id)).json()
+                    assert refused_native['workflow_presentation'] is None, 'unknown ownership exposed as ordinary'
+                    assert s4snap(f) == before_native, 'refused classification wrote state'
+                    denied = asyncio.run(setup_request(f, 'GET', '/tasks/' + f.source.id, headers={}, expected=401))
+                    assert denied.status_code == 401, 'task read authorization changed'
+                    print('PASS THR336 task presentation native source/carrier/step/recall/no-write/auth', flush=True)
                     old = s7legacy(f)
                     for ids in (f.ids, old):
                         selected = scoped(f, run_ids=frozenset((ids.run_id,)))
@@ -15760,7 +16065,7 @@ if sys.argv[1:] in ([], ['--org-access-fence'], ['--org-access-openers'], ['--or
                 finally:
                     # Only this synthetic guardian and its own new process group.
                     if unknown.process.poll() is None:
-                        os.killpg(unknown.process.pid, signal.SIGKILL)
+                        os.killpg(unknown.process.pid, signal.SIGTERM)
                     unknown.process.wait(timeout=5)
                     unknown.process.stdout.close()
                     OrgFenceGuardian._held.remove(unknown)

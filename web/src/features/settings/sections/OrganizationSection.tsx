@@ -61,6 +61,10 @@ import { useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
 import { features } from '@/config/features';
 import { isOrgSecretContentRefused, ORG_SECRET_CONTENT_REFUSED_KEY } from '@/lib/orgSecretRefusal';
+import { ApiError } from '@/lib/api';
+import { SharedArtifactsCleanupStatus } from './SharedArtifactsCleanupStatus';
+import { useQueryClient } from '@tanstack/react-query';
+import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
 
 interface FieldState {
   timeout: string;
@@ -72,6 +76,8 @@ interface FieldState {
   dreamInclude: string;
   dreamExclude: string;
   threadsTimeout: string;
+  /** Shared Artifacts automatic cleanup (THR-417); sent only when changed. */
+  sharedCleanup: boolean;
 }
 
 type SaveState =
@@ -94,6 +100,7 @@ function buildFieldState(org: OrgSettings): FieldState {
       org.threads.invocation_timeout_seconds === null
         ? ''
         : String(org.threads.invocation_timeout_seconds),
+    sharedCleanup: org.shared_artifacts.automatic_cleanup,
   };
 }
 
@@ -124,6 +131,7 @@ function patchApplied(patch: OrgSettingsPatch, org: OrgSettings): boolean {
     if (threads.enabled !== undefined && threads.enabled !== org.threads.enabled) return false;
     if (threads.invocation_timeout_seconds !== undefined && threads.invocation_timeout_seconds !== org.threads.invocation_timeout_seconds) return false;
   }
+  if (patch.shared_artifacts && patch.shared_artifacts.automatic_cleanup !== org.shared_artifacts.automatic_cleanup) return false;
   return true;
 }
 
@@ -151,6 +159,7 @@ export function OrganizationSection({ org }: Props): JSX.Element {
   const [saveState, setSaveState] = useState<SaveState>({ phase: 'idle' });
   const { t, render } = useTranslation();
   const mutation = useUpdateOrgSettings();
+  const queryClient = useQueryClient();
   const readOnlyHost = useRemoteReadOnly(REMOTE_OPS.orgSettings, REMOTE_OPS.teamsSettings);
   const agentsQuery = useAgentsList();
   const agentsList = useMemo(
@@ -227,8 +236,12 @@ export function OrganizationSection({ org }: Props): JSX.Element {
     [agentsList],
   );
 
+  const addresses = useMemo(
+    () => new Set([...rosterNames, ...identityOptions.flatMap((option) => option.addressable_name ? [option.addressable_name] : [])]),
+    [rosterNames, identityOptions],
+  );
+
   const dirty = useMemo(() => {
-    const addresses = new Set([...rosterNames, ...identityOptions.flatMap((option) => option.addressable_name ? [option.addressable_name] : [])]);
     const filteredInclude = rosterTokens(fields.dreamInclude, addresses);
     const filteredExclude = rosterTokens(fields.dreamExclude, addresses);
     const savedInclude = rosterTokens(lastSaved.dreamInclude, addresses);
@@ -242,9 +255,10 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       fields.dreamMode !== lastSaved.dreamMode ||
       filteredInclude !== savedInclude ||
       filteredExclude !== savedExclude ||
-      fields.threadsTimeout !== lastSaved.threadsTimeout
+      fields.threadsTimeout !== lastSaved.threadsTimeout ||
+      fields.sharedCleanup !== lastSaved.sharedCleanup
     );
-  }, [fields, lastSaved, rosterNames, identityOptions]);
+  }, [fields, lastSaved, addresses]);
 
   const owner = useConfigOwner({
     page: 'settings.organization',
@@ -259,6 +273,9 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       const sent = submittedRef.current;
       if (!sent) return 'unknown';
       const snapshot = await readOrgSettings();
+      // A resolved unknown cleanup-setting write refreshes the org's thread
+      // attachment lifecycle reads, whichever way it settled.
+      if (sent.shared_artifacts && orgSlug) void queryClient.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(orgSlug) });
       // The complete submitted payload, resolved dreaming IDs included.
       return patchApplied(sent, snapshot.org) ? 'saved' : 'not_saved';
     },
@@ -287,11 +304,25 @@ export function OrganizationSection({ org }: Props): JSX.Element {
   }, [lastSaved]);
 
   const buildPatch = useCallback((): OrgSettingsPatch => {
+    // Only the sections the user changed are sent (THR-417 F1): an unchanged
+    // section is never re-sent, so a toggle-only cleanup save is exactly
+    // {shared_artifacts:{automatic_cleanup}} and still saves while the org
+    // YAML is unreadable (configuration_unavailable). Combined edits send
+    // every changed section in the one PUT.
     const patch: OrgSettingsPatch = {};
-    const parsedTimeout = fields.timeout.trim() ? Number(fields.timeout) : null;
-    patch.session_timeout_seconds = parsedTimeout;
+    if (fields.timeout !== lastSaved.timeout) {
+      patch.session_timeout_seconds = fields.timeout.trim() ? Number(fields.timeout) : null;
+    }
 
-    patch.dreaming = {
+    const dreamingChanged =
+      fields.dreamEnabled !== lastSaved.dreamEnabled ||
+      fields.dreamTime !== lastSaved.dreamTime ||
+      fields.dreamTz !== lastSaved.dreamTz ||
+      fields.dreamCatchUp !== lastSaved.dreamCatchUp ||
+      fields.dreamMode !== lastSaved.dreamMode ||
+      rosterTokens(fields.dreamInclude, addresses) !== rosterTokens(lastSaved.dreamInclude, addresses) ||
+      rosterTokens(fields.dreamExclude, addresses) !== rosterTokens(lastSaved.dreamExclude, addresses);
+    if (dreamingChanged) patch.dreaming = {
       enabled: fields.dreamEnabled,
       schedule: { time: fields.dreamTime, timezone: fields.dreamTz },
       catch_up_on_startup: fields.dreamCatchUp,
@@ -306,14 +337,19 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       },
     };
 
-    const parsedThreadTimeout = fields.threadsTimeout.trim() ? Number(fields.threadsTimeout) : null;
-    patch.threads = {
-      invocation_timeout_seconds: parsedThreadTimeout,
-    };
+    if (fields.threadsTimeout !== lastSaved.threadsTimeout) {
+      patch.threads = {
+        invocation_timeout_seconds: fields.threadsTimeout.trim() ? Number(fields.threadsTimeout) : null,
+      };
+    }
     // reviewer_agents is never sent: the Organization page has no reviewer
     // control (THR-336), so a save never sends, clears or prunes it.
+    // Shared Artifacts cleanup is sent only when the toggle changed.
+    if (fields.sharedCleanup !== lastSaved.sharedCleanup) {
+      patch.shared_artifacts = { automatic_cleanup: fields.sharedCleanup };
+    }
     return patch;
-  }, [fields, rosterNames]);
+  }, [fields, lastSaved, rosterNames, addresses]);
 
   const handleSave = useCallback(async () => {
     if (savingLatch.current || !orgSlug || readOnlyHost !== null) return;
@@ -330,9 +366,12 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       const patch = buildPatch();
       // Picker selections are IDs. Typed current names resolve before the existing ID-valued patch.
       const resolve = async (raw: string) => raw ? (await identityPreflight.mutateAsync({ slug: orgSlug, context: 'lookup', recipients: raw.split(',').map((s) => s.trim()).filter(Boolean), canonicalAgentIds: agentsList.map((a) => a.name) })).recipients.filter((id) => agentsList.some((a) => a.name === id)) : [];
-      const include = await resolve(fields.dreamInclude);
-      const exclude = await resolve(fields.dreamExclude);
-      if (patch.dreaming?.agents) { patch.dreaming.agents.include = include; patch.dreaming.agents.exclude = exclude; }
+      // Typed names resolve only when the dreaming section is being sent.
+      if (patch.dreaming?.agents) {
+        const include = await resolve(fields.dreamInclude);
+        const exclude = await resolve(fields.dreamExclude);
+        patch.dreaming.agents.include = include; patch.dreaming.agents.exclude = exclude;
+      }
       if (orgGeneration.current !== generation) return;
       const ticket = owner.begin(builtRevision);
       if (ticket === null) { setSaveState({ phase: 'idle' }); return; }
@@ -348,7 +387,10 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       setSaveState(result.current ? { phase: 'saved' } : { phase: 'idle' });
     } catch (err: unknown) {
       if (orgGeneration.current !== generation) return;
-      const msg = err instanceof Error ? err.message : String(err);
+      // A 422 refusal (e.g. cleanup ON while configuration is unavailable)
+      // shows the server's message verbatim.
+      const msg = err instanceof ApiError && err.status === 422 ? extractServerErrors(err).join('; ')
+        : err instanceof Error ? err.message : String(err);
       const naming = namingAddressError(err);
       if (naming) { setIdentityError(naming); setSaveState({ phase: 'idle' }); }
       // Org-secret refusal: render the fixed catalog copy, never the error text.
@@ -475,6 +517,19 @@ export function OrganizationSection({ org }: Props): JSX.Element {
             className="bg-surface-sunken border-border-default text-text-primary w-28 rounded-lg border px-2 py-0.5 text-sm"
           />
         </EditableRow>
+      </div>
+
+      {/* Storage: Shared Artifacts automatic cleanup (THR-417 seq13–17). */}
+      <h4 className="mb-2 text-sm font-medium">{t('settings.organization.storage.heading')}</h4>
+      <div className="border-border-default divide-border-default mb-4 divide-y rounded-md border" data-testid="storage-controls">
+        <EditableRow label={t('settings.organization.storage.cleanup')} labelId="shared-artifacts-cleanup-label" badge={t('settings.organization.badge.live')}>
+          <BooleanToggle
+            aria-labelledby="shared-artifacts-cleanup-label"
+            value={fields.sharedCleanup}
+            onChange={(v) => update('sharedCleanup', v)}
+          />
+        </EditableRow>
+        <SharedArtifactsCleanupStatus value={org.shared_artifacts} unsaved={fields.sharedCleanup !== org.shared_artifacts.automatic_cleanup} />
       </div>
 
       {/* ── Operating controls ── */}

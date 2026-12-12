@@ -8,6 +8,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/rea
 import { useMemo } from 'react';
 import { artifacts as artifactsApi } from '@/lib/api';
 import type { ArtifactLifecycle } from '@/lib/api/types';
+import { sharedArtifactLifecycleRoot } from '@/lib/sharedArtifactLifecycleKeys';
 
 const STALE_MS = 60_000;
 /**
@@ -17,7 +18,7 @@ const STALE_MS = 60_000;
 const PER_NAME_LIMIT = 8;
 
 /** Prefix of every lifecycle read for an org (per-name and whole-list). */
-export const sharedArtifactLifecycleRoot = (slug: string) => ['sharedArtifactLifecycle', slug] as const;
+export { sharedArtifactLifecycleRoot };
 const lifecycleKey = (slug: string, name: string) => ['sharedArtifactLifecycle', slug, name] as const;
 const listKey = (slug: string) => ['sharedArtifactLifecycle', slug, '*list*'] as const;
 

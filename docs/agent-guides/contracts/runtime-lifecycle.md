@@ -2168,6 +2168,17 @@ OrgState acquires SH before naming preflight and Database construction, binds th
 
 The host supervisor uses `OrgFenceGuardian` in `runtime/daemon/sessions.py` before native preparation. The guardian inherits the same description and retains it on EOF/parent loss. Only positive original native receipt/cleanup, or positively unlaunched/abandoned preparation, permits its close instruction. Missing receipts, uncertain prepare/spawn/cleanup and old/unknown original owners retain HOLD; PID disappearance supplies no clearance. This adds no platform transport field, native settlement, restart adoption or live operating authority.
 
+Disposable tests explicitly install `scripts/org_fence_test_support.py` through
+the root pytest session fixture, the shared standalone org fixture, or the
+schema-load entry point. A test-only session leader runs the unchanged guardian
+shell with its original locked descriptors and channels. EOF still holds while
+the test parent lives; parent exit (including SIGKILL) or scoped teardown stops
+that invocation's recorded group, including sleep descendants. Linux adopts and
+reaps those descendants. This destroys synthetic test custody only, after its
+assertions; it is never native closure proof. Production daemon and Product E2E
+do not install the launcher and retain the rule above. The test wrapper itself
+must survive to observe parent loss; simultaneous whole-group SIGKILL and host
+loss are outside its reaping guarantee.
 
 ## S6b native cancellation of @2 wait sets
 

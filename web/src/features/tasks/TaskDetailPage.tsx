@@ -16,11 +16,12 @@ import { IdentityName } from '@/shared/identities/IdentityName';
  * Title in serif font-display.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, Navigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/design-system/primitives/Button';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
 import { IdBadge } from '@/design-system/patterns/IdBadge';
+import { WorkflowTaskStatusBadge } from '@/shared/workflows/WorkflowRunSteps';
 import { StatusBadge } from '@/design-system/patterns/StatusBadge';
 import type { Tone } from '@/design-system/patterns/semanticTone';
 import { CurrentAgentChip as AgentChip } from '@/shared/identities/CurrentAgentChip';
@@ -31,13 +32,17 @@ import { useTranslation } from '@/hooks/i18n';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 // eslint-disable-next-line no-restricted-imports -- no @/hooks accessor exposes getTask (useTask deliberately drops active_chain); routed direct per THR-011 founder ruling (option 3), pending a future hook
 import { getTask } from '@/lib/api/tasks';
-import { SequentialTaskBanner } from '@/shared/workflows/SequentialTaskBanner';
+import { isProjectionUnavailable } from '@/shared/workflows/SequentialTaskBanner';
+import { useTaskRunGroups } from '@/hooks/workflows';
+import { presentTaskTree } from '@/lib/taskRunPresentation';
+import { TaskWorkflowRuns, WorkflowStepContext, RunHeldBadge, WorkflowUnavailable, WorkflowSkeleton } from '@/shared/workflows/TaskWorkflowRuns';
 import type {
   ActiveChainResponse,
   EscalationReason,
   JobRecord,
   TaskRecallNode,
   TaskRecord,
+  TaskWorkflowPresentation,
   WorkStatusResponse,
 } from '@/lib/api/types';
 import { TaskRecallTree } from './TaskRecallTree';
@@ -179,7 +184,7 @@ function SubtaskRow({ node, depth = 0 }: SubtaskRowProps): JSX.Element {
         </div>
         <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 pl-4 break-all sm:w-auto sm:shrink-0 sm:pl-0 [&>a]:min-w-0 [&>a]:max-w-full">
           <IdBadge kind="task" id={node.task_id} to={routes.detail(node.task_id)} />
-          <StatusBadge status={node.status} />
+          <WorkflowTaskStatusBadge status={node.status} />
         </div>
       </div>
       {node.children.map((c) => (
@@ -311,9 +316,10 @@ function BriefSection({ brief }: { brief: string }): JSX.Element {
 type ChainNodeState = 'done' | 'current' | 'pending';
 
 /** Locale-neutral lineage role: the React key and the catalog lookup. */
-type ChainRole = 'parent' | 'revisitOf' | 'thisTask' | 'revisedBy';
+type ChainRole = 'initiator' | 'parent' | 'revisitOf' | 'thisTask' | 'revisedBy';
 
 const CHAIN_ROLE_KEY: Record<ChainRole, MessageKey> = {
+  initiator: 'taskRuns.initiator',
   parent: 'tasks.detail.lineage.parent',
   revisitOf: 'tasks.detail.lineage.revisitOf',
   thisTask: 'tasks.detail.lineage.thisTask',
@@ -368,13 +374,13 @@ function ChainNodeItem({
         <p className="text-text-muted text-xs font-medium tracking-wider uppercase">
           {t(CHAIN_ROLE_KEY[node.role])}
         </p>
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2 break-all">
           {node.state === 'current' ? (
             <IdBadge kind="task" id={node.id} />
           ) : (
             <IdBadge kind="task" id={node.id} to={detailHref} />
           )}
-          {current && <StatusBadge status={current.status} />}
+          {current && <WorkflowTaskStatusBadge status={current.status} />}
         </div>
         {current?.title && (
           <p className="text-text-secondary mt-1 truncate text-sm">
@@ -388,11 +394,13 @@ function ChainNodeItem({
 
 function RevisitDependencyChain({
   task,
+  initiator = false,
   revisitChain,
   directRevisits,
   routes,
 }: {
   task: TaskRecord;
+  initiator?: boolean;
   revisitChain: string[];
   directRevisits: string[];
   routes: ReturnType<typeof useTasksRoutes>;
@@ -407,7 +415,7 @@ function RevisitDependencyChain({
   if (!hasLineage) return null;
 
   const nodes: ChainCardNode[] = [];
-  if (parentId) nodes.push({ id: parentId, role: 'parent', state: 'done' });
+  if (parentId) nodes.push({ id: parentId, role: initiator ? 'initiator' : 'parent', state: 'done' });
   for (const id of predecessors) {
     nodes.push({ id, role: 'revisitOf', state: 'done' });
   }
@@ -444,6 +452,7 @@ function RevisitDependencyChain({
  * ================================================================ */
 
 interface ChainWithBlock {
+  presentation: TaskWorkflowPresentation | null;
   chain: ActiveChainResponse | null;
   blockedOnJobs: BlockedJobEntry[] | null;
   /** THR-037 §G: derived escalated flavor from the latest escalation audit. */
@@ -525,6 +534,7 @@ function useChainWithBlock(slug: string | undefined, taskId: string | undefined)
         ? dr.filter((v): v is string => typeof v === 'string')
         : [];
       return {
+        presentation: r.workflow_presentation ?? null,
         chain: r.active_chain ?? null,
         blockedOnJobs,
         escalationFlavor: classifyEscalationFlavor(
@@ -771,9 +781,8 @@ export function TaskStatusCard({
         <dl className="space-y-3 text-sm">
           <RailRow label={t('tasks.rail.status')}>
             <span className="inline-flex max-w-full flex-wrap">
-              <StatusBadge
+              <WorkflowTaskStatusBadge
                 status={task.status}
-                blockKind={task.block_kind} waitingLabels={{blocked_on_job: t('tasks.waiting.jobs')}}
                 waitingQualifier={detailWaitingQualifier(task, blockedOnJobs, t)}
               />
             </span>
@@ -867,6 +876,14 @@ export function TaskDetailPage(): JSX.Element {
   const recall = useTaskRecall(taskId);
   const jobsQuery = useJobsList({ task_id: taskId, status: 'all', limit: 100 });
   const chainQuery = useChainWithBlock(slug, taskId);
+  const workflowQuery = useTaskRunGroups(taskId);
+  const presentation = !chainQuery.isError ? chainQuery.data?.presentation : null;
+  const workflowData = !workflowQuery.isError && workflowQuery.data && !isProjectionUnavailable(workflowQuery.data) ? workflowQuery.data : null;
+  const entries = workflowData?.runs ?? [];
+  const sourceRuns = entries.filter(e => (e.abi === '@1' ? e.run : e).tasks.some(link => link.relationship === 'source' && link.task_id === taskId));
+  const stepRun = entries.find(e => (e.abi === '@1' ? e.run : e).tasks.some(link => link.relationship === 'visit' && link.task_id === taskId));
+  const stepRunId = stepRun ? stepRun.abi === '@1' ? stepRun.run.id : stepRun.id : null;
+  const heldRuns = sourceRuns.filter(e => (e.abi === '@1' ? e.run : e).state === 'held').length;
   const [dialog, setDialog] = useState<
     null | 'cancel' | 'revisit' | 'resolve-continue'
   >(null);
@@ -904,7 +921,8 @@ export function TaskDetailPage(): JSX.Element {
   const escalationSecondary = isAuthorityV2Refusal
     ? projectedEscalation.secondary
     : null;
-  const validRecall = !recall.isError ? selectedRecall(recall.data, taskId) : null;
+  const rawRecall = !recall.isError ? selectedRecall(recall.data, taskId) : null;
+  const validRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, workflowQuery.isError || isProjectionUnavailable(workflowQuery.data)) : null;
   const recallNode = validRecall && isAuthorityV2Refusal
     ? {
         ...validRecall,
@@ -999,6 +1017,13 @@ export function TaskDetailPage(): JSX.Element {
     </>
   );
 
+  // The independent native classification must arrive before any task row or
+  // parent is rendered. A late workflow response cannot flash a carrier.
+  if (!presentation) return <ContentWrap>{chainQuery.isError || chainQuery.data
+    ? <WorkflowUnavailable retry={() => chainQuery.refetch()} /> : <WorkflowSkeleton />}</ContentWrap>;
+  if (presentation.is_carrier) return <Navigate replace to={presentation.parent_task_id ? routes.detail(presentation.parent_task_id) : routes.inbox()} />;
+  const shownTask = task.data ? { ...task.data, parent_task_id: presentation.parent_task_id } : null;
+
   return (
     <>
       <ContentWrap>
@@ -1017,17 +1042,18 @@ export function TaskDetailPage(): JSX.Element {
             <div className="min-w-0 flex-1">
           {/* Header — identity card */}
           <header className="border-border-default border-b pb-4">
+            {presentation.is_step && stepRunId && <WorkflowStepContext runId={stepRunId} taskId={taskId} base={`/orgs/${slug}`} />}
             <h1 className="flex flex-wrap items-center gap-2">
-              <span className="font-display text-h1 text-text-primary font-medium">
+              <span className="font-display text-h1 text-text-primary min-w-0 max-w-full font-medium break-all">
                 {taskId}
               </span>
               {task.data && (
-                <StatusBadge
+                <WorkflowTaskStatusBadge
                   status={task.data.status}
-                  blockKind={task.data.block_kind} waitingLabels={{blocked_on_job: t('tasks.waiting.jobs')}}
                   waitingQualifier={detailWaitingQualifier(task.data, chainQuery.data?.blockedOnJobs ?? null, t)}
                 />
               )}
+              <RunHeldBadge count={heldRuns} />
               {escalationFlavor && (
                 <span className="text-text-muted text-xs font-medium">
                   ·{' '}
@@ -1040,15 +1066,15 @@ export function TaskDetailPage(): JSX.Element {
             {task.data && (
               <div className="text-text-muted mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
                 <span>{task.data.team}</span>
-                {task.data.parent_task_id && (
+                {!presentation.is_step && presentation.parent_task_id && (
                   <span>
                     {render('tasks.detail.parent', {
                       id: (
                         <Link
-                          to={routes.detail(task.data.parent_task_id)}
+                          to={routes.detail(presentation.parent_task_id!)}
                           className="text-id-task hover:underline"
                         >
-                          {task.data.parent_task_id}
+                          {presentation.parent_task_id}
                         </Link>
                       ),
                     })}
@@ -1084,7 +1110,7 @@ export function TaskDetailPage(): JSX.Element {
                 )}
               </div>
             )}
-            {slug && taskId && <SequentialTaskBanner slug={slug} taskId={taskId} />}
+            {presentation.is_step && !stepRunId && !workflowData && (workflowQuery.isError || isProjectionUnavailable(workflowQuery.data) ? <WorkflowUnavailable retry={() => workflowQuery.refetch()} /> : <WorkflowSkeleton />)}
             {failureNote && (
               <div
                 role="alert"
@@ -1134,17 +1160,22 @@ export function TaskDetailPage(): JSX.Element {
           <section className="py-4">
             {task.data?.brief && <BriefSection brief={brief} />}
 
-            {task.data && (
+            {shownTask && (
               <RevisitDependencyChain
-                task={task.data}
+                task={shownTask}
+                initiator={presentation.is_step}
                 revisitChain={chainQuery.data?.revisitChain ?? []}
                 directRevisits={chainQuery.data?.directRevisits ?? []}
                 routes={routes}
               />
             )}
 
-            {validRecall ? <ExecutionSubtasks recall={validRecall} />
+            {validRecall ? (validRecall.children.length > 0 || sourceRuns.length === 0 && workflowData ? <ExecutionSubtasks recall={validRecall} /> : null)
               : <RecallFallback recall={recall} loadingKey="tasks.detail.subtasks.loading" className="mt-6" />}
+
+            {workflowData ? <TaskWorkflowRuns entries={sourceRuns} base={`/orgs/${slug}`} paused={!!task.data?.pause?.effective_hold} fallbackSteps={rawRecall && presentation ? presentTaskTree(rawRecall, presentation, true).children : []} />
+              : workflowQuery.isError || isProjectionUnavailable(workflowQuery.data)
+                ? <WorkflowUnavailable retry={() => workflowQuery.refetch()} /> : <WorkflowSkeleton />}
 
             <section className="mt-6">
               <h3 className="text-text-secondary mb-2 text-xs font-semibold tracking-wider uppercase">
@@ -1161,7 +1192,7 @@ export function TaskDetailPage(): JSX.Element {
               <h3 className="text-text-secondary mb-2 text-xs font-semibold tracking-wider uppercase">
                 {t('tasks.detail.activity.heading')}
               </h3>
-              <TaskEventsLog key={taskId} taskId={taskId} />
+              <TaskEventsLog key={taskId} taskId={taskId} hiddenTaskIds={presentation.carrier_task_ids} />
             </section>
 
             {jobsQuery.data && jobsQuery.data.jobs.length > 0 && (

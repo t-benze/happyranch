@@ -129,6 +129,7 @@ public struct SurfaceAllowList: Sendable {
             ("GET", "/workflows/sequential/final-manager"),
             ("GET", "/workflows/sequential/start-context"),
             ("GET", "/workflows/sequential/start-context/v2"),
+            ("GET", "/workflows/sequential/source-runs"),
             // Human-only operator close/receipt; neither has a browser consumer.
             ("POST", "/workflows/sequential/cancel-close-never-launched"),
             ("GET", "/workflows/sequential/runs/*/cancel-close-never-launched"),
@@ -188,6 +189,8 @@ public struct SurfaceAllowList: Sendable {
             ("POST", "/runtime/adapters/", "/bind-profile"),
         ]
         let memoryEndsWithDenies: [(String, String, String)] = [
+            // CLI-only timing evidence for the owning live task session.
+            ("GET", "/tasks/", "/session-deadline"),
             // Memory writes where suffix must be path-end to avoid
             // over-matching the browser-facing POST .../memory/entries/search.
             ("POST", "/agents/", "/memory"),
@@ -306,6 +309,16 @@ public struct SurfaceAllowList: Sendable {
                 return false
             }
             let parts = candidate.split(separator: "/", omittingEmptySubsequences: false)
+            if method == "GET", candidate == "/workflows/sequential/source-runs",
+               deniedMethods.contains("GET \(candidate)") {
+                return false
+            }
+            if method == "GET", deniedSegmentEndsWithSuffixes.contains(where: {
+                $0.method == "GET" && $0.segment == "/tasks/" && $0.suffix == "/session-deadline"
+            }), parts.count == 4, parts[0].isEmpty, parts[1] == "tasks",
+               !parts[2].isEmpty, parts[3] == "session-deadline" {
+                return false
+            }
             if method == "POST", deniedMethods.contains("POST /guests/setup/*"),
                parts.count == 4, parts[0].isEmpty, parts[1] == "guests",
                parts[2] == "setup", !parts[3].isEmpty {
@@ -373,7 +386,8 @@ public struct SurfaceAllowList: Sendable {
         for checkPath in pathsToCheck {
             // 1. Method+path exact deny
             let key = "\(method) \(checkPath)"
-            if deniedMethods.contains(key) {
+            // This CLI-only GET was evaluated against normalized route paths above.
+            if key != "GET /workflows/sequential/source-runs", deniedMethods.contains(key) {
                 return false
             }
 
@@ -391,6 +405,10 @@ public struct SurfaceAllowList: Sendable {
             // (hasSuffix, not contains — prevents over-matching sub-paths).
             for pattern in deniedSegmentEndsWithSuffixes {
                 guard method == pattern.method else { continue }
+                // The deadline rule is owned by the normalized route check above;
+                // never interpret a query value as its route suffix here.
+                if pattern.method == "GET", pattern.segment == "/tasks/",
+                   pattern.suffix == "/session-deadline" { continue }
                 let segmentMatch = checkPath.contains(pattern.segment)
                 let endsWithSuffix = pattern.suffix.isEmpty || checkPath.hasSuffix(pattern.suffix)
                 if segmentMatch && endsWithSuffix {

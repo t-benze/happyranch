@@ -237,6 +237,10 @@ struct SurfaceAllowListDriftGuardTests {
     func allExcludedRoutesDenied() throws {
         let (_, excluded) = try Self.loadClassification()
         let policy = SurfaceAllowList.default
+        let queryParameters = [
+            "GET /api/v1/orgs/{slug}/tasks/{task_id}/session-deadline": "?agent=dev_agent&session_id=sess-1",
+            "GET /api/v1/orgs/{slug}/workflows/sequential/source-runs": "?session_id=sess-1&cursor=next-page",
+        ]
 
         for route in excluded.sorted() {
             let parts = route.split(separator: " ", maxSplits: 1)
@@ -251,6 +255,17 @@ struct SurfaceAllowListDriftGuardTests {
 
             let allowed = policy.isAllowed(method: method, path: normalizedPath, rawPath: concretePath)
             #expect(!allowed, "\(route) (concrete: \(concretePath)) should be DENIED but was ALLOWED")
+            if let query = queryParameters[route] {
+                for form in [concretePath, normalizedPath] {
+                    for suffix in [query, "/" + query] {
+                        let raw = form + suffix
+                        // HomeConnector retains the query in both policy inputs.
+                        let path = DaemonPathNormalizer.stripApiPrefix(raw)
+                        #expect(!policy.isAllowed(method: method, path: path, rawPath: raw),
+                                "\(method) \(raw) should be DENIED")
+                    }
+                }
+            }
         }
     }
 
@@ -276,6 +291,20 @@ struct SurfaceAllowListDriftGuardTests {
 
             let allowed = policy.isAllowed(method: method, path: normalizedPath, rawPath: concretePath)
             #expect(allowed, "\(route) (concrete: \(concretePath), normalized: \(normalizedPath)) should be ALLOWED but was DENIED")
+            if method == "GET", ["/tasks", "/workflows/sequential/runs"].contains(normalizedPath) {
+                for form in [concretePath, normalizedPath] {
+                    for query in [
+                        "?next=/tasks/TASK-123/session-deadline&source=/workflows/sequential/source-runs",
+                        "?source=/workflows/sequential/source-runs&next=/tasks/TASK-123/session-deadline",
+                        "?before=/tasks/TASK-123/session-deadline",
+                        "?before=/workflows/sequential/source-runs",
+                    ] {
+                        let raw = form + query
+                        #expect(policy.isAllowed(method: method, path: DaemonPathNormalizer.stripApiPrefix(raw), rawPath: raw),
+                                "\(method) \(raw) should remain ALLOWED")
+                    }
+                }
+            }
         }
     }
 

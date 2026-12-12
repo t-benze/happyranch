@@ -790,7 +790,7 @@ for original-dialog versus detached settlement and recovery details.
 | --- | --- |
 | U01 | No selection; show no idle file-count or size-limit helper and leave no empty queue gap (THR-413 seq76/seq81). Keep capability/capacity warnings where relevant; U08/U09 still explain limits when hit. |
 | U02 | Client queued; no body being read; Cancel removes only this row or cancels its existing reservation. |
-| U03 | Reliable byte progress across **both** passes, denominator 2×original length. Label pass and network bytes clearly; no fake “file sent” at first-pass 100%. Raw XHR upload progress where supported; otherwise server-confirmed chunk counters. |
+| U03 | Reliable byte progress across **both** passes on one continuous bar, denominator 2×original length. Label the step clearly (“Preparing file · Step 1 of 2”, then “Saving file · Step 2 of 2”, THR-413 v2) and show the original file size; no fake “file sent” at first-pass 100%. Raw XHR upload progress where supported; otherwise server-confirmed chunk counters. |
 | U04 | Unknown length/unmeasurable transport; indeterminate Uploading, no invented percentage. |
 | U05 | Whole-file end-check / fsync / finalize; indeterminate Checking file. Transferred 100% still cannot send until ready Status. |
 | U06 | Server Ready, original destination only; Remove cancels unsent staging, no auto-send. |
@@ -798,8 +798,8 @@ for original-dialog versus detached settlement and recovery details.
 | U08 | >1,000,000,000 local preflight or authoritative 413; clear exact maximum, no truncation. |
 | U09 | Sixth selected/ref-count >5; preserve existing five. Count all private/shared refs together. |
 | U10 | Confirmed org quota refusal, distinguish warning from refusal; no automatic policy change. |
-| U11 | Free-disk floor/inode/ENOSPC; retry only after failed terminal status/capacity recovery. |
-| U12t | Store/scanner temporarily unavailable; no Ready; explicit status then safe Retry. |
+| U11 | Free-disk floor/inode/ENOSPC; a confirmed disk refusal (`disk_full`, or `disk_capacity_unavailable`, which also carries disk-floor/inode denials) offers Remove only (THR-413 v2), like U10; the user may choose the file again after capacity recovers. |
+| U12t | Store/scanner temporarily unavailable (`store_unavailable`, `operation_held`, `usage_unavailable`); no Ready; neutral “Try again later” copy with Retry and the selection kept, no duration promise (THR-413 v2); Retry confirms the original by Status before a new operation. |
 | U12r | Secret/content refusal; fixed localized copy, retain draft, remove/reselect corrected file; no automatic replay or secret detail. |
 | U13 | Cancelling request, disable duplicate Cancel/Send; wait for operation outcome rather than assuming abort means deletion. |
 | U14 | Confirmed cancelled/no owned staging; Retry new UUID at byte zero. |
@@ -988,3 +988,47 @@ combined T01–T28 product acceptance remains NOT VERIFIED. Remaining evidence i
 product daemon RSS, worst-case matcher CPU, combined crash/ENOSPC/schema rollback,
 installed/native/remote delivery, Mac/Safari, non-WAV codecs, screen readers, deployment and
 backup. None of T01–T28 is certified by this docs update.
+
+## Web UI v2.0 (THR-413 seq106, 2026-12-11)
+
+The attachment UI follows the Thread attachments v2.0 design handoff. Server,
+API, storage, limits, preview budgets and access rules are unchanged.
+
+- **Composer.** The upload queue, the input and its controls render as one
+  group (reply composer) or one bordered group in the New thread Attachments
+  field. Rows are hairline-separated, at least 56 px, and quiet when ready.
+  The filename opens a Details disclosure: full name, exact bytes, type,
+  step detail ("Step n of 2 · a of b bytes confirmed in this step") and, for
+  a quota refusal, used / set-aside / this file / limit bytes.
+- **Progress (U03).** "Preparing file · Step 1 of 2" then "Saving file · Step 2
+  of 2" with "Preparation n%" on one continuous 4 px bar (confirmed work ÷
+  2 × file bytes); the size column shows the original file size; the final
+  check is an indeterminate "Checking file…" state.
+- **Storage failures.** `store_unavailable` / `operation_held` /
+  `usage_unavailable` (and `upload_busy`) render as neutral temporary
+  unavailability with Retry and the selection kept; the copy promises no
+  duration ("Try again later"). Confirmed `attachment_quota_exceeded` and
+  disk refusals (`disk_full`, `disk_capacity_unavailable`) offer Remove only. Unknown outcomes offer Check status only.
+- **Entries.** Message chips middle-truncate and keep the suffix and
+  extension; the Attachments list wraps the full name and adds type · size
+  (· Shared with org) and the sender line (agents by canonical identity,
+  guests by their seat label). Shared Artifacts draw a shared glyph.
+  Accessible names carry full name, type, size and scope; the sender line is
+  the list entry's accessible description.
+- **Viewer.** Two header rows at every width: middle-truncated title with
+  Download and Close (44 px targets), then scope (private files: "Private to
+  this thread", viewer only) · type · size · Details. Details holds full name,
+  exact bytes, MIME type, access and the supported-format help.
+- **Shared Artifacts retention.** One compact row "Shared with org · Kept until
+  …" with Retention details and Renew…/Restore…; the explanation and the
+  existing renew/restore forms open in a bounded panel (the whole retention
+  section is capped at 45% of the viewer and the panel scrolls inside it, so
+  the reading region keeps its space). Never shown on private
+  thread files. Renew/Restore availability is unchanged from THR-417: the
+  row adds no Renew where none existed (`noExpiry`), and a pending-policy file
+  without a deadline (`pendingNoExpiry`) keeps Renew; no hold state is
+  invented.
+- **Reselect.** When New thread recipients change after files settled, the
+  released files are named in the notice ("Recipients changed, so files
+  prepared for the earlier recipients need to be chosen again: {names}").
+- No routine limit helper text appears anywhere (founder THR-413 seq76).

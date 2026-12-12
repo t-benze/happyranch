@@ -88,6 +88,18 @@ const FIXTURE: SettingsSnapshot = {
       teams: {},
       overrides: {},
     },
+    shared_artifacts: {
+      automatic_cleanup: true,
+      effective_status: 'on_waiting_for_safety_checks',
+      visibility: { available: true, reason: null },
+      safety_checks: { complete_preview_windows: 3, required_preview_windows: 7, refusal_reason: 'preview_seven_days_required' },
+      first_effective_on_at: '2026-12-11T09:00:00+00:00',
+      legacy_file_count: 7523,
+      legacy_bytes: 123456,
+      legacy_deadline: '2027-06-09T09:00:00+00:00',
+      legacy_deadline_projected: false,
+      earliest_possible_permanent_deletion_at: '2027-06-16T09:00:00+00:00',
+    },
   },
 };
 

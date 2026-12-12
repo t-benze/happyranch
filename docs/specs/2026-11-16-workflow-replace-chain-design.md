@@ -167,6 +167,18 @@ For @2 workflow decisions, add a common `consume_notifications` array of at most
 
 `workflow_wait` means “I consumed these events; keep this source task delegated while the named outstanding runs/ordinary children continue.” It contains only known owned run IDs and consumed notification IDs. It cannot create, resume, fail or finish a run. After a returned/failed/cancelled run wake, the initiator may inspect its wider goal and issue another `workflow_start`, use existing delegation, wait, or eventually `done`/`escalate` under its ordinary contract. A `done` decision refuses while any owned run or ordinary child remains outstanding; it cannot abandon work implicitly.
 
+**Current-rule correction (2026-12-12):** The preceding ordinary-callback page
+consumption proposal is historical: ordinary done/delegate/fanout/escalate
+callbacks do not acknowledge workflow notices. Only completed workflow
+start/control/wait decisions consume the effective explicit list or, when
+omitted, this SID's stored delivered page; `[]` consumes and inspects nothing.
+A Held-kind notice for a currently Held run requires a control on that same
+run. Otherwise the whole callback receives a zero-write
+`workflow_seq_initiator_consume_unhandled_hold` HTTP 409 and the same live SID
+can correct it. Held notices for runs now Running or Finished remain consumable,
+and exact historical receipts still replay unchanged. See the
+[current consumption contract](../agent-guides/contracts/reusable-workflows.md).
+
 ### Revision and audit rules
 
 Replace hard-coded two-return interpretation for new definitions with per-node declared revision/attempt limits and a total run visit bound. Recommendation: keep 64 total visits, 4096 events, 32 nodes, 16 roles; per-node revisions/attempts/recoveries at most 63/64/64, further intersected with original definition, settings, requested lower limits, existing org revise/retry policy and finite combined-history/cancellation headroom. Pilot Coding can still default to two corrections; two is no longer an engine-wide product rule. Final numeric limits need sign-off and sizing evidence.

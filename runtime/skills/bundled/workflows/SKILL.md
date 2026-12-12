@@ -208,10 +208,15 @@ does not make incomplete checks PASS or waive independent review/QA at a new hea
 When a retry/recovery supplement names a predecessor repository, branch, full
 pushed head and PR (if any), the developer fetches and verifies those references
 and continues from that head, keeping the existing PR where practical. Report
-the exact head used as the starting point. Follow make-worktree ownership rules
-when continuing an existing worktree or creating the new task's worktree from
-that head. If references cannot be verified or ownership prevents continuation,
-return BLOCK with the conflict; do not silently restart from main.
+the exact head used as the starting point. A new task creates its own canonical
+folder and `task/<own_task_id>` branch from that head, with its own guard ID;
+never check out the predecessor branch or name the folder after it. Follow the
+[make-worktree continuation recipe](../make-worktree/SKILL.md#ownership-on-retries-and-continuations):
+fast-forward push `task/<own_task_id>:task/<predecessor_task_id>` to the existing
+PR and read back its full head SHA against the new commit. Same-task resumptions
+verify the retained guard baseline. If references cannot be verified or
+ownership prevents continuation, return BLOCK with the conflict; do not silently
+restart from main.
 
 The Final manager follows the [existing guarded merge tools](../jobs/SKILL.md#pr-ci-and-guarded-merge):
 `runtime.daemon.pr_ci_waiter` observes CI only; `runtime.daemon.pr_ci_merge`
@@ -296,6 +301,15 @@ distinct IDs actually delivered to **this SID**. Omission consumes the whole
 stored delivered page on workflow start/control/wait; `[]` consumes none. A
 notification is not settlement or completion proof. Ordinary decisions do not
 acknowledge the page.
+
+A delivered Held notice whose run is currently Held can be consumed only by
+`workflow_control` on that same run (any action). Check the whole effective
+consumed list: controlling one run cannot dismiss another still-Held run's
+notice. Held-kind notices for runs now Running or Finished remain consumable;
+`[]` inspects nothing, and omission inspects only this SID's stored page.
+`workflow_seq_initiator_consume_unhandled_hold` is a zero-write HTTP 409:
+correct the decision in the same still-live SID, controlling the Held run or
+retaining its notice. Exact historical receipt replay remains valid.
 
 Keep a cancel reason to 512 characters or fewer; a longer one can be refused,
 then send a shorter one in a new source session or use Founder cancellation.
@@ -417,6 +431,7 @@ A diagnostic evicted from memory is absent; it is never reconstructed as proof.
 | `control_cas_conflict`, `held_event_conflict`, `run_not_held`, `run_finished`, `control_in_progress` | Reread state/CAS/Held event and original receipt. Preserve in-flight controls; do not replay blindly. |
 | `control_input_retired`, `exhausted` | Retired selections cannot be recovered, and spent limits cannot be renewed. Leave Held or cancel; complete the source only after draining. |
 | `workflow_seq_workflow_run_not_owned`, `workflow_seq_initiator_consume_not_delivered`, `workflow_seq_initiator_already_consumed` | Use only this initiator's runs and this SID's unconsumed delivery. |
+| `workflow_seq_initiator_consume_unhandled_hold` | In the same live SID, control the notice's currently Held run, or retain that notice with an explicit consume list (including `[]`). The refused callback committed no result/effect/consumption; preserve an uncertain callback unchanged. |
 | `workflow_seq_workflow_wait_without_dependency`, `workflow_seq_workflow_done_outstanding` | Wait only on real work; delay done until runs and ordinary dependencies drain. |
 | `workflow_seq_read_bytes_exhausted`, `workflow_seq_read_rows_exhausted`, `workflow_seq_read_work_exhausted`, `workflow_seq_read_sql_exhausted`, `workflow_seq_read_deadline_exhausted` | Report finite capacity/history refusal; retain cancellation capability and original limits. |
 | `workflow_sequential_callback_invalid`, `sequential_domain_transport_unavailable` | Correct the actual bound callback grammar if the same live session has a zero-write refusal; generic @2 must use existing authorized tools rather than historical repository/finalize transports. Preserve uncertain callbacks. |

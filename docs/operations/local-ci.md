@@ -12,6 +12,18 @@ and requires publication failure, no journal row and no next attempt. These
 manual witnesses do not run retired units, integration or Product E2E and add
 no CI trigger. They prove refusal sequencing, not live deletion eligibility.
 
+The same command supports `B3` (held zombie and already-reaped group members)
+and `B4` (zombie leader with a live thread, live member, mixed zombie/live
+membership, denied, malformed and empty `ps`
+evidence), each with a fresh evidence directory. These Linux-only process
+witnesses synchronize on real `/proc` states, then drive the shipping batch,
+runner, journal and acknowledgement. B3 must acknowledge two ordinary refusals
+and finish; B4 must journal a residue halt and never admit row two. Test-side
+process birth keeps each runner group in the private witness session so the
+witness can own/reap the synthetic member; shipping group classification and
+termination are unchanged. Every synthetic child must be dead before witness
+teardown and is reaped. No existing workspace worktree or live cleanup is used.
+
 D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
 `--s7a=start_preflight` (eight independent prospective meters and exact replay),
 `--pr2-run=batch-width`, four `--pr2-run=admission-{shared,distinct}-{batch,successive}`
@@ -7020,3 +7032,48 @@ offline operator entry point on a temp runtime. It observes default dry-run,
 explicit apply, rollback for bootstrap/repository/directory setup failure,
 real Claude settings from staged active allow-rules, idempotent rerun, and native
 daemon-home/org-lock refusal. All credentials and definitions are synthetic.
+
+## Task-detail workflow grouping (THR-336 PR A)
+
+The existing `--s7a=task_scoped_data` private ASGI/SQLite case also checks the
+additive task GET classification, source/step/carrier mapping, unchanged native
+parent/status/recall, null classification refusal, bearer refusal and no writes.
+Run it with Python 3.14 through `scripts/test-workflow-schema-load.sh`.
+The OpenAPI summary additionally pins `workflow_presentation`'s six fields.
+
+The existing ordinary-bundle CDP runner supports `--slice workflow-setup`
+`--workflow-case W09-en-390-light` (grouping, all attempts, held/breadcrumb,
+legacy ABI/long ID, retained @1 business/repository hold translations and recorded
+recovery restrictions, loading/denied/unavailable plain fallback, focus and no writes)
+and `W10-en-390-light` (queued/executing/finishing, cancelling/cancelled,
+completed/failed, loop-back, initiator finished and Task Pause). Substitute
+`zh-CN`, `1440` and `dark` independently. Use the existing first_save exported
+`--workflow-fixture`, `--dist`, `--out`, and exact `--head` arguments. Chrome
+profiles remain under task TMPDIR; on long Linux TMPDIR paths, `--chrome-temp`
+may name a fresh private short socket-only directory under `/tmp`.
+The browser fixture's run states are controlled response stimuli, not native
+admissions or a private-daemon QA verdict. W08 retains run-list paging and now
+checks task detail collecting all 33 runs, later-page refusal, Retry restart and
+late prior-org response rejection. Its paging export still needs combining with
+the first_save export as documented above. No CI trigger/check or retired suite
+is added. Full private-daemon state/theme/locale/device acceptance remains QA.
+
+### Disposable org-fence helper cleanup
+
+Run the focused process fixture with
+`PYTHONPATH=$PWD uv run --frozen pytest scripts/test_org_fence_cleanup.py -q -s`.
+It uses private roots below pytest's TMPDIR, records only its own guardian PGIDs,
+and checks normal, failed, SIGTERM and SIGKILL runner exits. Linux /proc supplies
+PPID/PGID/cwd evidence; macOS process cleanup needs separate verification.
+This adds no required check and runs no general integration or Product E2E.
+
+The root pytest session fixture, shared `scripts.test_agent_retirement.fixture`
+(for standalone callers), and schema-load shell install the same test-only
+launcher. Normal teardown stops only recorded invocation-owned groups; the
+launcher observes parent loss independently of stdin to cover runner timeouts
+and SIGKILL. It runs the real guardian script/handshake and preserves EOF HOLD
+while the parent lives. Production and daily E2E do not use it. The existing
+`WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --org-access-guardian`
+selection retains positive-close and EOF-HOLD assertions and lets the test
+watcher reap its sleep descendant during teardown. No production release rule,
+CI trigger or required check changes.

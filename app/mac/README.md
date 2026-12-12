@@ -583,6 +583,11 @@ mirror follows the existing route-classification contract, including browser
 adapter list/status and operator-only adapter bind/reject. Daemon policy and
 route-classification semantics are unchanged.
 
+The mirror also denies the CLI-only GET routes `/tasks/{task_id}/session-deadline`
+and `/workflows/sequential/source-runs`, in both prefixed and unprefixed forms.
+The existing `SurfaceAllowListDriftGuardTests` checks excluded-route denial and
+preserves reachability of included browser routes.
+
 Historical build 62 measured incremental delivery of all five normal SSE events,
 but the page never reported EOF after native `didFinish`; that build remains **FAIL**.
 The MAC-1 baseline subsequently passed build 65 and merged as `efeee6e9`

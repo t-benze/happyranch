@@ -1,3 +1,4 @@
+import { createTaskRunGroupingFixture, runTaskRunGroupingCases } from './task-run-grouping-browser-cases.mjs';
 import { runWorkflowViewCases } from './workflow-views-browser-cases.mjs';
 /** Unit (a) cases in the existing ordinary-build CDP/screenshot venue.
  * Synthetic HTTP responses are stimuli for the shipping parser/client/provider.
@@ -46,8 +47,9 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
     snapshot_digest: 'b'.repeat(64), snapshot: { format: 'workflow-sequential-settings-storage@1',
       definition: copy(seed.legacy_command.definition), bindings: copy(seed.legacy_command.bindings),
       limits: copy(seed.legacy_command.limits), admission: 'Disabled' } });
+  const grouping = createTaskRunGroupingFixture(seed, org);
   const fixture = {
-    seed,
+    seed, grouping,
     reset({ state = 'Disabled', definitions = 'mixed', read = 'ok', workflow = CODING, other = 'Disabled' } = {}) {
       held = []; heldLookups = []; heldReads = []; originals = new Map(); active = workflow;
       const otherId = workflow === CODING ? DRAFT : CODING;
@@ -78,9 +80,11 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       const match = path.match(/^\/api\/v1\/orgs\/([^/]+)\/(.*)$/);
       if (!match || ![org, OTHER].includes(match[1])) return false;
       const [, slug, leaf] = match;
+      if (grouping.active && grouping.handle(req, res, leaf)) return true;
+      if (leaf === 'jobs' || leaf === 'jobs/') { json(res, 200, {jobs:[], next_cursor:null}); return true; }
       if (leaf === 'agents') { json(res, 200, { agents: seed.agents.map(agent => ({ ...baseAgent, ...agent })) }); return true; }
       if (seed.refusal_task && leaf === 'tasks/TASK-terminal') {
-        json(res, 200, seed.refusal_task); return true;
+        json(res, 200, { ...seed.refusal_task, workflow_presentation: { task_ids: ['TASK-terminal'], carrier_task_ids: [], step_task_ids: [], parent_task_id: null, is_step: false, is_carrier: false } }); return true;
       }
       if (seed.refusal_task && leaf === 'tasks/TASK-terminal/cancel' && req.method === 'POST') {
         json(res, 409, { detail: { code: 'sequential_cancellation_reconciliation_required',
@@ -89,7 +93,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       if (seed.paging) {
         const taskId = seed.paging.task.id;
         if (leaf === `tasks/${taskId}`) {
-          json(res, 200, { task: { ...seed.paging.task, task_id: taskId }, results: [], audit_log: [],
+          json(res, 200, { workflow_presentation: { task_ids: [taskId], carrier_task_ids: [], step_task_ids: [], parent_task_id: null, is_step: false, is_carrier: false }, task: { ...seed.paging.task, task_id: taskId }, results: [], audit_log: [],
             revisit_chain: [], direct_revisits: [], predecessor_prior_status: null, active_chain: null,
             superseded_by_task_id: null, work_status: null, escalation_reason: null }); return true;
         }
@@ -100,11 +104,19 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
           value.org_slug = slug;
           if (taskList) { value.format = 'workflow-sequential-task-runs@2'; value.task_id = taskId; }
           const finish = () => json(res, 200, value);
-          if (readMode === 'hold') heldReads.push(finish);
-          else if (readMode === 'denied') fail(res, 403, 'synthetic_denied');
+          if (readMode === 'hold' || readMode === 'hold-last' && cursor) heldReads.push(finish);
+          else if (readMode === 'denied' || readMode === 'denied-last' && cursor) fail(res, 403, 'synthetic_denied');
           else finish();
           return true;
         }
+      }
+      const pagingRun = [...(seed.paging?.first.runs ?? []), ...(seed.paging?.last.runs ?? [])].find(run => leaf === `workflows/sequential/views/v2/runs/${run.id}`);
+      if (pagingRun) {
+        const definition = seed.definitions.definitions.find(d => d.id === pagingRun.definition_id)
+          ?? seed.definitions.definitions.find(d => d.pin.identity === pagingRun.definition.identity && d.pin.version === pagingRun.definition.version)
+          ?? seed.definitions.definitions.find(d => d.pin.compiler === 'workflow-sequential-compiler@2');
+        json(res, 200, {format:'workflow-sequential-run-view@2',org_slug:slug,run:pagingRun,
+          definition_json:JSON.stringify({...JSON.parse(definition.definition_json),identity:pagingRun.definition.identity,version:pagingRun.definition.version}),request:'Synthetic cursor run detail',inputs:[],assignments:[],controls:[],native_cancellations:[],visits:[],outputs:[]}); return true;
       }
       if (!leaf.startsWith('workflows/sequential/')) return false;
       if (leaf.endsWith('/definitions')) {
@@ -394,6 +406,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   }
 
   if (selected.startsWith('W08')) await runWorkflowViewCases(h, { org, fixture: f, selected });
+  if (selected.startsWith('W09') || selected.startsWith('W10')) { await runTaskRunGroupingCases(h, { org, fixture: f, selected }); return; }
   for (wf of WFS) {
   if (want('A00.2')) {
     for (const definitions of ['mixed','reverse']) {

@@ -39,7 +39,7 @@
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Ban,
-  CircleHelp,
+  ChevronDown,
   Download,
   FileQuestion,
   FileX,
@@ -102,6 +102,8 @@ import { formatAttachmentSizeFor, formatCountFor, type MessageKey } from '@/lib/
 import { useTranslation } from '@/hooks/i18n';
 import type { AttachmentPdfLabels, PdfFailure } from './AttachmentPdfView';
 import { SharedArtifactLifecycle } from './SharedArtifactLifecycle';
+import { MiddleTruncatedName } from '@/design-system/patterns/MiddleTruncatedName';
+import { attachmentTypeLabel } from './attachmentLabels';
 import './attachmentViewer.css';
 
 const AttachmentPdfView = lazy(() => import('./AttachmentPdfView'));
@@ -1188,6 +1190,9 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
     region: t(K('previewRegion'), { name: attachment.display_name }),
   };
   const touch = 'min-h-11 sm:min-h-0';
+  const shortSize = typeof attachment.size_bytes === 'number' && attachment.size_bytes >= 0
+    ? formatAttachmentSizeFor(locale, attachment.size_bytes)
+    : null;
 
   const retryPreview = (
     <Button variant="outline" className={touch} onClick={retry}>
@@ -1362,63 +1367,79 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         </DialogTitle>
         <DialogDescription className="sr-only">{showMetadata ? `${typeLabel} · ${sizeLabel}` : ''}</DialogDescription>
 
-        <header className="border-border-subtle shrink-0 border-b px-4 py-3 sm:px-6 sm:py-4">
+        <header className="border-border-subtle shrink-0 border-b pt-3 pr-3 pb-2.5 pl-5">
+          {/* THR-413 v2: two rows at every width. Row 1 = middle-truncated
+              title + Download + Close (44 px targets; labels collapse to icons
+              under 640 px). Row 2 = scope (private files only) · type · size
+              · Details. DOM order equals focus order. */}
           <div className="attachment-viewer-header">
             <p
               ref={titleRef}
               tabIndex={-1}
               onKeyDown={onTitleKeyDown}
               data-area="title"
-              className="text-body text-text-primary focus-visible:ring-ring wrap-anywhere rounded-sm font-semibold focus:outline-none focus-visible:ring-2 sm:line-clamp-3"
+              className="text-body text-text-primary focus-visible:ring-ring flex min-w-0 rounded-sm font-semibold focus:outline-none focus-visible:ring-2"
               title={title}
             >
-              {title}
+              <MiddleTruncatedName name={title} />
             </p>
-            {showMetadata ? (
-              <p data-area="meta" className="text-caption text-text-secondary flex flex-wrap items-baseline gap-x-1.5">
-                <span className="font-mono">{typeLabel}</span>
-                <span aria-hidden="true">·</span>
-                <span>{sizeLabel}</span>
-                {dimensions && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{t(K('dimensions'), { width: formatCountFor(locale, dimensions.width), height: formatCountFor(locale, dimensions.height) })}</span>
-                  </>
-                )}
-              </p>
-            ) : (
-              <span data-area="meta" />
-            )}
-            <div data-area="actions" className="flex flex-wrap items-center gap-2">
+            <div data-area="actions" className="flex items-center gap-1">
               <Button
                 variant="outline"
-                className={touch}
+                className="min-h-11 min-w-11"
                 onClick={onDownload}
                 disabled={access !== null || checkingAccess || transferActive}
                 loading={download === 'starting' || transferSnap?.state === 'preparing'}
+                aria-label={t(K('download'))}
               >
                 <Download aria-hidden="true" />
-                {t(K('download'))}
+                <span className="hidden sm:inline">{t(K('download'))}</span>
               </Button>
-              {dlReason && <span className="text-caption text-text-secondary">{dlReason}</span>}
-              <Button
-                variant="ghost"
-                className={touch}
+              <DialogClose asChild>
+                <Button variant="ghost" className="min-h-11 min-w-11" aria-label={t(K('close'))}>
+                  <X aria-hidden="true" />
+                  <span className="hidden sm:inline">{t(K('close'))}</span>
+                </Button>
+              </DialogClose>
+            </div>
+            <div data-area="meta" className="text-caption text-text-secondary flex min-w-0 flex-wrap items-center gap-x-1.5">
+              {showMetadata && (
+                <>
+                  {attachment.thread_attachment_id && (
+                    <>
+                      <span data-testid="attachment-viewer-private">{t('threads.attachment.scope.private')}</span>
+                      <span aria-hidden="true">·</span>
+                    </>
+                  )}
+                  <span>{attachmentTypeLabel(t, attachment.display_name)}</span>
+                  {shortSize && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{shortSize}</span>
+                    </>
+                  )}
+                  {dimensions && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{t(K('dimensions'), { width: formatCountFor(locale, dimensions.width), height: formatCountFor(locale, dimensions.height) })}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <button
+                type="button"
+                className="text-accent-text focus-visible:ring-ring inline-flex min-h-6 items-center gap-0.5 rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
                 aria-expanded={helpOpen}
                 aria-controls={helpId}
                 onClick={() => setHelpOpen((open) => !open)}
               >
-                <CircleHelp aria-hidden="true" />
-                {t(K('formats'))}
-              </Button>
+                {t(K('details'))}
+                <ChevronDown className={`h-3.5 w-3.5 transition-transform motion-reduce:transition-none ${helpOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+              </button>
             </div>
-            <DialogClose asChild>
-              <Button data-area="close" variant="ghost" className="min-h-11 min-w-11 sm:min-h-0 sm:min-w-0" aria-label={t(K('close'))}>
-                <X aria-hidden="true" />
-                <span className="hidden sm:inline">{t(K('close'))}</span>
-              </Button>
-            </DialogClose>
           </div>
+          {dlReason && <p className="text-caption text-text-secondary mt-1">{dlReason}</p>}
           {/* Under a refusal only the incomplete-file guidance stays (delete and download again). */}
           {streamed && transfer && (!access || transferSnap?.state === 'interrupted') && (
             <TransferStatus download={transfer} onRetry={access ? undefined : onDownload} />
@@ -1442,16 +1463,24 @@ function ViewerContent({ attachment, slug, threadId }: { attachment: ThreadAttac
         )}
 
         {helpOpen && (
-          <section id={helpId} className="border-border-subtle bg-surface-sunken shrink-0 overflow-auto border-b px-4 py-3 sm:max-h-64 sm:px-6">
-            <h2 className="text-body-sm text-text-primary mb-2 font-semibold">{t(K('formats'))}</h2>
-            <dl className="text-body-sm grid gap-x-8 gap-y-2 sm:grid-cols-2">
-              {(['documents', 'images', 'pdf', 'media', 'downloadOnly', 'large'] as const).map((group) => (
-                <div key={group}>
-                  <dt className="text-text-primary font-semibold">{t(K(`help.${group}.title`))}</dt>
-                  <dd className="text-text-secondary">{t(K(`help.${group}.body`))}</dd>
-                </div>
-              ))}
-            </dl>
+          <section id={helpId} className="attachment-viewer-details border-border-subtle bg-surface-sunken shrink-0 overflow-auto border-b px-5 py-3">
+            <h2 className="text-body-sm text-text-primary mb-2 font-semibold">{t(K('detailsTitle'))}</h2>
+            {showMetadata && (
+              <dl className="attachment-viewer-facts text-body-sm mb-3 grid gap-x-4 gap-y-1">
+                <dt className="text-text-secondary">{t('threads.uploadQueue.details.fullName')}</dt>
+                <dd className="text-text-primary wrap-anywhere">{attachment.display_name}</dd>
+                <dt className="text-text-secondary">{t('threads.uploadQueue.details.size')}</dt>
+                <dd className="text-text-primary">{sizeLabel}</dd>
+                <dt className="text-text-secondary">{t('threads.uploadQueue.details.type')}</dt>
+                <dd className="text-text-primary font-mono wrap-anywhere">{typeLabel}</dd>
+                <dt className="text-text-secondary">{t(K('access'))}</dt>
+                <dd className="text-text-primary">
+                  {attachment.thread_attachment_id ? t('threads.attachment.scope.private') : t('threads.attachment.scope.shared')}
+                </dd>
+              </dl>
+            )}
+            <h3 className="text-body-sm text-text-primary mb-1 font-semibold">{t(K('formats'))}</h3>
+            <p className="text-body-sm text-text-secondary">{t(K('formatsBody'))}</p>
           </section>
         )}
         {!helpOpen && <span id={helpId} hidden />}

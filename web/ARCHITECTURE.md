@@ -11,6 +11,51 @@ handoff and revision API mirrors and their exclusive DTOs. Current sequential
 definitions, runs, settings and addressed output views use their existing typed
 clients below. Historical SQL bytes are retained without a legacy browser route.
 
+## Task detail workflow groups (THR-336 PR A)
+
+Task detail waits for the task GET's read-only `workflow_presentation` before
+rendering task relationships or recall rows. The field classifies the native
+subtree independently of workflow history/authority reads: unknown or missing
+classification withholds the tree, never treats it as ordinary. Native children,
+recall JSON and task ownership/storage are unchanged. Direct carrier detail URLs
+return to the initiating task. Flat task lists are a separate follow-up.
+
+`TaskWorkflowRuns` replaces the detail banner with newest-first run groups and
+`WorkflowRunSteps` is shared with generic and historical run detail. Visits stay
+in ordinal order; attempts count visits to the declared node, including retries
+and loop-backs. Unreached declared nodes have no fabricated task identity.
+Progress uses the active/held node's declared position, never the visit count.
+Terminal full progress requires a completed last declared step. Each run keeps
+its own state, independently of the initiator and native step status.
+
+Task detail collects all task-run cursor pages before sorting by `run_number`;
+a later-page refusal discards the projection. Loading uses skeletons; unavailable
+reads offer Retry and promote permitted native steps through hidden carrier nodes
+as a plain fallback, without run metadata or a false empty-runs claim. Nested run
+reads also have explicit loading/error states. Groups expand by default except
+terminal groups when the initiator owns at least three runs. Collapse state and
+focus survive locale changes. Step detail substitutes the initiator in the parent
+lineage and shows the run/role/attempt breadcrumb. Run pages omit carrier links.
+
+Held panels show the recorded cause, stopped role/agent and initiating agent as
+recovery owner; recovery is explanatory text only. Retained @1 holds reuse the
+historical cause translations and display their recorded next owner and action,
+with an explicit notice that these historical runs cannot resume. They never
+promise the @2 retry/rebrief/reassign options. **No hold timestamp is stored**:
+the time-held line is omitted, with no placeholder or native-task-time substitute
+(EM ruling for TASK-21376). Task Pause is explained separately. No engine, schema,
+workflow write/control or authentication/authorization change accompanies this UI.
+The run groups use semantic theme tokens, EN/zh-CN copy, h3/list regions, wrapping
+mobile cards, 44px controls, visible focus and polite state announcements.
+Shared step rows keep their current/held fills and use stronger existing text
+tokens locally for links and status badges so small text meets AA in both themes;
+unreached steps use secondary text. Global badge tones are unchanged.
+The recorded-visit Engine-authenticated label uses primary text on its existing
+info fill for AA contrast in both themes.
+Run status pills (including generic/historical run pages) and task-status labels
+in detail headers, rails and lineage also use primary text on info fills; their
+status words and shared global tones stay unchanged.
+
 ## Sequential Workflows (U8a/U8b)
 
 `features/workflows/SequentialWorkflowsPage` mounts the read-only Definitions,
@@ -454,7 +499,9 @@ APIs and the CLI remain available. Thread artifact attachments continue using
 Shared Artifacts retention in threads (THR-417): a shared attachment
 (`artifact_name`, no `thread_attachment_id`) shows its lifecycle from the list
 route (`GET …/artifacts?prefix=`, exact name kept) in the attachment viewer
-(`features/threads/SharedArtifactLifecycle.tsx`), on message chips and in the
+(`features/threads/SharedArtifactLifecycle.tsx`, with the pure presentation model
+in `features/threads/sharedArtifactLifecycleModel.ts`; distinct module basenames
+keep imports unambiguous on case-insensitive filesystems), on message chips and in the
 rail Attachments list: expiry date, legacy 180-day grace, recoverable/deleted
 and held `publication_pending` states, with only server-returned dates. The
 viewer explains the 7-day recovery window and offers explicit Renew (active)
@@ -467,6 +514,11 @@ lifecycle projection for the org and offers no action until a read newer than
 the refusal arrives. Success text is kept as data (action + expiry) and
 translated at render. Artifact byte reads use `cache: 'no-cache'` so a Retry
 after Restore reaches the daemon instead of a browser-cached 410. Task-scoped thread attachments are unchanged.
+When a projection carries `automatic_cleanup: false` the notice and chips say
+automatic cleanup is off (the stored date is shown as metadata only) and the
+recoverable copy promises no deletion date. Settings ▸ Organization ▸ Storage
+(`features/settings/sections/SharedArtifactsCleanupStatus.tsx`) shows the org
+toggle's status and dry-run visibility.
 
 
 ### Usage presentation locales (THR-118 W4d-2)

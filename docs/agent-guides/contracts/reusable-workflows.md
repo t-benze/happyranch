@@ -403,7 +403,9 @@ and held-event identity for retry, bounded rebrief, step-local reassign to a
 permanent principal, or cancel. Unknown launched cancellation remains outstanding
 until original positive closure. Immediate and drained cancellation close only
 the member carrier. workflow_wait consumes only actually delivered notification
-IDs. Ordinary done refuses while any run or ordinary dependency remains; only
+IDs. A notice for a currently Held run requires same-run workflow_control to
+consume it; omission checks the stored page, while `[]` checks nothing.
+Ordinary done refuses while any run or ordinary dependency remains; only
 the source's own genuine final done closes it and releases its parent once.
 
 R1 double-prime / THR-229: each run retains immutable effective limits
@@ -931,6 +933,16 @@ visit evidence or invented run association represents this empty snapshot.
 
 `consume_decision_uncommitted` authenticates at most 32 consume IDs against the
 actual SID's stored deliveries and the genuine native INTEGER result/decision.
+After delivered/unconsumed authentication, before any effect, it checks the whole
+effective list (explicit, or the stored delivered page when omitted; `[]` checks
+nothing). A Held-kind wake whose run is currently Held requires `workflow_control`
+on that same run, for any action; otherwise it raises typed
+`initiator_consume_unhandled_hold` (wire `workflow_seq_initiator_consume_unhandled_hold`,
+HTTP 409). The current run state is read in the same writer, rather than inferred
+from the wake's historical state. Non-held wakes and Held-kind wakes for runs now
+Running or Finished (completed, failed or cancelled) remain consumable. Multiple
+old/current Held notices for one run can be consumed by its valid control;
+another still-Held run's notice refuses the whole decision.
 On first processing it invokes the internal result consumer's effect writer on
 the SAME transaction, then records its effects and consumption receipt. Any
 exception rolls back result/effects/consumption together. Exact receipt replay
@@ -938,6 +950,8 @@ returns original recorded effects without invoking the writer, even after later
 run/source-session transitions. This S5 primitive also supports ordinary decision
 bytes without extra historical keys; the mounted S6a seam restricts consumption
 to completed workflow decisions and leaves ordinary native callbacks unacknowledged.
+The new rule is admission-only: history validators and old committed receipts are
+unchanged, with exact replay returning before the current-state guard.
 S6a owns the run_step call site and genuine result/transaction ownership; S5
 does not mount it.
 
@@ -3994,6 +4008,13 @@ receives the actual INTEGER result after result/attempt insertion, before native
 COMMIT. Result, S4a effects and S5 consumption roll back together on refusal or
 error; absence of the seam refuses wait-set callbacks. Exact replay invokes no
 effects. Only completed start/control/wait decisions require workflow consumption.
+An unhandled currently Held notice in the effective consume list refuses the
+whole callback with `workflow_seq_initiator_consume_unhandled_hold` (HTTP 409),
+including rolling back a tentatively admitted start batch. The original active
+SID and pending notice survive; that same still-live SID can correct its decision
+to control the notice's run or explicitly retain the notice. No automatic
+resubmission or wake-emission change follows. Exact historical receipt replay
+continues unchanged.
 Blocked results (including waits on the initiator's own jobs), failed results and
 ordinary decisions pass through to unchanged native handling without acknowledging
 pending events. Their original native causes remain intact. Ordinary final done
@@ -4170,6 +4191,8 @@ therefore uses exactly start-context/v2's own current ordinary executable
 team-manager SID/CLI audience, binding lease, native ancestry/Pause checks and
 current authority revalidation, including a final recheck. Bearer, browser,
 foreign, ended and recovery sessions have no audience. It performs no writes.
+The Mac remote-surface allow-list denies this GET in both prefixed and
+unprefixed forms, following the shared excluded-route classification.
 `StartContextV2` and its strict composer parser are unchanged.
 
 `happyranch workflows sequential source-runs --org ORG --session-id SID --json`

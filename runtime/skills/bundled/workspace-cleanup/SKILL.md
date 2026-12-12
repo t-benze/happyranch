@@ -834,7 +834,17 @@ malformed/missing output, exit/receipt mismatch, runner exception, or other
 unclassifiable result is journaled and halts the batch with a nonzero exit. Each
 runner owns a new process session; timeout sends SIGTERM then SIGKILL to the
 whole process group, reaps the runner, and records whether group survival could
-be ruled out before halting. A later reader requires complete enclosing native
+be ruled out before halting. After a completed runner receipt, a successful
+`killpg(..., 0)` is checked against a bounded `ps` PGID/state table: positively
+observed zombie/dead members (`Z`/`X`) have exited and do not count as surviving
+processes. On Linux the table includes threads, so a zombie leader with a
+live thread still counts as residue. Reaped or vanished groups also do not count. Any live member,
+failed/timed-out/oversized/malformed table, or still-existing group missing
+from that table retains the residue halt. Live or unknown residue is stopped
+and recorded as `runner_group_residue:<termination-result>`; a valid exit-2
+receipt never waives that halt. This classification also applies to the
+observer's owned capture groups and to post-termination survival checks.
+A later reader requires complete enclosing native
 observation/sequence and whole-namespace acknowledgement coverage before it
 skips a unique, valid terminal row
 whose candidate, containing worktree, kind, allocated bytes, and exact argv

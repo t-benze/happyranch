@@ -35,6 +35,8 @@ from runtime.orchestrator.teams import TeamsRegistry
 from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
 from runtime.runtime import RuntimeDir
 
+from scripts.org_fence_test_support import guardian_test_scope
+
 PREFIX = "/api/v1/orgs/alpha"
 HEADERS = {"Authorization": "Bearer synthetic-founder-token"}
 
@@ -75,7 +77,7 @@ async def fixture(scratch: Path, *, workers: tuple[str, ...] = ("worker",), pend
     scratch.mkdir()
     home = scratch / "home"
     home.mkdir()
-    with patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": str(home)}):
+    with guardian_test_scope(), patch.dict(os.environ, {"HAPPYRANCH_DAEMON_HOME": str(home)}):
         daemon_paths.ensure_daemon_home()
         daemon_paths.token_file().write_text("synthetic-founder-token")
         runtime = RuntimeDir.init(scratch / "runtime")

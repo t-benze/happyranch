@@ -1,5 +1,49 @@
 # Web And CLI
 
+## Carrier-free task detail and workflow runs (THR-336 PR A)
+
+Task detail separates ordinary Subtasks from Workflow runs, ordered newest first
+by the recorded RUN number. Each expandable run has its own status, declared-step
+progress and View run link. Earlier retry/loop-back visits remain visible, with
+attempts counted per node. Run detail uses the same step rows. Step detail links
+the initiating task, run and role/attempt; its lineage parent is labelled Initiator.
+Carrier task rows/links are hidden on these surfaces, including the execution tree.
+Task list/dashboard/search changes are reserved for PR B.
+
+The existing authenticated task GET adds nullable `workflow_presentation` with
+`task_ids`, `carrier_task_ids`, `step_task_ids`, `parent_task_id`, `is_step` and
+`is_carrier`. It is a read-only native classification of this task/subtree under
+the existing coherent read budget (maximum 10,000 nodes), independent of workflow
+projection reads; missing/invalid ownership or the node bound produces null, never an
+ordinary-task assumption. Existing task-GET read-budget refusals retain their
+503 response. `parent_task_id` names the initiator for
+a workflow step. Native task fields, children and recall JSON remain unchanged.
+The web waits for classification, then filters only that known subtree snapshot;
+an unclassified/new row is withheld until a fresh classification read. Workflow
+loading/errors cannot flash a carrier. Unavailable/denied run reads show a fixed
+message with Retry and retain only permitted plain native step rows, no run metadata.
+
+Held run badges/panels use recorded run state/cause and the stopped role/agent,
+with Waiting for the initiating agent and recovery explained as text. There are
+no browser retry/reassign/cancel/start controls for runs. Retained @1 holds use
+the historical cause translations, their recorded next owner/action and an
+explicit cannot-resume notice, without promising retry/rebrief/reassignment.
+There is no recorded
+hold timestamp, so the time-held line is omitted without a placeholder or native
+task timestamp substitution (EM ruling TASK-21376). Task Pause remains separate.
+All owned copy is EN/zh-CN, and light/dark semantic tokens, mobile wrapping,
+keyboard collapse, visible focus and polite status announcements apply.
+Shared step rows retain current/held highlighting with AA text contrast in both
+themes: highlighted task links and locally scoped badge foregrounds use stronger
+existing text tokens; unreached steps use secondary text. Native statuses and
+global badge tones are unchanged.
+The Engine-authenticated label in recorded visit details uses primary text on
+its existing info fill for AA contrast in both themes.
+Run status pills (including generic/historical run pages) and task-status labels
+in detail headers, rails and lineage also use primary text on info fills; their
+status words and shared global tones stay unchanged.
+
+
 ## File send receipt and reconciliation (P5-A)
 
 JSON thread compose/compose-as-agent/reply/send may include closed
@@ -287,16 +331,21 @@ Behaviour:
   no extra gap. Limit-hit refusals and capacity/custody warnings remain visible.
 - One transfer at a time per composer. A row is uploaded when selected: Begin,
   check pass (hashing), `checked`, store pass, `finalize`. Progress is
-  server-confirmed `check_bytes + store_bytes` over 2 × size, labelled Pass 1/2;
-  finalize shows indeterminate *Checking file*. Only a `ready` Status enables Send.
+  server-confirmed `check_bytes + store_bytes` over 2 × size on one continuous bar,
+  labelled *Preparing file · Step 1 of 2* then *Saving file · Step 2 of 2*; the size
+  column shows the original file size and the filename's Details disclosure shows the
+  bytes confirmed in the current step. Finalize shows indeterminate *Checking file…*.
+  Only a `ready` Status enables Send (THR-413 v2).
 - `upload_busy` 429 is resent after 1 s (positive non-admission), up to 30 times.
   The busy budget is not raised: the actor's five live operations include Ready
   files held by other drafts and unresolved entries, which waiting cannot free.
   Exhaustion shows *Too many uploads are open at once…* (send or remove prepared
   files, or resolve earlier uploads, then Retry). A Begin refused with 503
   `usage_unavailable` (usage being reconciled, e.g. after a cancellation, until the
-  per-org minute refresh) shows *Storage usage is being rechecked. Wait about a
-  minute, then retry*; neither is retried automatically.
+  per-org minute refresh), `store_unavailable` or `operation_held` shows the generic
+  *Uploads are temporarily unavailable. Your selected files and draft are kept here.
+  Try again later.* in a neutral tone with Retry and the selection kept; no duration
+  is promised (THR-413 v2). Neither busy nor unavailable is retried automatically.
   A definite refusal of Begin means nothing was admitted. A definite refusal of a
   later chunk, `checked` or `finalize` (including exhausted 429 and closed 503
   codes) is **not** terminal for the operation: the row reads Status on the
@@ -306,8 +355,9 @@ Behaviour:
   or ambiguous response marks the row *unknown*; only **Check status** (POST status
   on the original operation ID) is offered. Retry first confirms the original is
   terminal (status, then cancel if still live) and then starts a new operation UUID
-  at byte 0. Quota (U10), secret refusal (U12r), over-maximum (U08) and
-  large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
+  at byte 0. Confirmed quota (U10) and disk (U11: `disk_full`,
+  `disk_capacity_unavailable`) refusals, secret refusal (U12r), over-maximum (U08)
+  and large-uploads-disabled rows offer Remove only. A `bound` Status is shown as *Sent
   with a message*, never as Ready.
 - Each composer instance is pinned to the native target generation captured when it
   was created; every Begin/chunk/status/cancel/send-status call carries that pin,
@@ -3453,7 +3503,7 @@ The Settings surface ships as a full page (`web/src/features/settings/SettingsPa
   hash, not by unchanged values), then a failed read whose retained values must
   still carry the identical response's OWN receipt, and finally a usable
   recovery that advances it.
-- **Org** (editable, Phase 2) — org-level settings: session timeout override, dreaming schedule (enabled, schedule time/timezone, catch-up-on-startup, agent mode, include/exclude agent names), browser-managed threads config (invocation timeout only; threads are always on, so the UI shows no Enabled toggle — `threads.enabled` is an inert legacy key that old config files may still carry and the settings route still tolerates and round-trips, but the web UI neither shows nor sends it and nothing gates on it), and **working_hours** (THR-035: the Work-Hours Config UI — feature on/off switch, org-level eligibility selector, and the raw per-tier schedule blocks `default` / `teams` / `overrides`).
+- **Org** (editable, Phase 2) — org-level settings: session timeout override, dreaming schedule (enabled, schedule time/timezone, catch-up-on-startup, agent mode, include/exclude agent names), browser-managed threads config (invocation timeout only; threads are always on, so the UI shows no Enabled toggle — `threads.enabled` is an inert legacy key that old config files may still carry and the settings route still tolerates and round-trips, but the web UI neither shows nor sends it and nothing gates on it), and **working_hours** (THR-035: the Work-Hours Config UI — feature on/off switch, org-level eligibility selector, and the raw per-tier schedule blocks `default` / `teams` / `overrides`), and **Storage** (THR-417: the `shared_artifacts.automatic_cleanup` toggle, sent only when changed — every Organization save sends only the sections the user changed (session timeout, dreaming, threads, shared_artifacts), never unchanged ones — plus read-only effective status and legacy inventory/deadline visibility; see the [Shared Artifacts contract](contracts/shared-artifacts.md#automatic-cleanup-thr-417-seq1317-amendment)).
 - **Executors** — effective machine executor registry, custom CLI lifecycle, and recovery.
 
 **Reviewer agents (B3, 2026-11-14; UI removed THR-336).** Since THR-336 the web
