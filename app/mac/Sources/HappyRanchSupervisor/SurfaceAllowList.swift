@@ -129,6 +129,7 @@ public struct SurfaceAllowList: Sendable {
             ("GET", "/workflows/sequential/final-manager"),
             ("GET", "/workflows/sequential/start-context"),
             ("GET", "/workflows/sequential/start-context/v2"),
+            ("GET", "/workflows/sequential/source-runs"),
             // Human-only operator close/receipt; neither has a browser consumer.
             ("POST", "/workflows/sequential/cancel-close-never-launched"),
             ("GET", "/workflows/sequential/runs/*/cancel-close-never-launched"),
@@ -188,6 +189,8 @@ public struct SurfaceAllowList: Sendable {
             ("POST", "/runtime/adapters/", "/bind-profile"),
         ]
         let memoryEndsWithDenies: [(String, String, String)] = [
+            // CLI-only timing evidence for the owning live task session.
+            ("GET", "/tasks/", "/session-deadline"),
             // Memory writes where suffix must be path-end to avoid
             // over-matching the browser-facing POST .../memory/entries/search.
             ("POST", "/agents/", "/memory"),

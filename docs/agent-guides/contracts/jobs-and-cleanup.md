@@ -933,7 +933,9 @@ The bundled workspace-cleanup skill reads the current ordinary session's
 launch evidence with `happyranch session-deadline TASK --org ORG --agent AGENT
 --session-id SID [--json]`. The default output is the aware absolute deadline;
 JSON additionally retains the task/session/attempt/PID, timeout, observation and
-audit identity. The existing bearer boundary is unchanged. The reader requires
+audit identity. The underlying `GET /tasks/{task_id}/session-deadline` is CLI-only;
+the Mac remote-surface allow-list denies its prefixed and unprefixed forms.
+The existing bearer boundary is unchanged. The reader requires
 the current live org/task/owner/session binding, an in-progress matching task,
 and the current executor PID. Missing, ended, recovery, mismatched, pre-producer,
 malformed and expired evidence refuses; current settings never fill a gap.

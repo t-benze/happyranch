@@ -29,7 +29,7 @@ import type { ArtifactLifecycle } from '@/lib/api/types';
 import { formatDateShapeFor, type Locale, type MessageKey, type MessageParams } from '@/lib/i18n';
 import { useRemoteHost } from '@/lib/remotePolicy';
 import { useTranslation } from '@/hooks/i18n';
-import { grantExpiry, initialRetention, lifecycleView, type LifecycleView } from './sharedArtifactLifecycle';
+import { grantExpiry, initialRetention, lifecycleView, type LifecycleView } from './sharedArtifactLifecycleModel';
 import { sharedArtifactLifecycleRoot, useGrantSharedArtifact, useSharedArtifactLifecycle } from './useSharedArtifactLifecycle';
 
 const K = (key: string) => `threads.sharedArtifact.${key}` as MessageKey;
