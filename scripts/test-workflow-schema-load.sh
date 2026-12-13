@@ -17337,18 +17337,19 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     # supplies successful layout/catalog output.
                     import runtime.workflows.sequential_history as history_module
                     import runtime.workflows.sequential_builtin as builtin_module
-                    real_canonical, real_catalog = history_module._canonical_connection, builtin_module.preset_catalog
-                    @contextmanager
-                    def expired_reference(*args, **kwargs):
-                        time.sleep(1.02)
-                        with real_canonical(*args, **kwargs) as reference:
-                            yield reference
-                    def expired_catalog():
-                        time.sleep(1.02)
-                        return real_catalog()
-                    for module, symbol, delayed in ((history_module, '_canonical_connection', expired_reference), (builtin_module, 'preset_catalog', expired_catalog)):
+                    # Warm layouts skip _canonical_connection, but every read
+                    # looks up the literal reference before charging its budget.
+                    for module, symbol in ((history_module, '_literal_reference'), (builtin_module, 'preset_catalog')):
+                        original = getattr(module, symbol)
+                        completed = []
+                        def delayed(*args, **kwargs):
+                            result = original(*args, **kwargs)
+                            time.sleep(1.02)
+                            completed.append(symbol)
+                            return result
                         with patch.object(module, symbol, delayed):
                             await current_status('unknown')
+                        assert completed, ('P01 deadline injection missed', symbol)
                     # Nested layout scope restores the original meter and never
                     # extends its deadline; ordinary defaults retain 5 seconds.
                     budget = _ReadBudget(deadline=time.monotonic()+.5)
