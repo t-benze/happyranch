@@ -636,10 +636,19 @@ source parity. Submit exactly once using `happyranch jobs submit --org ORG
 --from-file ABS`, preserving the original request hash and native command,
 stdout/stderr/exit. Rejection or unknown transport ends that attempt; do not
 change cwd, retry, submit an alternative or refill. The renderer never submits.
+Submit repository batch jobs **one at a time**. Submit the next only after the
+previous job is terminal. Concurrent batches contend on the census database.
 
 The outer job runs `observe_cleanup_batch.py run` with the frozen manifest and
 history. It writes before.json, then admits only the default packaged batch
 and candidate runner, then attempts after.json even after a batch failure.
+In each phase only the acting task's owner recall gets one retry after 300 ms
+under the runner's exact busy/deadline 503 rule above. On retry, retain both
+native receipts in order in `owner_attempts` in that phase's JSON. Validate
+only the final reply against all owner and marker checks. Any remaining failure
+keeps the baseline or postcheck incomplete. Preparation and job rendering
+remain single-attempt.
+
 On Linux, readable self UID/GID/PID/namespaces/mountinfo, host-init and one
 unstacked proc mount are mandatory; root PID1 namespace read errors remain
 diagnostic. On Darwin, real UID/GID/PID, kernel boot UUID and a nonempty strictly

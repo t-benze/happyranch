@@ -137,16 +137,18 @@ def validate_inventory(value: Any, bound: dict[str, str]) -> None:
         raise ValueError('absent_repositories_with_candidates')
 
 
-def fresh_task(task_id: str, bound: dict[str, str], cwd: Path) -> tuple[Any, dict[str, Any]]:
-    from observe_cleanup_batch import capture_command
-    receipt = capture_command(['happyranch', 'recall', '--org', bound['ORG'], task_id], cwd)
+def fresh_task(task_id: str, bound: dict[str, str], cwd: Path, *,
+               baseline: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
+    from observe_cleanup_batch import capture_command, capture_baseline_recall
+    argv = ['happyranch', 'recall', '--org', bound['ORG'], task_id]
+    receipt = capture_command(argv, cwd) if baseline is None else capture_baseline_recall(argv, cwd, baseline)
     if not successful_receipts([receipt]):
         raise ValueError('fresh_recall_failed:' + json.dumps(receipt, sort_keys=True))
     return json.loads(receipt['stdout']), receipt
 
 
-def current_owner(bound: dict[str, str], cwd: Path) -> dict[str, Any]:
-    record, receipt = fresh_task(bound['ACTING_TASK'], bound, cwd)
+def current_owner(bound: dict[str, str], cwd: Path, *, baseline: dict[str, Any] | None = None) -> dict[str, Any]:
+    record, receipt = fresh_task(bound['ACTING_TASK'], bound, cwd, baseline=baseline)
     if (record.get('task_id') != bound['ACTING_TASK'] or record.get('assigned_agent') != bound['AGENT']
             or record.get('status') != 'in_progress'
             or not isinstance(record.get('brief'), str)

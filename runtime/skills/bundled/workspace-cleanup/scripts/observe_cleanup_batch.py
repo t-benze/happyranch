@@ -359,6 +359,19 @@ def capture_protected(bound: dict[str, str], rows: list[dict[str, Any]], history
     return result
 
 
+def capture_baseline_recall(argv: list[str], cwd: Path, baseline: dict[str, Any]) -> dict[str, Any]:
+    first = capture_command(argv, cwd)
+    # Match _wc_census_read in run_cleanup_candidate.sh (inline Python in a shell heredoc).
+    pattern = r'Error \(503\): \{[ \t]*"detail"[ \t]*:[ \t]*"census_database_(busy|deadline)"[ \t]*\}\n'
+    if (first['argv'] != argv or first['exit_code'] != 1 or first['error'] is not None
+            or first['stderr'] or not re.fullmatch(pattern, first['stdout'])):
+        return first
+    time.sleep(0.3)
+    second = capture_command(argv, cwd)
+    baseline['owner_attempts'] = [first, second]
+    return second
+
+
 def _observe(manifest: Path, history: Path, phase: str) -> dict[str, Any]:
     context = capture_context()
     observation: dict[str, Any] = {'phase': phase, 'context': context, 'errors': list(context['errors'])}
@@ -370,7 +383,7 @@ def _observe(manifest: Path, history: Path, phase: str) -> dict[str, Any]:
         if not isinstance(rows, list):
             raise ValueError('manifest_not_array')
         observation['binding'] = bound
-        observation['owner_receipt'] = current_owner(bound, Path(bound['WORKSPACE']))
+        observation['owner_receipt'] = current_owner(bound, Path(bound['WORKSPACE']), baseline=observation)
         protected = capture_protected(bound, rows, history, context)
         observation['protected'] = protected
         observation['errors'].extend(protected['errors'])

@@ -1,6 +1,9 @@
 ----------------------------- MODULE CensusRead -----------------------------
 EXTENDS Naturals, Sequences
-\* One candidate read. A tick abstracts the 300 ms pause. Uncertain includes
+\* One candidate read or one acting-task recall in the before or after
+\* observation. Each starts with fresh receipts and its own 300 ms tick.
+\* "use" passes the final reply to existing validation. "refuse" denies
+\* the candidate or leaves that observation incomplete. Uncertain includes
 \* capture or publication failure even when stdout looks like a busy reply.
 VARIABLES phase, receipts, ticks
 vars == <<phase, receipts, ticks>>

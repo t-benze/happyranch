@@ -37,6 +37,11 @@ absence of adopted descendants in the witness. B6 also forces the inner
 helper's Darwin path with a TERM-ignoring transport. The Linux witness
 stands in for launchd and must find no live adoptees before teardown.
 Native macOS is outside this simulation. Neither case removes a candidate.
+Use the same command with `O4` on Linux for observer owner recalls. Synthetic
+proc inputs and CLI replies drive an empty disposable batch. Check recovery
+in both phases, repeated busy failures before and after launch, a lookalike
+detail, exact call counts, the delay and both native receipts.
+
 For the read policy model, use the [pinned TLC command](../specs/formal/task-lifecycle/README.md#run-tlc)
 in `docs/specs/formal/workspace-cleanup` with `CensusRead.cfg`, module
 `CensusRead` and a fresh scratch metadir.

@@ -19,7 +19,7 @@ import sys
 import tempfile
 from typing import Any
 
-CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'J1', 'P1', 'R1', 'R2', 'R3')
+CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'O4', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'J1', 'P1', 'R1', 'R2', 'R3')
 MARKER = 'HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)'
 
 
@@ -91,6 +91,10 @@ if name=='happyranch':
   with open(os.environ['WITNESS_SINK'],'a') as f: f.write(pathlib.Path(args[args.index('--from-file')+1]).read_text().replace('\\n','')+'\\n')
   print('controlled rejection',file=sys.stderr); sys.exit(17)
  if args[:1]!=['recall'] or args[-1] not in replies['tasks']: sys.exit(91)
+ if 'owner_errors' in replies:
+  message=replies['owner_errors'].pop(0)
+  pathlib.Path(os.environ['WITNESS_REPLIES']).write_text(json.dumps(replies))
+  if message: print(message); sys.exit(1)
  print(json.dumps(replies['tasks'][args[-1]])); sys.exit(0)
 if name=='findmnt':
  p=pathlib.Path(os.environ['WITNESS_COUNT']); count=int(p.read_text())+1 if p.exists() else 1; p.write_text(str(count))
@@ -383,6 +387,58 @@ def o3(w: Witness) -> None:
             and seq.get('write_errors') and (missing_output / 'journal.jsonl').is_file(),
             'native_post_receipt_write_failure_retains_batch_and_sequence')
     w.missing.append('O3 proves sequencing with native refusals, never deletion or scanner authority.')
+
+
+def o4(w: Witness) -> None:
+    # Synthetic Linux proc inputs allow a disposable empty batch in containers.
+    # The owner CLI capture, observer, batch and evidence writers are real.
+    driver = r"""
+import sys
+sys.path.insert(0, sys.argv[1])
+import observe_cleanup_batch as observer
+proc = {'comm': 'systemd\n', 'mountinfo': '1 0 8:1 / / rw - ext4 /dev/fixture rw\n2 1 0:1 / /proc rw - proc proc rw\n'}
+observer._read = lambda path, *args: {'path': str(path), 'value': proc[path.name], 'error': None}
+sys.exit(observer.main(sys.argv[2:]))
+"""
+    manifest = w.write(w.root / 'empty.json', [])
+    busy = 'Error (503): {"detail":"census_database_busy"}'
+    deadline = busy.replace('busy', 'deadline')
+    actor = ['happyranch', 'recall', '--org', 'fixture', 'TASK-actor']
+    for name, before, after, halt in (
+        ('recover', [busy, None], [deadline, None], 'complete'),
+        ('busy-before', [busy, busy], [], 'baseline_incomplete'),
+        ('busy-after', [None], [busy, busy], 'batch_or_postcheck_incomplete'),
+        ('lookalike', [busy.replace('busy', 'busy_extra')], [], 'baseline_incomplete'),
+    ):
+        output = w.workspace / 'output/TASK-actor' / name
+        w.replies['owner_errors'] = before + after
+        w.sync()
+        log = w.root / (name + '.jsonl')
+        result = w.run([sys.executable, '-c', driver, str(w.scripts), 'run', '--manifest', str(manifest),
+                        '--history-exclusions', str(w.history), '--journal', str(output / 'journal.jsonl'),
+                        '--evidence-dir', str(output)], env=dict(w.env, WITNESS_LOG=str(log)))
+        sequence = json.loads((output / 'sequence.json').read_text())
+        success = halt == 'complete'
+        w.check(result['exit_code'] == (0 if success else 2) and sequence['halt_reason'] == halt
+                and sequence['complete'] is success and sequence['unknown_postcondition'] is (not success)
+                and sequence['batch_started'] == bool(after)
+                and (output / 'journal.jsonl').exists() == bool(after), 'O4_sequence_' + name)
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        w.check([args for args in calls if args[0] == 'happyranch'] == [actor] * len(before + after),
+                'O4_owner_calls_' + name)
+        for phase, replies in (('before', before), ('after', after)):
+            if len(replies) != 2:
+                continue
+            observation = json.loads((output / (phase + '.json')).read_text())
+            first, second = observation['owner_attempts']
+            gap = dt.datetime.fromisoformat(second['started_at']) - dt.datetime.fromisoformat(first['ended_at'])
+            w.check(first['stdout'] == replies[0] + '\n' and first['exit_code'] == 1
+                    and gap >= dt.timedelta(milliseconds=300) and first['argv'] == second['argv'] == actor
+                    and second['exit_code'] == int(bool(replies[1]))
+                    and second['stdout'] == (replies[1] or json.dumps(w.records['TASK-actor'])) + '\n',
+                    f'O4_receipts_{name}_{phase}')
+            if success:
+                w.check(second == observation['owner_receipt'], 'O4_final_owner_' + phase)
 
 
 def b1(w: Witness) -> None:
