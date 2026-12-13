@@ -605,6 +605,12 @@ def test_real_visit_assessment_refusal(lifecycle) -> None:
 @pytest.mark.parametrize("revision", [False, True], ids=["E1", "E1-revision"])
 def test_real_return(lifecycle, revision: bool) -> None:
     lifecycle.configure(coding=revision, revision=revision)
+    if revision:
+        # Each committed transition selects the next visit. Only forward
+        # progress earns a fresh wait. assert_return owns the sixth (Final).
+        for transition in range(1, 6):
+            _wait(lifecycle.run, lambda run, target=transition: run.get("cas", 0) >= target,
+                  label=f"revision transition {transition}")
     lifecycle.assert_return()
     lifecycle.assert_inbox(1)
     if revision:
@@ -729,7 +735,13 @@ def test_real_restart_window(lifecycle, fault: str) -> None:
     if fault == "closed-before-advance":
         lifecycle.wait_run("held")
         lifecycle.wait_source_closure(after_result=before["source_result_id"])
-        lifecycle.mailbox()
+        lifecycle.mailbox("cycles-before-stop")
+        # Rediscovery can launch a different source SID after the first wait.
+        closure = lifecycle.wait_source_closure(after_result=before["source_result_id"])
+        source, = lifecycle.rows("SELECT status,current_session_id FROM tasks WHERE id=?", (lifecycle.source,))
+        assert source == {"status": "in_progress", "current_session_id": closure["session_id"]}, source
+        lifecycle.assert_inbox(1)
+        assert not lifecycle.rows("SELECT * FROM workflow_seq_consumed_notifications")
         lifecycle.restart()
         cancellations = lifecycle.export_cancellation_cause()
         assert not cancellations, {"STOP": "possible production defect: cancellation after healthy closed source",

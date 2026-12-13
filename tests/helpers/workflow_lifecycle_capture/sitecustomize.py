@@ -19,6 +19,7 @@ import time
 from types import SimpleNamespace
 
 SOURCE_FILES = (
+    "runtime/daemon/queue.py",
     "runtime/workflows/sequential_dispatch.py",
     "runtime/workflows/sequential_settlement.py",
     "runtime/orchestrator/task_pause.py",
@@ -398,6 +399,7 @@ def _install_capture() -> None:
                     time.sleep(.05)
                     continue
                 seen.add(nonce)
+                deadline = time.monotonic() + 15
                 async def observe():
                     snapshots = []
                     def snapshot():
@@ -461,10 +463,22 @@ def _install_capture() -> None:
                             record("discovery-cycle", cycle=cycle + 1)
                             await asyncio.sleep(.25)
                             snapshots.append(snapshot())
+                        if command["action"] == "cycles-before-stop":
+                            # E5 keeps the Held wake pending. After rediscovery,
+                            # fence new turns on this private daemon's loop and
+                            # let any already running source finish naturally.
+                            command_path.unlink()  # Do not replay on the next boot.
+                            queue = org.orchestrator._queue
+                            queue.close_admission()
+                            if queue._native_work:
+                                await asyncio.wait([work.task for work in queue._native_work],
+                                                   timeout=max(0, deadline - time.monotonic()))
+                            queue.assert_native_idle()
+                            record("queue-idle-before-stop")
                     _write(private / (nonce + ".receipt.json"), dict(nonce=nonce, action=command["action"], completed=True,
                                                                    initial=initial, snapshots=snapshots))
                 try:
-                    asyncio.run_coroutine_threadsafe(observe(), loop).result(timeout=15)
+                    asyncio.run_coroutine_threadsafe(observe(), loop).result(timeout=max(0, deadline - time.monotonic()))
                 except Exception as exc:
                     _write(private / (nonce + ".receipt.json"), dict(nonce=nonce, error=type(exc).__name__))
         threading.Thread(target=monitor, name="U3-observation", daemon=True).start()

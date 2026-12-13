@@ -14,6 +14,7 @@ import yaml
 from runtime.daemon import paths as paths_mod
 from runtime.daemon import runtimes as runtimes_mod
 from runtime.runtime import RuntimeDir
+from tests.helpers import chain_hang
 from tests.helpers.deterministic_plan import DeterministicPlan
 
 if TYPE_CHECKING:
@@ -50,6 +51,10 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo):
+    if call.when == "call" and call.excinfo and call.excinfo.errisinstance(httpx.ReadTimeout):
+        directory = chain_hang.destination(item)
+        if directory and "tmp_home" in item.funcargs:
+            chain_hang.capture(item.funcargs["tmp_home"], directory, "read-timeout")
     outcome = yield
     if item.path.name != "test_workflow_sequential_e2e.py":
         return
@@ -407,8 +412,12 @@ def live_daemon(
         monkeypatch.setenv("HAPPYRANCH_TWO_ORG_CAPTURE", str(binding_path))
         observer = Path(parent["source"]) / "tests/helpers/two_org_prelaunch_capture"
         monkeypatch.setenv("PYTHONPATH", str(observer) + os.pathsep + os.environ["PYTHONPATH"])
+    directory = chain_hang.destination(request.node)
+    start_env = _nested_daemon_env()
+    if directory:
+        start_env["CHAIN_HANG_CAPTURE"] = "1"
     try:
-        subprocess.run([str(script), "start"], check=True, env=_nested_daemon_env())
+        subprocess.run([str(script), "start"], check=True, env=start_env)
         # Wait for /health to respond
         deadline = time.time() + 5
         while time.time() < deadline:
@@ -426,7 +435,15 @@ def live_daemon(
             raise RuntimeError("daemon failed to start")
 
     finally:
-        subprocess.run([str(script), "stop"], check=False, env=_nested_daemon_env())
+        if directory:
+            # Keep daemon.sh in charge of TERM, its full 60 s grace and KILL.
+            with subprocess.Popen([str(script), "stop"], env=_nested_daemon_env()) as stop:
+                try:
+                    stop.wait(timeout=58)
+                except subprocess.TimeoutExpired:
+                    chain_hang.capture(tmp_home, directory, "before-kill")
+        else:
+            subprocess.run([str(script), "stop"], check=False, env=_nested_daemon_env())
         # Only the selected roster feature retains its fixture-owned daemon
         # stderr. Default/canonical callback fixtures keep their original tail.
         if request.node.path.name in ("test_human_team_roster_e2e.py", "test_human_team_roster_browser.py"):
