@@ -119,7 +119,7 @@ export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
     // THR-424 v4: the removed Workflows Runs/Setup sub-tabs redirect (Setup now
     // lives in Settings → Organization).
     surfaces: ['OrgLayout (org-context wrapper, no copy)', 'NavigateToHome', 'SpendRedirect', 'ScheduleRedirect', 'retired Artifacts Navigate redirects',
-      'WorkflowSetupRedirect', 'WorkflowRunsRedirect'],
+      'WorkflowSetupRedirect', 'DesktopWorkflowSetupRoute', 'WorkflowRunsRedirect'],
   },
   {
     namespace: 'onboarding',

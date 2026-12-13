@@ -12,23 +12,24 @@ import type { AuthorDetail, AuthorSummary } from '@/lib/api/workflowSequential';
 
 export type { AuthorDetail, AuthorIssue, AuthorSummary } from '@/lib/api/workflowSequential';
 
-const PAGE_LIMIT = 64;
-
 export function useAuthorWorkflows(slug: string) {
   return useQuery({
     queryKey: ['workflow-authoring', slug, 'list'],
     enabled: !!slug, retry: false, staleTime: 0, refetchOnWindowFocus: false,
     queryFn: async ({ signal }): Promise<AuthorSummary[]> => {
       const all: AuthorSummary[] = [];
+      const seen = new Set<string>();
       let after: string | undefined;
-      // Pass next_after unchanged until null; a bounded loop fails visibly, never silently truncates.
-      for (let page = 0; page < PAGE_LIMIT; page++) {
+      // The server pages a few custom identities at a time, so follow next_after
+      // unchanged until null. A repeated cursor fails visibly instead of looping.
+      for (;;) {
         const { workflows, next_after } = await workflowSequential.listAuthorWorkflows(slug, after, signal);
         all.push(...workflows);
         if (next_after === null) return all;
+        if (seen.has(next_after)) throw new Error('workflow_list_cursor_repeated');
+        seen.add(next_after);
         after = next_after;
       }
-      throw new Error('workflow_list_too_long');
     },
   });
 }

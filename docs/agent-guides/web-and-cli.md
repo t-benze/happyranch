@@ -6456,7 +6456,10 @@ and locale/focus preservation remain. Run detail displays pinned assignments.
 The original U8b/U7b descriptions below record historical behavior; the
 [current setup contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission) owns precedence.
 
-`/orgs/:slug/workflows/setup` (Setup tab) edits the CURRENT repo-free default agents of
+Since THR-424 v4 this Setup surface lives in Settings → Organization ("Workflow setup");
+`/orgs/:slug/workflows/setup` and `/orgs/:slug/settings/coding` redirect there (see
+[Workflows tab editor](#workflows-tab-editor-thr-424-v4)). The historical description follows.
+`/orgs/:slug/workflows/setup` (then the Setup tab) edited the CURRENT repo-free default agents of
 the latest stored definition version through the merged settings routes and provider
 custody: one row per definition role (permanent agent IDs; the agents list is advisory,
 the server decides eligibility), with saved limits shown read-only. R2 unit (a) adds
@@ -6465,8 +6468,8 @@ admission. Save never starts work and preserves current admission (first Save in
 Disabled); Disable affects only fresh admission and preserves already-admitted runs'
 immutable pins. No repository, start, retry, reassign or merge control is mounted.
 Public Start@2 admission/continuation supports Coding and Draft→Review through
-genuine task completion; Draft Allow/Disable is on Workflows → Setup (Draft → Review
-choice) and cap Save uses the
+genuine task completion; Draft Allow/Disable is in Settings → Organization workflow setup
+(Draft → Review choice) and cap Save uses the
 [Founder API procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration).
 See the [Start@2 contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation)
 and [R2 setup/admission contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
@@ -6490,9 +6493,9 @@ per org (never persisted), so navigation, org A→B→A and locale changes keep 
 request. The settings GET's 404 `sequential_settings_not_found` means "nothing saved
 yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fence and F6
 applies to the settings read. `/orgs/:slug/settings/coding` no longer edits. Since
-THR-336 the Settings → Coding tab is removed and that URL redirects to
-`/orgs/:slug/workflows/setup` (in the desktop dialog host an unknown Settings page opens
-Capacity). Cleanup B retires the old settings transport and original-key lookup;
+THR-336 the Settings → Coding tab is removed; since THR-424 v4 that URL redirects to
+Settings → Organization (the desktop dialog host also maps the legacy `coding` page to
+Organization; other unknown Settings pages open Capacity). Cleanup B retires the old settings transport and original-key lookup;
 historical saved rows remain dormant. No historical command is converted or resent. See the
 [U8 specification](../specs/2026-11-12-sequential-coding-u8.md).
 
@@ -7155,21 +7158,32 @@ route), no preview step, no mobile layout and no agent assignment.
 | `/orgs/:slug/workflows` | List of active heads and shipped presets (name, preset tag, node count, paths). Loading, empty and error-with-Retry states; never an empty claim on error. |
 | `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. |
 | `/orgs/:slug/workflows/w/:definitionId/edit` | Editor (org documents with `edit` in `actions`); anything else redirects to the view. |
-| `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. |
+| `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. Both routes mount only when creating is permitted (below); otherwise a "Creating workflows isn't available" panel, with Retry after a failed list read. |
 | `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query (`?workflow=draft-review`). |
 | `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
 
 `/orgs/:slug/settings/coding` also redirects to Settings → Organization.
 Setup (Coding | Draft → Review choice, Allow/Disable new runs, read-only
 limits and the setup status card) now renders in Settings → Organization
-under "Workflow setup". Its behavior, locks and recovery are unchanged; it
-mounts only under a route slug (the desktop dialog Settings pane without a
-route slug does not show it).
+under "Workflow setup". Its behavior, locks and recovery are unchanged.
+In the desktop app both old URLs are Settings dialog requests for the
+Organization page: `/settings/coding` maps to Organization, and
+`/workflows/setup` opens that page over the Workflows list as a stable Main
+page, carrying its query (the selected preset) and the `#workflow-setup`
+anchor. Main never returns to the redirect URL itself. Inside the dialog,
+Setup mounts under the Main `/orgs/:slug` route it reads its slug and
+`?workflow=` from.
 
-Edit is driven by the server's `actions`. Release presets (Coding,
-Draft → Review) are read-only with a "Shipped preset" banner. An org
-workflow without `edit` shows a read-only banner and no Edit link. The
-authoring route is Founder-bearer only.
+Release 1 has no non-founder read audience: authoring stays founder-only and
+the authoring routes are Founder-bearer only. Read-only rendering is driven by
+the server's `actions`. Release presets (Coding, Draft → Review) are read-only
+with a preset-specific "Shipped preset" banner. An org workflow without `edit`
+shows a read-only banner and no Edit link. Creating is permitted only when the
+founder-only list has loaded successfully and every org row it returns carries
+`edit` (an empty list qualifies). While the list is loading, after a failed
+read, or when the server shows any org row as view-only, the New workflow button
+is hidden and both create routes show the unavailable panel instead of an
+editor.
 
 The editor has a workflow name, an outline of up to 16 nodes (add, move up and
 down, remove) and one node editor. Each node has a name, assignee
@@ -7178,7 +7192,13 @@ destination, which is a node or Complete. A sole path may use Auto. Every node
 shows the fixed "Can't proceed" outcome, which holds for the initiating manager.
 A path to an earlier node is marked as a return. Client checks follow the
 server grammar: reserved names, byte limits, duplicate labels, unreachable
-nodes and loops with no path to Complete. A server 422 `invalid_document` maps
+nodes and loops with no path to Complete. Names compare trimmed and lowercased,
+without compatibility normalization (the server uses `str.casefold()`); pairs
+only full case folding equates are left to the server's 422. A sole path's
+outcome label becomes an editable field once it is invalid (for example the
+reserved `BLOCK` left behind by removing the other path), so it can be focused
+and corrected. A refused field that no longer exists focuses the error summary.
+The list follows `next_after` until null and fails visibly on a repeated cursor. A server 422 `invalid_document` maps
 `issues[].pointer` through the submitted snapshot. It lists the issues in an
 error summary and focuses the offending field.
 
@@ -7189,9 +7209,15 @@ localStorage journal above). The editor's data access lives in
 - Save writes the pending claim before it sends.
 - While a save is unresolved, the editor offers only "Check save status". That
   check GETs the original operation and reports only the submitted revision.
-- A confirmed earlier save never marks a later draft saved. The editor moves to
-  the new head and shows "Earlier version saved. You still have unsaved
-  changes."
+- A confirmed earlier save never marks a later draft saved. The editor tracks
+  its local edit generation apart from the journal: a later edit whose local
+  write failed or has not landed keeps the editor dirty even when the journal
+  shows the confirmed revision. The editor stays mounted (it never navigates to
+  a possibly superseded edit URL) and shows "Earlier version saved. You still
+  have unsaved changes." The saved banner names only confirmed data.
+- A reply that lands after the editor unmounted (Cancel, navigation) never
+  navigates. Leaving with changes opens one discard dialog per blocked
+  navigation; a failed discard keeps the editor and shows the error.
 - A second tab sees the lock through storage events and cannot send.
 - Unverifiable storage sends nothing and shows a visible error.
 - Cancel with changes asks to discard. `WorkflowDrafts.discard(key, revision)`

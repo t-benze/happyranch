@@ -69,7 +69,23 @@ export async function openCreate(slug: string, key: string): Promise<DraftLoad |
     state: fromDocument(entry.draft.document, entry.draft.highWater) };
 }
 
-export interface SavedResult { receipt: AuthorReceipt; dirty: boolean }
+/**
+ * `dirty` is true when anything newer than the confirmed revision exists in this
+ * editor: a later journal revision, or a local edit whose write failed or has not
+ * landed yet. `name` is the confirmed document's name, used only when not dirty.
+ */
+export interface SavedResult { receipt: AuthorReceipt; dirty: boolean; name: string }
+
+/**
+ * Creating is founder-only. The founder-only authoring list must load, and every
+ * editable-kind (org) row it returns must carry the server's `edit` action. Any other
+ * state (loading, failed, or a row the server shows as view-only) allows no create.
+ */
+export function useCanCreate(slug: string) {
+  const q = useAuthorWorkflows(slug);
+  const allowed = q.isSuccess && q.data.every(w => w.origin !== 'org' || w.actions.includes('edit'));
+  return { q, allowed };
+}
 
 /**
  * Draft custody for one editor. `initial` comes from openExisting/openCreate.
@@ -93,17 +109,24 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
   const live = useRef(true);
   const busy = useRef(false);
   const persistError = useRef<string | null>(null);
+  // Local edit generation, tracked apart from the journal: a failed or pending write
+  // leaves `stored` behind `edited`, so a later receipt can never mark this editor clean.
+  const edited = useRef(0);
+  const stored = useRef(0);
+  const unstored = useCallback(() => stored.current !== edited.current || persistError.current !== null, []);
   // An unedited existing-identity draft holds no document yet; Save stores it first.
   const docStored = useRef(initial.restored || !initial.key.startsWith('org/'));
-  useEffect(() => () => { live.current = false; }, []);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
 
   const persist = useCallback((next: EditorState) => {
     latest.current = next;
+    const generation = edited.current;
     chain.current = chain.current.then(async () => {
       if (latest.current !== next) return; // a newer edit supersedes this write
       try {
         const draft = await drafts.edit(keyRef.current, revision.current, toDocument(next), next.highWater);
         revision.current = draft.revision;
+        stored.current = generation;
         persistError.current = null;
         docStored.current = true;
         if (live.current) setStorageError(null);
@@ -118,6 +141,7 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
   const change = useCallback((next: EditorState) => {
     setState(next);
     setDirty(true);
+    edited.current += 1;
     setNotice(n => (n === 'restored' ? n : null));
     persist(next);
   }, [persist]);
@@ -137,16 +161,25 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
   }, [drafts]);
   useEffect(() => drafts.subscribe(() => { void refresh(); }), [drafts, refresh]);
 
-  const settle = useCallback((result: SavedResult | null) => {
+  const settle = useCallback((result: { receipt: AuthorReceipt; dirty: boolean } | null) => {
     void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
+    // Fence: a reply that lands after this editor unmounted (Cancel, navigation) never navigates.
+    if (!live.current) return;
     if (!result) { void refresh(); return; }
     if (result.receipt.identity !== keyRef.current) { keyRef.current = result.receipt.identity; setKey(result.receipt.identity); }
     setPhase({ kind: 'idle' });
     setServerIssues([]);
-    if (result.dirty) setNotice('earlierSaved');
-    else { setDirty(false); docStored.current = false; }
-    onSaved(result);
-  }, [qc, slug, onSaved, refresh]);
+    // The journal only knows what it stored. A local edit it never stored keeps this editor dirty.
+    const dirty = result.dirty || unstored();
+    if (dirty) {
+      setNotice('earlierSaved');
+      // The receipt removed the journal's copy when its revision matched: the next Save stores this editor's state first.
+      if (!result.dirty) docStored.current = false;
+    } else { setDirty(false); docStored.current = false; }
+    // Clean means the journal's stored revision was the confirmed one and every local edit reached it,
+    // so the shown name is the submitted name.
+    onSaved({ receipt: result.receipt, dirty, name: latest.current.name.trim() });
+  }, [qc, slug, onSaved, refresh, unstored]);
 
   const save = useCallback(async () => {
     if (busy.current || phase.kind === 'uncertain' || phase.kind === 'saving') return;
@@ -156,7 +189,7 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     const submitted = latest.current;
     let sent = false;
     try {
-      if (!docStored.current) persist(submitted);
+      if (!docStored.current || unstored()) persist(submitted);
       await chain.current;
       if (persistError.current) throw new Error(persistError.current);
       if (latest.current !== submitted) throw new Error('workflow_draft_stale');
@@ -191,7 +224,7 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
         setPhase(sent ? { kind: 'uncertain' } : { kind: 'notSent', code });
       }
     }
-  }, [drafts, persist, phase.kind, settle, slug]);
+  }, [drafts, persist, phase.kind, settle, slug, unstored]);
 
   const check = useCallback(async () => {
     if (phase.kind !== 'uncertain' || phase.lookup === 'checking') return;

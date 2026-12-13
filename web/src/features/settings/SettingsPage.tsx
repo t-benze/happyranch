@@ -389,10 +389,17 @@ function OrganizationPanel({ org }: { org: OrgSettings }): JSX.Element {
       {/* THR-362: read-only desktop-app guest setup text; calls no route. */}
       {slug && <GuestAppsSection slug={slug} />}
       {/* THR-424 v4: workflow admission (Allow/Disable) and ceilings moved here from Workflows.
-          Its reads and fences are route-scoped, so it mounts only under /orgs/:slug/settings. */}
-      {routeSlug && <WorkflowSetupSection slug={routeSlug} />}
+          Its reads and fences take the slug from the route. The desktop Settings dialog renders
+          outside Main's routes, so there it mounts under a matching /orgs/:slug route. */}
+      {routeSlug ? <WorkflowSetupSection slug={routeSlug} />
+        : <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection />} /></Routes>}
     </div>
   );
+}
+
+function RoutedWorkflowSetupSection(): JSX.Element {
+  const { slug = '' } = useParams<{ slug: string }>();
+  return <WorkflowSetupSection key={slug} slug={slug} />;
 }
 
 function WorkflowSetupSection({ slug }: { slug: string }): JSX.Element {

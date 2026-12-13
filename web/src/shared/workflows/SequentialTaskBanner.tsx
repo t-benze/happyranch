@@ -82,7 +82,9 @@ export function GenericRunState({ run }: { run: GenericSequentialRun }): JSX.Ele
   </span>;
 }
 
-export const HOLD_CAUSE: Record<GenericHoldCause, MessageKey> = {
+// The clean-exit causes are listed ahead of the shared type (P4 adds them there); an unknown cause still shows raw.
+type MappedHoldCause = GenericHoldCause | 'missing_callback' | 'task_blocked_after_clean_exit' | 'task_failed_after_clean_exit';
+export const HOLD_CAUSE: Record<MappedHoldCause, MessageKey> = {
   task_failed_without_result: 'seqwf.v2.cause.taskFailedWithoutResult',
   task_timed_out_without_result: 'seqwf.v2.cause.taskTimedOutWithoutResult',
   task_failed_after_result: 'seqwf.v2.cause.taskFailedAfterResult',
@@ -102,6 +104,9 @@ export const HOLD_CAUSE: Record<GenericHoldCause, MessageKey> = {
   exhausted: 'seqwf.v2.cause.exhausted',
   required_input_unavailable: 'seqwf.v2.cause.requiredInputUnavailable',
   terminal_evidence_unavailable: 'seqwf.v2.cause.terminalEvidenceUnavailable',
+  missing_callback: 'seqwf.v2.cause.missingCallback',
+  task_blocked_after_clean_exit: 'seqwf.v2.cause.taskBlockedAfterCleanExit',
+  task_failed_after_clean_exit: 'seqwf.v2.cause.taskFailedAfterCleanExit',
 };
 /** Held always names its recorded finite cause and original event/node/visit; nothing is inferred. */
 export function HoldFacts({ hold }: { hold: NonNullable<GenericSequentialRun['hold']> }): JSX.Element {

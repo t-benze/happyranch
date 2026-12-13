@@ -130,9 +130,9 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
       return <li key={step.key} aria-current={step.current || step.held ? 'step' : undefined} className={`${VISIT_GRID} border-border-default relative gap-y-1 border-b py-3 last:border-b-0`}>
         {i > 0 && <span aria-hidden="true" className="bg-border-default absolute top-0 left-5 h-3 w-px @2xl:left-6" />}
         {i < visits.length - 1 && <span aria-hidden="true" className="bg-border-default absolute top-10 bottom-0 left-5 w-px @2xl:left-6" />}
-        <span className={`relative row-span-3 inline-flex size-7 items-center justify-center justify-self-center rounded-full border text-xs font-semibold @2xl:row-span-1 ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-border-default bg-surface-sunken'}`}>
+        <span className={`relative row-span-4 inline-flex size-7 items-center justify-center justify-self-center rounded-full border text-xs font-semibold @2xl:row-span-1 ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-border-default bg-surface-sunken'}`}>
           <span className="sr-only">{t('taskRuns.colVisit')} </span>{i + 1}</span>
-        <div className="col-start-2 row-start-1 min-w-0">
+        <div className="col-span-2 col-start-2 row-start-1 min-w-0 @2xl:col-span-1">
           <span className="sr-only">{t('taskRuns.colNode')}: </span>
           <span className="text-text-primary block font-semibold wrap-anywhere">{roleLabel(step.role)}</span>
           {repeat > 1 && <span className="text-text-secondary block text-xs">{REPEAT[repeat] ? t(REPEAT[repeat]) : t('taskRuns.repeatN', { count: repeat })}</span>}
@@ -157,7 +157,8 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
             <Lock size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
             <span><strong>{t('taskRuns.returnNotStarted')}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}
         </div>
-        <div className="col-start-3 row-start-1 min-w-0 text-right @2xl:col-start-5">
+        {/* Narrow (1024px pane): the task link sits below the visit's reasons; wide: its own column. */}
+        <div className="col-span-2 col-start-2 row-start-4 min-w-0 @2xl:col-span-1 @2xl:col-start-5 @2xl:row-start-1 @2xl:text-right">
           {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className="text-id-task inline-flex min-h-11 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"><span className="sr-only">{t('taskRuns.colTask')}: </span><span className="truncate">{step.taskId}</span></Link>}
         </div>
       </li>;

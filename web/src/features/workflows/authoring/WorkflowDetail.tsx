@@ -44,7 +44,7 @@ function Loaded({ d, slug, flash, title }: { d: AuthorDetail; slug: string; flas
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<>{title}{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
       lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
       actions={editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>} />
-    {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t('wfa.presetBanner')}</Banner>}
+    {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}
     {d.origin === 'org' && !editable && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
     {!nodes ? <p role="alert">{t('seqwf.defUnparsed')}</p>
       : <ol aria-label={t('wfa.nodesAria')} className="grid gap-3">{nodes.map((n, i) => <li key={n.key} className="border-border-default bg-surface-raised rounded-lg border px-4.5 py-4">

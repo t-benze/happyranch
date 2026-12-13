@@ -5,7 +5,7 @@ import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
-import { errorCode, useAuthorWorkflows } from './hooks';
+import { errorCode, useCanCreate } from './hooks';
 import { summaryOf } from './model';
 import { Banner, PresetTag, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
@@ -16,10 +16,9 @@ export function WorkflowList(): JSX.Element {
   const { slug = '' } = useParams();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const q = useAuthorWorkflows(slug);
-  // Creating is founder-only; the server marks editable entries. New workflow stays visible
-  // on a confirmed-empty list and while loading, never on an unreadable one.
-  const canCreate = q.isSuccess;
+  // Creating is founder-only: New workflow shows only once the founder-only list has loaded
+  // and the server grants editing (useCanCreate). Never while loading or on an unreadable list.
+  const { q, allowed: canCreate } = useCanCreate(slug);
   return <div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}

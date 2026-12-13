@@ -155,9 +155,16 @@ export interface Issue {
 }
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
-/** Unicode case folding approximation used for display-name comparison (trimmed, case-insensitive). */
-export const fold = (s: string): string => s.trim().normalize('NFKC').toLocaleLowerCase('und');
-const RESERVED_LABELS = ['complete', 'block', "can't proceed", 'can’t proceed'];
+/**
+ * Display-name comparison key. The server compares trimmed `str.casefold()` with no
+ * compatibility normalization, so full-width or other compatibility forms stay distinct.
+ * Plain lowercasing is the stricter comparison: it equates only names that case folding
+ * also equates, and the extra pairs full folding equates (such as ß and ss) are left to the
+ * server's 422.
+ */
+export const fold = (s: string): string => s.trim().toLowerCase();
+// Exactly the server's reserved labels (ASCII apostrophe only).
+const RESERVED_LABELS = ['complete', 'block', "can't proceed"];
 const CONTROL = /[\u0000-\u001f\u007f]/;
 
 export function nodeTitle(state: EditorState, index: number): string {

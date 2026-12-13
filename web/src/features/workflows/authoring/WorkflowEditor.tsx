@@ -7,7 +7,7 @@
  * Check save status reports what happened to that original request only.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Link, Navigate, useBlocker, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useBlocker, useNavigate, useParams } from 'react-router-dom';
 import { ArrowDown, ArrowRight, ArrowUp, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/design-system/primitives/Dialog';
@@ -18,7 +18,7 @@ import type { Destination } from '@/lib/workflowDrafts';
 /** Plain join: tailwind-merge would read the custom `text-body-sm`/`text-overline` sizes as colours and drop them. */
 const cn = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(' ');
 import { Breadcrumbs } from './Breadcrumbs';
-import { createDraft, errorCode, openCreate, openExisting, useAuthorWorkflow, useDraftCustody, type DraftLoad, type SavedResult } from './hooks';
+import { createDraft, errorCode, openCreate, openExisting, useAuthorWorkflow, useCanCreate, useDraftCustody, type DraftLoad, type SavedResult } from './hooks';
 import {
   MAX_NODES, MAX_PATHS, addNode, addPath, blankState, fieldId, isReturn, moveNode, removeNode, removePath, resolve,
   updateNode, updatePath, validate, type EditorState, type Issue,
@@ -36,27 +36,51 @@ export function WorkflowEditRoute(): JSX.Element {
   const q = useAuthorWorkflow(slug, definitionId);
   const name = useWorkflowName();
   const [load, setLoad] = useState<DraftLoad | { error: string } | null>(null);
-  // After "Earlier version saved" the editor moves to the new head's URL; the notice travels with it.
-  const earlierSaved = (useLocation().state as { earlierSaved?: boolean } | null)?.earlierSaved === true;
   const detail = q.data;
+  const opening = useRef(false);
   useEffect(() => {
-    if (!detail || detail.origin !== 'org' || !detail.actions.includes('edit')) return;
+    // Open the journal draft once. Later refetches (after a save this definition ID may be
+    // superseded and read 404) never reopen or unmount a mounted editor.
+    if (opening.current || !detail || detail.origin !== 'org' || !detail.actions.includes('edit')) return;
+    opening.current = true;
     let live = true;
     openExisting(slug, detail).then(v => { if (live) setLoad(v); }, e => { if (live) setLoad({ error: errorCode(e) }); });
-    return () => { live = false; };
+    return () => { live = false; opening.current = false; };
   }, [slug, detail]);
+  if (load && !('error' in load) && detail) return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} />;
   if (q.isError) return <OpenError code={errorCode(q.error)} retry={() => void q.refetch()} />;
   if (!detail) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
   // Read-only for everyone without edit (shipped presets, non-founders): show the definition.
   if (detail.origin !== 'org' || !detail.actions.includes('edit')) return <Navigate replace to={detailPath(slug, definitionId)} />;
   if (!load) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
-  if ('error' in load) return <OpenError code={load.error} />;
-  return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} notice={earlierSaved ? 'earlierSaved' : null} />;
+  return <OpenError code={'error' in load ? load.error : 'workflow_draft_invalid'} />;
+}
+
+/** Create routes mount only when the founder-only list loaded and grants editing (see useCanCreate). */
+function CreateGate({ slug, children }: { slug: string; children: JSX.Element }): JSX.Element {
+  const { t } = useTranslation();
+  const { q, allowed } = useCanCreate(slug);
+  if (q.isPending) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
+  if (allowed) return children;
+  return <><Breadcrumbs current={t('wfa.new')} />
+    <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
+      <h1 className="font-display text-text-primary text-lg">{t('wfa.createUnavailable')}</h1>
+      <p className="text-text-secondary text-sm">{t('wfa.createUnavailableBody')}</p>
+      {q.isError && <p className="text-text-muted font-mono text-xs">{errorCode(q.error)}</p>}
+      <div className="flex gap-2">
+        {q.isError && <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button>}
+        <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
+      </div>
+    </div></>;
 }
 
 /** /workflows/new allocates a draft key, then reopens it from the URL. */
 export function WorkflowCreateRoute(): JSX.Element {
   const { slug = '' } = useParams();
+  return <CreateGate slug={slug}><CreateStart slug={slug} /></CreateGate>;
+}
+
+function CreateStart({ slug }: { slug: string }): JSX.Element {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +97,10 @@ export function WorkflowCreateRoute(): JSX.Element {
 
 export function WorkflowCreateDraftRoute(): JSX.Element {
   const { slug = '', draftKey = '' } = useParams();
+  return <CreateGate slug={slug}><CreateDraft slug={slug} draftKey={draftKey} /></CreateGate>;
+}
+
+function CreateDraft({ slug, draftKey }: { slug: string; draftKey: string }): JSX.Element {
   const { t } = useTranslation();
   const [load, setLoad] = useState<DraftLoad | { saved: string } | { error: string } | null | undefined>(undefined);
   useEffect(() => {
@@ -109,35 +137,37 @@ const storageMessage = (code: string): MessageKey =>
 
 // ---- editor ----------------------------------------------------------------
 
-function WorkflowEditor({ slug, load, title, definitionId, notice }: { slug: string; load: DraftLoad; title?: string; definitionId?: string; notice?: 'earlierSaved' | null }): JSX.Element {
+function WorkflowEditor({ slug, load, title, definitionId }: { slug: string; load: DraftLoad; title?: string; definitionId?: string }): JSX.Element {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const create = !definitionId;
   const leaving = useRef(false);
-  const latestName = useRef(load.state.name.trim());
+  // The definition an earlier confirmed save produced while later edits stay here.
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const [discardError, setDiscardError] = useState<string | null>(null);
   const onSaved = useCallback((result: SavedResult) => {
     if (result.dirty) {
-      // Earlier version saved; later edits stay here as a separate unsaved draft.
-      if (result.receipt.definition_id !== definitionId) {
-        leaving.current = true;
-        navigate(`${detailPath(slug, result.receipt.definition_id)}/edit`, { replace: true, state: { earlierSaved: true } });
-      }
+      // Earlier version saved; later edits stay mounted here as a separate unsaved draft.
+      // The editor never navigates in this case: that definition ID may already be
+      // superseded, and remounting would drop any edit the journal could not store.
+      setSavedId(result.receipt.definition_id);
       return;
     }
     leaving.current = true;
-    navigate(detailPath(slug, result.receipt.definition_id), { state: { saved: latestName.current } });
-  }, [definitionId, navigate, slug]);
-  const custody = useDraftCustody(slug, load, onSaved, notice ?? null);
+    navigate(detailPath(slug, result.receipt.definition_id), { state: { saved: result.name } });
+  }, [navigate, slug]);
+  const custody = useDraftCustody(slug, load, onSaved);
   const { state, phase } = custody;
-  latestName.current = state.name.trim();
   const [sel, setSel] = useState(state.nodes[0].key);
   const [tried, setTried] = useState(false);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [announce, setAnnounce] = useState('');
   const [confirm, setConfirmState] = useState<null | { onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }>(null);
   // Escape/Keep editing return focus to whatever opened the dialog (Cancel, a link, the sidebar).
-  const setConfirm = (value: null | { onDiscard: () => void; onKeep: () => void }) =>
-    setConfirmState(value && { ...value, opener: document.activeElement instanceof HTMLElement ? document.activeElement : null });
+  const setConfirm = useCallback((value: null | { onDiscard: () => void; onKeep: () => void }) =>
+    setConfirmState(value && { ...value, opener: document.activeElement instanceof HTMLElement ? document.activeElement : null }), []);
+  // Sole outcome labels that were ever invalid stay editable so they can be corrected in place.
+  const [openLabels, setOpenLabels] = useState<ReadonlySet<string>>(() => new Set());
   const done = t('wfa.defaultLabel');
 
   const selIndex = Math.max(0, state.nodes.findIndex(n => n.key === sel));
@@ -151,8 +181,14 @@ function WorkflowEditor({ slug, load, title, definitionId, notice }: { slug: str
   const summary = tried || custody.serverIssues.length ? issues : [];
 
   useEffect(() => {
+    const add = issues.map(i => i.field).filter(f => f.startsWith('wf-label-') && !openLabels.has(f));
+    if (add.length) setOpenLabels(s => new Set([...s, ...add]));
+  }, [issues, openLabels]);
+
+  useEffect(() => {
     if (!focusTarget) return;
-    const el = document.getElementById(focusTarget);
+    // A refused field removed since it was submitted falls back to the error summary.
+    const el = document.getElementById(focusTarget) ?? document.getElementById('wf-errsum');
     if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); }
     setFocusTarget(null);
   }, [focusTarget, sel]);
@@ -179,17 +215,27 @@ function WorkflowEditor({ slug, load, title, definitionId, notice }: { slug: str
   // Leaving with unsaved edits asks first. A draft under an unresolved save is kept (never discarded).
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
     !leaving.current && custody.dirty && !unresolved && currentLocation.pathname !== nextLocation.pathname);
+  const blockerRef = useRef(blocker);
+  blockerRef.current = blocker;
+  const { discard } = custody;
+  // One dialog per blocked transition. Discard leaves only after the journal confirms;
+  // a failed discard keeps the editor and its edits and shows the error.
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
     setConfirm({
-      onDiscard: () => { void custody.discard().finally(() => { leaving.current = true; blocker.proceed(); }); },
-      onKeep: () => blocker.reset(),
+      onDiscard: () => {
+        discard().then(() => { leaving.current = true; setDiscardError(null); blockerRef.current.proceed?.(); },
+          error => { blockerRef.current.reset?.(); setDiscardError(errorCode(error)); });
+      },
+      onKeep: () => blockerRef.current.reset?.(),
     });
-  }, [blocker, custody]);
-  const backTo = create ? `/orgs/${slug}/workflows` : detailPath(slug, definitionId);
+  }, [blocker.state, discard, setConfirm]);
+  const backTo = savedId ? detailPath(slug, savedId) : create ? `/orgs/${slug}/workflows` : detailPath(slug, definitionId);
   const cancel = () => {
     if (!custody.dirty || unresolved) { leaving.current = true; navigate(backTo); return; }
-    setConfirm({ onDiscard: () => { void custody.discard().finally(() => { leaving.current = true; navigate(backTo); }); }, onKeep: () => undefined });
+    setConfirm({ onDiscard: () => {
+      discard().then(() => { leaving.current = true; setDiscardError(null); navigate(backTo); }, error => setDiscardError(errorCode(error)));
+    }, onKeep: () => undefined });
   };
 
   const structural = (next: EditorState, message: string) => { edit(next); setAnnounce(message); };
@@ -206,15 +252,16 @@ function WorkflowEditor({ slug, load, title, definitionId, notice }: { slug: str
       </div>} />
 
     <StatusBanners custody={custody} />
+    {discardError && <Banner tone="bad" role="alert"><strong>{t('wfa.storageTitle')}</strong> {t(storageMessage(discardError))} <span className="font-mono text-xs">{discardError}</span></Banner>}
 
-    {summary.length > 0 && <div role="alert" id="wf-errsum" className="bg-danger-soft border-danger/30 mb-4 flex items-start gap-2.5 rounded-md border px-3.5 py-3 text-body-sm">
+    {summary.length > 0 && <div role="alert" id="wf-errsum" tabIndex={-1} className="bg-danger-soft border-danger/30 mb-4 flex items-start gap-2.5 rounded-md border px-3.5 py-3 text-body-sm">
       <TriangleAlert aria-hidden="true" className="text-danger mt-0.5 size-4 shrink-0" />
       <div><strong>{t('wfa.issuesTitle', { count: summary.length })}</strong> {t('wfa.issuesKept')}
         <ul className="mt-1.5 list-disc pl-4.5">{summary.map(issue => {
           const index = issue.node ? state.nodes.findIndex(n => n.key === issue.node) : -1;
           return <li key={issue.field}><a href={`#${issue.field}`} className="text-danger font-semibold"
             onClick={e => { e.preventDefault(); goto(issue); }}>
-            {index >= 0 ? `${t('wfa.nodeWhere', { n: index + 1, name: state.nodes[index].name.trim() })}: ` : `${t('wfa.workflowName')}: `}{t(issue.message, issue.params ?? {})}
+            {index >= 0 ? `${t('wfa.nodeWhere', { n: index + 1, name: state.nodes[index].name.trim() })}: ` : issue.node ? '' : `${t('wfa.workflowName')}: `}{t(issue.message, issue.params ?? {})}
           </a></li>;
         })}</ul></div>
     </div>}
@@ -287,7 +334,7 @@ function WorkflowEditor({ slug, load, title, definitionId, notice }: { slug: str
           <FieldError errs={errs} id={fieldId.responsibilities(node.key)} />
         </div>
 
-        <PathsEditor state={state} index={selIndex} errs={errs} label={label} edit={edit} structural={structural} done={done} setFocusTarget={setFocusTarget} />
+        <PathsEditor state={state} index={selIndex} errs={errs} openLabels={openLabels} label={label} edit={edit} structural={structural} done={done} setFocusTarget={setFocusTarget} />
       </section>
     </div>
     <div aria-live="polite" className="sr-only">{announce}</div>
@@ -295,8 +342,8 @@ function WorkflowEditor({ slug, load, title, definitionId, notice }: { slug: str
   </div>;
 }
 
-function PathsEditor({ state, index, errs, label, edit, structural, done, setFocusTarget }: {
-  state: EditorState; index: number; errs: Map<string, Issue>; label: (i: number) => string; edit: (s: EditorState) => void;
+function PathsEditor({ state, index, errs, openLabels, label, edit, structural, done, setFocusTarget }: {
+  state: EditorState; index: number; errs: Map<string, Issue>; openLabels: ReadonlySet<string>; label: (i: number) => string; edit: (s: EditorState) => void;
   structural: (s: EditorState, message: string) => void; done: string; setFocusTarget: (id: string) => void;
 }): JSX.Element {
   const { t } = useTranslation();
@@ -316,7 +363,7 @@ function PathsEditor({ state, index, errs, label, edit, structural, done, setFoc
         const lid = fieldId.label(node.key, p.id), did = fieldId.destination(node.key, p.id);
         const auto = resolve(state, index, { kind: 'auto' });
         return <li key={p.id} className="border-border-default bg-surface-sunken flex flex-col items-stretch gap-2 rounded-md border p-2.5 @lg/ed:flex-row @lg/ed:items-start">
-          {single ? <div className="min-w-35 flex-1">
+          {single && !errs.has(lid) && !openLabels.has(lid) ? <div className="min-w-35 flex-1">
             <span className="text-text-secondary block text-xs font-semibold">{t('wfa.outcome')}</span>
             <span className="text-text-primary mt-2 block text-sm font-semibold wrap-anywhere">{p.label.trim() || done}</span>
           </div> : <div className="min-w-35 flex-1">
@@ -412,4 +459,3 @@ function DiscardDialog({ confirm, close }: { confirm: null | { onDiscard: () => 
     </DialogContent>
   </Dialog>;
 }
-

@@ -51,6 +51,7 @@ import { ConnectionDialogBody } from '@/features/connection/ConnectionDialogBody
 import {
   DesktopDialogsProvider,
   DesktopSettingsRoute,
+  DesktopWorkflowSetupRoute,
   MAIN_CONTENT_ID,
 } from '@/features/desktop-dialogs/DesktopDialogs';
 import { isDesktopShell } from '@/features/desktop-dialogs/desktopShell';
@@ -241,7 +242,7 @@ export function AppRoutes(): JSX.Element {
             <Route path="workflows/new/:draftKey" element={<WorkflowsPage view="createDraft" />} />
             <Route path="workflows/w/:definitionId" element={<WorkflowsPage view="detail" />} />
             <Route path="workflows/w/:definitionId/edit" element={<WorkflowsPage view="edit" />} />
-            <Route path="workflows/setup" element={<WorkflowSetupRedirect />} />
+            <Route path="workflows/setup" element={desktop ? <DesktopWorkflowSetupRoute /> : <WorkflowSetupRedirect />} />
             <Route path="workflows/runs" element={<WorkflowRunsRedirect />} />
             <Route path="workflows/definitions/:definitionId" element={<SequentialWorkflowsPage view="definition" />} />
             <Route path="workflows/runs/:runId" element={<SequentialWorkflowsPage view="run" />} />

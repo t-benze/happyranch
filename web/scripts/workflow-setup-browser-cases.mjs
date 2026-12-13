@@ -592,6 +592,11 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
     beginCase(`W01-${locale}-${width}`, 'first Allow without Save, followed by Disable at confirmed CAS');
     const from = ledger.length, page = await open({ state:'none' }, {locale,width});
+    // THR-424 v4: Setup is hosted in Settings → Organization, whose own fields read the roster
+    // when it mounts. Measure only what follows that mount, so any roster read Setup's
+    // Allow/Disable adds is counted on its own.
+    await pause(250);
+    const mounted = ledger.length;
     check('no role picker, Save or Discard', await evaluate(page, `!document.querySelector('select') && !${button('save',locale)} && !${button('discard',locale)}`), true);
     const allow = await mutation(page, 'allow', locale);
     check('one first admission', allow.length, 1);
@@ -602,9 +607,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     await shot(page,`setup-first-allow-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,state:'first Allow confirmed'});
     const disable = await mutation(page, 'disable', locale);
     check('Disable uses confirmed generation',[disable.length,disable[0]?.body.expected_generation,disable[0]?.body.admission],[1,1,'Disabled']);
-    // THR-424 v4: Setup is hosted in Settings → Organization, whose own reviewer/dreaming
-    // fields read the roster once on mount; Setup's Allow/Disable add no further roster read.
-    check('Setup adds no agent roster read', ledger.slice(from).filter(r=>r.path.endsWith('/agents')).length <= 1, true);
+    check('Setup Allow/Disable add no agent roster read', ledger.slice(mounted).filter(r=>r.path.endsWith('/agents')), []);
     await closePage(page); endCase();
     }
     // Draft → Review has one released version, so an older saved version cannot exist (N/A).
