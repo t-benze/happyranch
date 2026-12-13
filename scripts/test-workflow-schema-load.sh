@@ -13178,6 +13178,44 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert len(mixed['runs']) == 3 and {item['state'] for item in mixed['runs']} == {'running', 'held', 'finished'}, 'plural_links: later source result or mixed state lost'
                 assert [item['id'] for item in mixed['runs']] == sorted(item['id'] for item in mixed['runs'])
         elif case == 'held_cause':
+            definition = s3_definition()
+            dev, review, qa = definition['nodes']
+            dev['id'], qa['id'] = 'dev', 'qa'
+            definition['entry_node'] = 'dev'
+            review['outcomes']['ready']['node'] = 'qa'
+            qa['outcomes']['revise'] = dict(action='next', node='dev',
+                consume_counter='node_revisions', invalidate_dependents=True)
+            dev['limits']['revisions'] = 2
+            definition['limits']['max_visits'] = 8
+            for node in definition['nodes']:
+                node['limits']['attempts'] = 3
+            with s3_fixture(definition=definition) as f:
+                f.command['lower_limits']['node_revisions'] = {'dev': 1}
+                f.ids = f.admit(f.command)
+                for outcome in ('ready', 'ready', 'revise', 'ready', 'ready'):
+                    active = s4row(f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
+                    s4closed(f, active, summary=s4bsummary(outcome), terminal='success')
+                    s4baccept(f, active)
+                active = s4row(f, 'workflow_seq_runs', f.ids.run_id)['active_visit_id']
+                s4closed(f, active, summary=s4bsummary('revise'), terminal='success')
+                s4hold(f)
+                detail = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
+                assert detail['run']['hold']['cause'] == 'revision_limit_exhausted'
+                visits = detail['visits']
+                assert [(v['node_id'], v['revision']) for v in visits] == [
+                    ('dev', 0), ('review', 0), ('qa', 0), ('dev', 1), ('review', 0), ('qa', 0)]
+                assert visits[0]['destination'] == dict(kind='node', node_id='review', is_return=False)
+                assert visits[2]['destination'] == visits[5]['destination'] == dict(kind='node', node_id='dev', is_return=True)
+                assert visits[2]['outcome'] == 'revise' and visits[5]['accepted_result_id'] is None
+                assert detail['return_counters'] == [dict(node_id='dev', used=1, limit=1)]
+            with s4fixture() as f:
+                s4closed(f, f.ids.visit_id, summary=s4bsummary('revise'), terminal='success')
+                s4baccept(f)
+                detail = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
+                assert detail['run']['hold']['cause'] == 'limit_exhausted'
+                assert len(detail['visits']) == 1 and detail['visits'][0]['outcome'] == 'revise'
+                assert detail['visits'][0]['destination'] == dict(kind='node', node_id='develop', is_return=True)
+                assert detail['return_counters'] == [dict(node_id='develop', used=0, limit=0)]
             with s4fixture(recovery=True) as f:
                 event = s4held(f)
                 held = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
@@ -13192,6 +13230,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert (control['actor_task_id'], control['actor_principal'], control['actor_session_id'], control['actor_result_id']) == (f.actor.task_id, f.actor.assigned_agent, f.actor.current_session_id, f.actor.result_row_id)
                     assert control['expected_held_event_id'] == command['expected_held_event_id']
                     latest = detail['visits'][-1]
+                    assert latest['revision'] == 0 and latest['destination'] is None
+                    assert detail['return_counters'] == [dict(node_id='develop', used=0, limit=2)]
                     assignment = next(item for item in detail['assignments'] if item['id'] == latest['assignment_id'])
                     assert assignment['predecessor_id'] == detail['visits'][-2]['assignment_id'] and assignment['principal_source'] == 'control'
                     assert assignment['origins'] == dict(model='run', reasoning_effort='clear')
@@ -13217,12 +13257,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     s4baccept(f, visit['id'])
                 terminal = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                 assert terminal['run']['state'] == 'finished' and terminal['run']['terminal_outcome'] == 'completed'
+                assert terminal['visits'][-1]['destination'] == dict(kind='terminal')
             with s4fixture() as f:
                 queued = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                 assert queued['run']['state'] == 'running' and queued['run']['progress'] == 'queued'
                 s4closed(f, f.ids.visit_id, summary=s4bsummary(), terminal='success', positive=False)
                 pending = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                 assert pending['run']['state'] == 'running' and pending['run']['progress'] == 'result_pending_settlement'
+                assert pending['visits'][0]['destination'] is None
                 s4apply(f, s4command(f, 'cancel'))
                 cancelling = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                 assert cancelling['run']['state'] == 'running' and cancelling['run']['progress'] == 'cancelling'
@@ -13238,8 +13280,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     s4baccept(f)
                     detail = asyncio.run(s7read(f, path + '/' + f.ids.run_id))
                     if outcome == 'pause':
+                        assert detail['visits'][0]['destination'] == dict(kind='hold')
                         assert detail['run']['state'] == 'held' and detail['run']['hold']['cause'] == 'declared_edge'
                     else:
+                        assert detail['visits'][0]['destination'] == dict(kind='fail')
                         assert detail['run']['state'] == 'finished' and detail['run']['terminal_outcome'] == 'failed'
             with s4fixture() as f:
                 changed = replace(f.agents['s3_author'], executor='opencode', model='provider/model', reasoning_effort=None)
@@ -13256,6 +13300,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 visit = detail['visits'][0]
                 native_result = f.conn.execute('SELECT id FROM task_results WHERE task_id=?', (f.ids.visit_task_id,)).fetchone()[0]
                 assert visit['native']['result_id'] == native_result and visit['accepted_result_id'] is None, 'held_cause: native callback and accepted result collapsed'
+                assert visit['destination'] is None
                 assert detail['run']['hold']['cause'] == 'task_failed_after_result' and detail['outputs'] == []
         elif case == 'history_label':
             with s4fixture() as f:

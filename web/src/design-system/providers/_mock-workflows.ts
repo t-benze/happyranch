@@ -85,9 +85,10 @@ function assignment(id: string, node_id: string, role: string, generation: numbe
 }
 type Visit = Seq.GenericSequentialRunDetail['visits'][number];
 function visit(id: string, ordinal: number, node_id: string, task_id: string, principal: string, assignment_id: string, assignment_generation: number,
-  state: string, outcome: string | null, accepted: number | null, nativeResult: number | null, findings: string[]): Visit {
+  state: string, outcome: string | null, accepted: number | null, nativeResult: number | null, findings: string[],
+  destination: Visit['destination'] = null): Visit {
   return { id, node_id, ordinal, state, selected: true, assignment_id, assignment_generation, accepted_result_id: accepted, outcome, findings,
-    content_provenance: 'agent_reported',
+    destination, revision: 0, content_provenance: 'agent_reported',
     native: { kind: 'engine_authenticated', task_id, principal, session_id: nativeResult === null ? null : `sess-${id.toLowerCase()}`,
       result_id: nativeResult, terminal_digest: nativeResult === null ? null : digest(7), outer_digest: nativeResult === null ? null : digest(8) } };
 }
@@ -96,6 +97,7 @@ const DEFINITION_TEXT = JSON.stringify({ format: 'workflow-sequential-definition
   nodes: [{ id: 'draft', role: 'author' }, { id: 'review', role: 'reviewer' }, { id: 'publish', role: 'publisher' }] });
 const HELD_DETAIL: Seq.GenericSequentialRunDetail = {
   format: 'workflow-sequential-run-view@2', org_slug: MOCK_ORG, run: RUN_HELD, definition_json: DEFINITION_TEXT,
+  return_counters: [],
   request: 'Draft the Q4 onboarding guide, have it reviewed, then publish it.',
   inputs: [{ name: 'request', contract: 'bounded-text@1', value: 'Draft the Q4 onboarding guide, have it reviewed, then publish it.' },
     { name: 'audience', contract: 'bounded-text@1', value: 'New engineering hires' }],
@@ -114,10 +116,11 @@ const HELD_DETAIL: Seq.GenericSequentialRunDetail = {
   ],
   native_cancellations: [],
   visits: [
-    visit('VIS-0201', 1, 'draft', 'TASK-1201', 'technical_writer', 'ASG-0201', 1, 'completed', 'produced', 5101, 5101, ['Draft covers setup, access and first-week tasks.']),
+    visit('VIS-0201', 1, 'draft', 'TASK-1201', 'technical_writer', 'ASG-0201', 1, 'completed', 'produced', 5101, 5101,
+      ['Draft covers setup, access and first-week tasks.'], { kind: 'node', node_id: 'review', is_return: false }),
     visit('VIS-0202', 2, 'review', 'TASK-1202', 'code_reviewer', 'ASG-0202', 1, 'failed', null, null, 5102, ['Callback carried an undeclared outcome.']),
     visit('VIS-0203', 3, 'review', 'TASK-1203', 'qa_engineer', 'ASG-0203', 2, 'held', 'merged', 5103, 5103,
-      ['Reported: merged at head 0123456789abcdef0123456789abcdef01234567 and APPROVED.', 'Holding for founder sign-off as declared.']),
+      ['Reported: merged at head 0123456789abcdef0123456789abcdef01234567 and APPROVED.', 'Holding for founder sign-off as declared.'], { kind: 'hold' }),
   ],
   outputs: [
     { id: 'OUT-0201', visit_id: 'VIS-0201', slot: 'draft', contract: 'immutable-document@1', content_digest: digest(9),
