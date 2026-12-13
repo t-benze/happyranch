@@ -25,7 +25,7 @@ from runtime.workflows.sequential_engine import _engine_rows, _identity
 from runtime.workflows.sequential_history import (
     GenericStorageSettings, _ReadBudget, _bytes, _decode, _sql_budget, _generic_limits_value, _GENERIC_LIMITS_SCHEMA,
 )
-from runtime.workflows.sequential_views import GenericSettingsView, ProjectionRefusal
+from runtime.workflows.sequential_views import GenericSettingsView, ProjectionRefusal, _pinned_labels
 
 
 class StartSettingsViewV2(SettingsPin):
@@ -334,9 +334,11 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
                     if selection != initial:
                         raise ProjectionRefusal('sequential_settings_conflict')
                     checked = []
+                    entries = []
                     for compiled, value in _definitions(conn, org, budget, selection):
                         if after is not None:
-                            checked.append(value)
+                            name = value.description if isinstance(value, CustomDefinitionView) else _pinned_labels(compiled)[0]
+                            entries.append(SelectorEntry(selector=value.selector, name=name, pin=value.pin))
                             continue
                         budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
                         candidates = eligible_role_agents(compiled, capture=capture, org_slug=org.slug,
@@ -356,8 +358,7 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
                         page = _page(conn, task_id, session_id, budget)
                         delivered = tuple(item['notification_id'] for item in page['notifications'])
                     if after is not None:
-                        value = SelectorIndex(entries=tuple(SelectorEntry(selector=item.selector, name=item.description,
-                            pin=item.pin) for item in checked), next_after=selection.cursor)
+                        value = SelectorIndex(entries=tuple(entries), next_after=selection.cursor)
                     else:
                         value = StartContextV2(definitions=tuple(checked), delivered_notifications=delivered)
                     budget.reserve(96 * len(context_bytes(value)) + 4096)

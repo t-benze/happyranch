@@ -489,6 +489,8 @@ async def large_discovery(ns: dict, f: Any, version: int, boundary: bool) -> Non
     page = (await ns['dr_read'](f, params={'session_id': sid, 'index': '1'})).json()
     entries = {item['selector']: item for item in page['entries']}
     assert set(entries) == {'release/happyranch/coding@3', ns['DR_IDENTITY']+'@1', selector}
+    preset_names = (entries['release/happyranch/coding@3']['name'], entries[ns['DR_IDENTITY']+'@1']['name'])
+    assert preset_names == ('Coding', 'Draft → Review'), preset_names
     assert page['next_after'] is None and entries[selector]['name'] == doc['name']
     assert entries[selector]['pin']['definition_digest'] == head['definition_digest']
     for param in ('definition', 'definitions'):
