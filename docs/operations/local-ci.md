@@ -7115,3 +7115,21 @@ These focused checks do not start a daemon or run the retired unit suite,
 general integration or Product E2E. Protected-core restart-on-copy QA is still
 a separate independent gate. The job-scope TLA+ model uses the existing pinned
 TLC venue in `docs/specs/formal/job-settlement/README.md`.
+
+### Workflow authoring storage
+
+Use the private Python 3.14 workflow venue. Each selector runs independently
+with synthetic orgs and no live daemon. The layout and migration cases also
+open historical copies. The writer uses separate SQLite connections.
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_layout
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_migration
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_guards
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_pins
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_writer
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=author_routes
+```
+
+The [transaction model](../specs/formal/workflow-authoring/README.md) is
+review evidence. These cases add no required CI checks.

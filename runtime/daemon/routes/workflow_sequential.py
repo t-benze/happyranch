@@ -129,6 +129,8 @@ async def _settings_operation(request: Request, response: Response, org: OrgDep,
             else:
                 from runtime.workflows.sequential_definition import _json
                 command = model.model_validate(_json(bytes(raw), COMMAND_LIMIT))
+            if command.definition.identity.startswith('org/'):
+                raise ValueError('custom_setup_unavailable')
             operation_key = command.operation_key
         elif raw:
             raise ValueError('unexpected_body')

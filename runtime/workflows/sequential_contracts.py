@@ -25,6 +25,7 @@ Name = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
 Token = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")]
 Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
 Identity = Annotated[str, StringConstraints(pattern=r"^release/[a-z0-9][a-z0-9_-]{0,63}/[a-z0-9][a-z0-9_-]{0,63}$")]
+OrgIdentity = Annotated[str, StringConstraints(pattern=r"^org/[a-z0-9-]{1,40}/[0-9a-f]{32}$")]
 Positive = Annotated[StrictInt, Field(ge=1, le=9223372036854775807)]
 Epoch = Annotated[StrictInt, Field(ge=1, le=3)]
 OutcomeName = Literal["produced", "APPROVE", "REQUEST_CHANGES", "BLOCK", "PASS", "REVISE", "merged", "held", "uncertain"]
@@ -434,7 +435,7 @@ class GenericTerminalCondition(Closed):
 
 class GenericDefinition(Closed):
     format: Literal['workflow-sequential-definition@2']
-    identity: Identity
+    identity: Identity | OrgIdentity
     version: Positive
     description: Text
     required_inputs: Annotated[tuple[RequiredInput, ...], BeforeValidator(_array), Field(min_length=1, max_length=32)]
@@ -451,7 +452,7 @@ class GenericDefinition(Closed):
 
 
 class GenericDefinitionPin(Closed):
-    identity: Identity
+    identity: Identity | OrgIdentity
     version: Positive
     definition_digest: Digest
     source_digest: Digest

@@ -1,0 +1,532 @@
+"""P2 in the private workflow schema venue. Executables here are prepared inputs."""
+from __future__ import annotations
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import tempfile
+from threading import Barrier
+import time
+from unittest.mock import patch
+
+from runtime.infrastructure.database import Database
+from runtime.infrastructure.workflow_schema import _execute_ddl, initialize_complete_org_schema
+from runtime.infrastructure.workflow_sequential_schema import AUTHOR_TABLES, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL
+from runtime.workflows import sequential_authoring as owner
+from runtime.workflows.sequential_builtin import SequentialBuiltinStore, inspect_definition, preset_catalog
+from runtime.workflows.sequential_contracts import DefinitionPin, GenericDefinitionPin
+from runtime.workflows.sequential_definition import compile_generic_definition
+from runtime.workflows.sequential_history import _bytes, _ReadBudget, read_sequential_layout, read_sequential_history
+from runtime.workflows.sequential_run_validation import _selected_layout
+from runtime.workflows.sequential_settings import AdmissionCommand, GenericSettingsCommand, settings_operation
+from runtime.workflows.sequential_setup_history import read_setup_history
+from scripts.workflow_pending_layout_cases import _classic_fixture
+from scripts.workflow_pending_migration_cases import _copy, _files, _snapshot
+
+ORG = 'scratch'
+A, B, C, D = ('n_' + f'{i:016x}' for i in range(1, 5))
+
+
+def save(number=1, previous=None):
+    ids = [A, B, C] if previous is None else [C, A, D]
+    nodes = [dict(key=node[2:], name='Renamed' if previous and node == A else node,
+                  responsibilities='Check the result', paths=[dict(label='Next', to=dict(kind='auto'))])
+             for node in ids]
+    return dict(format='org-workflow-save@1', operation_key=f'{number:032x}', submitted_revision='e' * 32,
+                identity=previous['identity'] if previous else None, base_version=previous['version'] if previous else 0,
+                document=dict(format='org-workflow@1', name='Coding', nodes=nodes))
+
+
+def retire(previous, number=50):
+    return dict(format='org-workflow-retire@1', operation_key=f'{number:032x}', submitted_revision='d' * 32,
+                identity=previous['identity'], base_version=previous['version'],
+                definition_digest=previous['definition_digest'])
+
+
+def prepared(document, identity, version):
+    # Two fixed three-step test graphs, no production translator or path oracle.
+    ids = (A, B, C) if version == 1 else (C, A, D)
+    nodes = [dict(id=node, role='worker', responsibilities=['Private fixture'],
+                  inputs=[dict(name='request', source='run.request', required=True)],
+                  output_contract=dict(slot='out_' + node, type='canonical-json-object@1'),
+                  limits=dict(revisions=2, attempts=2, recoveries=1),
+                  outcomes=dict(done=dict(action='next', node=ids[i+1]) if i < 2 else
+                                dict(action='terminal', condition='done'))) for i, node in enumerate(ids)]
+    body = dict(format='workflow-sequential-definition@2', identity=identity, version=version,
+                description='Private graph', required_inputs=[dict(name='request', contract='bounded-text@1', required=True)],
+                roles=dict(worker=dict(kind='agent', executable=True, eligibility='worker', independent_of=[])),
+                entry_node=ids[0], nodes=nodes, limits=dict(max_visits=64, max_events=4096, max_recoveries=4),
+                terminal_conditions=dict(done=dict(output='out_' + ids[-1])))
+    return compile_generic_definition(_bytes(body), source_digest=sha256(document).hexdigest())
+
+
+def refused(call, code=None):
+    try:
+        call()
+    except (ValueError, sqlite3.Error, OSError, RuntimeError) as error:
+        if code:
+            assert code in str(error), (error, code)
+    else:
+        raise AssertionError(('unexpected acceptance', code))
+
+
+def publish(f, command, compiler=prepared):
+    return asyncio.run(owner.author_operation(f.org, _bytes(command), compiler, lambda: None))
+
+
+def prepare(command):
+    return owner.prepare_save(ORG, command, prepared) if 'document' in command else None
+
+
+def race(f, left, right):
+    path = f.conn.execute('PRAGMA database_list').fetchone()[2]
+    barrier = Barrier(2)
+
+    def competing(command):
+        with closing(sqlite3.connect(path, timeout=5)) as conn:
+            conn.execute('PRAGMA foreign_keys=ON')
+            staged = prepare(command)
+            barrier.wait(timeout=5)
+            try:
+                with conn:
+                    conn.execute('BEGIN IMMEDIATE')
+                    return owner.publish_uncommitted(conn, ORG, _bytes(command), staged)
+            except ValueError as exc:
+                assert 'base_version_stale' in str(exc), exc
+                return None
+
+    with ThreadPoolExecutor(2) as pool:
+        return list(pool.map(competing, (left, right)))
+
+
+def snapshot(conn):
+    return tuple(conn.iterdump())
+
+
+def check_history(conn):
+    return read_sequential_history(conn, expected_org_slug=ORG)
+
+
+def writer(f):
+    conn = f.conn
+    for i, (caps, expected) in enumerate((({A: 1, B: 0}, {A: 1}), (None, None), ({}, {}), ({B: 0}, {}))):
+        command = save(10 * i + 1)
+        original, same = race(f, command, command)
+        assert original == same and original['generation'] == original['version'] == 1
+        assert original['identity'].startswith('org/scratch/') and len(original['identity']) == 44
+        row = conn.execute('SELECT snapshot_bytes FROM workflow_seq_settings WHERE id=?',
+                           (original['settings_id'],)).fetchone()
+        saved = json.loads(row[0])
+        assert saved['admission'] == 'Disabled' and 'bindings' not in saved
+        assert saved['limits'] == dict(max_visits=64, max_events=4096, max_recoveries=4)
+        limits = dict(max_visits=23, max_events=300, max_recoveries=3)
+        if caps is not None:
+            limits['node_revisions'] = caps
+        for change in (
+            AdmissionCommand(format='workflow-sequential-admission@1', operation_key=f'allow-{i}',
+                             expected_generation=1, definition=saved['definition'], admission='Allowed'),
+            GenericSettingsCommand(format='workflow-sequential-settings-put@2', operation_key=f'caps-{i}',
+                                   expected_generation=2, definition=saved['definition'], limits=limits),
+        ):
+            asyncio.run(settings_operation(f.org, key=change.operation_key, command=change,
+                                           revalidate=lambda: None, kind=change.format))
+        edits = [save(10 * i + n, original) for n in (2, 3)]
+        results = race(f, *edits)
+        assert results.count(None) == 1, 'S2a stale edit committed'
+        edit = next(r for r in results if r)
+        assert edit['generation'] == 4 and edit['version'] == 2
+        document, graph = conn.execute('SELECT v.document_bytes,d.definition_bytes FROM workflow_seq_author_versions v '
+            'JOIN workflow_seq_definitions d ON d.id=v.definition_id WHERE v.definition_id=?',
+            (edit['definition_id'],)).fetchone()
+        assert json.loads(document) == edits[0]['document']
+        assert [(n['id'], n['limits']['revisions']) for n in json.loads(graph)['nodes']] == [(C, 2), (A, 2), (D, 2)]
+        generations = conn.execute('SELECT generation,snapshot_bytes FROM workflow_seq_settings s JOIN '
+            'workflow_seq_settings_operations o ON s.id=o.settings_id WHERE definition_identity=? ORDER BY generation',
+            (edit['identity'],)).fetchall()
+        assert [row[0] for row in generations] == [1, 2, 3, 4]
+        updated = json.loads(generations[-1][1])
+        if expected is not None:
+            limits['node_revisions'] = expected
+        assert updated['limits'] == limits and updated['admission'] == 'Allowed'
+        assert updated['definition']['definition_digest'] == edit['definition_digest'] and 'bindings' not in updated
+        retired = retire(edit, 10 * i + 4)
+        left, right = race(f, retired, retired)
+        assert left == right and left['action'] == 'retire'
+        assert conn.execute('SELECT count(*) FROM workflow_seq_retirements WHERE identity=?',
+                            (edit['identity'],)).fetchone()[0] == 1
+        before = snapshot(conn)
+        assert publish(f, command) == original and publish(f, retired) == left
+        for altered in (dict(command, base_version=2), dict(command, submitted_revision='a'*32),
+                        dict(command, document=dict(command['document'], name='Changed')),
+                        dict(command, identity=edit['identity']), dict(retired, operation_key=command['operation_key']),
+                        dict(retired, definition_digest='b'*64)):
+            refused(lambda: publish(f, altered), 'operation_conflict')
+        refused(lambda: publish(f, save(99, edit)), 'retired')
+        assert before == snapshot(conn), 'S3a replay or refusal wrote storage'
+        assert conn.execute('SELECT count(*) FROM workflow_seq_author_operations').fetchone()[0] == 3 * (i+1)
+    check_history(conn)
+    print('PASS S2a S3a CAS, omitted/empty/surviving caps, concurrent exact replay and changed-key conflicts')
+
+
+def rollback(f):
+    conn = f.conn
+    first = publish(f, save())
+    for command, tables in ((save(2, first), ('definitions', 'settings', 'settings_operations', 'author_operations', 'author_versions')),
+                            (retire(first), ('author_operations', 'retirements'))):
+        before = snapshot(conn)
+        for target in (*tables, 'commit'):
+            observed = []
+            def deny(action, name, verb, db, source):
+                if ((action == sqlite3.SQLITE_INSERT and name == 'workflow_seq_' + target)
+                        or (target == 'commit' and action == sqlite3.SQLITE_TRANSACTION and name == 'COMMIT')):
+                    observed.append(target)
+                    return sqlite3.SQLITE_DENY
+                return sqlite3.SQLITE_OK
+            conn.execute('BEGIN IMMEDIATE')
+            conn.set_authorizer(deny)
+            try:
+                with conn:
+                    owner.publish_uncommitted(conn, ORG, _bytes(command), prepare(command))
+            except sqlite3.DatabaseError:
+                assert observed == [target]
+            else:
+                raise AssertionError(('S5a missing insert/commit', target))
+            finally:
+                conn.set_authorizer(None)
+            assert not conn.in_transaction and before == snapshot(conn), target
+        # Exercise the production transaction owner too, at its final
+        # attachment check after the last link and before commit.
+        def reject_final():
+            if conn.execute('SELECT 1 FROM workflow_seq_author_operations WHERE operation_key=?',
+                            (command['operation_key'],)).fetchone():
+                raise RuntimeError('attachment changed')
+        refused(lambda: asyncio.run(owner.author_operation(f.org, _bytes(command), prepared, reject_final)),
+                'attachment changed')
+        # Native reservation/lease audit belongs to its original owner.
+        def business(rows):
+            return [r for r in rows if r.startswith('INSERT INTO "workflow_')]
+        assert business(snapshot(conn)) == business(before)
+    print('PASS S5a all publication boundaries rolled back')
+
+
+def run_author_case(ns, name):
+    with ns['s5fixture']() as f:
+        if name == 'author_writer':
+            writer(f)
+        elif name == 'author_guards':
+            rollback(f)
+            guards(f)
+        elif name == 'author_layout':
+            layouts(ns, f)
+        elif name == 'author_migration':
+            migration(ns)
+        elif name == 'author_pins':
+            pins(ns, f)
+        elif name == 'author_routes':
+            routes(ns, f)
+        else:
+            raise AssertionError(name)
+
+
+def guards(f):
+    conn = f.conn
+    first = publish(f, save(3))
+    publish(f, retire(first))
+    # Unoccupied values with real FK targets, including a free definition,
+    # settings row and operation. Test every competing unique route separately.
+    for recursive in (0, 1):
+        conn.execute(f'PRAGMA recursive_triggers={recursive}')
+        for suffix, routes in (
+                ('definitions', ['id', 'identity version', 'definition_digest']),
+                ('author_operations', ['org_slug principal operation_key']),
+                ('author_versions', ['org_slug identity version', 'definition_id', 'settings_id',
+                                     'org_slug principal operation_key']),
+                ('retirements', ['org_slug identity', 'org_slug principal operation_key'])):
+            table = 'workflow_seq_' + suffix
+            row = dict(conn.execute(f'SELECT rowid,* FROM {table} LIMIT 1').fetchone())
+            candidate = dict(row)
+            del candidate['rowid']
+            if suffix == 'definitions':
+                candidate.update(id='unused', identity='release/example/example', definition_digest='a'*64,
+                                 definition_bytes=b'changed')
+            else:
+                candidate.update(operation_key='f'*32)
+                if suffix != 'author_operations':
+                    candidate.update(identity='org/scratch/' + 'f'*32, definition_id='s3-definition')
+                    if suffix == 'author_versions':
+                        candidate.update(settings_id='s3-settings')
+                    conn.execute('INSERT INTO workflow_seq_author_operations SELECT org_slug,principal,?,action,'
+                                 'submitted_revision,request_digest,receipt_bytes,receipt_digest '
+                                 'FROM workflow_seq_author_operations LIMIT 1', ('f'*32,))
+            before = snapshot(conn)
+            for sql in (f'UPDATE {table} SET rowid=rowid', f'DELETE FROM {table}'):
+                refused(lambda: conn.execute(sql), 'immutable')
+            for verb in ('REPLACE', 'INSERT OR REPLACE'):
+                for route in [*routes, 'rowid', '_rowid_', 'oid']:
+                    values = dict(candidate)
+                    for field in route.split():
+                        values[field] = row['rowid' if field in ('_rowid_', 'oid') else field]
+                    sql = f"{verb} INTO {table} ({','.join(values)}) VALUES ({','.join('?'*len(values))})"
+                    refused(lambda: conn.execute(sql, tuple(values.values())), 'history collision')
+                    assert snapshot(conn) == before and not conn.execute('PRAGMA foreign_key_check').fetchall()
+            conn.execute(f"INSERT INTO {table} VALUES ({','.join('?'*len(candidate))})", tuple(candidate.values()))
+            conn.rollback()
+    print('PASS I2a collisions on every unique key and rowid alias with recursive triggers OFF and ON')
+
+
+@contextmanager
+def rollback_damage(conn):
+    conn.execute('SAVEPOINT damage')
+    try:
+        yield
+    finally:
+        conn.execute('ROLLBACK TO damage')
+        conn.execute('RELEASE damage')
+
+
+def historical(path, *, expected_org_slug):
+    database = _classic_fixture(path, expected_org_slug=expected_org_slug)
+    with database.workflow_schema_transaction() as conn:
+        _execute_ddl(conn, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
+    return database
+
+
+def layouts(ns, f):
+    conn = f.conn
+    layout = read_sequential_layout(conn)
+    assert layout.authoring and layout.pending and layout.ownership == 2, 'I1a missing fresh authoring'
+    assert set(AUTHOR_TABLES) <= _selected_layout(conn, _ReadBudget()).keys()
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / 'absent.db'
+        db = Database(path)
+        initialize_complete_org_schema(db, expected_org_slug=ORG, layout='J')
+        db.close()
+        with closing(sqlite3.connect(path)) as absent:
+            assert not read_sequential_layout(absent).sequential
+    for installer in (_classic_fixture, historical):
+        with patch.dict(ns, initialize_fresh_org_database=installer), ns['s5fixture']() as old:
+            ns['s7legacy'](old)
+            with ns['s5reopen'](old) as reopened:
+                assert {r[0] for r in reopened.execute('SELECT engine_version FROM workflow_seq_runs')} == {1, 2}
+                prior = check_history(reopened).layout
+                assert prior.pending == (installer is historical) and not prior.authoring
+                assert reopened.execute("SELECT count(*) FROM workflow_seq_definitions").fetchone()[0] >= 3
+                assert not reopened.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'workflow_seq_*_no_replace'").fetchone()
+                refused(lambda: publish(old, save()), 'migration_required')
+    print('PASS I1a fresh, absent, classic and pre-author pending')
+    for statements in (
+            ['DROP TABLE workflow_seq_retirements'], ['DROP TRIGGER workflow_seq_definitions_no_replace'],
+            ['DROP INDEX workflow_seq_author_head'],
+            ['CREATE TEMP TABLE workflow_seq_author_operations(dummy)'],
+            ['ALTER TABLE workflow_seq_author_versions ADD COLUMN invalid TEXT'],
+            [f'DROP TABLE {table}' for table in reversed(AUTHOR_TABLES)]):
+        with rollback_damage(conn):
+            for sql in statements:
+                conn.execute(sql)
+            before = snapshot(conn)
+            for call in (lambda: read_sequential_layout(conn), lambda: check_history(conn),
+                         lambda: _selected_layout(conn, _ReadBudget())):
+                refused(call)
+            assert snapshot(conn) == before
+    # With *only* a Coding retirement, complete loss of the companion
+    # and both definitions guards is indistinguishable from old pending.
+    coding = next(item for item in preset_catalog() if item.pin.version == 3)
+    tombstone = retire(coding.pin.model_dump())
+    result = publish(f, tombstone)
+    assert publish(f, tombstone) == result
+    with rollback_damage(conn):
+        restore = conn.execute("SELECT sql FROM sqlite_schema WHERE name='workflow_seq_retirements_no_delete'").fetchone()[0]
+        conn.execute('DROP TRIGGER workflow_seq_retirements_no_delete')
+        conn.execute('DELETE FROM workflow_seq_retirements')
+        conn.execute(restore)
+        refused(lambda: check_history(conn), 'author_link_conflict')
+    with rollback_damage(conn):
+        for table in reversed(AUTHOR_TABLES):
+            conn.execute(f'DROP TABLE {table}')
+        for guard in ('no_replace', 'no_sentinel'):
+            conn.execute(f'DROP TRIGGER workflow_seq_definitions_{guard}')
+        assert not check_history(conn).layout.authoring
+    print('PASS I2b partial, altered and shadow layouts refused, total-loss boundary demonstrated')
+
+
+def migration(ns):
+    from scripts import migrate_workflow_authoring as migrate
+    with patch.dict(ns, initialize_fresh_org_database=historical), ns['s5fixture']() as old:
+        ns['s7legacy'](old)
+        with _copy(old.conn) as (ambiguous, _, source):
+            with closing(sqlite3.connect(source)) as damaged:
+                damaged.execute('DROP TRIGGER workflow_seq_definitions_no_update')
+                damaged.execute('UPDATE workflow_seq_definitions SET rowid=-1 WHERE version=3')
+                damaged.execute(old.conn.execute("SELECT sql FROM sqlite_schema WHERE "
+                                "name='workflow_seq_definitions_no_update'").fetchone()[0])
+                damaged.commit()
+            original_files = _files(ambiguous)
+            refused(lambda: migrate.migrate(ambiguous, ORG), 'sentinel')
+            assert _files(ambiguous) == original_files
+        with _copy(old.conn) as (normal, _, original):
+            backup = normal / 'backup.db'
+            shutil.copyfile(original, backup)
+            before = _snapshot(ns, original)
+            assert migrate.migrate(normal, ORG, apply=True, confirm_cooperative_offline=True,
+                                   backup=backup)['changed']
+            after = _snapshot(ns, original)
+            assert all(after[1][k] == v for k, v in before[1].items())
+        with _copy(old.conn) as (root, _, path):
+            migration_faults(ns, old, root, path, migrate)
+
+
+def migration_faults(ns, old, root, path, migrate):
+    backup = root / 'backup.db'
+    shutil.copyfile(path, backup)
+    before, files = _snapshot(ns, path), _files(root)
+    def apply():
+        return migrate.migrate(root, ORG, apply=True, confirm_cooperative_offline=True, backup=backup)
+    assert migrate.migrate(root, ORG)['action'] == 'migration_required'
+    assert files == _files(root), 'I1b check wrote files'
+    refused(lambda: migrate.migrate(root, 'foreign'))
+    refused(lambda: migrate.migrate(root, ORG, apply=True, confirm_cooperative_offline=True), 'backup_required')
+    dirty = Path(str(path) + '-wal')
+    dirty.write_bytes(b'dirty')
+    refused(apply, 'checkpoint_required')
+    dirty.unlink()
+    # org_access deliberately retains a failed owner's fence. Use a
+    # separate stopped copy per injected failure.
+    with _copy(old.conn) as (busy_root, _, busy_path), closing(sqlite3.connect(busy_path)) as busy:
+        busy_backup = busy_root / 'backup.db'
+        shutil.copyfile(busy_path, busy_backup)
+        busy.execute('BEGIN IMMEDIATE')
+        refused(lambda: migrate.migrate(busy_root, ORG, apply=True, confirm_cooperative_offline=True,
+                                        backup=busy_backup), 'locked')
+    def interrupted(conn, ddl):
+        _execute_ddl(conn, ddl.split('CREATE INDEX')[0])
+        raise ValueError('mid-DDL')
+    with _copy(old.conn) as (fault_root, _, fault_path), patch.object(migrate, '_execute_ddl', interrupted):
+        fault_backup = fault_root / 'backup.db'
+        shutil.copyfile(fault_path, fault_backup)
+        refused(lambda: migrate.migrate(fault_root, ORG, apply=True, confirm_cooperative_offline=True,
+                                        backup=fault_backup), 'mid-DDL')
+        assert before == _snapshot(ns, fault_path), 'I1b failed transaction leaked DDL'
+    real = sqlite3.connect
+    class LostAck(sqlite3.Connection):
+        def commit(self):
+            super().commit()
+            raise sqlite3.OperationalError('lost ack')
+    def connect(name, *args, **kwargs):
+        if 'mode=rw' in str(name):
+            kwargs['factory'] = LostAck
+        return real(name, *args, **kwargs)
+    with patch.object(sqlite3, 'connect', connect):
+        refused(apply, 'commit_uncertain')
+    assert migrate.migrate(root, ORG)['action'] == 'verified'
+    files = _files(root)
+    assert not apply()['changed'] and files == _files(root), 'I1b reapply wrote files'
+    after = _snapshot(ns, path)
+    assert set(before[0]) <= set(after[0]) and all(after[1][k] == v for k, v in before[1].items())
+    with closing(sqlite3.connect(path)) as reopened:
+        assert check_history(reopened).layout.authoring
+    print('PASS I1b offline migration, stable rows, rollback, lost acknowledgment and zero-write reapply')
+
+
+def pins(ns, f):
+    conn = f.conn
+    catalog = preset_catalog()
+    assert len(catalog) == 3
+    for item in catalog:
+        row, exists = inspect_definition(conn, item, _ReadBudget())
+        assert exists and row['definition_bytes'] == item.raw
+    coding = next(x for x in catalog if x.pin.version == 3)
+    identity = 'org/scratch/' + 'a'*32
+    refused(lambda: DefinitionPin.model_validate(dict(catalog[0].pin.model_dump(), identity=identity)))
+    for invalid in (identity.upper(), identity.replace('/', '%2F'), identity+'\n'):
+        refused(lambda: GenericDefinitionPin.model_validate(dict(coding.pin.model_dump(), identity=invalid)))
+    before = snapshot(conn)
+    for target in (identity.replace('scratch', 'other'), coding.pin.identity, identity.upper(), identity.replace('/', '%2F')):
+        refused(lambda: publish(f, dict(save(), identity=target, base_version=1)), 'author_identity_invalid')
+    refused(lambda: publish(f, dict(save(), document=dict(save()['document'], roles=[]))), 'invalid_document')
+    refused(lambda: publish(f, dict(save(), definition_digest='a'*64)), 'author_request_invalid')
+    assert snapshot(conn) == before
+    with rollback_damage(conn):
+        refused(lambda: owner.publish_uncommitted(conn, ORG, _bytes(save()), (identity, coding)), 'author_pin_conflict')
+        assert snapshot(conn) == before
+    print('PASS I3a @1, syntax, namespace, injection and compiler pin')
+    def scoped():
+        selected = read_setup_history(conn, expected_org_slug=ORG, catalog=True, deadline=time.monotonic()+5)
+        assert selected is not None
+
+    for mode in ('tuple', 'reserved-id', 'digest', 'link', 'alternate'):
+        with ns['s3_fixture'](released=True) as damaged:
+            conn = damaged.conn
+            receipt = publish(damaged, save())
+            canonical = conn.execute('SELECT id FROM workflow_seq_definitions WHERE version=3').fetchone()[0]
+            conn.execute('BEGIN')
+            triggers = list(conn.execute("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND "
+                "tbl_name IN ('workflow_seq_definitions','workflow_seq_author_versions')"))
+            for name, _ in triggers:
+                conn.execute('DROP TRIGGER ' + name)
+            if mode == 'tuple':
+                raw = _bytes(dict(json.loads(coding.raw), description='Other'))
+                conn.execute('UPDATE workflow_seq_definitions SET definition_bytes=?,definition_digest=?,'
+                             'source_digest=? WHERE id=?', (raw, sha256(raw).hexdigest(),
+                                                            sha256(raw+b'\n').hexdigest(), canonical))
+            elif mode == 'link':
+                conn.execute('UPDATE workflow_seq_author_versions SET definition_id=?', (canonical,))
+            elif mode == 'digest':
+                conn.execute('DELETE FROM workflow_seq_definitions WHERE id=?', (canonical,))
+                conn.execute('UPDATE workflow_seq_definitions SET definition_digest=? WHERE id=?',
+                             (coding.pin.definition_digest, receipt['definition_id']))
+            else:
+                conn.execute("UPDATE workflow_seq_definitions SET id='alternate' WHERE id=?", (canonical,))
+                if mode == 'reserved-id':
+                    conn.execute('PRAGMA defer_foreign_keys=ON')
+                    conn.execute('UPDATE workflow_seq_definitions SET id=? WHERE id=?',
+                                 (canonical, receipt['definition_id']))
+                    for table in ('workflow_seq_author_versions', 'workflow_seq_settings'):
+                        if table == 'workflow_seq_settings':
+                            sql = conn.execute("SELECT sql FROM sqlite_schema WHERE name='workflow_seq_settings_no_update'").fetchone()[0]
+                            conn.execute('DROP TRIGGER workflow_seq_settings_no_update')
+                        conn.execute(f'UPDATE {table} SET definition_id=? WHERE definition_id=?',
+                                     (canonical, receipt['definition_id']))
+                    conn.execute(sql)
+            for _, sql in triggers:
+                conn.execute(sql)
+            conn.commit()
+            before = snapshot(conn)
+            registrar = SequentialBuiltinStore(damaged.org)
+            def selected_read():
+                with damaged.db.coherent_read_view():
+                    scoped()
+            if mode == 'alternate':
+                check_history(conn)
+                selected_read()
+                row, exists = inspect_definition(conn, coding, _ReadBudget())
+                assert exists and row['id'] == 'alternate'
+                registrar.ensure_registered()
+            else:
+                for check in (lambda: check_history(conn), selected_read, registrar.ensure_registered, lambda: inspect_definition(conn, coding, _ReadBudget())):
+                    refused(check)
+            assert snapshot(conn) == before
+    print('PASS I3b tuple, reserved ID, digest, author link and alternate historical ID')
+
+
+def routes(ns, f):
+    first = publish(f, save())
+    before = snapshot(f.conn)
+    base = '/workflows/sequential/authoring/v1/'
+    for route, body in (('save', save(2, first)), ('retire', retire(first))):
+        asyncio.run(ns['setup_request'](f, 'PUT', base + route, body=body, expected=404))
+    asyncio.run(ns['setup_request'](f, 'GET', '/workflows/sequential/views/v2/definitions'))
+    from runtime.daemon.app import create_app
+    from runtime.daemon.state import DaemonState
+    state = DaemonState(runtime=ns['RuntimeDir'](f.root.parent.parent), settings=ns['Settings']())
+    try:
+        assert not any(base in path for path in create_app(state).openapi()['paths']), 'S1a author route exposed'
+    finally:
+        state.metrics_store.close()
+        state.direct_connect_authority_store.close()
+    assert snapshot(f.conn) == before
+    print('PASS S1a authenticated setup, no author handlers or OpenAPI paths')

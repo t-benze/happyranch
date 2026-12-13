@@ -34,7 +34,7 @@ from runtime.infrastructure.workflow_sequential_ownership import (
 )
 from runtime.infrastructure.workflow_sequential_schema import (
     SEQUENTIAL_TABLES, sequential_ddl, sequential_tables,
-    CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS,
+    CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS, AUTHOR_DDL, AUTHOR_TABLES, author_layout,
 )
 from runtime.infrastructure.workflow_task_ownership import (
     OWNERSHIP_DDL, binding_view_ddl,
@@ -131,6 +131,7 @@ class SequentialLayout:
     sequential: bool
     schema_version: int = 1
     pending: bool = False
+    authoring: bool = False
 
 
 @dataclass(frozen=True)
@@ -500,6 +501,8 @@ def _literal_reference(layout: SequentialLayout) -> _LiteralReference:
                 expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
                 expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
                 _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
+            if layout.authoring:
+                _execute_ddl(expected, AUTHOR_DDL)
             structure = _candidate_structure(expected, meter)[0]
     structure = tuple(tuple(_literal_row(row) for row in part) for part in structure)
     return _LiteralReference(structure, meter.traversed, meter.accepted_rows, meter.consumed, meter.sql_steps)
@@ -516,8 +519,9 @@ def prepare_layout_references() -> None:
                     (False, 0, False), (False, 1, False), (True, 0, False),
                     (True, 1, False), (True, 2, False), (True, 2, True),
                 ):
-                    _literal_reference(SequentialLayout(document, coding, indexed, ownership,
-                                                        sequential, 2 if sequential else 1, pending))
+                    for authoring in ((False, True) if pending else (False,)):
+                        _literal_reference(SequentialLayout(document, coding, indexed, ownership,
+                            sequential, 2 if sequential else 1, pending, authoring))
 
 
 def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
@@ -561,7 +565,8 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
         if pending and ownership != 2:
             continue
         reference.step()
-        layout = SequentialLayout(document, coding, indexed, ownership, sequential, schema_version, pending)
+        layout = SequentialLayout(document, coding, indexed, ownership, sequential, schema_version, pending,
+                                  pending and author_layout(names))
         expected = _literal_reference(layout)
         expected.charge(reference)
         reference.work(sum(len(part) for part in actual) + sum(len(part) for part in expected.structure))
@@ -598,7 +603,8 @@ def _result(conn: sqlite3.Connection, result_id: object, task: str, principal: s
     _require(rows == [(result_id, task, principal, session)], 'native_result_conflict')
 
 
-def _definitions(data: dict[str, list[dict]], budget: _ReadBudget) -> dict[str, CompiledDefinition]:
+def _definitions(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: _ReadBudget,
+                 org_slug: str) -> dict[str, CompiledDefinition | GenericCompiledDefinition]:
     result = {}
     for row in data['workflow_seq_definitions']:
         budget.step()
@@ -611,6 +617,13 @@ def _definitions(data: dict[str, list[dict]], budget: _ReadBudget) -> dict[str, 
                   row['interpreter_pin'], row['capability_pin']) ==
                  (pin.identity, pin.version, pin.compiler, pin.validator, pin.interpreter, pin.capabilities),
                  'definition_pin_conflict')
+        from runtime.workflows.sequential_release import check_release_links, reserved_pin
+        canonical = reserved_pin(row['id'], compiled)
+        if canonical:
+            check_release_links(conn, row['id'], canonical)
+        elif pin.identity.startswith('org/'):
+            from runtime.workflows.sequential_authoring import check_version
+            check_version(conn, org_slug, row['id'], compiled, budget)
         result[row['id']] = compiled
     return result
 
@@ -1127,6 +1140,8 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
             _native_contract(conn, observed)
         with _sql_budget(conn, budget):
             tables = sequential_tables(layout.schema_version, pending=layout.pending)
+            if layout.authoring:
+                tables += AUTHOR_TABLES
             data = {table: list(_rows(conn, table, metadata[table], budget)) for table in tables}
             _require([tuple(row.values()) for row in data['workflow_seq_schema_versions']] == [(layout.schema_version,)],
                      'schema_marker_invalid')
@@ -1149,7 +1164,10 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                                 _require(value is None or (type(value) is int and value > 0), 'result_identity_invalid')
                             elif name.endswith(('_id', '_principal')) or name in ('id', 'org_slug', 'principal', 'operation_key', 'start_operation_key'):
                                 _require(value is None or (type(value) is str and bool(value) and '\x00' not in value), 'identity_invalid')
-            definitions = _definitions(data, budget)
+            definitions = _definitions(conn, data, budget, expected_org_slug)
+            if layout.authoring:
+                from runtime.workflows.sequential_authoring import check_operations
+                check_operations(conn, expected_org_slug, data, budget)
             settings, snapshots = _settings(data, definitions, expected_org_slug, budget)
             runs = {row['id']: row for row in data['workflow_seq_runs']}
             visits = {row['id']: row for row in data['workflow_seq_visits']}

@@ -132,6 +132,16 @@ def _original(conn: sqlite3.Connection, org: Any, key: str, budget: _ReadBudget)
 
 def _selection(conn: sqlite3.Connection, org: Any, command: SetupCommand, capture: Any,
                budget: _ReadBudget, *, scoped: bool = False) -> tuple[dict, Snapshot, int]:
+    if command.operation_key.startswith('author-save/'):
+        raise ProjectionRefusal('sequential_settings_operation_conflict')
+    if (conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_retirements'").fetchone()
+            and conn.execute('SELECT 1 FROM workflow_seq_retirements WHERE org_slug=? AND identity=?',
+                             (org.slug, command.definition.identity)).fetchone()):
+        raise ProjectionRefusal('sequential_definition_retired')
+    if command.definition.identity.startswith('org/'):
+        from runtime.workflows.sequential_authoring import active_head
+        if active_head(conn, org.slug, command.definition.identity) != command.definition.version:
+            raise ProjectionRefusal('sequential_definition_conflict')
     definitions = _engine_rows(conn, 'workflow_seq_definitions', budget,
         'identity=? AND version=?', (command.definition.identity, command.definition.version))
     if not definitions:
@@ -219,6 +229,32 @@ def _inspect(conn: sqlite3.Connection, org: Any, capture: Any, budget: _ReadBudg
         return receipt, scoped
 
 
+def append_settings(conn: sqlite3.Connection, slug: str, key: str, definition_id: str,
+                    snapshot: Snapshot, generation: int, *, admission: bool = False) -> str:
+    """One paired append in the caller's transaction, shared with author saves."""
+    raw = _bytes(snapshot.model_dump(mode='json'))
+    digest = hashlib.sha256(raw).hexdigest()
+    setting_id = _identity('settings', slug, PRINCIPAL, key)
+    operation_id = _identity('settings-operation', slug, PRINCIPAL, key)
+    request = _bytes(dict(format=('workflow-sequential-admission-operation-storage@1'
+        if admission else 'workflow-sequential-settings-operation-storage@1'),
+        operation_key=key, principal=PRINCIPAL, settings_id=setting_id,
+        expected_generation=generation, snapshot_digest=digest))
+    stored_receipt = _bytes(dict(format='workflow-sequential-settings-receipt-storage@1',
+        operation_id=operation_id, settings_id=setting_id,
+        generation=generation + 1, snapshot_digest=digest))
+    conn.execute('INSERT INTO workflow_seq_settings '
+        '(id,org_slug,definition_id,definition_identity,generation,snapshot_bytes,snapshot_digest) '
+        'VALUES (?,?,?,?,?,?,?)', (setting_id, slug, definition_id,
+            snapshot.definition.identity, generation + 1, raw, digest))
+    conn.execute('INSERT INTO workflow_seq_settings_operations '
+        '(id,org_slug,principal,operation_key,request_bytes,request_digest,settings_id,receipt_bytes,receipt_digest) '
+        'VALUES (?,?,?,?,?,?,?,?,?)', (operation_id, slug, PRINCIPAL, key, request,
+            hashlib.sha256(request).hexdigest(), setting_id, stored_receipt,
+            hashlib.sha256(stored_receipt).hexdigest()))
+    return setting_id
+
+
 async def settings_operation(org: Any, *, key: str, command: SetupCommand | None,
                              revalidate: Callable[[], None], kind: str = 'workflow-sequential-settings-put@1') -> SetupReceipt:
     """SELECT-only lookup/replay; fresh writes recheck under the original writer.
@@ -272,26 +308,8 @@ async def settings_operation(org: Any, *, key: str, command: SetupCommand | None
                     with _sql_budget(conn, budget):
                         if receipt is None:
                             definition, snapshot, generation = _selection(conn, org, command, capture, budget, scoped=scoped)
-                            raw = _bytes(snapshot.model_dump(mode='json'))
-                            digest = hashlib.sha256(raw).hexdigest()
-                            setting_id = _identity('settings', org.slug, PRINCIPAL, key)
-                            operation_id = _identity('settings-operation', org.slug, PRINCIPAL, key)
-                            request = _bytes(dict(format=('workflow-sequential-admission-operation-storage@1'
-                                if isinstance(command, AdmissionCommand) else 'workflow-sequential-settings-operation-storage@1'),
-                                operation_key=key, principal=PRINCIPAL, settings_id=setting_id,
-                                expected_generation=generation, snapshot_digest=digest))
-                            stored_receipt = _bytes(dict(format='workflow-sequential-settings-receipt-storage@1',
-                                operation_id=operation_id, settings_id=setting_id,
-                                generation=generation + 1, snapshot_digest=digest))
-                            conn.execute('INSERT INTO workflow_seq_settings '
-                                '(id,org_slug,definition_id,definition_identity,generation,snapshot_bytes,snapshot_digest) '
-                                'VALUES (?,?,?,?,?,?,?)', (setting_id, org.slug, definition['id'],
-                                    command.definition.identity, generation + 1, raw, digest))
-                            conn.execute('INSERT INTO workflow_seq_settings_operations '
-                                '(id,org_slug,principal,operation_key,request_bytes,request_digest,settings_id,receipt_bytes,receipt_digest) '
-                                'VALUES (?,?,?,?,?,?,?,?,?)', (operation_id, org.slug, PRINCIPAL, key, request,
-                                    hashlib.sha256(request).hexdigest(), setting_id, stored_receipt,
-                                    hashlib.sha256(stored_receipt).hexdigest()))
+                            setting_id = append_settings(conn, org.slug, key, definition['id'], snapshot, generation,
+                                admission=isinstance(command, AdmissionCommand))
                             checked = read_setup_history(conn, expected_org_slug=org.slug, deadline=deadline,
                                 settings_ids=frozenset((setting_id,)))
                             if checked is None:

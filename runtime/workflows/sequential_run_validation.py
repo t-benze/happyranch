@@ -12,7 +12,7 @@ from collections.abc import Iterator
 
 from runtime.infrastructure.workflow_schema import _candidate_reserve, _execute_ddl, _schema_snapshot, _structure_cells
 from runtime.infrastructure.workflow_sequential_schema import (
-    sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS,
+    sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, SEQUENTIAL_PENDING_OBJECTS, AUTHOR_DDL, author_layout,
 )
 from runtime.infrastructure.workflow_sequential_ownership import (
     sequential_ownership_ddl, read_sequential_owner, sequential_binding_view_ddl,
@@ -114,6 +114,8 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
                 expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
                 expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
                 _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
+                if author_layout({row[1] for row in actual[0]}):
+                    _execute_ddl(expected, AUTHOR_DDL)
             reference = _selected_structure(expected, reference_budget)[0]
             budget.work(sum(len(part) for part in actual) + sum(len(part) for part in reference))
             _require(actual == reference, 'selected_layout_mismatch')
@@ -196,7 +198,7 @@ def _original_pins(conn: sqlite3.Connection, metadata: dict, *, org_slug: str, d
         data[table] = _read_selected(conn, metadata, table, budget, where, args)
         _require(len(data[table]) == 1, 'selected_pin_missing')
     _types(data, budget)
-    definitions = _definitions(data, budget)
+    definitions = _definitions(conn, data, budget, org_slug)
     settings, snapshots = _selected_settings(data, definitions, org_slug, budget)
     setting = settings[settings_id]
     _require(setting['definition_id'] == definition_id, 'run_pin_invalid')
@@ -208,6 +210,7 @@ def _pins(conn: sqlite3.Connection, metadata: dict, *, org_slug: str, definition
     """Fresh admission alone requires the latest settings generation."""
     compiled, setting, snapshot = _original_pins(conn, metadata, org_slug=org_slug,
         definition_id=definition_id, settings_id=settings_id, budget=budget)
+    _require(not compiled.pin.identity.startswith('org/'), 'custom_start_unavailable')
     # This is an existence guard, not a singleton assertion. Stop at the
     # first newer row; multiple legitimate Saves must still classify stale.
     with closing(_bounded_rows(conn, 'workflow_seq_settings', ('generation',), (('integer',),), budget,
