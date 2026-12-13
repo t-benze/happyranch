@@ -215,6 +215,10 @@ def rollback(f):
 
 
 def run_author_case(ns, name):
+    if name == 'author_register':
+        return registration(ns)
+    if name == 'author_rowids':
+        return migration_rowids()
     with ns['s5fixture']() as f:
         if name == 'author_writer':
             writer(f)
@@ -352,6 +356,93 @@ def layouts(ns, f):
             conn.execute(f'DROP TRIGGER workflow_seq_definitions_{guard}')
         assert not check_history(conn).layout.authoring
     print('PASS I2b partial, altered and shadow layouts refused, total-loss boundary demonstrated')
+
+
+def registration(ns):
+    from scripts import setup_sequential_coding as setup
+
+    coding = setup.read_generic_coding_release()
+
+    def inspect():
+        return setup._inspect(conn, org=ORG, action='register', command=None, key=None,
+                              compiled=coding, budget=_ReadBudget())
+
+    def append():
+        conn.set_authorizer(setup._insert_only('register'))
+        try:
+            return setup._write(conn, ORG, 'register', None, selected)
+        finally:
+            conn.set_authorizer(None)
+
+    for installer in (historical, ns['initialize_fresh_org_database']):
+        with tempfile.TemporaryDirectory() as directory, closing(
+                installer(Path(directory) / 'org.db', expected_org_slug=ORG)) as db:
+            with db.workflow_schema_transaction() as conn:
+                selected = inspect()
+                assert not selected['registered'] and selected['write'] is not None
+                for field, value, error in (
+                        ('source_digest', 'a'*64, 'definition_conflict'),
+                        ('validator_pin', 'other', 'definition_pin_conflict')):
+                    with rollback_damage(conn):
+                        row = dict(selected['write'], **{field: value})
+                        conn.execute('INSERT INTO workflow_seq_definitions VALUES(?,?,?,?,?,?,?,?,?,?)',
+                                     tuple(row.values()))
+                        changes = conn.total_changes
+                        refused(inspect, error)
+                        assert conn.total_changes == changes
+                with rollback_damage(conn):
+                    # Challenge the write filter directly even with a trusted trigger name.
+                    conn.execute('DROP TRIGGER IF EXISTS workflow_seq_definitions_no_replace')
+                    conn.execute('CREATE TRIGGER workflow_seq_definitions_no_replace BEFORE INSERT '
+                                 'ON workflow_seq_definitions BEGIN INSERT INTO workflow_seq_definitions '
+                                 'SELECT * FROM workflow_seq_definitions; END')
+                    refused(append, 'not authorized')
+                before = setup._inventory(conn, time.monotonic()+10)
+                changes = conn.total_changes
+                inserted = append()
+                assert conn.total_changes == changes + 1
+                setup._preserved(before, setup._inventory(conn, time.monotonic()+10), inserted)
+            with db.workflow_schema_transaction() as conn:
+                changes = conn.total_changes
+                repeat = inspect()
+                assert repeat['registered'] and repeat['write'] is None and conn.total_changes == changes
+                assert conn.execute('SELECT definition_bytes FROM workflow_seq_definitions').fetchone()[0] == coding.raw
+            print('PASS offline register', installer.__name__, 'conflicts, trigger write denial, append and repeat')
+
+
+def migration_rowids():
+    from scripts.migrate_workflow_authoring import migrate
+
+    v2, coding, draft = preset_catalog()
+    with tempfile.TemporaryDirectory() as directory, closing(
+            historical(Path(directory) / 'pending.db', expected_org_slug=ORG)) as db:
+        for rowids, expected in (((-2,), None), ((-20, -8), None), ((-1, 3), None),
+                                 ((-2, 4), 5), ((), 1), ((7,), 8), ((0,), 1)):
+            with _copy(db._conn) as (root, _, path):
+                with closing(sqlite3.connect(path)) as conn:
+                    for rowid, item in zip(rowids, (v2, draft)):
+                        row, _ = inspect_definition(conn, item, _ReadBudget())
+                        conn.execute('INSERT INTO workflow_seq_definitions(rowid,' + ','.join(row)
+                                     + ') VALUES(?,?,?,?,?,?,?,?,?,?,?)', (rowid, *row.values()))
+                    conn.commit()
+                backup = root / 'backup.db'
+                shutil.copyfile(path, backup)
+                files = _files(root)
+                options = dict(apply=True, confirm_cooperative_offline=True, backup=backup)
+                if expected is None:
+                    refused(lambda: migrate(root, ORG), 'sentinel')
+                    refused(lambda: migrate(root, ORG, **options), 'sentinel')
+                    assert files == _files(root), rowids
+                else:
+                    assert migrate(root, ORG)['action'] == 'migration_required' and files == _files(root)
+                    assert migrate(root, ORG, **options)['changed']
+                    with closing(sqlite3.connect(path)) as conn:
+                        row, exists = inspect_definition(conn, coding, _ReadBudget())
+                        assert not exists
+                        cursor = conn.execute('INSERT INTO workflow_seq_definitions VALUES(?,?,?,?,?,?,?,?,?,?)',
+                                              tuple(row.values()))
+                        assert cursor.lastrowid == expected and check_history(conn).layout.authoring
+                print('PASS migration rowids', rowids, 'next', expected)
 
 
 def migration(ns):

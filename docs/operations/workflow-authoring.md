@@ -36,8 +36,11 @@ uv run --frozen --python 3.14 python scripts/migrate_workflow_authoring.py --run
 
 The default immutable inspection creates no DB sidecars or org fence.
 It checks path, lifecycle, checkpoint, org identity, layout, marker,
-pending keys, integrity, FKs and complete compatible history. A definition
-using rowid -1 is ambiguous for SQLite's implicit allocation and refuses.
+pending keys, integrity, FKs and complete compatible history. Check and apply
+refuse before writing if any definition occupies rowid -1 or if all rowids
+in a nonempty definitions table are negative. In the latter case, successive
+implicit inserts would eventually reach the reserved -1. An empty table or
+a nonnegative maximum is safe for allocation if -1 is free.
 The first result is `migration_required` or `verified`. Verified reapply
 performs no installation or write.
 

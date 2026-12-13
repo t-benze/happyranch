@@ -37,6 +37,9 @@ def _inspect(conn, path, org):
     _check(_verify(conn, org), 'pending_required')
     _check(conn.execute('PRAGMA integrity_check').fetchall() == [('ok',)], 'integrity')
     _check(not conn.execute('SELECT 1 FROM workflow_seq_definitions WHERE rowid=-1').fetchone(), 'sentinel')
+    # A negative maximum would eventually allocate the reserved -1 on append.
+    maximum = conn.execute('SELECT max(rowid) FROM workflow_seq_definitions').fetchone()[0]
+    _check(maximum is None or maximum >= 0, 'sentinel')
     layout = inspect_sequential_install(conn, expected_org_slug=org)
     # Compare the complete typed sequence, including original rowids. Pending
     # is WITHOUT ROWID and ordered by its exact composite key.

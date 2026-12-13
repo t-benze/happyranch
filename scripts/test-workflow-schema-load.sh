@@ -158,6 +158,7 @@ S7A_CASES = (*STARTUP_LIGHT_CASES, *PR3_VIEW_CASES, 'plural_links', 'held_cause'
     'control_scope', 'cancel_fence_scope', 'cancel_finish_scope',
     'settings_scope', 'settings_corruption', 'builtin_scope',
     'author_layout', 'author_pins', 'author_writer', 'author_guards', 'author_migration', 'author_routes',
+    'author_register', 'author_rowids',
     'setup_cost', 'settings_cost', 'setup_history_cost', 'settings_history_cost', 'settings_old_generation', 'settings_compatibility', 'pending_registration', 'pending_startup',
     'mixed_empty', 'mixed_corruption', 'mixed_unrelated', 'mixed_fallback', 'mixed_budget', 'mixed_default', 'mixed_native',
     'mixed_candidates', 'mixed_candidate_fallback', 'mixed_native_candidates', 'mixed_native_fallback',

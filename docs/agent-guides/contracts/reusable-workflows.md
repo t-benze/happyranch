@@ -1928,7 +1928,10 @@ the public editor are separate work.
 * The three companion tables and definitions reject updates and deletes.
   BEFORE INSERT guards abort collisions on every unique key and occupied
   rowid even under REPLACE with recursive triggers off. Rowid -1 is reserved
-  for implicit allocation. Old layouts keep their original protections.
+  for implicit allocation. Offline migration refuses an occupied -1 or a
+  negative maximum definition rowid before writing. Offline Coding registration
+  permits both definition guards to read definitions and forbids all trigger
+  writes. Old layouts keep their original protections.
 
 ## S2a schema2 reference (inert)
 
