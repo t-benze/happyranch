@@ -46,7 +46,7 @@ export function EntryTag({ small }: { small?: boolean }): JSX.Element {
 export function Banner({ tone, children, action, role = 'status', id }: { tone: 'ok' | 'info' | 'warn' | 'bad'; children: ReactNode; action?: ReactNode; role?: 'status' | 'alert' | 'note'; id?: string }): JSX.Element {
   const Icon = tone === 'ok' ? CircleCheckBig : tone === 'info' ? Info : TriangleAlert;
   return <div id={id} role={role} className={cn('mb-4 flex items-start gap-2.5 rounded-md border px-3.5 py-3 text-body-sm',
-    tone === 'ok' && 'bg-accent-soft text-accent-text border-transparent',
+    tone === 'ok' && 'bg-accent-soft text-accent-text border-accent-default/30',
     tone === 'info' && 'bg-info-soft text-text-primary border-info/25',
     tone === 'warn' && 'bg-attention-soft text-text-primary border-attention/35',
     tone === 'bad' && 'bg-danger-soft text-text-primary border-danger/30')}>
