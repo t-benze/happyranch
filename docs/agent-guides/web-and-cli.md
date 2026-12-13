@@ -4,7 +4,8 @@
 
 Task detail separates ordinary Subtasks from Workflow runs, ordered newest first
 by the recorded RUN number. THR-424 v4: each run is its own card keyed by run ID,
-with Expand all. Collapsed, a card shows the workflow, run ID, request scope, state
+with Expand all / Collapse all, which counts and toggles only cards whose history loaded
+(an unavailable card cannot expand) and is hidden when no card can expand. Collapsed, a card shows the workflow, run ID, request scope, state
 (Running, Completed, Held, Failed, Cancelled) and a one-line summary; Held, Failed and
 Cancelled cards also show the cause and the initiating manager as owner. A
 return-limit hold lists returns per destination (`return_counters`) and says only
@@ -15,7 +16,9 @@ recorded progress (Queued, Executing, Finishing) next to the node and visit. Exp
 one row per recorded visit shows node, the visit ordinal from the per-node attempt
 (Second visit…), `revision` as a separate Revision N marker, assignee, outcome,
 destination (`destination`, marking returns), findings and the node task link, plus a
-View run link. A refused return (null outcome with a return `destination`, as served
+View run link. The task column has a bounded width on both layouts, so a long visit task
+ID truncates inside its link (full ID in the title, 44px target) and never pushes the
+other columns out from under their headers. A refused return (null outcome with a return `destination`, as served
 for `revision_limit_exhausted`) shows "Return to <node> requested, not started", also
 after cancellation, never an accepted result or successor visit. The client renders
 gracefully if `destination`, `revision` or `return_counters` is absent. A failed

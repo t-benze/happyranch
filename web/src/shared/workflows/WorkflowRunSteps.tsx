@@ -93,7 +93,9 @@ function Destination({ step, nodeLabel }: { step: RunStep; nodeLabel: (nodeId: s
     : <><span className="sr-only">{t(d.is_return ? 'taskRuns.returnsTo' : 'taskRuns.goesTo')} </span>{nodeLabel(d.node_id)}</>;
   return <span className="inline-flex min-w-0 items-center gap-1">{icon}<span className="wrap-anywhere">{label}</span></span>;
 }
-const VISIT_GRID = 'grid grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 @2xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,2.4fr)_auto]';
+/** The task column is bounded (never its content width) so every row keeps the header's columns; a long
+ * visit task ID truncates inside its link and keeps the full ID in the title. */
+const VISIT_GRID = 'grid grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,7.5rem)] gap-x-3 @2xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,2.4fr)_minmax(0,9rem)]';
 /** Wide panes show five columns; a narrow pane (e.g. 1024px window with the side rail) stacks each visit. */
 export function VisitHistory({ runLabel, visits, base, heldCause, progress = null }: { runLabel: string; visits: RunStep[]; base: string; heldCause: string | null; progress?: GenericSequentialRun['progress'] }): JSX.Element {
   const { t } = useTranslation();
@@ -145,7 +147,7 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
             <Lock size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
             <span><strong>{t('taskRuns.returnNotStarted')}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}
         </div>
-        <div className="col-start-3 row-start-1 text-right @2xl:col-start-5">
+        <div className="col-start-3 row-start-1 min-w-0 text-right @2xl:col-start-5">
           {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className="text-id-task inline-flex min-h-11 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"><span className="sr-only">{t('taskRuns.colTask')}: </span><span className="truncate">{step.taskId}</span></Link>}
         </div>
       </li>;

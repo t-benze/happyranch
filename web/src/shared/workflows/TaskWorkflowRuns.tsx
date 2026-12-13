@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Ban, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -78,26 +78,31 @@ const isTerminal = (entry: SequentialRunLinkV2) => {
 const entryId = (entry: SequentialRunLinkV2) => entry.abi === '@1' ? entry.run.id : entry.id;
 /** THR-424 v4 task-page run cards: 0 / 1 / N runs keyed by run ID, each expandable on its own. */
 /** `stale`: the latest refresh (any page) failed and `entries` are the last loaded results. An empty stale list
- * is shown as Unavailable, never as zero runs. */
+ * is shown as Unavailable, never as zero runs. Expand all / Collapse all acts only on cards whose history loaded;
+ * an unavailable (fallback) card has no history to open, so it is hidden when no card can expand. */
 export function TaskWorkflowRuns({ entries, base, paused, fallbackSteps, stale = false, retry }: { entries: SequentialRunLinkV2[]; base: string; paused: boolean; fallbackSteps: TaskRecallNode[]; stale?: boolean; retry?: () => unknown }): JSX.Element | null {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expandable, setExpandable] = useState<Record<string, boolean>>({});
+  const reportExpandable = useCallback((runId: string, value: boolean) =>
+    setExpandable(prev => prev[runId] === value ? prev : { ...prev, [runId]: value }), []);
   if (!entries.length) return stale && retry ? <WorkflowUnavailable retry={retry} /> : null;
   const isOpen = (entry: SequentialRunLinkV2) => expanded[entryId(entry)] ?? (!isTerminal(entry) || entries.length < 3);
-  const allOpen = entries.every(isOpen);
-  const toggleAll = () => setExpanded(Object.fromEntries(entries.map(entry => [entryId(entry), !allOpen])));
+  const openable = entries.filter(entry => expandable[entryId(entry)]);
+  const allOpen = openable.length > 0 && openable.every(isOpen);
+  const toggleAll = () => setExpanded(prev => ({ ...prev, ...Object.fromEntries(openable.map(entry => [entryId(entry), !allOpen])) }));
   return <section className="mt-6 min-w-0" aria-labelledby="task-workflow-runs-heading">
     <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
       <h2 id="task-workflow-runs-heading" className="font-display text-text-primary flex items-center gap-2 text-h2 font-medium">
         {t('taskRuns.heading')}<span className="bg-surface-sunken text-text-secondary inline-flex min-w-6 items-center justify-center rounded-full px-1.5 font-sans text-xs font-semibold">{entries.length}</span>
       </h2>
-      {entries.length > 1 && <Button variant="ghost" size="sm" className="text-accent-text min-h-11 text-sm font-semibold" aria-pressed={allOpen} onClick={toggleAll}>{t(allOpen ? 'taskRuns.collapseAll' : 'taskRuns.expandAll')}</Button>}
+      {entries.length > 1 && openable.length > 0 && <Button variant="ghost" size="sm" className="text-accent-text min-h-11 text-sm font-semibold" aria-pressed={allOpen} onClick={toggleAll}>{t(allOpen ? 'taskRuns.collapseAll' : 'taskRuns.expandAll')}</Button>}
     </div>
     {stale && retry && <div className="mb-3"><WorkflowUnavailable scope="stale" retry={retry} /></div>}
     {entries.length > 1 && <p className="text-text-secondary mb-3 text-sm">{t('taskRuns.independent')}</p>}
     {paused && <p className="bg-info-soft mb-3 rounded-md p-3 text-sm">{t('taskRuns.paused')}</p>}
     <ul className="space-y-3">{entries.map(entry => <li key={entryId(entry)} className="min-w-0">
-      <RunCard entry={entry} base={base} open={isOpen(entry)} onToggle={() => setExpanded(prev => ({ ...prev, [entryId(entry)]: !isOpen(entry) }))} fallbackSteps={fallbackSteps} />
+      <RunCard entry={entry} base={base} open={isOpen(entry)} onExpandable={reportExpandable} onToggle={() => setExpanded(prev => ({ ...prev, [entryId(entry)]: !isOpen(entry) }))} fallbackSteps={fallbackSteps} />
     </li>)}</ul>
   </section>;
 }
@@ -128,12 +133,15 @@ function KindIcon({ kind }: { kind: RunKind }): JSX.Element {
 function RunCardShell({ kind, children }: { kind: RunKind | null; children: ReactNode }): JSX.Element {
   return <div className={`bg-surface-raised border-border-default min-w-0 overflow-hidden rounded-lg border border-l-4 ${kind ? KIND[kind].border : 'border-l-border-default'}`}>{children}</div>;
 }
-function RunCard({ entry, base, open, onToggle, fallbackSteps }: { entry: SequentialRunLinkV2; base: string; open: boolean; onToggle: () => void; fallbackSteps: TaskRecallNode[] }): JSX.Element {
+function RunCard({ entry, base, open, onToggle, onExpandable, fallbackSteps }: { entry: SequentialRunLinkV2; base: string; open: boolean; onToggle: () => void; onExpandable: (runId: string, expandable: boolean) => void; fallbackSteps: TaskRecallNode[] }): JSX.Element {
   const { t } = useTranslation();
   const workflowName = useWorkflowName();
   const summary = entry.abi === '@1' ? entry.run : entry;
   const loaded = useTaskRunView(summary.id);
   const id = useId();
+  // Only a card with loaded history can expand; loading and unavailable cards are left out of Expand all.
+  const canExpand = !loaded.unavailable && !!loaded.detail && !!loaded.view;
+  useEffect(() => { onExpandable(summary.id, canExpand); }, [onExpandable, summary.id, canExpand]);
   if (loaded.unavailable) {
     const ids = new Set(summary.tasks.filter(link => link.relationship === 'visit').map(link => link.task_id));
     const plain: TaskRecallNode[] = [];
