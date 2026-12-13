@@ -38,9 +38,9 @@ function Loaded({ d, slug, flash, title }: { d: AuthorDetail; slug: string; flas
   const label = nodeLabelOf(nodes?.map(n => n.name) ?? [], t('wfa.untitledNode'));
   return <div className="max-w-290">
     <Breadcrumbs current={title} />
-    {flash?.saved && <Banner tone="ok">{t('wfa.savedFlash', { name: flash.saved })}</Banner>}
+    {flash?.saved && <Banner tone="ok"><span className="wrap-anywhere">{t('wfa.savedFlash', { name: flash.saved })}</span></Banner>}
     {flash?.savedNewer && <Banner tone="warn">{t('wfa.savedNewer')}</Banner>}
-    <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<>{title}{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
+    <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<><span className="wrap-anywhere">{title}</span>{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
       lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
       actions={editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>} />
     {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}

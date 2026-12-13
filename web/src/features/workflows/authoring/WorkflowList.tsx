@@ -5,7 +5,7 @@ import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
-import { errorCode, useCreateAdmission, usePendingIdentities, type SavedFlash } from './hooks';
+import { errorCode, useCreateAdmission, usePendingSaves, type PendingCreate, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, PresetTag, Tag, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
@@ -20,13 +20,14 @@ export function WorkflowList(): JSX.Element {
   // Founder-only list in this mount (useCreateAdmission). Never while loading, on cached
   // data still refreshing, or on an unreadable list.
   const { q, allowed: canCreate } = useCreateAdmission(slug);
-  const pending = usePendingIdentities(slug);
+  const pending = usePendingSaves(slug);
   const flash = useLocation().state as SavedFlash | null;
   return <div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}
       actions={canCreate && <Button onClick={() => navigate(`/orgs/${slug}/workflows/new`)}><Plus aria-hidden="true" />{t('wfa.new')}</Button>} />
     {flash?.savedUnlisted && <Banner tone="warn">{t('wfa.savedUnlisted')}</Banner>}
+    <PendingCreates slug={slug} creates={pending.creates} />
     {q.isPending ? <div aria-busy="true" className="border-border-default bg-surface-raised rounded-lg border p-6 text-center"><p className="text-text-muted">{t('wfa.listLoading')}</p></div>
       : q.isError ? <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
         <h2 className="font-display text-text-primary text-lg">{t('wfa.listError')}</h2>
@@ -38,7 +39,7 @@ export function WorkflowList(): JSX.Element {
         <h2 className="font-display text-text-primary text-lg">{t('wfa.listEmpty')}</h2>
         <p className="text-text-muted mt-1 text-sm">{t('wfa.listEmptyBody')}</p>
       </div>
-      : <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{q.data.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.has(w.identity)} />)}</ul>}
+      : <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{q.data.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.identities.has(w.identity)} />)}</ul>}
     {q.isRefetchError && <Banner tone="bad" role="alert">{t('wfa.listError')}</Banner>}
   </div>;
 }
@@ -67,4 +68,24 @@ function Row({ w, slug, pending }: { w: AuthorSummary; slug: string; pending: bo
       <Button asChild variant="ghost" size="icon"><Link to={`${detailPath(slug, w.definition_id)}/edit`} aria-label={t('wfa.editNamed', { name })}><Pencil aria-hidden="true" /></Link></Button>
     </div>}
   </li>;
+}
+
+/**
+ * First saves from this browser that never confirmed. Their identity is unknown, so they
+ * are never matched to a listed workflow; each links to its original draft, where Check
+ * save status reads that original request.
+ */
+export function PendingCreates({ slug, creates }: { slug: string; creates: readonly PendingCreate[] }): JSX.Element | null {
+  const { t } = useTranslation();
+  if (!creates.length) return null;
+  return <section aria-labelledby="wf-pending-creates" className="border-attention/35 bg-attention-soft mb-4 rounded-lg border px-4 py-3.5">
+    <h2 id="wf-pending-creates" className="text-text-primary text-body-sm font-semibold">{t('wfa.pendingCreatesTitle', { count: creates.length })}</h2>
+    <p className="text-text-secondary mt-0.5 text-caption">{t('wfa.pendingCreatesBody')}</p>
+    <ul className="mt-2 grid gap-1.5">{creates.map(c => <li key={c.key} className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+      <Link className="text-text-primary text-sm font-semibold wrap-anywhere hover:underline" to={`/orgs/${slug}/workflows/new/${c.key}`}>
+        {c.name || t('wfa.untitledWorkflow')}</Link>
+      <Tag tone="danger">{t('wfa.pendingTag')}</Tag>
+      <span className="text-text-muted text-caption">{t('wfa.pendingCreateCheck')}</span>
+    </li>)}</ul>
+  </section>;
 }

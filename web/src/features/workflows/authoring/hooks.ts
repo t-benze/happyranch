@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/lib/api';
 import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail } from '@/hooks/workflowAuthoring';
-import { WorkflowDrafts, type AuthorReceipt, type WorkflowDocument } from '@/lib/workflowDrafts';
+import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type WorkflowDocument } from '@/lib/workflowDrafts';
 import { fromDocument, mapServerIssues, toDocument, type EditorState, type Issue, type ServerIssue } from './model';
 
 export { useAuthorWorkflow, useAuthorWorkflows };
@@ -77,15 +77,28 @@ export async function openCreate(slug: string, key: string): Promise<DraftLoad |
     state: fromDocument(entry.draft.document, entry.draft.highWater) };
 }
 
-/** Identities whose journal entry holds an unresolved save (shown on the list as a recovery path). */
-export function usePendingIdentities(slug: string): ReadonlySet<string> {
+/** An unresolved first save of a new workflow, reachable only through its original draft key. */
+export interface PendingCreate { key: string; name: string }
+
+/**
+ * Unresolved saves held in this browser's journal (shown on the list as recovery paths).
+ * `identities` are existing workflows; `creates` are first saves whose identity is not
+ * known yet, so they are listed by their original draft key and never matched to a row.
+ */
+export function usePendingSaves(slug: string): { identities: ReadonlySet<string>; creates: readonly PendingCreate[] } {
   const drafts = useMemo(() => new WorkflowDrafts(slug), [slug]);
-  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  const [pending, setPending] = useState<{ identities: ReadonlySet<string>; creates: readonly PendingCreate[] }>(() => ({ identities: new Set(), creates: [] }));
   useEffect(() => {
     let live = true;
     const read = () => drafts.read().then(j => {
-      if (live) setPending(new Set(Object.entries(j.entries).filter(([, e]) => e.pending?.action === 'save').map(([k]) => k)));
-    }, () => { if (live) setPending(new Set()); });
+      if (!live) return;
+      const saves = Object.entries(j.entries).filter(([, e]) => e.pending?.action === 'save');
+      setPending({
+        identities: new Set(saves.filter(([, e]) => e.pending?.action === 'save' && e.pending.target !== null).map(([k]) => k)),
+        creates: saves.filter(([, e]) => e.pending?.action === 'save' && e.pending.target === null)
+          .map(([key, e]) => ({ key, name: e.draft?.document?.name.trim() ?? '' })),
+      });
+    }, () => { if (live) setPending({ identities: new Set(), creates: [] }); });
     void read();
     const off = drafts.subscribe(() => { void read(); });
     return () => { live = false; off(); };
@@ -126,7 +139,7 @@ export async function landingFor(qc: QueryClient, slug: string, receipt: Pick<Au
  * editor: a later journal revision, or a local edit whose write failed or has not
  * landed yet.
  */
-export interface SavedResult { receipt: AuthorReceipt; dirty: boolean }
+export interface SavedResult { receipt: AuthorReceipt; dirty: boolean; generation: number }
 
 /**
  * First-creation grant (EM ruling, THR-424 round 3). The authoring list route is
@@ -222,7 +235,8 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
   }, [drafts]);
   useEffect(() => drafts.subscribe(() => { void refresh(); }), [drafts, refresh]);
 
-  const settle = useCallback((result: { receipt: AuthorReceipt; dirty: boolean } | null) => {
+  /** `at` is the local edit generation when the save or check began. */
+  const settle = useCallback((result: { receipt: AuthorReceipt; dirty: boolean } | null, at: number) => {
     void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
     // Fence: a reply that lands after this editor unmounted (Cancel, navigation) never navigates.
     if (!live.current) return;
@@ -231,13 +245,14 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     setPhase({ kind: 'idle' });
     setServerIssues([]);
     // The journal only knows what it stored. A local edit it never stored keeps this editor dirty.
-    const dirty = result.dirty || unstored();
+    // Any edit since the request began is newer than the confirmed revision, even if stored.
+    const dirty = result.dirty || unstored() || edited.current !== at;
     if (dirty) {
       setNotice('earlierSaved');
       // The receipt removed the journal's copy when its revision matched: the next Save stores this editor's state first.
       if (!result.dirty) docStored.current = false;
     } else { setDirty(false); docStored.current = false; }
-    onSaved({ receipt: result.receipt, dirty });
+    onSaved({ receipt: result.receipt, dirty, generation: at });
   }, [qc, slug, onSaved, refresh, unstored]);
 
   const save = useCallback(async () => {
@@ -246,17 +261,20 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     setPhase({ kind: 'saving' });
     setServerIssues([]);
     const submitted = latest.current;
+    const at = edited.current;
+    // Only failures proven to happen before the request could leave say "nothing was sent":
+    // this editor's own flush checks, or a journal refusal of the claim itself.
     let sent = false;
     try {
       if (!docStored.current || unstored()) persist(submitted);
       await chain.current;
       if (persistError.current) throw new Error(persistError.current);
       if (latest.current !== submitted) throw new Error('workflow_draft_stale');
-      // The journal refuses the claim (and nothing is sent) without verified storage.
-      const result = await saveAuthorWorkflow(slug, keyRef.current, revision.current);
+      // From here the request may leave at any moment: an outcome we cannot verify is uncertain.
       sent = true;
+      const result = await saveAuthorWorkflow(slug, keyRef.current, revision.current);
       busy.current = false;
-      settle(result);
+      settle(result, at);
     } catch (error) {
       busy.current = false;
       if (!live.current) return;
@@ -273,14 +291,18 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
         return;
       }
       // Anything else: custody decides. A surviving claim means the request may
-      // have been applied, so only Check save status is offered.
+      // have been applied, so only Check save status is offered. Without a readable
+      // journal, only a proven pre-send failure says nothing was sent; anything after
+      // the claim is uncertain, and Check save status rereads the original once
+      // storage works again (it never resends).
+      const proven = !sent || refusedBeforeSend(error);
       try {
         const journal = await drafts.read();
         const pending = journal.entries[journal.aliases[keyRef.current] ?? keyRef.current]?.pending;
-        setPhase(pending ? { kind: 'uncertain' } : { kind: 'notSent', code });
+        setPhase(pending ? { kind: 'uncertain' } : proven ? { kind: 'notSent', code } : { kind: 'uncertain' });
       } catch (readError) {
         setStorageError(errorCode(readError));
-        setPhase(sent ? { kind: 'uncertain' } : { kind: 'notSent', code });
+        setPhase(proven ? { kind: 'notSent', code } : { kind: 'uncertain' });
       }
     }
   }, [drafts, persist, phase.kind, settle, slug, unstored]);
@@ -289,10 +311,11 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     if (phase.kind !== 'uncertain' || phase.lookup === 'checking') return;
     busy.current = true;
     setPhase({ kind: 'uncertain', lookup: 'checking' });
+    const at = edited.current;
     try {
       const result = await recoverAuthorWorkflow(slug, keyRef.current);
       busy.current = false;
-      settle(result);
+      settle(result, at);
     } catch (error) {
       busy.current = false;
       if (!live.current) return;
@@ -306,11 +329,13 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
   /** True while an edit shown here is not verified in the journal (a failed or still-pending write). */
   const localOnly = useCallback(async () => { await chain.current; return unstored(); }, [unstored]);
   const localOnlyNow = unstored;
+  /** Local edit generation: compare before and after an async step to detect edits made meanwhile. */
+  const generation = useCallback(() => edited.current, []);
 
   const discard = useCallback(async () => {
     await chain.current;
     await drafts.discard(keyRef.current, revision.current);
   }, [drafts]);
 
-  return { state, key, phase, notice, serverIssues, setServerIssues, storageError, dirty, change, save, check, discard, setNotice, localOnly, localOnlyNow };
+  return { state, key, phase, notice, serverIssues, setServerIssues, storageError, dirty, change, save, check, discard, setNotice, localOnly, localOnlyNow, generation };
 }

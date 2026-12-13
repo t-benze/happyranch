@@ -107,6 +107,14 @@ function available(journal: Journal, key: string) {
   }
 }
 
+/**
+ * Errors the journal raised while refusing a save claim, before any request could be
+ * sent. Every other failure of `save` (the request, its reply, or recording the
+ * receipt) leaves the outcome uncertain.
+ */
+const beforeSend = new WeakSet<object>();
+export const refusedBeforeSend = (error: unknown): boolean => typeof error === 'object' && error !== null && beforeSend.has(error);
+
 /** One short, origin-local critical section per change. Never wait for HTTP here. */
 export class WorkflowDrafts {
   private readonly storageKey: string;
@@ -209,6 +217,9 @@ export class WorkflowDrafts {
         base: draft.base, revision, digest: await hash(body), source: await hash(body.document) };
       entry.pending = pending;
       return { pending, body };
+    }).catch((error: unknown) => {
+      if (typeof error === 'object' && error !== null) beforeSend.add(error);
+      throw error;
     });
     let receipt: AuthorReceipt;
     try {

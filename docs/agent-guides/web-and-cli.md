@@ -7193,8 +7193,9 @@ veto create (presets are always `actions=[view]`). Cached success from an
 earlier page never grants it: the New workflow button and the create routes
 wait for this mount's own read to finish, and `/workflows/new` re-checks the
 query state at the moment it would allocate a draft key. A pending or failed
-read allocates nothing, hides New, and both create routes show the unavailable
-panel (Retry after a failure). There is no API or permission change and no
+read allocates nothing and hides New. While the read is pending both create
+routes show a "Checking whether you can create a workflow…" panel with a way
+back to the list; after a failure they show the unavailable panel with Retry. There is no API or permission change and no
 list-level grant field in release 1. Admission is separate from ongoing
 capability: once the create editor is open, a later failed list refresh only
 pauses saving (Save disabled, a banner with Retry); it never unmounts the editor
@@ -7234,14 +7235,21 @@ localStorage journal above). The editor's data access lives in
   have unsaved changes." The saved banner names only confirmed data: a clean
   confirmation reads the receipt's `definition_id` (which names exactly the
   confirmed revision) and takes the name from that detail, never from the
-  editor state, so another tab's check names what was sent.
+  editor state, so another tab's check names what was sent. The form stays
+  editable while that landing read runs, so the editor rechecks its edit
+  generation right before navigating: any later edit (stored in the journal or
+  not) keeps the editor open with the earlier-saved notice instead.
 - A clean confirmation lands by identity. If a newer version already replaced
   the confirmed one (its `definition_id` reads 404), the editor opens the
   identity's current version from the list with "Your save was confirmed. A
   newer version was saved after it". If neither read resolves, it returns to
   the list with that status. After an earlier save confirmed while later edits
-  stay, the breadcrumb returns to the list and Cancel resolves the identity's
-  current version, so neither reaches a 404.
+  stay, under an unresolved save (its reply may have committed) and after a
+  `base_version_stale` refusal (another writer advanced the head), the edit
+  URL's definition ID may be superseded: the breadcrumb returns to the list
+  (where unresolved saves are tagged) and Cancel, Discard and Leave resolve the
+  identity's current version, so none reaches a 404. Leaving keeps the pending
+  operation and the original CAS base.
 - A create draft whose first save confirmed is an alias of its identity.
   Reopening `/workflows/new/:draftKey` follows the alias: later unsaved edits
   (or an unresolved save) reopen in the editor under the identity, keeping its
@@ -7251,7 +7259,12 @@ localStorage journal above). The editor's data access lives in
   reply that committed) shows "This version is no longer current" with a path
   back to the list, not a storage error. The list tags each identity whose
   journal entry holds an unresolved save ("Save not confirmed"); its editor
-  offers Check save status for the original request.
+  offers Check save status for the original request. An unresolved FIRST save
+  has no known identity, so the list shows it in a separate section linking to
+  its original `/workflows/new/:draftKey`; it is never matched to a listed row.
+  While any first save is unresolved the journal locks opening other
+  identities (`workflow_draft_locked`); that error lists the same unresolved
+  drafts as recovery links rather than guessing which identity is the result.
 - A reply that lands after the editor unmounted (Cancel, navigation) never
   navigates. Leaving with changes opens one discard dialog per blocked
   navigation; a failed discard keeps the editor and shows the error.
@@ -7260,8 +7273,19 @@ localStorage journal above). The editor's data access lives in
   edit shown in the editor never reached the journal (its local write failed or
   is still pending), leaving first asks "Leave without your latest changes?";
   only that explicit confirmation leaves, and it still keeps the claim.
+- Reloading or closing the tab bypasses the router, so the editor also warns on
+  `beforeunload` while an edit is unverified: a save or check in flight, an
+  unresolved save, or an edit the journal has not stored. Storage-failure copy
+  in the editor says the latest edits may exist only on that page and not to
+  reload it.
 - A second tab sees the lock through storage events and cannot send.
-- Unverifiable storage sends nothing and shows a visible error.
+- Unverifiable storage before the claim sends nothing and shows a visible
+  error. Only failures proven to happen before the request could leave (the
+  editor's own flush checks or the journal refusing the claim) say "nothing was
+  sent". A failure after the claim (the request, its reply, or recording the
+  receipt) whose journal cannot be read is uncertain: the editor offers Check
+  save status, which rereads the original operation once storage works and
+  never resends.
 - Cancel with changes asks to discard. `WorkflowDrafts.discard(key, revision)`
   refuses while a save is pending or aliased. Otherwise it deletes a create
   draft, or drops an identity draft's document under a new revision.
