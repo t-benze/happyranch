@@ -203,7 +203,7 @@ for helper_source in remote_access_helper helper_owner helper_control release_ve
     install -m 644 "$WORK/source/runtime/remote_access/$helper_source.py" \
         "$PAYLOAD/libexec/remote-access/$helper_source.py"
 done
-# The window uses apt's system Python/GI, independently of bundled CPython.
+# The window uses apt's system Python/GI/cryptography, independently of bundled CPython.
 install -m 755 "$WORK/source/packaging/linux/bin/happyranch-app" "$PAYLOAD/bin/happyranch-app"
 mkdir -p "$PAYLOAD/share/happyranch/desktop" "$PAYLOAD/share/applications"
 cp "$WORK/source/packaging/linux/desktop/happyranch_window.py" "$PAYLOAD/share/happyranch/desktop/"
@@ -220,6 +220,9 @@ cp "$WORK/source/packaging/linux/desktop/connection_contract.py" \
     "$WORK/source/packaging/linux/desktop/host_bridge.py" "$PAYLOAD/share/happyranch/desktop/"
 cp "$WORK/source/packaging/linux/desktop/client_store.py" \
     "$PAYLOAD/share/happyranch/desktop/"
+cp "$WORK/source/packaging/linux/desktop/account_signin.py" \
+    "$WORK/source/packaging/linux/desktop/account_store.py" \
+    "$WORK/source/packaging/linux/desktop/account_ui.py" "$PAYLOAD/share/happyranch/desktop/"
 cp "$WORK/source/packaging/linux/desktop/client_session.py" \
     "$WORK/source/packaging/linux/desktop/client_runtime.py" \
     "$WORK/source/packaging/linux/desktop/client_pipe.py" \

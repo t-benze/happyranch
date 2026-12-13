@@ -1174,11 +1174,14 @@ class ServiceTests(unittest.TestCase):
                         self.assertEqual(main.port, 12345 if scenario == "fallback" else 43127)
                         self.assertEqual(main.mode, "foreground" if scenario == "fallback" else "service")
                         self.assertEqual(urls, ["happyranch-app://app/"])
-                        # Main owns the full content: notice + expanding view,
-                        # without the removed native service-control strip.
+                        # Main retains the account expander, selection notice
+                        # and expanding view, with no service-control strip.
                         self.assertEqual(shell.get_child().children[-1], main.view)
                         self.assertEqual(shell.get_child().packing[main.view], (True, True, 0))
-                        self.assertEqual(len(shell.get_child().children), 2)
+                        self.assertEqual(len(shell.get_child().children), 3)
+                        account = shell.get_child().children[0]
+                        self.assertEqual(account.label, "账户" if chinese else "Account")
+                        self.assertEqual(shell.get_child().packing[account], (False, False, 0))
                         result, error = request("local.status")
                         self.assertIsNone(error)
                         expected_keep = ("unknown" if scenario == "fallback" else "on" if restart_error or scenario == "on"
@@ -1256,7 +1259,7 @@ class ServiceTests(unittest.TestCase):
                     source_remove=lambda *_args: None,
                     idle_add=lambda callback, *args: callbacks.put((callback, args)))
                 repository.Gtk = SimpleNamespace(Application=lambda **_kwargs: app,
-                    ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget,
+                    ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget, Expander=Widget,
                     **dialog_types(), Orientation=SimpleNamespace(VERTICAL=0))
                 modules = {
                     "app_scheme_webkit": {"AppScheme": Main, "ORIGIN": "happyranch-app://app"},
@@ -1844,10 +1847,10 @@ class ServiceTests(unittest.TestCase):
                                          SimpleAction=SimpleNamespace(new=lambda *_args: Widget()),
                                          Cancellable=lambda: SimpleNamespace(cancel=lambda: None))
         repository.GLib = SimpleNamespace(set_prgname=lambda *_args: None, PRIORITY_DEFAULT=0,
-                                          unix_signal_add=lambda *_args: None,
+                                          unix_signal_add=lambda *_args: None, timeout_add=lambda *_args: 1, source_remove=lambda *_args: None,
                                           idle_add=lambda callback, *args: callbacks.put((callback, args)))
         repository.Gtk = SimpleNamespace(Application=lambda **_kwargs: app,
-                                         ApplicationWindow=lambda **_kwargs: shell,
+                                         ApplicationWindow=lambda **_kwargs: shell, Expander=Widget,
                                          Box=Widget, Label=Widget, Button=Widget,
                                          **dialog_types(),
                                          Orientation=SimpleNamespace(VERTICAL=0))
@@ -2147,11 +2150,11 @@ class RemoteAccessTests(unittest.TestCase):
             DBusCallFlags=SimpleNamespace(NONE=0, ALLOW_INTERACTIVE_AUTHORIZATION=1),
             DBusError=SimpleNamespace(get_remote_error=lambda error: str(error)))
         repository.GLib = SimpleNamespace(set_prgname=lambda *_args: None, PRIORITY_DEFAULT=0,
-            unix_signal_add=lambda *_args: None, Error=Error,
+            unix_signal_add=lambda *_args: None, timeout_add=lambda *_args: 1, source_remove=lambda *_args: None, Error=Error,
             VariantType=SimpleNamespace(new=lambda signature: signature),
             idle_add=lambda callback, *args: self.callbacks.put((callback, args)))
         repository.Gtk = SimpleNamespace(Application=lambda **_kwargs: app,
-            ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget,
+            ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget, Expander=Widget,
             ScrolledWindow=Widget, Separator=Widget, Orientation=SimpleNamespace(VERTICAL=0, HORIZONTAL=1),
             **dialog_types(),
             PolicyType=SimpleNamespace(NEVER=0, AUTOMATIC=1))
@@ -2568,10 +2571,10 @@ class StartupLifecycleTests(unittest.TestCase):
                 repository.Gio = SimpleNamespace(ApplicationFlags=SimpleNamespace(FLAGS_NONE=0),
                     SimpleAction=SimpleNamespace(new=lambda *_args: Widget()))
                 repository.GLib = SimpleNamespace(set_prgname=lambda *_args: None, PRIORITY_DEFAULT=0,
-                    unix_signal_add=lambda *_args: None,
+                    unix_signal_add=lambda *_args: None, timeout_add=lambda *_args: 1, source_remove=lambda *_args: None,
                     idle_add=lambda callback, *args: callbacks.put((callback, args)))
                 repository.Gtk = SimpleNamespace(Application=lambda **_kwargs: app,
-                    ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget,
+                    ApplicationWindow=lambda **_kwargs: shell, Box=Widget, Label=Widget, Button=Widget, Expander=Widget,
                     MessageDialog=Widget, MessageType=SimpleNamespace(WARNING=0),
                     ButtonsType=SimpleNamespace(NONE=0, CLOSE=1),
                     ResponseType=SimpleNamespace(CANCEL=0, OK=1),
@@ -2626,6 +2629,15 @@ class StartupLifecycleTests(unittest.TestCase):
             known = {"current": 1, "min_client": 1}
             digest = window.relaunch_assets(prefix, known)
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            for name in ("account_signin.py", "account_store.py", "account_ui.py"):
+                resource = desktop / name
+                original = resource.read_bytes()
+                try:
+                    resource.unlink()
+                    with self.assertRaises(window.LaunchError):
+                        window.relaunch_assets(prefix, known)
+                finally:
+                    resource.write_bytes(original)
             for name, corruptions in (
                 ("native-connection-bridge.v1.json", ("{", "{}", '{"commands":[],"events":{}}')),
                 ("native-connection-bridge.v2.json", ("{", "{}", '{"mainHostCommands":{}}')),

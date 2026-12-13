@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""System-Python GTK shell. No HappyRanch imports or bundled Python dependencies."""
+"""System-Python GTK shell. Uses system GI and cryptography, no daemon imports."""
 from __future__ import annotations
 
 import argparse
@@ -87,6 +87,7 @@ def relaunch_assets(prefix: Path, contract: object) -> str:
         required = ("happyranch_window.py", "app_scheme_webkit.py", "app_scheme.py",
                     "attachment_transfer.py", "attachment_save.py", "attachment_media.py",
                     "app_locale.py", "app_startup_selection.py", "client_model.py",
+                    "account_signin.py", "account_store.py", "account_ui.py",
                     "client_ui.py", "client_store.py", "client_session.py", "client_runtime.py", "client_pipe.py",
                     "connection_contract.py", "connection_cli.py", "client_cli.py", "host_bridge.py",
                     "invite_v2.py")
@@ -1445,6 +1446,7 @@ def run_gui(prefix: Path, home: Path) -> int:
     service = ServiceMode(home)
     requests = queue.Queue()
     remote = None
+    account_panel = None
     client_ui = None
     app_scheme = None
     selection_notice = None
@@ -1490,6 +1492,19 @@ def run_gui(prefix: Path, home: Path) -> int:
         if parent is not None:
             parent.remove(remote.box)
         box.pack_start(remote.box, False, False, 0)
+        attach_account(box)
+
+    def attach_account(box: object) -> None:
+        nonlocal account_panel
+        if account_panel is None:
+            spec = importlib.util.spec_from_file_location("_happyranch_account_ui", Path(__file__).with_name("account_ui.py"))
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            account_panel = module.AccountPanel()
+        parent = account_panel.box.get_parent()
+        if parent is not None:
+            parent.remove(account_panel.box)
+        box.pack_start(account_panel.box, False, False, 0)
 
     def message(title: str, detail: str = "") -> None:
         nonlocal app_scheme
@@ -1590,11 +1605,16 @@ def run_gui(prefix: Path, home: Path) -> int:
             parent = remote.box.get_parent()
             if parent is not None:
                 parent.remove(remote.box)
+        if account_panel is not None:
+            parent = account_panel.box.get_parent()
+            if parent is not None:
+                parent.remove(account_panel.box)
         content = window.get_child()
         if content is not None:
             window.remove(content)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         selection_notice = Gtk.Label()
+        attach_account(box)
         selection_notice.set_line_wrap(True)
         selection_notice.set_no_show_all(True)
         box.pack_start(selection_notice, False, False, 0)
@@ -1912,6 +1932,8 @@ def run_gui(prefix: Path, home: Path) -> int:
             app_scheme.close()
         if remote is not None:
             remote.close()
+        if account_panel is not None:
+            account_panel.close()
         cancel.set()
         if worker is None:
             app.quit()
@@ -1994,6 +2016,9 @@ def run_gui(prefix: Path, home: Path) -> int:
             client_ui.shutdown()
         if remote is not None:
             remote.close()
+        if account_panel is not None:
+            account_panel.close()
+            account_panel.wait_closed()
         cancel.set()
         if worker is not None:
             worker.join(8)
