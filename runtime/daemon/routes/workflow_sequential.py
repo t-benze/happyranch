@@ -5,6 +5,7 @@ import sqlite3
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.routes._org_dep import OrgDep
@@ -59,7 +60,11 @@ async def _read(request: Request, response: Response, org: OrgDep, kind: str,
     except (WorkflowAuthorityError, ProfileCoordinatorError, OSError):
         raise HTTPException(409, detail={'code': 'sequential_authority_unverified'}) from None
     except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, StopIteration, RecursionError):
-        raise HTTPException(409, detail={'code': 'sequential_history_unverified'}) from None
+        detail = {'code': 'sequential_history_unverified'}
+        if kind == 'definitions':
+            # The SPA exception handler discards HTTPException headers.
+            return JSONResponse({'detail': detail}, status_code=409, headers={'Cache-Control': 'no-store'})
+        raise HTTPException(409, detail=detail) from None
 
 
 @router.get('/workflows/sequential/definitions', response_model=DefinitionList, responses=_RESPONSES)
@@ -129,8 +134,6 @@ async def _settings_operation(request: Request, response: Response, org: OrgDep,
             else:
                 from runtime.workflows.sequential_definition import _json
                 command = model.model_validate(_json(bytes(raw), COMMAND_LIMIT))
-            if command.definition.identity.startswith('org/'):
-                raise ValueError('custom_setup_unavailable')
             operation_key = command.operation_key
         elif raw:
             raise ValueError('unexpected_body')
@@ -326,3 +329,103 @@ async def cancel_close_never_launched(request: Request, response: Response, org:
 async def cancel_close_status(request: Request, response: Response, org: OrgDep,
                               run_id: str, operation_key: str) -> dict:
     return await _cancel_close(request, response, org, run_id, operation_key)
+
+
+# Body ownership stays with the streaming parser, including malformed media.
+author = APIRouter(prefix='/workflows/sequential/authoring/v1', tags=['workflow-authoring'],
+                   responses={**_RESPONSES, 503: {'description': 'Content store unavailable'}})
+
+
+async def _author(request: Request, response: Response, org: OrgDep, kind: str, key: str = '') -> dict:
+    from runtime.org_secrets.names import SecretError
+    from runtime.workflows.sequential_author_document import InvalidDocument, translate
+    from runtime.workflows.sequential_author_views import read_authoring
+    from runtime.workflows.sequential_authoring import _command, _HEX, _owner, _SAVE, author_operation
+    from runtime.workflows.sequential_refusals import HistoryRefusal
+
+    def revalidate() -> None:
+        daemon = request.app.state.daemon
+        if daemon.is_idle or daemon.orgs.get(org.slug) is not org:
+            raise ProjectionRefusal('sequential_authority_unverified')
+
+    response.headers['Cache-Control'] = 'no-store'
+    query = list(request.query_params.multi_items())
+    if kind == 'list' and query:
+        key = query[0][1]
+        if query != [('after', key)] or not _owner(org.slug, key):
+            raise HTTPException(422, detail={'code': 'invalid_request'})
+    elif kind == 'operation':
+        if query != [('operation_key', key)] or not _HEX.fullmatch(key):
+            raise HTTPException(422, detail={'code': 'invalid_request'})
+    elif query:
+        raise HTTPException(422, detail={'code': 'invalid_request'})
+    raw = bytearray()
+    async for chunk in request.stream():
+        if kind != 'save' and chunk:
+            raise HTTPException(422, detail={'code': 'invalid_request'})
+        if len(raw) + len(chunk) > 131072:
+            raise HTTPException(413, detail={'code': 'request_too_large'})
+        raw.extend(chunk)
+    if kind == 'save':
+        try:
+            command = _command(bytes(raw))
+            if (request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/json'
+                    or command['format'] != _SAVE):
+                raise ValueError
+        except (ValueError, TypeError, RecursionError):
+            raise HTTPException(422, detail={'code': 'invalid_request'}) from None
+    try:
+        revalidate()
+        if kind == 'save':
+            return await author_operation(org, bytes(raw), translate, revalidate)
+        return await read_authoring(org, kind, key, revalidate)
+    except InvalidDocument as exc:
+        raise HTTPException(422, detail={'code': 'invalid_document', 'issues': exc.issues}) from None
+    except HistoryRefusal as exc:
+        code = exc.code
+        if code == 'author_identity_invalid' and kind == 'save':
+            target = command['identity']
+            if isinstance(target, str) and target.startswith('release/'):
+                raise HTTPException(409, detail={'code': 'preset_read_only'}) from None
+            raise HTTPException(422, detail={'code': 'invalid_request'}) from None
+        if code == 'author_not_found':
+            raise HTTPException(404, detail={'code': 'workflow_not_found'}) from None
+        if code not in ('operation_conflict', 'base_version_stale', 'retired', 'migration_required',
+                        'compiler_invariant', 'incompatible_caps'):
+            code = 'sequential_history_unverified'
+        raise HTTPException(409, detail={'code': code}) from None
+    except ProjectionRefusal as exc:
+        raise HTTPException(exc.status, detail={'code': exc.code}) from None
+    except SecretError as exc:
+        raise HTTPException(exc.status, detail={'code': exc.code}) from None
+    except (WorkflowAuthorityError, ProfileCoordinatorError, CodingEvidenceRefusal, OSError):
+        raise HTTPException(409, detail={'code': 'sequential_authority_unverified'}) from None
+    except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, RecursionError):
+        raise HTTPException(409, detail={'code': 'sequential_history_unverified'}) from None
+
+
+@author.get('/workflows')
+async def author_workflows(request: Request, response: Response, org: OrgDep,
+                           after: Annotated[str | None, Query(max_length=77)] = None) -> dict:
+    return await _author(request, response, org, 'list', after or '')
+
+
+@author.get('/workflows/{definition_id}')
+async def author_detail(request: Request, response: Response, org: OrgDep, definition_id: Identifier) -> dict:
+    return await _author(request, response, org, 'detail', definition_id)
+
+
+@author.get('/operations')
+async def author_receipt(request: Request, response: Response, org: OrgDep,
+                         operation_key: Annotated[str, Query(max_length=32)]) -> dict:
+    return await _author(request, response, org, 'operation', operation_key)
+
+
+@author.put('/save', responses={413: {'description': 'Request exceeds 131072 bytes'}},
+            openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {
+                'schema': {'type': 'object', 'description': 'Canonical org-workflow-save@1'}}}}})
+async def save_workflow(request: Request, response: Response, org: OrgDep) -> dict:
+    return await _author(request, response, org, 'save')
+
+
+router.include_router(author)

@@ -197,7 +197,8 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
             if (mode === 'lost') { res.destroy(); return; }
             json(res, 200, mode === 'malformed' ? { ...receipt, receipt: { ...receipt.receipt, generation: -1 } } : receipt);
           };
-          if (mode === 'hold') held.push(finish); else finish();
+          if (mode === 'hold-stale') held.push(() => fail(res, 409, 'sequential_settings_generation_stale'));
+          else if (mode === 'hold') held.push(finish); else finish();
         });
         return true;
       }
@@ -383,12 +384,170 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('lock notice', await waitTrue(page, text(tr(locale,'seqwf.setup.otherLocked',{action:label('allow',locale),workflow:label('workflowCoding',locale)})), 'lock'), true);
       check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
       await shot(page, `draft-review-locked-by-coding-${locale}-${width}`, { locale, viewport, state: 'locked by Coding' });
+      // Closing the tab leaves durable ownership behind. Resolve the lost
+      // response before the next fixture replaces the original receipt.
+      await chooseWorkflow(page, 'workflowCoding', locale);
+      await fire(page, 'check', locale);
+      check('original confirmed before fixture reset', await waitTrue(page,
+        text(tr(locale,'seqwf.setup.admissionConfirmed',{generation:2})), 'Coding receipt'), true);
       await closePage(page); endCase();
       beginCase(`D07-not-installed-${locale}-${width}`, 'Draft not installed');
       page = await open({ definitions: 'no-draft' }, { locale, width, workflow: draftWf });
       check('not installed', await waitTrue(page, text(tr(locale,'seqwf.setup.notInstalled',{workflow:label('workflowDraftReview',locale)})), 'not installed'), true);
       check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
       await shot(page, `draft-review-not-installed-${locale}-${width}`, { locale, viewport, state: 'not installed' });
+      await closePage(page); endCase();
+    }
+    if (want('D08')) {
+      beginCase('D08', 'an observer releases a pending Coding claim only after its owner receives a definite refusal');
+      const sender = await open(), observer = await open();
+      const journal = quote('workflow-drafts:1:founder:' + org);
+      f.setMutation('hold-stale');
+      const from = ledger.length;
+      const [put] = await mutation(sender, 'allow');
+      check('one pending PUT', f.heldCount(), 1);
+      check('other tab imports original', await waitTrue(observer, text(put.body.operation_key), 'original key'), true);
+      await chooseWorkflow(observer, 'workflowDraftReview');
+      check('other preset also blocked', await evaluate(observer, locked('allow')), true);
+      const claim = await evaluate(sender, `localStorage.getItem(${journal})`);
+      await evaluate(sender, `localStorage.removeItem(${journal})`);
+      await chooseWorkflow(observer, 'workflowCoding');
+      check('missing journal cannot resolve the original', await evaluate(observer, text(put.body.operation_key)), true);
+      await evaluate(sender, `localStorage.setItem(${journal}, 'broken')`);
+      await chooseWorkflow(observer, 'workflowDraftReview');
+      check('corruption keeps both presets blocked', await evaluate(observer, locked('allow')), true);
+      await evaluate(sender, `localStorage.setItem(${journal}, ${quote(claim)})`);
+      f.release();
+      check('sender keeps local conflict', await waitTrue(sender, text(label('conflict')), 'local conflict'), true);
+      check('observer can Allow Draft after refusal', await waitTrue(observer, `!(${locked('allow')})`, 'Draft unlocked', 3000), true);
+      await chooseWorkflow(observer, 'workflowCoding');
+      check('observer can Allow Coding', await evaluate(observer, `!(${locked('allow')})`), true);
+      check('no automatic replay', puts(from).length, 1);
+      f.setMutation('ok');
+      check('deliberate observer Allow dispatches once', (await mutation(observer, 'allow')).length, 1);
+      check('sender still requires adoption', await evaluate(sender, text(label('conflict'))), true);
+      await closePage(observer); await closePage(sender); endCase();
+
+      beginCase('D08-remount', 'an observer away on Runs can use both presets after two settlements');
+      const owner = await open(), away = await open();
+      const start = ledger.length;
+      f.setMutation('hold-stale');
+      const [allow] = await mutation(owner, 'allow');
+      check('observer imports generation 1 Allow', await waitTrue(away,
+        `${text(allow.body.operation_key)} && (${locked('allow')})`, 'imported Allow'), true);
+      await navigate(away, org, 'runs');
+      check('observer unmounted Setup', await waitTrue(away, `!${section('admission')}`, 'left Setup'), true);
+      f.setCurrent(f.view(2, 'Allowed'));
+      f.release();
+      check('sender can adopt generation 2 after refusal', await waitTrue(owner,
+        `${text(allow.body.operation_key)} && !(${locked('adopt')})`, 'adopt generation 2'), true);
+      await fire(owner, 'adopt');
+      check('sender can Disable after adoption', await waitTrue(owner, `!(${locked('disable')})`, 'Disable enabled'), true);
+      f.setMutation('ok');
+      await mutation(owner, 'disable');
+      check('sender confirms generation 3', await waitTrue(owner,
+        text(tr('en','seqwf.setup.admissionConfirmed',{generation:3})), 'generation 3 receipt'), true);
+      await navigate(away, org);
+      check('observer reads generation 3', await waitTrue(away,
+        text(tr('en','seqwf.setup.generation',{generation:3, digest:f.current().snapshot_digest.slice(0,12) + '…'})), 'current generation'), true);
+      check('Coding usable on remount', await waitTrue(away,
+        `!${text(allow.body.operation_key)} && !(${locked('allow')})`, 'Coding unlocked', 3000), true);
+      await shot(away, 'remounted-coding');
+      await chooseWorkflow(away, 'workflowDraftReview');
+      check('Draft usable after both settlements', await evaluate(away, `!(${locked('allow')})`), true);
+      await shot(away, 'remounted-draft');
+      check('only the two deliberate Coding PUTs', puts(start).map(({ body }) =>
+        [body.definition.identity, body.admission, body.expected_generation]), [[CODING, 'Allowed', 1], [CODING, 'Disabled', 2]]);
+      await closePage(away); await closePage(owner); endCase();
+    }
+    if (want('D10')) {
+      beginCase('D10', 'a delayed original receipt cannot hide a newer conflict or its adoption action');
+      const sender = await open(), observer = await open();
+      const from = ledger.length;
+      f.setMutation('malformed');
+      const [allow] = await mutation(sender, 'allow');
+      check('observer imports uncertain Allow', await waitTrue(observer, text(allow.body.operation_key), 'imported Allow'), true);
+      // Chrome can serialize identical outstanding GETs. Delay only delivery
+      // to the observer after fetching the real fixture response.
+      await evaluate(observer, `(() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          const response = await fetch(...args);
+          const url = new URL(response.url);
+          if (url.pathname.endsWith('/settings/admission/operations')
+              && url.searchParams.get('operation_key') === ${quote(allow.body.operation_key)}) {
+            const value = await response.clone().json();
+            window.heldGeneration = value.original.generation;
+            await new Promise(resolve => { window.releaseOriginal = resolve; });
+          }
+          return response;
+        };
+      })()`);
+      await fire(observer, 'check');
+      check('observer original withheld', await waitTrue(observer, 'window.heldGeneration === 2', 'generation 2 held'), true);
+      await fire(sender, 'check');
+      check('owner confirms generation 2', await waitTrue(sender,
+        text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'owner receipt'), true);
+      check('imported fence released', await waitTrue(observer, `!${text(allow.body.operation_key)}`, 'imported fence released'), true);
+      // Remount to read the committed generation while the observer GET is still pending.
+      await chooseWorkflow(observer, 'workflowDraftReview');
+      await chooseWorkflow(observer, 'workflowCoding');
+      await waitTrue(observer, `!(${locked('disable')})`, 'Disable enabled');
+      f.setMutation('hold-stale');
+      const [disable] = await mutation(observer, 'disable');
+      check('observer Disable uses generation 2', [disable.body.admission, disable.body.expected_generation], ['Disabled', 2]);
+      f.setCurrent(f.view(3, 'Allowed'));
+      f.release();
+      const conflict = text(tr('en','seqwf.setup.admissionConflictBody',{generation:3, action:label('disable')}));
+      const recovery = `${conflict} && ${text(disable.body.operation_key)} && !(${locked('adopt')})`;
+      check('newer conflict can be adopted', await waitTrue(observer, recovery, 'adopt generation 3'), true);
+      await shot(observer, 'before-old-get');
+      await evaluate(observer, 'window.releaseOriginal()');
+      await pause(250);
+      await shot(observer, 'after-old-get');
+      const preserved = await evaluate(observer, recovery);
+      check('delayed receipt preserves generation 3 conflict, key and adoption', preserved, true);
+      check('no implicit retry', puts(from).length, 2);
+      if (preserved) {
+        await fire(observer, 'adopt');
+        check('explicit adoption unlocks Coding', await waitTrue(observer, `!(${locked('disable')})`, 'Coding unlocked'), true);
+        await chooseWorkflow(observer, 'workflowDraftReview');
+        check('explicit adoption unlocks Draft without sending', [await evaluate(observer, locked('allow')), puts(from).length], [false, 2]);
+      }
+      await closePage(observer); await closePage(sender); endCase();
+    }
+    if (want('D09')) {
+      const journal = quote('workflow-drafts:1:founder:' + org);
+      for (const [fault, locale, action] of [['locks','en','allow'], ['quota','zh-CN','disable'], ['corrupt','en','allow']]) {
+        beginCase('D09-' + fault, 'local claim failure shows a localized no-send alert without a PUT');
+        const page = await open({ state: action === 'allow' ? 'Disabled' : 'Allowed' }, { locale });
+        const before = await evaluate(page, `localStorage.getItem(${journal})`);
+        await evaluate(page, {
+          locks: "Object.defineProperty(navigator, 'locks', {value: undefined}); true",
+          quota: `const write = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(k,v) {
+              if (k === ${journal}) throw new DOMException('quota','QuotaExceededError');
+              return write.call(this,k,v);
+            }; true`,
+          corrupt: `localStorage.setItem(${journal}, 'broken')`,
+        }[fault]);
+        const from = ledger.length;
+        check('action available before click', await evaluate(page, `!(${locked(action, locale)})`), true);
+        await fire(page, action, locale);
+        const message = locale === 'en' ? 'Nothing was sent' : '未发送请求';
+        check('visible no-send alert', await waitTrue(page,
+          `[...document.querySelectorAll('[role=alert]')].some(el => el.getClientRects().length && el.innerText.includes(${quote(message)}))`,
+          'storage feedback', 2500), true);
+        check('zero PUTs', puts(from).length, 0);
+        check('journal untouched', await evaluate(page, `localStorage.getItem(${journal})`), fault === 'corrupt' ? 'broken' : before);
+        await evaluate(page, `document.querySelector('[role="alert"]')?.scrollIntoView({block:'center'})`);
+        await shot(page, 'setup-storage-' + fault + '-' + locale, { locale, state: fault });
+        if (fault === 'corrupt') await evaluate(page, before === null ? `localStorage.removeItem(${journal})` : `localStorage.setItem(${journal}, ${quote(before)})`);
+        await closePage(page); endCase();
+      }
+      beginCase('D09-restored', 'verified storage permits a new deliberate action');
+      const page = await open();
+      check('Allow dispatches once with working storage', (await mutation(page, 'allow')).length, 1);
       await closePage(page); endCase();
     }
     if (want('D06')) {

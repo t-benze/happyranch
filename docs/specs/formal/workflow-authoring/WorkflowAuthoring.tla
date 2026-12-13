@@ -30,11 +30,19 @@ Crash == /\ writer # "none" /\ stage' = 0 /\ writer' = "none"
                           THEN Append(history,writer) ELSE history
          /\ UNCHANGED <<settings, receipts, ack, observed>>
 Default == <<1, FALSE, 64, {}>>
+Allowed == <<1, TRUE, 64, {}>>
 Limited == <<1, TRUE, 23, {"A","B"}>>
-\* A settings-only command pinned to version 1, generation 1. The
-\* transaction either serializes before edit/retire or becomes stale.
-Allow == /\ writer = "none" /\ history = <<"create">> /\ settings = <<Default>>
-         /\ settings' = Append(settings, Limited)
+Disabled == <<1, FALSE, 23, {"A","B"}>>
+Before == {<<Default>>, <<Default, Allowed>>, <<Default, Allowed, Limited>>,
+           <<Default, Allowed, Limited, Disabled>>}
+\* Each command expects the original pin and generation. A stale request
+\* with just one current predicate cannot append anything.
+Setup == /\ writer = "none" /\ Keys \cap Retire = {} /\ Len(settings) > 0
+         /\ \E generation \in 1..3, pin \in 1..2:
+              /\ generation = Len(settings) /\ pin = Len(history)
+              /\ (generation = 1 \/ settings[generation][1] = 1)
+              /\ pin = 1
+              /\ settings' = Append(settings, <<Allowed, Limited, Disabled>>[generation])
          /\ UNCHANGED <<layout, writer, stage, history, receipts, ack, observed>>
 Carry == LET prev == settings[Len(settings)]
          IN <<2, prev[2], prev[3], prev[4] \cap {"C","A","D"}>>
@@ -51,14 +59,15 @@ Commit == /\ writer # "none" /\ stage = Width /\ stage' = 0 /\ writer' = "none"
 Recover == \E k \in receipts:
             /\ ack' = ack \cup {<<k, Base(k)+1>>}
             /\ UNCHANGED <<settings, layout, writer, stage, history, receipts, observed>>
-Next == Allow \/ Check \/ Begin \/ Insert \/ Crash \/ Commit \/ Recover
+Next == Setup \/ Check \/ Begin \/ Insert \/ Crash \/ Commit \/ Recover
 Atomic == /\ layout \in {0,3} /\ (layout = 0 => history = <<>>)
           /\ Keys = receipts /\ Cardinality(receipts) = Len(history)
           /\ IF "create" \notin Keys THEN settings = <<>>
-                ELSE IF Keys \cap Edits = {}
-                     THEN settings \in {<<Default>>, <<Default, Limited>>}
-                     ELSE settings \in {<<Default, <<2,FALSE,64,{}>>>>,
-                                        <<Default, Limited, <<2,TRUE,23,{"A"}>>>>}
+                ELSE IF Keys \cap Edits = {} THEN settings \in Before
+                     ELSE \E prior \in Before:
+                         LET prev == prior[Len(prior)]
+                             caps == IF prev[3] = 23 THEN {"A"} ELSE {}
+                         IN settings = Append(prior, <<2, prev[2], prev[3], caps>>)
           /\ Cardinality(Keys \cap Edits) <= 1
           /\ \A i \in 1..Len(history):
                  /\ Base(history[i]) = i-1

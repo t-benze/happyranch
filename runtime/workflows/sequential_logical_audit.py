@@ -23,8 +23,9 @@ BASE_ROW_DOMAINS = ('runs', 'visits', 'evidence', 'outputs', 'outbox',
                'assignments', 'controls', 'node_counters', 'inbox', 'pending',
                'consumption_receipts', 'consumed_notifications', 'settings', 'settings_operations')
 SOURCE_DOMAINS = ('source_wait_sets', 'source_memberships', 'inbox_deliveries')
-ROW_DOMAINS = (*BASE_ROW_DOMAINS, *SOURCE_DOMAINS)
-DOMAINS = ('events', *BASE_ROW_DOMAINS, *INVENTORY_TABLES, *SOURCE_DOMAINS)
+AUTHOR_DOMAINS = ('definitions', 'author_versions', 'author_operations', 'retirements')
+ROW_DOMAINS = (*BASE_ROW_DOMAINS, *SOURCE_DOMAINS, *AUTHOR_DOMAINS)
+DOMAINS = ('events', *BASE_ROW_DOMAINS, *INVENTORY_TABLES, *SOURCE_DOMAINS, *AUTHOR_DOMAINS)
 REMAINING = ()
 
 
@@ -38,7 +39,7 @@ class PageFailure(ValueError):
 def initial_position(domain: str) -> dict:
     return (dict(after=0, high=None, marks=[]) if domain == 'events' else
             dict(after=['', ''], high=None) if domain == 'pending' else
-            dict(after=-1e19, high=None) if domain in (*INVENTORY_TABLES, *SOURCE_DOMAINS) else dict(after=0, high=None))
+            dict(after=-1e19, high=None) if domain in (*INVENTORY_TABLES, *SOURCE_DOMAINS, *AUTHOR_DOMAINS) else dict(after=0, high=None))
 
 
 def _range(conn: sqlite3.Connection, table: str, position: dict, budget: _ReadBudget) -> dict:
@@ -275,6 +276,9 @@ def check_page(conn: sqlite3.Connection, org: str, domain: str, position: dict,
             return _events(conn, metadata, position, budget, job)
         _require(domain in ROW_DOMAINS, 'audit_domain')
         table = 'workflow_seq_' + domain
+        if domain in AUTHOR_DOMAINS and table not in metadata:
+            _require(job is None and domain != 'definitions', 'audit_range_changed')
+            return dict(kind=domain, count=0, after=0, end=0, high=0), initial_position(domain), 0
         if job is None:
             job = dict(kind=domain, **_range(conn, table, position, budget))
         try:
@@ -284,12 +288,19 @@ def check_page(conn: sqlite3.Connection, org: str, domain: str, position: dict,
                 if domain == 'runs':
                     _require(row['org_slug'] == org, 'audit_org_conflict')
                 _row(conn, domain, row, budget)
-                if domain in ('consumption_receipts', 'consumed_notifications'):
+                if domain in AUTHOR_DOMAINS:
+                    from runtime.workflows.sequential_authoring import audit_record
+                    # Page rows stay charged. Each linked graph is discarded
+                    # before the next row, under the same SQL cap and deadline.
+                    with budget.startup_accounting(), budget.record():
+                        audit_record(conn, org, domain, row, budget)
+                elif domain in ('consumption_receipts', 'consumed_notifications'):
                     from runtime.workflows.sequential_logical_relations import receipt_row
                     receipt_row(conn, metadata, org, domain, row, budget)
                 elif domain in ('settings', 'settings_operations'):
                     from runtime.workflows.sequential_logical_relations import settings_row
-                    settings_row(conn, metadata, org, domain, row, budget)
+                    with budget.startup_accounting(), budget.record():
+                        settings_row(conn, metadata, org, domain, row, budget)
                 elif domain in ('runs', 'source_wait_sets', 'source_memberships'):
                     from runtime.workflows.sequential_logical_relations import source_row
                     source_row(conn, metadata, org, domain, row, budget)

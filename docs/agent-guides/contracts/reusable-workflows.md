@@ -1890,12 +1890,14 @@ The three reviewed package entries and both interpreter versions stay fixed.
 The original @1 grammar, explicit launch roles and source task ownership
 stay unchanged. Completing a run never completes its source task.
 
-### Internal publication
+### Founder publication
 
-This storage stage has no author HTTP handler or fresh org start. It accepts
-trusted prepared generic definitions on isolated fixtures. Only the internal
-writer can pair a document with compiled storage. Document translation and
-the public editor are separate work.
+The [Founder API](../web-and-cli.md#founder-workflow-authoring) supports
+active lists, detail, Save and original receipt lookup. Only the server
+translates documents. Retirement stays internal. Even Allowed org workflows
+are excluded from discovery, composition and fresh admission. The existing
+Setup catalog remains package-only. Pin-bound Setup supports authored
+identities through the same role-free limits and admission endpoints.
 
 * A closed canonical UTF-8 save command has format `org-workflow-save@1`,
   operation_key and submitted_revision (independent 32-character lowercase
@@ -1932,6 +1934,104 @@ the public editor are separate work.
   negative maximum definition rowid before writing. Offline Coding registration
   permits both definition guards to read definitions and forbids all trigger
   writes. Old layouts keep their original protections.
+
+### Document grammar and diagnostics
+
+A minimal canonical document is
+
+```json
+{"format":"org-workflow@1","name":"Check","nodes":[{"key":"0000000000000001","name":"Review","paths":[{"label":"Done","to":{"kind":"auto"}}],"responsibilities":"Check the request."}]}
+```
+
+All objects are closed. Use 1–16 ordered nodes with 1–7 ordered paths each.
+Keys are nonzero 16-digit lowercase hex IDs. Preserve keys on reorder and
+rename. Allocate above high_water, even after removal. Gaps are legal.
+Exhaustion leaves no new key available. Each destination is exactly
+`{"kind":"complete"}`, `{"kind":"node","key":"0000000000000002"}` or
+a sole path's `{"kind":"auto"}`. Auto follows the next saved node or
+completes at the end. Freeze Auto when adding another path. Keep a
+surviving explicit destination explicit. Repair deleted references.
+
+Store submitted bytes for replay. Trim display names and labels and
+compare with Unicode 16 case folding. Names and labels are single-line
+text up to 128 UTF-8 bytes each. Responsibilities preserve up to 4096
+bytes verbatim. Require content after trimming. Node names are distinct
+across the document and labels within their node. Reserve Complete for
+node names and labels, plus BLOCK and Can't proceed for labels.
+
+HTTP 422 `invalid_document` returns up to 128 ordered issues. A pointer
+uses zero-based submitted indices. A duplicate's related_pointer names
+the first occurrence. Correct reference errors before graph diagnostics.
+
+| Pointer under /document | Codes |
+| --- | --- |
+| Root, /name and /nodes | invalid_shape, workflow_name_required, node_count, document_too_large, compiled_too_large |
+| Any text | invalid_shape for malformed values or single-line controls, text_too_long for excessive bytes |
+| /nodes/i/key | invalid_node_key, duplicate_node_key, retired_node_key |
+| /nodes/i/name and /nodes/i/responsibilities | node_name_required, reserved_name, duplicate_node_name, responsibilities_required |
+| /nodes/i/paths and /nodes/i/paths/j/label | path_count, label_required, duplicate_label, reserved_label |
+| /nodes/i/paths/j/to | destination_required, destination_missing, self_destination, auto_requires_single_path |
+| /nodes/i and /nodes/i/paths | unreachable_node from entry, no_complete_path in reverse traversal from Complete |
+
+A cycle needs an exit. Several labels may share a target. Revision 1 emits
+a generic @2 definition with required bounded request, one same-team
+worker role r_K per node n_K, a canonical JSON object output s_K and
+one end_K per completing node. Advance with explicit p1 through p7 and
+a nonempty canonical object within 49152 bytes. The generated legend
+describes choices as untrusted data. BLOCK means “Can't proceed” and
+holds for the initiator without automatic retry. No fail edge is generated.
+Each node accepts optional returned findings and current addressed outputs
+from distinct direct forward predecessors.
+
+Each earlier destination consumes its own revision and invalidates its
+dependent selections even on first arrival. Derive independence once per
+sender and earlier target. In order A,B,C with A → C → B → Complete,
+C charges B and must differ from B. Reorder to A,C,B and that hop becomes
+forward. Each node permits two revisions, 64 attempts and one recovery
+subject to lower limits. Launch still requires every role explicitly.
+
+The compiler checks transition size using the storage wrapper and actual
+decision and reference models. Reserve 4608 bytes of fixed fields, 32
+references including separators at 621 bytes each and 64 visits at 352
+bytes of attributed findings each. The total 47008 fits 49152. Charge
+each finding one comma plus canonical object bytes including source_visit,
+source_result set to 9223372036854775807 and text with escaping. The legend
+records this rule. Visit enforcement belongs to future custom admission.
+A compiler invariant failure refuses publication. Verification recompiles
+the saved document at its recorded revision and checks original settings
+and receipt. Independent signed-rowid audit pages cover definitions and
+the three companions. Exhausted checks report incomplete without repair.
+
+Complete observations verify every authored version. For versions without
+runs they retain the verified pin for settings checks and discard the graph
+after checking its links. Run graphs and raw rows remain charged. Deferred
+author and settings pages also settle temporary graph work per record.
+Complete reads join the bounded rows from the same schema-checked snapshot.
+Each operation must match exactly one Save or retirement. Every version must
+match a definition in both directions, its original settings and receipt,
+and the previous version and settings generation where applicable. No index
+survives the read. Save continues to use selected validation on eligible storage.
+
+The supported example with three package entries, short labels and
+responsibilities, no runs and no intervening Setup changes is **128 Saves
+per definition and 160 total per org** (128 plus 32 on a second definition).
+The org allowance is shared. This covers both one node with one path and
+16 nodes with seven paths each. For the latter, the retained reader charges
+about 44.4 kB per Save against 16 MiB. This is the tightest measured byte
+limit. The complete ledger includes that charge and uses about 153 kB per
+Save against 64 MiB. At 160 Saves the readers use 7.1 MB and 25.1 MB
+respectively, leaving over half of both allowances free. The 128-version
+sequence leaves 32 Saves for a second definition within that shared budget.
+These tested counts are sizing guidance. Larger documents, other history,
+the 8,192 rows, 65,536 steps, two million SQL steps and five-second deadline
+can limit a read sooner. Deferred pages still cover 16 rows at a time.
+
+A successful selected Save does not certify that complete history still fits.
+On exhaustion the Definitions GET refuses with HTTP 409
+`sequential_history_unverified` and `Cache-Control: no-store`.
+Complete and startup reads refuse without
+publishing partial results or rewriting history.
+
 
 ## S2a schema2 reference (inert)
 

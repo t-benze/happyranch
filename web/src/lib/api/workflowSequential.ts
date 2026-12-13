@@ -1,3 +1,4 @@
+import { WorkflowDrafts, type WorkflowDocument, type AuthorReceipt } from '../workflowDrafts';
 import type { WorkflowRefusal } from '../workflowRefusal';
 /** Sequential Founder reads/settings mirror; existing bearer, no start. */
 import { ApiError, request } from './client';
@@ -326,3 +327,33 @@ export const getSequentialRunV2 = (slug: string, id: string, signal?: AbortSigna
   projectionV2(`/orgs/${encodeURIComponent(slug)}/workflows/sequential/views/v2/runs/${encodeURIComponent(id)}`, slug, signal);
 export const getTaskSequentialWorkflows = (slug: string, id: string, signal?: AbortSignal, cursor?: string): Promise<SequentialProjection<SequentialTaskRuns>> =>
   projectionV2(`/orgs/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}/sequential-workflows${cursor === undefined ? '' : `?cursor=${encodeURIComponent(cursor)}`}`, slug, signal);
+
+export interface AuthorSummary {
+  identity: string; version: number; definition_id: string; definition_digest: string; source_digest: string;
+  origin: 'org' | 'release'; actions: ('view' | 'edit')[]; name: string; node_count: number;
+  node_names: string[]; path_count: number;
+}
+export type AuthorDetail = AuthorSummary & (
+  { origin: 'org'; document: WorkflowDocument; high_water: string; resolved: Array<{
+    name: string; attributed_finding_bytes: number; finding_cost: string;
+    choices: Array<{ token: string; label: string; destination: string; name?: string }>;
+  }> } | { origin: 'release'; definition: Record<string, unknown> }
+);
+export interface AuthorIssue { code: string; pointer: string; related_pointer?: string }
+
+export const listAuthorWorkflows = (slug: string, after?: string, signal?: AbortSignal):
+  Promise<{ workflows: AuthorSummary[]; next_after: string | null }> =>
+  request(`/orgs/${slug}/workflows/sequential/authoring/v1/workflows`, { params: after ? { after } : {}, signal });
+
+export const getAuthorWorkflow = (slug: string, id: string, signal?: AbortSignal): Promise<AuthorDetail> =>
+  request(`/orgs/${slug}/workflows/sequential/authoring/v1/workflows/${encodeURIComponent(id)}`, { signal });
+
+export const saveAuthorWorkflow = (slug: string, key: string, revision: string) =>
+  new WorkflowDrafts(slug).save(key, revision, body =>
+    request<AuthorReceipt>(`/orgs/${slug}/workflows/sequential/authoring/v1/save`,
+      { method: 'PUT', body, auth: { token: getToken } }));
+
+export const recoverAuthorWorkflow = (slug: string, key: string, signal?: AbortSignal) =>
+  new WorkflowDrafts(slug).recover(key, operation_key =>
+    request<AuthorReceipt>(`/orgs/${slug}/workflows/sequential/authoring/v1/operations`,
+      { params: { operation_key }, signal }));

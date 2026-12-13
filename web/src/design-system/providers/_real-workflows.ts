@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { WorkflowDrafts } from '@/lib/workflowDrafts';
 import { workflowSequential } from '@/lib/api';
 import type { WorkflowsApi, SequentialSettingsFence } from './DataContext';
 
@@ -157,8 +158,9 @@ function useWorkflowSetupStatus() {
 export const realWorkflowsApi: WorkflowsApi = { useWorkflowSetupStatus, useSequentialSettingsActions, useSequentialSettingsFence, ...sequentialReads };
 
 
+type SetupFence = SequentialSettingsFence & { imported?: { owner: string; digest: string } };
 interface SequentialSendStore {
-  fences: Map<string, SequentialSettingsFence>;
+  fences: Map<string, SetupFence>;
   listeners: Set<() => void>;
 }
 const sequentialSends = new WeakMap<QueryClient, SequentialSendStore>();
@@ -167,13 +169,40 @@ function sendStore(qc: QueryClient): SequentialSendStore {
   if (!value) { value = { fences: new Map(), listeners: new Set() }; sequentialSends.set(qc, value); }
   return value;
 }
-function setFence(store: SequentialSendStore, slug: string, value: SequentialSettingsFence | null) {
+function setFence(store: SequentialSendStore, slug: string, value: SetupFence | null) {
   if (value) store.fences.set(slug, value); else store.fences.delete(slug);
   store.listeners.forEach(listener => listener());
 }
 function useSequentialSettingsFence(): SequentialSettingsFence | null {
   const { slug = '' } = useParams();
   const store = sendStore(useQueryClient());
+  useEffect(() => {
+    if (!slug) return;
+    const journal = new WorkflowDrafts(slug);
+    let live = true;
+    const refresh = async () => {
+      const { entries, settledSetup, earlierSetupSettlements = [] } = await journal.read();
+      if (!live) return;
+      const current = store.fences.get(slug);
+      // Storage never resolves a local send, uncertainty or conflict. An
+      // imported lock needs evidence for that exact claim, even on remount.
+      if (current) {
+        const imported = current.imported;
+        if (!imported || ![settledSetup, ...earlierSetupSettlements].some(proof =>
+          proof?.owner === imported.owner && proof.key === current.command.operation_key && proof.digest === imported.digest)) return;
+      }
+      const owner = Object.values(entries).find(entry => entry.pending?.action === 'setup')?.pending;
+      if (owner?.action === 'setup') setFence(store, slug, {
+        command: workflowSequential.freezeSequentialSettingsCommand(owner.command), phase: 'uncertain',
+        imported: { owner: owner.owner, digest: owner.digest },
+      });
+      else if (current) setFence(store, slug, null);
+    };
+    const sync = () => { void refresh().catch(() => { /* Every send independently requires verified storage. */ }); };
+    const unsubscribe = journal.subscribe(sync);
+    sync();
+    return () => { live = false; unsubscribe(); };
+  }, [slug, store]);
   return useSyncExternalStore(listener => { store.listeners.add(listener); return () => { store.listeners.delete(listener); }; },
     () => store.fences.get(slug) ?? null);
 }
@@ -186,14 +215,23 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         if (!slug || store.fences.has(slug)) throw new Error('sequential_settings_send_in_progress');
         const command = workflowSequential.freezeSequentialSettingsCommand(draft);
         setFence(store, slug, { command, phase: 'sending' });
+        let claimed = false;
         try {
-          const saved = await admittedSequentialRead(qc, slug, () => false, () => workflowSequential.putSequentialSetup(slug, command));
+          const saved = await new WorkflowDrafts(slug).setup(command, () => {
+            claimed = true;
+            return admittedSequentialRead(qc, slug, () => false, () => workflowSequential.putSequentialSetup(slug, command));
+          });
           // A receipt is original history, never current settings cache data.
           setFence(store, slug, null);
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'settings'] });
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'setup-settings'] });
           return saved;
         } catch (error) {
+          if (!claimed) {
+            // A refused local claim never dispatched this command.
+            setFence(store, slug, null);
+            throw new Error('sequential_settings_not_sent');
+          }
           const code = (error as { code?: string } | null)?.code;
           const definite = ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
             'sequential_settings_operation_conflict', 'sequential_definition_not_found',
@@ -216,13 +254,17 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         // generation change throws the fence refusal and never releases custody.
         const original = store.fences.get(slug);
         if (!original || original.phase !== 'uncertain' || original.command.operation_key !== key) throw new Error('sequential_settings_original_required');
-        const value = await admittedSequentialRead(qc, slug, isOperationAbsent,
-          signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal));
-        const fence = store.fences.get(slug);
+        const requireOriginal = () => {
+          if (store.fences.get(slug) !== original) throw new Error('sequential_settings_original_required');
+        };
+        const value = await new WorkflowDrafts(slug).setup(original.command, () =>
+          admittedSequentialRead(qc, slug, isOperationAbsent,
+            signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal)), true)
+          .catch(error => { requireOriginal(); throw error; });
+        requireOriginal();
         // 404/error/refusal/foreign/mismatched receipts keep original custody. Reading
         // while PUT is pending cannot release its synchronous send ownership.
-        if (fence?.phase === 'uncertain' && fence.command.operation_key === key
-          && JSON.stringify(workflowSequential.freezeSequentialSettingsCommand(value.command)) === JSON.stringify(fence.command)) {
+        if (JSON.stringify(workflowSequential.freezeSequentialSettingsCommand(value.command)) === JSON.stringify(original.command)) {
           setFence(store, slug, null);
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'settings'] });
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'setup-settings'] });

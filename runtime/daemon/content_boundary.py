@@ -145,16 +145,19 @@ def _closed(code: str, status: int, message: str | None = None) -> JSONResponse:
                         status_code=status, headers={'Cache-Control': 'no-store'})
 
 
-def _boundary(handler):
+def _boundary(handler, *, authoring: bool = False, setup_read: bool = False):
     async def guarded(request):
         with command_scope():
             try:
-                if request.headers.get('content-type', '').startswith('multipart/form-data'):
+                if not authoring and request.headers.get('content-type', '').startswith('multipart/form-data'):
                     parser = MemoryMultipartParser(request.headers, request.stream(), max_files=5)
                     request._form = await parser.parse()
                 return await handler(request)
             except HTTPException as exc:
                 log_roots_refusal(request, exc.status_code, exc.detail, exc.__cause__ or exc)
+                if authoring or setup_read:
+                    return JSONResponse({'detail': exc.detail}, status_code=exc.status_code,
+                                        headers={**(exc.headers or {}), 'Cache-Control': 'no-store'})
                 raise
             except SecretError as exc:
                 log_roots_refusal(request, exc.status, exc.code, exc)
@@ -195,4 +198,6 @@ def install_content_boundaries(app) -> None:
                                {'code': 'store_unavailable', 'message': 'store_unavailable'})}
             # Guest MCP has its own JSON-RPC protocol, explicitly out of scope.
             if 'guests' not in route.tags and route.name not in _UPLOAD_OPERATIONS:
-                route.app = request_response(_boundary(route.get_route_handler()))
+                route.app = request_response(_boundary(
+                    route.get_route_handler(), authoring='workflow-authoring' in route.tags,
+                    setup_read=route.name in {'setup_definition', 'setup_settings', 'setup_definitions'}))

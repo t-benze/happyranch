@@ -32,6 +32,7 @@ type Limits = SequentialLimits | GenericSequentialLimits;
 
 type Outcome =
   | { kind: 'none' }
+  | { kind: 'notSent' }
   | { kind: 'saved'; receipt: Receipt }
   | { kind: 'confirmed'; receipt: Receipt }
   /** `rejected` is the expected_generation the server refused; adoption needs a read past it. */
@@ -172,8 +173,10 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
       // The provider refused a second send synchronously: nothing was sent.
       if (error instanceof Error && error.message === 'sequential_settings_send_in_progress') return;
       const code = errCode(error) ?? '';
-      if (CONFLICT.has(code)) {
-        update(m => ({ ...m, outcome: { kind: 'conflict', code, rejected } }));
+      if (error instanceof Error && error.message === 'sequential_settings_not_sent') {
+        update(m => ({ ...m, outcome: { kind: 'notSent' } }));
+      } else if (CONFLICT.has(code)) {
+        update(m => ({ ...m, lookup: null, outcome: { kind: 'conflict', code, rejected } }));
         void settings.refetch();
       } else if (error instanceof ApiError && actionsReleased(code)) {
         update(m => ({ ...m, outcome: { kind: 'refused', status: error.status, code } }));
@@ -184,13 +187,20 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
   const check = async () => {
     if (!fence || fence.phase !== 'uncertain' || lookup?.kind === 'reading') return;
     const key = fence.command.operation_key;
-    update(m => ({ ...m, lookup: { key, state: { kind: 'reading' } } }));
+    // A different tab may settle this operation while its GET is pending.
+    // A send or another lookup replaces the token, even across remounts.
+    const reading = { key, state: { kind: 'reading' } } as const;
+    update(m => ({ ...m, lookup: reading }));
     try {
       const receipt = await actions.readOperation(key);
-      update(m => ({ ...withCommit(m, pin.identity, { kind: 'confirmed', receipt }), lookup: null }));
+      update(m => m.lookup !== reading ? m : { ...withCommit(m, pin.identity, { kind: 'confirmed', receipt }), lookup: null });
     } catch (error) {
       const absent = error instanceof ApiError && error.status === 404 && error.code === 'sequential_settings_operation_not_found';
-      update(m => ({ ...m, lookup: { key, state: absent ? { kind: 'absent' } : { kind: 'error', detail: reviewDiagnostic(error) } } }));
+      update(m => {
+        if (m.lookup !== reading) return m;
+        if (error instanceof Error && error.message === 'sequential_settings_original_required') return { ...m, lookup: null };
+        return { ...m, lookup: { key, state: absent ? { kind: 'absent' } : { kind: 'error', detail: reviewDiagnostic(error) } } };
+      });
     }
   };
 
@@ -281,6 +291,10 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
         <span className="text-text-muted text-xs">{adoptable ? t(admissionAction ? 'seqwf.setup.admissionAdoptHelp' : 'seqwf.setup.adoptHelp', { action: admissionAction ?? '' }) : t('seqwf.setup.adoptWaitingHelp', { generation: adoptFloor - 1 })}</span>
       </div>
     </section>}
+
+    {memory.outcome.kind === 'notSent' && <div role="alert" className="border-danger bg-danger-soft rounded-lg border px-4 py-3 text-sm">
+      {t('seqwf.setup.notSent')}
+    </div>}
 
     {!fence && memory.outcome.kind === 'refused' && <div role="alert" className="border-danger bg-danger-soft rounded-lg border px-4 py-3 text-sm">
       <p className="text-text-primary font-medium">{t('seqwf.setup.refused', { status: memory.outcome.status })}</p>

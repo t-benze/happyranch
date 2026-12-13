@@ -1,0 +1,137 @@
+// node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { WorkflowDrafts } from '../src/lib/workflowDrafts.ts';
+
+const org = 'scratch', identity = 'org/scratch/' + '1'.repeat(32);
+const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const doc = name => ({ format: 'org-workflow@1', name, nodes: [{ key: '0000000000000001',
+  name: 'Review', responsibilities: 'Check', paths: [{ label: 'Accept', to: { kind: 'auto' } }] }] });
+const mark = '0000000000000001';
+function fixture() {
+  const data = new Map();
+  let tail = Promise.resolve();
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: (_name, f) => {
+    const next = tail.then(f);
+    tail = next.catch(() => {});
+    return next;
+  } } });
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v),
+  } });
+  return new WorkflowDrafts(org);
+}
+function receipt(body) {
+  const key = body.operation_key, digest = 'a'.repeat(64);
+  return { format: 'org-workflow-receipt@1', org_slug: org, principal: 'founder', action: 'save',
+    operation_key: key, submitted_revision: body.submitted_revision, request_digest: hash(body),
+    base_version: body.base_version, version: body.base_version + 1, target: body.identity, identity,
+    generation: body.base_version + 1, source_digest: hash(body.document), definition_digest: digest,
+    definition_id: 'seq-definition-' + hash([digest]),
+    settings_id: 'seq-settings-' + hash([org, 'founder', 'author-save/' + hash([org, key])]) };
+}
+const setup = { operation_key: 'allow', definition: { identity }, expected_generation: 1 };
+for (const create of [true, false]) for (const newer of [true, false]) for (const getFirst of [true, false]) {
+  test('S4a ' + JSON.stringify({ create, newer, getFirst }), async () => {
+    const j = fixture(), tab = new WorkflowDrafts(org);
+    let { key, draft } = await j.open(doc('R'), mark, ...(create ? [] : [identity, 3]));
+    if (!create) draft = await j.edit(key, draft.revision, doc('R'), mark);
+    const sent = Promise.withResolvers(), put = Promise.withResolvers(), get = Promise.withResolvers();
+    let sends = 0;
+    const send = body => { sends++; sent.resolve(body); return put.promise; };
+    const saving = j.save(key, draft.revision, send);
+    const body = await sent.promise;
+    await assert.rejects(tab.save(key, draft.revision, send), /locked/);
+    await assert.rejects(tab.setup(setup, () => { sends++; }), /locked/);
+    assert.equal(sends, 1);
+    const checking = tab.recover(key, op => { assert.equal(op, body.operation_key); return get.promise; });
+    if (newer) {
+      const next = await tab.edit(key, draft.revision, doc('R+1'), mark);
+      assert.notEqual(next.revision, draft.revision);
+      await assert.rejects(j.edit(key, draft.revision, doc('stale'), mark), /stale/);
+    }
+    const r = receipt(body);
+    (getFirst ? get : put).resolve(r);
+    assert.deepEqual(await (getFirst ? checking : saving), { receipt: r, dirty: newer });
+    const stored = await new WorkflowDrafts(org).read();
+    if (create) assert.equal(stored.aliases[key], identity);
+    const saved = stored.entries[identity].draft;
+    assert.equal(saved.base, create ? 1 : 4);
+    assert.deepEqual(saved.document, newer ? doc('R+1') : undefined);
+    const next = await j.edit(identity, saved.revision, doc('another'), mark);
+    await assert.rejects(j.save(identity, next.revision, async () => { throw new Error('lost'); }), /lost/);
+    const owner = (await j.read()).entries[identity].pending;
+    assert.notEqual(owner.key, r.operation_key);
+    (getFirst ? put : get).resolve(r);
+    assert.equal(await (getFirst ? saving : checking), null);
+    assert.deepEqual((await tab.read()).entries[identity].pending, owner);
+  });
+}
+
+test('S4b wrong evidence or absent GET keeps original owner, definite PUT refusal allows correction', async () => {
+  const j = fixture();
+  const { key, draft } = await j.open(doc('R'), mark);
+  let body;
+  await assert.rejects(j.save(key, draft.revision, async command => { body = command; throw { status: 503 }; }));
+  const original = receipt(body);
+  for (const field of ['org_slug', 'principal', 'action', 'operation_key', 'submitted_revision', 'request_digest',
+    'target', 'base_version', 'version', 'identity', 'source_digest', 'definition_digest', 'settings_id', 'generation']) {
+    await assert.rejects(j.recover(key, async () => ({ ...original, [field]: 'different' })), /mismatch/);
+  }
+  for (const status of [404, 404, 403, 409, 503]) {
+    await assert.rejects(j.recover(key, async () => { throw { status, code: 'invalid_document' }; }));
+    await assert.rejects(new WorkflowDrafts(org).save(key, draft.revision, assert.fail), /locked/);
+  }
+  const reverted = await j.edit(key, draft.revision, doc('R'), mark);
+  assert.equal((await j.recover(key, async () => original)).dirty, true);
+  let rejected;
+  await assert.rejects(j.save(identity, reverted.revision, async command => {
+    rejected = command.operation_key;
+    throw { status: 422, code: 'invalid_document' };
+  }));
+  const corrected = await j.edit(identity, reverted.revision, doc('corrected'), mark);
+  const result = await j.save(identity, corrected.revision, async command => receipt(command));
+  assert.notEqual(result.receipt.operation_key, rejected);
+  assert.equal(result.dirty, false);
+});
+
+test('S5b unresolved Setup fences Save across reload. Storage failure before send sends nothing', async () => {
+  const j = fixture(), tab = new WorkflowDrafts(org);
+  const { key, draft } = await j.open(doc('R'), mark, identity, 1);
+  const edited = await j.edit(key, draft.revision, doc('new'), mark);
+  await assert.rejects(j.setup(setup, async () => { throw new Error('lost'); }));
+  await assert.rejects(tab.save(key, edited.revision, assert.fail), /locked/);
+  await tab.setup(setup, async () => ({ org_slug: org, operation_key: setup.operation_key, command: setup }), true);
+  let sends = 0;
+  localStorage.setItem = () => { throw new Error('quota'); };
+  await assert.rejects(j.save(key, edited.revision, () => { sends++; }), /quota/);
+  localStorage.getItem = () => 'broken';
+  await assert.rejects(j.save(key, edited.revision, () => { sends++; }), /local_changes_lost/);
+  assert.equal(sends, 0);
+});
+
+test('Setup publishes only the matching settlement and a late original cannot release a newer claim', async () => {
+  const sender = fixture(), observer = new WorkflowDrafts(org);
+  const sent = Promise.withResolvers(), put = Promise.withResolvers();
+  const pending = sender.setup(setup, () => { sent.resolve(); return put.promise; });
+  await sent.promise;
+  const { owner, key, digest } = (await observer.read()).entries[identity].pending;
+  const lookup = Promise.withResolvers(), reading = Promise.withResolvers();
+  const original = observer.setup(setup, () => { reading.resolve(); return lookup.promise; }, true);
+  await reading.promise;
+  const saved = { org_slug: org, operation_key: key, command: setup };
+  lookup.resolve(saved);
+  await original;
+  assert.deepEqual((await observer.read()).settledSetup, { owner, key, digest });
+  const next = { ...setup, operation_key: 'new' };
+  await assert.rejects(sender.setup(next, async () => { throw new Error('lost'); }), /lost/);
+  const current = (await observer.read()).entries[identity].pending;
+  assert.equal(current.key, 'new');
+  put.resolve(saved);
+  await pending;
+  const journal = await observer.read();
+  assert.deepEqual(journal.entries[identity].pending, current);
+  assert.deepEqual(journal.settledSetup, { owner, key, digest });
+  await assert.rejects(observer.setup(setup, assert.fail), /locked/);
+});
