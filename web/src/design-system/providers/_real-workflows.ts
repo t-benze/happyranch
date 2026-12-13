@@ -181,13 +181,16 @@ function useSequentialSettingsFence(): SequentialSettingsFence | null {
     const journal = new WorkflowDrafts(slug);
     let live = true;
     const refresh = async () => {
-      const { entries, settledSetup } = await journal.read();
+      const { entries, settledSetup, earlierSetupSettlements = [] } = await journal.read();
       if (!live) return;
       const current = store.fences.get(slug);
       // Storage never resolves a local send, uncertainty or conflict. An
       // imported lock needs evidence for that exact claim, even on remount.
-      if (current && (!current.imported || settledSetup?.owner !== current.imported.owner
-        || settledSetup.key !== current.command.operation_key || settledSetup.digest !== current.imported.digest)) return;
+      if (current) {
+        const imported = current.imported;
+        if (!imported || ![settledSetup, ...earlierSetupSettlements].some(proof =>
+          proof?.owner === imported.owner && proof.key === current.command.operation_key && proof.digest === imported.digest)) return;
+      }
       const owner = Object.values(entries).find(entry => entry.pending?.action === 'setup')?.pending;
       if (owner?.action === 'setup') setFence(store, slug, {
         command: workflowSequential.freezeSequentialSettingsCommand(owner.command), phase: 'uncertain',

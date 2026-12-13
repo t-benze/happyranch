@@ -427,6 +427,38 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('deliberate observer Allow dispatches once', (await mutation(observer, 'allow')).length, 1);
       check('sender still requires adoption', await evaluate(sender, text(label('conflict'))), true);
       await closePage(observer); await closePage(sender); endCase();
+
+      beginCase('D08-remount', 'an observer away on Runs can use both presets after two settlements');
+      const owner = await open(), away = await open();
+      const start = ledger.length;
+      f.setMutation('hold-stale');
+      const [allow] = await mutation(owner, 'allow');
+      check('observer imports generation 1 Allow', await waitTrue(away,
+        `${text(allow.body.operation_key)} && (${locked('allow')})`, 'imported Allow'), true);
+      await navigate(away, org, 'runs');
+      check('observer unmounted Setup', await waitTrue(away, `!${section('admission')}`, 'left Setup'), true);
+      f.setCurrent(f.view(2, 'Allowed'));
+      f.release();
+      check('sender can adopt generation 2 after refusal', await waitTrue(owner,
+        `${text(allow.body.operation_key)} && !(${locked('adopt')})`, 'adopt generation 2'), true);
+      await fire(owner, 'adopt');
+      check('sender can Disable after adoption', await waitTrue(owner, `!(${locked('disable')})`, 'Disable enabled'), true);
+      f.setMutation('ok');
+      await mutation(owner, 'disable');
+      check('sender confirms generation 3', await waitTrue(owner,
+        text(tr('en','seqwf.setup.admissionConfirmed',{generation:3})), 'generation 3 receipt'), true);
+      await navigate(away, org);
+      check('observer reads generation 3', await waitTrue(away,
+        text(tr('en','seqwf.setup.generation',{generation:3, digest:f.current().snapshot_digest.slice(0,12) + '…'})), 'current generation'), true);
+      check('Coding usable on remount', await waitTrue(away,
+        `!${text(allow.body.operation_key)} && !(${locked('allow')})`, 'Coding unlocked', 3000), true);
+      await shot(away, 'remounted-coding');
+      await chooseWorkflow(away, 'workflowDraftReview');
+      check('Draft usable after both settlements', await evaluate(away, `!(${locked('allow')})`), true);
+      await shot(away, 'remounted-draft');
+      check('only the two deliberate Coding PUTs', puts(start).map(({ body }) =>
+        [body.definition.identity, body.admission, body.expected_generation]), [[CODING, 'Allowed', 1], [CODING, 'Disabled', 2]]);
+      await closePage(away); await closePage(owner); endCase();
     }
     if (want('D10')) {
       beginCase('D10', 'a delayed original receipt cannot hide a newer conflict or its adoption action');

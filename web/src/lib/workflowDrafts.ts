@@ -27,8 +27,11 @@ interface SaveClaim extends Claim {
 }
 interface SetupClaim extends Claim { action: 'setup'; command: SetupCommand }
 interface Entry { draft?: Draft; pending?: SaveClaim | SetupClaim }
+const setupSettlementLimit = 32;
 interface Journal {
+  // Keep the latest proof readable by tabs using the original format.
   settledSetup?: Claim;
+  earlierSetupSettlements?: Claim[];
   format: 1; org: string; principal: 'founder'; aliases: Record<string, string>; entries: Record<string, Entry>;
 }
 
@@ -61,9 +64,15 @@ function custom(org: string, identity: string): boolean {
 }
 function validate(journal: Journal, org: string) {
   check(journal.format === 1 && journal.org === org && journal.principal === 'founder');
+  const earlier = journal.earlierSetupSettlements;
+  if (earlier !== undefined) {
+    check(journal.settledSetup && Array.isArray(earlier) && earlier.length < setupSettlementLimit);
+  }
   if (journal.settledSetup !== undefined) {
-    const { owner, key, digest } = journal.settledSetup;
-    check(revisionPattern.test(owner) && typeof key === 'string' && key && digestPattern.test(digest));
+    for (const { owner, key, digest } of [journal.settledSetup, ...(earlier ?? [])]) {
+      check(typeof owner === 'string' && revisionPattern.test(owner) && typeof key === 'string' && key
+        && typeof digest === 'string' && digestPattern.test(digest));
+    }
   }
   for (const [alias, identity] of Object.entries(journal.aliases)) {
     check(revisionPattern.test(alias) && custom(org, identity) && journal.entries[identity] && !journal.entries[alias]);
@@ -210,6 +219,10 @@ export class WorkflowDrafts {
       // Absence alone could mean storage loss. Publish positive evidence
       // atomically with the matching release, never on a late reply.
       if (entry.pending.action === 'setup') {
+        if (j.settledSetup) {
+          const earlier = j.earlierSetupSettlements ?? [];
+          j.earlierSetupSettlements = [j.settledSetup, ...earlier].slice(0, setupSettlementLimit - 1);
+        }
         j.settledSetup = { owner: claim.owner, key: claim.key, digest: claim.digest };
       }
       delete entry.pending;
