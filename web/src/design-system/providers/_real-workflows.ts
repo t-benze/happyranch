@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { WorkflowDrafts } from '@/lib/workflowDrafts';
 import { workflowSequential } from '@/lib/api';
 import type { WorkflowsApi, SequentialSettingsFence } from './DataContext';
 
@@ -174,6 +175,23 @@ function setFence(store: SequentialSendStore, slug: string, value: SequentialSet
 function useSequentialSettingsFence(): SequentialSettingsFence | null {
   const { slug = '' } = useParams();
   const store = sendStore(useQueryClient());
+  useEffect(() => {
+    if (!slug) return;
+    const journal = new WorkflowDrafts(slug);
+    let live = true;
+    const refresh = async () => {
+      const { entries } = await journal.read();
+      if (!live || store.fences.has(slug)) return;
+      const owner = Object.values(entries).find(entry => entry.pending?.action === 'setup')?.pending;
+      if (owner?.action === 'setup') setFence(store, slug, {
+        command: workflowSequential.freezeSequentialSettingsCommand(owner.command), phase: 'uncertain',
+      });
+    };
+    const sync = () => { void refresh().catch(() => { /* Every send independently requires verified storage. */ }); };
+    const unsubscribe = journal.subscribe(sync);
+    sync();
+    return () => { live = false; unsubscribe(); };
+  }, [slug, store]);
   return useSyncExternalStore(listener => { store.listeners.add(listener); return () => { store.listeners.delete(listener); }; },
     () => store.fences.get(slug) ?? null);
 }
@@ -186,14 +204,23 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         if (!slug || store.fences.has(slug)) throw new Error('sequential_settings_send_in_progress');
         const command = workflowSequential.freezeSequentialSettingsCommand(draft);
         setFence(store, slug, { command, phase: 'sending' });
+        let claimed = false;
         try {
-          const saved = await admittedSequentialRead(qc, slug, () => false, () => workflowSequential.putSequentialSetup(slug, command));
+          const saved = await new WorkflowDrafts(slug).setup(command, () => {
+            claimed = true;
+            return admittedSequentialRead(qc, slug, () => false, () => workflowSequential.putSequentialSetup(slug, command));
+          });
           // A receipt is original history, never current settings cache data.
           setFence(store, slug, null);
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'settings'] });
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'setup-settings'] });
           return saved;
         } catch (error) {
+          if (!claimed) {
+            // A refused local claim never dispatched this command.
+            setFence(store, slug, null);
+            throw error;
+          }
           const code = (error as { code?: string } | null)?.code;
           const definite = ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
             'sequential_settings_operation_conflict', 'sequential_definition_not_found',
@@ -216,8 +243,9 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         // generation change throws the fence refusal and never releases custody.
         const original = store.fences.get(slug);
         if (!original || original.phase !== 'uncertain' || original.command.operation_key !== key) throw new Error('sequential_settings_original_required');
-        const value = await admittedSequentialRead(qc, slug, isOperationAbsent,
-          signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal));
+        const value = await new WorkflowDrafts(slug).setup(original.command, () =>
+          admittedSequentialRead(qc, slug, isOperationAbsent,
+            signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal)), true);
         const fence = store.fences.get(slug);
         // 404/error/refusal/foreign/mismatched receipts keep original custody. Reading
         // while PUT is pending cannot release its synchronous send ownership.

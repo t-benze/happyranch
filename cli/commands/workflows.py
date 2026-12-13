@@ -83,7 +83,7 @@ def register(sub: argparse._SubParsersAction) -> None:
     workflows = sub.add_parser("workflows", help="Current sequential workflows and retained cutover state")
     workflow_sub = workflows.add_subparsers(dest="workflows_command", required=True)
     from cli.commands.workflow_sequential_transport import cmd_workflow_sequential
-    sequential = workflow_sub.add_parser('sequential', help='Start@1 and read-only @2 composer; @2 admission unavailable; historical @1 engineering transports')
+    sequential = workflow_sub.add_parser('sequential', help='Start@1 and bundled @2 composition. Submit a plural @2 start via completion. Founder authoring is HTTP-only. Custom starts unavailable.')
     sequential_sub = sequential.add_subparsers(dest='sequential_command', required=True)
     for form in ('repository-preflight', 'repository-resolve', 'repository-bind', 'finalize'):
         command = sequential_sub.add_parser(form, help='Original @1 selected sessions only; unavailable to generic @2 runs')

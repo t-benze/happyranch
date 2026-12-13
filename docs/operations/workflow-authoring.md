@@ -40,7 +40,8 @@ pending keys, integrity, FKs and complete compatible history. Check and apply
 refuse before writing if any definition occupies rowid -1 or if all rowids
 in a nonempty definitions table are negative. In the latter case, successive
 implicit inserts would eventually reach the reserved -1. An empty table or
-a nonnegative maximum is safe for allocation if -1 is free.
+a nonnegative maximum avoids the reserved -1 during implicit allocation if
+-1 is free. This check gives no general allocation guarantee.
 The first result is `migration_required` or `verified`. Verified reapply
 performs no installation or write.
 

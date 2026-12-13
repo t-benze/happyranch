@@ -7135,3 +7135,17 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s7a=auth
 
 The [transaction model](../specs/formal/workflow-authoring/README.md) is
 review evidence. These cases add no required CI checks.
+
+### Workflow authoring documents and original receipts
+
+These focused isolated cases cover the compiler, HTTP, integrity and
+closed start boundary respectively. Node cases use deferred responses
+and controlled storage. Browser evidence belongs to the editor release.
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_abi
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_api
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_integrity
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_phase
+node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
+```

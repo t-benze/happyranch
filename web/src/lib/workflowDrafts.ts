@@ -1,0 +1,278 @@
+import type { SetupCommand, SetupReceipt } from './api/workflowSequential';
+
+export type Destination = { kind: 'node'; key: string } | { kind: 'auto' | 'complete' };
+export interface WorkflowDocument {
+  format: 'org-workflow@1';
+  name: string;
+  nodes: Array<{ key: string; name: string; responsibilities: string; paths: Array<{ label: string; to: Destination }> }>;
+}
+export interface AuthorSave {
+  format: 'org-workflow-save@1'; operation_key: string; submitted_revision: string;
+  identity: string | null; base_version: number; document: WorkflowDocument;
+}
+export interface AuthorReceipt {
+  format: 'org-workflow-receipt@1'; org_slug: string; principal: 'founder'; action: 'save';
+  operation_key: string; submitted_revision: string; request_digest: string; target: string | null;
+  base_version: number; identity: string; version: number; source_digest: string; definition_digest: string;
+  definition_id: string; settings_id: string; generation: number;
+}
+interface Draft {
+  revision: string; base: number; highWater: string; document?: WorkflowDocument;
+}
+interface Claim {
+  owner: string; key: string; digest: string;
+}
+interface SaveClaim extends Claim {
+  action: 'save'; revision: string; base: number; target: string | null; source: string;
+}
+interface SetupClaim extends Claim { action: 'setup'; command: SetupCommand }
+interface Entry { draft?: Draft; pending?: SaveClaim | SetupClaim }
+interface Journal {
+  format: 1; org: string; principal: 'founder'; aliases: Record<string, string>; entries: Record<string, Entry>;
+}
+
+const id = () => crypto.randomUUID().replaceAll('-', '');
+const digestPattern = /^[a-f0-9]{64}$/;
+const revisionPattern = /^[a-f0-9]{32}$/;
+function check(ok: unknown, code = 'workflow_draft_invalid'): asserts ok {
+  if (!ok) throw new Error(code);
+}
+
+// Only closed command keys (ASCII) and integer numbers occur on the wire.
+function canonical<T>(input: T): T {
+  if (Array.isArray(input)) return input.map(canonical) as T;
+  if (input && typeof input === 'object') {
+    return Object.fromEntries(Object.entries(input).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+      .map(([k, v]) => [k, canonical(v)])) as T;
+  }
+  check(input === null || typeof input === 'boolean' || Number.isSafeInteger(input)
+    || (typeof input === 'string' && !/[\uD800-\uDFFF]/u.test(input)));
+  return input;
+}
+async function hash(input: unknown): Promise<string> {
+  const data = new TextEncoder().encode(JSON.stringify(canonical(input)));
+  const digest = await crypto.subtle.digest('SHA-256', data);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function custom(org: string, identity: string): boolean {
+  return identity.startsWith('org/' + org + '/') && revisionPattern.test(identity.split('/').slice(2).join('/'));
+}
+function validate(journal: Journal, org: string) {
+  check(journal.format === 1 && journal.org === org && journal.principal === 'founder');
+  for (const [alias, identity] of Object.entries(journal.aliases)) {
+    check(revisionPattern.test(alias) && custom(org, identity) && journal.entries[identity] && !journal.entries[alias]);
+  }
+  for (const [key, { draft, pending }] of Object.entries(journal.entries)) {
+    const creating = revisionPattern.test(key);
+    check(creating || custom(org, key) || key.startsWith('release/'));
+    if (draft) {
+      check(revisionPattern.test(draft.revision) && Number.isSafeInteger(draft.base)
+        && (creating ? draft.base === 0 : draft.base > 0) && /^[a-f0-9]{16}$/.test(draft.highWater));
+      if (draft.document) check(draft.document.format === 'org-workflow@1' && Array.isArray(draft.document.nodes));
+    }
+    if (pending) {
+      check(revisionPattern.test(pending.owner) && digestPattern.test(pending.digest));
+      if (pending.action === 'save') {
+        check(draft?.document && draft.base === pending.base && pending.target === (creating ? null : key)
+          && revisionPattern.test(pending.key) && revisionPattern.test(pending.revision) && digestPattern.test(pending.source));
+      } else {
+        check(pending.action === 'setup' && pending.command.definition.identity === key
+          && pending.command.operation_key === pending.key);
+      }
+    }
+  }
+}
+
+function available(journal: Journal, key: string) {
+  check(!journal.entries[key]?.pending && !journal.aliases[key], 'workflow_draft_locked');
+  // A newly discovered identity might be the result of an unresolved create.
+  if (custom(journal.org, key) && !journal.entries[key]?.draft) {
+    check(!Object.values(journal.entries).some(e => e.pending?.action === 'save' && e.pending.target === null),
+      'workflow_draft_locked');
+  }
+}
+
+/** One short, origin-local critical section per change. Never wait for HTTP here. */
+export class WorkflowDrafts {
+  private readonly storageKey: string;
+  constructor(private readonly org: string) {
+    check(/^[a-z0-9-]{1,40}$/.test(org));
+    this.storageKey = 'workflow-drafts:1:founder:' + org;
+  }
+
+  private async access<T>(write: boolean, action: (journal: Journal) => Promise<T> | T): Promise<T> {
+    check(navigator.locks, 'workflow_storage_unavailable');
+    return navigator.locks.request(this.storageKey, async () => {
+      const raw = localStorage.getItem(this.storageKey);
+      let journal: Journal = { format: 1, org: this.org, principal: 'founder', aliases: {}, entries: {} };
+      if (raw !== null) {
+        try {
+          const record = JSON.parse(raw);
+          check(await hash(record.journal) === record.digest);
+          validate(record.journal, this.org);
+          journal = record.journal;
+        } catch {
+          // Quarantine unreadable ownership evidence. A reload cannot prove rollback.
+          throw new Error('workflow_local_changes_lost');
+        }
+      }
+      const result = await action(journal);
+      if (write) {
+        validate(journal, this.org);
+        const encoded = JSON.stringify({ journal, digest: await hash(journal) });
+        localStorage.setItem(this.storageKey, encoded);
+        check(localStorage.getItem(this.storageKey) === encoded, 'workflow_storage_unverified');
+      }
+      return result;
+    });
+  }
+
+  subscribe(refresh: () => void) {
+    const listener = (event: StorageEvent) => {
+      if (event.key === null || event.key === this.storageKey) refresh();
+    };
+    window.addEventListener('storage', listener);
+    return () => window.removeEventListener('storage', listener);
+  }
+
+  read() { return this.access(false, j => j); }
+
+  open(document: WorkflowDocument, highWater: string, identity?: string, version = 0) {
+    const copy = canonical(document);
+    return this.access(true, j => {
+      const key = identity ?? id();
+      check(!identity || custom(this.org, identity));
+      const draft = j.entries[key]?.draft;
+      if (draft?.document || draft?.base === version) return { key, draft };
+      available(j, key);
+      check(!draft || version >= draft.base, 'workflow_draft_stale');
+      const next: Draft = { revision: id(), base: version, highWater, ...(identity ? {} : { document: copy }) };
+      j.entries[key] = { draft: next };
+      return { key, draft: next };
+    });
+  }
+
+  edit(key: string, parent: string, document: WorkflowDocument, highWater: string) {
+    const copy = canonical(document);
+    return this.access(true, j => {
+      const draft = j.entries[j.aliases[key] ?? key]?.draft;
+      check(draft && draft.revision === parent && highWater >= draft.highWater, 'workflow_draft_stale');
+      Object.assign(draft, { revision: id(), document: copy, highWater });
+      return draft;
+    });
+  }
+
+  async save(key: string, revision: string, send: (body: AuthorSave) => Promise<AuthorReceipt>) {
+    const { pending, body } = await this.access(true, async j => {
+      available(j, key);
+      const entry = j.entries[key], draft = entry?.draft;
+      check(draft?.document && draft.revision === revision, 'workflow_draft_stale');
+      const body: AuthorSave = canonical({ format: 'org-workflow-save@1', operation_key: id(),
+        identity: draft.base ? key : null, base_version: draft.base, submitted_revision: revision, document: draft.document });
+      check(new TextEncoder().encode(JSON.stringify(body)).length <= 131072, 'request_too_large');
+      const pending: SaveClaim = { action: 'save', key: body.operation_key, owner: id(), target: body.identity,
+        base: draft.base, revision, digest: await hash(body), source: await hash(body.document) };
+      entry.pending = pending;
+      return { pending, body };
+    });
+    let receipt: AuthorReceipt;
+    try {
+      receipt = await send(body);
+    } catch (error) {
+      const { status, code } = (error ?? {}) as { status?: number; code?: string };
+      if ((status === 422 && (code === 'invalid_document' || code === 'invalid_request'))
+        || (status === 413 && code === 'request_too_large')
+        || (status === 409 && ['base_version_stale', 'preset_read_only', 'retired', 'org_secret_content_refused'].includes(code ?? ''))) {
+        await this.release(key, pending);
+      }
+      throw error;
+    }
+    return this.resolve(key, pending, receipt);
+  }
+
+  async recover(key: string, lookup: (operation: string) => Promise<AuthorReceipt>) {
+    const pending = (await this.read()).entries[key]?.pending;
+    check(pending?.action === 'save', 'workflow_original_required');
+    return this.resolve(key, pending, await lookup(pending.key));
+  }
+
+  private release(key: string, claim: Claim) {
+    return this.access(true, j => {
+      const entry = j.entries[key];
+      if (entry?.pending?.owner !== claim.owner || entry.pending.key !== claim.key
+        || entry.pending.digest !== claim.digest) return;
+      delete entry.pending;
+      if (!entry.draft) delete j.entries[key];
+    });
+  }
+
+  private async resolve(key: string, claim: SaveClaim, r: AuthorReceipt) {
+    const settingsKey = 'author-save/' + await hash([this.org, claim.key]);
+    const fields = ['format', 'org_slug', 'principal', 'action', 'operation_key', 'submitted_revision',
+      'request_digest', 'target', 'base_version', 'identity', 'version', 'source_digest', 'definition_digest',
+      'definition_id', 'settings_id', 'generation'] satisfies (keyof AuthorReceipt)[];
+    check(Object.keys(r).length === fields.length && fields.every(field => Object.hasOwn(r, field))
+      && r.format === 'org-workflow-receipt@1' && r.org_slug === this.org && r.principal === 'founder'
+      && r.action === 'save' && r.operation_key === claim.key && r.request_digest === claim.digest
+      && r.target === claim.target && r.base_version === claim.base && r.submitted_revision === claim.revision
+      && r.source_digest === claim.source && r.version === claim.base + 1 && custom(this.org, r.identity)
+      && (!claim.target || r.identity === claim.target) && digestPattern.test(r.definition_digest)
+      && r.definition_id === 'seq-definition-' + await hash([r.definition_digest])
+      && r.settings_id === 'seq-settings-' + await hash([this.org, 'founder', settingsKey])
+      && Number.isSafeInteger(r.version) && Number.isSafeInteger(r.generation) && r.generation >= r.version && (claim.target || r.generation === 1),
+    'workflow_receipt_mismatch');
+    return this.access(true, async j => {
+      const entry = j.entries[key];
+      if (!entry?.draft?.document || JSON.stringify(entry.pending) !== JSON.stringify(claim)) return null;
+      const draft = entry.draft;
+      if (!claim.target) {
+        check(!j.entries[r.identity] && !j.aliases[key], 'workflow_draft_conflict');
+        j.aliases[key] = r.identity;
+        j.entries[r.identity] = entry;
+        delete j.entries[key];
+      }
+      draft.base = r.version;
+      if (draft.revision === claim.revision && await hash(draft.document) === claim.source) delete draft.document;
+      delete entry.pending;
+      return { receipt: r, dirty: !!draft.document };
+    });
+  }
+
+  /** The Setup API validates the entire receipt before resolving this promise. */
+  async setup(command: SetupCommand, operation: () => Promise<SetupReceipt>, lookup = false) {
+    const key = command.definition.identity;
+    const claim = await this.access(!lookup, async j => {
+      const digest = await hash(command);
+      if (lookup) {
+        const pending = j.entries[key]?.pending;
+        // A different tab may already have settled the original. Its GET
+        // can still resolve our in-memory fence, but owns no durable release.
+        if (!pending || pending.key !== command.operation_key) return {
+          action: 'setup' as const, command, key: command.operation_key, digest, owner: '',
+        };
+        check(pending.action === 'setup' && pending.digest === digest, 'workflow_original_required');
+        return pending;
+      }
+      available(j, key);
+      check(!Object.values(j.entries).some(e => e.pending?.action === 'setup'), 'workflow_draft_locked');
+      const pending: SetupClaim = { action: 'setup', command, key: command.operation_key, digest, owner: id() };
+      (j.entries[key] ??= {}).pending = pending;
+      return pending;
+    });
+    try {
+      const saved = await operation();
+      check(saved.org_slug === this.org && saved.operation_key === claim.key && await hash(saved.command) === claim.digest,
+        'workflow_receipt_mismatch');
+      if (claim.owner) await this.release(key, claim);
+      return saved;
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (!lookup && code && ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
+        'sequential_settings_operation_conflict', 'sequential_definition_not_found', 'sequential_definition_conflict',
+        'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required',
+        'sequential_authority_denied'].includes(code)) await this.release(key, claim);
+      throw error;
+    }
+  }
+}

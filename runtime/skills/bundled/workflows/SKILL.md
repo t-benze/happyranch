@@ -144,6 +144,27 @@ ID from delivered context or run views; never derive a task ID from a run/visit
 hash or infer ownership from its prefix. Persisted `TASK-SEQ-*` task IDs remain
 valid and readable without migration.
 
+## Founder authoring and return findings
+
+Only the Founder can save an org workflow through the authoring API.
+Its name can match a preset. Only the exact discovered release pin is
+available for a new run. Even an Allowed org pin cannot start yet.
+Never compose a custom start or use a task session for authoring.
+
+An authored definition records one same-team worker role per node.
+At launch each role requires an explicit assignment. A direct return
+requires distinct assignees for its sender and destination. Follow the
+declared machine outcome and addressed inputs. Include actionable return
+reasons in findings so the recipient can correct invalidated work.
+A return with a report can legally have empty findings under the generic ABI.
+
+The revision-1 legend records a custom budget of 352 bytes per visit.
+For each finding charge one comma plus the canonical UTF-8 size of the
+object with source_visit equal to the visit ID, source_result equal to
+9223372036854775807 and text equal to that finding. Prefer one short
+finding. Put longer report details in the addressed JSON output. This
+rule is recorded for future custom visits. Shipped callbacks are unchanged.
+
 ## Return a node result
 
 Put a canonical UTF-8 **JSON string** in the completion file's `summary` with

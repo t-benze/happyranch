@@ -7087,3 +7087,46 @@ and writes nothing. The CLI performs one bounded GET without Founder
 credentials and strictly parses the separate response. StartContextV2 and the
 composer parser are untouched. Cursors bind org/source/version/kind; an empty
 page with `has_unfinished=true` never authorizes done.
+
+## Founder workflow authoring
+
+Use the existing Founder bearer and attached org under
+`/api/v1/orgs/{slug}/workflows/sequential/authoring/v1`. Responses carry
+no-store. There is no task-session fallback, author CLI, retirement route
+or custom start. The [document contract](contracts/reusable-workflows.md#document-grammar-and-diagnostics)
+lists field errors, caps and translation rules.
+
+| Method and path | Result |
+| --- | --- |
+| GET /workflows | Active heads including installed read-only generic presets on page one. Pass next_after unchanged as after until null. |
+| GET /workflows/{definition_id} | Active saved document, high_water and resolved legend or read-only preset definition. Historical IDs remain available through Setup detail. |
+| PUT /save | One canonical org-workflow-save@1 envelope. Success returns the original org-workflow-receipt@1. |
+| GET /operations?operation_key=… | Original committed receipt. Missing returns 404 operation_not_found. |
+
+GET bodies must be empty. Reject extra or duplicate parameters. Send
+application/json in strict UTF-8, sorted keys, compact separators, verbatim
+Unicode, no duplicate properties, floats or NUL. Over 131072 request bytes
+returns 413 request_too_large before parsing. Malformed or noncanonical
+commands return 422 invalid_request. Over 98304 document bytes or 131072
+compiled bytes returns 422 invalid_document at /document. A changed
+command under a used key gives 409 operation_conflict. Other conflicts
+include base_version_stale, retired and preset_read_only. Older layouts
+need offline migration.
+
+For example, create with identity null, base_version 0, fresh independent
+32-lowercase-hex operation_key and submitted_revision, format and document.
+If Save R loses its reply while R+1 is typed, keep R's lock across reload.
+GET the original operation only. A matching receipt at version 1 binds the
+draft to the assigned identity and confirms R alone. Preserve R+1 dirty
+at base 1 even if another editor saved version 2. If an edit at base 1
+returns a definite precommit validation refusal, correct the indicated fields
+and deliberately submit with a new key. A GET miss, ambiguous response,
+lost access or mismatched receipt never authorizes resend or unlock.
+
+The browser coordinates Save and Setup through short exclusive Web Locks
+and a verified localStorage record scoped by origin, org and Founder.
+Keep the same new-draft ID on reopen. Local storage is visible to same-origin
+code. Never persist credentials or raw errors. If storage cannot be verified,
+do not send. Quarantine unreadable local ownership and use only verified
+server state until resolved. The server checks the request digest, original
+operation and current version. Setup compares generation and exact pin.

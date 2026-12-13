@@ -1,4 +1,4 @@
-"""P2 in the private workflow schema venue. Executables here are prepared inputs."""
+"""Authoring in the private workflow schema venue, using the pinned translator."""
 from __future__ import annotations
 
 import asyncio
@@ -20,7 +20,7 @@ from runtime.infrastructure.workflow_sequential_schema import AUTHOR_TABLES, CAN
 from runtime.workflows import sequential_authoring as owner
 from runtime.workflows.sequential_builtin import SequentialBuiltinStore, inspect_definition, preset_catalog
 from runtime.workflows.sequential_contracts import DefinitionPin, GenericDefinitionPin
-from runtime.workflows.sequential_definition import compile_generic_definition
+from runtime.workflows.sequential_author_document import translate as prepared
 from runtime.workflows.sequential_history import _bytes, _ReadBudget, read_sequential_layout, read_sequential_history
 from runtime.workflows.sequential_run_validation import _selected_layout
 from runtime.workflows.sequential_settings import AdmissionCommand, GenericSettingsCommand, settings_operation
@@ -46,23 +46,6 @@ def retire(previous, number=50):
     return dict(format='org-workflow-retire@1', operation_key=f'{number:032x}', submitted_revision='d' * 32,
                 identity=previous['identity'], base_version=previous['version'],
                 definition_digest=previous['definition_digest'])
-
-
-def prepared(document, identity, version):
-    # Two fixed three-step test graphs, no production translator or path oracle.
-    ids = (A, B, C) if version == 1 else (C, A, D)
-    nodes = [dict(id=node, role='worker', responsibilities=['Private fixture'],
-                  inputs=[dict(name='request', source='run.request', required=True)],
-                  output_contract=dict(slot='out_' + node, type='canonical-json-object@1'),
-                  limits=dict(revisions=2, attempts=2, recoveries=1),
-                  outcomes=dict(done=dict(action='next', node=ids[i+1]) if i < 2 else
-                                dict(action='terminal', condition='done'))) for i, node in enumerate(ids)]
-    body = dict(format='workflow-sequential-definition@2', identity=identity, version=version,
-                description='Private graph', required_inputs=[dict(name='request', contract='bounded-text@1', required=True)],
-                roles=dict(worker=dict(kind='agent', executable=True, eligibility='worker', independent_of=[])),
-                entry_node=ids[0], nodes=nodes, limits=dict(max_visits=64, max_events=4096, max_recoveries=4),
-                terminal_conditions=dict(done=dict(output='out_' + ids[-1])))
-    return compile_generic_definition(_bytes(body), source_digest=sha256(document).hexdigest())
 
 
 def refused(call, code=None):
@@ -587,6 +570,18 @@ def pins(ns, f):
                 conn.execute(sql)
             conn.commit()
             before = snapshot(conn)
+            base = '/workflows/sequential/authoring/v1/workflows'
+            selected_id = ('alternate' if mode == 'alternate' else receipt['definition_id']
+                           if mode == 'digest' else canonical)
+            for path in (base, base + '/' + selected_id, '/workflows/sequential/views/v2/definitions/' + selected_id):
+                result = asyncio.run(ns['setup_request'](damaged, 'GET', path,
+                                     expected=200 if mode == 'alternate' else 409))
+                assert result.headers.get('cache-control') == 'no-store'
+                if mode == 'alternate' and path == base + '/alternate':
+                    assert result.json()['origin'] == 'release' and result.json()['actions'] == ['view']
+            if mode in ('digest', 'link', 'reserved-id'):
+                asyncio.run(ns['setup_request'](damaged, 'GET',
+                    '/workflows/sequential/views/v2/settings?definition_identity='+receipt['identity'], expected=409))
             registrar = SequentialBuiltinStore(damaged.org)
             def selected_read():
                 with damaged.db.coherent_read_view():
@@ -608,16 +603,22 @@ def routes(ns, f):
     first = publish(f, save())
     before = snapshot(f.conn)
     base = '/workflows/sequential/authoring/v1/'
-    for route, body in (('save', save(2, first)), ('retire', retire(first))):
-        asyncio.run(ns['setup_request'](f, 'PUT', base + route, body=body, expected=404))
+    asyncio.run(ns['setup_request'](f, 'PUT', base + 'retire', body=retire(first), expected=404))
+    for proof in ({}, {'authorization': 'Bearer synthetic-invalid'}, {'authorization': 'Bearer hrreg_synthetic'},
+                  {'x-session-id': 'only-a-task'}):
+        response = asyncio.run(ns['setup_request'](f, 'PUT', base + 'save', body=save(2, first),
+                                                  expected=401, headers=proof))
+        assert response.headers.get('cache-control') == 'no-store', (response.headers.get('cache-control'), response.status_code)
     asyncio.run(ns['setup_request'](f, 'GET', '/workflows/sequential/views/v2/definitions'))
     from runtime.daemon.app import create_app
     from runtime.daemon.state import DaemonState
     state = DaemonState(runtime=ns['RuntimeDir'](f.root.parent.parent), settings=ns['Settings']())
     try:
-        assert not any(base in path for path in create_app(state).openapi()['paths']), 'S1a author route exposed'
+        paths = create_app(state).openapi()['paths']
+        assert {path.split(base)[1] for path in paths if base in path} == {
+            'save', 'operations', 'workflows', 'workflows/{definition_id}'}, 'S1b wrong author route set'
     finally:
         state.metrics_store.close()
         state.direct_connect_authority_store.close()
     assert snapshot(f.conn) == before
-    print('PASS S1a authenticated setup, no author handlers or OpenAPI paths')
+    print('PASS S1b authenticated setup, founder-only save, no retirement handler or OpenAPI path')

@@ -623,7 +623,8 @@ def _definitions(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: 
             check_release_links(conn, row['id'], canonical)
         elif pin.identity.startswith('org/'):
             from runtime.workflows.sequential_authoring import check_version
-            check_version(conn, org_slug, row['id'], compiled, budget)
+            with budget.record():
+                check_version(conn, org_slug, row['id'], compiled, budget)
         result[row['id']] = compiled
     return result
 
