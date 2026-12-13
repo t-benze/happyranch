@@ -1883,6 +1883,8 @@ async def submit_completion(task_id: str, body: CompletionBody, org: OrgDep, req
             raise HTTPException(status_code=409, detail={'code': str(exc), **_control_refusal_fields(decision_payload, exc)}) from None
         if sequential_owner is None:
             raise
+        if str(exc) == 'custom_findings_too_large':
+            raise HTTPException(status_code=422, detail={'code': 'custom_findings_too_large'}) from None
         raise HTTPException(status_code=422, detail={'code': 'workflow_sequential_callback_invalid'}) from None
     except SequentialRefusal as exc:
         if sequential_owner is None and continuation is None:

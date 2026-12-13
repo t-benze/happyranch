@@ -195,6 +195,7 @@
     "GET /api/v1/orgs/{slug}/workflows/sequential/views/v2/definitions/{definition_id}",
     "GET /api/v1/orgs/{slug}/workflows/sequential/authoring/v1/workflows",
     "GET /api/v1/orgs/{slug}/workflows/sequential/authoring/v1/workflows/{definition_id}",
+    "PUT /api/v1/orgs/{slug}/workflows/sequential/authoring/v1/retire",
     "PUT /api/v1/orgs/{slug}/workflows/sequential/authoring/v1/save",
     "GET /api/v1/orgs/{slug}/workflows/sequential/authoring/v1/operations",
     "GET /api/v1/orgs/{slug}/workflows/sequential/views/v2/settings",

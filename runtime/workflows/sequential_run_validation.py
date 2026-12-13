@@ -210,7 +210,15 @@ def _pins(conn: sqlite3.Connection, metadata: dict, *, org_slug: str, definition
     """Fresh admission alone requires the latest settings generation."""
     compiled, setting, snapshot = _original_pins(conn, metadata, org_slug=org_slug,
         definition_id=definition_id, settings_id=settings_id, budget=budget)
-    _require(not compiled.pin.identity.startswith('org/'), 'custom_start_unavailable')
+    identity = compiled.pin.identity
+    if identity.startswith('org/'):
+        from runtime.workflows.sequential_authoring import active_head
+        _require(active_head(conn, org_slug, identity) == compiled.pin.version, 'settings_generation_stale')
+        _require(not conn.execute('SELECT 1 FROM workflow_seq_definitions WHERE identity=? AND version>?',
+                                  (identity, compiled.pin.version)).fetchone(), 'author_link_conflict')
+    elif 'workflow_seq_retirements' in metadata:
+        _require(not conn.execute('SELECT 1 FROM workflow_seq_retirements WHERE org_slug=? AND identity=?',
+                                  (org_slug, identity)).fetchone(), 'sequential_definition_retired')
     # This is an existence guard, not a singleton assertion. Stop at the
     # first newer row; multiple legitimate Saves must still classify stale.
     with closing(_bounded_rows(conn, 'workflow_seq_settings', ('generation',), (('integer',),), budget,
@@ -859,6 +867,9 @@ def _generic_control_replay(conn: sqlite3.Connection, *, org_slug: str, run: dic
             _require(payload is not None, 'generic_result_conflict')
             node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
             callback = parse_generic_callback(payload[0], contract=node.output_contract.type)
+            if compiled.pin.identity.startswith('org/'):
+                from runtime.workflows.sequential_author_document import check_findings
+                check_findings(visit['id'], callback.findings)
             import base64
             content = base64.b64decode(callback.content_base64, validate=True)
             terminal, _ = _proof(
@@ -1227,6 +1238,15 @@ def _generic_native_history(conn: sqlite3.Connection, run: dict, visits: list[di
                 classification = ('success' if receipt['terminal_reason'] == 'success' and status == 'completed'
                     else 'failed' if status == 'failed' else 'blocked' if status == 'blocked' else 'unknown')
                 _require(status == callback['status'] and value['classification'] == classification, 'generic_callback_conflict')
+                if (visit['result_id'] is None and
+                        _decode(run['start_bytes'], budget)['definition']['identity'].startswith('org/')):
+                    # Held or unsettled evidence has no accepted transition envelope.
+                    from runtime.workflows.sequential_author_document import check_findings
+                    from runtime.workflows.sequential_definition import parse_generic_callback
+                    payload = generic_callback_bytes(conn, callback['result_id'], budget)
+                    _require(payload is not None, 'generic_callback_conflict')
+                    parsed = parse_generic_callback(payload[0], contract='canonical-json-object@1')
+                    check_findings(visit['id'], parsed.findings)
                 # The event reconstruction already authenticates closed payloads.
                 # Charge an unclosed prefix once; outer validation owns the rest.
                 if visit['id'] not in closed_visits and outer is None:

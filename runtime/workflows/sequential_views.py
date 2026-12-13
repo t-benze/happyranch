@@ -184,7 +184,7 @@ class StartContext(Closed):
 
 
 def _start_definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
-                       source: dict, capture: Any, budget: _ReadBudget) -> StartContext:
+                       source: dict, capture: Any, budget: _ReadBudget, *, exact: bool = False) -> StartContext:
     from runtime.workflows.coding_authority_history import _bounded_rows
     from runtime.workflows.sequential_builtin import inspect_definition
     from runtime.workflows.sequential_run_validation import _pins, _selected_layout
@@ -195,6 +195,12 @@ def _start_definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
     values = []
     for compiled in catalog:
         budget.step()
+        if metadata and 'workflow_seq_retirements' in metadata and conn.execute(
+                'SELECT 1 FROM workflow_seq_retirements WHERE org_slug=? AND identity=?',
+                (org.slug, compiled.pin.identity)).fetchone():
+            if exact:
+                raise ProjectionRefusal('sequential_definition_retired')
+            continue
         cause = 'sequential_storage_unavailable'
         registered, saved = False, None
         if metadata is not None:
@@ -296,7 +302,7 @@ async def read_start_context(org: Any, *, task_id: str, principal: str, session_
                             or managers[0]['status'] != 'active' or not managers[0]['executor']
                             or managers[0]['team'] != source['team']):
                         raise ProjectionRefusal('sequential_authority_denied', 403)
-                    value = _start_definitions(conn, org, tuple(catalog), source, capture, budget)
+                    value = _start_definitions(conn, org, tuple(catalog), source, capture, budget, exact=selector is not None)
                     raw = _bytes(value.model_dump(mode='json'))
                     budget.reserve(96 * len(raw) + 4096)
                     if len(raw) > 262144:
@@ -524,6 +530,7 @@ async def read_projection(org: Any, *, kind: str, selected: str | None = None) -
 # S7a: additive generic reads. @1 classes and entrypoints above stay unchanged.
 ProjectionCause = Literal['history_unverified', 'read_budget_exhausted', 'authority_unverified', 'authority_denied']
 GenericHoldCause = Literal[
+    'missing_callback', 'task_blocked_after_clean_exit', 'task_failed_after_clean_exit',
     'task_failed_without_result', 'task_timed_out_without_result', 'task_failed_after_result',
     'task_timed_out_after_result', 'result_bad_shape', 'result_too_large', 'unknown_outcome',
     'assignee_unavailable', 'launch_refused', 'history_allowance_exhausted', 'revision_limit_exhausted', 'declared_edge', 'undeclared_outcome',
@@ -753,7 +760,50 @@ class RefusalView(Closed):
     journal_bytes: int
 
 
+class PinnedChoice(Closed):
+    token: str
+    label: str
+    destination: str
+    name: str | None = None
+
+
+class PinnedNode(Closed):
+    node_id: str
+    title: str
+    choices: tuple[PinnedChoice, ...]
+
+
+def _pinned_labels(compiled: Any) -> tuple[str, tuple[PinnedNode, ...]]:
+    from runtime.workflows.sequential_release import STAGED_GENERIC
+    pin = compiled.pin
+    if pin.identity.startswith('org/'):
+        labels = []
+        for node in compiled.definition.nodes:
+            legend = json.loads(node.responsibilities[1])
+            labels.append(PinnedNode(node_id=node.id, title=legend['name'],
+                                     choices=tuple(PinnedChoice(**item) for item in legend['choices'])))
+        return compiled.definition.description, tuple(labels)
+    preset = STAGED_GENERIC.get((pin.identity, pin.version))
+    name = compiled.definition.description
+    titles = {}
+    if preset and preset.pin == pin:
+        name = 'Coding' if pin.identity == 'release/happyranch/coding' else 'Draft → Review'
+        titles = dict(develop='Develop', review='Review', qa='QA', finalize='Finalize', draft='Draft')
+    labels = []
+    for node in compiled.definition.nodes:
+        choices = []
+        for token, edge in node.outcomes:
+            target = getattr(edge, 'node', getattr(edge, 'condition', edge.action))
+            choices.append(PinnedChoice(token=token, label=token, destination=target,
+                name=titles.get(target, 'Complete' if edge.action == 'terminal' else target)))
+        labels.append(PinnedNode(node_id=node.id, title=titles.get(node.id, node.id), choices=tuple(choices)))
+    return name, tuple(labels)
+
+
 class GenericRunDetail(Closed):
+    workflow_name: str
+    nodes: tuple[PinnedNode, ...]
+    cancel_only_destination: str | None
     format: Literal['workflow-sequential-run-view@2'] = 'workflow-sequential-run-view@2'
     org_slug: str
     run: GenericRunView
@@ -845,8 +895,14 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
         compile_generic_definition, generic_limits, parse_generic_callback, parse_generic_result,
     )
     definition = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))[0]
-    compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
-                      source_digest=definition['source_digest'])
+    if start.definition.identity.startswith('org/'):
+        from runtime.workflows.sequential_history import _definitions
+        compiled = _definitions(conn, {'workflow_seq_definitions': [definition]}, budget, org.slug)[row['definition_id']]
+        if compiled.pin != start.definition:
+            raise ProjectionRefusal('history_unverified')
+    else:
+        compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
+                          source_digest=definition['source_digest'])
     original = GenericLimits.model_validate(_decode(row['original_limits_bytes'], budget))
     limits = dict(generic_limits(compiled, original, start.lower_limits).node_revisions)
     nodes = {node.id: node for node in compiled.definition.nodes}
@@ -920,7 +976,11 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
     refusal = latest(org.db, row)
     if refusal is not None and refusal['cause'] != 'unclassified':
         refusal['cause'] = RefusalCause(refusal['cause'])
-    return GenericRunDetail(latest_refusal=None if refusal is None else RefusalView(**refusal),
+    from runtime.workflows.sequential_control import return_limit_target
+    workflow_name, labels = _pinned_labels(compiled)
+    target = return_limit_target(conn, row, compiled, visits, events, limits, budget)
+    return GenericRunDetail(workflow_name=workflow_name, nodes=labels, cancel_only_destination=target,
+        latest_refusal=None if refusal is None else RefusalView(**refusal),
         org_slug=org.slug, run=run, definition_json=definition['definition_bytes'].decode('utf8'),
         return_counters=tuple(ReturnCounter(node_id=key, used=revisions[key], limit=limits[key])
                               for key in nodes if key in revisions),

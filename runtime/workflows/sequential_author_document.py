@@ -152,6 +152,14 @@ def validate(document: object, *, mark: str = '0' * 16, retained: frozenset[str]
         raise InvalidDocument(issues)
 
 
+def check_findings(visit_id: str, findings: tuple[str, ...]) -> None:
+    from runtime.workflows.sequential_definition import SequentialContractError
+    size = sum(1 + len(_bytes(dict(source_visit=visit_id, source_result=MAX_RESULT, text=text)))
+               for text in findings)
+    if size > FINDING_BYTES:
+        raise SequentialContractError('custom_findings_too_large')
+
+
 @cache
 def event_bound() -> int:
     """Serialize actual ABI fields. Overestimate mutually exclusive edge members."""

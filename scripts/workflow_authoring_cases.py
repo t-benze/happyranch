@@ -578,7 +578,10 @@ def pins(ns, f):
                                      expected=200 if mode == 'alternate' else 409))
                 assert result.headers.get('cache-control') == 'no-store'
                 if mode == 'alternate' and path == base + '/alternate':
-                    assert result.json()['origin'] == 'release' and result.json()['actions'] == ['view']
+                    preset = result.json()
+                    assert preset['origin'] == 'release' and preset['definition_id'] == 'alternate'
+                    assert preset['identity'] == 'release/happyranch/coding' and preset['version'] == 3
+                    assert preset['actions'] == ['view', 'retire']
             if mode in ('digest', 'link', 'reserved-id'):
                 asyncio.run(ns['setup_request'](damaged, 'GET',
                     '/workflows/sequential/views/v2/settings?definition_identity='+receipt['identity'], expected=409))
@@ -603,9 +606,11 @@ def routes(ns, f):
     first = publish(f, save())
     before = snapshot(f.conn)
     base = '/workflows/sequential/authoring/v1/'
-    asyncio.run(ns['setup_request'](f, 'PUT', base + 'retire', body=retire(first), expected=404))
     for proof in ({}, {'authorization': 'Bearer synthetic-invalid'}, {'authorization': 'Bearer hrreg_synthetic'},
                   {'x-session-id': 'only-a-task'}):
+        denied = asyncio.run(ns['setup_request'](f, 'PUT', base + 'retire', body=retire(first),
+                                                expected=401, headers=proof))
+        assert denied.headers.get('cache-control') == 'no-store'
         response = asyncio.run(ns['setup_request'](f, 'PUT', base + 'save', body=save(2, first),
                                                   expected=401, headers=proof))
         assert response.headers.get('cache-control') == 'no-store', (response.headers.get('cache-control'), response.status_code)
@@ -616,9 +621,9 @@ def routes(ns, f):
     try:
         paths = create_app(state).openapi()['paths']
         assert {path.split(base)[1] for path in paths if base in path} == {
-            'save', 'operations', 'workflows', 'workflows/{definition_id}'}, 'S1b wrong author route set'
+            'retire', 'save', 'operations', 'workflows', 'workflows/{definition_id}'}, 'S1b wrong author route set'
     finally:
         state.metrics_store.close()
         state.direct_connect_authority_store.close()
     assert snapshot(f.conn) == before
-    print('PASS S1b authenticated setup, founder-only save, no retirement handler or OpenAPI path')
+    print('PASS S1b/S1c founder-only save and retirement, exact OpenAPI paths')

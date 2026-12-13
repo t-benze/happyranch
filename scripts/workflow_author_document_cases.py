@@ -205,23 +205,28 @@ async def errors(f: Any) -> None:
     print('PASS C1a C2a C3 S1b I3c ordered field, graph, auth and content refusals')
 
 
+def size_document(kind: str, limit: int) -> dict:
+    doc = graph(16, 1 if kind == 'document' else 7)
+    if kind == 'compiled':
+        for i, node in enumerate(doc['nodes']):
+            node['name'] = str(i).ljust(128, 'n')
+            for path in node['paths']:
+                path['label'] = path['label'].ljust(128, 'p')
+    current = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
+    delta = limit - current
+    for node in doc['nodes']:
+        amount = min(delta, 8000)
+        node['responsibilities'] += '"' * (amount // 2) + 'x' * (amount % 2)
+        delta -= amount
+    assert delta == 0
+    exact = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
+    assert exact == limit
+    return doc
+
+
 async def sizes(f: Any) -> None:
     for kind, limit in (('document', 98304), ('compiled', 131072)):
-        doc = graph(16, 1 if kind == 'document' else 7)
-        if kind == 'compiled':
-            for i, node in enumerate(doc['nodes']):
-                node['name'] = str(i).ljust(128, 'n')
-                for path in node['paths']:
-                    path['label'] = path['label'].ljust(128, 'p')
-        current = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
-        delta = limit - current
-        for node in doc['nodes']:
-            amount = min(delta, 8000)
-            node['responsibilities'] += '"' * (amount // 2) + 'x' * (amount % 2)
-            delta -= amount
-        assert delta == 0
-        exact = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
-        assert exact == limit
+        doc = size_document(kind, limit)
         command = dict(save(limit), document=doc)
         plus = deepcopy(command)
         plus['document']['nodes'][-1]['responsibilities'] += 'x'
@@ -253,6 +258,7 @@ async def run_case(ns: dict, case: str) -> None:
             await sizes(f)
             await publication(ns, f)
             await uncertainty(f)
+            await uncertainty(f, retire_head=await request(f, PATH+'save', save(112)))
             await races(ns, f)
         elif case == 'author_phase':
             await phase(ns, f)
@@ -283,19 +289,26 @@ async def phase(ns: dict, f: Any) -> None:
     assert active['snapshot']['admission'] == 'Allowed'
     before = ns['dr_inventory'](f)
     catalog = await ns['dr_read'](f)
-    assert identity not in catalog.text
-    await ns['dr_read'](f, selector=identity+'@1', status=409, code='sequential_release_unavailable')
+    assert identity in catalog.text
+    selected = (await ns['dr_read'](f, selector=identity+'@1')).json()['definitions']
+    assert len(selected) == 1 and selected[0]['roles'][0]['node_id'] == A
+    assert selected[0]['roles'][0]['title'] == 'x'*128
+    index = await ns['dr_read'](f, params={'session_id': f.source.current_session_id, 'index': '1'})
+    assert identity+'@1' in [item['selector'] for item in index.json()['entries']]
     member = dict(definition=identity+'@1', settings={k: active[k] for k in ('generation','snapshot_digest')},
         operation_key='custom-start', request='Check', inputs=[], step_overrides=[],
         role_overrides=[dict(role='r_'+A[2:], principal='s3_author')], lower_limits=active['snapshot']['limits'])
     f.settings = {ns['DR_IDENTITY']: active}
-    await ns['dr_compose'](f, overrides=member, error='sequential_definition_unavailable')
+    decision = await ns['dr_compose'](f, overrides=member)
     command = dict(member, definition=active['snapshot']['definition'], format='workflow-sequential-start@2')
-    refused(lambda: prepare_generic_start(f.org, start=_bytes(command), source=RetryClaim.from_task(f.source)),
-            'custom_start_unavailable')
-    await ns['dr_post'](f, dict(action='workflow_start', workflows=[command]), status=409)
+    assert decision['workflows'] == [command]
+    prepare_generic_start(f.org, start=_bytes(command), source=RetryClaim.from_task(f.source))
     assert ns['dr_inventory'](f) == before
-    print('PASS A1a C1a Allowed one-node exact fields, no offer, CLI, callback or internal start')
+    invalid = dict(command, lower_limits=dict(command['lower_limits'], node_revisions={A: 3}))
+    await ns['dr_post'](f, dict(action='workflow_start', workflows=[invalid]), status=409)
+    await ns['dr_post'](f, decision)
+    assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 1
+    print('PASS A1b A3b custom discovery, composition and direct callback')
 
 
 async def publication(ns: dict, f: Any) -> None:
@@ -315,7 +328,9 @@ async def publication(ns: dict, f: Any) -> None:
     assert detail['high_water'] == C[2:] and detail['resolved'][0]['choices'][0]['destination'] == B
     page = await request(f, PATH+'workflows')
     presets = [r for r in page['workflows'] if r['origin'] == 'release']
-    assert len(presets) == 2 and all(r['actions'] == ['view'] for r in presets)
+    assert len(presets) == 2 and all(
+        r['actions'] == (['view', 'retire'] if r['identity'] == 'release/happyranch/coding' else ['view'])
+        for r in presets)
     items = page['workflows']
     while page['next_after']:
         page = await request(f, PATH+'workflows?after='+page['next_after'])
@@ -430,11 +445,12 @@ async def races(ns: dict, f: Any) -> None:
     print('PASS S2b limits, Allow and Disable vs edit, both HTTP writer orders')
 
 
-async def uncertainty(f: Any) -> None:
+async def uncertainty(f: Any, retire_head: dict | None = None) -> None:
     from runtime.workflows import sequential_authoring as author
     perform = author.author_operation
+    path = PATH + ('retire' if retire_head else 'save')
     for committed in (False, True):
-        command = save(110 + int(committed))
+        command = retire(retire_head, 113 + int(committed)) if retire_head else save(110 + int(committed))
         key = command['operation_key']
         before = snapshot(f.conn)
         async def fault(org, raw, compiler, revalidate):
@@ -448,13 +464,13 @@ async def uncertainty(f: Any) -> None:
             assert committed
             raise OSError('lost acknowledgment')
         with patch.object(author, 'author_operation', fault):
-            await request(f, PATH+'save', command, 409, 'sequential_authority_unverified')
+            await request(f, path, command, 409, 'sequential_authority_unverified')
         lookup = PATH+'operations?operation_key='+key
         if committed:
             receipt = await request(f, lookup)
             assert receipt['request_digest'] == sha256(_bytes(command)).hexdigest()
             after = snapshot(f.conn)
-            assert after != before and await request(f, PATH+'save', command) == receipt
+            assert after != before and await request(f, path, command) == receipt
             assert snapshot(f.conn) == after
         else:
             await request(f, lookup, None, 404, 'operation_not_found')
@@ -471,7 +487,7 @@ async def uncertainty(f: Any) -> None:
             last, opened = (json.loads(row[0]) for row in records)
             assert opened['publisher'] == 'org_settings' and opened['state'] == 'active'
             assert last == dict(opened, state='unknown')
-    print('PASS S1b S3b S5b stale attachment rollback vs lost post-commit acknowledgment')
+    print('PASS', path, 'stale attachment rollback vs lost post-commit acknowledgment')
 
 
 async def accumulated_edits(f: Any, shape: tuple[int, int]) -> None:

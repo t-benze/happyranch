@@ -43,9 +43,9 @@ current-source and status conventions live in `docs/agent-guides/contracts/READM
 - Supported platforms are macOS and Linux; others fail closed. Executors run as the same OS user as the daemon, so there is no OS-level isolation. Skills are delivered from a hash-addressed canonical store through validated links under both `.claude/skills` and `.agents/skills`; integrity checks detect and refuse, they never repair automatically. See [executor contracts](docs/agent-guides/contracts/executors-and-platform.md).
 - Generic `Database` and the machine-global `runtime-audit.db` stay workflow-free; workflow, coding, naming, Pause and team-move storage are org-owned and installed by `OrgState.load` or explicit operator scripts.
 
-Fresh orgs include [Founder workflow authoring](docs/agent-guides/contracts/reusable-workflows.md#org-workflow-storage). Existing orgs never upgrade at boot. Custom saves and Setup are available on migrated storage. Custom starts and retirement remain closed.
+Fresh orgs include [Founder workflow authoring](docs/agent-guides/contracts/reusable-workflows.md#org-workflow-storage). Existing orgs never upgrade at boot. Migrated orgs support custom starts with explicit launch roles and Founder retirement of custom identities or Coding. Existing runs retain their pins.
 
-Coding v3 has Founder Workflows → Setup Allow/Disable, optional role-free API cap Save, and explicit eligible agents for every role at each launch; Save preserves admission, Disable affects only new starts, original @1 selection stays v2; additive @2 discovery/compose stays read-only and its genuine completion callback admits batches with initiator-owned recovery, and exact-head/merge duties are agent-owned. See [Coding role reports](docs/agent-guides/contracts/coding-workflow.md#coding-v3-role-reports--s8a-staged-registration).
+Founders can Allow or Disable Coding v3 under Settings → Organization. Optional role-free API cap Save preserves admission. Disable affects only new starts. Each launch requires explicit eligible agents for every role. Original @1 selection stays v2. The @2 discovery and composer paths are read-only. A genuine completion callback admits batches with initiator-owned recovery. Agents own exact-head and merge duties. See [Coding role reports](docs/agent-guides/contracts/coding-workflow.md#coding-v3-role-reports--s8a-staged-registration).
 
 ## Task model rules
 
@@ -306,7 +306,7 @@ Stop and escalate before touching permission-model generation, auth or credentia
 
 One line per area; read the linked contract before changing it.
 
-- **Coding workflow** (disabled by default; built-in definition, historical Founder settings API `/settings/coding` (no web page since THR-336; the old `/orgs/:slug/settings/coding` URL redirects to Workflows → Setup) — Workflows → Setup provides v3 new-run admission without role defaults with original-operation recovery): [coding-workflow.md](docs/agent-guides/contracts/coding-workflow.md)
+- [Coding workflow](docs/agent-guides/contracts/coding-workflow.md) is disabled by default. Settings → Organization controls admission for new v3 runs, with original-operation recovery and no role defaults. The former org pages `/workflows/setup` and `/settings/coding` redirect there.
 - **Sequential Coding cutover** (atomic v2 fresh-start selection/old-fresh fence; separate Founder admission; offline fresh admission refused): [operator install/backout](docs/operations/sequential-coding-cutover.md)
 - **Workflow schema, activation and document review** (F–J; direct schema2 fresh storage; existing-org startup validates without upgrading): [document-workflows.md](docs/agent-guides/contracts/document-workflows.md), [automatic setup](docs/specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
 - **Escalation authority policy** (THR-181/229/277/279; THR308 T-0 ordinary callbacks omit attempt/admitted audit/token, retained escalation and lineage admission): [authority-policy.md](docs/agent-guides/contracts/authority-policy.md)

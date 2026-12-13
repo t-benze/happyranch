@@ -614,6 +614,10 @@ def _generic_selection(conn: sqlite3.Connection, *, org_slug: str, command: Any,
            'sequential_admission_pin_conflict')
     from runtime.workflows.sequential_assignments import require_explicit_roles
     require_explicit_roles(compiled, command)
+    if compiled.pin.identity.startswith('org/'):
+        ceilings = dict(generic_limits(compiled, snapshot.limits).node_revisions)
+        _check(all(count <= ceilings.get(node, -1) for node, count in command.lower_limits.node_revisions),
+               'sequential_lower_limits_exceed_settings')
     validate_generic_start(command, compiled, original_limits=snapshot.limits)
     return compiled, setting, snapshot
 

@@ -52,19 +52,22 @@ this @2 recipe to reinterpret historical bytes or revive retired transports.
 Read your own session's CLI-only context (empty GET body, no bearer or Origin):
 
 ```http
-GET /api/v1/orgs/{org}/workflows/sequential/start-context/v2?session_id={sid}
+GET /api/v1/orgs/{org}/workflows/sequential/start-context/v2?session_id={sid}&index=1
 X-HappyRanch-Surface: cli
 ```
 
-An optional `definition=identity@version` query selects one entry. Check each
+Page with the same SID and index=1, passing next_after as after until null,
+even on an empty page. Read exact entries by replacing index and after with
+`definition=identity@version`, or repeat `definitions=identity@version`
+for 1–8 unique selectors. The composer deduplicates this read for repeated
+members. Never split an atomic batch to evade a limit. Check each
 entry's `selector`, exact `pin`, `registered`, `settings.generation` and
 `settings.snapshot_digest`, `admission: Allowed`, `unavailable_cause`,
 `required_inputs`, `definition_limits` and `limits`. The context declares
 `assignments: explicit-required`; every role has `role`, `required: true`,
 `requirement`, `responsibilities` and `eligible_agent_ids`. Settings discovery
 contains only `id`, `generation` and `snapshot_digest`, with no preselected agent.
-Discovery reserves nothing and grants no install, setup or Allow authority. At this source baseline
-the generic bundled catalog contains:
+Discovery reserves nothing and grants no install, setup or Allow authority. Check the current responses for org workflows and these possible presets.
 
 | Selector | Roles and responsibility |
 | --- | --- |
@@ -146,10 +149,13 @@ valid and readable without migration.
 
 ## Founder authoring and return findings
 
-Only the Founder can save an org workflow through the authoring API.
-Its name can match a preset. Only the exact discovered release pin is
-available for a new run. Even an Allowed org pin cannot start yet.
-Never compose a custom start or use a task session for authoring.
+Only the Founder can save or retire an org workflow or retire Coding.
+Use the exact Allowed org selector, never infer authority from a name.
+The same name can refer to a new Disabled identity. Edits and retirement
+leave existing runs on their launch pins. Never use a task SID to author.
+At a custom return limit the initiating manager may only cancel. A
+confirmed crash or timeout holds the visit. Keep unknown work outstanding.
+After all dependencies drain, the initiator must still issue genuine done.
 
 An authored definition records one same-team worker role per node.
 At launch each role requires an explicit assignment. A direct return
@@ -163,7 +169,11 @@ For each finding charge one comma plus the canonical UTF-8 size of the
 object with source_visit equal to the visit ID, source_result equal to
 9223372036854775807 and text equal to that finding. Prefer one short
 finding. Put longer report details in the addressed JSON output. This
-rule is recorded for future custom visits. Shipped callbacks are unchanged.
+rule applies to every custom callback. Use the pinned choice token and a
+canonical JSON object report. For BLOCK use empty content and a finding.
+HTTP 422 custom_findings_too_large writes no result. Correct only while
+the same session remains live and refusal is certain. Shipped callbacks
+keep their original limits.
 
 ## Return a node result
 

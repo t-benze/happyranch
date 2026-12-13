@@ -240,7 +240,8 @@ export type GenericDefinitionPin = Omit<DefinitionPin, 'compiler' | 'validator' 
   compiler: 'workflow-sequential-compiler@2'; validator: 'workflow-sequential-validator@2';
   interpreter: 'workflow-sequential-interpreter@2'; capabilities: 'workflow-sequential-capabilities@2';
 };
-export type GenericHoldCause = 'task_failed_without_result' | 'task_timed_out_without_result'
+export type GenericHoldCause = 'missing_callback' | 'task_blocked_after_clean_exit' | 'task_failed_after_clean_exit'
+  | 'task_failed_without_result' | 'task_timed_out_without_result'
   | 'task_failed_after_result' | 'task_timed_out_after_result' | 'result_bad_shape' | 'result_too_large'
   | 'unknown_outcome' | 'assignee_unavailable' | 'launch_refused' | 'history_allowance_exhausted' | 'revision_limit_exhausted' | 'declared_edge'
   | 'undeclared_outcome' | 'limit_exhausted' | 'settlement_unverified' | 'output_evidence_mismatch'
@@ -280,6 +281,9 @@ export interface SequentialControlRecord {
   new_visit_id: string | null; request_digest: string; receipt_digest: string;
 }
 export interface GenericSequentialRunDetail {
+  workflow_name?: string;
+  nodes?: { node_id: string; title: string; choices: { token: string; label: string; destination: string; name: string | null }[] }[];
+  cancel_only_destination?: string | null;
   format: 'workflow-sequential-run-view@2'; org_slug: string; run: GenericSequentialRun; definition_json: string; request: string;
   return_counters: { node_id: string; used: number; limit: number }[];
   inputs: SequentialRunDetail['inputs']; assignments: SequentialAssignment[]; controls: SequentialControlRecord[];
@@ -330,7 +334,7 @@ export const getTaskSequentialWorkflows = (slug: string, id: string, signal?: Ab
 
 export interface AuthorSummary {
   identity: string; version: number; definition_id: string; definition_digest: string; source_digest: string;
-  origin: 'org' | 'release'; actions: ('view' | 'edit')[]; name: string; node_count: number;
+  origin: 'org' | 'release'; actions: ('view' | 'edit' | 'retire')[]; name: string; node_count: number;
   node_names: string[]; path_count: number;
 }
 export type AuthorDetail = AuthorSummary & (
@@ -347,6 +351,22 @@ export const listAuthorWorkflows = (slug: string, after?: string, signal?: Abort
 
 export const getAuthorWorkflow = (slug: string, id: string, signal?: AbortSignal): Promise<AuthorDetail> =>
   request(`/orgs/${slug}/workflows/sequential/authoring/v1/workflows/${encodeURIComponent(id)}`, { signal });
+
+export interface AuthorRetire {
+  format: 'org-workflow-retire@1'; operation_key: string; submitted_revision: string;
+  identity: string; base_version: number; definition_digest: string;
+}
+export type RetirementReceipt = Omit<AuthorReceipt, 'action' | 'generation' | 'settings_id'> & {
+  action: 'retire'; generation: null; settings_id: null;
+};
+export const retireAuthorWorkflow = (slug: string, command: AuthorRetire): Promise<RetirementReceipt> =>
+  request(`/orgs/${slug}/workflows/sequential/authoring/v1/retire`,
+    { method: 'PUT', body: canonical(command), auth: { token: getToken } });
+
+export const getAuthorOperation = (slug: string, operation_key: string, signal?: AbortSignal):
+  Promise<AuthorReceipt | RetirementReceipt> =>
+  request(`/orgs/${slug}/workflows/sequential/authoring/v1/operations`,
+    { params: { operation_key }, signal });
 
 export const saveAuthorWorkflow = (slug: string, key: string, revision: string) =>
   new WorkflowDrafts(slug).save(key, revision, body =>

@@ -803,7 +803,10 @@ only for the matching original binding or a specialist audit.
 
 For an actual `workflow-sequential-node-brief@2` visit, follow the
 [workflows skill's node-result procedure](../workflows/SKILL.md#return-a-node-result)
-and its Coding role duties. The visit returns callback@2 in its own final
+and the duties for your actual pin. Org workflows use one explicit role
+per node, machine outcome tokens and a 352-byte attributed finding budget.
+Only the initiating manager may cancel at a custom return limit.
+The visit returns callback@2 in its own final
 completion summary; that final node result supplies no decision, manager assessment or job wait,
 even for Final. Trusted recovery lineage and any read-only reconciliation
 restriction take precedence over authored mutation/merge duties. Preserve
