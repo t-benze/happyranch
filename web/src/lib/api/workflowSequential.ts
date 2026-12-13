@@ -288,13 +288,19 @@ export interface GenericSequentialRunDetail {
     visit_id: string; held_event_id: string | null }[];
   visits: { id: string; node_id: string; ordinal: number; state: string; selected: boolean;
     assignment_id: string; assignment_generation: number; accepted_result_id: number | null; outcome: string | null; findings: string[];
+    /** THR-424 P1 additions; absent from older daemons. */
+    destination?: GenericVisitDestination | null; revision?: number;
     content_provenance: 'agent_reported';
     native: { kind: 'engine_authenticated'; task_id: string; principal: string; session_id: string | null;
       result_id: number | null; terminal_digest: string | null; outer_digest: string | null } }[];
   outputs: { id: string; visit_id: string; slot: string; contract: 'canonical-json-object@1' | 'immutable-document@1';
     content_digest: string; content_utf8: string; task_id: string; session_id: string; result_id: number;
     content_provenance: 'agent_reported' }[];
+  /** THR-424 P1 addition; absent from older daemons. */
+  return_counters?: { node_id: string; used: number; limit: number }[];
 }
+/** THR-424 P1: where a visit's recorded outcome led. */
+export type GenericVisitDestination = { kind: 'node'; node_id: string; is_return: boolean } | { kind: 'terminal' } | { kind: 'hold' } | { kind: 'fail' };
 export interface HistoricalSequentialRunDetail {
   format: 'workflow-sequential-history-view@2'; org_slug: string; abi: '@1'; history_label: 'historical_v1'; detail: SequentialRunDetail;
 }

@@ -1,5 +1,6 @@
 /** Shared task/run step rows; the native task read owns status, the run owns hold. */
 import { Link } from 'react-router-dom';
+import { ArrowRight, CircleCheck, CirclePause, CircleX, Clock, Lock, Undo2 } from 'lucide-react';
 import { useTask } from '@/hooks/tasks';
 import { useTranslation } from '@/hooks/i18n';
 import { IdentityName } from '@/shared/identities/IdentityName';
@@ -62,4 +63,82 @@ function NativeStepStatus({ step }: { step: RunStep }): JSX.Element {
 export function WorkflowRunSteps({ steps, base }: { steps: RunStep[]; base: string }): JSX.Element {
   const { t } = useTranslation();
   return <ol aria-label={t('taskRuns.steps')} className="divide-border-default divide-y">{steps.map(step => <WorkflowStepRow key={step.key} step={step} base={base} />)}</ol>;
+}
+
+/** THR-424 v4: one row per recorded visit, in time order. Destination and revision are
+ * server facts (run-view@2 P1); an older daemon omits them and the row shows the outcome alone. */
+const NO_OUTCOME_CAUSE: Record<string, MessageKey> = {
+  task_timed_out_without_result: 'taskRuns.noOutcomeTimeout', task_failed_without_result: 'taskRuns.noOutcomeFailed',
+};
+const REPEAT: Record<number, MessageKey> = { 2: 'taskRuns.repeat2', 3: 'taskRuns.repeat3', 4: 'taskRuns.repeat4', 5: 'taskRuns.repeat5' };
+export function useOutcomeLabel(): (outcome: string) => string {
+  const { t } = useTranslation();
+  return outcome => outcome === 'BLOCK' ? t('taskRuns.cantProceed') : RESULT[outcome] ? t(RESULT[outcome]) : outcome;
+}
+function destinationTone(destination: RunStep['destination']): string {
+  if (!destination) return 'text-text-primary';
+  if (destination.kind === 'terminal') return 'text-accent-text';
+  if (destination.kind === 'fail') return 'text-status-escalated';
+  if (destination.kind === 'hold' || destination.is_return) return 'text-attention-text';
+  return 'text-text-primary';
+}
+function Destination({ step, nodeLabel }: { step: RunStep; nodeLabel: (nodeId: string) => string }): JSX.Element | null {
+  const { t } = useTranslation();
+  const d = step.destination;
+  if (!d) return null;
+  const icon = d.kind === 'terminal' ? <CircleCheck size={14} aria-hidden="true" /> : d.kind === 'hold' ? <CirclePause size={14} aria-hidden="true" />
+    : d.kind === 'fail' ? <CircleX size={14} aria-hidden="true" /> : d.is_return ? <Undo2 size={14} aria-hidden="true" /> : <ArrowRight size={14} aria-hidden="true" />;
+  const label = d.kind === 'terminal' ? t('taskRuns.destComplete') : d.kind === 'hold' ? t('taskRuns.destHold') : d.kind === 'fail' ? t('taskRuns.destFail')
+    : <><span className="sr-only">{t(d.is_return ? 'taskRuns.returnsTo' : 'taskRuns.goesTo')} </span>{nodeLabel(d.node_id)}</>;
+  return <span className="inline-flex min-w-0 items-center gap-1">{icon}<span className="wrap-anywhere">{label}</span></span>;
+}
+const VISIT_GRID = 'grid grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 @2xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,2.4fr)_auto]';
+/** Wide panes show five columns; a narrow pane (e.g. 1024px window with the side rail) stacks each visit. */
+export function VisitHistory({ runLabel, visits, base, heldCause }: { runLabel: string; visits: RunStep[]; base: string; heldCause: string | null }): JSX.Element {
+  const { t } = useTranslation();
+  const roleLabel = useWorkflowRoleLabel();
+  const outcomeLabel = useOutcomeLabel();
+  const roleOf = new Map(visits.map(v => [v.nodeId, v.role]));
+  const nodeLabel = (nodeId: string) => roleLabel(roleOf.get(nodeId) ?? nodeId);
+  const th = 'text-text-secondary text-xs font-semibold tracking-wider uppercase';
+  return <div className="@container min-w-0 text-sm">
+    <div aria-hidden="true" className={`${VISIT_GRID} border-border-default hidden border-b pb-2 @2xl:grid`}>
+      <span className={`${th} text-center`}>{t('taskRuns.colVisit')}</span><span className={th}>{t('taskRuns.colNode')}</span>
+      <span className={th}>{t('taskRuns.colAssignee')}</span><span className={th}>{t('taskRuns.colOutcome')}</span><span className={`${th} text-right`}>{t('taskRuns.colTask')}</span>
+    </div>
+    <ol aria-label={t('taskRuns.visitsCaption', { run: runLabel })}>{visits.map((step, i) => {
+      const repeat = step.revision !== null ? step.revision + 1 : step.attempt;
+      const noOutcome = step.held && heldCause && NO_OUTCOME_CAUSE[heldCause] ? t(NO_OUTCOME_CAUSE[heldCause]) : step.held ? t('taskRuns.noOutcome') : null;
+      const refusedReturn = step.held && heldCause === 'revision_limit_exhausted';
+      return <li key={step.key} aria-current={step.current || step.held ? 'step' : undefined} className={`${VISIT_GRID} border-border-default relative gap-y-1 border-b py-3 last:border-b-0`}>
+        {i > 0 && <span aria-hidden="true" className="bg-border-default absolute top-0 left-5 h-3 w-px @2xl:left-6" />}
+        {i < visits.length - 1 && <span aria-hidden="true" className="bg-border-default absolute top-10 bottom-0 left-5 w-px @2xl:left-6" />}
+        <span className={`relative row-span-3 inline-flex size-7 items-center justify-center justify-self-center rounded-full border text-xs font-semibold @2xl:row-span-1 ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-border-default bg-surface-sunken'}`}>
+          <span className="sr-only">{t('taskRuns.colVisit')} </span>{i + 1}</span>
+        <div className="col-start-2 row-start-1 min-w-0">
+          <span className="sr-only">{t('taskRuns.colNode')}: </span>
+          <span className="text-text-primary block font-semibold wrap-anywhere">{roleLabel(step.role)}</span>
+          {repeat > 1 && <span className="text-text-secondary block text-xs">{REPEAT[repeat] ? t(REPEAT[repeat]) : t('taskRuns.repeatN', { count: repeat })}</span>}
+        </div>
+        <div className="text-text-secondary col-span-2 col-start-2 row-start-2 min-w-0 break-all @2xl:text-text-primary @2xl:col-span-1 @2xl:col-start-3 @2xl:row-start-1">
+          <span className="sr-only">{t('taskRuns.colAssignee')}: </span>{step.agent ? <IdentityName canonicalId={step.agent} /> : '—'}
+        </div>
+        <div className="col-span-2 col-start-2 row-start-3 min-w-0 @2xl:col-span-1 @2xl:col-start-4 @2xl:row-start-1">
+          <span className="sr-only">{t('taskRuns.colOutcome')}: </span>
+          {step.outcome ? <span className={`flex min-w-0 flex-wrap items-center gap-x-2 font-medium ${destinationTone(step.destination)}`}>
+            <span className="wrap-anywhere">{outcomeLabel(step.outcome)}</span><Destination step={step} nodeLabel={nodeLabel} />
+          </span> : noOutcome ? <span className="text-attention-text inline-flex items-center gap-1 font-medium"><CirclePause size={14} aria-hidden="true" />{noOutcome}</span>
+            : step.current ? <span className="text-info inline-flex items-center gap-1 font-medium"><Clock size={14} aria-hidden="true" /><span className="text-text-primary">{t('taskRuns.inProgress')}</span></span>
+              : step.taskId ? <NativeStepStatus step={step} /> : null}
+          {step.findings.map((finding, j) => <p key={j} className="text-text-secondary mt-0.5 wrap-anywhere">{finding}</p>)}
+          {refusedReturn && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
+            <Lock size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
+            <span><strong>{t('taskRuns.returnNotStarted')}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}
+        </div>
+        <div className="col-start-3 row-start-1 text-right @2xl:col-start-5">
+          {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className="text-id-task inline-flex min-h-6 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"><span className="sr-only">{t('taskRuns.colTask')}: </span><span className="truncate">{step.taskId}</span></Link>}
+        </div>
+      </li>;
+    })}</ol>
+  </div>;
 }

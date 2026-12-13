@@ -3,9 +3,17 @@
 ## Carrier-free task detail and workflow runs (THR-336 PR A)
 
 Task detail separates ordinary Subtasks from Workflow runs, ordered newest first
-by the recorded RUN number. Each expandable run has its own status, declared-step
-progress and View run link. Earlier retry/loop-back visits remain visible, with
-attempts counted per node. Run detail uses the same step rows. Step detail links
+by the recorded RUN number. THR-424 v4: each run is its own card keyed by run ID,
+with Expand all. Collapsed, a card shows the workflow, run ID, request scope, state
+(Running, Completed, Held, Failed, Cancelled) and a one-line summary; Held, Failed and
+Cancelled cards also show the cause and the initiating manager as owner. A
+return-limit hold lists returns per destination (`return_counters`) and says only
+the initiating manager can cancel. Expanded, one row per recorded visit shows node,
+repeat, assignee, outcome, destination (`destination`, marking returns), findings and
+the node task link, plus a View run link. `destination`, `revision` and
+`return_counters` are optional run-view@2 fields; an older daemon omits them and
+the card shows outcomes without destinations. A failed run-list or run read shows
+Unavailable with Retry, never zero runs. Run detail keeps the step rows. Step detail links
 the initiating task, run and role/attempt; its lineage parent is labelled Initiator.
 Carrier task rows/links are hidden on these surfaces, including the execution tree.
 Task list/dashboard/search changes are reserved for PR B.

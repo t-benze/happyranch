@@ -1,6 +1,6 @@
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronRight, CircleAlert } from 'lucide-react';
+import { Ban, ChevronDown, ChevronRight, CircleAlert, CircleCheck, CirclePause, CircleX, Clock } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import { useTask } from '@/hooks/tasks';
@@ -11,7 +11,8 @@ import { taskRunView } from '@/lib/taskRunPresentation';
 import { IdentityName } from '@/shared/identities/IdentityName';
 import { HOLD_CAUSE, isProjectionUnavailable, Pill } from './SequentialTaskBanner';
 import { useRecordedToken } from './SequentialRunPresentation';
-import { WorkflowRunSteps, useWorkflowRoleLabel } from './WorkflowRunSteps';
+import { VisitHistory, WorkflowRunSteps, useWorkflowRoleLabel } from './WorkflowRunSteps';
+import type { MessageKey } from '@/lib/i18n';
 
 function useWorkflowName() {
   const { t } = useTranslation();
@@ -33,10 +34,12 @@ export function useTaskRunView(runId: string) {
   const retry = () => { void query.refetch(); if (detail?.format === 'workflow-sequential-run-view@1') void definition.refetch(); };
   return { query, detail: view ? detail : null, view, unavailable, loading, definition, retry };
 }
-export function WorkflowUnavailable({ retry }: { retry: () => unknown }): JSX.Element {
+/** A failed read is never shown as zero runs. `task` = the task's run list, `run` = one run's history. */
+export function WorkflowUnavailable({ retry, scope = 'task' }: { retry: () => unknown; scope?: 'task' | 'run' }): JSX.Element {
   const { t } = useTranslation();
-  return <div role="status" className="border-border-default bg-attention-soft mt-3 flex min-w-0 flex-wrap items-center gap-2 rounded-md border p-3 text-sm">
-    <CircleAlert size={16} aria-hidden="true" /><span>{t('taskRuns.unavailable')}</span>
+  return <div role="status" className="border-border-default bg-attention-soft mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm">
+    <CircleAlert size={16} className="text-attention-text shrink-0" aria-hidden="true" />
+    <p className="min-w-0 flex-1 wrap-anywhere"><strong>{t('taskRuns.unavailableTitle')}</strong> <span className="sr-only">· </span>{t(scope === 'task' ? 'taskRuns.unavailableTask' : 'taskRuns.unavailableRun')}</p>
     <Button variant="outline" className="min-h-11 min-w-11" onClick={() => void retry()}>{t('taskRuns.retry')}</Button>
   </div>;
 }
@@ -66,78 +69,184 @@ export function TaskRunStatus({ run }: { run: NonNullable<ReturnType<typeof useT
     {generic && !cancelling && run.progress && <span className="text-text-secondary text-xs">{t(run.progress === 'queued' ? 'taskRuns.queued' : run.progress === 'executing' ? 'taskRuns.executing' : 'taskRuns.finishing')}</span>}
   </span>;
 }
-export function HeldRunPanel({ view }: { view: NonNullable<ReturnType<typeof useTaskRunView>['view']> }): JSX.Element {
-  const { t, render } = useTranslation();
-  const roleLabel = useWorkflowRoleLabel();
-  const recordedToken = useRecordedToken();
-  const initiator = useTask(view.sourceId ?? '');
-  const agent = view.sourceAgent ?? initiator.data?.assigned_agent;
-  const stopped = view.steps.find(s => s.held);
-  const causeKey = view.heldCause && HOLD_CAUSE[view.heldCause as GenericHoldCause];
-  return <div className="bg-attention-soft border-border-default space-y-2 border-t px-4 py-3 text-sm wrap-anywhere">
-    {view.heldCause && <p className="font-medium">{causeKey ? t(causeKey) : recordedToken(view.heldCause)}</p>}
-    {stopped && <p>{t('taskRuns.stopped', { role: roleLabel(stopped.role) })}{stopped.agent && <> · <IdentityName canonicalId={stopped.agent} /></>}</p>}
-    {agent && <p>{render('taskRuns.waiting', { agent: <IdentityName canonicalId={agent} /> })}</p>}
-    {view.historical ? <div className="text-text-secondary space-y-1">
-      {view.legacyHold && <>
-        <p>{t('seqwf.hold.nextOwner')}: {recordedToken(view.legacyHold.next_owner)}</p>
-        <p>{t('seqwf.hold.action')}: {recordedToken(view.legacyHold.action)}</p>
-      </>}
-      <p>{t('taskRuns.historicalRecovery')}</p>
-    </div> : <p className="text-text-secondary">{t('taskRuns.recovery')}</p>}
-  </div>;
-}
+const isTerminal = (entry: SequentialRunLinkV2) => {
+  const summary = entry.abi === '@1' ? entry.run : entry;
+  return summary.state === 'finished' || ['completed', 'failed', 'cancelled'].includes(summary.state);
+};
+const entryId = (entry: SequentialRunLinkV2) => entry.abi === '@1' ? entry.run.id : entry.id;
+/** THR-424 v4 task-page run cards: 0 / 1 / N runs keyed by run ID, each expandable on its own. */
 export function TaskWorkflowRuns({ entries, base, paused, fallbackSteps }: { entries: SequentialRunLinkV2[]; base: string; paused: boolean; fallbackSteps: TaskRecallNode[] }): JSX.Element | null {
   const { t } = useTranslation();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   if (!entries.length) return null;
-  return <section className="mt-6 min-w-0" aria-label={t('taskRuns.heading')}>
-    <h2 className="text-text-secondary mb-3 text-xs font-semibold tracking-wider uppercase">{t('taskRuns.heading')}</h2>
+  const isOpen = (entry: SequentialRunLinkV2) => expanded[entryId(entry)] ?? (!isTerminal(entry) || entries.length < 3);
+  const allOpen = entries.every(isOpen);
+  const toggleAll = () => setExpanded(Object.fromEntries(entries.map(entry => [entryId(entry), !allOpen])));
+  return <section className="mt-6 min-w-0" aria-labelledby="task-workflow-runs-heading">
+    <div className="mb-2 flex min-w-0 flex-wrap items-center justify-between gap-2">
+      <h2 id="task-workflow-runs-heading" className="font-display text-text-primary flex items-center gap-2 text-h2 font-medium">
+        {t('taskRuns.heading')}<span className="bg-surface-sunken text-text-secondary inline-flex min-w-6 items-center justify-center rounded-full px-1.5 font-sans text-xs font-semibold">{entries.length}</span>
+      </h2>
+      {entries.length > 1 && <Button variant="ghost" size="sm" className="text-accent-text min-h-11 text-sm font-semibold" aria-pressed={allOpen} onClick={toggleAll}>{t(allOpen ? 'taskRuns.collapseAll' : 'taskRuns.expandAll')}</Button>}
+    </div>
+    {entries.length > 1 && <p className="text-text-secondary mb-3 text-sm">{t('taskRuns.independent')}</p>}
     {paused && <p className="bg-info-soft mb-3 rounded-md p-3 text-sm">{t('taskRuns.paused')}</p>}
-    <div className="space-y-4">{entries.map(entry => <RunGroup key={entry.abi === '@1' ? entry.run.id : entry.id} entry={entry} base={base} count={entries.length} fallbackSteps={fallbackSteps} />)}</div>
+    <ul className="space-y-3">{entries.map(entry => <li key={entryId(entry)} className="min-w-0">
+      <RunCard entry={entry} base={base} open={isOpen(entry)} onToggle={() => setExpanded(prev => ({ ...prev, [entryId(entry)]: !isOpen(entry) }))} fallbackSteps={fallbackSteps} />
+    </li>)}</ul>
   </section>;
 }
-function RunGroup({ entry, base, count, fallbackSteps }: { entry: SequentialRunLinkV2; base: string; count: number; fallbackSteps: TaskRecallNode[] }): JSX.Element {
+type RunKind = 'running' | 'completed' | 'held' | 'failed' | 'cancelled' | 'cancelling';
+type LoadedRun = NonNullable<ReturnType<typeof useTaskRunView>['detail']>['run'];
+function runKind(run: LoadedRun): RunKind {
+  const generic = 'terminal_outcome' in run;
+  if (generic ? run.terminal_outcome === 'cancelled' : run.state === 'cancelled') return 'cancelled';
+  if (generic && run.progress === 'cancelling') return 'cancelling';
+  if (run.state === 'held') return 'held';
+  if (generic ? run.terminal_outcome === 'failed' : run.state === 'failed') return 'failed';
+  if (generic ? run.state === 'finished' : run.state === 'completed') return 'completed';
+  return 'running';
+}
+const KIND: Record<RunKind, { label: MessageKey; tone: 'positive' | 'attention' | 'info' | 'danger' | 'neutral'; border: string }> = {
+  running: { label: 'taskRuns.running', tone: 'info', border: 'border-l-feedback-info' },
+  cancelling: { label: 'taskRuns.cancelling', tone: 'info', border: 'border-l-feedback-info' },
+  completed: { label: 'taskRuns.completed', tone: 'positive', border: 'border-l-accent-default' },
+  held: { label: 'taskRuns.held', tone: 'attention', border: 'border-l-feedback-warning' },
+  failed: { label: 'taskRuns.failed', tone: 'danger', border: 'border-l-feedback-danger' },
+  cancelled: { label: 'taskRuns.cancelled', tone: 'neutral', border: 'border-l-border-strong' },
+};
+function KindIcon({ kind }: { kind: RunKind }): JSX.Element {
+  const props = { size: 14, 'aria-hidden': true, className: 'mr-1 shrink-0' } as const;
+  return kind === 'completed' ? <CircleCheck {...props} /> : kind === 'held' ? <CirclePause {...props} /> : kind === 'failed' ? <CircleX {...props} />
+    : kind === 'cancelled' ? <Ban {...props} /> : <Clock {...props} />;
+}
+function RunCardShell({ kind, children }: { kind: RunKind | null; children: ReactNode }): JSX.Element {
+  return <div className={`bg-surface-raised border-border-default min-w-0 overflow-hidden rounded-lg border border-l-4 ${kind ? KIND[kind].border : 'border-l-border-default'}`}>{children}</div>;
+}
+function RunCard({ entry, base, open, onToggle, fallbackSteps }: { entry: SequentialRunLinkV2; base: string; open: boolean; onToggle: () => void; fallbackSteps: TaskRecallNode[] }): JSX.Element {
   const { t } = useTranslation();
   const workflowName = useWorkflowName();
   const summary = entry.abi === '@1' ? entry.run : entry;
   const loaded = useTaskRunView(summary.id);
-  const terminal = summary.state === 'finished' || ['completed', 'failed', 'cancelled'].includes(summary.state);
-  const [open, setExpanded] = useState(() => !terminal || count < 3);
   const id = useId();
   if (loaded.unavailable) {
     const ids = new Set(summary.tasks.filter(link => link.relationship === 'visit').map(link => link.task_id));
     const plain: TaskRecallNode[] = [];
     const pending = [...fallbackSteps];
     while (pending.length) { const node = pending.shift()!; if (ids.has(node.task_id)) plain.push(node); pending.push(...node.children); }
-    return <div><WorkflowUnavailable retry={loaded.retry} /><WorkflowRunSteps base={base} steps={plain.map(node => ({ key: node.task_id, nodeId: '', role: t('taskRuns.stepTask'), attempt: 0, taskId: node.task_id, agent: node.assigned_agent ?? null, state: node.status, outcome: null, current: false, held: false }))} /></div>;
+    return <RunCardShell kind={null}>
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-4 pt-3"><span className="font-display text-text-primary text-h3 font-semibold">{workflowName(summary.definition)}</span><span className="text-text-secondary font-mono text-xs">{summary.display_id}</span></div>
+      <div className="px-4 pb-3"><WorkflowUnavailable scope="run" retry={loaded.retry} /></div>
+      {plain.length > 0 && <WorkflowRunSteps base={base} steps={plain.map(node => ({ key: node.task_id, nodeId: '', role: t('taskRuns.stepTask'), attempt: 0, taskId: node.task_id, agent: node.assigned_agent ?? null, state: node.status, outcome: null, current: false, held: false, findings: [], destination: null, revision: null }))} />}
+    </RunCardShell>;
   }
   if (!loaded.detail || !loaded.view) return <WorkflowSkeleton />;
   const { run } = loaded.detail;
   const view = loaded.view;
-  return <section aria-labelledby={`${id}-heading`} className={`bg-surface-raised min-w-0 overflow-hidden rounded-lg border-l-4 border ${run.state === 'held' ? 'border-feedback-warning' : 'border-border-default border-l-accent-default'}`}>
-    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
-      <h3 id={`${id}-heading`} className="min-w-0 flex-1">
-        <button type="button" aria-expanded={open} aria-controls={`${id}-steps`} onClick={() => setExpanded(!open)}
-          className="text-text-primary flex min-h-11 w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default">
-          {open ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
-          <span className="shrink-0 font-mono font-semibold">{run.display_id}</span><span aria-hidden="true">·</span>
-          <span className="min-w-0 break-words font-medium">{workflowName(run.definition)}</span>
-          <TaskRunStatus run={run} />
-          {view.position && <span className="text-text-secondary text-xs">{t('taskRuns.step', { position: view.position, total: view.definition!.nodes.length })}</span>}
-        </button>
-      </h3>
-      <Link className="text-accent-text inline-flex min-h-11 min-w-11 items-center text-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{t('taskRuns.view')}</Link>
+  const kind = runKind(run);
+  return <RunCardShell kind={kind}>
+    <section aria-labelledby={`${id}-heading`} className="min-w-0">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2">
+        <h3 id={`${id}-heading`} className="min-w-0 flex-1 basis-64">
+          <button type="button" aria-expanded={open} aria-controls={`${id}-history`} onClick={onToggle}
+            className="text-text-primary flex min-h-11 w-full min-w-0 items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default">
+            {open ? <ChevronDown size={16} className="shrink-0" aria-hidden="true" /> : <ChevronRight size={16} className="shrink-0" aria-hidden="true" />}
+            <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+              <span className="font-display text-h3 min-w-0 font-semibold wrap-anywhere">{workflowName(run.definition)}</span>
+              <span className="text-text-secondary shrink-0 font-mono text-xs">{run.display_id}</span>
+            </span>
+            <span className="sr-only">, {t(KIND[kind].label)}. {t(open ? 'taskRuns.hideHistory' : 'taskRuns.showHistory')}</span>
+          </button>
+        </h3>
+        {view.scope && <span className="text-text-secondary min-w-0 flex-1 basis-28 truncate text-sm" title={view.scope}>{view.scope}</span>}
+        <span className="min-w-0 flex-1 basis-40 text-sm font-medium wrap-anywhere"><RunHeadline kind={kind} view={view} run={run} /></span>
+        <Pill tone={KIND[kind].tone}><KindIcon kind={kind} /><span className={KIND[kind].tone === 'info' ? 'text-text-primary' : undefined}>{t(KIND[kind].label)}</span></Pill>
+      </div>
+      <p aria-live="polite" className="sr-only">{t('taskRuns.updated', { run: run.display_id, state: t(KIND[kind].label) })}</p>
+      {loaded.query.refreshFailed && <div className="px-4 pb-2"><WorkflowUnavailable scope="run" retry={() => loaded.query.refetch()} /></div>}
+      {(kind === 'held' || kind === 'failed' || kind === 'cancelled') && <RunCause kind={kind} view={view} />}
+      <div id={`${id}-history`} hidden={!open} className="border-border-default border-t px-3 pt-2 pb-3">
+        {open && <>
+          <VisitHistory runLabel={run.display_id} visits={view.visits} base={base} heldCause={kind === 'held' ? view.heldCause : null} />
+          <div className="mt-2 flex justify-end">
+            <Link className="text-accent-text inline-flex min-h-11 min-w-11 items-center text-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{t('taskRuns.view')}</Link>
+          </div>
+        </>}
+      </div>
+    </section>
+  </RunCardShell>;
+}
+type View = NonNullable<ReturnType<typeof useTaskRunView>['view']>;
+function useRunOwner(view: View): string | null {
+  const initiator = useTask(view.sourceAgent ? '' : view.sourceId ?? '');
+  return view.sourceAgent ?? initiator.data?.assigned_agent ?? null;
+}
+function heldVisit(view: View) { return view.visits.find(s => s.held) ?? null; }
+/** Collapsed one-line summary: actual visits and returns, or the hold/failure/cancel cause and who it waits on. */
+function RunHeadline({ kind, view, run }: { kind: RunKind; view: View; run: LoadedRun }): JSX.Element | null {
+  const { t, render } = useTranslation();
+  const roleLabel = useWorkflowRoleLabel();
+  const owner = useRunOwner(view);
+  const last = view.visits.at(-1);
+  if (kind === 'held') {
+    const stopped = heldVisit(view);
+    const node = roleLabel(stopped?.role ?? last?.role ?? '');
+    const cause = view.heldCause === 'revision_limit_exhausted' ? t('taskRuns.heldLimit')
+      : view.heldCause === 'task_timed_out_without_result' || view.heldCause === 'task_timed_out_after_result' ? t('taskRuns.heldTimeout', { node })
+        : stopped?.outcome === 'BLOCK' ? t('taskRuns.heldBlocked', { node })
+          : view.heldCause === 'task_failed_without_result' || view.heldCause === 'task_failed_after_result' ? t('taskRuns.heldCrash', { node }) : t('taskRuns.heldAt', { node });
+    return <span className="text-attention-text">{cause}{owner && <> · {render('taskRuns.waitingFor', { agent: <IdentityName canonicalId={owner} /> })}</>}</span>;
+  }
+  if (kind === 'failed') return <span className="text-status-escalated">{t('taskRuns.failedAt', { node: roleLabel(last?.role ?? '') })}</span>;
+  if (kind === 'cancelled') return <span className="text-text-secondary"><CancelledBy view={view} /></span>;
+  if (kind === 'running' || kind === 'cancelling') {
+    const current = view.visits.find(s => s.current) ?? last;
+    return current ? <span className="text-info"><span className="text-text-primary">{t('taskRuns.atVisit', { node: roleLabel(current.role), count: view.visits.indexOf(current) + 1 })}</span></span>
+      : 'progress' in run && run.progress ? <span>{t(run.progress === 'queued' ? 'taskRuns.queued' : 'taskRuns.executing')}</span> : null;
+  }
+  const returns = view.returnCounters ? view.returnCounters.reduce((sum, c) => sum + c.used, 0)
+    : view.visits.some(v => v.destination) ? view.visits.filter(v => v.destination?.kind === 'node' && v.destination.is_return).length : null;
+  return <span className="text-text-primary">{t('taskRuns.visitCount', { count: view.visits.length })}{returns !== null && <> · {t('taskRuns.returnCount', { count: returns })}</>}</span>;
+}
+function CancelledBy({ view }: { view: View }): JSX.Element {
+  const { t, render } = useTranslation();
+  const c = view.cancellation;
+  if (c?.by) return <>{render('taskRuns.cancelledBy', { agent: <IdentityName canonicalId={c.by} /> })}</>;
+  return <>{t(c?.origin === 'founder_cancel' ? 'taskRuns.cancelledByFounder' : c?.origin === 'source_terminal' ? 'taskRuns.cancelledBySource' : 'taskRuns.cancelledUnknown')}</>;
+}
+/** Shown whether or not the card is expanded: the recorded cause, the owner and what can happen next. */
+function RunCause({ kind, view }: { kind: 'held' | 'failed' | 'cancelled'; view: View }): JSX.Element {
+  const { t, render } = useTranslation();
+  const roleLabel = useWorkflowRoleLabel();
+  const recordedToken = useRecordedToken();
+  const owner = useRunOwner(view);
+  const ownerNode = owner ? <IdentityName canonicalId={owner} /> : '—';
+  const stopped = heldVisit(view);
+  const causeKey = view.heldCause && Object.prototype.hasOwnProperty.call(HOLD_CAUSE, view.heldCause) ? HOLD_CAUSE[view.heldCause as GenericHoldCause] : null;
+  const limit = kind === 'held' && view.heldCause === 'revision_limit_exhausted';
+  const tone = kind === 'held' ? 'bg-attention-soft' : kind === 'failed' ? 'bg-tier-red-tint' : 'bg-surface-sunken';
+  const icon = kind === 'held' ? <CirclePause size={16} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
+    : kind === 'failed' ? <CircleX size={16} className="text-status-escalated mt-0.5 shrink-0" aria-hidden="true" /> : <Ban size={16} className="text-text-secondary mt-0.5 shrink-0" aria-hidden="true" />;
+  const reason = kind === 'held' ? stopped?.findings[0] : null;
+  return <div className={`${tone} mx-3 mb-3 flex min-w-0 gap-2 rounded-md px-3 py-2 text-sm wrap-anywhere`}>
+    {icon}
+    <div className="min-w-0 space-y-1">
+      {kind === 'cancelled' ? <p><strong><CancelledBy view={view} /></strong></p>
+        : <p><strong>{t(kind === 'held' ? 'taskRuns.causeHeld' : 'taskRuns.causeFailed')}</strong>{' '}
+          {kind === 'held' ? stopped?.outcome === 'BLOCK' ? t('taskRuns.causeBlocked', { node: roleLabel(stopped.role) })
+            : causeKey ? t(causeKey) : view.heldCause ? recordedToken(view.heldCause) : t('taskRuns.causeNone')
+            : view.failureCause ?? t('taskRuns.causeNone')}</p>}
+      {reason && <p>{t('taskRuns.reason', { reason })}</p>}
+      {limit && view.returnCounters && view.returnCounters.length > 0 && <ul className="font-medium">
+        {view.returnCounters.map(c => <li key={c.nodeId}>{t('taskRuns.returnsUsed', { node: roleLabel(c.role), used: c.used, limit: c.limit })}</li>)}
+      </ul>}
+      <p className="text-text-secondary">{render('taskRuns.owner', { agent: ownerNode })}{' '}
+        {limit ? render('taskRuns.limitNote', { agent: ownerNode }) : kind === 'held' ? t(view.historical ? 'taskRuns.historicalRecovery' : 'taskRuns.recovery')
+          : t(kind === 'failed' ? 'taskRuns.failedNote' : 'taskRuns.cancelledNote')}</p>
+      {kind === 'held' && view.historical && view.legacyHold && <p className="text-text-secondary">
+        {t('seqwf.hold.nextOwner')}: {recordedToken(view.legacyHold.next_owner)} · {t('seqwf.hold.action')}: {recordedToken(view.legacyHold.action)}</p>}
     </div>
-    <p aria-live="polite" className="sr-only">{run.display_id} <TaskRunStatus run={run} /></p>
-    {loaded.query.refreshFailed && <WorkflowUnavailable retry={() => loaded.query.refetch()} />}
-    {('terminal_outcome' in run ? run.terminal_outcome === 'failed' : run.state === 'failed') && view.failureCause && <p className="text-status-abandoned border-border-default border-t px-4 py-3 text-sm wrap-anywhere">{view.failureCause}</p>}
-    <div id={`${id}-steps`} hidden={!open}>
-      {open && <>
-        {run.state === 'held' && <HeldRunPanel view={view} />}
-        <WorkflowRunSteps steps={view.steps} base={base} />
-      </>}
-    </div>
-  </section>;
+  </div>;
 }
 export function WorkflowStepContext({ runId, taskId, base }: { runId: string; taskId: string; base: string }): JSX.Element {
   const { t, render } = useTranslation();
@@ -145,12 +254,12 @@ export function WorkflowStepContext({ runId, taskId, base }: { runId: string; ta
   const roleLabel = useWorkflowRoleLabel();
   const loaded = useTaskRunView(runId);
   const sourceTask = useTask(loaded.view?.sourceId ?? '');
-  if (loaded.unavailable) return <WorkflowUnavailable retry={loaded.retry} />;
+  if (loaded.unavailable) return <WorkflowUnavailable scope="run" retry={loaded.retry} />;
   if (!loaded.view || !loaded.detail) return <WorkflowSkeleton />;
   const view = loaded.view;
   const step = view.steps.find(s => s.taskId === taskId);
   const run = loaded.detail.run;
-  if (!view.sourceId || !step) return <WorkflowUnavailable retry={() => loaded.query.refetch()} />;
+  if (!view.sourceId || !step) return <WorkflowUnavailable scope="run" retry={() => loaded.query.refetch()} />;
   const source = <Link className="text-id-task inline-flex min-h-11 min-w-0 items-center font-mono break-all hover:underline" to={`${base}/tasks/${encodeURIComponent(view.sourceId)}`}>{view.sourceId}<span className="ml-2 hidden max-w-64 truncate font-sans sm:inline" title={sourceTask.data?.brief}>{sourceTask.data?.brief.split('\n')[0]}</span></Link>;
   const runLink = <Link className="text-accent-text inline-flex min-h-11 shrink-0 items-center font-mono hover:underline" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{run.display_id}</Link>;
   return <div className="mt-3 min-w-0 text-sm">
