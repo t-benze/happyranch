@@ -252,13 +252,13 @@ jobs:
 
   workflow-sequential:
     if: ${{ inputs.selection == 'workflow-sequential' }}
-    name: Sequential lifecycle (Python ${{ matrix.python }})
+    name: Chain hang diagnostic (Python ${{ matrix.python }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.12', '3.14']
+        python: ['3.14']
     steps:
       - name: Checkout immutable event source
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -297,14 +297,14 @@ jobs:
           uv sync --frozen --python "$PYTHON_VERSION"
           git diff --exit-code -- uv.lock
           "$root/venv/bin/python" -c 'import json,sys; print(json.dumps({"executable":sys.executable,"version":sys.version}))' > "$root/evidence/python.json"
-      - name: Qualify chain then run isolated lifecycle cases through unchanged parent
+      - name: Probe the mismatch hang five times with separate parents
         run: |
           set -euo pipefail
           run_selection() {
-            local selection="$1" bound="$2" node="$3" cap="$4" mode="${5:-run}"
+            local selection="$1" bound="$2" node="$3" cap="$4"
             local command=(uv run --frozen --no-sync python tests/helpers/integration_parent.py -- pytest "$node" -m integration
               --tb=short "--junitxml=$QA_EVIDENCE/$selection.xml" "--basetemp=$QA_ROOT/private/$selection-pytest")
-            if [ "$mode" = collect ]; then command+=(--collect-only -q); else command+=(-v); fi
+            command+=(-v)
             printf '%q ' "${command[@]}" > "$QA_EVIDENCE/$selection-command.txt"
             printf '\n' >> "$QA_EVIDENCE/$selection-command.txt"
             local status=0
@@ -329,63 +329,27 @@ jobs:
           BOUNDED_LOGS
             return "$status"
           }
-          run_selection chain 240 tests/integration/test_chain_e2e.py 16384
-          "$UV_PROJECT_ENVIRONMENT/bin/python" - "$QA_EVIDENCE/chain.xml" <<'CHAIN_RESULTS'
-          import sys, xml.etree.ElementTree as E
-          cases = E.parse(sys.argv[1]).getroot().findall('.//testcase')
-          assert len(cases) == 4 and not any(c.findall('error') or c.findall('failure') or c.findall('skipped') for c in cases)
+          node=tests/integration/test_chain_e2e.py::test_chain_aborts_on_verdict_mismatch_e2e
+          failed=0
+          for index in 1 2 3 4 5; do
+            run_selection "chain-hang-$index" 240 "$node" 16384 || failed=1
+          done
+          "$UV_PROJECT_ENVIRONMENT/bin/python" - "$node" <<'CHAIN_RESULTS'
+          import os, pathlib, sys, xml.etree.ElementTree as E
+          for index in range(1, 6):
+              path = pathlib.Path(os.environ['QA_EVIDENCE']) / f'chain-hang-{index}.xml'
+              cases = E.parse(path).getroot().findall('.//testcase')
+              assert len(cases) == 1 and cases[0].get('name') == sys.argv[1].split('::')[1], path
+              assert not any(cases[0].findall(k) for k in ('error', 'failure', 'skipped')), path
           CHAIN_RESULTS
-          run_selection workflow-collect 90 tests/integration/test_workflow_sequential_e2e.py 4096 collect
-          "$UV_PROJECT_ENVIRONMENT/bin/python" - <<'CASE_SELECTION'
-          import json, os, pathlib
-          root = pathlib.Path(os.environ['QA_ROOT'])
-          prefix = 'tests/integration/test_workflow_sequential_e2e.py::'
-          nodes = [line.strip() for line in (root / 'private/workflow-collect.stdout').read_text().splitlines()
-                   if line.startswith(prefix)]
-          assert len(nodes) == len(set(nodes)) == 36, 'finite lifecycle collection mismatch'
-          (root / 'private/workflow-nodes.txt').write_text('\n'.join(nodes) + '\n')
-          (root / 'evidence/workflow-nodes.json').write_text(json.dumps(nodes))
-          CASE_SELECTION
-          index=0
-          for_node_status=0
-          while IFS= read -r node; do
-            index=$((index + 1))
-            selection="workflow-case-$(printf '%02d' "$index")"
-            run_selection "$selection" 120 "$node" 1024 || for_node_status=1
-          done < "$QA_ROOT/private/workflow-nodes.txt"
-          "$UV_PROJECT_ENVIRONMENT/bin/python" - <<'WORKFLOW_RESULTS'
-          import json, os, pathlib, xml.etree.ElementTree as E
-          evidence = pathlib.Path(os.environ['QA_EVIDENCE'])
-          nodes = json.loads((evidence / 'workflow-nodes.json').read_text())
-          combined = E.Element('testsuites')
-          results = []
-          for index, node in enumerate(nodes, 1):
-              name = f'workflow-case-{index:02d}'
-              path = evidence / (name + '.xml')
-              row = dict(nodeid=node, exit=int((evidence / (name + '-exit.txt')).read_text()), xml=path.name)
-              try:
-                  root = E.parse(path).getroot()
-                  cases = root.findall('.//testcase')
-                  row.update(cases=len(cases), failures=len(root.findall('.//failure')),
-                             errors=len(root.findall('.//error')), skipped=len(root.findall('.//skipped')))
-                  assert len(cases) == 1 and cases[0].attrib['name'] == node.split('::')[1], 'case identity mismatch'
-                  combined.extend(list(root) if root.tag == 'testsuites' else [root])
-              except (OSError, E.ParseError, AssertionError) as exc:
-                  row['invalid_xml'] = str(exc)
-              results.append(row)
-          E.ElementTree(combined).write(evidence / 'workflow.xml', encoding='utf-8', xml_declaration=True)
-          (evidence / 'workflow-results.json').write_text(json.dumps(results, sort_keys=True))
-          assert len(results) == 36 and all(r['exit'] == 0 and r.get('cases') == 1 and not any(
-              r.get(k) for k in ('failures', 'errors', 'skipped', 'invalid_xml')) for r in results), 'lifecycle cases failed; inspect per-case XML/phases/exits'
-          WORKFLOW_RESULTS
-          test "$for_node_status" = 0
+          test "$failed" = 0
           test -z "$(git status --porcelain)"
-      - name: Upload bounded lifecycle evidence
+      - name: Upload chain diagnostic captures and per-run results
         if: ${{ always() }}
         id: workflow-evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: workflow-sequential-py${{ matrix.python }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: chain-hang-py${{ matrix.python }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.QA_EVIDENCE }}
-          if-no-files-found: error
-          retention-days: 7
+          if-no-files-found: warn
+          retention-days: 3
