@@ -684,6 +684,22 @@ INTEGER result, operation/event IDs, held-event/CAS, new visit and request/recei
 digests. Native source/founder cancellation events retain their distinct origin
 and source state without inventing a callback actor/result.
 
+In `workflow-sequential-run-view@2`, each visit's `destination` describes the
+outcome edge in the run's pinned `definition_json`. A node edge returns
+`{kind:"node", node_id, is_return}`, with `is_return` true when the edge consumes
+`node_revisions`. Other edges return `{kind:"terminal"}`, `{kind:"hold"}` or
+`{kind:"fail"}`. Without an accepted outcome the destination is null, except
+that a `revision_limit_exhausted` hold retains the refused callback's declared
+destination. The hold leaves `accepted_result_id` and `outcome` null.
+
+Visit `revision` starts at zero and counts accepted returns into that node up
+to and including the visit. Detail-level `return_counters` lists one
+`{node_id, used, limit}` per declared return target in definition order, even
+when unused. The limit combines the pinned definition, original settings and
+launch `lower_limits`. Only a return that creates a successor increases usage.
+Forward visits, recovery attempts and refusals leave it unchanged. A declared
+destination can therefore coexist with a hold and no successor.
+
 Every generic output/outcome/finding is `agent_reported`. `engine_authenticated`
 labels only native task/principal/SID/result identity and original terminal/outer
 evidence digests authenticated by the applicable history scope. A rejected native callback

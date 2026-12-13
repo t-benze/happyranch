@@ -280,6 +280,7 @@ export interface SequentialControlRecord {
 }
 export interface GenericSequentialRunDetail {
   format: 'workflow-sequential-run-view@2'; org_slug: string; run: GenericSequentialRun; definition_json: string; request: string;
+  return_counters: { node_id: string; used: number; limit: number }[];
   inputs: SequentialRunDetail['inputs']; assignments: SequentialAssignment[]; controls: SequentialControlRecord[];
   latest_refusal?: WorkflowRefusal | null;
   native_cancellations: { event_id: string; event_sequence: number; kind: 'cancelled' | 'cancellation_finished';
@@ -288,6 +289,8 @@ export interface GenericSequentialRunDetail {
     visit_id: string; held_event_id: string | null }[];
   visits: { id: string; node_id: string; ordinal: number; state: string; selected: boolean;
     assignment_id: string; assignment_generation: number; accepted_result_id: number | null; outcome: string | null; findings: string[];
+    destination: { kind: 'node'; node_id: string; is_return: boolean } | { kind: 'terminal' | 'hold' | 'fail' } | null;
+    revision: number;
     content_provenance: 'agent_reported';
     native: { kind: 'engine_authenticated'; task_id: string; principal: string; session_id: string | null;
       result_id: number | null; terminal_digest: string | null; outer_digest: string | null } }[];
