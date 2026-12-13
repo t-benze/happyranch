@@ -728,6 +728,13 @@ batch/sequence/postcheck completeness are separate prerequisites. No automatic
 recovery or directory-fsync/crash-atomic guarantee follows. Historical bytes remain
 historical, with missing new-contract proof explicit; never rebind or retry them.
 
+Only the candidate's recall, peer tasks and trigger audit reads get one
+300 ms retry for a fully captured CLI HTTP 503 with the exact detail
+`census_database_busy` or `census_database_deadline`. Each attempt retains its
+own checked receipt. A second failure refuses. Capture uncertainty on either
+attempt halts. The [candidate read model](../../specs/formal/workspace-cleanup/CensusRead.tla)
+covers this decision independently of the outer batch.
+
 Captured native uncertainty (output cap, timeout, spawn/capture failure, signal or
 failed publication) is distinct from a fully captured ordinary nonzero gate
 denial. The writer and every eligibility/coverage/resume/report reader retain
@@ -783,6 +790,18 @@ receipt contracts stay unchanged; Darwin receipts require an explicit platform
 and closed native coverage schema. The batch observer records real BSD mount
 command evidence and boot identity without GNU findmnt or synthetic procfs keys.
 All three BSD mount parsers refuse empty/malformed/incomplete tables.
+
+`worktree_safety.py` keeps the caller's process group intact for external
+cancellation. On command timeout or error, Linux uses subreaper adoption
+to kill and reap descendants. On macOS, a pre-launch `ps` snapshot protects
+existing group members. The helper snapshots the command tree before TERM,
+tracks its PIDs across reparenting and includes new orphans in the owner's
+dedicated session group. It rechecks group membership before signalling,
+sends KILL to survivors, waits for the direct child and checks for live
+descendants again. Only the adopter can reap an orphaned zombie. Cleanup
+shares one half-second allowance. The five-second work cap and exit-2
+`safety_deadline` refusal still apply. A successful command's residue is
+left for the owner's independent check.
 
 **Completed workspace-cleanup runner groups (THR-407).** The batch reaps its
 runner before checking for residue. `killpg(..., 0)` alone also sees zombies;

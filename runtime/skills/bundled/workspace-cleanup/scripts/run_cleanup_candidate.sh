@@ -43,6 +43,28 @@ _wc_native() {
   return "$native_rc"
 }
 
+# Only candidate census reads may retry. Redirect each attempt separately so
+# a successful retry never feeds the first error line to a gate's JSON reader.
+_wc_census_read() {
+  local sink="$1" target="$2" rc=0
+  shift 2
+  _wc_native "$sink" "$@" > "$target" || rc=$?
+  [ "$rc" -eq 1 ] || return "$rc"
+  # cli._shared prints the HTTP response on stdout and exits 1. Require the
+  # entire checked receipt, not a substring of a diagnostic or task brief.
+  python3 - "$sink" "$@" <<'PY_CENSUS' || return 1
+import json, re, sys
+with open(sys.argv[1]) as stream:
+    receipt = json.load(stream)
+pattern = r'Error \(503\): \{[ \t]*"detail"[ \t]*:[ \t]*"census_database_(busy|deadline)"[ \t]*\}\n'
+if (receipt['argv'] != sys.argv[2:] or receipt['exit_code'] != 1 or receipt['error'] is not None
+        or receipt['stderr'] or not re.fullmatch(pattern, receipt['stdout'])):
+    raise SystemExit(1)
+PY_CENSUS
+  sleep 0.3 || return 1
+  _wc_native "${sink%.native.json}.retry.native.json" "$@" > "$target"
+}
+
 _wc_evidence_failure() {
   printf '{"decision":"evidence_failure","reason":"%s"}\n' "$1"
   return 3
@@ -986,13 +1008,13 @@ _wc_join() {
   WC_JOIN_NUMBER=$((${WC_JOIN_NUMBER:-0}+1))
   local tasks="$WC_TMP/peer-tasks.json" trigger="$WC_TMP/trigger-audit.json"
   local ids="$WC_TMP/peer-ids.tsv" tid kind join_digest
-  if ! _wc_native "$WC_TMP/peer-tasks-$WC_JOIN_NUMBER.native.json" happyranch tasks --org "$ORG" --agent "$AGENT" --limit 1000 \
-        --all-pages --cleanup-census --json > "$tasks" 2>/dev/null; then
+  if ! _wc_census_read "$WC_TMP/peer-tasks-$WC_JOIN_NUMBER.native.json" "$tasks" happyranch tasks --org "$ORG" --agent "$AGENT" --limit 1000 \
+        --all-pages --cleanup-census --json 2>/dev/null; then
     { _wc_refuse "peer_history_unavailable"; return 2; }
   fi
-  if ! _wc_native "$WC_TMP/trigger-audit-$WC_JOIN_NUMBER.native.json" happyranch audit --org "$ORG" --agent "$AGENT" \
+  if ! _wc_census_read "$WC_TMP/trigger-audit-$WC_JOIN_NUMBER.native.json" "$trigger" happyranch audit --org "$ORG" --agent "$AGENT" \
         --action workspace_cleanup_triggered --limit 1000 --all-pages --json \
-        > "$trigger" 2>/dev/null; then
+        2>/dev/null; then
     { _wc_refuse "trigger_history_unavailable"; return 2; }
   fi
   if ! python3 -c 'import json,sys
@@ -1086,7 +1108,7 @@ run_cleanup_candidate() {
   fi
 
   TASK_JSON="$WC_TMP/task.json"; export TASK_JSON
-  if ! _wc_native "$WC_TMP/task.native.json" happyranch recall --org "$ORG" "$TASK" > "$TASK_JSON" 2>/dev/null; then
+  if ! _wc_census_read "$WC_TMP/task.native.json" "$TASK_JSON" happyranch recall --org "$ORG" "$TASK" 2>/dev/null; then
     { _wc_refuse "authoritative_task_unavailable"; return 2; }
   fi
   local owner task_status bytes_before cache_status_before cache_source_before
@@ -1114,7 +1136,7 @@ run_cleanup_candidate() {
   # Preserve admission evidence; capture and compare a separate current target
   # recall before the complete pre-action pass. Never reuse task.json as current.
   local fresh_task_json="$WC_TMP/pre-action-task.json" target_check_rc=0
-  if ! _wc_native "$WC_TMP/pre-action-task.native.json" happyranch recall --org "$ORG" "$TASK" > "$fresh_task_json" 2>/dev/null; then
+  if ! _wc_census_read "$WC_TMP/pre-action-task.native.json" "$fresh_task_json" happyranch recall --org "$ORG" "$TASK" 2>/dev/null; then
     { _wc_refuse "pre_action_task_unavailable"; return 2; }
   fi
   python3 - "$_WC_RUNNER_SKILL_DIR/scripts" "$TASK_JSON" "$fresh_task_json" "$TASK" "$AGENT" <<'PY_TARGET' || target_check_rc=$?

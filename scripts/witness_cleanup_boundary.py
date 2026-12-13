@@ -19,7 +19,7 @@ import sys
 import tempfile
 from typing import Any
 
-CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'B1', 'B2', 'B3', 'B4', 'J1', 'P1', 'R1', 'R2', 'R3')
+CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'J1', 'P1', 'R1', 'R2', 'R3')
 MARKER = 'HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)'
 
 
@@ -551,6 +551,127 @@ def b3(w: Witness) -> None:
 def b4(w: Witness) -> None:
     for mode in ('threaded', 'live', 'mixed', 'ps-denied', 'ps-malformed', 'ps-empty'):
         batch_group(w, mode)
+
+
+def b5(w: Witness) -> None:
+    import base64
+    busy = 'Error (503): {"detail":"census_database_busy"}'
+    deadline = 'Error (503): {"detail":"census_database_deadline"}'
+    cases = [
+        ([busy, busy], 'authoritative_task_unavailable'),
+        ([deadline, None], 'gate:retention-age'),
+        ([busy.replace('503', '502')], 'authoritative_task_unavailable'),
+        ([busy.replace('busy', 'busy_extra')], 'authoritative_task_unavailable'),
+    ]
+    rows = [w.candidate(f'TASK-{i}', dt.datetime.now(dt.timezone.utc).isoformat())
+            for i in range(1, len(cases) + 1)]
+    w.replies['errors'] = {f'TASK-{i}': errors for i, (errors, _) in enumerate(cases, 1)}
+    w.sync()
+    fixture = w.fixtures / 'happyranch'
+    fixture.write_text(f"""#!{sys.executable}
+import json, os, pathlib, sys
+assert sys.argv[1] == 'recall'
+task = sys.argv[-1]
+reply = json.loads(pathlib.Path(os.environ['WITNESS_REPLIES']).read_text())
+counter = pathlib.Path(os.environ['WITNESS_COUNT'] + task)
+i = int(counter.read_text()) if counter.exists() else 0
+counter.write_text(str(i+1))
+message = reply['errors'][task][i]
+print(message or json.dumps(reply['tasks'][task]))
+sys.exit(int(bool(message)))
+""")
+    manifest = w.write(w.root / 'manifest.json', [dict(
+        candidate=row['candidate'], containing=row['containing'], kind=row['kind'], allocated_bytes=0,
+    ) for row in rows])
+    output = w.workspace / 'output/TASK-actor/batch'
+    receipt = w.run([sys.executable, str(w.scripts / 'run_cleanup_batch.py'),
+                     '--manifest', str(manifest), '--history-exclusions', str(w.history),
+                     '--journal', str(output / 'journal.jsonl'), '--evidence-dir', str(output),
+                     '--deadline-seconds', '30', '--candidate-timeout-seconds', '10'])
+    journal = [json.loads(line) for line in (output / 'journal.jsonl').read_text().splitlines()]
+    w.check(receipt['exit_code'] == 0 and len(journal) == len(cases), 'B5_batch_complete')
+    for i, (errors, reason) in enumerate(cases, 1):
+        attempt = output / 'attempts' / str(i)
+        inputs = json.loads((attempt / 'terminal-native.json').read_text())['native_inputs']
+        captures = [json.loads(base64.b64decode(item['bytes_base64'])) for item in inputs
+                    if item['name'].endswith('.native.json') and not item['name'].startswith('.')]
+        w.check(len(captures) == len(errors) == int(Path(str(w.counter) + f'TASK-{i}').read_text()),
+                f'B5_attempts_and_distinct_native_receipts_{i}')
+        for capture, error in zip(captures, errors):
+            w.check(capture['exit_code'] == int(bool(error)) and capture['error'] is None
+                    and (capture['stdout'] == error + '\n' if error else
+                         json.loads(capture['stdout']) == w.records[f'TASK-{i}']), f'B5_stream_{i}')
+        w.check(journal[i-1]['receipt'] == {'decision': 'refused', 'reason': reason}
+                and journal[i-1]['exit_code'] == 2 and (attempt / 'ack.json').exists(), f'B5_refusal_{i}')
+
+
+def b6(w: Witness) -> None:
+    import ctypes
+    if sys.platform != 'linux' or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):
+        raise RuntimeError('B6 requires Linux subreaper for fixture teardown')
+    _stalled_transport(w, darwin=False)
+    w.counter.unlink()
+    _stalled_transport(w, darwin=True)
+
+
+def _stalled_transport(w: Witness, *, darwin: bool) -> None:
+    import signal
+    # Stall a transport grandchild under the real preserved command. The
+    # witness adopts any leaks, even zombies, independently of batch ps.
+    for name, body in {
+        'git': r"""case "$1" in
+  rev-parse) if [ "$2" = HEAD ]; then printf '%040d\n' 1; else echo task/TASK-1; fi ;;
+  remote) echo https://github.com/example/fixture ;;
+  ls-remote) sh -c 'if [ "$WITNESS_IGNORE_TERM" = yes ]; then trap "" TERM; fi
+                   cat /proc/$$/stat > "$WITNESS_COUNT"; sleep 12 & wait' & wait ;;
+  *) exit 91 ;;
+esac""",
+        'gh': """echo '[{"data":{"repository":{"pullRequests":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}]'""",
+    }.items():
+        fixture = w.fixtures / name
+        fixture.write_text('#!/bin/sh\n' + body + '\n')
+        fixture.chmod(0o700)
+    argv = [sys.executable, str(w.scripts / 'worktree_safety.py'), '--timeout', '1',
+            'preserved', str(w.primary), str(w.primary), 'TASK-1']
+    if darwin:
+        # Only the inner helper takes the Darwin branch. Its parent still
+        # adopts orphans on Linux, standing in for launchd.
+        argv[1:2] = ['-c', 'import sys; sys.path.insert(0, sys.argv.pop(1)); '
+                     'import worktree_safety as s; sys.platform="darwin"; sys.exit(s.main())', str(w.scripts)]
+    proc = subprocess.Popen(argv, env=dict(w.env, WITNESS_IGNORE_TERM='yes' if darwin else 'no'),
+                            start_new_session=True, stdout=subprocess.PIPE, text=True)
+    try:
+        out, _ = proc.communicate(timeout=4)
+        w.check(proc.returncode == 2 and json.loads(out)['reason'] == 'safety_deadline'
+                and w.counter.exists(), 'B6_transport_timed_out')
+        fields = w.counter.read_text().split()
+        w.check(int(fields[4]) == proc.pid, 'B6_transport_in_owner_group')
+        if darwin:
+            # Only the adopter can wait for exited orphans. A live one
+            # returns pid zero here and must fail before teardown.
+            try:
+                while True:
+                    w.check(os.waitpid(-1, os.WNOHANG)[0] > 0, 'B6_darwin_no_live_orphan')
+            except ChildProcessError:
+                w.check(not Path('/proc', fields[0]).exists(), 'B6_darwin_transport_settled')
+            return
+        try:
+            os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            w.check(not Path('/proc', fields[0]).exists(), 'B6_transport_reaped')
+        else:
+            raise AssertionError('B6_leaked_descendant')
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        while True:
+            try:
+                os.waitpid(-1, 0)
+            except ChildProcessError:
+                break
 
 
 def j1(w: Witness) -> None:

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import signal
 import stat
 import subprocess
 import sys
@@ -20,6 +21,121 @@ import time
 
 OUTPUT_CAP = 1048576
 SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _enable_subreaper():
+    # Dedicated, single-command-at-a-time CLI process. Linux reparents orphaned
+    # transports here instead of to init, without changing anyone's PGID.
+    import ctypes
+    if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise RuntimeError("subreaper_unavailable")
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL or Path("/proc/thread-self/children").read_bytes().strip():
+        raise RuntimeError("unexpected_helper_children")
+
+
+def _reap_descendants(deadline, result):
+    # The Popen child has been waited. Only signal our own unreaped children
+    # (their PIDs cannot be reused). Killing one may reveal another generation.
+    terminated = False
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            if terminated and result is not None:
+                # Some nonzero codes (e.g. missing remote branch) carry data.
+                raise RuntimeError("incomplete_helper_command") from None
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("descendant_reap_deadline")
+        if pid:
+            continue
+        if result is not None and result.returncode == 0:
+            # A normally completed command with a live background process is
+            # anomalous. Leave that residue for the owner's existing halt.
+            raise RuntimeError("unexpected_helper_residue")
+        for child in Path("/proc/thread-self/children").read_bytes().split():
+            os.kill(int(child), signal.SIGKILL)
+            terminated = True
+        time.sleep(0.005)
+
+
+def _darwin_group(deadline: float) -> dict[int, int]:
+    """Live PID -> parent in the caller's group, including reparented members."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("helper_group_deadline")
+    table = subprocess.run(
+        ["/bin/ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid=", "-o", "stat="],
+        capture_output=True, timeout=remaining, check=True,
+    )
+    if table.stderr or len(table.stdout) > OUTPUT_CAP:
+        raise RuntimeError("helper_group_unavailable")
+    group = os.getpgrp()
+    members = {}
+    for line in table.stdout.splitlines():
+        fields = line.split()
+        if len(fields) != 4 or not all(field.isdigit() for field in fields[:3]):
+            raise RuntimeError("malformed_helper_group")
+        pid, parent, pgid = map(int, fields[:3])
+        if pgid == group and fields[3][:1] != b"Z":
+            if pid <= 1 or pid in members:
+                raise RuntimeError("invalid_helper_group")
+            members[pid] = parent
+    if os.getpid() not in members:
+        raise RuntimeError("missing_helper_group")
+    if time.monotonic() >= deadline:
+        raise TimeoutError("helper_group_deadline")
+    return members
+
+
+def _settle_darwin(process: subprocess.Popen, before: set[int], deadline: float) -> bool:
+    # The owner runs one command at a time. Never signal the group itself,
+    # the runner, or residue that was already present before this command.
+    tracked = {process.pid}
+    owner_session = os.getsid(0) == os.getpgrp()
+    terminated = False
+    sig = signal.SIGTERM
+    try:
+        while True:
+            process.poll()
+            members = _darwin_group(deadline)
+            # Snapshot the whole tree before signalling. Keep known PIDs
+            # through adoption, and include new orphans already reparented
+            # outside the group (launchd) before we could see their parent.
+            children: dict[int, list[int]] = {}
+            for pid, parent in members.items():
+                if pid not in before:
+                    children.setdefault(parent, []).append(pid)
+                    if owner_session and parent not in members:
+                        tracked.add(pid)
+            pending = list(tracked)
+            while pending:
+                for pid in children.get(pending.pop(), ()):
+                    if pid not in tracked:
+                        tracked.add(pid)
+                        pending.append(pid)
+            tracked.intersection_update(members)
+            if not tracked and process.returncode is not None:
+                return terminated
+            for pid in tracked:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("descendant_reap_deadline")
+                try:
+                    if os.getpgid(pid) != os.getpgrp():
+                        raise RuntimeError("helper_group_changed")
+                    os.kill(pid, sig)
+                    terminated = True
+                except ProcessLookupError:
+                    pass
+            pause = 0.05 if sig == signal.SIGTERM else 0.005
+            time.sleep(min(pause, max(0, deadline - time.monotonic())))
+            sig = signal.SIGKILL
+    finally:
+        # Even if ps failed, retain direct-child cleanup. The owner still
+        # checks the entire group and halts on live or unknown residue.
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=max(0, deadline - time.monotonic()))
 
 
 class Budget:
@@ -34,13 +150,22 @@ class Budget:
         self.check()
         # The caller owns this helper's process group. Children inherit it,
         # so the root owner's TERM/KILL/reap also covers Git/gh descendants.
-        process = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if sys.platform == "linux":
+            _enable_subreaper()
+        elif sys.platform == "darwin":
+            try:
+                before = set(_darwin_group(self.deadline))
+            except (TimeoutError, subprocess.TimeoutExpired) as exc:
+                raise TimeoutError("safety_deadline") from exc
+            self.check()
         output = [bytearray(), bytearray()]
         selector = selectors.DefaultSelector()
-        for index, stream in enumerate((process.stdout, process.stderr)):
-            os.set_blocking(stream.fileno(), False)
-            selector.register(stream, selectors.EVENT_READ, index)
+        result = None
+        process = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
+            for index, stream in enumerate((process.stdout, process.stderr)):
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ, index)
             while selector.get_map():
                 self.check()
                 for key, _ in selector.select(min(0.05, max(0, self.deadline-time.monotonic()))):
@@ -51,15 +176,27 @@ class Budget:
                         output[key.data].extend(chunk)
                         if sum(map(len, output)) > OUTPUT_CAP:
                             raise RuntimeError("subprocess_output_cap")
-            code = process.wait(timeout=max(0.001, self.deadline-time.monotonic()))
-            return subprocess.CompletedProcess(args, code, output[0].decode(), output[1].decode())
+            try:
+                code = process.wait(timeout=max(0.001, self.deadline-time.monotonic()))
+            except subprocess.TimeoutExpired as exc:
+                if sys.platform == "darwin":
+                    raise TimeoutError("safety_deadline") from exc
+                raise
+            result = subprocess.CompletedProcess(args, code, output[0].decode(), output[1].decode())
+            return result
         finally:
             selector.close()
-            if process.poll() is None:
-                process.kill()
-                process.wait(timeout=0.5)
             process.stdout.close()
             process.stderr.close()
+            reap_deadline = time.monotonic() + 0.5
+            if sys.platform == "darwin" and (result is None or result.returncode):
+                if _settle_darwin(process, before, reap_deadline) and result is not None:
+                    raise RuntimeError("incomplete_helper_command")
+            elif process.poll() is None:
+                process.kill()
+                process.wait(timeout=0.5)
+            if sys.platform == "linux":
+                _reap_descendants(reap_deadline, result)
 
     def required(self, args, cwd):
         result = self.command(args, cwd)
