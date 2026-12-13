@@ -12,34 +12,37 @@ import type { AuthorDetail, AuthorSummary } from '@/lib/api/workflowSequential';
 
 export type { AuthorDetail, AuthorIssue, AuthorSummary } from '@/lib/api/workflowSequential';
 
+/** List query options; also used by fresh reads outside a mounted observer (identity resolution). */
+export const authorListQuery = (slug: string) => ({
+  queryKey: ['workflow-authoring', slug, 'list'] as const,
+  queryFn: async ({ signal }: { signal?: AbortSignal }): Promise<AuthorSummary[]> => {
+    const all: AuthorSummary[] = [];
+    const seen = new Set<string>();
+    let after: string | undefined;
+    // The server pages a few custom identities at a time, so follow next_after
+    // unchanged until null. A repeated cursor fails visibly instead of looping.
+    for (;;) {
+      const { workflows, next_after } = await workflowSequential.listAuthorWorkflows(slug, after, signal);
+      all.push(...workflows);
+      if (next_after === null) return all;
+      if (seen.has(next_after)) throw new Error('workflow_list_cursor_repeated');
+      seen.add(next_after);
+      after = next_after;
+    }
+  },
+});
+
+export const authorDetailQuery = (slug: string, id: string) => ({
+  queryKey: ['workflow-authoring', slug, 'detail', id] as const,
+  queryFn: ({ signal }: { signal?: AbortSignal }): Promise<AuthorDetail> => workflowSequential.getAuthorWorkflow(slug, id, signal),
+});
+
 export function useAuthorWorkflows(slug: string) {
-  return useQuery({
-    queryKey: ['workflow-authoring', slug, 'list'],
-    enabled: !!slug, retry: false, staleTime: 0, refetchOnWindowFocus: false,
-    queryFn: async ({ signal }): Promise<AuthorSummary[]> => {
-      const all: AuthorSummary[] = [];
-      const seen = new Set<string>();
-      let after: string | undefined;
-      // The server pages a few custom identities at a time, so follow next_after
-      // unchanged until null. A repeated cursor fails visibly instead of looping.
-      for (;;) {
-        const { workflows, next_after } = await workflowSequential.listAuthorWorkflows(slug, after, signal);
-        all.push(...workflows);
-        if (next_after === null) return all;
-        if (seen.has(next_after)) throw new Error('workflow_list_cursor_repeated');
-        seen.add(next_after);
-        after = next_after;
-      }
-    },
-  });
+  return useQuery({ ...authorListQuery(slug), enabled: !!slug, retry: false, staleTime: 0, refetchOnWindowFocus: false });
 }
 
 export function useAuthorWorkflow(slug: string, id: string) {
-  return useQuery({
-    queryKey: ['workflow-authoring', slug, 'detail', id],
-    enabled: !!slug && !!id, retry: false, staleTime: 0, refetchOnWindowFocus: false,
-    queryFn: ({ signal }): Promise<AuthorDetail> => workflowSequential.getAuthorWorkflow(slug, id, signal),
-  });
+  return useQuery({ ...authorDetailQuery(slug, id), enabled: !!slug && !!id, retry: false, staleTime: 0, refetchOnWindowFocus: false });
 }
 
 /** One send per call; the journal refuses (and sends nothing) without verified storage or while a save is unresolved. */

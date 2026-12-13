@@ -6,18 +6,16 @@ import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import { ApiError } from '@/lib/api';
 import type { AuthorDetail } from '@/hooks/workflowAuthoring';
-import { errorCode, useAuthorWorkflow } from './hooks';
+import { errorCode, useAuthorWorkflow, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
-
-export interface SavedFlash { saved: string }
 
 export function WorkflowDetail(): JSX.Element {
   const { slug = '', definitionId = '' } = useParams();
   const { t } = useTranslation();
   const q = useAuthorWorkflow(slug, definitionId);
-  const flash = (useLocation().state as SavedFlash | null)?.saved;
+  const flash = (useLocation().state as SavedFlash | null) ?? undefined;
   const name = useWorkflowName();
   if (q.isPending) return <><Breadcrumbs current={t('wfa.loadingShort')} /><p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p></>;
   if (q.isError) {
@@ -33,14 +31,15 @@ export function WorkflowDetail(): JSX.Element {
   return <Loaded d={q.data} slug={slug} flash={flash} title={name(q.data)} />;
 }
 
-function Loaded({ d, slug, flash, title }: { d: AuthorDetail; slug: string; flash?: string; title: string }): JSX.Element {
+function Loaded({ d, slug, flash, title }: { d: AuthorDetail; slug: string; flash?: SavedFlash; title: string }): JSX.Element {
   const { t } = useTranslation();
   const nodes = useDetailNodes()(d);
   const editable = d.actions.includes('edit') && d.origin === 'org';
   const label = nodeLabelOf(nodes?.map(n => n.name) ?? [], t('wfa.untitledNode'));
   return <div className="max-w-290">
     <Breadcrumbs current={title} />
-    {flash && <Banner tone="ok">{t('wfa.savedFlash', { name: flash })}</Banner>}
+    {flash?.saved && <Banner tone="ok">{t('wfa.savedFlash', { name: flash.saved })}</Banner>}
+    {flash?.savedNewer && <Banner tone="warn">{t('wfa.savedNewer')}</Banner>}
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<>{title}{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
       lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
       actions={editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>} />

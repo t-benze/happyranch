@@ -74,7 +74,7 @@ definition keeps the derived process/exhaustion/assessments with a warning whose
 Refresh refetches the definition, and any other definition error explains that the
 original admitted definition is unavailable. No run control is mounted.
 
-`features/workflows/SequentialSetup` (Setup tab) manages fresh-run admission
+`shared/workflows/SequentialSetup` (Settings → Organization → Workflow setup; the Workflows Setup tab is retired) manages fresh-run admission
 through `useSequentialSettingsActions` / `useSequentialSettingsFence` provider
 custody. Admission receipts and lookup outcomes stay in per-QueryClient memory
 per org and workflow (never persisted). Setup offers a

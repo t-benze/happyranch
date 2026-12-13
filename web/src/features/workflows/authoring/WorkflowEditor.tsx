@@ -7,7 +7,9 @@
  * Check save status reports what happened to that original request only.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { Link, Navigate, useBlocker, useNavigate, useParams } from 'react-router-dom';
+import { ApiError } from '@/lib/api';
 import { ArrowDown, ArrowRight, ArrowUp, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/design-system/primitives/Dialog';
@@ -18,7 +20,7 @@ import type { Destination } from '@/lib/workflowDrafts';
 /** Plain join: tailwind-merge would read the custom `text-body-sm`/`text-overline` sizes as colours and drop them. */
 const cn = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(' ');
 import { Breadcrumbs } from './Breadcrumbs';
-import { createDraft, errorCode, openCreate, openExisting, useAuthorWorkflow, useCanCreate, useDraftCustody, type DraftLoad, type SavedResult } from './hooks';
+import { createDraft, errorCode, landingFor, openCreate, openExisting, useAuthorWorkflow, useCreateAdmission, useDraftCustody, type DraftLoad, type SavedResult } from './hooks';
 import {
   MAX_NODES, MAX_PATHS, addNode, addPath, blankState, fieldId, isReturn, moveNode, removeNode, removePath, resolve,
   updateNode, updatePath, validate, type EditorState, type Issue,
@@ -48,6 +50,10 @@ export function WorkflowEditRoute(): JSX.Element {
     return () => { live = false; opening.current = false; };
   }, [slug, detail]);
   if (load && !('error' in load) && detail) return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} />;
+  // A 404 here is usually a version a later save replaced (possibly this browser's own
+  // unconfirmed save). The list opens the identity's current version, where an unresolved
+  // save still offers Check save status.
+  if (q.isError && q.error instanceof ApiError && q.error.status === 404) return <EditGone slug={slug} />;
   if (q.isError) return <OpenError code={errorCode(q.error)} retry={() => void q.refetch()} />;
   if (!detail) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
   // Read-only for everyone without edit (shipped presets, non-founders): show the definition.
@@ -56,12 +62,19 @@ export function WorkflowEditRoute(): JSX.Element {
   return <OpenError code={'error' in load ? load.error : 'workflow_draft_invalid'} />;
 }
 
-/** Create routes mount only when the founder-only list loaded and grants editing (see useCanCreate). */
-function CreateGate({ slug, children }: { slug: string; children: JSX.Element }): JSX.Element {
+/**
+ * Create routes mount only after a fresh successful Founder-only list read in this
+ * mount (see useCreateAdmission). Admission is separate from ongoing capability: once
+ * admitted the editor stays mounted, and a later failed list refresh only pauses
+ * saving (`writable` false) while the draft is kept.
+ */
+function CreateGate({ slug, children }: { slug: string; children: (gate: CreateGateState) => JSX.Element }): JSX.Element {
   const { t } = useTranslation();
-  const { q, allowed } = useCanCreate(slug);
-  if (q.isPending) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
-  if (allowed) return children;
+  const { q, allowed, fresh } = useCreateAdmission(slug);
+  const admitted = useRef(false);
+  if (allowed) admitted.current = true;
+  if (admitted.current) return children({ writable: !q.isError, retry: () => void q.refetch(), fresh });
+  if (q.isPending || q.isFetching) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
   return <><Breadcrumbs current={t('wfa.new')} />
     <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
       <h1 className="font-display text-text-primary text-lg">{t('wfa.createUnavailable')}</h1>
@@ -75,12 +88,14 @@ function CreateGate({ slug, children }: { slug: string; children: JSX.Element })
 }
 
 /** /workflows/new allocates a draft key, then reopens it from the URL. */
+export interface CreateGateState { writable: boolean; retry: () => void; fresh: () => boolean }
+
 export function WorkflowCreateRoute(): JSX.Element {
   const { slug = '' } = useParams();
-  return <CreateGate slug={slug}><CreateStart slug={slug} /></CreateGate>;
+  return <CreateGate slug={slug}>{gate => <CreateStart slug={slug} fresh={gate.fresh} />}</CreateGate>;
 }
 
-function CreateStart({ slug }: { slug: string }): JSX.Element {
+function CreateStart({ slug, fresh }: { slug: string; fresh: () => boolean }): JSX.Element {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [error, setError] = useState<string | null>(null);
@@ -89,18 +104,20 @@ function CreateStart({ slug }: { slug: string }): JSX.Element {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+    // Re-check the grant at the moment of allocation: no draft key without a fresh read.
+    if (!fresh()) { setError('workflow_create_unadmitted'); return; }
     createDraft(slug, blankState(done)).then(key => navigate(`/orgs/${slug}/workflows/new/${key}`, { replace: true }), e => setError(errorCode(e)));
-  }, [slug, navigate, done]);
+  }, [slug, navigate, done, fresh]);
   if (error) return <OpenError code={error} />;
   return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
 }
 
 export function WorkflowCreateDraftRoute(): JSX.Element {
   const { slug = '', draftKey = '' } = useParams();
-  return <CreateGate slug={slug}><CreateDraft slug={slug} draftKey={draftKey} /></CreateGate>;
+  return <CreateGate slug={slug}>{gate => <CreateDraft slug={slug} draftKey={draftKey} gate={gate} />}</CreateGate>;
 }
 
-function CreateDraft({ slug, draftKey }: { slug: string; draftKey: string }): JSX.Element {
+function CreateDraft({ slug, draftKey, gate }: { slug: string; draftKey: string; gate: CreateGateState }): JSX.Element {
   const { t } = useTranslation();
   const [load, setLoad] = useState<DraftLoad | { saved: string } | { error: string } | null | undefined>(undefined);
   useEffect(() => {
@@ -115,12 +132,26 @@ function CreateDraft({ slug, draftKey }: { slug: string; draftKey: string }): JS
       <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
     </div></>;
   if ('error' in load) return <OpenError code={load.error} />;
-  return <WorkflowEditor key={load.key} slug={slug} load={load} />;
+  return <WorkflowEditor key={load.key} slug={slug} load={load} gate={gate} />;
 }
+
+function EditGone({ slug }: { slug: string }): JSX.Element {
+  const { t } = useTranslation();
+  return <><Breadcrumbs current={t('wfa.notFoundCrumb')} />
+    <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
+      <h1 className="font-display text-text-primary text-lg">{t('wfa.editGoneTitle')}</h1>
+      <p className="text-text-secondary text-sm">{t('wfa.editGoneBody')}</p>
+      <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
+    </div></>;
+}
+
+/** Codes this browser's draft journal raises; anything else is a server or read error. */
+const STORAGE_CODES = new Set(['workflow_local_changes_lost', 'workflow_draft_stale', 'workflow_draft_locked', 'workflow_storage_unavailable',
+  'workflow_storage_unverified', 'workflow_draft_invalid', 'workflow_draft_conflict', 'workflow_receipt_mismatch']);
 
 function OpenError({ code, retry }: { code: string; retry?: () => void }): JSX.Element {
   const { t } = useTranslation();
-  const storage = code.startsWith('workflow_');
+  const storage = STORAGE_CODES.has(code);
   return <><Breadcrumbs current={t('wfa.detailErrorCrumb')} />
     <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
       <h1 className="font-display text-text-primary text-lg">{t(storage ? 'wfa.storageTitle' : 'wfa.detailError')}</h1>
@@ -137,34 +168,45 @@ const storageMessage = (code: string): MessageKey =>
 
 // ---- editor ----------------------------------------------------------------
 
-function WorkflowEditor({ slug, load, title, definitionId }: { slug: string; load: DraftLoad; title?: string; definitionId?: string }): JSX.Element {
+const ALWAYS: CreateGateState = { writable: true, retry: () => undefined, fresh: () => true };
+
+function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS }: { slug: string; load: DraftLoad; title?: string; definitionId?: string; gate?: CreateGateState }): JSX.Element {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const create = !definitionId;
   const leaving = useRef(false);
-  // The definition an earlier confirmed save produced while later edits stay here.
-  const [savedId, setSavedId] = useState<string | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // The identity and definition an earlier confirmed save produced while later edits stay here.
+  const [saved, setSaved] = useState<{ identity: string; definition_id: string } | null>(null);
+  const [landing, setLanding] = useState(false);
   const [discardError, setDiscardError] = useState<string | null>(null);
   const onSaved = useCallback((result: SavedResult) => {
     if (result.dirty) {
       // Earlier version saved; later edits stay mounted here as a separate unsaved draft.
       // The editor never navigates in this case: that definition ID may already be
       // superseded, and remounting would drop any edit the journal could not store.
-      setSavedId(result.receipt.definition_id);
+      setSaved({ identity: result.receipt.identity, definition_id: result.receipt.definition_id });
       return;
     }
-    leaving.current = true;
-    navigate(detailPath(slug, result.receipt.definition_id), { state: { saved: result.name } });
-  }, [navigate, slug]);
-  const custody = useDraftCustody(slug, load, onSaved);
+    // Clean: land by identity, named from the confirmed revision (never this editor's state).
+    setLanding(true);
+    void landingFor(qc, slug, result.receipt).then(({ to, state }) => {
+      if (!mounted.current) return;
+      leaving.current = true;
+      navigate(to, { state });
+    });
+  }, [navigate, qc, slug]);
+  const custody = useDraftCustody(slug, load, onSaved, load.aliased ? 'earlierSaved' : null);
   const { state, phase } = custody;
   const [sel, setSel] = useState(state.nodes[0].key);
   const [tried, setTried] = useState(false);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [announce, setAnnounce] = useState('');
-  const [confirm, setConfirmState] = useState<null | { onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }>(null);
+  const [confirm, setConfirmState] = useState<null | ConfirmState>(null);
   // Escape/Keep editing return focus to whatever opened the dialog (Cancel, a link, the sidebar).
-  const setConfirm = useCallback((value: null | { onDiscard: () => void; onKeep: () => void }) =>
+  const setConfirm = useCallback((value: null | Omit<ConfirmState, 'opener'>) =>
     setConfirmState(value && { ...value, opener: document.activeElement instanceof HTMLElement ? document.activeElement : null }), []);
   // Sole outcome labels that were ever invalid stay editable so they can be corrected in place.
   const [openLabels, setOpenLabels] = useState<ReadonlySet<string>>(() => new Set());
@@ -198,7 +240,7 @@ function WorkflowEditor({ slug, load, title, definitionId }: { slug: string; loa
   useEffect(() => { if (custody.serverIssues[0]) goto(custody.serverIssues[0]); }, [custody.serverIssues]);
 
   const unresolved = phase.kind === 'uncertain';
-  const busy = phase.kind === 'saving' || (phase.kind === 'uncertain' && phase.lookup === 'checking');
+  const busy = landing || phase.kind === 'saving' || (phase.kind === 'uncertain' && phase.lookup === 'checking');
   const onSave = () => {
     setTried(true);
     const found = validate(state);
@@ -207,22 +249,32 @@ function WorkflowEditor({ slug, load, title, definitionId }: { slug: string; loa
       goto(found[0]);
       return;
     }
+    if (!gate.writable) return;
     void custody.save();
   };
 
   const edit = (next: EditorState) => { custody.setServerIssues([]); custody.change(next); };
 
-  // Leaving with unsaved edits asks first. A draft under an unresolved save is kept (never discarded).
+  // Leaving with unsaved edits asks first. Under an unresolved save the journal keeps the
+  // original claim and every stored edit (never discarded), so leaving is free unless an edit
+  // shown here never reached the journal: then the founder must confirm losing it.
+  const { discard, localOnly, localOnlyNow } = custody;
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
-    !leaving.current && custody.dirty && !unresolved && currentLocation.pathname !== nextLocation.pathname);
+    !leaving.current && currentLocation.pathname !== nextLocation.pathname && (unresolved ? localOnlyNow() : custody.dirty));
   const blockerRef = useRef(blocker);
   blockerRef.current = blocker;
-  const { discard } = custody;
+  const unresolvedRef = useRef(unresolved);
+  unresolvedRef.current = unresolved;
   // One dialog per blocked transition. Discard leaves only after the journal confirms;
   // a failed discard keeps the editor and its edits and shows the error.
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
-    setConfirm({
+    setConfirm(unresolvedRef.current ? {
+      kind: 'leave',
+      onDiscard: () => { leaving.current = true; blockerRef.current.proceed?.(); },
+      onKeep: () => blockerRef.current.reset?.(),
+    } : {
+      kind: 'discard',
       onDiscard: () => {
         discard().then(() => { leaving.current = true; setDiscardError(null); blockerRef.current.proceed?.(); },
           error => { blockerRef.current.reset?.(); setDiscardError(errorCode(error)); });
@@ -230,11 +282,23 @@ function WorkflowEditor({ slug, load, title, definitionId }: { slug: string; loa
       onKeep: () => blockerRef.current.reset?.(),
     });
   }, [blocker.state, discard, setConfirm]);
-  const backTo = savedId ? detailPath(slug, savedId) : create ? `/orgs/${slug}/workflows` : detailPath(slug, definitionId);
-  const cancel = () => {
-    if (!custody.dirty || unresolved) { leaving.current = true; navigate(backTo); return; }
-    setConfirm({ onDiscard: () => {
-      discard().then(() => { leaving.current = true; setDiscardError(null); navigate(backTo); }, error => setDiscardError(errorCode(error)));
+  // After an earlier confirmed save the original definition ID may be superseded: the
+  // breadcrumb returns to the list, and Cancel resolves the identity's current version.
+  const backTo = saved || create ? `/orgs/${slug}/workflows` : detailPath(slug, definitionId);
+  const leave = () => {
+    leaving.current = true;
+    if (!saved) { navigate(backTo); return; }
+    void landingFor(qc, slug, saved, false).then(({ to }) => { if (mounted.current) navigate(to); });
+  };
+  const cancel = async () => {
+    if (unresolved) {
+      if (!(await localOnly())) { leave(); return; }
+      setConfirm({ kind: 'leave', onDiscard: leave, onKeep: () => undefined });
+      return;
+    }
+    if (!custody.dirty) { leave(); return; }
+    setConfirm({ kind: 'discard', onDiscard: () => {
+      discard().then(() => { setDiscardError(null); leave(); }, error => setDiscardError(errorCode(error)));
     }, onKeep: () => undefined });
   };
 
@@ -243,14 +307,15 @@ function WorkflowEditor({ slug, load, title, definitionId }: { slug: string; loa
 
   return <div className="@container max-w-310">
     <Breadcrumbs parent={create ? undefined : { label: title ?? '', to: backTo }} current={create ? t('wfa.new') : t('wfa.editCrumb')} />
-    <PageTitle className="mt-2.5 mb-5 sm:items-end" title={create ? t('wfa.new') : t('wfa.editTitle', { name: title ?? '' })} lede={t('wfa.editLede')}
+    <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<span className="wrap-anywhere">{create ? t('wfa.new') : t('wfa.editTitle', { name: title ?? '' })}</span>} lede={t('wfa.editLede')}
       actions={<div className="flex gap-2">
-        <Button variant="outline" onClick={cancel}>{t('wfa.cancel')}</Button>
+        <Button variant="outline" onClick={() => void cancel()}>{t('wfa.cancel')}</Button>
         {unresolved
           ? <Button onClick={() => void custody.check()} disabled={busy}>{t('wfa.checkSave')}</Button>
-          : <Button onClick={onSave} disabled={busy} aria-disabled={busy}>{t('wfa.save')}</Button>}
+          : <Button onClick={onSave} disabled={busy || !gate.writable} aria-disabled={busy || !gate.writable}>{t('wfa.save')}</Button>}
       </div>} />
 
+    {!gate.writable && <Banner tone="bad" role="alert" action={<Button variant="outline" size="sm" onClick={gate.retry}>{t('wfa.retry')}</Button>}>{t('wfa.writesPaused')}</Banner>}
     <StatusBanners custody={custody} />
     {discardError && <Banner tone="bad" role="alert"><strong>{t('wfa.storageTitle')}</strong> {t(storageMessage(discardError))} <span className="font-mono text-xs">{discardError}</span></Banner>}
 
@@ -442,19 +507,24 @@ const refusedMessage = (code: string): MessageKey =>
         : code === 'request_too_large' ? 'wfa.refused.tooLarge'
           : code === 'org_secret_content_refused' ? 'wfa.refused.secret' : 'wfa.refused.other';
 
-function DiscardDialog({ confirm, close }: { confirm: null | { onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }; close: () => void }): JSX.Element {
+/** `discard` drops unsaved journal edits; `leave` keeps the journal (and any unresolved claim) and loses only edits it never stored. */
+interface ConfirmState { kind: 'discard' | 'leave'; onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }
+
+function DiscardDialog({ confirm, close }: { confirm: null | ConfirmState; close: () => void }): JSX.Element {
   const { t } = useTranslation();
   const opener = useRef<HTMLElement | null>(null);
-  if (confirm) opener.current = confirm.opener;
+  const kind = useRef<ConfirmState['kind']>('discard');
+  if (confirm) { opener.current = confirm.opener; kind.current = confirm.kind; }
+  const leave = kind.current === 'leave';
   return <Dialog open={!!confirm} onOpenChange={open => { if (!open) { confirm?.onKeep(); close(); } }}>
     <DialogContent onCloseAutoFocus={e => { if (opener.current?.isConnected) { e.preventDefault(); opener.current.focus(); } }}>
       <DialogHeader>
-        <DialogTitle>{t('wfa.discardTitle')}</DialogTitle>
-        <DialogDescription>{t('wfa.discardBody')}</DialogDescription>
+        <DialogTitle>{t(leave ? 'wfa.leaveTitle' : 'wfa.discardTitle')}</DialogTitle>
+        <DialogDescription>{t(leave ? 'wfa.leaveBody' : 'wfa.discardBody')}</DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button variant="outline" onClick={() => { confirm?.onKeep(); close(); }}>{t('wfa.keepEditing')}</Button>
-        <Button variant="destructive" onClick={() => { confirm?.onDiscard(); close(); }}>{t('wfa.discard')}</Button>
+        <Button variant="destructive" onClick={() => { confirm?.onDiscard(); close(); }}>{t(leave ? 'wfa.leave' : 'wfa.discard')}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

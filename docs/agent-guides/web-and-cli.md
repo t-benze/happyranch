@@ -5994,7 +5994,7 @@ SKIPPED24342. Genuine final-head executable QA/live-manager action stays root-ow
 ### Founder coding settings API
 
 THR-336 cleanup B removes the old GET/options/PUT routes, their TypeScript
-client and DTOs. Current Workflows → Setup retains its sequential settings and
+client and DTOs. Current Settings → Organization → Workflow setup retains its sequential settings and
 original-save lookup. Historical coding rows stay dormant without a transport.
 
 ### Founder coding settings page
@@ -6237,7 +6237,7 @@ grant/restart/deploy/live experiment, self-merge or cleanup is authorized here.
 
 THR-336 cleanup B removes the old host coordinator and maintenance-preflight
 command. It no longer supplies stop/build/backup/restart or saved-import
-operations. Current Workflows → Setup and the separately retained sequential
+operations. Current Settings → Organization → Workflow setup and the separately retained sequential
 offline helpers keep their documented boundaries. Source delivery grants no
 live action; preserve original private receipts and unresolved ownership.
 
@@ -7178,12 +7178,22 @@ Release 1 has no non-founder read audience: authoring stays founder-only and
 the authoring routes are Founder-bearer only. Read-only rendering is driven by
 the server's `actions`. Release presets (Coding, Draft → Review) are read-only
 with a preset-specific "Shipped preset" banner. An org workflow without `edit`
-shows a read-only banner and no Edit link. Creating is permitted only when the
-founder-only list has loaded successfully and every org row it returns carries
-`edit` (an empty list qualifies). While the list is loading, after a failed
-read, or when the server shows any org row as view-only, the New workflow button
-is hidden and both create routes show the unavailable panel instead of an
-editor.
+shows a read-only banner and no Edit link.
+
+First creation (EM ruling, THR-424 round 3, binding): the authoring list route
+is Founder-only on the server (a non-founder read is refused 401/403), so a
+FRESH successful list read made while the page is mounted is itself the create
+grant, including an empty or preset-only org. Item `actions` never grant or
+veto create (presets are always `actions=[view]`). Cached success from an
+earlier page never grants it: the New workflow button and the create routes
+wait for this mount's own read to finish, and `/workflows/new` re-checks the
+query state at the moment it would allocate a draft key. A pending or failed
+read allocates nothing, hides New, and both create routes show the unavailable
+panel (Retry after a failure). There is no API or permission change and no
+list-level grant field in release 1. Admission is separate from ongoing
+capability: once the create editor is open, a later failed list refresh only
+pauses saving (Save disabled, a banner with Retry); it never unmounts the editor
+or drops its local draft. A successful refresh re-enables Save.
 
 The editor has a workflow name, an outline of up to 16 nodes (add, move up and
 down, remove) and one node editor. Each node has a name, assignee
@@ -7192,8 +7202,10 @@ destination, which is a node or Complete. A sole path may use Auto. Every node
 shows the fixed "Can't proceed" outcome, which holds for the initiating manager.
 A path to an earlier node is marked as a return. Client checks follow the
 server grammar: reserved names, byte limits, duplicate labels, unreachable
-nodes and loops with no path to Complete. Names compare trimmed and lowercased,
-without compatibility normalization (the server uses `str.casefold()`); pairs
+nodes and loops with no path to Complete. Names are stripped exactly as
+Python `str.strip()` strips them (JS `trim()` is not used: it also strips U+FEFF,
+which the server keeps), then lowercased, without compatibility normalization
+(the server uses `str.casefold()`); pairs
 only full case folding equates are left to the server's 422. A sole path's
 outcome label becomes an editable field once it is invalid (for example the
 reserved `BLOCK` left behind by removing the other path), so it can be focused
@@ -7214,10 +7226,35 @@ localStorage journal above). The editor's data access lives in
   write failed or has not landed keeps the editor dirty even when the journal
   shows the confirmed revision. The editor stays mounted (it never navigates to
   a possibly superseded edit URL) and shows "Earlier version saved. You still
-  have unsaved changes." The saved banner names only confirmed data.
+  have unsaved changes." The saved banner names only confirmed data: a clean
+  confirmation reads the receipt's `definition_id` (which names exactly the
+  confirmed revision) and takes the name from that detail, never from the
+  editor state, so another tab's check names what was sent.
+- A clean confirmation lands by identity. If a newer version already replaced
+  the confirmed one (its `definition_id` reads 404), the editor opens the
+  identity's current version from the list with "Your save was confirmed. A
+  newer version was saved after it". If neither read resolves, it returns to
+  the list with that status. After an earlier save confirmed while later edits
+  stay, the breadcrumb returns to the list and Cancel resolves the identity's
+  current version, so neither reaches a 404.
+- A create draft whose first save confirmed is an alias of its identity.
+  Reopening `/workflows/new/:draftKey` follows the alias: later unsaved edits
+  (or an unresolved save) reopen in the editor under the identity, keeping its
+  CAS base, with the earlier-saved notice. Only a clean identity says "This
+  draft was saved".
+- Reopening an edit URL whose version a save replaced (for example after a lost
+  reply that committed) shows "This version is no longer current" with a path
+  back to the list, not a storage error. The list tags each identity whose
+  journal entry holds an unresolved save ("Save not confirmed"); its editor
+  offers Check save status for the original request.
 - A reply that lands after the editor unmounted (Cancel, navigation) never
   navigates. Leaving with changes opens one discard dialog per blocked
   navigation; a failed discard keeps the editor and shows the error.
+- Under an unresolved save, leaving (Cancel, breadcrumb, sidebar) never
+  discards: the journal keeps the original claim and every stored edit. If an
+  edit shown in the editor never reached the journal (its local write failed or
+  is still pending), leaving first asks "Leave without your latest changes?";
+  only that explicit confirmation leaves, and it still keeps the claim.
 - A second tab sees the lock through storage events and cannot send.
 - Unverifiable storage sends nothing and shows a visible error.
 - Cancel with changes asks to discard. `WorkflowDrafts.discard(key, revision)`

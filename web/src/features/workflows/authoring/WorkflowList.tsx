@@ -1,13 +1,13 @@
 /** Workflows list (THR-424 v4): definitions only; no runs, launch, assignment or admission. */
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { Pencil, Plus } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
-import { errorCode, useCanCreate } from './hooks';
+import { errorCode, useCreateAdmission, usePendingIdentities, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
-import { Banner, PresetTag, usePresetNodeName, useWorkflowName } from './parts';
+import { Banner, PresetTag, Tag, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
 
 export const detailPath = (slug: string, id: string): string => `/orgs/${slug}/workflows/w/${encodeURIComponent(id)}`;
@@ -16,13 +16,17 @@ export function WorkflowList(): JSX.Element {
   const { slug = '' } = useParams();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  // Creating is founder-only: New workflow shows only once the founder-only list has loaded
-  // and the server grants editing (useCanCreate). Never while loading or on an unreadable list.
-  const { q, allowed: canCreate } = useCanCreate(slug);
+  // Creating is founder-only: New workflow shows only after a fresh successful read of the
+  // Founder-only list in this mount (useCreateAdmission). Never while loading, on cached
+  // data still refreshing, or on an unreadable list.
+  const { q, allowed: canCreate } = useCreateAdmission(slug);
+  const pending = usePendingIdentities(slug);
+  const flash = useLocation().state as SavedFlash | null;
   return <div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}
       actions={canCreate && <Button onClick={() => navigate(`/orgs/${slug}/workflows/new`)}><Plus aria-hidden="true" />{t('wfa.new')}</Button>} />
+    {flash?.savedUnlisted && <Banner tone="warn">{t('wfa.savedUnlisted')}</Banner>}
     {q.isPending ? <div aria-busy="true" className="border-border-default bg-surface-raised rounded-lg border p-6 text-center"><p className="text-text-muted">{t('wfa.listLoading')}</p></div>
       : q.isError ? <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
         <h2 className="font-display text-text-primary text-lg">{t('wfa.listError')}</h2>
@@ -34,12 +38,12 @@ export function WorkflowList(): JSX.Element {
         <h2 className="font-display text-text-primary text-lg">{t('wfa.listEmpty')}</h2>
         <p className="text-text-muted mt-1 text-sm">{t('wfa.listEmptyBody')}</p>
       </div>
-      : <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{q.data.map(w => <Row key={w.definition_id} w={w} slug={slug} />)}</ul>}
+      : <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{q.data.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.has(w.identity)} />)}</ul>}
     {q.isRefetchError && <Banner tone="bad" role="alert">{t('wfa.listError')}</Banner>}
   </div>;
 }
 
-function Row({ w, slug }: { w: AuthorSummary; slug: string }): JSX.Element {
+function Row({ w, slug, pending }: { w: AuthorSummary; slug: string; pending: boolean }): JSX.Element {
   const { t } = useTranslation();
   const name = useWorkflowName()(w);
   const presetNode = usePresetNodeName();
@@ -48,8 +52,9 @@ function Row({ w, slug }: { w: AuthorSummary; slug: string }): JSX.Element {
   const editable = w.actions.includes('edit');
   return <li className="border-border-default bg-surface-raised flex items-center gap-3.5 rounded-lg border px-4 py-3.5">
     <div className="flex min-w-0 flex-1 flex-col gap-y-0.5">
-      <div className="flex flex-wrap items-center gap-x-2.5"><h2 className="font-display m-0 text-lg font-medium"><Link className="text-text-primary hover:underline" to={detailPath(slug, w.definition_id)}>{name}</Link></h2>
-        {w.origin === 'release' && <PresetTag />}</div>
+      <div className="flex flex-wrap items-center gap-x-2.5"><h2 className="font-display m-0 min-w-0 text-lg font-medium wrap-anywhere"><Link className="text-text-primary hover:underline" to={detailPath(slug, w.definition_id)}>{name}</Link></h2>
+        {w.origin === 'release' && <PresetTag />}
+        {pending && <Tag tone="danger">{t('wfa.pendingTag')}</Tag>}</div>
       <div className="text-text-secondary text-caption">
         {t('wfa.nodeCount', { count: w.node_count })} · {t(summaryOf(w.node_count, w.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath')}
       </div>

@@ -17,12 +17,13 @@ export function DestinationText({ resolved, nodeLabel, from, auto, small }: {
 }): JSX.Element {
   const { t } = useTranslation();
   const autoTag = auto ? <span className="border-border-strong text-text-secondary rounded-full border px-1.5 text-overline font-medium">{t('wfa.auto')}</span> : null;
-  const base = cn('inline-flex items-center gap-1.5 font-semibold', small ? 'text-xs' : 'text-body-sm');
+  // min-w-0 + wrap-anywhere: a 128-byte unbroken node name wraps inside its flex cell.
+  const base = cn('inline-flex min-w-0 max-w-full items-center gap-1.5 font-semibold wrap-anywhere', small ? 'text-xs' : 'text-body-sm');
   if (resolved.kind === 'none') return <span className={cn(base, 'text-danger')}><TriangleAlert aria-hidden="true" className={iconCls} />{t('wfa.dest.none')}</span>;
   if (resolved.kind === 'missing') return <span className={cn(base, 'text-danger')}><TriangleAlert aria-hidden="true" className={iconCls} />{t('wfa.dest.removed')}</span>;
   if (resolved.kind === 'complete') return <span className={cn(base, 'text-accent-text')}><CircleCheck aria-hidden="true" className={iconCls} />{t('wfa.complete')}{autoTag}</span>;
-  if (isReturn(from, resolved)) return <span className={cn(base, 'text-attention-text')}><Undo2 aria-hidden="true" className={iconCls} /><span className="sr-only">{t('wfa.dest.returnsTo')} </span>{nodeLabel(resolved.index)}{autoTag}</span>;
-  return <span className={cn(base, 'text-text-primary')}><ArrowRight aria-hidden="true" className={cn(iconCls, 'text-text-secondary')} /><span className="sr-only">{t('wfa.dest.goesTo')} </span>{nodeLabel(resolved.index)}{autoTag}</span>;
+  if (isReturn(from, resolved)) return <span className={cn(base, 'text-attention-text')}><Undo2 aria-hidden="true" className={iconCls} /><span className="sr-only">{t('wfa.dest.returnsTo')} </span><span className="min-w-0">{nodeLabel(resolved.index)}</span>{autoTag}</span>;
+  return <span className={cn(base, 'text-text-primary')}><ArrowRight aria-hidden="true" className={cn(iconCls, 'text-text-secondary')} /><span className="sr-only">{t('wfa.dest.goesTo')} </span><span className="min-w-0">{nodeLabel(resolved.index)}</span>{autoTag}</span>;
 }
 
 export function NodeNumber({ n }: { n: number }): JSX.Element {

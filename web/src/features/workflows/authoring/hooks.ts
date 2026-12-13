@@ -9,9 +9,9 @@
  * confirm only the submitted revision. Later edits stay a separate dirty draft.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/lib/api';
-import { recoverAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail } from '@/hooks/workflowAuthoring';
+import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail } from '@/hooks/workflowAuthoring';
 import { WorkflowDrafts, type AuthorReceipt, type WorkflowDocument } from '@/lib/workflowDrafts';
 import { fromDocument, mapServerIssues, toDocument, type EditorState, type Issue, type ServerIssue } from './model';
 
@@ -41,6 +41,8 @@ export interface DraftLoad {
   revision: string;
   pending: boolean;
   restored: boolean;
+  /** A create draft whose first save already confirmed; it now edits that identity. */
+  aliased?: boolean;
 }
 
 /** Opens (or reopens) the journal draft for an existing identity. */
@@ -59,32 +61,91 @@ export async function createDraft(slug: string, state: EditorState): Promise<str
   return key;
 }
 
-/** Reopens a create draft by its key; `saved` when its first save already bound an identity. */
+/**
+ * Reopens a create draft by its key. Once its first save bound an identity the key is
+ * an alias: follow it. Later unsaved edits (or an unresolved save) held under that
+ * identity reopen in the editor, keyed by the identity so the next save uses its CAS
+ * base. Only a clean identity entry reports `saved`.
+ */
 export async function openCreate(slug: string, key: string): Promise<DraftLoad | { saved: string } | null> {
   const journal = await new WorkflowDrafts(slug).read();
-  if (journal.aliases[key]) return { saved: journal.aliases[key] };
-  const entry = journal.entries[key];
+  const identity = journal.aliases[key];
+  const entry = journal.entries[identity ?? key];
+  if (identity && !entry?.draft?.document) return { saved: identity };
   if (!entry?.draft?.document) return null;
-  return { key, revision: entry.draft.revision, pending: !!entry.pending, restored: false,
+  return { key: identity ?? key, revision: entry.draft.revision, pending: !!entry.pending, restored: !!identity, aliased: !!identity,
     state: fromDocument(entry.draft.document, entry.draft.highWater) };
+}
+
+/** Identities whose journal entry holds an unresolved save (shown on the list as a recovery path). */
+export function usePendingIdentities(slug: string): ReadonlySet<string> {
+  const drafts = useMemo(() => new WorkflowDrafts(slug), [slug]);
+  const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    let live = true;
+    const read = () => drafts.read().then(j => {
+      if (live) setPending(new Set(Object.entries(j.entries).filter(([, e]) => e.pending?.action === 'save').map(([k]) => k)));
+    }, () => { if (live) setPending(new Set()); });
+    void read();
+    const off = drafts.subscribe(() => { void read(); });
+    return () => { live = false; off(); };
+  }, [drafts]);
+  return pending;
+}
+
+/** Where a confirmed save lands, and what the landing page says about it. */
+export interface SavedFlash { saved?: string; savedNewer?: true; savedUnlisted?: true }
+
+/**
+ * Resolves a confirmed receipt by identity. The receipt's definition ID names exactly
+ * the confirmed revision, so its detail carries the confirmed name. If a newer version
+ * already superseded it (that ID reads 404), land on the identity's current version and
+ * say so. If neither read resolves, return to the list with that status.
+ */
+export async function landingFor(qc: QueryClient, slug: string, receipt: Pick<AuthorReceipt, 'identity' | 'definition_id'>, flash = true)
+  : Promise<{ to: string; state?: SavedFlash }> {
+  const detail = (id: string) => `/orgs/${slug}/workflows/w/${encodeURIComponent(id)}`;
+  try {
+    const d = await qc.fetchQuery({ ...authorDetailQuery(slug, receipt.definition_id), staleTime: 0, retry: false });
+    if (d.origin === 'org' && d.identity === receipt.identity) {
+      return { to: detail(d.definition_id), state: flash ? { saved: d.document.name.trim() } : undefined };
+    }
+  } catch (error) {
+    if (!(error instanceof ApiError && error.status === 404)) return { to: `/orgs/${slug}/workflows`, state: flash ? { savedUnlisted: true } : undefined };
+  }
+  try {
+    const list = await qc.fetchQuery({ ...authorListQuery(slug), staleTime: 0, retry: false });
+    const row = list.find(w => w.identity === receipt.identity);
+    if (row) return { to: detail(row.definition_id), state: flash ? { savedNewer: true } : undefined };
+  } catch { /* fall through to the list */ }
+  return { to: `/orgs/${slug}/workflows`, state: flash ? { savedUnlisted: true } : undefined };
 }
 
 /**
  * `dirty` is true when anything newer than the confirmed revision exists in this
  * editor: a later journal revision, or a local edit whose write failed or has not
- * landed yet. `name` is the confirmed document's name, used only when not dirty.
+ * landed yet.
  */
-export interface SavedResult { receipt: AuthorReceipt; dirty: boolean; name: string }
+export interface SavedResult { receipt: AuthorReceipt; dirty: boolean }
 
 /**
- * Creating is founder-only. The founder-only authoring list must load, and every
- * editable-kind (org) row it returns must carry the server's `edit` action. Any other
- * state (loading, failed, or a row the server shows as view-only) allows no create.
+ * First-creation grant (EM ruling, THR-424 round 3). The authoring list route is
+ * Founder-only on the server, so a FRESH successful list read made while this page
+ * is mounted is itself the create grant, including an empty or preset-only org.
+ * Item `actions` never grant or veto create. Cached success from an earlier page,
+ * a read still in flight, and a failed read all allow nothing. `fresh()` re-checks
+ * the query state at the moment a draft would be allocated.
  */
-export function useCanCreate(slug: string) {
+export function useCreateAdmission(slug: string) {
   const q = useAuthorWorkflows(slug);
-  const allowed = q.isSuccess && q.data.every(w => w.origin !== 'org' || w.actions.includes('edit'));
-  return { q, allowed };
+  const qc = useQueryClient();
+  const [mountedAt] = useState(() => Date.now());
+  const allowed = q.isSuccess && !q.isFetching && q.dataUpdatedAt > mountedAt;
+  const fresh = useCallback(() => {
+    const s = qc.getQueryState(authorListQuery(slug).queryKey);
+    return !!s && s.status === 'success' && s.fetchStatus === 'idle' && s.dataUpdatedAt > mountedAt;
+  }, [qc, slug, mountedAt]);
+  return { q, allowed, fresh };
 }
 
 /**
@@ -176,9 +237,7 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
       // The receipt removed the journal's copy when its revision matched: the next Save stores this editor's state first.
       if (!result.dirty) docStored.current = false;
     } else { setDirty(false); docStored.current = false; }
-    // Clean means the journal's stored revision was the confirmed one and every local edit reached it,
-    // so the shown name is the submitted name.
-    onSaved({ receipt: result.receipt, dirty, name: latest.current.name.trim() });
+    onSaved({ receipt: result.receipt, dirty });
   }, [qc, slug, onSaved, refresh, unstored]);
 
   const save = useCallback(async () => {
@@ -244,10 +303,14 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     }
   }, [phase, refresh, settle, slug]);
 
+  /** True while an edit shown here is not verified in the journal (a failed or still-pending write). */
+  const localOnly = useCallback(async () => { await chain.current; return unstored(); }, [unstored]);
+  const localOnlyNow = unstored;
+
   const discard = useCallback(async () => {
     await chain.current;
     await drafts.discard(keyRef.current, revision.current);
   }, [drafts]);
 
-  return { state, key, phase, notice, serverIssues, setServerIssues, storageError, dirty, change, save, check, discard, setNotice };
+  return { state, key, phase, notice, serverIssues, setServerIssues, storageError, dirty, change, save, check, discard, setNotice, localOnly, localOnlyNow };
 }

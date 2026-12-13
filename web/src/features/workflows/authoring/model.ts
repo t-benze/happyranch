@@ -156,13 +156,22 @@ export interface Issue {
 
 const bytes = (s: string): number => new TextEncoder().encode(s).length;
 /**
- * Display-name comparison key. The server compares trimmed `str.casefold()` with no
+ * Python `str.strip()` with no arguments: it strips exactly the characters `str.isspace()`
+ * accepts. JS `trim()` differs: it also strips U+FEFF (which Python keeps) and keeps
+ * U+001C–U+001F and U+0085 (which Python strips). Validation uses this so a name the
+ * server accepts (such as U+FEFF + "Complete") is never refused here.
+ */
+const PY_SPACE = '[\\t\\n\\v\\f\\r\\u001c-\\u0020\\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+const PY_STRIP = new RegExp(`^${PY_SPACE}+|${PY_SPACE}+$`, 'g');
+export const serverStrip = (s: string): string => s.replace(PY_STRIP, '');
+/**
+ * Display-name comparison key. The server compares stripped `str.casefold()` with no
  * compatibility normalization, so full-width or other compatibility forms stay distinct.
  * Plain lowercasing is the stricter comparison: it equates only names that case folding
  * also equates, and the extra pairs full folding equates (such as ß and ss) are left to the
  * server's 422.
  */
-export const fold = (s: string): string => s.trim().toLowerCase();
+export const fold = (s: string): string => serverStrip(s).toLowerCase();
 // Exactly the server's reserved labels (ASCII apostrophe only).
 const RESERVED_LABELS = ['complete', 'block', "can't proceed"];
 const CONTROL = /[\u0000-\u001f\u007f]/;
@@ -175,7 +184,7 @@ export function validate(state: EditorState): Issue[] {
   const issues: Issue[] = [];
   const taken = new Set<string>();
   const add = (issue: Issue) => { if (!taken.has(issue.field)) { taken.add(issue.field); issues.push(issue); } };
-  if (!state.name.trim()) add({ field: fieldId.name(), node: null, message: 'wfa.err.nameRequired' });
+  if (!serverStrip(state.name)) add({ field: fieldId.name(), node: null, message: 'wfa.err.nameRequired' });
   else if (bytes(state.name) > NAME_BYTES || CONTROL.test(state.name)) add({ field: fieldId.name(), node: null, message: 'wfa.err.textTooLong', params: { max: NAME_BYTES } });
   const names = new Map<string, number>();
   state.nodes.forEach((n, i) => {
@@ -185,7 +194,7 @@ export function validate(state: EditorState): Issue[] {
     else if (nm === 'complete') add({ field: fieldId.nodeName(n.key), node: n.key, message: 'wfa.err.reservedName' });
     else if (names.has(nm)) add({ field: fieldId.nodeName(n.key), node: n.key, message: 'wfa.err.duplicateNodeName', params: { name: n.name.trim() } });
     else names.set(nm, i);
-    if (!n.responsibilities.trim()) add({ field: fieldId.responsibilities(n.key), node: n.key, message: 'wfa.err.responsibilitiesRequired' });
+    if (!serverStrip(n.responsibilities)) add({ field: fieldId.responsibilities(n.key), node: n.key, message: 'wfa.err.responsibilitiesRequired' });
     else if (bytes(n.responsibilities) > RESPONSIBILITY_BYTES) add({ field: fieldId.responsibilities(n.key), node: n.key, message: 'wfa.err.textTooLong', params: { max: RESPONSIBILITY_BYTES } });
     const labels = new Set<string>();
     n.paths.forEach(p => {
