@@ -428,6 +428,62 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('sender still requires adoption', await evaluate(sender, text(label('conflict'))), true);
       await closePage(observer); await closePage(sender); endCase();
     }
+    if (want('D10')) {
+      beginCase('D10', 'a delayed original receipt cannot hide a newer conflict or its adoption action');
+      const sender = await open(), observer = await open();
+      const from = ledger.length;
+      f.setMutation('malformed');
+      const [allow] = await mutation(sender, 'allow');
+      check('observer imports uncertain Allow', await waitTrue(observer, text(allow.body.operation_key), 'imported Allow'), true);
+      // Chrome can serialize identical outstanding GETs. Delay only delivery
+      // to the observer after fetching the real fixture response.
+      await evaluate(observer, `(() => {
+        const fetch = window.fetch.bind(window);
+        window.fetch = async (...args) => {
+          const response = await fetch(...args);
+          const url = new URL(response.url);
+          if (url.pathname.endsWith('/settings/admission/operations')
+              && url.searchParams.get('operation_key') === ${quote(allow.body.operation_key)}) {
+            const value = await response.clone().json();
+            window.heldGeneration = value.original.generation;
+            await new Promise(resolve => { window.releaseOriginal = resolve; });
+          }
+          return response;
+        };
+      })()`);
+      await fire(observer, 'check');
+      check('observer original withheld', await waitTrue(observer, 'window.heldGeneration === 2', 'generation 2 held'), true);
+      await fire(sender, 'check');
+      check('owner confirms generation 2', await waitTrue(sender,
+        text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'owner receipt'), true);
+      check('imported fence released', await waitTrue(observer, `!${text(allow.body.operation_key)}`, 'imported fence released'), true);
+      // Remount to read the committed generation while the observer GET is still pending.
+      await chooseWorkflow(observer, 'workflowDraftReview');
+      await chooseWorkflow(observer, 'workflowCoding');
+      await waitTrue(observer, `!(${locked('disable')})`, 'Disable enabled');
+      f.setMutation('hold-stale');
+      const [disable] = await mutation(observer, 'disable');
+      check('observer Disable uses generation 2', [disable.body.admission, disable.body.expected_generation], ['Disabled', 2]);
+      f.setCurrent(f.view(3, 'Allowed'));
+      f.release();
+      const conflict = text(tr('en','seqwf.setup.admissionConflictBody',{generation:3, action:label('disable')}));
+      const recovery = `${conflict} && ${text(disable.body.operation_key)} && !(${locked('adopt')})`;
+      check('newer conflict can be adopted', await waitTrue(observer, recovery, 'adopt generation 3'), true);
+      await shot(observer, 'before-old-get');
+      await evaluate(observer, 'window.releaseOriginal()');
+      await pause(250);
+      await shot(observer, 'after-old-get');
+      const preserved = await evaluate(observer, recovery);
+      check('delayed receipt preserves generation 3 conflict, key and adoption', preserved, true);
+      check('no implicit retry', puts(from).length, 2);
+      if (preserved) {
+        await fire(observer, 'adopt');
+        check('explicit adoption unlocks Coding', await waitTrue(observer, `!(${locked('disable')})`, 'Coding unlocked'), true);
+        await chooseWorkflow(observer, 'workflowDraftReview');
+        check('explicit adoption unlocks Draft without sending', [await evaluate(observer, locked('allow')), puts(from).length], [false, 2]);
+      }
+      await closePage(observer); await closePage(sender); endCase();
+    }
     if (want('D09')) {
       const journal = quote('workflow-drafts:1:founder:' + org);
       for (const [fault, locale, action] of [['locks','en','allow'], ['quota','zh-CN','disable'], ['corrupt','en','allow']]) {

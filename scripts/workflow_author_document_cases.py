@@ -6,14 +6,17 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 import sqlite3
+import time
 from typing import Any
 from unittest.mock import patch
 
 from runtime.org_secrets.matching import Snapshot
 from runtime.workflows import sequential_author_document as compiler
+from runtime.workflows._read_exhaustion import ReadExhaustion
+from runtime.workflows.coding_authority_history import _Budget
 from runtime.workflows.sequential_authoring import _internal_key
 from runtime.workflows.sequential_definition import compile_generic_definition
-from runtime.workflows.sequential_history import _bytes, read_sequential_history
+from runtime.workflows.sequential_history import _ReadBudget, _bytes, read_sequential_history
 from runtime.workflows.sequential_logical_audit import AUTHOR_DOMAINS, PageFailure, check_page, initial_position
 from scripts.workflow_authoring_cases import ORG, A, B, C, D, save, retire, refused, snapshot
 
@@ -234,8 +237,16 @@ async def run_case(ns: dict, case: str) -> None:
     if case == 'author_abi':
         return abi()
     if case == 'author_integrity':
-        async with ns['dr_fixture'](configured=False) as f:
-            await accumulated_edits(f)
+        failures = []
+        for shape in ((1, 1), (16, 7)):
+            async with ns['dr_fixture'](configured=False) as f:
+                try:
+                    await accumulated_edits(f, shape)
+                except AssertionError as error:
+                    error.add_note(f'graph{shape}')
+                    failures.append(error)
+        if failures:
+            raise ExceptionGroup('accumulated edits', failures)
     async with ns['dr_fixture'](configured=False) as f:
         if case == 'author_api':
             await errors(f)
@@ -463,24 +474,49 @@ async def uncertainty(f: Any) -> None:
     print('PASS S1b S3b S5b stale attachment rollback vs lost post-commit acknowledgment')
 
 
-async def accumulated_edits(f: Any) -> None:
+async def accumulated_edits(f: Any, shape: tuple[int, int]) -> None:
     catalog = await request(f, 'definitions')
     package = set(read_sequential_history(f.conn, expected_org_slug=ORG).definition_ids)
     assert catalog['definitions'] and len(package) >= 3
-    document = graph(16, 7)
-    previous = None
+    document = graph(*shape)
     ids = set()
-    for version in range(1, 29):
-        document['name'] = f'Revision {version}'
-        command = dict(save(version, previous), document=document, submitted_revision=f'{100+version:032x}')
-        previous = await request(f, PATH+'save', command)
-        assert previous['version'] == version
-        ids.add(previous['definition_id'])
-        assert await request(f, 'definitions') == catalog, version
-    assert len(ids) == 28
-    for startup in (False, True):
-        history = read_sequential_history(f.conn, expected_org_slug=ORG, startup=startup)
-        assert set(history.definition_ids) == package | ids
+
+    async def append(previous: dict | None) -> dict:
+        number = len(ids) + 1
+        document['name'] = f'Revision {number}'
+        command = dict(save(number, previous), document=document, submitted_revision=f'{100+number:032x}')
+        saved = await request(f, PATH+'save', command)
+        assert saved['version'] == command['base_version'] + 1
+        assert saved['definition_id'] not in ids
+        ids.add(saved['definition_id'])
+        return saved
+
+    for count in (128, 32):
+        previous = None
+        for version in range(1, count + 1):
+            previous = await append(previous)
+            assert previous['version'] == version
+            if len(ids) == 28:
+                for startup in (False, True):
+                    history = read_sequential_history(f.conn, expected_org_slug=ORG, startup=startup)
+                    assert set(history.definition_ids) == package | ids
+            try:
+                assert await request(f, 'definitions') == catalog
+            except AssertionError as error:
+                error.add_note(f'Definitions after v{version}, {len(ids)} org Saves')
+                raise
+        for startup in (False, True):
+            started = time.monotonic()
+            deadline = started + 5
+            budgets = tuple(_ReadBudget(deadline=deadline, sql_limit=limit)
+                            for limit in (2000000, 2000000, 2000000, 32000000))
+            retained = _Budget()
+            history = read_sequential_history(f.conn, expected_org_slug=ORG, startup=startup,
+                                              deadline=deadline, _budgets=budgets, retained_budget=retained)
+            assert set(history.definition_ids) == package | ids
+            meter = budgets[2]
+            print('F1', shape, len(ids), startup, 'work/bytes/rows/sql/retained_bytes/seconds', meter.traversed,
+                  meter.consumed, meter.accepted_rows, meter.sql_steps, retained.consumed, round(time.monotonic()-started, 3))
     with sqlite3.connect(f.db.path) as reader:
         reader.execute('PRAGMA query_only=ON')
         for domain in (*AUTHOR_DOMAINS, 'settings', 'settings_operations'):
@@ -494,7 +530,29 @@ async def accumulated_edits(f: Any) -> None:
                 if pos == initial_position(domain):
                     break
             assert total == f.conn.execute('SELECT count(*) FROM workflow_seq_' + domain).fetchone()[0], domain
-    print('PASS F1 28 successive 16x7 Saves, package GET, complete/startup and deferred pages')
+    print('PASS F1', shape, '128+32 Saves, package GET after each, complete/startup and deferred pages')
+    if shape == (16, 7):
+        # Selected publication remains possible beyond the complete reader's
+        # retained-byte envelope. No partial inventory may escape as complete.
+        for node in document['nodes']:
+            node['responsibilities'] = 'x' * 4096
+        while len(ids) < 220:
+            previous = await append(previous)
+        writes = f.conn.total_changes
+        await request(f, 'definitions', None, 409, 'sequential_history_unverified')
+        for startup in (False, True):
+            try:
+                read_sequential_history(f.conn, expected_org_slug=ORG, startup=startup)
+            except ValueError as error:
+                cause = error.__cause__
+                assert isinstance(cause, ReadExhaustion) and cause.dimension == 'bytes', error
+                assert type(cause.allowance) is _Budget, cause
+                print('F1 retained bytes refused', startup, cause.requested, cause.remaining)
+            else:
+                raise AssertionError('exhausted history returned as complete')
+        assert f.conn.total_changes == writes
+        assert await request(f, PATH+'operations?operation_key='+previous['operation_key']) == previous
+        print('PASS F1 220 Saves, HTTP 409, complete/startup byte refusal, unchanged original')
 
 
 async def integrity(f: Any) -> None:

@@ -604,7 +604,7 @@ def _result(conn: sqlite3.Connection, result_id: object, task: str, principal: s
 
 
 def _definitions(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: _ReadBudget,
-                 org_slug: str) -> dict[str, CompiledDefinition | GenericCompiledDefinition]:
+                 org_slug: str, *, publications=None) -> dict[str, CompiledDefinition | GenericCompiledDefinition]:
     result = {}
     for row in data['workflow_seq_definitions']:
         budget.step()
@@ -624,7 +624,7 @@ def _definitions(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: 
         elif pin.identity.startswith('org/'):
             from runtime.workflows.sequential_authoring import check_version
             with budget.record():
-                check_version(conn, org_slug, row['id'], compiled, budget)
+                check_version(conn, org_slug, row['id'], compiled, budget, publications)
         result[row['id']] = compiled
     return result
 
@@ -633,25 +633,29 @@ def _complete_definitions(conn: sqlite3.Connection, data: dict[str, list[dict]],
                           org_slug: str):
     # Complete observations need every authenticated pin for settings, but
     # only runs can use an authored graph afterwards. Never refund a live
-    # model. Selected reads and cumulative writer ledgers remain unchanged.
-    if not budget._settle_records or not data.get('workflow_seq_author_versions'):
+    # model. Writers retain cumulative accounting. Selected reads never
+    # construct publication indexes or borrow a complete snapshot.
+    if not any(data.get(table) for table in AUTHOR_TABLES):
         return _definitions(conn, data, budget, org_slug), {}
+    from runtime.workflows.sequential_authoring import PublicationIndex
+    publications = PublicationIndex(org_slug, data, budget)
     budget.reserve(512 + 128 * len(data['workflow_seq_runs']))
     used = {run['definition_id'] for run in data['workflow_seq_runs']}
     definitions, pins = {}, {}
     for row in data['workflow_seq_definitions']:
         key = row['id']
         single = {'workflow_seq_definitions': [row]}
-        if key in used or not row['identity'].startswith('org/'):
-            definitions.update(_definitions(conn, single, budget, org_slug))
+        if not budget._settle_records or key in used or not row['identity'].startswith('org/'):
+            definitions.update(_definitions(conn, single, budget, org_slug, publications=publications))
             continue
         with budget.record():
-            pin = _definitions(conn, single, budget, org_slug)[key].pin
+            pin = _definitions(conn, single, budget, org_slug, publications=publications)[key].pin
             _require(isinstance(pin, GenericDefinitionPin), 'definition_pin_conflict')
             # Keep the pin's share of the prepaid _parse model allowance.
             # The original raw row and its containers were charged by _rows.
             budget.keep(48 * len(_bytes(pin.model_dump(mode='json'))) + 512)
             pins[key] = pin
+    publications.finish(org_slug, data, definitions, pins, budget)
     return definitions, pins
 
 
@@ -1196,9 +1200,6 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                             elif name.endswith(('_id', '_principal')) or name in ('id', 'org_slug', 'principal', 'operation_key', 'start_operation_key'):
                                 _require(value is None or (type(value) is str and bool(value) and '\x00' not in value), 'identity_invalid')
             definitions, pins = _complete_definitions(conn, data, budget, expected_org_slug)
-            if layout.authoring:
-                from runtime.workflows.sequential_authoring import check_operations
-                check_operations(conn, expected_org_slug, data, budget)
             settings, snapshots = _settings(data, definitions, expected_org_slug, budget, pins=pins)
             runs = {row['id']: row for row in data['workflow_seq_runs']}
             visits = {row['id']: row for row in data['workflow_seq_visits']}

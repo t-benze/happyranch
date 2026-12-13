@@ -251,14 +251,17 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         // generation change throws the fence refusal and never releases custody.
         const original = store.fences.get(slug);
         if (!original || original.phase !== 'uncertain' || original.command.operation_key !== key) throw new Error('sequential_settings_original_required');
+        const requireOriginal = () => {
+          if (store.fences.get(slug) !== original) throw new Error('sequential_settings_original_required');
+        };
         const value = await new WorkflowDrafts(slug).setup(original.command, () =>
           admittedSequentialRead(qc, slug, isOperationAbsent,
-            signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal)), true);
-        const fence = store.fences.get(slug);
+            signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal)), true)
+          .catch(error => { requireOriginal(); throw error; });
+        requireOriginal();
         // 404/error/refusal/foreign/mismatched receipts keep original custody. Reading
         // while PUT is pending cannot release its synchronous send ownership.
-        if (fence === original
-          && JSON.stringify(workflowSequential.freezeSequentialSettingsCommand(value.command)) === JSON.stringify(fence.command)) {
+        if (JSON.stringify(workflowSequential.freezeSequentialSettingsCommand(value.command)) === JSON.stringify(original.command)) {
           setFence(store, slug, null);
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'settings'] });
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'setup-settings'] });

@@ -176,7 +176,7 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
       if (error instanceof Error && error.message === 'sequential_settings_not_sent') {
         update(m => ({ ...m, outcome: { kind: 'notSent' } }));
       } else if (CONFLICT.has(code)) {
-        update(m => ({ ...m, outcome: { kind: 'conflict', code, rejected } }));
+        update(m => ({ ...m, lookup: null, outcome: { kind: 'conflict', code, rejected } }));
         void settings.refetch();
       } else if (error instanceof ApiError && actionsReleased(code)) {
         update(m => ({ ...m, outcome: { kind: 'refused', status: error.status, code } }));
@@ -187,13 +187,20 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
   const check = async () => {
     if (!fence || fence.phase !== 'uncertain' || lookup?.kind === 'reading') return;
     const key = fence.command.operation_key;
-    update(m => ({ ...m, lookup: { key, state: { kind: 'reading' } } }));
+    // A different tab may settle this operation while its GET is pending.
+    // A send or another lookup replaces the token, even across remounts.
+    const reading = { key, state: { kind: 'reading' } } as const;
+    update(m => ({ ...m, lookup: reading }));
     try {
       const receipt = await actions.readOperation(key);
-      update(m => ({ ...withCommit(m, pin.identity, { kind: 'confirmed', receipt }), lookup: null }));
+      update(m => m.lookup !== reading ? m : { ...withCommit(m, pin.identity, { kind: 'confirmed', receipt }), lookup: null });
     } catch (error) {
       const absent = error instanceof ApiError && error.status === 404 && error.code === 'sequential_settings_operation_not_found';
-      update(m => ({ ...m, lookup: { key, state: absent ? { kind: 'absent' } : { kind: 'error', detail: reviewDiagnostic(error) } } }));
+      update(m => {
+        if (m.lookup !== reading) return m;
+        if (error instanceof Error && error.message === 'sequential_settings_original_required') return { ...m, lookup: null };
+        return { ...m, lookup: { key, state: absent ? { kind: 'absent' } : { kind: 'error', detail: reviewDiagnostic(error) } } };
+      });
     }
   };
 

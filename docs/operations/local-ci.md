@@ -7139,12 +7139,15 @@ review evidence. These cases add no required CI checks.
 ### Workflow authoring documents and original receipts
 
 These focused isolated cases cover the compiler, HTTP, integrity and
-closed start boundary respectively. Integrity includes 28 successive 16-node,
-seven-path Saves with package definitions, complete reads and paged audits.
+closed start boundary respectively. Integrity covers 128 successive Saves
+and another 32 on a second definition for both 1×1 and 16×7 graphs. It checks
+the package GET after each Save, complete and startup reads, paged audits
+and retained-byte exhaustion with longer responsibilities.
 Node cases use deferred responses and controlled storage. Use the existing
 workflow-setup browser runner with the `--setup-admission=first_save`
-export, ordinary local build and `--workflow-case D08,D09` for the two-tab
-refusal and localized no-send alerts. Editor evidence remains separate.
+export, ordinary local build and `--workflow-case D08,D09,D10` for the two-tab
+refusal, localized no-send alerts and delayed receipt after a newer conflict.
+Editor evidence remains separate.
 
 ```sh
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_abi

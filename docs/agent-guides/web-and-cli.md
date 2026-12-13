@@ -7137,3 +7137,6 @@ journal records settlement of the same owner, operation key and command
 digest. A matching original receipt or a definite precommit refusal records
 that settlement with the release. Missing or corrupt evidence leaves the
 lock in place. The sender still has to resolve its own conflict explicitly.
+After a new send or lookup, an older lookup's receipt or error cannot
+replace the newer result. A conflict retains the rejected operation key
+and the action to continue from the current configuration.

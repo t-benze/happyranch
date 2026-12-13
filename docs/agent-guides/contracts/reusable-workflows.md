@@ -2006,8 +2006,31 @@ Complete observations verify every authored version. For versions without
 runs they retain the verified pin for settings checks and discard the graph
 after checking its links. Run graphs and raw rows remain charged. Deferred
 author and settings pages also settle temporary graph work per record.
-The 16-row page size, cumulative SQL cap and original deadline still apply.
-Save continues to use selected validation on eligible storage.
+Complete reads join the bounded rows from the same schema-checked snapshot.
+Each operation must match exactly one Save or retirement. Every version must
+match a definition in both directions, its original settings and receipt,
+and the previous version and settings generation where applicable. No index
+survives the read. Save continues to use selected validation on eligible storage.
+
+The supported example with three package entries, short labels and
+responsibilities, no runs and no intervening Setup changes is **128 Saves
+per definition and 160 total per org** (128 plus 32 on a second definition).
+The org allowance is shared. This covers both one node with one path and
+16 nodes with seven paths each. For the latter, the retained reader charges
+about 44.4 kB per Save against 16 MiB. This is the tightest measured byte
+limit. The complete ledger includes that charge and uses about 153 kB per
+Save against 64 MiB. At 160 Saves the readers use 7.1 MB and 25.1 MB
+respectively, leaving over half of both allowances free. The 128-version
+sequence leaves 32 Saves for a second definition within that shared budget.
+These tested counts are sizing guidance. Larger documents, other history,
+the 8,192 rows, 65,536 steps, two million SQL steps and five-second deadline
+can limit a read sooner. Deferred pages still cover 16 rows at a time.
+
+A successful selected Save does not certify that complete history still fits.
+On exhaustion the Definitions GET refuses with HTTP 409
+`sequential_history_unverified` and `Cache-Control: no-store`.
+Complete and startup reads refuse without
+publishing partial results or rewriting history.
 
 
 ## S2a schema2 reference (inert)

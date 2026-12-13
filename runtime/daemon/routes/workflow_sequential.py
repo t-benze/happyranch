@@ -59,7 +59,9 @@ async def _read(request: Request, response: Response, org: OrgDep, kind: str,
     except (WorkflowAuthorityError, ProfileCoordinatorError, OSError):
         raise HTTPException(409, detail={'code': 'sequential_authority_unverified'}) from None
     except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, StopIteration, RecursionError):
-        raise HTTPException(409, detail={'code': 'sequential_history_unverified'}) from None
+        # FastAPI builds a separate response for an exhausted Definitions read.
+        headers = {'Cache-Control': 'no-store'} if kind == 'definitions' else None
+        raise HTTPException(409, detail={'code': 'sequential_history_unverified'}, headers=headers) from None
 
 
 @router.get('/workflows/sequential/definitions', response_model=DefinitionList, responses=_RESPONSES)
