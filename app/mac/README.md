@@ -62,6 +62,73 @@ publishing or signed N→N+1 acceptance. Agents do not run these release operati
 
 ## Development
 
+### P22: native account sign-in groundwork
+
+**NOT COMPILED - awaiting Mac build allowance.** Source and pure XCTest additions
+only: not compiled, no tests run. No Mac build, signing, notarization or Jenkins
+job is authorized by this change.
+
+The separate **Account sign-in…** system-menu/window entry uses the configured
+TEST environment (`test`, `https://test.happyranch.ai`). It binds an ephemeral
+literal `127.0.0.1` callback before start, opens only the validated first-party
+system-browser URL, validates the active callback/state/generation, signs the
+exact M4 exchange frame, and saves the returned native tuple before displaying
+Signed in. It does not select a computer, join a network, start tsnet, or
+grant Host/Client authority. P20/P21-dependent work remains deferred. Existing
+LAN home-invite consumers and their custody are unchanged.
+
+Native custody uses file-based login Keychain only, non-synchronizing, with
+exactly the current executable trusted by every decrypt ACL:
+
+- `ai.happyranch.HappyRanchApp.native-signin.installation-key.v1`: Ed25519 private
+  key, account bound to configured environment and origin.
+- `ai.happyranch.HappyRanchApp.native-signin.session.v1`: native access/refresh
+  tuple and installation binding, account additionally bound to session ID.
+
+Creation is create-only with consent-enabled readback; rotation updates data
+only and verifies readback. Refresh is serialized and first persists a pending
+marker. A lost reply, cancellation or restart with that marker requires new
+sign-in rather than replaying an outgoing token. A reopened saved session must
+refresh before displaying Signed in. No offline grace or ordinary-config
+fallback exists. Sign out sends `{}` and attempts deletion of both purposes,
+confirming absence even when HTTP fails. Failed deletion remains visible.
+Locked/denied/changed-identity custody cannot report a saved sign-in. Mutable
+seed/key/HTTP/encoded-record buffers are cleared; Swift/Foundation may retain
+temporary string/data copies, so this is not a claim of complete memory erasure.
+
+Timestamp admission tolerates at most 30 seconds of positive server skew for
+activity and the 15-minute response lifetime. This tolerance adds no grace:
+local use reserves 30 seconds from server expiries and is capped at 15 minutes
+from request send, with a monotonic deadline that receipt, custody work or a
+wall-clock rollback cannot renew. Start bounds the callback timer this way.
+Tuple use and refresh scheduling take the earliest access, idle and absolute
+expiry before applying those local bounds. Services refresh may return access
+expiry after the unchanged idle expiry; that live successor is saved before
+use, and idle authority is never extended. Expired local bounds refuse use.
+Renewal is scheduled only for an access-bound deadline that advances beyond
+the previous monotonic deadline, with a wake strictly in the future. Idle or
+absolute bounds (including ties), nonadvancing successors and elapsed refresh
+wakes arm local expiry at the existing conservative deadline instead; expiry
+clears local custody and asks the user to sign in again.
+
+503, TLS/DNS/timeout, empty and non-JSON responses display exactly
+`authorization unavailable`. An unrecoverable refresh 401 clears local custody
+and asks for sign-in again; 429 has separate rate-limit copy. All new native
+presentation copy follows the immutable launch-locale pattern in `NativeCopy`.
+
+After independent source review and a founder-granted Mac build allowance,
+the first build scope is `swift build --package-path app/mac`, including targets
+`HappyRanchSupervisor` and `HappyRanchApp`, followed by
+`swift test --package-path app/mac --filter 'NativeSignInProtocolTests|NativeCopyTests'`.
+The new class is `NativeSignInProtocolTests`; `NativeCopyTests` extends existing
+copy coverage. Protocol/frame/PKCE/parser/envelope/tuple/error tests are pure;
+no new test requires a live Keychain, browser, network or UI session. Their
+intended-failure/restored-pass proof is NOT RUN because this Linux host has no
+Swift toolchain and no Mac build/test is authorized. Real unsigned-app
+create/reopen/ACL/update/delete, browser return, cancellation and refresh/logout
+failure behavior still need later native qualification. The finite model lives
+under [Models](Models/README.md), not shared specs.
+
 ### MAC-4a: language preference and startup selection
 
 Language is an installation-local native preference: shared web content changes
