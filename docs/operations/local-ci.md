@@ -2113,10 +2113,13 @@ corruption matrix uses True only for eligible physical-corruption startup reads.
 No ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
-twelve cases from the same fault keeper: each original A/B/C2M and L32M native
-SQL meter on first reads, changed sources and changed caller-owned targets.
-Delegating test-side contexts add real recursive SQLite work inside those actual
-meters. No counter is preset and no limit or deadline changes. Each interruption
+twelve cases from the same fault keeper, covering the original A/B/C 2M and L 32M
+SQL meters on first reads, changed sources and changed caller-owned targets.
+A, C and L run extra recursive SQLite work inside their native progress contexts.
+For B the test measures that query on a private SQLite connection and adds its
+step count to a copy of the literal reference. The real reference charge replays
+the work against the original B allowance, leaving the cached value intact.
+No budget counter is preset and no limit or deadline changes. Each interruption
 must retain the original allowance and limit-plus-1000-step attribution, exactly
 match the public complete-reader refusal, clear the certificate and preserve
 native transaction ownership. Full, reuse and fault selections include them.

@@ -18511,9 +18511,25 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                 fault_failures.append((name, str(exc)))
                 print('FAIL A0b sequential fault:', name, str(exc), flush=True)
 
-        # Add real VM work inside the original A/B/C/L progress contexts.
-        # Delegation preserves each actual allowance and the original deadline;
-        # no counter is preset and no native/progress limit is reduced.
+        from dataclasses import replace
+        load_work = ('WITH RECURSIVE load_work(n) AS '
+                     '(VALUES(0) UNION ALL SELECT n+1 FROM load_work WHERE n<4000000) '
+                     'SELECT sum(n) FROM load_work')
+
+        # Even a cold literal build has its own meter. B replays measured VM
+        # work, so measure the same query once for the reference input.
+        def reference_work_steps():
+            steps = 0
+            def count_steps():
+                nonlocal steps
+                steps += 1000
+                return 0
+            with closing(sqlite3.connect(':memory:')) as probe:
+                probe.set_progress_handler(count_steps, 1000)
+                probe.execute(load_work).fetchone()
+            return steps
+
+        extra_steps = reference_work_steps()
         for phase, allowance in product(('first', 'changed source', 'changed target'), ('A', 'B', 'C', 'L')):
             name = 'original SQL ' + allowance + ' ' + phase
             with sequential_fault_case(name), sequential_fixture() as (db, root, sql):
@@ -18531,21 +18547,26 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     def observe_sql_exhaustion(operation):
                         selected, charged = [None], []
                         original_layout, original_sql = seq_history._read_layout, seq_history._sql_budget
+                        original_charge = seq_history._LiteralReference.charge
                         def select_layout(conn, observed, reference, data):
                             selected[0] = dict(A=observed, B=reference, C=data).get(allowance)
                             return original_layout(conn, observed, reference, data)
+                        def charge(literal, budget):
+                            if allowance == 'B' and budget is selected[0]:
+                                charged.append(budget)
+                                literal = replace(literal, sql_steps=literal.sql_steps + extra_steps)
+                            return original_charge(literal, budget)
                         @contextmanager
                         def metered(conn, budget):
                             with original_sql(conn, budget):
                                 if not charged and (budget is selected[0] or
                                         (allowance == 'L' and budget.sql_limit == 32000000)):
                                     charged.append(budget)
-                                    conn.execute('WITH RECURSIVE load_work(n) AS '
-                                        '(VALUES(0) UNION ALL SELECT n+1 FROM load_work WHERE n<4000000) '
-                                        'SELECT sum(n) FROM load_work').fetchone()
+                                    conn.execute(load_work).fetchone()
                                 yield
                         with patch.object(seq_history, '_read_layout', select_layout), patch.object(
-                                seq_history, '_sql_budget', metered):
+                                seq_history, '_sql_budget', metered), patch.object(
+                                seq_history._LiteralReference, 'charge', charge):
                             outcome = sequential_outcome(operation)
                         return outcome, charged
                     operation = (lambda: load_guard.read_workflow_schema_target_for_org_load(
