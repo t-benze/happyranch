@@ -437,6 +437,15 @@ That order, in both the initial and immediately-pre-action passes, is:
 15. `current-use-scan`
 16. `recursive-boundary`
 
+For each candidate recall, peer tasks or trigger audit read, the runner may
+retry once after 300 ms. Only a checked CLI exit 1 with empty stderr and a
+single HTTP 503 error on stdout whose sole detail is `census_database_busy` or
+`census_database_deadline` qualifies. Keep the original `.native.json` and a
+separate `.retry.native.json` in that pass. Only the final stdout goes to the
+gate. Other failures and a failed retry retain the ordinary refusal. Uncertain
+capture or publication on either attempt still stops with exit 3. This does
+not retry collection, jobs, actions, candidates or batches.
+
 For the initial pass, the first authoritative peer/history join runs after
 `cache-immediate-parent-manifest` and before `registration`, so cheap
 candidate-local refusals do not pay for the join or later Git, PR, scan, and
@@ -844,6 +853,13 @@ from that table retains the residue halt. Live or unknown residue is stopped
 and recorded as `runner_group_residue:<termination-result>`; a valid exit-2
 receipt never waives that halt. This classification also applies to the
 observer's owned capture groups and to post-termination survival checks.
+On Linux the single-purpose safety helper becomes a child subreaper. On a
+command timeout or error it kills and waits for the child and adopted
+descendants within the existing cleanup allowance. The 5 s work cap remains
+in force and an expired preservation check still refuses. Descendants stay in
+the caller's group throughout. A successful command leaving a live process
+remains anomalous and subject to the group halt.
+
 A later reader requires complete enclosing native
 observation/sequence and whole-namespace acknowledgement coverage before it
 skips a unique, valid terminal row

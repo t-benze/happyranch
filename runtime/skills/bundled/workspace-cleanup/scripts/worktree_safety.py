@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import selectors
+import signal
 import stat
 import subprocess
 import sys
@@ -20,6 +21,42 @@ import time
 
 OUTPUT_CAP = 1048576
 SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def _enable_subreaper():
+    # Dedicated, single-command-at-a-time CLI process. Linux reparents orphaned
+    # transports here instead of to init, without changing anyone's PGID.
+    import ctypes
+    if ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
+        raise RuntimeError("subreaper_unavailable")
+    if signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL or Path("/proc/thread-self/children").read_bytes().strip():
+        raise RuntimeError("unexpected_helper_children")
+
+
+def _reap_descendants(deadline, result):
+    # The Popen child has been waited. Only signal our own unreaped children
+    # (their PIDs cannot be reused). Killing one may reveal another generation.
+    terminated = False
+    while True:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            if terminated and result is not None:
+                # Some nonzero codes (e.g. missing remote branch) carry data.
+                raise RuntimeError("incomplete_helper_command") from None
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError("descendant_reap_deadline")
+        if pid:
+            continue
+        if result is not None and result.returncode == 0:
+            # A normally completed command with a live background process is
+            # anomalous. Leave that residue for the owner's existing halt.
+            raise RuntimeError("unexpected_helper_residue")
+        for child in Path("/proc/thread-self/children").read_bytes().split():
+            os.kill(int(child), signal.SIGKILL)
+            terminated = True
+        time.sleep(0.005)
 
 
 class Budget:
@@ -34,13 +71,16 @@ class Budget:
         self.check()
         # The caller owns this helper's process group. Children inherit it,
         # so the root owner's TERM/KILL/reap also covers Git/gh descendants.
-        process = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if sys.platform == "linux":
+            _enable_subreaper()
         output = [bytearray(), bytearray()]
         selector = selectors.DefaultSelector()
-        for index, stream in enumerate((process.stdout, process.stderr)):
-            os.set_blocking(stream.fileno(), False)
-            selector.register(stream, selectors.EVENT_READ, index)
+        result = None
+        process = subprocess.Popen(args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
+            for index, stream in enumerate((process.stdout, process.stderr)):
+                os.set_blocking(stream.fileno(), False)
+                selector.register(stream, selectors.EVENT_READ, index)
             while selector.get_map():
                 self.check()
                 for key, _ in selector.select(min(0.05, max(0, self.deadline-time.monotonic()))):
@@ -52,14 +92,18 @@ class Budget:
                         if sum(map(len, output)) > OUTPUT_CAP:
                             raise RuntimeError("subprocess_output_cap")
             code = process.wait(timeout=max(0.001, self.deadline-time.monotonic()))
-            return subprocess.CompletedProcess(args, code, output[0].decode(), output[1].decode())
+            result = subprocess.CompletedProcess(args, code, output[0].decode(), output[1].decode())
+            return result
         finally:
             selector.close()
+            process.stdout.close()
+            process.stderr.close()
+            reap_deadline = time.monotonic() + 0.5
             if process.poll() is None:
                 process.kill()
                 process.wait(timeout=0.5)
-            process.stdout.close()
-            process.stderr.close()
+            if sys.platform == "linux":
+                _reap_descendants(reap_deadline, result)
 
     def required(self, args, cwd):
         result = self.command(args, cwd)

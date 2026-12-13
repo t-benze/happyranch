@@ -728,6 +728,13 @@ batch/sequence/postcheck completeness are separate prerequisites. No automatic
 recovery or directory-fsync/crash-atomic guarantee follows. Historical bytes remain
 historical, with missing new-contract proof explicit; never rebind or retry them.
 
+Only the candidate's recall, peer tasks and trigger audit reads get one
+300 ms retry for a fully captured CLI HTTP 503 with the exact detail
+`census_database_busy` or `census_database_deadline`. Each attempt retains its
+own checked receipt. A second failure refuses. Capture uncertainty on either
+attempt halts. The [candidate read model](../../specs/formal/workspace-cleanup/CensusRead.tla)
+covers this decision independently of the outer batch.
+
 Captured native uncertainty (output cap, timeout, spawn/capture failure, signal or
 failed publication) is distinct from a fully captured ordinary nonzero gate
 denial. The writer and every eligibility/coverage/resume/report reader retain
@@ -783,6 +790,12 @@ receipt contracts stay unchanged; Darwin receipts require an explicit platform
 and closed native coverage schema. The batch observer records real BSD mount
 command evidence and boot identity without GNU findmnt or synthetic procfs keys.
 All three BSD mount parsers refuse empty/malformed/incomplete tables.
+
+Linux `worktree_safety.py` uses subreaper adoption to kill and reap command
+descendants on error within its existing half-second reap allowance. This
+keeps the caller's process group intact for external cancellation. The five
+second work cap and timeout refusal still apply. A live process left behind
+by a successful command remains subject to the owner's residue check.
 
 **Completed workspace-cleanup runner groups (THR-407).** The batch reaps its
 runner before checking for residue. `killpg(..., 0)` alone also sees zombies;
