@@ -5,6 +5,7 @@ import sqlite3
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 
 from runtime.daemon.auth import _require_human, require_token
 from runtime.daemon.routes._org_dep import OrgDep
@@ -59,9 +60,11 @@ async def _read(request: Request, response: Response, org: OrgDep, kind: str,
     except (WorkflowAuthorityError, ProfileCoordinatorError, OSError):
         raise HTTPException(409, detail={'code': 'sequential_authority_unverified'}) from None
     except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, StopIteration, RecursionError):
-        # FastAPI builds a separate response for an exhausted Definitions read.
-        headers = {'Cache-Control': 'no-store'} if kind == 'definitions' else None
-        raise HTTPException(409, detail={'code': 'sequential_history_unverified'}, headers=headers) from None
+        detail = {'code': 'sequential_history_unverified'}
+        if kind == 'definitions':
+            # The SPA exception handler discards HTTPException headers.
+            return JSONResponse({'detail': detail}, status_code=409, headers={'Cache-Control': 'no-store'})
+        raise HTTPException(409, detail=detail) from None
 
 
 @router.get('/workflows/sequential/definitions', response_model=DefinitionList, responses=_RESPONSES)
