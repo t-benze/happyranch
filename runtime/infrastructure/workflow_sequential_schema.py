@@ -435,3 +435,84 @@ def sequential_ddl(version: int) -> str:
 def sequential_tables(version: int, *, pending: bool = False) -> tuple[str, ...]:
     sequential_ddl(version)
     return SEQUENTIAL_V2_TABLES + (('workflow_seq_pending',) if pending else ())
+
+
+AUTHOR_TABLES = ('workflow_seq_author_operations', 'workflow_seq_author_versions', 'workflow_seq_retirements')
+
+# Every uniqueness route must abort BEFORE SQLite can perform a REPLACE
+# deletion. The implicit NEW.rowid sentinel (-1) cannot be a stored rowid.
+_AUTHOR_KEYS = {
+    'workflow_seq_definitions': ('id', 'definition_digest', 'identity version'),
+    'workflow_seq_author_operations': ('org_slug principal operation_key',),
+    'workflow_seq_author_versions': ('org_slug identity version', 'definition_id', 'settings_id',
+                                     'org_slug principal operation_key'),
+    'workflow_seq_retirements': ('org_slug identity', 'org_slug principal operation_key'),
+}
+
+
+def _author_guards() -> str:
+    guards = []
+    for table, keys in _AUTHOR_KEYS.items():
+        for action in ('UPDATE', 'DELETE') if table in AUTHOR_TABLES else ():
+            guards.append(f"CREATE TRIGGER {table}_no_{action.lower()} BEFORE {action} ON {table} "
+                          "BEGIN SELECT RAISE(ABORT,'sequential history is immutable'); END;")
+        clauses = [' AND '.join(f'{col}=NEW.{col}' for col in key.split()) for key in (*keys, 'rowid')]
+        guards.append(f"CREATE TRIGGER {table}_no_replace BEFORE INSERT ON {table} "
+                      f"WHEN EXISTS (SELECT 1 FROM {table} WHERE {' OR '.join(clauses)}) "
+                      "BEGIN SELECT RAISE(ABORT,'sequential history collision'); END;")
+    return '\n'.join(guards)
+
+
+_AUTHOR_OWNER = """
+  org_slug TEXT NOT NULL CHECK(length(org_slug) BETWEEN 1 AND 40 AND org_slug NOT GLOB '*[^a-z0-9-]*'),
+  principal TEXT NOT NULL CHECK(principal='founder'),
+  operation_key TEXT NOT NULL CHECK(length(operation_key)=32 AND operation_key NOT GLOB '*[^a-f0-9]*'),
+"""
+_AUTHOR_LINK = """
+  UNIQUE(org_slug,principal,operation_key),
+  FOREIGN KEY(org_slug,principal,operation_key)
+    REFERENCES workflow_seq_author_operations(org_slug,principal,operation_key)
+"""
+AUTHOR_DDL = f"""CREATE TABLE workflow_seq_author_operations (
+  {_AUTHOR_OWNER}
+  action TEXT NOT NULL CHECK(action IN ('save','retire')),
+  submitted_revision TEXT NOT NULL CHECK(length(submitted_revision)=32 AND submitted_revision NOT GLOB '*[^a-f0-9]*'),
+  request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^a-f0-9]*'),
+  receipt_bytes BLOB NOT NULL CHECK(length(receipt_bytes) BETWEEN 1 AND 131072),
+  receipt_digest TEXT NOT NULL CHECK(length(receipt_digest)=64 AND receipt_digest NOT GLOB '*[^a-f0-9]*'),
+  PRIMARY KEY(org_slug,principal,operation_key), CHECK(rowid!=-1)
+) STRICT;
+CREATE TABLE workflow_seq_author_versions (
+  {_AUTHOR_OWNER}
+  identity TEXT NOT NULL CHECK(identity='org/'||org_slug||'/'||substr(identity,-32)
+    AND substr(identity,-32) NOT GLOB '*[^a-f0-9]*'),
+  version INTEGER NOT NULL CHECK(version>0),
+  base_version INTEGER NOT NULL CHECK(base_version=version-1),
+  definition_id TEXT NOT NULL UNIQUE REFERENCES workflow_seq_definitions(id),
+  settings_id TEXT NOT NULL UNIQUE REFERENCES workflow_seq_settings(id),
+  high_water TEXT NOT NULL CHECK(length(high_water)=16 AND high_water NOT GLOB '*[^a-f0-9]*'),
+  author_format TEXT NOT NULL CHECK(author_format='org-workflow@1'),
+  compiler_revision INTEGER NOT NULL CHECK(compiler_revision=1),
+  document_bytes BLOB NOT NULL CHECK(length(document_bytes) BETWEEN 1 AND 98304),
+  document_digest TEXT NOT NULL CHECK(length(document_digest)=64 AND document_digest NOT GLOB '*[^a-f0-9]*'),
+  PRIMARY KEY(org_slug,identity,version), CHECK(rowid!=-1),
+  {_AUTHOR_LINK}
+) STRICT;
+CREATE INDEX workflow_seq_author_head ON workflow_seq_author_versions(org_slug,identity,version DESC);
+CREATE TABLE workflow_seq_retirements (
+  {_AUTHOR_OWNER}
+  identity TEXT NOT NULL,
+  base_version INTEGER NOT NULL CHECK(base_version>0),
+  definition_id TEXT NOT NULL REFERENCES workflow_seq_definitions(id),
+  definition_digest TEXT NOT NULL CHECK(length(definition_digest)=64 AND definition_digest NOT GLOB '*[^a-f0-9]*'),
+  PRIMARY KEY(org_slug,identity), CHECK(rowid!=-1),
+  {_AUTHOR_LINK}
+) STRICT;
+CREATE TRIGGER workflow_seq_definitions_no_sentinel AFTER INSERT ON workflow_seq_definitions
+WHEN NEW.rowid=-1 BEGIN SELECT RAISE(ABORT,'sequential rowid reserved'); END;
+""" + _author_guards()
+
+
+def author_layout(names: set) -> bool:
+    # Any other residue mismatches even the old reference.
+    return bool(names.intersection(AUTHOR_TABLES) or 'workflow_seq_definitions_no_replace' in names)

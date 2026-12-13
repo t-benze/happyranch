@@ -164,6 +164,14 @@ def _insert_only(action: str) -> Callable[[int, str | None, str | None, str | No
             return sqlite3.SQLITE_OK
         if trigger is None and code in (sqlite3.SQLITE_READ, sqlite3.SQLITE_SELECT, sqlite3.SQLITE_FUNCTION):
             return sqlite3.SQLITE_OK
+        # The verified authoring guards inspect keys and NEW.rowid before
+        # raising on a collision. Only the outer statement may insert.
+        if action == 'register' and trigger in (
+                'workflow_seq_definitions_no_replace', 'workflow_seq_definitions_no_sentinel'):
+            if code == sqlite3.SQLITE_SELECT:
+                return sqlite3.SQLITE_OK
+            if code == sqlite3.SQLITE_READ and database == 'main' and first == 'workflow_seq_definitions':
+                return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
 
     return authorize

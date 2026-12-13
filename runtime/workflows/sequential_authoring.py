@@ -1,0 +1,411 @@
+"""Org-local immutable publication. Internal storage contract only, no route.
+
+The trusted compiler receives the server-selected identity and version. A
+submitted document can never supply its own executable definition or pins.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import secrets
+import sqlite3
+from contextlib import ExitStack
+from typing import Callable
+
+from runtime.workflows.sequential_contracts import GenericLimits
+from runtime.workflows.sequential_definition import (
+    GenericCompiledDefinition, _json, compile_generic_definition, generic_limits,
+)
+from runtime.workflows.sequential_engine import _engine_rows, _identity
+from runtime.workflows.sequential_history import (
+    GenericStorageSettings, _ReadBudget, _bytes, _generic_limits_value, _hashed,
+    _parse, _require, _sql_budget, _storage_settings, read_sequential_history, read_sequential_layout,
+)
+from runtime.workflows.sequential_release import STAGED_GENERIC, reserved_pin
+from runtime.workflows.sequential_run_validation import _selected_settings
+from runtime.workflows.sequential_settings import append_settings
+from runtime.workflows.sequential_setup_history import current_settings, read_setup_history
+
+Compiler = Callable[[bytes, str, int], GenericCompiledDefinition]
+_CODING = 'release/happyranch/coding'
+_SAVE = 'org-workflow-save@1'
+_RETIRE = 'org-workflow-retire@1'
+_HEX = re.compile('[0-9a-f]{32}')
+_MAX = 9223372036854775807
+
+
+def _digest(raw: bytes) -> str:
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _internal_key(org: str, key: str) -> str:
+    return 'author-save/' + _digest(_bytes([org, key]))
+
+
+def _owner(org: str, identity: str) -> bool:
+    return bool(re.fullmatch('[a-z0-9-]{1,40}', org) and isinstance(identity, str)
+                and identity.startswith(f'org/{org}/') and _HEX.fullmatch(identity.split('/', 2)[2]))
+
+
+def _keys(document: dict) -> list[str]:
+    # Only the storage boundary and stable key lifecycle live here. Semantic
+    # validation, path resolution and output generation belong to the compiler.
+    _require(isinstance(document, dict) and document.keys() == {'format', 'name', 'nodes'} and document['format'] == 'org-workflow@1'
+             and isinstance(document['name'], str) and isinstance(document['nodes'], list)
+             and 1 <= len(document['nodes']) <= 16, 'invalid_document')
+    keys = []
+    for node in document['nodes']:
+        _require(isinstance(node, dict) and node.keys() == {'key', 'name', 'responsibilities', 'paths'}
+                 and isinstance(node['key'], str) and re.fullmatch('[0-9a-f]{16}', node['key'])
+                 and isinstance(node['name'], str) and isinstance(node['responsibilities'], str)
+                 and isinstance(node['paths'], list), 'invalid_document')
+        for path in node['paths']:
+            _require(isinstance(path, dict) and path.keys() == {'label', 'to'}
+                     and isinstance(path['label'], str) and isinstance(path['to'], dict)
+                     and path['to'].keys() in ({'kind'}, {'kind', 'key'})
+                     and all(isinstance(value, str) for value in path['to'].values()), 'invalid_document')
+        keys.append(node['key'])
+    _require(len(keys) == len(set(keys)), 'duplicate_node_key')
+    return keys
+
+
+def _command(raw: bytes) -> dict:
+    command = _json(raw, 131072)
+    action = command.get('format')
+    fields = {'format', 'operation_key', 'submitted_revision', 'identity', 'base_version'}
+    _require(action in (_SAVE, _RETIRE)
+             and command.keys() == fields | ({'document'} if action == _SAVE else {'definition_digest'})
+             and all(isinstance(command[k], str) and _HEX.fullmatch(command[k])
+                     for k in ('operation_key', 'submitted_revision'))
+             and type(command['base_version']) is int and 0 <= command['base_version'] <= _MAX
+             and not re.search(rb'(?<!\\)(?:\\\\)*\\u0000', raw), 'author_request_invalid')
+    return command
+
+
+def active_head(conn: sqlite3.Connection, org: str, identity: str) -> int:
+    _require(_owner(org, identity), 'author_identity_invalid')
+    _require(not conn.execute('SELECT 1 FROM workflow_seq_retirements WHERE org_slug=? AND identity=?',
+                              (org, identity)).fetchone(), 'retired')
+    row = conn.execute('SELECT max(version) FROM workflow_seq_author_versions WHERE org_slug=? AND identity=?',
+                       (org, identity)).fetchone()
+    return row[0] or 0
+
+
+def _one(conn, table, budget, where, args):
+    rows = _engine_rows(conn, table, budget, where, args)
+    _require(len(rows) == 1, 'author_link_conflict')
+    return rows[0]
+
+
+def _receipt(org, command, pin, definition_id, settings_id, generation):
+    return dict(format='org-workflow-receipt@1', org_slug=org, principal='founder',
+                operation_key=command['operation_key'], submitted_revision=command['submitted_revision'],
+                action='save' if settings_id else 'retire', request_digest=_digest(_bytes(command)),
+                target=command['identity'], base_version=command['base_version'],
+                identity=pin.identity, version=pin.version, definition_id=definition_id,
+                definition_digest=pin.definition_digest, source_digest=pin.source_digest,
+                settings_id=settings_id, generation=generation)
+
+
+def _operation(conn, org, key, budget):
+    args = (org, 'founder', key)
+    where = 'org_slug=? AND principal=? AND operation_key=?'
+    rows = _engine_rows(conn, 'workflow_seq_author_operations', budget, where, args)
+    if not rows:
+        return None
+    op = rows[0]
+    saving = op['action'] == 'save'
+    table, other = ('workflow_seq_author_versions', 'workflow_seq_retirements')
+    if not saving:
+        table, other = other, table
+    link = _one(conn, table, budget, where, args)
+    _require(not conn.execute(f'SELECT 1 FROM {other} WHERE {where}', args).fetchone(), 'author_link_conflict')
+    definition = _one(conn, 'workflow_seq_definitions', budget, 'id=?', (link['definition_id'],))
+    compiled = _parse(_hashed(definition['definition_bytes'], definition['definition_digest']),
+                 compile_generic_definition, budget, source_digest=definition['source_digest'])
+    pin = compiled.pin
+    _require((pin.identity, pin.version, pin.compiler, pin.validator, pin.interpreter, pin.capabilities) ==
+             tuple(definition[k] for k in ('identity', 'version', 'compiler_pin', 'validator_pin',
+                                            'interpreter_pin', 'capability_pin'))
+             and pin.identity == link['identity'] and pin.version == link['base_version'] + int(saving),
+             'author_pin_conflict')
+    command = dict(format=_SAVE if saving else _RETIRE, operation_key=key,
+                   submitted_revision=op['submitted_revision'], base_version=link['base_version'],
+                   identity=link['identity'] if link['base_version'] else None)
+    settings_id = generation = None
+    if saving:
+        document = _hashed(link['document_bytes'], link['document_digest'])
+        command['document'] = _json(document, 98304)
+        _require(_owner(org, pin.identity) and link['definition_id'] == _identity('definition', pin.definition_digest)
+                 and pin.source_digest == link['document_digest'], 'author_pin_conflict')
+        settings_id = link['settings_id']
+        saved = _one(conn, 'workflow_seq_settings', budget, 'id=?', (settings_id,))
+        operation = _one(conn, 'workflow_seq_settings_operations', budget, 'settings_id=?', (settings_id,))
+        internal = _internal_key(org, key)
+        _require(operation['operation_key'] == internal and operation['principal'] == 'founder'
+                 and settings_id == _identity('settings', org, 'founder', internal)
+                 and saved['definition_id'] == link['definition_id'], 'author_settings_conflict')
+        _require(operation['id'] == _identity('settings-operation', org, 'founder', internal), 'author_settings_conflict')
+        _selected_settings(dict(workflow_seq_settings=[saved], workflow_seq_settings_operations=[operation]),
+                           {definition['id']: compiled}, org, budget)
+        generation = saved['generation']
+    else:
+        command['definition_digest'] = link['definition_digest']
+        _require(pin.definition_digest == link['definition_digest'], 'author_pin_conflict')
+        if pin.identity == _CODING:
+            _require(pin == STAGED_GENERIC[(_CODING, 3)].pin, 'author_pin_conflict')
+        else:
+            _require(_owner(org, pin.identity), 'author_identity_invalid')
+    receipt = _receipt(org, command, pin, definition['id'], settings_id, generation)
+    _require(_hashed(op['receipt_bytes'], op['receipt_digest']) == _bytes(receipt)
+             and op['request_digest'] == receipt['request_digest'], 'author_receipt_conflict')
+    return _bytes(command), receipt
+
+
+def _snapshot(compiled, previous=None):
+    limits = compiled.definition.limits
+    admission = 'Disabled'
+    if previous is not None:
+        admission = previous.admission
+        values = _generic_limits_value(previous.limits)
+        revisions = dict(generic_limits(compiled).node_revisions)
+        if 'node_revisions' in values:
+            values['node_revisions'] = {k: v for k, v in values['node_revisions'].items() if k in revisions}
+        _require(all(values[k] <= getattr(limits, k) for k in ('max_visits', 'max_events', 'max_recoveries'))
+                 and all(v <= revisions[k] for k, v in values.get('node_revisions', {}).items()), 'incompatible_caps')
+        limits = GenericLimits.model_validate(values)
+    return GenericStorageSettings(format='workflow-sequential-settings-storage@2',
+                                  definition=compiled.pin, limits=limits, admission=admission)
+
+
+def _high_water(conn, org, identity, base, keys, budget):
+    mark, retained = '0' * 16, set()
+    if base:
+        previous = _one(conn, 'workflow_seq_author_versions', budget,
+                        'org_slug=? AND identity=? AND version=?', (org, identity, base))
+        mark = previous['high_water']
+        retained = set(_keys(_json(_hashed(previous['document_bytes'], previous['document_digest']), 98304)))
+    _require(all(key in retained or key > mark for key in keys), 'retired_node_key')
+    return max(mark, *keys)
+
+
+def check_version(conn, org, definition_id, compiled, budget):
+    pin = compiled.pin
+    _require(_owner(org, pin.identity) and conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_author_versions'").fetchone(), 'author_owner_invalid')
+    version = _one(conn, 'workflow_seq_author_versions', budget,
+                   'definition_id=? OR (org_slug=? AND identity=? AND version=?)',
+                   (definition_id, org, pin.identity, pin.version))
+    original = _operation(conn, org, version['operation_key'], budget)
+    _require(original and original[1]['action'] == 'save' and original[1]['definition_id'] == definition_id
+             and version['org_slug'] == org and version['identity'] == pin.identity
+             and version['version'] == pin.version, 'author_link_conflict')
+    keys = _keys(_command(original[0])['document'])
+    _require(version['high_water'] == _high_water(conn, org, pin.identity, pin.version - 1, keys, budget)
+             and [node.id for node in compiled.definition.nodes] == ['n_' + key for key in keys],
+             'author_node_conflict')
+    saved = _one(conn, 'workflow_seq_settings', budget, 'id=?', (version['settings_id'],))
+    previous = None
+    if pin.version > 1:
+        prior = _one(conn, 'workflow_seq_settings', budget,
+                     'org_slug=? AND definition_identity=? AND generation=?',
+                     (org, pin.identity, saved['generation'] - 1))
+        previous = _storage_settings(_hashed(prior['snapshot_bytes'], prior['snapshot_digest']), budget)
+        predecessor = _one(conn, 'workflow_seq_author_versions', budget,
+                           'org_slug=? AND identity=? AND version=?', (org, pin.identity, pin.version - 1))
+        _require(previous.definition.identity == pin.identity and previous.definition.version == pin.version - 1
+                 and prior['definition_id'] == predecessor['definition_id'], 'author_settings_conflict')
+    else:
+        _require(saved['generation'] == 1, 'author_settings_conflict')
+    _require(saved['snapshot_bytes'] == _bytes(_snapshot(compiled, previous).model_dump(mode='json')),
+             'author_settings_conflict')
+
+
+def prepare_save(org: str, command: dict, compiler: Compiler) -> tuple[str, GenericCompiledDefinition]:
+    base = command['base_version']
+    identity = command['identity']
+    if identity is None:
+        _require(base == 0, 'base_version_stale')
+        identity = f'org/{org}/{secrets.token_hex(16)}'
+    else:
+        _require(base > 0 and _owner(org, identity), 'author_identity_invalid')
+    _require(base < _MAX and _owner(org, identity), 'author_identity_invalid')
+    document = _bytes(command['document'])
+    _keys(_json(document, 98304))
+    prepared = compiler(document, identity, base + 1)
+    _require(isinstance(prepared, GenericCompiledDefinition) and len(prepared.raw) <= 131072
+             and (prepared.pin.identity, prepared.pin.version) == (identity, base + 1), 'author_pin_conflict')
+    return identity, prepared
+
+
+def _save(conn, org, command, preparation, budget):
+    base, key = command['base_version'], command['operation_key']
+    _require(preparation is not None, 'author_pin_conflict')
+    identity, prepared = preparation
+    _require(command['identity'] == (identity if base else None) and _owner(org, identity), 'author_identity_invalid')
+    _require(base < _MAX and active_head(conn, org, identity) == base, 'base_version_stale')
+    document = _bytes(command['document'])
+    keys = _keys(_json(document, 98304))
+    high = _high_water(conn, org, identity, base, keys, budget)
+    _require(len(prepared.raw) <= 131072, 'author_pin_conflict')
+    compiled = _parse(prepared.raw, compile_generic_definition, budget, source_digest=_digest(document))
+    pin = compiled.pin
+    definition_id = _identity('definition', pin.definition_digest)
+    _require(compiled == prepared and (pin.identity, pin.version) == (identity, base + 1)
+             and reserved_pin(definition_id, compiled) is None
+             and _generic_limits_value(compiled.definition.limits) == dict(max_visits=64, max_events=4096, max_recoveries=4)
+             and [node.id for node in compiled.definition.nodes] == ['n_' + key for key in keys],
+             'author_pin_conflict')
+    current = current_settings(conn, org, identity, budget)
+    previous, generation = None, 0
+    if base:
+        _require(len(current) == 1, 'author_settings_conflict')
+        row = current[0]
+        previous = _storage_settings(_hashed(row['snapshot_bytes'], row['snapshot_digest']), budget)
+        generation = row['generation']
+        _require(generation < _MAX and previous.definition.version == base
+                 and previous.definition.identity == identity, 'author_settings_conflict')
+        checked = read_setup_history(conn, expected_org_slug=org, settings_ids=frozenset({row['id']}),
+                                     deadline=budget.deadline)
+        if checked is None:
+            read_sequential_history(conn, expected_org_slug=org, deadline=budget.deadline)
+    else:
+        _require(not current, 'author_settings_conflict')
+    snapshot = _snapshot(compiled, previous)
+    internal = _internal_key(org, key)
+    _require(not conn.execute("SELECT 1 FROM workflow_seq_settings_operations "
+                              "WHERE org_slug=? AND principal='founder' AND operation_key=?",
+                              (org, internal)).fetchone(), 'author_settings_conflict')
+    conn.execute('INSERT INTO workflow_seq_definitions VALUES (?,?,?,?,?,?,?,?,?,?)',
+                 (definition_id, identity, pin.version, compiled.raw, pin.definition_digest,
+                  pin.source_digest, pin.compiler, pin.validator, pin.interpreter, pin.capabilities))
+    settings_id = append_settings(conn, org, internal, definition_id, snapshot, generation)
+    return (_receipt(org, command, pin, definition_id, settings_id, generation + 1),
+            (org, 'founder', key, identity, pin.version, base, definition_id, settings_id,
+             high, 'org-workflow@1', 1, document, pin.source_digest))
+
+
+def _retire(conn, org, command, budget):
+    identity, base = command['identity'], command['base_version']
+    if identity == _CODING:
+        _require(base == 3, 'base_version_stale')
+        _require(not conn.execute('SELECT 1 FROM workflow_seq_retirements WHERE org_slug=? AND identity=?',
+                                  (org, identity)).fetchone(), 'retired')
+    else:
+        _require(base > 0 and active_head(conn, org, identity) == base, 'base_version_stale')
+    row = _one(conn, 'workflow_seq_definitions', budget, 'identity=? AND version=?', (identity, base))
+    from runtime.workflows.sequential_history import _definitions
+    pin = _definitions(conn, {'workflow_seq_definitions': [row]}, budget, org)[row['id']].pin
+    _require(pin.definition_digest == command['definition_digest'], 'author_pin_conflict')
+    return (_receipt(org, command, pin, row['id'], None, None),
+            (org, 'founder', command['operation_key'], identity, base, row['id'], pin.definition_digest))
+
+
+def _replay(conn, org, raw, command, budget):
+    _require(read_sequential_layout(conn, deadline=budget.deadline).authoring, 'migration_required')
+    _require([tuple(row) for row in conn.execute('SELECT version FROM workflow_seq_schema_versions')] == [(2,)],
+             'schema_marker_invalid')
+    original = _operation(conn, org, command['operation_key'], budget)
+    if original is not None:
+        _require(original[0] == raw, 'operation_conflict')
+        checked = read_setup_history(conn, expected_org_slug=org, deadline=budget.deadline,
+                                     definition_ids=frozenset({original[1]['definition_id']}))
+        if checked is None:
+            read_sequential_history(conn, expected_org_slug=org, deadline=budget.deadline)
+        return original[1]
+    return None
+
+
+def publish_uncommitted(conn: sqlite3.Connection, org: str, raw: bytes,
+                        preparation: tuple[str, GenericCompiledDefinition] | None) -> dict:
+    """Caller owns the org writer, rollback on any error and acknowledgment after commit."""
+    _require(conn.in_transaction and conn.execute('PRAGMA foreign_keys').fetchone()[0] == 1,
+             'author_writer_required')
+    command, budget = _command(raw), _ReadBudget()
+    with _sql_budget(conn, budget):
+        prior = _replay(conn, org, raw, command, budget)
+        if prior is not None:
+            return prior
+        saving = command['format'] == _SAVE
+        if saving:
+            receipt, link = _save(conn, org, command, preparation, budget)
+        else:
+            receipt, link = _retire(conn, org, command, budget)
+        encoded = _bytes(receipt)
+        conn.execute('INSERT INTO workflow_seq_author_operations VALUES (?,?,?,?,?,?,?,?)',
+                     (org, 'founder', command['operation_key'], receipt['action'], command['submitted_revision'],
+                      _digest(raw), encoded, _digest(encoded)))
+        if saving:
+            conn.execute('INSERT INTO workflow_seq_author_versions VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', link)
+        else:
+            conn.execute('INSERT INTO workflow_seq_retirements VALUES (?,?,?,?,?,?,?)', link)
+        selected = read_setup_history(conn, expected_org_slug=org, deadline=budget.deadline,
+                                      definition_ids=frozenset({receipt['definition_id']}))
+        if selected is None:
+            read_sequential_history(conn, expected_org_slug=org, deadline=budget.deadline)
+        _require(_operation(conn, org, command['operation_key'], budget) == (raw, receipt), 'author_receipt_conflict')
+        return receipt
+
+
+async def author_operation(org, raw: bytes, compiler: Compiler, revalidate: Callable[[], None]) -> dict:
+    """No HTTP caller. Preserve the org attachment and existing publisher/authority locks."""
+    from runtime.orchestrator.producer_move import native_writer
+    from runtime.org_secrets.content import workflow_content
+    from runtime.workflows.sequential_coding_evidence import _current_authority
+
+    command, budget = _command(raw), _ReadBudget()
+    authority = org.workflow_authority
+    _require(authority._db is org.db and authority._org_slug == org.slug
+             and org.db._task_ownership_org == org.slug, 'author_owner_invalid')
+    capture = authority.capture_admission()
+    async with authority._async_writer_lock, org.teams_lock, org.db_lock:
+        with ExitStack() as locks:
+            for name in capture.profile_names:
+                locks.enter_context(authority._profile_coordinator.profile_read(name))
+            locks.enter_context(authority._publisher_lock)
+            conn = locks.enter_context(org.db.coherent_read_view())
+            locks.enter_context(_sql_budget(conn, budget))
+            revalidate()
+            _current_authority(conn, authority, capture, budget)
+            receipt = _replay(conn, org.slug, raw, command, budget)
+            revalidate()
+            if receipt:
+                return receipt
+            target = command['identity']
+            if target is not None and not (target == _CODING and command['format'] == _RETIRE):
+                _require(active_head(conn, org.slug, target) == command['base_version'], 'base_version_stale')
+            if command['format'] == _RETIRE:
+                _retire(conn, org.slug, command, budget)
+
+        workflow_content(org.root, command)
+        preparation = prepare_save(org.slug, command, compiler) if command['format'] == _SAVE else None
+        if preparation:
+            workflow_content(org.root, preparation[1].definition.model_dump(mode='json'))
+        with native_writer(org.db, publisher='org_settings'), authority.admission_writer(capture) as conn:
+            revalidate()
+            _current_authority(conn, authority, capture, budget)
+            receipt = publish_uncommitted(conn, org.slug, raw, preparation)
+            _current_authority(conn, authority, capture, budget)
+            revalidate()
+        return receipt
+
+
+def check_operations(conn, org, data, budget):
+    """Enroll both directions of each publication in complete storage reads."""
+    operations = data['workflow_seq_author_operations']
+    versions = data['workflow_seq_author_versions']
+    retirements = data['workflow_seq_retirements']
+    _require(len(operations) == len(versions) + len(retirements), 'author_link_conflict')
+    for op in operations:
+        budget.step()
+        _require(op['org_slug'] == org, 'author_owner_invalid')
+        if op['action'] == 'retire':
+            original = _operation(conn, org, op['operation_key'], budget)
+            _require(original is not None, 'author_link_conflict')
+            receipt = original[1]
+            if receipt['identity'] != _CODING:
+                latest = conn.execute('SELECT max(version) FROM workflow_seq_author_versions '
+                                      'WHERE org_slug=? AND identity=?', (org, receipt['identity'])).fetchone()
+                _require(latest[0] == receipt['version'], 'author_retirement_conflict')
+    _require(len(versions) == sum(row['identity'].startswith('org/') for row in data['workflow_seq_definitions']),
+             'author_link_conflict')

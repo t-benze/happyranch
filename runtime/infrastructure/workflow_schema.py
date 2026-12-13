@@ -851,10 +851,10 @@ def _sequential_validated_rows(conn: sqlite3.Connection) -> dict[str, list[dict]
 @lru_cache(maxsize=72)
 def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
                                  owner_indexed: bool, ownership: int, schema_version: int = 2,
-                                 pending: bool = False) -> tuple[object, ...]:
+                                 pending: bool = False, authoring: bool = False) -> tuple[object, ...]:
     """Independent combined reference for every installed-layout reader."""
     from runtime.infrastructure.workflow_sequential_schema import (
-        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL,
+        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, AUTHOR_DDL,
     )
     from runtime.infrastructure.workflow_sequential_ownership import (
         sequential_ownership_ddl, sequential_binding_view_ddl,
@@ -874,6 +874,10 @@ def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
             expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
             expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
             _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
+        if authoring:
+            if not pending:
+                raise ValueError("workflow_schema_layout_mismatch")
+            _execute_ddl(expected, AUTHOR_DDL)
         return _layout(expected)
 
 
@@ -920,13 +924,13 @@ def _read_structure(conn: sqlite3.Connection) -> tuple[Literal['F', 'E', 'G', 'H
            for row in actual[0] for value in row[1:3]):
         marked = bool(names & {'workflow_task_ownership', 'workflow_task_owner_bindings'})
         from runtime.infrastructure.workflow_sequential_ownership import SEQUENTIAL_V2_OWNERSHIP_DDL
-        from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_PENDING_OBJECTS
+        from runtime.infrastructure.workflow_sequential_schema import SEQUENTIAL_PENDING_OBJECTS, author_layout
         companion2 = ' '.join(SEQUENTIAL_V2_OWNERSHIP_DDL.strip().removesuffix(';').split())
         ownership = (2 if any(row[1] == 'workflow_task_ownership' and row[3] == companion2
                               for row in actual[0]) else 1) if marked else 0
         expected = _canonical_sequential_layout(layout, coding_extension=coding,
             owner_indexed=bool(_owner_indexes_present(conn)), ownership=ownership,
-            schema_version=2, pending=bool(names & SEQUENTIAL_PENDING_OBJECTS))
+            schema_version=2, pending=bool(names & SEQUENTIAL_PENDING_OBJECTS), authoring=author_layout(names))
     if _object_keys(actual) != _object_keys(expected):
         raise ValueError('workflow_schema_object_set_mismatch')
     if actual != expected:
@@ -1252,7 +1256,7 @@ def initialize_fresh_org_database(path: Path, *, expected_org_slug: str) -> Data
     """
     from runtime.infrastructure.database import Database
     from runtime.infrastructure.workflow_sequential_schema import (
-        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL,
+        sequential_ddl, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL, AUTHOR_DDL,
     )
     from runtime.infrastructure.workflow_task_ownership import initialize_fresh_sequential_ownership
     from runtime.workflows.sequential_history import (
@@ -1275,11 +1279,12 @@ def initialize_fresh_org_database(path: Path, *, expected_org_slug: str) -> Data
             conn.execute('INSERT INTO workflow_seq_schema_versions VALUES (2)')
             initialize_fresh_sequential_ownership(conn)
             _execute_ddl(conn, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
+            _execute_ddl(conn, AUTHOR_DDL)
             observed = _ReadBudget()
             reference = _ReadBudget(deadline=observed.deadline)
             data = _ReadBudget(deadline=observed.deadline)
             layout, metadata = _read_layout(conn, observed, reference, data)
-            if layout != SequentialLayout('J', True, True, 2, True, 2, True):
+            if layout != SequentialLayout('J', True, True, 2, True, 2, True, True):
                 raise ValueError('workflow_fresh_creation_target_mismatch')
             with _sql_budget(conn, data):
                 _native_contract(conn, data)

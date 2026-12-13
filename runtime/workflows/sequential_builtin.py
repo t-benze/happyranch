@@ -17,7 +17,7 @@ from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
 from runtime.workflows.sequential_task_history import read_write_history
 from runtime.workflows.sequential_setup_history import read_setup_history
 from runtime.workflows.sequential_release import (
-    MANIFEST, STAGED_GENERIC, manifest_entry, select_bundled_release, staged_entry, select_staged_release,
+    MANIFEST, STAGED_GENERIC, check_release_links, reserved_pin, manifest_entry, select_bundled_release, staged_entry, select_staged_release,
 )
 
 # Compatibility projection of the public @1 manifest; staged v3 is deliberately absent.
@@ -40,8 +40,8 @@ def inspect_definition(conn: sqlite3.Connection, compiled: CompiledDefinition | 
     else:
         manifest_entry(pin)
     definitions = _engine_rows(conn, 'workflow_seq_definitions', budget,
-        'definition_digest=? OR (identity=? AND version=?)',
-        (pin.definition_digest, pin.identity, pin.version))
+        'definition_digest=? OR (identity=? AND version=?) OR id=?',
+        (pin.definition_digest, pin.identity, pin.version, _identity('definition', pin.definition_digest)))
     definition = dict(id=_identity('definition', pin.definition_digest), identity=pin.identity,
         version=pin.version, definition_bytes=compiled.raw, definition_digest=pin.definition_digest,
         source_digest=pin.source_digest, compiler_pin=pin.compiler, validator_pin=pin.validator,
@@ -51,6 +51,10 @@ def inspect_definition(conn: sqlite3.Connection, compiled: CompiledDefinition | 
         definition['id'] = definitions[0]['id']
         if len(definitions) != 1 or definitions[0] != definition:
             raise ValueError('sequential_coding_definition_conflict')
+    canonical = reserved_pin(definition['id'], compiled)
+    if canonical is None:
+        raise ValueError('sequential_coding_definition_conflict')
+    check_release_links(conn, definition['id'], canonical)
     return definition, bool(definitions)
 
 

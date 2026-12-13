@@ -1868,6 +1868,71 @@ remain NOT RUN/open. Lint/static results are source evidence only. Independent
 full review and scoped QA precede manager guarded merge.
 
 
+## Org workflow storage
+
+Fresh orgs include the authoring companion on pending schema2/ownership2.
+Existing databases retain their installed layout. Only the complete pending
+shape qualifies for the [offline migration](../../operations/workflow-authoring.md).
+Startup, selected readers and complete readers compare the appropriate
+literal schema. An altered table, trigger, index, temporary shadow or
+partial suffix refuses. The schema marker stays 2. With only a Coding
+retirement, losing every companion object including definitions guards
+can leave no evidence distinguishing the copy from old pending. Preserve
+backups and quarantine suspected damage.
+
+Only generic definitions and pins accept `org/<slug>/<32 lowercase hex>`.
+The attached org supplies the slug and the server mints the random ID.
+A display name never selects a package. The release tuple, canonical ID
+and digest each reserve the full package pin, including source hash and
+ABI. Existing exact package bytes at a compatible alternate ID remain
+readable. A reserved-ID occupant or author link on a release refuses.
+The three reviewed package entries and both interpreter versions stay fixed.
+The original @1 grammar, explicit launch roles and source task ownership
+stay unchanged. Completing a run never completes its source task.
+
+### Internal publication
+
+This storage stage has no author HTTP handler or fresh org start. It accepts
+trusted prepared generic definitions on isolated fixtures. Only the internal
+writer can pair a document with compiled storage. Document translation and
+the public editor are separate work.
+
+* A closed canonical UTF-8 save command has format `org-workflow-save@1`,
+  operation_key and submitted_revision (independent 32-character lowercase
+  hex values), identity, base_version and document. Create uses null and 0.
+  Edit compares the current version and refuses retired identities. Retire
+  uses `org-workflow-retire@1` and definition_digest in place of document.
+  Only the exact latest custom pin or installed Coding v3 is an eligible
+  tombstone target. No package is unregistered. The envelope and compiled
+  bytes each fit 131072 bytes, the submitted document 98304.
+* Under the same writer, append definition, settings, settings operation,
+  author operation and version, or only author operation and retirement.
+  The immutable version binds the source document digest, definition ID,
+  settings ID, predecessor, compiler revision and high-water node key.
+  The indexed greatest version is the head. Removed node keys never revive.
+  A retirement is permanent. No settings, assignments or roles transfer
+  to a new identity.
+* Founder operation keys are org-local. Compare the original canonical
+  request and its SHA-256 before fresh CAS. Matching replay returns the
+  original receipt even after later changes. Reuse with a changed body,
+  revision, target, base or action conflicts. The receipt binds the submitted
+  target and revision to the committed identity, version, digests and settings
+  generation or retirement. A lost acknowledgment requires inspection.
+* Generation 1 is Disabled with 64 visits, 4096 events and 4 recoveries.
+  Each edit inherits admission and scalar ceilings from the latest verified
+  generation. Keep explicit node caps only for surviving keys. Omission
+  remains omitted and an explicitly empty map remains empty. The internal
+  settings key is `author-save/` plus SHA-256 of the canonical array
+  [org slug, operation key]. Historical original-key replay precedes the
+  reserved-prefix guard. Prefix alone proves no author linkage.
+* The three companion tables and definitions reject updates and deletes.
+  BEFORE INSERT guards abort collisions on every unique key and occupied
+  rowid even under REPLACE with recursive triggers off. Rowid -1 is reserved
+  for implicit allocation. Offline migration refuses an occupied -1 or a
+  negative maximum definition rowid before writing. Offline Coding registration
+  permits both definition guards to read definitions and forbids all trigger
+  writes. Old layouts keep their original protections.
+
 ## S2a schema2 reference (inert)
 
 THR-336 / TASK-17139 added a separately selected schema2 reference. The former

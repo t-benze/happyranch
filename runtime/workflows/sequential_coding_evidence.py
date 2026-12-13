@@ -67,7 +67,7 @@ def _pinned(conn: sqlite3.Connection, metadata: dict, run: dict, budget: _ReadBu
         data[table] = _read_selected(conn, metadata, table, budget, where, args)
         _require(len(data[table]) == 1)
     _types(data, budget)
-    definitions = _definitions(data, budget)
+    definitions = _definitions(conn, data, budget, run['org_slug'])
     settings, snapshots = _selected_settings(data, definitions, run['org_slug'], budget)
     setting = settings[run['settings_id']]
     _require(setting['definition_id'] == run['definition_id'])

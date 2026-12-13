@@ -45,10 +45,16 @@ migration warning. Existing backups, evidence, dormant old tables and bundled
 Coding v1 seeds remain untouched. Positively fresh org creation remains direct
 schema2, with current definition-only bundled-preset registration.
 
+Fresh orgs also install the complete [authoring companion](../agent-guides/contracts/reusable-workflows.md#org-workflow-storage)
+on the pending layout. Existing absent, classic and pending orgs never gain
+these objects at startup. Only the [offline authoring procedure](../operations/workflow-authoring.md)
+can extend exact pending storage. Marker 2 and exactly three registered
+package pins remain the setup contract. Author versions are never presets.
+
 PR2 stage 2A extends fresh schema2 with the exact pending-notification/index
 suffix described in the [current storage contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
-The marker remains 2; a separate recognized-layout field distinguishes the two
-complete shapes. Existing orgs retain their exact old shape, complete readers,
+The marker remains 2; a separate recognized-layout field distinguishes classic from pending
+storage independently of the authoring companion. Existing orgs retain their exact old shape, complete readers,
 cap and engine-1 behavior. Startup installs no suffix or native tasks index.
 Partial/extra/altered suffix objects refuse. This stage changes storage
 recognition, trigger maintenance and an explicit stopped-daemon

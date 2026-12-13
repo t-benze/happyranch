@@ -218,3 +218,37 @@ def refuse_legacy_fresh_start() -> NoReturn:
     admitted callback, settlement, cancellation or LOCAL Final under old pins.
     """
     raise SequentialReleaseUnavailable('coding_fresh_start_retired')
+
+
+def reserved_pin(row_id: str, compiled: CompiledDefinition | GenericCompiledDefinition) -> str | None:
+    """Match every reserved axis, even before the corresponding preset is installed.
+
+    Historical reads authenticate against the literal package hashes, without
+    introducing a resource read or a dependency on fresh package availability.
+    """
+    from runtime.workflows.sequential_engine import _identity
+
+    pin = compiled.pin
+    canonical = None
+    for key, entry in (*MANIFEST.items(), *STAGED_GENERIC.items()):
+        expected = entry.pin
+        reserved = _identity('definition', expected.definition_digest)
+        if (key == (pin.identity, pin.version) or row_id == reserved
+                or pin.definition_digest == expected.definition_digest):
+            if (pin != expected or canonical is not None or len(compiled.raw) + 1 != entry.size
+                    or hashlib.sha256(compiled.raw).hexdigest() != expected.definition_digest
+                    or hashlib.sha256(compiled.raw + b'\n').hexdigest() != expected.source_digest):
+                raise SequentialReleaseUnavailable('sequential_coding_definition_conflict')
+            canonical = reserved
+    return canonical
+
+
+def check_release_links(conn, row_id: str, canonical: str) -> None:
+    """A compatible alternate ID neither occupies nor frees a reserved ID."""
+    if row_id != canonical and conn.execute(
+            'SELECT 1 FROM workflow_seq_definitions WHERE id=?', (canonical,)).fetchone():
+        raise SequentialReleaseUnavailable('sequential_coding_definition_conflict')
+    if (conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_author_versions'").fetchone()
+            and conn.execute('SELECT 1 FROM workflow_seq_author_versions WHERE definition_id IN (?,?)',
+                             (row_id, canonical)).fetchone()):
+        raise SequentialReleaseUnavailable('sequential_coding_definition_conflict')

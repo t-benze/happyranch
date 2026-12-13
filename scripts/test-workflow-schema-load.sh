@@ -157,6 +157,8 @@ S7A_CASES = (*STARTUP_LIGHT_CASES, *PR3_VIEW_CASES, 'plural_links', 'held_cause'
     'source_outer_capacity', 'source_outer_replay', 'source_outer_rollback',
     'control_scope', 'cancel_fence_scope', 'cancel_finish_scope',
     'settings_scope', 'settings_corruption', 'builtin_scope',
+    'author_layout', 'author_pins', 'author_writer', 'author_guards', 'author_migration', 'author_routes',
+    'author_register', 'author_rowids',
     'setup_cost', 'settings_cost', 'setup_history_cost', 'settings_history_cost', 'settings_old_generation', 'settings_compatibility', 'pending_registration', 'pending_startup',
     'mixed_empty', 'mixed_corruption', 'mixed_unrelated', 'mixed_fallback', 'mixed_budget', 'mixed_default', 'mixed_native',
     'mixed_candidates', 'mixed_candidate_fallback', 'mixed_native_candidates', 'mixed_native_fallback',
@@ -11620,6 +11622,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         if s7a_case not in (None, 'all', case):
             continue
         import asyncio
+        if case.startswith('author_'):
+            from scripts.workflow_authoring_cases import run_author_case
+            run_author_case(globals(), case)
+            continue
         if case in STARTUP_LIGHT_CASES:
             from scripts.workflow_startup_light_cases import startup_light_cases
             startup_light_cases(globals(), case)

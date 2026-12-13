@@ -92,7 +92,7 @@ def validate_session(conn: sqlite3.Connection, metadata: dict, org_slug: str,
             and (member[0]['source_task_id'], member[0]['source_result_id'], member[0]['start_operation_key']) ==
                 (source, run[0]['source_result_id'], run[0]['start_operation_key']), 'initiator_membership_conflict')
         definition = read('workflow_seq_definitions', 'id=?', (run[0]['definition_id'],))
-        compiled = _definitions(dict(workflow_seq_definitions=definition), budget)
+        compiled = _definitions(conn, dict(workflow_seq_definitions=definition), budget, org_slug)
         _require(run[0]['definition_id'] in compiled, 'run_pin_invalid')
         body = _decode(_hashed(event[0]['event_bytes'], event[0]['event_digest']), budget)
         visit_id = event[0]['source_visit_id'] or body.get('visit_id')

@@ -1,5 +1,9 @@
 # Sequential storage U2a source boundary
 
+> Current schema2 includes a fresh-only [authoring companion](../agent-guides/contracts/reusable-workflows.md#org-workflow-storage)
+> with an explicit offline path from pending storage. No existing marker,
+> definition or admitted run changes during installation.
+
 > THR-404 group 6: sequential settings writes/original replay and builtin catalog
 > registration authenticate selected definition/settings chains with zero run
 > roots; settings revalidate the appended chain before publication. Exclusively

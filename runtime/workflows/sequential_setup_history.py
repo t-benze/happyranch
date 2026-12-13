@@ -64,9 +64,11 @@ def read_setup_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
                 'workflow_seq_definitions', budget, 'id=?', (definition_id,)))
         if catalog:
             from runtime.workflows.sequential_release import MANIFEST, STAGED_GENERIC
-            for identity, version in (*MANIFEST, *STAGED_GENERIC):
+            from runtime.workflows.sequential_engine import _identity
+            for (identity, version), entry in (*MANIFEST.items(), *STAGED_GENERIC.items()):
                 definitions.update((row['id'], row) for row in _read_selected(conn, metadata,
-                    'workflow_seq_definitions', budget, 'identity=? AND version=?', (identity, version)))
+                    'workflow_seq_definitions', budget, '(identity=? AND version=?) OR id=? OR definition_digest=?',
+                    (identity, version, _identity('definition', entry.pin.definition_digest), entry.pin.definition_digest)))
         identities = set(_roots(definition_identities, budget)) | {row['identity'] for row in definitions.values()} | {
             row['definition_identity'] for row in settings.values()}
         if definition_identity is not None:
@@ -85,7 +87,7 @@ def read_setup_history(conn: sqlite3.Connection, *, expected_org_slug: str, dead
         _data_types(data, budget)
         for table, rows in data.items():
             _foreign_keys(conn, table, rows, budget, schema_budget=observed)
-        compiled = _definitions(data, budget)
+        compiled = _definitions(conn, data, budget, expected_org_slug)
         _selected_settings(data, compiled, expected_org_slug, budget)
         budget.check()
         return ScopedSequentialHistory(SequentialHistory(layout, 'storage readable', tuple(sorted(compiled)), ()),
