@@ -7139,7 +7139,7 @@ review evidence. These cases add no required CI checks.
 ### Workflow authoring documents and original receipts
 
 These focused isolated cases cover the compiler, HTTP, integrity and
-closed start boundary respectively. Integrity covers 128 successive Saves
+custom admission boundary respectively. Integrity covers 128 successive Saves
 and another 32 on a second definition for both 1×1 and 16×7 graphs. It checks
 the package GET after each Save, complete and startup reads, paged audits
 and retained-byte exhaustion with longer responsibilities.
@@ -7155,4 +7155,28 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=a
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_integrity
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_phase
 node --experimental-transform-types --test web/scripts/workflow-drafts.test.mjs
+```
+
+### Custom start and retirement
+
+Use each focused selector independently with a disposable org. The closure
+case uses synthetic native observations and the actual workflow writers.
+The size case isolates serializer and storage limits from reachable paths.
+
+```sh
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_retire
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_legacy
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_index
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_damage
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_batch
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_sizes
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_edges
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_history
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_limit
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_explicit
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_counters
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_source
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_budget
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_max
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=p4_closure
 ```

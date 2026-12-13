@@ -5960,6 +5960,30 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/workflows/sequential/authoring/v1/retire": {
+      "PUT": {
+        "params": [
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "401",
+          "403",
+          "404",
+          "409",
+          "413",
+          "422",
+          "503"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/workflows/sequential/authoring/v1/save": {
       "PUT": {
         "params": [
@@ -6499,7 +6523,19 @@
       "GET": {
         "params": [
           [
+            "after",
+            "query"
+          ],
+          [
             "definition",
+            "query"
+          ],
+          [
+            "definitions",
+            "query"
+          ],
+          [
+            "index",
             "query"
           ],
           [

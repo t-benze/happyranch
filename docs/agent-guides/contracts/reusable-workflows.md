@@ -340,8 +340,16 @@ B2+B3 now supply **@2 admission supported** through the genuine ordinary-task
 completion route. Discovery/composition remain read-only. An eligible executable
 same-team manager uses its own current task/SID, including a thread-originated
 source or existing wait set. GET `/api/v1/orgs/{slug}/workflows/sequential/start-context/v2?session_id=SID`
-selects the reviewed generic catalog and exact Allowed/latest definition/settings
-pins. It exposes `availability: admission-supported`, `unavailable_cause: null`,
+returns active generic packages and verified org heads, including Disabled
+entries with their availability cause. Page with `&index=1`, then pass
+`&after=next_after` until null. The first page includes active release pins.
+Each page examines one custom identity, so a retired head can yield an empty
+page with a continuation. Use `&definition=identity@version` or repeated
+`&definitions=identity@version` for one to eight distinct selectors instead
+of index mode. The composer deduplicates the read and keeps every launch.
+Stale, retired, oversized or changed selections refuse the whole request.
+A custom role also carries its node_id, title and revision ceiling. Only
+the current Allowed pin is startable. It exposes `availability: admission-supported`, `unavailable_cause: null`,
 `remaining: null`, `remaining_cause: native-per-run-bounds`; discovery reserves
 nothing. It lists only the SID's stored delivered IDs, without resnapshotting.
 The closed context preserves full package/registration pins, roles/responsibilities,
@@ -1890,12 +1898,36 @@ The three reviewed package entries and both interpreter versions stay fixed.
 The original @1 grammar, explicit launch roles and source task ownership
 stay unchanged. Completing a run never completes its source task.
 
+### Custom admission and pinned execution
+
+The genuine manager completion admits one to eight members atomically.
+Every node requires an explicit eligible same-team worker. Each backward
+sender and target must differ. Unrelated roles may share a worker.
+Overrides cannot raise either a definition or a settings ceiling. The
+writer rechecks current definition, generation, digest, Allow, retirement,
+assignments, Pause and available capacity before allocation. A stale
+member rolls back the entire callback. Committed replay uses original
+bytes and identity. The run never completes its source task.
+
+Edit, Disable and permanent retirement leave dispatch, history and
+continuation on the original version. A later visit uses the launch
+assignment even after an occurrence-specific reassignment. A confirmed
+crash or timeout holds the visit. Unknown closure stays outstanding.
+Only the initiator receives the wake. For custom returns at the target's
+limit, both revision_limit_exhausted and a transition limit_exhausted
+with no activation and no target room allow only cancellation. Keep
+the raw cause and original notification bytes. The displayed guidance
+identifies the target. Visit exhaustion alone does not imply this rule.
+The run detail supplies workflow_name, ordered nodes with title and
+choices (token, label, destination and name), and cancel_only_destination.
+Use the pinned data and actual visit path. On unverified history show
+Unavailable and Retry. Never substitute latest names or an empty count.
+
 ### Founder publication
 
 The [Founder API](../web-and-cli.md#founder-workflow-authoring) supports
-active lists, detail, Save and original receipt lookup. Only the server
-translates documents. Retirement stays internal. Even Allowed org workflows
-are excluded from discovery, composition and fresh admission. The existing
+active lists, detail, Save, Retire and original receipt lookup. Only the server
+translates documents. New identities start Disabled. The existing
 Setup catalog remains package-only. Pin-bound Setup supports authored
 identities through the same role-free limits and admission endpoints.
 
@@ -1996,7 +2028,14 @@ references including separators at 621 bytes each and 64 visits at 352
 bytes of attributed findings each. The total 47008 fits 49152. Charge
 each finding one comma plus canonical object bytes including source_visit,
 source_result set to 9223372036854775807 and text with escaping. The legend
-records this rule. Visit enforcement belongs to future custom admission.
+records this rule. After callback parsing, excess on any custom visit
+refuses with HTTP 422 `custom_findings_too_large` before native insertion.
+A live session can correct a proven zero-write refusal. A clean exit
+without a corrected result holds for `missing_callback`. After clean exit,
+native blocked and failed statuses give `task_blocked_after_clean_exit`
+and `task_failed_after_clean_exit`. A completed unknown outcome holds
+for `unknown_outcome`. Completed BLOCK follows the declared hold edge
+and retains its findings. Presets retain their original limits.
 A compiler invariant failure refuses publication. Verification recompiles
 the saved document at its recorded revision and checks original settings
 and receipt. Independent signed-rowid audit pages cover definitions and

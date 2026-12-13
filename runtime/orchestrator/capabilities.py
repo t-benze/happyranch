@@ -328,7 +328,7 @@ def build_capabilities_prompt(
     if workflow_start_v2_discovery and not self_only:
         sections.extend([
             "@2 admission supported for your own ordinary manager task and its owned wait set.",
-            "Read your own CLI GET /api/v1/orgs/ORG/workflows/sequential/start-context/v2?session_id=SID for the supported generic catalog (Coding@3 and Draft→Review@1).",
+            "To find the supported generic catalog, page CLI GET /api/v1/orgs/ORG/workflows/sequential/start-context/v2?session_id=SID&index=1 with &after=next_after until null. Check exact &definition=identity@version without index for active presets or org workflows. Never assume Coding@3 or Draft→Review@1 is available. Use one eligible worker per org node and different workers on each return pair.",
             "The same read-only start-compose command accepts explicit format workflow-sequential-start-compose@2 and 1–8 workflows.",
             "Supply role_overrides with exactly one explicit eligible permanent principal for every definition role; discovery says explicit-required and lists eligible_agent_ids, with no preselection.",
             "Saved bindings and bundled defaults never fill a missing role; empty/partial/absent role arrays refuse sequential_assignment_role_required (409), with zero batch allocation.",
@@ -338,7 +338,7 @@ def build_capabilities_prompt(
             "Discovery reserves nothing. Per-run limits stay pinned; no total-step cap or cross-run numeric pool applies.",
             "Held and returned runs wake only their initiator; a run return never completes the source task.",
             "Use workflow_control with workflow-sequential-control@2: run_id, operation_key, expected_cas, expected_held_event_id, action.",
-            "Actions: retry; rebrief with bounded supplement; reassign with target_agent_id for the stopped occurrence; cancel.",
+            "Use offered actions only. At an org workflow return limit only cancel is available. Otherwise check retry, rebrief with bounded supplement, reassign with target_agent_id for the stopped occurrence, or cancel.",
             "Use workflow_wait with owned run_ids. consume_notifications may contain only IDs actually delivered to this SID.",
             "A notice for a currently Held run requires same-run workflow_control to consume; omission checks the stored page, [] checks nothing. See workflows skill for zero-write 409 correction and historical replay.",
             "After runs and ordinary dependencies drain, submit your own genuine done; done refuses while any remain.\n",

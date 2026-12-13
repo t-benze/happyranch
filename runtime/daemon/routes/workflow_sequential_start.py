@@ -19,7 +19,7 @@ from runtime.workflows.sequential_engine import SequentialRefusal
 from runtime.workflows.sequential_history import _bytes
 from runtime.workflows.sequential_release import SequentialReleaseUnavailable
 from runtime.workflows.sequential_views import ProjectionRefusal, StartContext, read_start_context
-from runtime.workflows.sequential_start_discovery import StartContextV2, read_start_context_v2
+from runtime.workflows.sequential_start_discovery import SelectorIndex, StartContextV2, context_bytes, read_start_context_v2
 from runtime.workflows.sequential_source_pages import SourceRunsPage, read_source_runs
 
 
@@ -103,18 +103,32 @@ async def start_context(request: Request, org: OrgDep, session_id: Sid,
         raise HTTPException(409, detail={'code': 'sequential_history_unverified'}) from None
 
 
-@router.get('/workflows/sequential/start-context/v2', response_model=StartContextV2, responses={
+@router.get('/workflows/sequential/start-context/v2', response_model=StartContextV2 | SelectorIndex, responses={
     403: {'description': 'Own current ordinary executable team-manager session required; no bearer/browser/foreign/thread/recovery'},
     404: {'description': 'Registry-bound native task absent'},
     409: {'description': 'Finite unavailable definition, authority, storage or read-budget cause; no start effect'},
-    422: {'description': 'Exactly one session_id, optional exact identity@version definition, empty GET body'},
+    422: {'description': 'Own session_id and empty GET body. Use index=1 and optional after, definition, or 1-8 distinct definitions.'},
 })
 async def start_context_v2(request: Request, org: OrgDep, session_id: Sid,
-                        definition: Selector = None) -> Response:
+                        definition: Selector = None,
+                        definitions: Annotated[list[str] | None, Query(max_length=8)] = None,
+                        index: Annotated[str | None, Query(max_length=1)] = None,
+                        after: Annotated[str | None, Query(max_length=77)] = None) -> Response:
     if ('authorization' in request.headers or 'origin' in request.headers
             or request.headers.get('x-happyranch-surface') != 'cli'):
         raise HTTPException(403, detail={'code': 'sequential_task_session_required'})
     expected = [('session_id', session_id)] + ([] if definition is None else [('definition', definition)])
+    if definitions is not None:
+        if (definition is not None or index is not None or len(set(definitions)) != len(definitions)
+                or not all(0 < len(item) <= 160 for item in definitions)):
+            raise HTTPException(422, detail={'code': 'sequential_start_context_invalid'})
+        expected.extend(('definitions', item) for item in definitions)
+    if index is not None:
+        if index != '1' or definition is not None:
+            raise HTTPException(422, detail={'code': 'sequential_start_context_invalid'})
+        expected.append(('index', index))
+        if after:
+            expected.append(('after', after))
     if sorted(request.query_params.multi_items()) != sorted(expected):
         raise HTTPException(422, detail={'code': 'sequential_start_context_invalid'})
     async for chunk in request.stream():
@@ -135,8 +149,9 @@ async def start_context_v2(request: Request, org: OrgDep, session_id: Sid,
 
     try:
         value = await read_start_context_v2(org, task_id=task_id, principal=principal,
-            session_id=session_id, selector=definition, revalidate=revalidate)
-        return Response(_bytes(value.model_dump(mode='json')), media_type='application/json')
+            session_id=session_id, selector=definition, revalidate=revalidate,
+            selections=tuple(definitions or ()), after=(after or '') if index else None)
+        return Response(context_bytes(value), media_type='application/json')
     except ProjectionRefusal as exc:
         raise HTTPException(exc.status, detail={'code': exc.code}) from None
     except SequentialRefusal as exc:

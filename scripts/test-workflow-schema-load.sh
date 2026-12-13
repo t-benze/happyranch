@@ -111,7 +111,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
     sys.argv[1:] = ['--assignments']
 AUDIT_CASES = ('audit', 'audit_attach', 'audit_partition', 'audit_partition_notification', 'audit_partition_rescan', 'audit_partition_sink', 'audit_retry_bound', 'audit_sources', 'audit_deliveries', 'audit_sources_resume', 'audit_sources_singleton', 'audit_ownership', 'audit_ownership_resume', 'audit_foreign', 'audit_compatibility', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_unavailable', 'audit_cadence', 'audit_semantic', 'audit_semantic_resume', 'audit_auxiliary', 'audit_receipts', 'audit_receipts_resume', 'audit_settings', 'audit_settings_resume') + tuple('audit_sources_' + name for name in ('member_missing', 'member_orphan', 'wait_empty', 'wait_missing', 'wait_principal', 'batch_missing', 'batch_extra', 'native_decision')) + tuple('audit_deliveries_' + name for name in ('wake', 'orphan', 'membership', 'principal')) + tuple('audit_compatibility_' + name for name in ('engine1', 'retained_owner', 'workflow_coding_mappings', 'old_layout')) + tuple('audit_ownership_' + name for name in ('mark_missing', 'native_missing', 'org', 'owner', 'parent', 'principal', 'sid', 'hidden_binding')) + tuple('audit_settings_' + name for name in ('gap', 'operation_missing', 'operation_orphan', 'request', 'receipt', 'definition', 'org')) + tuple('audit_receipts_' + name for name in ('missing', 'extra', 'outside_page', 'substitution', 'identity', 'native', 'page', 'orphan')) + tuple('audit_semantic_' + name for name in ('projection', 'transition', 'hold', 'control', 'assignment', 'counter', 'output')) + tuple('audit_auxiliary_' + name for name in ('wake_missing', 'wake_extra', 'visit_notification_missing', 'visit_notification_extra', 'output_native', 'control_receipt'))
-START2_CASES = ('author_api', 'author_abi', 'author_integrity', 'author_phase', 'no-count', 'no-count-200', 'audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
+START2_CASES = ('p4_legacy', 'p4_sizes', 'p4_counters', 'p4_source', 'p4_index', 'p4_damage', 'p4_edges', 'p4_explicit', 'p4_retire', 'p4_history', 'p4_limit', 'p4_budget', 'p4_max', 'p4_batch', 'p4_closure', 'author_api', 'author_abi', 'author_integrity', 'author_phase', 'no-count', 'no-count-200', 'audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
 START2_CASES += ('held_consume_start',)
 start2_case = None
@@ -9873,6 +9873,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         state.metrics_store.close();state.direct_connect_authority_store.close()
 
     async def start2_cases(case):
+        if case.startswith('p4_'):
+            from scripts.workflow_custom_start_cases import run_case
+            await run_case(globals(), case)
+            return
         if case.startswith('author_'):
             from scripts.workflow_author_document_cases import run_case
             await run_case(globals(), case)
@@ -10493,6 +10497,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert charged
                             b=charged[0]
                             print('Start2 bounds',kind,'rows',b.accepted_rows,'bytes',b.consumed,'work',b.traversed,'sql',b.sql_steps,'deadline_remaining',b.deadline-time.monotonic(),flush=True)
+                        # The composer requests the distinct member set, not the full catalog.
+                        response=await read(params=[('session_id',sid),('definitions',member['definition'])])
+                        assert [item['selector'] for item in response.json()['definitions']]==[member['definition']]
                         await compose(payload,padding=262144-len(response.content))
                         await compose(payload,padding=262145-len(response.content),error='sequential_start_context_too_large')
                         # Max request strings fit in eight commands under unchanged ceilings.
@@ -10538,7 +10545,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             # Select only the second reviewed package; Coding bytes cannot be replaced by it.
                             discovered=(await read(params=[('session_id',sid),('definition',compiled.pin.identity+'@1')])).json()['definitions'][0]
                             assert discovered['pin']==compiled.pin.model_dump(mode='json') and discovered['registered']
-                            # Composer GETs the whole catalog. Keep the fixture's literal generic entry only.
+                            # Keep this synthetic package isolated for the exact composer read.
                             with patch.object(release,'GENERIC_CATALOG',{(compiled.pin.identity,1):entry}):
                                 second_member=dict(member,definition=compiled.pin.identity+'@1',role_overrides=s3_role_inputs(('developer','manager','reviewer')),settings={k:discovered['settings'][k] for k in ('generation','snapshot_digest')},
                                     lower_limits=dict(max_visits=3,max_events=8,max_recoveries=0))
@@ -13772,7 +13779,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             setting=f.settings[identity]
             member=dict(definition=identity+'@'+str(f.catalog[identity].pin.version),settings={k:setting[k] for k in ('generation','snapshot_digest')},
                 operation_key='draft-start-'+str(i),request='Private bounded 中文 document',inputs=[],
-                role_overrides=s3_role_inputs(dict(f.catalog[identity].definition.roles)),step_overrides=[],
+                role_overrides=(f.custom_roles[identity] if identity.startswith('org/') else
+                                s3_role_inputs(dict(f.catalog[identity].definition.roles))),step_overrides=[],
                 lower_limits=setting['snapshot']['limits'])
             if overrides and i==0: member.update(overrides)
             members.append(member)
@@ -13851,7 +13859,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         if run['active_visit_id']: f.ids=dr_ids(f,run)
         return run
 
-    async def dr_visit(f, run_id, outcome=None, *, content=None, findings=None, summary=None, positive=True, no_result=False, rejected=None, identity_negatives=False):
+    async def dr_visit(f, run_id, outcome=None, *, content=None, findings=None, summary=None, positive=True, no_result=False, rejected=None, identity_negatives=False, excess=False,
+                       terminal=None, native_status='completed', explicit_hold=False):
         run=dr_select(f,run_id);visit=s4row(f,'workflow_seq_visits',run['active_visit_id'])
         task=f.db.get_task(visit['task_id'])
         inv=TaskInvocation(f.org.orchestrator,task,task.assigned_agent,'draft-native-'+visit['id'],owner='sequential',workflow_dispatcher=f.dispatcher)
@@ -13876,11 +13885,25 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert response.status_code==expected,(expected,response.status_code,response.text)
                 if code: assert response.json()['detail']['code']==code,response.text
                 assert dr_inventory(f)==before
+        if f.compiled.pin.identity.startswith('org/') and visit['ordinal'] == 1:
+            before = dr_inventory(f)
+            denied = await f.client.get('/api/v1/orgs/scratch/workflows/sequential/repository-preflight',
+                                        params={'session_id': sid}, headers=f.cli)
+            assert denied.status_code == 409 and denied.json()['detail']['code'] == 'sequential_domain_transport_unavailable', denied.text
+            assert dr_inventory(f) == before
+        if excess:
+            before = dr_inventory(f)
+            rejected_summary = s4bytes(dict(json.loads(summary), findings=['x'*213])).decode()
+            refused = await f.client.post('/api/v1/orgs/scratch/tasks/'+visit['task_id']+'/completion',
+                headers=f.auth, json=dict(session_id=sid,agent=visit['principal'],status='completed',
+                                          confidence=80,output_summary=rejected_summary))
+            assert refused.status_code == 422 and refused.json()['detail']['code'] == 'custom_findings_too_large', refused.text
+            assert dr_inventory(f) == before
         if not no_result:
             parse_error=None
             try:
                 response=await f.client.post('/api/v1/orgs/scratch/tasks/'+visit['task_id']+'/completion',headers=f.auth,json=dict(
-                    session_id=sid,agent=visit['principal'],status='completed',confidence=80,output_summary=summary,
+                    session_id=sid,agent=visit['principal'],status=native_status,confidence=80,output_summary=summary,
                     **(dict(result_id=999) if identity_negatives else {})))
             except SequentialContractError as exc:
                 parse_error=exc
@@ -13895,7 +13918,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s4row(f,'workflow_seq_runs',run_id)['visit_count']==run['visit_count']
                 inv.unsettled=False;inv.move_reservation.quiescent=True
                 inv.phase('result_processing',started_at=None,captured_generation=None)
-                assert inv.close()['removed'];f.org.orchestrator._team_moves.release_task(inv);inv.store._live.pop(inv.identity)
+                assert inv.close()['removed'];f.org.orchestrator._team_moves.release_task(inv);inv.store.remove_live(inv)
                 return visit,rendered
             assert response.status_code==200,(response.status_code,response.text)
             result=f.db.get_latest_task_result(visit['task_id'],visit['principal'],sid)
@@ -13904,16 +13927,19 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 # CompletionBody ignores unknown fields; the native INTEGER row,
                 # never a client-supplied result_id, owns accepted identity.
                 assert result['id']!=999 and f.conn.execute('SELECT 1 FROM task_results WHERE id=999').fetchone() is None
-            callback=dict(task_id=visit['task_id'],principal=visit['principal'],session_id=sid,result_id=result['id'],status='completed',
+            callback=dict(task_id=visit['task_id'],principal=visit['principal'],session_id=sid,result_id=result['id'],status=native_status,
                 carrier_digest=hashlib.sha256(summary.encode()).hexdigest())
+        terminal = terminal or ('timeout' if no_result else 'success')
+        classification = ('unknown' if no_result else native_status if native_status != 'completed'
+                          else 'success' if terminal == 'success' else 'unknown')
         common=dict(task_id=visit['task_id'],principal=visit['principal'],session_id=sid)
         invocation=inv.identity
-        f.conn.execute('UPDATE tasks SET status=?,completed_at=? WHERE id=?',('failed' if no_result else 'completed',
+        f.conn.execute('UPDATE tasks SET status=?,completed_at=? WHERE id=?',('failed' if no_result or terminal != 'success' or native_status != 'completed' else 'completed',
             '2026-11-22T00:00:00+00:00',visit['task_id']))
         f.conn.execute("UPDATE workflow_seq_runs SET progress='result_pending_settlement' WHERE id=?",(run_id,))
         _evidence(f.conn,run_id,visit['id'],'terminal',dict(format='workflow-sequential-terminal@1',invocation_id=invocation,
-            **common,classification='unknown' if no_result else 'success',request=dict(org='scratch',logical_id=visit['task_id'],agent_id=visit['principal'],retry_attempt=0),
-            handle_digest='1'*64,receipt=dict(backend='linux-systemd-cgroup-v2',terminal_reason='timeout' if no_result else 'success',
+            **common,classification=classification,request=dict(org='scratch',logical_id=visit['task_id'],agent_id=visit['principal'],retry_attempt=0),
+            handle_digest='1'*64,receipt=dict(backend='linux-systemd-cgroup-v2',terminal_reason=terminal,
                 cleanup_status='clean',quiescent=True,survivors=[]),callback=callback))
         f.conn.commit()
         # Synthetic positive native/outer observations stand in for the private
@@ -13922,7 +13948,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         inv.phase('result_processing',started_at=None,captured_generation=None)
         assert inv.close()['removed']
         f.org.orchestrator._team_moves.release_task(inv)
-        inv.store._live.pop(inv.identity)
+        inv.store.remove_live(inv)
         f.org.sessions.clear_if_active_session(visit['task_id'],visit['principal'],sid)
         before=s5snap(f)
         if not positive:
@@ -13932,7 +13958,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert s5snap(f)==before
             return visit,rendered
         s4outer(f,visit['id'])
-        if no_result:
+        if excess and not no_result:
+            with s5reopen(f) as reader:
+                assert reader.execute('SELECT status FROM task_results WHERE id=?', (result['id'],)).fetchone()[0]=='completed'
+                assert reader.execute('SELECT result_id FROM workflow_seq_visits WHERE id=?', (visit['id'],)).fetchone()[0] is None
+            from runtime.workflows.sequential_history import _ReadBudget
+            from runtime.workflows.sequential_run_validation import generic_result_state
+            prior = generic_result_state(f.conn, run, visit, f.compiled, _ReadBudget())
+        if explicit_hold or (no_result and not f.compiled.pin.identity.startswith('org/')):
             capture=f.org.workflow_authority.capture_admission()
             with f.org.workflow_authority.admission_writer(capture) as writer:
                 hold_and_wake_uncommitted(writer,f.db,org_slug='scratch',run_id=run_id,visit_id=visit['id'],expected_cas=run['cas'],
@@ -13946,6 +13979,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 prior_state=generic_result_state(f.conn,s4row(f,'workflow_seq_runs',run_id),
                     s4row(f,'workflow_seq_visits',visit['id']),f.compiled,_ReadBudget())
             s4baccept(f,visit['id'])
+            if excess and not no_result:
+                from scripts.workflow_custom_start_cases import unrestricted_findings
+                unrestricted_findings(f, prior, s4row(f,'workflow_seq_visits',visit['id']), summary, content)
             if identity_negatives:
                 accepted=s4row(f,'workflow_seq_visits',visit['id'])
                 envelope=parse_generic_result(accepted['result_bytes'])

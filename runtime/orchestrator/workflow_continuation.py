@@ -199,6 +199,9 @@ class WorkflowContinuation:
                 _require_runtime(self.org)
                 for command in decision['workflows']:
                     pin = command['definition']
+                    if pin['identity'].startswith('org/'):
+                        # prepare_generic_batch authenticates the author link and pin in SQL.
+                        continue
                     compiled, = generic_start_catalog(pin['identity'] + '@' + str(pin['version']))
                     _require(compiled.pin.model_dump(mode='json') == pin, 'workflow_start_pin_conflict')
                 source = RetryClaim.from_task(task)
@@ -468,7 +471,7 @@ class WorkflowContinuation:
         from runtime.workflows.sequential_history import _ReadBudget, _sql_budget, _parse, _generic_limits_value
         from runtime.workflows.sequential_definition import compile_generic_definition, parse_generic_start, generic_limits
         from runtime.workflows.sequential_contracts import GenericLimits
-        from runtime.workflows.sequential_control import result_counters
+        from runtime.workflows.sequential_control import result_counters, return_limit_target
         from runtime.workflows.sequential_reducer import reduce_generic_control
         from runtime.workflows.sequential_source_questions import source_rows
         with self.db.coherent_read_view() as conn:
@@ -482,6 +485,7 @@ class WorkflowContinuation:
                 return ''
             page = delivered_page(conn, task.id, task.assigned_agent, task.current_session_id)
             shared = _ReadBudget()
+            guidance = {}
             delivered = {item['run_id'] for item in page['notifications']}
             with ExitStack() as legacy_scope:
                 if not state['source_paged']:
@@ -497,6 +501,10 @@ class WorkflowContinuation:
                         definition = _rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))[0]
                         compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
                             source_digest=definition['source_digest'])
+                        if compiled.pin.identity.startswith('org/'):
+                            from runtime.workflows.sequential_history import _definitions
+                            compiled = _definitions(conn, {'workflow_seq_definitions': [definition]},
+                                                    budget, self.org.slug)[run['definition_id']]
                         history = {table: _rows(conn, 'workflow_seq_' + table, budget, 'run_id=?', (run['id'],))
                             for table in ('visits', 'events', 'controls', 'node_counters')}
                         counters = result_counters(run, compiled, history['visits'], history['events'],
@@ -508,7 +516,19 @@ class WorkflowContinuation:
                         cause = None if held is None else json.loads(held['event_bytes']).get('cause')
                         run = dict(run, hold_cause=cause)
                         controls = {}
+                        target = return_limit_target(conn, run, compiled, history['visits'], history['events'],
+                                                     dict(limits.node_revisions), budget)
+                        if target:
+                            node = next(n for n in compiled.definition.nodes if n.id == target)
+                            title = json.loads(node.responsibilities[1])['name']
+                            from runtime.org_secrets.content import workflow_content
+                            workflow_content(self.org.root, title)
+                            guidance[held['id']] = (f'Return limit reached for {title} ({target}). '
+                                                   'The initiating manager may only cancel.')
+                            view.update(guidance=guidance[held['id']], cancel_only_destination=target)
                         for action in ('retry', 'rebrief', 'reassign', 'cancel'):
+                            if target and action != 'cancel':
+                                continue
                             command = dict(format='workflow-sequential-control@2', run_id=run['id'],
                                 operation_key='<stable-key>', expected_cas=run['cas'],
                                 expected_held_event_id=run['held_event_id'], action=action, reason='<reason>')
@@ -534,6 +554,9 @@ class WorkflowContinuation:
             from runtime.workflows.sequential_display import run_display
             # Enrich copies only; stored notification and consumption bytes stay pinned.
             page = dict(page, notifications=[dict(item, **run_display(conn, item['run_id'])) for item in page['notifications']])
+            for item in page['notifications']:
+                if item['event_id'] in guidance:
+                    item['guidance'] = guidance[item['event_id']]
             state['runs'] = [dict(item, **run_display(conn, item['run_id'])) for item in state['runs']]
             value = dict(page=page, unfinished_runs=state['unfinished_runs'],
                 runs=state['runs'], ordinary_outstanding=state['ordinary_outstanding'])

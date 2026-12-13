@@ -272,7 +272,12 @@ async def runs_v2(request: Request, response: Response, org: OrgDep,
 @router.get('/workflows/sequential/views/v2/runs/{run_id}',
     response_model=GenericRunDetail | HistoricalRunDetail, responses=_V2_RESPONSES)
 async def run_v2(request: Request, response: Response, org: OrgDep, run_id: Identifier) -> object:
-    return await _read_v2(request, response, org, 'run', run_id)
+    try:
+        return await _read_v2(request, response, org, 'run', run_id)
+    except HTTPException as exc:
+        # The SPA exception handler drops cache headers. Never cache an unavailable pin.
+        return JSONResponse({'detail': exc.detail}, status_code=exc.status_code,
+                            headers={'Cache-Control': 'no-store'})
 
 
 @router.get('/tasks/{task_id}/sequential-workflows', response_model=TaskRunsView, responses=_V2_RESPONSES)
@@ -340,7 +345,7 @@ async def _author(request: Request, response: Response, org: OrgDep, kind: str, 
     from runtime.org_secrets.names import SecretError
     from runtime.workflows.sequential_author_document import InvalidDocument, translate
     from runtime.workflows.sequential_author_views import read_authoring
-    from runtime.workflows.sequential_authoring import _command, _HEX, _owner, _SAVE, author_operation
+    from runtime.workflows.sequential_authoring import _command, _HEX, _owner, _SAVE, _RETIRE, author_operation
     from runtime.workflows.sequential_refusals import HistoryRefusal
 
     def revalidate() -> None:
@@ -359,31 +364,32 @@ async def _author(request: Request, response: Response, org: OrgDep, kind: str, 
             raise HTTPException(422, detail={'code': 'invalid_request'})
     elif query:
         raise HTTPException(422, detail={'code': 'invalid_request'})
+    mutation = kind in ('save', 'retire')
     raw = bytearray()
     async for chunk in request.stream():
-        if kind != 'save' and chunk:
+        if not mutation and chunk:
             raise HTTPException(422, detail={'code': 'invalid_request'})
         if len(raw) + len(chunk) > 131072:
             raise HTTPException(413, detail={'code': 'request_too_large'})
         raw.extend(chunk)
-    if kind == 'save':
+    if mutation:
         try:
             command = _command(bytes(raw))
             if (request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/json'
-                    or command['format'] != _SAVE):
+                    or command['format'] != (_SAVE if kind == 'save' else _RETIRE)):
                 raise ValueError
         except (ValueError, TypeError, RecursionError):
             raise HTTPException(422, detail={'code': 'invalid_request'}) from None
     try:
         revalidate()
-        if kind == 'save':
+        if mutation:
             return await author_operation(org, bytes(raw), translate, revalidate)
         return await read_authoring(org, kind, key, revalidate)
     except InvalidDocument as exc:
         raise HTTPException(422, detail={'code': 'invalid_document', 'issues': exc.issues}) from None
     except HistoryRefusal as exc:
         code = exc.code
-        if code == 'author_identity_invalid' and kind == 'save':
+        if code == 'author_identity_invalid' and mutation:
             target = command['identity']
             if isinstance(target, str) and target.startswith('release/'):
                 raise HTTPException(409, detail={'code': 'preset_read_only'}) from None
@@ -426,6 +432,13 @@ async def author_receipt(request: Request, response: Response, org: OrgDep,
                 'schema': {'type': 'object', 'description': 'Canonical org-workflow-save@1'}}}}})
 async def save_workflow(request: Request, response: Response, org: OrgDep) -> dict:
     return await _author(request, response, org, 'save')
+
+
+@author.put('/retire', responses={413: {'description': 'Request exceeds 131072 bytes'}},
+            openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {
+                'schema': {'type': 'object', 'description': 'Canonical org-workflow-retire@1'}}}}})
+async def retire_workflow(request: Request, response: Response, org: OrgDep) -> dict:
+    return await _author(request, response, org, 'retire')
 
 
 router.include_router(author)
