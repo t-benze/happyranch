@@ -5,9 +5,10 @@ import { useTask } from '@/hooks/tasks';
 import { useTranslation } from '@/hooks/i18n';
 import { IdentityName } from '@/shared/identities/IdentityName';
 import { StatusBadge, STATUS_TONE } from '@/design-system/patterns/StatusBadge';
-import { Pill } from './SequentialTaskBanner';
+import { Pill, PROGRESS } from './SequentialTaskBanner';
 import type { MessageKey } from '@/lib/i18n';
 import type { TaskRecord } from '@/lib/api/types';
+import type { GenericSequentialRun } from '@/lib/api/workflowSequential';
 import type { RunStep } from '@/lib/taskRunPresentation';
 
 const RESULT: Record<string, MessageKey> = {
@@ -94,7 +95,7 @@ function Destination({ step, nodeLabel }: { step: RunStep; nodeLabel: (nodeId: s
 }
 const VISIT_GRID = 'grid grid-cols-[2.5rem_minmax(0,1fr)_auto] gap-x-3 @2xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,2.4fr)_auto]';
 /** Wide panes show five columns; a narrow pane (e.g. 1024px window with the side rail) stacks each visit. */
-export function VisitHistory({ runLabel, visits, base, heldCause }: { runLabel: string; visits: RunStep[]; base: string; heldCause: string | null }): JSX.Element {
+export function VisitHistory({ runLabel, visits, base, heldCause, progress = null }: { runLabel: string; visits: RunStep[]; base: string; heldCause: string | null; progress?: GenericSequentialRun['progress'] }): JSX.Element {
   const { t } = useTranslation();
   const roleLabel = useWorkflowRoleLabel();
   const outcomeLabel = useOutcomeLabel();
@@ -107,9 +108,14 @@ export function VisitHistory({ runLabel, visits, base, heldCause }: { runLabel: 
       <span className={th}>{t('taskRuns.colAssignee')}</span><span className={th}>{t('taskRuns.colOutcome')}</span><span className={`${th} text-right`}>{t('taskRuns.colTask')}</span>
     </div>
     <ol aria-label={t('taskRuns.visitsCaption', { run: runLabel })}>{visits.map((step, i) => {
-      const repeat = step.revision !== null ? step.revision + 1 : step.attempt;
+      // Visit ordinal = per-node attempt; revision (admitted returns into this node) is a separate indicator.
+      const repeat = step.attempt;
       const noOutcome = step.held && heldCause && NO_OUTCOME_CAUSE[heldCause] ? t(NO_OUTCOME_CAUSE[heldCause]) : step.held ? t('taskRuns.noOutcome') : null;
-      const refusedReturn = step.held && heldCause === 'revision_limit_exhausted';
+      // A refused return keeps its recorded destination with no outcome; it was requested but never started,
+      // whether the run is still held or was cancelled later. Older daemons omit the destination.
+      const requested = !step.outcome && step.destination?.kind === 'node' && step.destination.is_return ? step.destination : null;
+      const refusedReturn = !requested && step.held && heldCause === 'revision_limit_exhausted';
+      const progressKey = step.current && progress && progress !== 'cancelling' ? PROGRESS[progress] : undefined;
       return <li key={step.key} aria-current={step.current || step.held ? 'step' : undefined} className={`${VISIT_GRID} border-border-default relative gap-y-1 border-b py-3 last:border-b-0`}>
         {i > 0 && <span aria-hidden="true" className="bg-border-default absolute top-0 left-5 h-3 w-px @2xl:left-6" />}
         {i < visits.length - 1 && <span aria-hidden="true" className="bg-border-default absolute top-10 bottom-0 left-5 w-px @2xl:left-6" />}
@@ -119,6 +125,7 @@ export function VisitHistory({ runLabel, visits, base, heldCause }: { runLabel: 
           <span className="sr-only">{t('taskRuns.colNode')}: </span>
           <span className="text-text-primary block font-semibold wrap-anywhere">{roleLabel(step.role)}</span>
           {repeat > 1 && <span className="text-text-secondary block text-xs">{REPEAT[repeat] ? t(REPEAT[repeat]) : t('taskRuns.repeatN', { count: repeat })}</span>}
+          {step.revision !== null && step.revision > 0 && <span className="text-text-secondary block text-xs">{t('taskRuns.revision', { count: step.revision })}</span>}
         </div>
         <div className="text-text-secondary col-span-2 col-start-2 row-start-2 min-w-0 break-all @2xl:text-text-primary @2xl:col-span-1 @2xl:col-start-3 @2xl:row-start-1">
           <span className="sr-only">{t('taskRuns.colAssignee')}: </span>{step.agent ? <IdentityName canonicalId={step.agent} /> : '—'}
@@ -128,15 +135,18 @@ export function VisitHistory({ runLabel, visits, base, heldCause }: { runLabel: 
           {step.outcome ? <span className={`flex min-w-0 flex-wrap items-center gap-x-2 font-medium ${destinationTone(step.destination)}`}>
             <span className="wrap-anywhere">{outcomeLabel(step.outcome)}</span><Destination step={step} nodeLabel={nodeLabel} />
           </span> : noOutcome ? <span className="text-attention-text inline-flex items-center gap-1 font-medium"><CirclePause size={14} aria-hidden="true" />{noOutcome}</span>
-            : step.current ? <span className="text-info inline-flex items-center gap-1 font-medium"><Clock size={14} aria-hidden="true" /><span className="text-text-primary">{t('taskRuns.inProgress')}</span></span>
+            : step.current ? <span className="text-info inline-flex items-center gap-1 font-medium"><Clock size={14} aria-hidden="true" /><span className="text-text-primary">{t(progressKey ?? 'taskRuns.inProgress')}</span></span>
               : step.taskId ? <NativeStepStatus step={step} /> : null}
           {step.findings.map((finding, j) => <p key={j} className="text-text-secondary mt-0.5 wrap-anywhere">{finding}</p>)}
+          {requested && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
+            <Undo2 size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
+            <span><strong>{t('taskRuns.returnRequested', { node: nodeLabel(requested.node_id) })}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}
           {refusedReturn && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
             <Lock size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
             <span><strong>{t('taskRuns.returnNotStarted')}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}
         </div>
         <div className="col-start-3 row-start-1 text-right @2xl:col-start-5">
-          {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className="text-id-task inline-flex min-h-6 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"><span className="sr-only">{t('taskRuns.colTask')}: </span><span className="truncate">{step.taskId}</span></Link>}
+          {step.taskId && <Link title={step.taskId} to={`${base}/tasks/${encodeURIComponent(step.taskId)}`} className="text-id-task inline-flex min-h-11 max-w-full items-center font-mono text-xs hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default"><span className="sr-only">{t('taskRuns.colTask')}: </span><span className="truncate">{step.taskId}</span></Link>}
         </div>
       </li>;
     })}</ol>

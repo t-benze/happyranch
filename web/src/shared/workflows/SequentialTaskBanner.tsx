@@ -62,7 +62,7 @@ export function ProjectionUnavailable({ value }: { value: SequentialProjectionUn
 const STATE: Record<GenericSequentialRun['state'], [MessageKey, Tone]> = {
   running: ['taskRuns.running', 'info'], held: ['taskRuns.held', 'attention'], finished: ['taskRuns.finished', 'neutral'],
 };
-const PROGRESS: Record<NonNullable<GenericSequentialRun['progress']>, MessageKey> = {
+export const PROGRESS: Record<NonNullable<GenericSequentialRun['progress']>, MessageKey> = {
   queued: 'taskRuns.queued', executing: 'taskRuns.executing',
   result_pending_settlement: 'taskRuns.finishing', cancelling: 'taskRuns.cancelling',
 };

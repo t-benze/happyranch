@@ -298,8 +298,8 @@ export interface GenericSequentialRunDetail {
     content_digest: string; content_utf8: string; task_id: string; session_id: string; result_id: number;
     content_provenance: 'agent_reported' }[];
 }
-/** THR-424 P1: where a visit's recorded outcome led (the merged P1-API shape). */
-export type GenericVisitDestination = NonNullable<GenericSequentialRunDetail['visits'][number]['destination']>;
+/** THR-424 P1: where a visit's recorded outcome led. The merged P1-API shape above, split per end kind so it narrows. */
+export type GenericVisitDestination = { kind: 'node'; node_id: string; is_return: boolean } | { kind: 'terminal' } | { kind: 'hold' } | { kind: 'fail' };
 export interface HistoricalSequentialRunDetail {
   format: 'workflow-sequential-history-view@2'; org_slug: string; abi: '@1'; history_label: 'historical_v1'; detail: SequentialRunDetail;
 }

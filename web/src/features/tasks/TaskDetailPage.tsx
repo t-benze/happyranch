@@ -1173,7 +1173,8 @@ export function TaskDetailPage(): JSX.Element {
             {validRecall ? (validRecall.children.length > 0 || sourceRuns.length === 0 && workflowData ? <ExecutionSubtasks recall={validRecall} /> : null)
               : <RecallFallback recall={recall} loadingKey="tasks.detail.subtasks.loading" className="mt-6" />}
 
-            {workflowData ? <TaskWorkflowRuns entries={sourceRuns} base={`/orgs/${slug}`} paused={!!task.data?.pause?.effective_hold} fallbackSteps={rawRecall && presentation ? presentTaskTree(rawRecall, presentation, true).children : []} />
+            {workflowData ? <TaskWorkflowRuns entries={sourceRuns} base={`/orgs/${slug}`} paused={!!task.data?.pause?.effective_hold} fallbackSteps={rawRecall && presentation ? presentTaskTree(rawRecall, presentation, true).children : []}
+              stale={workflowQuery.refreshFailed} retry={() => workflowQuery.refetch()} />
               : workflowQuery.isError || isProjectionUnavailable(workflowQuery.data)
                 ? <WorkflowUnavailable retry={() => workflowQuery.refetch()} /> : <WorkflowSkeleton />}
 

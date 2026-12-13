@@ -8,12 +8,20 @@ with Expand all. Collapsed, a card shows the workflow, run ID, request scope, st
 (Running, Completed, Held, Failed, Cancelled) and a one-line summary; Held, Failed and
 Cancelled cards also show the cause and the initiating manager as owner. A
 return-limit hold lists returns per destination (`return_counters`) and says only
-the initiating manager can cancel. Expanded, one row per recorded visit shows node,
-repeat, assignee, outcome, destination (`destination`, marking returns), findings and
-the node task link, plus a View run link. `destination`, `revision` and
-`return_counters` are optional run-view@2 fields; an older daemon omits them and
-the card shows outcomes without destinations. A failed run-list or run read shows
-Unavailable with Retry, never zero runs. Run detail keeps the step rows. Step detail links
+the initiating manager can cancel. Other holds qualify retry/rebrief/reassign by the
+run's remaining recovery allowances and say cancel-only once the served counts reach
+the definition's ceilings (for example `max_recoveries` 0). Running cards keep the
+recorded progress (Queued, Executing, Finishing) next to the node and visit. Expanded,
+one row per recorded visit shows node, the visit ordinal from the per-node attempt
+(Second visit…), `revision` as a separate Revision N marker, assignee, outcome,
+destination (`destination`, marking returns), findings and the node task link, plus a
+View run link. A refused return (null outcome with a return `destination`, as served
+for `revision_limit_exhausted`) shows "Return to <node> requested, not started", also
+after cancellation, never an accepted result or successor visit. The client renders
+gracefully if `destination`, `revision` or `return_counters` is absent. A failed
+run-list or run read shows Unavailable with Retry, never zero runs; a failed refresh
+(including a later page) keeps the last loaded runs marked stale with Unavailable and
+Retry, and an empty retained list shows Unavailable. Run detail keeps the step rows. Step detail links
 the initiating task, run and role/attempt; its lineage parent is labelled Initiator.
 Carrier task rows/links are hidden on these surfaces, including the execution tree.
 Task list/dashboard/search changes are reserved for PR B.

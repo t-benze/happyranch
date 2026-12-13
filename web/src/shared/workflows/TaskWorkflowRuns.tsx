@@ -9,7 +9,7 @@ import type { TaskRecallNode } from '@/lib/api/types';
 import type { SequentialRunLinkV2, GenericHoldCause } from '@/lib/api/workflowSequential';
 import { taskRunView } from '@/lib/taskRunPresentation';
 import { IdentityName } from '@/shared/identities/IdentityName';
-import { HOLD_CAUSE, isProjectionUnavailable, Pill } from './SequentialTaskBanner';
+import { HOLD_CAUSE, isProjectionUnavailable, Pill, PROGRESS } from './SequentialTaskBanner';
 import { useRecordedToken } from './SequentialRunPresentation';
 import { VisitHistory, WorkflowRunSteps, useWorkflowRoleLabel } from './WorkflowRunSteps';
 import type { MessageKey } from '@/lib/i18n';
@@ -34,12 +34,14 @@ export function useTaskRunView(runId: string) {
   const retry = () => { void query.refetch(); if (detail?.format === 'workflow-sequential-run-view@1') void definition.refetch(); };
   return { query, detail: view ? detail : null, view, unavailable, loading, definition, retry };
 }
-/** A failed read is never shown as zero runs. `task` = the task's run list, `run` = one run's history. */
-export function WorkflowUnavailable({ retry, scope = 'task' }: { retry: () => unknown; scope?: 'task' | 'run' }): JSX.Element {
+/** A failed read is never shown as zero runs. `task` = the task's run list, `run` = one run's history,
+ * `stale` = a refresh failed and the last loaded run list is still shown. */
+const UNAVAILABLE: Record<'task' | 'run' | 'stale', MessageKey> = { task: 'taskRuns.unavailableTask', run: 'taskRuns.unavailableRun', stale: 'taskRuns.unavailableStale' };
+export function WorkflowUnavailable({ retry, scope = 'task' }: { retry: () => unknown; scope?: 'task' | 'run' | 'stale' }): JSX.Element {
   const { t } = useTranslation();
   return <div role="status" className="border-border-default bg-attention-soft mt-3 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-md border p-3 text-sm">
     <CircleAlert size={16} className="text-attention-text shrink-0" aria-hidden="true" />
-    <p className="min-w-0 flex-1 wrap-anywhere"><strong>{t('taskRuns.unavailableTitle')}</strong> <span className="sr-only">· </span>{t(scope === 'task' ? 'taskRuns.unavailableTask' : 'taskRuns.unavailableRun')}</p>
+    <p className="min-w-0 flex-1 wrap-anywhere"><strong>{t('taskRuns.unavailableTitle')}</strong> <span className="sr-only">· </span>{t(UNAVAILABLE[scope])}</p>
     <Button variant="outline" className="min-h-11 min-w-11" onClick={() => void retry()}>{t('taskRuns.retry')}</Button>
   </div>;
 }
@@ -75,10 +77,12 @@ const isTerminal = (entry: SequentialRunLinkV2) => {
 };
 const entryId = (entry: SequentialRunLinkV2) => entry.abi === '@1' ? entry.run.id : entry.id;
 /** THR-424 v4 task-page run cards: 0 / 1 / N runs keyed by run ID, each expandable on its own. */
-export function TaskWorkflowRuns({ entries, base, paused, fallbackSteps }: { entries: SequentialRunLinkV2[]; base: string; paused: boolean; fallbackSteps: TaskRecallNode[] }): JSX.Element | null {
+/** `stale`: the latest refresh (any page) failed and `entries` are the last loaded results. An empty stale list
+ * is shown as Unavailable, never as zero runs. */
+export function TaskWorkflowRuns({ entries, base, paused, fallbackSteps, stale = false, retry }: { entries: SequentialRunLinkV2[]; base: string; paused: boolean; fallbackSteps: TaskRecallNode[]; stale?: boolean; retry?: () => unknown }): JSX.Element | null {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  if (!entries.length) return null;
+  if (!entries.length) return stale && retry ? <WorkflowUnavailable retry={retry} /> : null;
   const isOpen = (entry: SequentialRunLinkV2) => expanded[entryId(entry)] ?? (!isTerminal(entry) || entries.length < 3);
   const allOpen = entries.every(isOpen);
   const toggleAll = () => setExpanded(Object.fromEntries(entries.map(entry => [entryId(entry), !allOpen])));
@@ -89,6 +93,7 @@ export function TaskWorkflowRuns({ entries, base, paused, fallbackSteps }: { ent
       </h2>
       {entries.length > 1 && <Button variant="ghost" size="sm" className="text-accent-text min-h-11 text-sm font-semibold" aria-pressed={allOpen} onClick={toggleAll}>{t(allOpen ? 'taskRuns.collapseAll' : 'taskRuns.expandAll')}</Button>}
     </div>
+    {stale && retry && <div className="mb-3"><WorkflowUnavailable scope="stale" retry={retry} /></div>}
     {entries.length > 1 && <p className="text-text-secondary mb-3 text-sm">{t('taskRuns.independent')}</p>}
     {paused && <p className="bg-info-soft mb-3 rounded-md p-3 text-sm">{t('taskRuns.paused')}</p>}
     <ul className="space-y-3">{entries.map(entry => <li key={entryId(entry)} className="min-w-0">
@@ -134,8 +139,8 @@ function RunCard({ entry, base, open, onToggle, fallbackSteps }: { entry: Sequen
     const plain: TaskRecallNode[] = [];
     const pending = [...fallbackSteps];
     while (pending.length) { const node = pending.shift()!; if (ids.has(node.task_id)) plain.push(node); pending.push(...node.children); }
+    // Fixed message, Retry and permitted plain native step rows only; no run metadata (web-and-cli.md).
     return <RunCardShell kind={null}>
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 px-4 pt-3"><span className="font-display text-text-primary text-h3 font-semibold">{workflowName(summary.definition)}</span><span className="text-text-secondary font-mono text-xs">{summary.display_id}</span></div>
       <div className="px-4 pb-3"><WorkflowUnavailable scope="run" retry={loaded.retry} /></div>
       {plain.length > 0 && <WorkflowRunSteps base={base} steps={plain.map(node => ({ key: node.task_id, nodeId: '', role: t('taskRuns.stepTask'), attempt: 0, taskId: node.task_id, agent: node.assigned_agent ?? null, state: node.status, outcome: null, current: false, held: false, findings: [], destination: null, revision: null }))} />}
     </RunCardShell>;
@@ -164,10 +169,10 @@ function RunCard({ entry, base, open, onToggle, fallbackSteps }: { entry: Sequen
       </div>
       <p aria-live="polite" className="sr-only">{t('taskRuns.updated', { run: run.display_id, state: t(KIND[kind].label) })}</p>
       {loaded.query.refreshFailed && <div className="px-4 pb-2"><WorkflowUnavailable scope="run" retry={() => loaded.query.refetch()} /></div>}
-      {(kind === 'held' || kind === 'failed' || kind === 'cancelled') && <RunCause kind={kind} view={view} />}
+      {(kind === 'held' || kind === 'failed' || kind === 'cancelled') && <RunCause kind={kind} view={view} run={run} />}
       <div id={`${id}-history`} hidden={!open} className="border-border-default border-t px-3 pt-2 pb-3">
         {open && <>
-          <VisitHistory runLabel={run.display_id} visits={view.visits} base={base} heldCause={kind === 'held' ? view.heldCause : null} />
+          <VisitHistory runLabel={run.display_id} visits={view.visits} base={base} heldCause={kind === 'held' ? view.heldCause : null} progress={'progress' in run ? run.progress : null} />
           <div className="mt-2 flex justify-end">
             <Link className="text-accent-text inline-flex min-h-11 min-w-11 items-center text-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-default" to={`${base}/workflows/runs/${encodeURIComponent(run.id)}`}>{t('taskRuns.view')}</Link>
           </div>
@@ -201,8 +206,10 @@ function RunHeadline({ kind, view, run }: { kind: RunKind; view: View; run: Load
   if (kind === 'cancelled') return <span className="text-text-secondary"><CancelledBy view={view} /></span>;
   if (kind === 'running' || kind === 'cancelling') {
     const current = view.visits.find(s => s.current) ?? last;
-    return current ? <span className="text-info"><span className="text-text-primary">{t('taskRuns.atVisit', { node: roleLabel(current.role), count: view.visits.indexOf(current) + 1 })}</span></span>
-      : 'progress' in run && run.progress ? <span>{t(run.progress === 'queued' ? 'taskRuns.queued' : 'taskRuns.executing')}</span> : null;
+    // Recorded progress next to the node/visit; cancelling already has its own pill.
+    const progress = 'progress' in run && run.progress && run.progress !== 'cancelling' ? PROGRESS[run.progress] : undefined;
+    return current ? <span className="text-info"><span className="text-text-primary">{t('taskRuns.atVisit', { node: roleLabel(current.role), count: view.visits.indexOf(current) + 1 })}{progress && <> · {t(progress)}</>}</span></span>
+      : progress ? <span>{t(progress)}</span> : null;
   }
   const returns = view.returnCounters ? view.returnCounters.reduce((sum, c) => sum + c.used, 0)
     : view.visits.some(v => v.destination) ? view.visits.filter(v => v.destination?.kind === 'node' && v.destination.is_return).length : null;
@@ -214,8 +221,16 @@ function CancelledBy({ view }: { view: View }): JSX.Element {
   if (c?.by) return <>{render('taskRuns.cancelledBy', { agent: <IdentityName canonicalId={c.by} /> })}</>;
   return <>{t(c?.origin === 'founder_cancel' ? 'taskRuns.cancelledByFounder' : c?.origin === 'source_terminal' ? 'taskRuns.cancelledBySource' : 'taskRuns.cancelledUnknown')}</>;
 }
+/** Retry, rebrief and reassign all need a recovery allowance and visit/result room. The run view serves the used
+ * counts and the definition's ceilings (an upper bound on the effective limits), so this only detects certain
+ * exhaustion; otherwise the copy stays qualified by the remaining allowances. */
+function recoveryExhausted(view: View, run: LoadedRun): boolean {
+  const limits = view.definition?.limits;
+  if (!limits || !('max_recoveries' in limits) || !('recoveries' in run)) return false;
+  return run.recoveries >= limits.max_recoveries || run.visits >= limits.max_visits || run.result_events >= limits.max_events;
+}
 /** Shown whether or not the card is expanded: the recorded cause, the owner and what can happen next. */
-function RunCause({ kind, view }: { kind: 'held' | 'failed' | 'cancelled'; view: View }): JSX.Element {
+function RunCause({ kind, view, run }: { kind: 'held' | 'failed' | 'cancelled'; view: View; run: LoadedRun }): JSX.Element {
   const { t, render } = useTranslation();
   const roleLabel = useWorkflowRoleLabel();
   const recordedToken = useRecordedToken();
@@ -241,7 +256,8 @@ function RunCause({ kind, view }: { kind: 'held' | 'failed' | 'cancelled'; view:
         {view.returnCounters.map(c => <li key={c.nodeId}>{t('taskRuns.returnsUsed', { node: roleLabel(c.role), used: c.used, limit: c.limit })}</li>)}
       </ul>}
       <p className="text-text-secondary">{render('taskRuns.owner', { agent: ownerNode })}{' '}
-        {limit ? render('taskRuns.limitNote', { agent: ownerNode }) : kind === 'held' ? t(view.historical ? 'taskRuns.historicalRecovery' : 'taskRuns.recovery')
+        {limit ? render('taskRuns.limitNote', { agent: ownerNode }) : kind === 'held' ? view.historical ? t('taskRuns.historicalRecovery')
+          : recoveryExhausted(view, run) ? render('taskRuns.recoveryExhausted', { agent: ownerNode }) : t('taskRuns.recovery')
           : t(kind === 'failed' ? 'taskRuns.failedNote' : 'taskRuns.cancelledNote')}</p>
       {kind === 'held' && view.historical && view.legacyHold && <p className="text-text-secondary">
         {t('seqwf.hold.nextOwner')}: {recordedToken(view.legacyHold.next_owner)} · {t('seqwf.hold.action')}: {recordedToken(view.legacyHold.action)}</p>}

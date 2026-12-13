@@ -406,7 +406,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   }
 
   if (selected.startsWith('W08')) await runWorkflowViewCases(h, { org, fixture: f, selected });
-  if (selected.startsWith('W09') || selected.startsWith('W10')) { await runTaskRunGroupingCases(h, { org, fixture: f, selected }); return; }
+  if (selected.startsWith('W09') || selected.startsWith('W10') || selected.startsWith('W11')) { await runTaskRunGroupingCases(h, { org, fixture: f, selected }); return; }
   for (wf of WFS) {
   if (want('A00.2')) {
     for (const definitions of ['mixed','reverse']) {
