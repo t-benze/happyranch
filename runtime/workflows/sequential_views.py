@@ -530,6 +530,7 @@ async def read_projection(org: Any, *, kind: str, selected: str | None = None) -
 # S7a: additive generic reads. @1 classes and entrypoints above stay unchanged.
 ProjectionCause = Literal['history_unverified', 'read_budget_exhausted', 'authority_unverified', 'authority_denied']
 GenericHoldCause = Literal[
+    'missing_callback', 'task_blocked_after_clean_exit', 'task_failed_after_clean_exit',
     'task_failed_without_result', 'task_timed_out_without_result', 'task_failed_after_result',
     'task_timed_out_after_result', 'result_bad_shape', 'result_too_large', 'unknown_outcome',
     'assignee_unavailable', 'launch_refused', 'history_allowance_exhausted', 'revision_limit_exhausted', 'declared_edge', 'undeclared_outcome',

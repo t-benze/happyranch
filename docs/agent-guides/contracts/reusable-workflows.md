@@ -2031,8 +2031,11 @@ source_result set to 9223372036854775807 and text with escaping. The legend
 records this rule. After callback parsing, excess on any custom visit
 refuses with HTTP 422 `custom_findings_too_large` before native insertion.
 A live session can correct a proven zero-write refusal. A clean exit
-without a corrected result holds for missing_callback. Presets retain
-their original limits.
+without a corrected result holds for `missing_callback`. After clean exit,
+native blocked and failed statuses give `task_blocked_after_clean_exit`
+and `task_failed_after_clean_exit`. A completed unknown outcome holds
+for `unknown_outcome`. Completed BLOCK follows the declared hold edge
+and retains its findings. Presets retain their original limits.
 A compiler invariant failure refuses publication. Verification recompiles
 the saved document at its recorded revision and checks original settings
 and receipt. Independent signed-rowid audit pages cover definitions and

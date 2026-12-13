@@ -578,7 +578,10 @@ def pins(ns, f):
                                      expected=200 if mode == 'alternate' else 409))
                 assert result.headers.get('cache-control') == 'no-store'
                 if mode == 'alternate' and path == base + '/alternate':
-                    assert result.json()['origin'] == 'release' and result.json()['actions'] == ['view']
+                    preset = result.json()
+                    assert preset['origin'] == 'release' and preset['definition_id'] == 'alternate'
+                    assert preset['identity'] == 'release/happyranch/coding' and preset['version'] == 3
+                    assert preset['actions'] == ['view', 'retire']
             if mode in ('digest', 'link', 'reserved-id'):
                 asyncio.run(ns['setup_request'](damaged, 'GET',
                     '/workflows/sequential/views/v2/settings?definition_identity='+receipt['identity'], expected=409))

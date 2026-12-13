@@ -253,6 +253,7 @@ async def run_case(ns: dict, case: str) -> None:
             await sizes(f)
             await publication(ns, f)
             await uncertainty(f)
+            await uncertainty(f, retire_head=await request(f, PATH+'save', save(112)))
             await races(ns, f)
         elif case == 'author_phase':
             await phase(ns, f)
@@ -439,11 +440,12 @@ async def races(ns: dict, f: Any) -> None:
     print('PASS S2b limits, Allow and Disable vs edit, both HTTP writer orders')
 
 
-async def uncertainty(f: Any) -> None:
+async def uncertainty(f: Any, retire_head: dict | None = None) -> None:
     from runtime.workflows import sequential_authoring as author
     perform = author.author_operation
+    path = PATH + ('retire' if retire_head else 'save')
     for committed in (False, True):
-        command = save(110 + int(committed))
+        command = retire(retire_head, 113 + int(committed)) if retire_head else save(110 + int(committed))
         key = command['operation_key']
         before = snapshot(f.conn)
         async def fault(org, raw, compiler, revalidate):
@@ -457,13 +459,13 @@ async def uncertainty(f: Any) -> None:
             assert committed
             raise OSError('lost acknowledgment')
         with patch.object(author, 'author_operation', fault):
-            await request(f, PATH+'save', command, 409, 'sequential_authority_unverified')
+            await request(f, path, command, 409, 'sequential_authority_unverified')
         lookup = PATH+'operations?operation_key='+key
         if committed:
             receipt = await request(f, lookup)
             assert receipt['request_digest'] == sha256(_bytes(command)).hexdigest()
             after = snapshot(f.conn)
-            assert after != before and await request(f, PATH+'save', command) == receipt
+            assert after != before and await request(f, path, command) == receipt
             assert snapshot(f.conn) == after
         else:
             await request(f, lookup, None, 404, 'operation_not_found')
@@ -480,7 +482,7 @@ async def uncertainty(f: Any) -> None:
             last, opened = (json.loads(row[0]) for row in records)
             assert opened['publisher'] == 'org_settings' and opened['state'] == 'active'
             assert last == dict(opened, state='unknown')
-    print('PASS S1b S3b S5b stale attachment rollback vs lost post-commit acknowledgment')
+    print('PASS', path, 'stale attachment rollback vs lost post-commit acknowledgment')
 
 
 async def accumulated_edits(f: Any, shape: tuple[int, int]) -> None:

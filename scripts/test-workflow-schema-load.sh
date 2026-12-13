@@ -13955,7 +13955,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert s5snap(f)==before
             return visit,rendered
         s4outer(f,visit['id'])
-        if no_result or explicit_hold or terminal != 'success' or native_status != 'completed':
+        if excess and not no_result:
+            with s5reopen(f) as reader:
+                assert reader.execute('SELECT status FROM task_results WHERE id=?', (result['id'],)).fetchone()[0]=='completed'
+                assert reader.execute('SELECT result_id FROM workflow_seq_visits WHERE id=?', (visit['id'],)).fetchone()[0] is None
+            from runtime.workflows.sequential_history import _ReadBudget
+            from runtime.workflows.sequential_run_validation import generic_result_state
+            prior = generic_result_state(f.conn, run, visit, f.compiled, _ReadBudget())
+        if explicit_hold or (no_result and not f.compiled.pin.identity.startswith('org/')):
             capture=f.org.workflow_authority.capture_admission()
             with f.org.workflow_authority.admission_writer(capture) as writer:
                 hold_and_wake_uncommitted(writer,f.db,org_slug='scratch',run_id=run_id,visit_id=visit['id'],expected_cas=run['cas'],
@@ -13969,6 +13976,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 prior_state=generic_result_state(f.conn,s4row(f,'workflow_seq_runs',run_id),
                     s4row(f,'workflow_seq_visits',visit['id']),f.compiled,_ReadBudget())
             s4baccept(f,visit['id'])
+            if excess:
+                from scripts.workflow_custom_start_cases import unrestricted_findings
+                unrestricted_findings(f, prior, s4row(f,'workflow_seq_visits',visit['id']), summary, content)
             if identity_negatives:
                 accepted=s4row(f,'workflow_seq_visits',visit['id'])
                 envelope=parse_generic_result(accepted['result_bytes'])
