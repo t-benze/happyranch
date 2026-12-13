@@ -13,7 +13,7 @@ from typing import Any, Callable, Literal
 
 from runtime.workflows.sequential_contracts import (
     BindingClaim, Closed, Counters, DefinitionPin, InputValue, Limits, RoleRequirement,
-    RequiredInput, SettingsPin, GenericDefinitionPin, effective_limits,
+    RequiredInput, SettingsPin, GenericDefinitionPin, GenericLimits, GenericNextEdge, effective_limits,
 )
 from runtime.workflows.sequential_definition import compile_definition, parse_result, parse_start
 from runtime.workflows.sequential_engine import SequentialRefusal, _bound_agents, _engine_rows
@@ -674,6 +674,22 @@ class NativeProvenance(Closed):
     outer_digest: str | None
 
 
+class NodeDestination(Closed):
+    kind: Literal['node'] = 'node'
+    node_id: str
+    is_return: bool
+
+
+class EndDestination(Closed):
+    kind: Literal['terminal', 'hold', 'fail']
+
+
+class ReturnCounter(Closed):
+    node_id: str
+    used: int
+    limit: int
+
+
 class GenericVisitView(Closed):
     id: str
     node_id: str
@@ -685,6 +701,8 @@ class GenericVisitView(Closed):
     native: NativeProvenance
     accepted_result_id: int | None
     outcome: str | None
+    destination: NodeDestination | EndDestination | None
+    revision: int
     findings: tuple[str, ...]
     content_provenance: Literal['agent_reported'] = 'agent_reported'
 
@@ -744,6 +762,7 @@ class GenericRunDetail(Closed):
     inputs: tuple[InputValue, ...]
     assignments: tuple[AssignmentView, ...]
     visits: tuple[GenericVisitView, ...]
+    return_counters: tuple[ReturnCounter, ...]
     controls: tuple[ControlView, ...]
     native_cancellations: tuple[NativeCancellationView, ...]
     latest_refusal: RefusalView | None = None
@@ -821,13 +840,56 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
                 body = _decode(item['evidence_bytes'], budget)
                 callback = body['callback']
                 native_results[item['visit_id']] = None if callback is None else callback['result_id']
-    from runtime.workflows.sequential_definition import parse_generic_result
+    from runtime.workflows.sequential_business_hold import generic_callback_bytes
+    from runtime.workflows.sequential_definition import (
+        compile_generic_definition, generic_limits, parse_generic_callback, parse_generic_result,
+    )
+    definition = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))[0]
+    compiled = _parse(definition['definition_bytes'], compile_generic_definition, budget,
+                      source_digest=definition['source_digest'])
+    original = GenericLimits.model_validate(_decode(row['original_limits_bytes'], budget))
+    limits = dict(generic_limits(compiled, original, start.lower_limits).node_revisions)
+    nodes = {node.id: node for node in compiled.definition.nodes}
+    revisions = {edge.node: 0 for node in nodes.values() for _, edge in node.outcomes
+                 if isinstance(edge, GenericNextEdge) and edge.consume_counter == 'node_revisions'}
+
+    # Only a transition that actually created a successor spends a return.
+    # A control can revisit the same node without consuming a revision.
+    predecessors = {visit['predecessor_event_id'] for visit in visits}
+    advanced = set()
+    refused = {}
+    for event in events:
+        budget.step()
+        if event['kind'] == 'transition' and event['id'] in predecessors:
+            advanced.add(event['source_visit_id'])
+        elif event['kind'] == 'held' and event['source_result_id'] is not None:
+            if _decode(event['event_bytes'], budget)['cause'] == 'revision_limit_exhausted':
+                refused[event['source_visit_id']] = event['source_result_id']
+
     visit_views = []
     for visit in visits:
         budget.step()
         result = None if visit['result_bytes'] is None else _parse(visit['result_bytes'], parse_generic_result, budget)
+        node = nodes[visit['node_id']]
+        revision = revisions.get(node.id, 0)
+        outcome = None if result is None else result.outcome
+        if visit['id'] in refused:
+            # Replay authenticated this callback, but the hold stored no accepted result.
+            payload = generic_callback_bytes(conn, refused[visit['id']], budget)
+            if payload is None:
+                raise ProjectionRefusal('history_unverified')
+            outcome = parse_generic_callback(payload[0], contract=node.output_contract.type).outcome
+        edge = dict(node.outcomes).get(outcome) if outcome is not None else None
+        destination = None
+        if isinstance(edge, GenericNextEdge):
+            destination = NodeDestination(node_id=edge.node, is_return=edge.consume_counter == 'node_revisions')
+            if destination.is_return and visit['id'] in advanced:
+                revisions[edge.node] += 1
+        elif edge is not None:
+            destination = EndDestination(kind=edge.action)
         visit_views.append(GenericVisitView(**{key: visit[key] for key in
             ('id', 'node_id', 'ordinal', 'state', 'assignment_id', 'assignment_generation')},
+            destination=destination, revision=revision,
             selected=bool(visit['selected']), accepted_result_id=visit['result_id'],
             native=NativeProvenance(**{key: visit[key] for key in
                 ('task_id', 'principal', 'session_id')}, result_id=native_results.get(visit['id'], visit['result_id']),
@@ -854,13 +916,14 @@ def _generic_detail(conn: sqlite3.Connection, org: Any, row: dict, start: Any,
         for item in _engine_rows(conn, 'workflow_seq_outputs', budget, 'run_id=?', (run.id,)))
     budget.work(len(assignments) * max(1, len(assignments).bit_length())
                 + len(controls) * max(1, len(controls).bit_length()))
-    definition = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (row['definition_id'],))[0]
     from runtime.workflows.sequential_refusals import latest
     refusal = latest(org.db, row)
     if refusal is not None and refusal['cause'] != 'unclassified':
         refusal['cause'] = RefusalCause(refusal['cause'])
     return GenericRunDetail(latest_refusal=None if refusal is None else RefusalView(**refusal),
         org_slug=org.slug, run=run, definition_json=definition['definition_bytes'].decode('utf8'),
+        return_counters=tuple(ReturnCounter(node_id=key, used=revisions[key], limit=limits[key])
+                              for key in nodes if key in revisions),
         request=start.request, inputs=start.inputs, native_cancellations=tuple(cancellations),
         assignments=tuple(sorted(assignments, key=lambda item: (item.node_id, item.generation))),
         visits=tuple(visit_views), controls=tuple(sorted(controls, key=lambda item: item.event_sequence)), outputs=outputs)
