@@ -16,3 +16,13 @@ if __name__ == "sitecustomize" and "HAPPYRANCH_TEST_PARENT_MANIFEST" in os.envir
         # before pytest, a daemon, or a callback can run without the fence.
         os.write(2, b"integration stub identity unavailable\n")
         os._exit(86)
+
+    if os.environ.get("CHAIN_HANG_CAPTURE") == "1":
+        try:
+            import sys
+            if sys.orig_argv[1:3] == ["-m", "runtime.daemon"]:
+                from pathlib import Path
+                from tests.helpers.chain_hang import register
+                register(Path(os.environ["HAPPYRANCH_DAEMON_HOME"]))
+        except Exception:
+            pass  # Optional diagnostics must not affect startup.

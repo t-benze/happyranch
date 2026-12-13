@@ -133,12 +133,12 @@ def _acceptance(ns: dict[str, Any]) -> None:
             assert tuple(f.queue._queue._queue) == queue
             assert tuple(tuple(row) for row in f.conn.execute('SELECT * FROM workflow_seq_outbox ORDER BY id')) == outbox
             assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
-            # Original result remains unaccepted. The source still receives and
-            # consumes the same-transaction wake on the smaller meter.
+            # Original result remains unaccepted. The source receives the wake
+            # on the smaller meter and retains it until the run is controlled.
             ns['s5newsession'](f, 'allowance-source-wake')
             page = ns['s5page'](f, 'allowance-source-wake', write=True)
             assert len(page['notifications']) == 1 and page['notifications'][0]['cause'] == 'history_allowance_exhausted'
-            ns['s5consume'](f, 'allowance-source-wake', dict(action='workflow_wait'), lambda: dict(wait=True))
+            ns['s5consume'](f, 'allowance-source-wake', dict(action='workflow_wait', consume_notifications=[]), lambda: dict(wait=True))
             _cancel(ns, f)
     print('PASS allowance acceptance: only arithmetic holds; abandoned rows/callback/counters/tasks/owners absent; cancel fits')
 
@@ -739,7 +739,8 @@ def _pristine(ns: dict[str, Any]) -> None:
             ns['s5newsession'](f, 'pristine-source')
             page = ns['s5page'](f, 'pristine-source', write=True)
             assert [row['cause'] for row in page['notifications']] == ['history_allowance_exhausted']
-            ns['s5consume'](f, 'pristine-source', dict(action='workflow_wait'), lambda: dict(wait=True))
+            # Keep the Held wake pending while the separate cancellation runs.
+            ns['s5consume'](f, 'pristine-source', dict(action='workflow_wait', consume_notifications=[]), lambda: dict(wait=True))
             with _meter(25):
                 _cancel(ns, f)
             assert sibling_rows() == unaffected

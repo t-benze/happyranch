@@ -255,7 +255,9 @@ def _source_actor(private: Path, root: Path, case: dict, payload: dict, prompt: 
         _callback(private, payload, name=sid + ("-consume" if delivered else "-done"))
         return
     else:
-        payload.update(decision=dict(action="workflow_wait", run_ids=[r["id"] for r in runs if r["state"] != "finished"]),
+        # A wait retains unhandled Held wakes for a later same-run control.
+        payload.update(decision=dict(action="workflow_wait", run_ids=[r["id"] for r in runs if r["state"] != "finished"],
+                           **(dict(consume_notifications=[]) if any(r["state"] == "held" for r in runs) else {})),
                        manager_self_evaluation=assessment)
         _callback(private, payload, name=sid + "-wait")
         return
@@ -464,15 +466,15 @@ class Lifecycle:
         limits = dict(max_visits=16, max_events=4096, max_recoveries=4 if coding else 2,
                       node_revisions={n.id: n.limits.revisions for n in compiled.definition.nodes})
         save = dict(format="workflow-sequential-settings-put@2", operation_key="U3-save", expected_generation=0,
-            definition=compiled.pin.model_dump(mode="json"), bindings=[dict(role=k, principal=v) for k, v in bindings.items()],
-            limits=limits)
+            definition=compiled.pin.model_dump(mode="json"), limits=limits)
         saved = self.request("PUT", "/workflows/sequential/settings/v2", save)
         assert saved["original"]["snapshot"]["admission"] == "Disabled"
         allowed = self.request("PUT", "/workflows/sequential/settings/admission", dict(format="workflow-sequential-admission@1",
             operation_key="U3-allow", expected_generation=1, definition=save["definition"], admission="Allowed"))["original"]
         member = dict(definition=identity + ("@3" if coding else "@1"),
             settings={k: allowed[k] for k in ("generation", "snapshot_digest")}, operation_key="U3-start",
-            request=REQUEST, inputs=[], role_overrides=[], step_overrides=[], lower_limits=limits)
+            request=REQUEST, inputs=[], role_overrides=[dict(role=k, principal=v) for k, v in bindings.items()],
+            step_overrides=[], lower_limits=limits)
         members = [member]
         if case.get("cancel_queued"):
             members.append(dict(member, operation_key="U3-sibling", request=REQUEST + " sibling"))
@@ -603,6 +605,12 @@ def test_real_visit_assessment_refusal(lifecycle) -> None:
 @pytest.mark.parametrize("revision", [False, True], ids=["E1", "E1-revision"])
 def test_real_return(lifecycle, revision: bool) -> None:
     lifecycle.configure(coding=revision, revision=revision)
+    if revision:
+        # Each committed transition selects the next visit. Only forward
+        # progress earns a fresh wait. assert_return owns the sixth (Final).
+        for transition in range(1, 6):
+            _wait(lifecycle.run, lambda run, target=transition: run.get("cas", 0) >= target,
+                  label=f"revision transition {transition}")
     lifecycle.assert_return()
     lifecycle.assert_inbox(1)
     if revision:
@@ -727,7 +735,13 @@ def test_real_restart_window(lifecycle, fault: str) -> None:
     if fault == "closed-before-advance":
         lifecycle.wait_run("held")
         lifecycle.wait_source_closure(after_result=before["source_result_id"])
-        lifecycle.mailbox()
+        lifecycle.mailbox("cycles-before-stop")
+        # Rediscovery can launch a different source SID after the first wait.
+        closure = lifecycle.wait_source_closure(after_result=before["source_result_id"])
+        source, = lifecycle.rows("SELECT status,current_session_id FROM tasks WHERE id=?", (lifecycle.source,))
+        assert source == {"status": "in_progress", "current_session_id": closure["session_id"]}, source
+        lifecycle.assert_inbox(1)
+        assert not lifecycle.rows("SELECT * FROM workflow_seq_consumed_notifications")
         lifecycle.restart()
         cancellations = lifecycle.export_cancellation_cause()
         assert not cancellations, {"STOP": "possible production defect: cancellation after healthy closed source",

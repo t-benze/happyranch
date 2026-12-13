@@ -167,7 +167,7 @@ def _triggers(ns: dict[str, Any], f: Any) -> None:
         _equal(f.conn)
         ns['s5release'](f)
         for index in (0, 1):
-            ns['s5hold'](f, index)
+            ns['s5finish'](f, index)
             _equal(f.conn)
         ns['s5newsession'](f, 'pending-redelivery-1')
         first = ns['s5page'](f, 'pending-redelivery-1', write=True)
@@ -222,7 +222,9 @@ def _rollback(ns: dict[str, Any], f: Any) -> None:
     finally:
         f.conn.rollback()
     assert ns['storage_snapshot'](f.conn) == before
-    ns['s5hold'](f)
+    # The earlier failed hold was rolled back; finish the untouched sibling
+    # so consumption reaches its own injected pre-COMMIT interruption.
+    ns['s5finish'](f, 1)
     ns['s5newsession'](f, 'pending-rollback')
     ns['s5page'](f, 'pending-rollback', write=True)
     before = ns['storage_snapshot'](f.conn)
@@ -293,8 +295,8 @@ def _corruption(ns: dict[str, Any], f: Any) -> None:
         assert ns['storage_snapshot'](f.conn) == before
         print('PASS PR2 exact refusal', name, flush=True)
     ns['s5release'](f)
-    ns['s5hold'](f, 0)
-    ns['s5hold'](f, 1)
+    ns['s5finish'](f, 0)
+    ns['s5finish'](f, 1)
     ns['s5newsession'](f, 'pending-equality')
     page = ns['s5page'](f, 'pending-equality', write=True)
     keys = sorted(item['notification_id'] for item in page['notifications'])
@@ -544,7 +546,7 @@ def _pending_growth(ns: dict[str, Any]) -> None:
     for size in (100, 1000, 10000, 100000):
         with _fixture(ns) as f:
             _finish(ns, f)
-            ns['s5hold'](f, 1)
+            ns['s5finish'](f, 1)
             ns['s5newsession'](f, 'query-pending')
             ns['s5page'](f, 'query-pending', write=True)
             ns['s5consume'](f, 'query-pending', dict(action='workflow_wait'), lambda: dict(wait=True))
@@ -647,8 +649,8 @@ def run_layout_cases(ns: dict[str, Any], selected: str) -> None:
                 memory = _readers(f)
                 retained_code = _retained_refusal(ns, f)
                 ns['s5release'](f)
-                ns['s5hold'](f, 0)
-                ns['s5hold'](f, 1)
+                ns['s5finish'](f, 0)
+                ns['s5finish'](f, 1)
                 pending_readers = _readers(f)
                 ns['s5newsession'](f, 'compatibility-page')
                 page = ns['s5page'](f, 'compatibility-page', write=True)

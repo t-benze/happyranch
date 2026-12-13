@@ -5550,6 +5550,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 visit_id=f.ids.visit_id, expected_cas=run['cas'], compiled=f.compiled,
                 authority=f.org.workflow_authority, capture=capture)
 
+    def s5finish(f, index=0):
+        # Consumable terminal notice without discarding a still-Held wake.
+        f.ids = f.batch_ids[index]
+        s4closed(f, f.ids.visit_id, summary=s4bsummary('finish'), terminal='success')
+        s4baccept(f)
+
     @contextmanager
     def s5reopen(f):
         path = f.conn.execute('PRAGMA database_list').fetchone()[2]
@@ -7944,7 +7950,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 run_cases(s3_fixture)
         elif case == 'terminal_layout':
             from scripts.workflow_terminal_source_cases import run_cases
-            run_cases(s6fixture, s6land, s5page, s6ordinary, s6bfenced, s6bdamage)
+            run_cases(s6fixture, s6land, s5page, s6ordinary, s6bfenced, s6bdamage, s5finish)
         elif case == 'targeted_source':
             from runtime.workflows.sequential_mixed_cancel import fence_terminal_source
             for status, settlement in product(('failed', 'cancelled', 'superseded'), (False, True)):
@@ -12539,7 +12545,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     for defect in ('valid', 'unrelated', 'sibling_event', 'receipt'):
                         with s5fixture() as f:
                             s5release(f)
-                            s5hold(f)
+                            # Only the consumption stage acknowledges this wake;
+                            # dependency/delivery stages retain their Held input.
+                            if stage == 'consumption':
+                                s5finish(f)
+                            else:
+                                s5hold(f)
                             # Seed an original receipt, then use another genuine
                             # SID to ensure selected replay includes older receipts.
                             sid = 'g3-original-receipt'
