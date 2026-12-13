@@ -177,6 +177,26 @@ export class WorkflowDrafts {
     });
   }
 
+  /**
+   * Founder-confirmed discard of unsaved local edits. Refused while a save is
+   * unresolved: the pending claim and its submitted document stay intact.
+   */
+  discard(key: string, revision: string) {
+    return this.access(true, j => {
+      const entry = j.entries[key];
+      check(!entry?.pending && !j.aliases[key], 'workflow_draft_locked');
+      const draft = entry?.draft;
+      if (!draft) return;
+      check(draft.revision === revision, 'workflow_draft_stale');
+      if (!draft.base) {
+        delete j.entries[key];
+      } else {
+        draft.revision = id();
+        delete draft.document;
+      }
+    });
+  }
+
   async save(key: string, revision: string, send: (body: AuthorSave) => Promise<AuthorReceipt>) {
     const { pending, body } = await this.access(true, async j => {
       available(j, key);

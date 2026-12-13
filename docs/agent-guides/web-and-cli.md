@@ -224,7 +224,7 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
-Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Workflows → Setup offers a Coding | Draft → Review choice (`?workflow=draft-review`; absent = Coding) with Allow/Disable and read-only limits; cap Save stays API-only and no browser Start is added.
+Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Workflow setup (Settings → Organization since THR-424 v4; the old Workflows → Setup URL redirects there) offers a Coding | Draft → Review choice (`?workflow=draft-review`; absent = Coding) with Allow/Disable and read-only limits; cap Save stays API-only and no browser Start is added.
 
 ## Multipart uploads in the native app scheme
 
@@ -7136,10 +7136,68 @@ An observing tab can release an imported Setup lock when the verified
 journal records settlement of the same owner, operation key and command
 digest. A matching original receipt or a definite precommit refusal records
 that settlement with the release. The journal keeps the latest 32 Setup
-settlements so a tab returning from Runs can match an earlier claim even
+settlements so a tab returning from another page can match an earlier claim even
 after another operation settles. A newer pending claim still blocks both
 presets. Missing, evicted or corrupt evidence leaves the lock in place.
 The sender still has to resolve its own conflict explicitly.
 After a new send or lookup, an older lookup's receipt or error cannot
 replace the newer result. A conflict retains the rejected operation key
 and the action to continue from the current configuration.
+
+## Workflows tab editor (THR-424 v4)
+
+The Workflows tab is list / view / create / edit only. It has no Runs or
+Setup sub-tabs, no Delete/Retire control (a follow-up wires Retire to its own
+route), no preview step, no mobile layout and no agent assignment.
+
+| Route | Surface |
+| --- | --- |
+| `/orgs/:slug/workflows` | List of active heads and shipped presets (name, preset tag, node count, paths). Loading, empty and error-with-Retry states; never an empty claim on error. |
+| `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. |
+| `/orgs/:slug/workflows/w/:definitionId/edit` | Editor (org documents with `edit` in `actions`); anything else redirects to the view. |
+| `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. |
+| `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query (`?workflow=draft-review`). |
+| `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
+
+`/orgs/:slug/settings/coding` also redirects to Settings → Organization.
+Setup (Coding | Draft → Review choice, Allow/Disable new runs, read-only
+limits and the setup status card) now renders in Settings → Organization
+under "Workflow setup". Its behavior, locks and recovery are unchanged; it
+mounts only under a route slug (the desktop dialog Settings pane without a
+route slug does not show it).
+
+Edit is driven by the server's `actions`. Release presets (Coding,
+Draft → Review) are read-only with a "Shipped preset" banner. An org
+workflow without `edit` shows a read-only banner and no Edit link. The
+authoring route is Founder-bearer only.
+
+The editor has a workflow name, an outline of up to 16 nodes (add, move up and
+down, remove) and one node editor. Each node has a name, assignee
+responsibilities and up to 7 next paths. A path is an outcome label plus a
+destination, which is a node or Complete. A sole path may use Auto. Every node
+shows the fixed "Can't proceed" outcome, which holds for the initiating manager.
+A path to an earlier node is marked as a return. Client checks follow the
+server grammar: reserved names, byte limits, duplicate labels, unreachable
+nodes and loops with no path to Complete. A server 422 `invalid_document` maps
+`issues[].pointer` through the submitted snapshot. It lists the issues in an
+error summary and focuses the offending field.
+
+Save uses the authoring API through `lib/workflowDrafts.ts` (the Web Locks plus
+localStorage journal above). The editor's data access lives in
+`src/hooks/workflowAuthoring.ts`.
+
+- Save writes the pending claim before it sends.
+- While a save is unresolved, the editor offers only "Check save status". That
+  check GETs the original operation and reports only the submitted revision.
+- A confirmed earlier save never marks a later draft saved. The editor moves to
+  the new head and shows "Earlier version saved. You still have unsaved
+  changes."
+- A second tab sees the lock through storage events and cannot send.
+- Unverifiable storage sends nothing and shows a visible error.
+- Cancel with changes asks to discard. `WorkflowDrafts.discard(key, revision)`
+  refuses while a save is pending or aliased. Otherwise it deletes a create
+  draft, or drops an identity draft's document under a new revision.
+- A lost save whose original operation is never found keeps its lock
+  (P3 contract).
+- A `base_version_stale` conflict keeps local changes; Discard is the only way
+  forward.

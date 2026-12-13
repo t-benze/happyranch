@@ -1,0 +1,415 @@
+/**
+ * Create / edit a founder workflow (THR-424 v4 two-pane editor).
+ *
+ * Left: a numbered outline listing every permitted route. Right: the selected
+ * node's Node name, Assignee responsibilities and Next paths. Save workflow
+ * applies directly (no preview or review). An unresolved save locks Save until
+ * Check save status reports what happened to that original request only.
+ */
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useBlocker, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { ArrowDown, ArrowRight, ArrowUp, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
+import { Button } from '@/design-system/primitives/Button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/design-system/primitives/Dialog';
+import { PageTitle } from '@/design-system/patterns/PageTitle';
+import { useTranslation } from '@/hooks/i18n';
+import type { MessageKey } from '@/lib/i18n';
+import type { Destination } from '@/lib/workflowDrafts';
+/** Plain join: tailwind-merge would read the custom `text-body-sm`/`text-overline` sizes as colours and drop them. */
+const cn = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(' ');
+import { Breadcrumbs } from './Breadcrumbs';
+import { createDraft, errorCode, openCreate, openExisting, useAuthorWorkflow, useDraftCustody, type DraftLoad, type SavedResult } from './hooks';
+import {
+  MAX_NODES, MAX_PATHS, addNode, addPath, blankState, fieldId, isReturn, moveNode, removeNode, removePath, resolve,
+  updateNode, updatePath, validate, type EditorState, type Issue,
+} from './model';
+import { Banner, CantProceedRow, DestinationText, NodeNumber, Tag, editorNames, nodeLabelOf, useWorkflowName } from './parts';
+import { detailPath } from './WorkflowList';
+
+const inputCls = 'border-border-strong bg-surface-raised text-text-primary w-full rounded-sm border px-2.5 py-2 text-sm focus:border-accent-default focus:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[invalid=true]:border-danger';
+
+// ---- route wrappers --------------------------------------------------------
+
+export function WorkflowEditRoute(): JSX.Element {
+  const { slug = '', definitionId = '' } = useParams();
+  const { t } = useTranslation();
+  const q = useAuthorWorkflow(slug, definitionId);
+  const name = useWorkflowName();
+  const [load, setLoad] = useState<DraftLoad | { error: string } | null>(null);
+  // After "Earlier version saved" the editor moves to the new head's URL; the notice travels with it.
+  const earlierSaved = (useLocation().state as { earlierSaved?: boolean } | null)?.earlierSaved === true;
+  const detail = q.data;
+  useEffect(() => {
+    if (!detail || detail.origin !== 'org' || !detail.actions.includes('edit')) return;
+    let live = true;
+    openExisting(slug, detail).then(v => { if (live) setLoad(v); }, e => { if (live) setLoad({ error: errorCode(e) }); });
+    return () => { live = false; };
+  }, [slug, detail]);
+  if (q.isError) return <OpenError code={errorCode(q.error)} retry={() => void q.refetch()} />;
+  if (!detail) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
+  // Read-only for everyone without edit (shipped presets, non-founders): show the definition.
+  if (detail.origin !== 'org' || !detail.actions.includes('edit')) return <Navigate replace to={detailPath(slug, definitionId)} />;
+  if (!load) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
+  if ('error' in load) return <OpenError code={load.error} />;
+  return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} notice={earlierSaved ? 'earlierSaved' : null} />;
+}
+
+/** /workflows/new allocates a draft key, then reopens it from the URL. */
+export function WorkflowCreateRoute(): JSX.Element {
+  const { slug = '' } = useParams();
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const [error, setError] = useState<string | null>(null);
+  const done = t('wfa.defaultLabel');
+  const started = useRef(false);
+  useEffect(() => {
+    if (started.current) return;
+    started.current = true;
+    createDraft(slug, blankState(done)).then(key => navigate(`/orgs/${slug}/workflows/new/${key}`, { replace: true }), e => setError(errorCode(e)));
+  }, [slug, navigate, done]);
+  if (error) return <OpenError code={error} />;
+  return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
+}
+
+export function WorkflowCreateDraftRoute(): JSX.Element {
+  const { slug = '', draftKey = '' } = useParams();
+  const { t } = useTranslation();
+  const [load, setLoad] = useState<DraftLoad | { saved: string } | { error: string } | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    openCreate(slug, draftKey).then(v => { if (live) setLoad(v); }, e => { if (live) setLoad({ error: errorCode(e) }); });
+    return () => { live = false; };
+  }, [slug, draftKey]);
+  if (load === undefined) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
+  if (load === null || 'saved' in load) return <><Breadcrumbs current={t('wfa.new')} />
+    <div role="status" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
+      <h1 className="font-display text-text-primary text-lg">{t(load === null ? 'wfa.draftMissing' : 'wfa.draftSaved')}</h1>
+      <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
+    </div></>;
+  if ('error' in load) return <OpenError code={load.error} />;
+  return <WorkflowEditor key={load.key} slug={slug} load={load} />;
+}
+
+function OpenError({ code, retry }: { code: string; retry?: () => void }): JSX.Element {
+  const { t } = useTranslation();
+  const storage = code.startsWith('workflow_');
+  return <><Breadcrumbs current={t('wfa.detailErrorCrumb')} />
+    <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
+      <h1 className="font-display text-text-primary text-lg">{t(storage ? 'wfa.storageTitle' : 'wfa.detailError')}</h1>
+      {storage && <p className="text-text-secondary text-sm">{t(storageMessage(code))}</p>}
+      <p className="text-text-muted font-mono text-xs">{code}</p>
+      {retry && <Button variant="outline" onClick={retry}>{t('wfa.retry')}</Button>}
+    </div></>;
+}
+
+const storageMessage = (code: string): MessageKey =>
+  code === 'workflow_local_changes_lost' ? 'wfa.storage.lost'
+    : code === 'workflow_draft_stale' ? 'wfa.storage.stale'
+      : code === 'workflow_draft_locked' ? 'wfa.storage.locked' : 'wfa.storage.unavailable';
+
+// ---- editor ----------------------------------------------------------------
+
+function WorkflowEditor({ slug, load, title, definitionId, notice }: { slug: string; load: DraftLoad; title?: string; definitionId?: string; notice?: 'earlierSaved' | null }): JSX.Element {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const create = !definitionId;
+  const leaving = useRef(false);
+  const latestName = useRef(load.state.name.trim());
+  const onSaved = useCallback((result: SavedResult) => {
+    if (result.dirty) {
+      // Earlier version saved; later edits stay here as a separate unsaved draft.
+      if (result.receipt.definition_id !== definitionId) {
+        leaving.current = true;
+        navigate(`${detailPath(slug, result.receipt.definition_id)}/edit`, { replace: true, state: { earlierSaved: true } });
+      }
+      return;
+    }
+    leaving.current = true;
+    navigate(detailPath(slug, result.receipt.definition_id), { state: { saved: latestName.current } });
+  }, [definitionId, navigate, slug]);
+  const custody = useDraftCustody(slug, load, onSaved, notice ?? null);
+  const { state, phase } = custody;
+  latestName.current = state.name.trim();
+  const [sel, setSel] = useState(state.nodes[0].key);
+  const [tried, setTried] = useState(false);
+  const [focusTarget, setFocusTarget] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState('');
+  const [confirm, setConfirmState] = useState<null | { onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }>(null);
+  // Escape/Keep editing return focus to whatever opened the dialog (Cancel, a link, the sidebar).
+  const setConfirm = (value: null | { onDiscard: () => void; onKeep: () => void }) =>
+    setConfirmState(value && { ...value, opener: document.activeElement instanceof HTMLElement ? document.activeElement : null });
+  const done = t('wfa.defaultLabel');
+
+  const selIndex = Math.max(0, state.nodes.findIndex(n => n.key === sel));
+  const node = state.nodes[selIndex];
+  const untitled = t('wfa.untitledNode');
+  const label = nodeLabelOf(editorNames(state), untitled);
+
+  const clientIssues = useMemo(() => (tried ? validate(state) : liveIssues(state)), [state, tried]);
+  const issues = useMemo(() => [...custody.serverIssues.filter(s => !clientIssues.some(c => c.field === s.field)), ...clientIssues], [clientIssues, custody.serverIssues]);
+  const errs = useMemo(() => new Map(issues.map(i => [i.field, i])), [issues]);
+  const summary = tried || custody.serverIssues.length ? issues : [];
+
+  useEffect(() => {
+    if (!focusTarget) return;
+    const el = document.getElementById(focusTarget);
+    if (el) { el.scrollIntoView({ block: 'center' }); el.focus({ preventScroll: true }); }
+    setFocusTarget(null);
+  }, [focusTarget, sel]);
+
+  const goto = (issue: Issue) => { if (issue.node) setSel(issue.node); setFocusTarget(issue.field); };
+  // Server issues focus the offending field as soon as they arrive.
+  useEffect(() => { if (custody.serverIssues[0]) goto(custody.serverIssues[0]); }, [custody.serverIssues]);
+
+  const unresolved = phase.kind === 'uncertain';
+  const busy = phase.kind === 'saving' || (phase.kind === 'uncertain' && phase.lookup === 'checking');
+  const onSave = () => {
+    setTried(true);
+    const found = validate(state);
+    if (found.length) {
+      setAnnounce(t('wfa.issuesAnnounce', { count: found.length }));
+      goto(found[0]);
+      return;
+    }
+    void custody.save();
+  };
+
+  const edit = (next: EditorState) => { custody.setServerIssues([]); custody.change(next); };
+
+  // Leaving with unsaved edits asks first. A draft under an unresolved save is kept (never discarded).
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    !leaving.current && custody.dirty && !unresolved && currentLocation.pathname !== nextLocation.pathname);
+  useEffect(() => {
+    if (blocker.state !== 'blocked') return;
+    setConfirm({
+      onDiscard: () => { void custody.discard().finally(() => { leaving.current = true; blocker.proceed(); }); },
+      onKeep: () => blocker.reset(),
+    });
+  }, [blocker, custody]);
+  const backTo = create ? `/orgs/${slug}/workflows` : detailPath(slug, definitionId);
+  const cancel = () => {
+    if (!custody.dirty || unresolved) { leaving.current = true; navigate(backTo); return; }
+    setConfirm({ onDiscard: () => { void custody.discard().finally(() => { leaving.current = true; navigate(backTo); }); }, onKeep: () => undefined });
+  };
+
+  const structural = (next: EditorState, message: string) => { edit(next); setAnnounce(message); };
+  const nodeName = (i: number) => state.nodes[i]?.name.trim() || String(i + 1);
+
+  return <div className="@container max-w-310">
+    <Breadcrumbs parent={create ? undefined : { label: title ?? '', to: backTo }} current={create ? t('wfa.new') : t('wfa.editCrumb')} />
+    <PageTitle className="mt-2.5 mb-5 sm:items-end" title={create ? t('wfa.new') : t('wfa.editTitle', { name: title ?? '' })} lede={t('wfa.editLede')}
+      actions={<div className="flex gap-2">
+        <Button variant="outline" onClick={cancel}>{t('wfa.cancel')}</Button>
+        {unresolved
+          ? <Button onClick={() => void custody.check()} disabled={busy}>{t('wfa.checkSave')}</Button>
+          : <Button onClick={onSave} disabled={busy} aria-disabled={busy}>{t('wfa.save')}</Button>}
+      </div>} />
+
+    <StatusBanners custody={custody} />
+
+    {summary.length > 0 && <div role="alert" id="wf-errsum" className="bg-danger-soft border-danger/30 mb-4 flex items-start gap-2.5 rounded-md border px-3.5 py-3 text-body-sm">
+      <TriangleAlert aria-hidden="true" className="text-danger mt-0.5 size-4 shrink-0" />
+      <div><strong>{t('wfa.issuesTitle', { count: summary.length })}</strong> {t('wfa.issuesKept')}
+        <ul className="mt-1.5 list-disc pl-4.5">{summary.map(issue => {
+          const index = issue.node ? state.nodes.findIndex(n => n.key === issue.node) : -1;
+          return <li key={issue.field}><a href={`#${issue.field}`} className="text-danger font-semibold"
+            onClick={e => { e.preventDefault(); goto(issue); }}>
+            {index >= 0 ? `${t('wfa.nodeWhere', { n: index + 1, name: state.nodes[index].name.trim() })}: ` : `${t('wfa.workflowName')}: `}{t(issue.message, issue.params ?? {})}
+          </a></li>;
+        })}</ul></div>
+    </div>}
+
+    <div className="mb-4 max-w-130">
+      <label htmlFor={fieldId.name()} className="text-text-primary mb-1 block text-body-sm font-semibold">{t('wfa.workflowName')}</label>
+      <input id={fieldId.name()} type="text" autoComplete="off" className={inputCls} value={state.name}
+        onChange={e => edit({ ...state, name: e.target.value })} {...errAttrs(errs, fieldId.name())} />
+      <FieldError errs={errs} id={fieldId.name()} />
+    </div>
+
+    <div className="flex flex-col items-stretch gap-4 @2xl:flex-row @2xl:items-start">
+      <nav aria-label={t('wfa.outlineAria')} className="border-border-default bg-surface-raised rounded-lg border p-3 @2xl:sticky @2xl:top-3 @2xl:w-60 @2xl:shrink-0 @5xl:w-76">
+        <div className="flex items-baseline justify-between px-1 pt-0.5 pb-2 text-xs">
+          <h2 className="text-text-primary text-body-sm font-semibold">{t('wfa.outline')}</h2>
+          <span className="text-text-muted">{t('wfa.nodeCount', { count: state.nodes.length })}</span>
+        </div>
+        <ol className="grid gap-1.5">{state.nodes.map((n, i) => {
+          const bad = issues.some(issue => issue.node === n.key);
+          const on = n.key === node.key;
+          return <li key={n.key} className={cn('border-border-default bg-surface-raised rounded-md border p-1.5', on && 'border-accent-default ring-1 ring-accent-default')}>
+            <button type="button" aria-current={on ? 'true' : undefined} onClick={() => setSel(n.key)}
+              className="text-text-primary hover:bg-surface-sunken flex w-full items-center gap-2 rounded-sm p-1 text-left text-sm font-semibold">
+              <NodeNumber n={i + 1} />
+              <span className="min-w-0 flex-1 wrap-anywhere">{n.name.trim() || <em className="text-text-muted font-normal">{untitled}</em>}</span>
+              {i === 0 && <Tag>{t('wfa.entry')}</Tag>}
+              {bad && <Tag tone="danger"><TriangleAlert aria-hidden="true" className="size-3" />{t('wfa.fix')}</Tag>}
+            </button>
+            <ul aria-label={t('wfa.pathsFrom', { name: n.name.trim() || String(i + 1) })} className="my-0.5 ml-9 grid gap-1 text-xs">
+              {n.paths.map(p => <li key={p.id} className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span className="text-text-secondary font-medium wrap-anywhere">{p.label.trim() || (n.paths.length > 1 ? t('wfa.unlabelled') : done)}</span>
+                <DestinationText small resolved={resolve(state, i, p.to)} nodeLabel={label} from={i} auto={p.to?.kind === 'auto'} />
+              </li>)}
+            </ul>
+          </li>;
+        })}</ol>
+        <Button variant="outline" size="sm" className="mt-2 w-full" disabled={state.nodes.length >= MAX_NODES} aria-describedby="wf-node-cap"
+          onClick={() => { const r = addNode(state, done); if (r) { structural(r.state, t('wfa.announce.added', { n: r.state.nodes.length })); setSel(r.key); setFocusTarget(fieldId.nodeName(r.key)); } }}>
+          <Plus aria-hidden="true" />{t('wfa.addNode')}</Button>
+        <p id="wf-node-cap" className="text-text-muted mt-1.5 px-1 text-xs">{t(state.nodes.length >= MAX_NODES ? 'wfa.nodeCapReached' : 'wfa.nodeCap', { max: MAX_NODES })}</p>
+        <p className="text-text-muted mt-1 px-1 text-xs">{t('wfa.reorderNote')}</p>
+      </nav>
+
+      <section aria-labelledby="wf-ed-title" className="@container/ed border-border-default bg-surface-raised min-w-0 flex-1 rounded-lg border px-5 py-4.5">
+        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
+          <h2 id="wf-ed-title" className="font-display text-text-primary text-lg font-medium">{t(selIndex === 0 ? 'wfa.nodeOfEntry' : 'wfa.nodeOf', { n: selIndex + 1, total: state.nodes.length })}</h2>
+          <div className="flex flex-wrap gap-1">
+            <Button variant="ghost" size="sm" disabled={selIndex === 0} aria-label={t('wfa.moveUpNamed', { name: nodeName(selIndex) })}
+              onClick={() => structural(moveNode(state, node.key, -1), t('wfa.announce.moved', { name: nodeName(selIndex), n: selIndex }))}><ArrowUp aria-hidden="true" />{t('wfa.up')}</Button>
+            <Button variant="ghost" size="sm" disabled={selIndex === state.nodes.length - 1} aria-label={t('wfa.moveDownNamed', { name: nodeName(selIndex) })}
+              onClick={() => structural(moveNode(state, node.key, 1), t('wfa.announce.moved', { name: nodeName(selIndex), n: selIndex + 2 }))}><ArrowDown aria-hidden="true" />{t('wfa.down')}</Button>
+            <Button variant="ghost" size="sm" disabled={state.nodes.length === 1} title={state.nodes.length === 1 ? t('wfa.keepOneNode') : undefined}
+              aria-label={t('wfa.removeNamed', { name: nodeName(selIndex) })}
+              onClick={() => { const next = removeNode(state, node.key); structural(next, t('wfa.announce.removed', { name: nodeName(selIndex) })); setSel(next.nodes[Math.min(selIndex, next.nodes.length - 1)].key); }}>
+              <Trash2 aria-hidden="true" />{t('wfa.remove')}</Button>
+          </div>
+        </div>
+
+        <div className="mb-4">
+          <label htmlFor={fieldId.nodeName(node.key)} className="text-text-primary mb-1 block text-body-sm font-semibold">{t('wfa.nodeName')}</label>
+          <input id={fieldId.nodeName(node.key)} type="text" autoComplete="off" className={inputCls} value={node.name}
+            onChange={e => edit(updateNode(state, node.key, { name: e.target.value }))} {...errAttrs(errs, fieldId.nodeName(node.key))} />
+          <FieldError errs={errs} id={fieldId.nodeName(node.key)} />
+        </div>
+        <div className="mb-4">
+          <label htmlFor={fieldId.responsibilities(node.key)} className="text-text-primary mb-1 block text-body-sm font-semibold">{t('wfa.responsibilities')}</label>
+          <textarea id={fieldId.responsibilities(node.key)} rows={5} className={cn(inputCls, 'min-h-28 resize-y leading-normal')} value={node.responsibilities}
+            onChange={e => edit(updateNode(state, node.key, { responsibilities: e.target.value }))} {...errAttrs(errs, fieldId.responsibilities(node.key), 'wf-resp-hint')} />
+          <p id="wf-resp-hint" className="text-text-secondary mt-1.5 text-caption">{t('wfa.responsibilitiesHint')}</p>
+          <FieldError errs={errs} id={fieldId.responsibilities(node.key)} />
+        </div>
+
+        <PathsEditor state={state} index={selIndex} errs={errs} label={label} edit={edit} structural={structural} done={done} setFocusTarget={setFocusTarget} />
+      </section>
+    </div>
+    <div aria-live="polite" className="sr-only">{announce}</div>
+    <DiscardDialog confirm={confirm} close={() => setConfirm(null)} />
+  </div>;
+}
+
+function PathsEditor({ state, index, errs, label, edit, structural, done, setFocusTarget }: {
+  state: EditorState; index: number; errs: Map<string, Issue>; label: (i: number) => string; edit: (s: EditorState) => void;
+  structural: (s: EditorState, message: string) => void; done: string; setFocusTarget: (id: string) => void;
+}): JSX.Element {
+  const { t } = useTranslation();
+  const node = state.nodes[index];
+  const single = node.paths.length === 1;
+  const pathsId = fieldId.paths(node.key);
+  const capId = useId();
+  const encode = (to: Destination | null) => (!to ? '' : to.kind === 'node' ? `node:${to.key}` : to.kind);
+  const decode = (v: string): Destination | null => (v === 'auto' || v === 'complete' ? { kind: v } : v.startsWith('node:') ? { kind: 'node', key: v.slice(5) } : null);
+  return <fieldset id={pathsId} tabIndex={-1} aria-describedby={errs.has(pathsId) ? `e-${pathsId}` : undefined} className="m-0 border-0 p-0">
+    <legend className="text-text-primary p-0 text-body-sm font-semibold">{t('wfa.nextPaths')}</legend>
+    <p className="text-text-secondary mt-1.5 text-caption">{t(single ? 'wfa.onePathHint' : 'wfa.severalPathsHint')}</p>
+    {errs.has(pathsId) && <p id={`e-${pathsId}`} className="bg-danger-soft text-danger my-2 flex items-start gap-1.5 rounded-sm px-2.5 py-2 text-caption font-semibold">
+      <TriangleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />{t(errs.get(pathsId)!.message, errs.get(pathsId)!.params ?? {})}</p>}
+    <ul className="my-2.5 grid gap-2">
+      {node.paths.map((p, pi) => {
+        const lid = fieldId.label(node.key, p.id), did = fieldId.destination(node.key, p.id);
+        const auto = resolve(state, index, { kind: 'auto' });
+        return <li key={p.id} className="border-border-default bg-surface-sunken flex flex-col items-stretch gap-2 rounded-md border p-2.5 @lg/ed:flex-row @lg/ed:items-start">
+          {single ? <div className="min-w-35 flex-1">
+            <span className="text-text-secondary block text-xs font-semibold">{t('wfa.outcome')}</span>
+            <span className="text-text-primary mt-2 block text-sm font-semibold wrap-anywhere">{p.label.trim() || done}</span>
+          </div> : <div className="min-w-35 flex-1">
+            <label htmlFor={lid} className="text-text-secondary mb-1 block text-xs font-semibold">{t('wfa.outcomeLabel')}</label>
+            <input id={lid} type="text" autoComplete="off" className={inputCls} value={p.label}
+              onChange={e => edit(updatePath(state, node.key, p.id, { label: e.target.value }))} {...errAttrs(errs, lid)} />
+            <FieldError errs={errs} id={lid} />
+          </div>}
+          <span aria-hidden="true" className="text-text-muted hidden w-5 shrink-0 pt-7.5 @lg/ed:block"><ArrowRight className="size-4" /></span>
+          <div className="min-w-0 flex-1">
+            <label htmlFor={did} className="text-text-secondary mb-1 block text-xs font-semibold">{t('wfa.destination')}</label>
+            <select id={did} className={inputCls} value={encode(p.to)} onChange={e => edit(updatePath(state, node.key, p.id, { to: decode(e.target.value) }))} {...errAttrs(errs, did)}>
+              {!p.to && <option value="">{t(p.removed ? 'wfa.destRemovedChoose' : 'wfa.chooseDest')}</option>}
+              {single && <option value="auto">{t('wfa.autoOption', { dest: auto.kind === 'node' ? label(auto.index) : t('wfa.complete') })}</option>}
+              {state.nodes.map((n, i) => n.key === node.key ? null
+                : <option key={n.key} value={`node:${n.key}`}>{label(i)}{isReturn(index, { kind: 'node', key: n.key, index: i }) ? ` ${t('wfa.returnSuffix')}` : ''}</option>)}
+              <option value="complete">{t('wfa.complete')}</option>
+            </select>
+            <FieldError errs={errs} id={did} />
+            {single && p.to?.kind === 'auto' && <p className="text-text-secondary mt-1.5 text-caption">{t('wfa.autoHint')}</p>}
+          </div>
+          {single ? <span aria-hidden="true" className="hidden w-8 shrink-0 @lg/ed:block" /> : <Button variant="ghost" size="icon" className="self-end @lg/ed:self-auto" aria-label={t('wfa.removePath', { label: p.label.trim() || String(pi + 1) })}
+            onClick={() => structural(removePath(state, node.key, p.id, done), t('wfa.announce.pathRemoved'))}><X aria-hidden="true" /></Button>}
+        </li>;
+      })}
+      <CantProceedRow />
+    </ul>
+    <Button variant="outline" size="sm" disabled={node.paths.length >= MAX_PATHS} aria-describedby={capId}
+      onClick={() => { const next = addPath(state, node.key); const added = next.nodes[index].paths.at(-1)!; structural(next, t('wfa.announce.pathAdded')); setFocusTarget(fieldId.label(node.key, added.id)); }}>
+      <Plus aria-hidden="true" />{t('wfa.addPath')}</Button>
+    <p id={capId} className="text-text-muted mt-1.5 text-xs">{t(node.paths.length >= MAX_PATHS ? 'wfa.pathCapReached' : 'wfa.pathCap', { max: MAX_PATHS })}</p>
+  </fieldset>;
+}
+
+/** Before a save attempt only cleared destinations (from removing a node) are flagged. */
+function liveIssues(state: EditorState): Issue[] {
+  return state.nodes.flatMap(n => n.paths.filter(p => p.removed && !p.to)
+    .map(p => ({ field: fieldId.destination(n.key, p.id), node: n.key, message: 'wfa.err.destinationRemoved' as const })));
+}
+
+function errAttrs(errs: Map<string, Issue>, id: string, hint?: string) {
+  const described = [hint, errs.has(id) ? `e-${id}` : undefined].filter(Boolean).join(' ');
+  return { 'aria-invalid': errs.has(id) ? true : undefined, 'aria-describedby': described || undefined };
+}
+function FieldError({ errs, id }: { errs: Map<string, Issue>; id: string }): JSX.Element | null {
+  const { t } = useTranslation();
+  const issue = errs.get(id);
+  if (!issue) return null;
+  return <p id={`e-${id}`} className="text-danger mt-1.5 flex items-start gap-1.5 text-caption font-semibold">
+    <TriangleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />{t(issue.message, issue.params ?? {})}</p>;
+}
+
+function StatusBanners({ custody }: { custody: ReturnType<typeof useDraftCustody> }): JSX.Element {
+  const { t } = useTranslation();
+  const { phase, notice, storageError } = custody;
+  return <>
+    {storageError && <Banner tone="bad" role="alert"><strong>{t('wfa.storageTitle')}</strong> {t(storageMessage(storageError))}</Banner>}
+    {phase.kind === 'saving' && <Banner tone="info"><span aria-busy="true">{t('wfa.saving')}</span></Banner>}
+    {phase.kind === 'uncertain' && (phase.lookup === 'checking'
+      ? <Banner tone="info"><span aria-busy="true">{t('wfa.checking')}</span></Banner>
+      : <Banner tone="warn" role="alert"><strong>{t('wfa.uncertainTitle')}</strong> {t('wfa.uncertainBody')}
+        {phase.lookup === 'absent' && <p className="mt-1">{t('wfa.checkAbsent')}</p>}
+        {phase.lookup === 'error' && <p className="mt-1">{t('wfa.checkError')} <span className="font-mono text-xs">{phase.detail}</span></p>}
+      </Banner>)}
+    {phase.kind === 'refused' && phase.code !== 'invalid_document' && <Banner tone="bad" role="alert">{t(refusedMessage(phase.code))} <span className="font-mono text-xs">{phase.code}</span></Banner>}
+    {phase.kind === 'notSent' && <Banner tone="bad" role="alert"><strong>{t('wfa.notSentTitle')}</strong> {t(storageMessage(phase.code))} <span className="font-mono text-xs">{phase.code}</span></Banner>}
+    {notice === 'earlierSaved' && <Banner tone="warn" role="status">{t('wfa.earlierSaved')}</Banner>}
+    {notice === 'restored' && phase.kind !== 'uncertain' && <Banner tone="info" role="status">{t('wfa.restored')}</Banner>}
+  </>;
+}
+
+const refusedMessage = (code: string): MessageKey =>
+  code === 'base_version_stale' ? 'wfa.refused.stale'
+    : code === 'preset_read_only' ? 'wfa.refused.preset'
+      : code === 'retired' ? 'wfa.refused.retired'
+        : code === 'request_too_large' ? 'wfa.refused.tooLarge'
+          : code === 'org_secret_content_refused' ? 'wfa.refused.secret' : 'wfa.refused.other';
+
+function DiscardDialog({ confirm, close }: { confirm: null | { onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }; close: () => void }): JSX.Element {
+  const { t } = useTranslation();
+  const opener = useRef<HTMLElement | null>(null);
+  if (confirm) opener.current = confirm.opener;
+  return <Dialog open={!!confirm} onOpenChange={open => { if (!open) { confirm?.onKeep(); close(); } }}>
+    <DialogContent onCloseAutoFocus={e => { if (opener.current?.isConnected) { e.preventDefault(); opener.current.focus(); } }}>
+      <DialogHeader>
+        <DialogTitle>{t('wfa.discardTitle')}</DialogTitle>
+        <DialogDescription>{t('wfa.discardBody')}</DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <Button variant="outline" onClick={() => { confirm?.onKeep(); close(); }}>{t('wfa.keepEditing')}</Button>
+        <Button variant="destructive" onClick={() => { confirm?.onDiscard(); close(); }}>{t('wfa.discard')}</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>;
+}
+

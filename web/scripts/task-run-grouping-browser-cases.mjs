@@ -262,7 +262,8 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   check('no carrier on step detail',await evaluate(page,noCarrier),true);
   check('step page no overflow',await evaluate(page,overflow),true);
   await shot(page,'step-held');await closePage(page);
-  for(const route of ['workflows/runs','workflows/runs/synthetic-run-42']){
+  // THR-424 v4: the Runs list sub-tab is removed (it redirects to Workflows); the run detail remains.
+  for(const route of ['workflows/runs/synthetic-run-42']){
     page=await open(route);await waitTrue(page,contains('RUN-42'),'run surface');
     check('no carrier on '+route,await evaluate(page,noCarrier),true);
     check('run page no overflow',await evaluate(page,overflow),true);

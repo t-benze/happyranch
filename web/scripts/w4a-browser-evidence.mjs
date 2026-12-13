@@ -270,6 +270,14 @@ const WH_SETTINGS = {
     dreaming: { enabled: true, schedule: { time: '02:00', timezone: 'UTC' }, catch_up_on_startup: false, agents: { mode: 'all', include: [], exclude: [] } },
     threads: { enabled: true, default_turn_cap: 500, invocation_timeout_seconds: null },
     working_hours: WH,
+    // Settings → Organization renders the Shared Artifacts cleanup card (THR-417)
+    // and, since THR-424 v4, Workflow setup; both need a complete org snapshot.
+    shared_artifacts: {
+      automatic_cleanup: false, effective_status: 'off', visibility: { available: true, reason: null },
+      safety_checks: { complete_preview_windows: null, required_preview_windows: 7, refusal_reason: null },
+      first_effective_on_at: null, legacy_file_count: null, legacy_bytes: null, legacy_deadline: null,
+      legacy_deadline_projected: false, earliest_possible_permanent_deletion_at: null,
+    },
   },
 };
 const WH_AGENT = (name, prompt) => ({ name, team: 'eng', role: 'worker', executor: 'claude', description: null, repos: {}, system_prompt: prompt });
@@ -424,6 +432,11 @@ const API_ROUTES = {
   [`/api/v1/orgs/${ORG}/schedules/SCHEDULE-120`]: TODO_MONTHLY,
   // W4b work-hours
   [`/api/v1/orgs/${ORG}/settings`]: WH_SETTINGS,
+  // Settings → Organization founder-name editor (synthetic, no identities).
+  [`/api/v1/orgs/${ORG}/identities`]: { identities: [] },
+  // workflow-setup's second org ('workflow-other') also hosts Setup in Settings → Organization.
+  ['/api/v1/orgs/workflow-other/settings']: WH_SETTINGS,
+  ['/api/v1/orgs/workflow-other/identities']: { identities: [] },
   [`/api/v1/orgs/${ORG}/settings/daemon-capacity`]: {
     running_at_daemon_start: { queue_workers: 6, host_global_session_cap: 13 },
     running_provenance: 'Resolved when the HappyRanch service started',
