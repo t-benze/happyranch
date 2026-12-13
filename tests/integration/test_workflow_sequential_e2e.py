@@ -466,15 +466,15 @@ class Lifecycle:
         limits = dict(max_visits=16, max_events=4096, max_recoveries=4 if coding else 2,
                       node_revisions={n.id: n.limits.revisions for n in compiled.definition.nodes})
         save = dict(format="workflow-sequential-settings-put@2", operation_key="U3-save", expected_generation=0,
-            definition=compiled.pin.model_dump(mode="json"), bindings=[dict(role=k, principal=v) for k, v in bindings.items()],
-            limits=limits)
+            definition=compiled.pin.model_dump(mode="json"), limits=limits)
         saved = self.request("PUT", "/workflows/sequential/settings/v2", save)
         assert saved["original"]["snapshot"]["admission"] == "Disabled"
         allowed = self.request("PUT", "/workflows/sequential/settings/admission", dict(format="workflow-sequential-admission@1",
             operation_key="U3-allow", expected_generation=1, definition=save["definition"], admission="Allowed"))["original"]
         member = dict(definition=identity + ("@3" if coding else "@1"),
             settings={k: allowed[k] for k in ("generation", "snapshot_digest")}, operation_key="U3-start",
-            request=REQUEST, inputs=[], role_overrides=[], step_overrides=[], lower_limits=limits)
+            request=REQUEST, inputs=[], role_overrides=[dict(role=k, principal=v) for k, v in bindings.items()],
+            step_overrides=[], lower_limits=limits)
         members = [member]
         if case.get("cancel_queued"):
             members.append(dict(member, operation_key="U3-sibling", request=REQUEST + " sibling"))
