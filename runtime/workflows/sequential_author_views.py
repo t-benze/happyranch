@@ -24,7 +24,8 @@ def _check(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, ids: set[st
         read_sequential_history(conn, expected_org_slug=slug, deadline=budget.deadline)
 
 
-def _heads(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, after: str) -> list[dict]:
+def _heads(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, after: str,
+           *, columns: tuple[str, ...] | None = None) -> list[dict]:
     # Seek once per identity on both unique indexes. A missing partner is
     # corruption, never a reason to omit an authored head from the catalog.
     rows = []
@@ -40,9 +41,11 @@ def _heads(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, after: str)
         if not found:
             break
         cursor = found[0]['identity']
-        rows.append(_one(conn, 'workflow_seq_definitions', budget,
+        head = _engine_rows(conn, 'workflow_seq_definitions', budget,
             'rowid=(SELECT rowid FROM workflow_seq_definitions WHERE identity=? ORDER BY version DESC LIMIT 1)',
-            (cursor,)))
+            (cursor,), columns=columns)
+        _require(len(head) == 1, 'author_link_conflict')
+        rows.append(head[0])
     return rows
 
 

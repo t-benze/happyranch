@@ -205,23 +205,28 @@ async def errors(f: Any) -> None:
     print('PASS C1a C2a C3 S1b I3c ordered field, graph, auth and content refusals')
 
 
+def size_document(kind: str, limit: int) -> dict:
+    doc = graph(16, 1 if kind == 'document' else 7)
+    if kind == 'compiled':
+        for i, node in enumerate(doc['nodes']):
+            node['name'] = str(i).ljust(128, 'n')
+            for path in node['paths']:
+                path['label'] = path['label'].ljust(128, 'p')
+    current = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
+    delta = limit - current
+    for node in doc['nodes']:
+        amount = min(delta, 8000)
+        node['responsibilities'] += '"' * (amount // 2) + 'x' * (amount % 2)
+        delta -= amount
+    assert delta == 0
+    exact = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
+    assert exact == limit
+    return doc
+
+
 async def sizes(f: Any) -> None:
     for kind, limit in (('document', 98304), ('compiled', 131072)):
-        doc = graph(16, 1 if kind == 'document' else 7)
-        if kind == 'compiled':
-            for i, node in enumerate(doc['nodes']):
-                node['name'] = str(i).ljust(128, 'n')
-                for path in node['paths']:
-                    path['label'] = path['label'].ljust(128, 'p')
-        current = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
-        delta = limit - current
-        for node in doc['nodes']:
-            amount = min(delta, 8000)
-            node['responsibilities'] += '"' * (amount // 2) + 'x' * (amount % 2)
-            delta -= amount
-        assert delta == 0
-        exact = len(_bytes(doc)) if kind == 'document' else len(_bytes(compile_doc(doc)))
-        assert exact == limit
+        doc = size_document(kind, limit)
         command = dict(save(limit), document=doc)
         plus = deepcopy(command)
         plus['document']['nodes'][-1]['responsibilities'] += 'x'

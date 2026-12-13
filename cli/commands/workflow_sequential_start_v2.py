@@ -101,9 +101,14 @@ def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2
                     or set(principals) != {item.role for item in value.roles}
                     or any(step.node not in ceilings for step in start.step_overrides)):
                 raise ValueError('sequential_assignment_role_required')
+            requested = dict(start.lower_limits.node_revisions)
+            if not requested.keys() <= ceilings.keys():
+                raise ValueError('sequential_lower_limits_exceed_settings')
+            # Omission inherits the definition ceiling, never a lower Setup cap.
             for bound in (value.definition_limits, value.limits):
-                if (any(count > min(ceilings.get(node, -1), dict(bound.node_revisions).get(node, count))
-                        for node, count in start.lower_limits.node_revisions)
+                revisions = dict(bound.node_revisions)
+                if (any(requested.get(node, ceiling) > min(ceiling, revisions.get(node, ceiling))
+                        for node, ceiling in ceilings.items())
                         or any(getattr(start.lower_limits, key) > getattr(bound, key)
                                for key in ('max_visits', 'max_events', 'max_recoveries'))):
                     raise ValueError('sequential_lower_limits_exceed_settings')

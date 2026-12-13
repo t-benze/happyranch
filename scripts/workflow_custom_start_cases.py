@@ -8,7 +8,7 @@ from typing import Any
 
 from runtime.workflows.sequential_author_document import translate
 from runtime.workflows.sequential_history import _bytes
-from scripts.workflow_author_document_cases import PATH, admission, graph, request, settings
+from scripts.workflow_author_document_cases import PATH, admission, graph, request, settings, size_document
 from scripts.workflow_authoring_cases import A, B, C, check_history, refused, retire, save
 
 
@@ -94,6 +94,10 @@ async def run_case(ns: dict, case: str) -> None:
                 await exercise(ns, f, case, cause, options)
             print('PASS', case, cause, flush=True)
         return
+    if case == 'p4_index':
+        for version, boundary in ((2, False), (1, False), (2, True)):
+            async with ns['dr_fixture']() as f:
+                await large_discovery(ns, f, version, boundary)
     async with ns['dr_fixture']() as f:
         if case == 'p4_index':
             await discovery(ns, f)
@@ -181,6 +185,14 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
     # Explicit assignment for every member, including repeated selectors.
     decision = await ns['dr_compose'](f, batch, overrides=dict(role_overrides=roles, lower_limits=limits))
     if case == 'p4_history':
+        # An omitted node inherits two returns, even if Setup lowered it.
+        scalars = {key: value for key, value in limits.items() if key != 'node_revisions'}
+        for incomplete in (dict(scalars, node_revisions={A: 1}), scalars):
+            await ns['dr_compose'](f, batch, overrides=dict(lower_limits=incomplete),
+                                   error='sequential_lower_limits_exceed_settings')
+            wrong = deepcopy(decision)
+            wrong['workflows'][0]['lower_limits'] = incomplete
+            await ns['dr_post'](f, wrong, status=409, code='sequential_admission_pin_conflict')
         # The definition permits two returns, but Setup allows only one.
         higher = dict(limits, node_revisions={A: 2, B: 0})
         await ns['dr_compose'](f, batch, overrides=dict(lower_limits=higher),
@@ -454,6 +466,40 @@ async def damaged(ns: dict, f: Any, decision: dict, head: dict) -> None:
     replace(original)
     assert (await request(f, 'views/v2/runs/'+run['id']))['nodes'][0]['title'] == 'Step 0'
     await ns['dr_post'](f, cancel)
+
+
+async def large_discovery(ns: dict, f: Any, version: int, boundary: bool) -> None:
+    if boundary:
+        doc = size_document('compiled', 131072)
+    else:
+        doc = graph(16, 7)
+        for node in doc['nodes']:
+            node['responsibilities'] = 'x' * 4096
+            if version == 2:
+                for path in node['paths']:
+                    path['label'] = path['label'].ljust(32, 'p')
+    head = await request(f, PATH+'save', dict(save(), document=doc))
+    identity = head['identity']
+    await admission(ns, f, await settings(f, identity), 'allow-large')
+    sid = f.source.current_session_id
+    if version == 2:
+        doc['name'] = 'Edited'
+        head = await request(f, PATH+'save', dict(save(2, head), document=doc))
+    selector = f'{identity}@{version}'
+    page = (await ns['dr_read'](f, params={'session_id': sid, 'index': '1'})).json()
+    entries = {item['selector']: item for item in page['entries']}
+    assert set(entries) == {'release/happyranch/coding@3', ns['DR_IDENTITY']+'@1', selector}
+    assert page['next_after'] is None and entries[selector]['name'] == doc['name']
+    assert entries[selector]['pin']['definition_digest'] == head['definition_digest']
+    for param in ('definition', 'definitions'):
+        response = await ns['dr_read'](f, params={'session_id': sid, param: selector})
+        item, = response.json()['definitions']
+        assert item['pin'] == entries[selector]['pin'] and item['admission'] == 'Allowed'
+        assert len(item['roles']) == 16
+        assert [role['responsibilities'][0] for role in item['roles']] == [
+            node['responsibilities'] for node in doc['nodes']]
+    if version == 2:
+        await ns['dr_read'](f, selector=identity+'@1', status=409)
 
 
 async def discovery(ns: dict, f: Any) -> None:

@@ -153,7 +153,7 @@ replays keep their pins. Draft → Review remains available subject to its
 own settings and cannot be retired. A custom workflow named Coding has
 no Coding transport, repository capability or release identity.
 
-Setup stores only caps/admission. The initiator supplies each fresh run's role selections separately.
+Workflow setup under Settings → Organization stores only caps and admission. The initiator supplies each fresh run's role selections separately.
 
 @2 admission supported for eligible own-source manager sessions. Discovery and
 composition only read; genuine completion admits all members and their receipt
@@ -164,10 +164,10 @@ QA and genuine live Final duties remain agent-owned. @1 bytes remain frozen.
 
 ## R2 unit (a): saved defaults and new-run admission
 
-Workflows → Setup provides Allow/Disable for the latest Coding (v3) and Draft → Review
-(v1) versions (`?workflow=draft-review`; absent = Coding), with no role pickers or
-Save prerequisite. First admission uses definition ceilings; later admission
-preserves org caps. Optional role-free API Save sets caps and preserves admission.
+In Settings → Organization, the Founder can Allow or Disable Coding v3 and
+Draft → Review v1 without picking roles or saving first. The former org routes
+`/workflows/setup` and `/settings/coding` redirect there. First admission uses
+definition ceilings. Later admission preserves org caps. Optional role-free API Save sets caps and preserves admission.
 Disable affects only new starts. Pending/uncertain operations retain original
 action/key/body; original lookup, explicit conflict adoption and committed-generation
 floors preserve custody across navigation and locale changes. Run detail retains
@@ -2244,7 +2244,7 @@ operator/rollback acceptance. No automatic held-manager reallocation exists.
 
 THR-336 cleanup B retires its GET/options/PUT HTTP transport and TypeScript
 client. The following records the historical storage contract; it exposes no
-current settings API. Current Workflows → Setup uses sequential settings.
+current settings API. Workflow setup in Settings → Organization uses sequential settings.
 
 Founder-only GET/PUT `/api/v1/orgs/{slug}/settings/coding` owns one canonical
 DB coding section, two-generation CAS, original-key replay and a genuine human
@@ -2287,7 +2287,7 @@ collectors/publication remain removed per THR-308 seq403. Source/static evidence
 does not establish runtime behavior or clear historical uncertainty.
 
 Since U8b (TASK-15605) that page no longer edited; THR-336 removed it (the URL redirects to
-Workflows → Setup). Cleanup B also retires the old settings transport and
+Settings → Organization). Cleanup B also retires the old settings transport and
 original-key lookup; historical rows stay dormant. Historically, the
 Founder page was `/orgs/:slug/settings/coding` (TASK12632): org-keyed view,
 four org-wide cross-team selectors, one explicit frozen key/body per Save, 409
@@ -2502,7 +2502,7 @@ grant/restart/deploy/live experiment, self-merge or cleanup is authorized here.
 
 THR-336 cleanup B removes the old host coordinator and maintenance-preflight
 command. It no longer supplies stop/build/backup/restart or saved-import
-operations. Current Workflows → Setup and the separately retained sequential
+operations. Workflow setup in Settings → Organization and the separately retained sequential
 offline helpers keep their documented boundaries. Source delivery grants no
 live action; preserve original private receipts and unresolved ownership.
 

@@ -240,7 +240,8 @@ export type GenericDefinitionPin = Omit<DefinitionPin, 'compiler' | 'validator' 
   compiler: 'workflow-sequential-compiler@2'; validator: 'workflow-sequential-validator@2';
   interpreter: 'workflow-sequential-interpreter@2'; capabilities: 'workflow-sequential-capabilities@2';
 };
-export type GenericHoldCause = 'task_failed_without_result' | 'task_timed_out_without_result'
+export type GenericHoldCause = 'missing_callback' | 'task_blocked_after_clean_exit' | 'task_failed_after_clean_exit'
+  | 'task_failed_without_result' | 'task_timed_out_without_result'
   | 'task_failed_after_result' | 'task_timed_out_after_result' | 'result_bad_shape' | 'result_too_large'
   | 'unknown_outcome' | 'assignee_unavailable' | 'launch_refused' | 'history_allowance_exhausted' | 'revision_limit_exhausted' | 'declared_edge'
   | 'undeclared_outcome' | 'limit_exhausted' | 'settlement_unverified' | 'output_evidence_mismatch'

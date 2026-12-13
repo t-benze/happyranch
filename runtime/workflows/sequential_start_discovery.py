@@ -5,8 +5,9 @@ import asyncio
 import json
 import sqlite3
 import time
+from collections.abc import Iterator
 from contextlib import ExitStack
-from typing import Annotated, Any, Callable, Literal
+from typing import Annotated, Any, Callable, Literal, NamedTuple
 
 from pydantic import WithJsonSchema, field_serializer
 
@@ -19,6 +20,7 @@ from runtime.workflows.sequential_contracts import (
     RequiredInput, SettingsPin, Token,
 )
 from runtime.workflows.sequential_coding_evidence import _current_authority
+from runtime.workflows.sequential_definition import GenericCompiledDefinition
 from runtime.workflows.sequential_engine import _engine_rows, _identity
 from runtime.workflows.sequential_history import (
     GenericStorageSettings, _ReadBudget, _bytes, _decode, _sql_budget, _generic_limits_value, _GENERIC_LIMITS_SCHEMA,
@@ -149,8 +151,15 @@ def read_start_source_v2(conn: sqlite3.Connection, org: Any, *, task_id: str,
     return source
 
 
-def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
-                 budget: _ReadBudget, selectors: tuple[str, ...], after: str | None) -> tuple:
+class _Selection(NamedTuple):
+    metadata: dict | None
+    presets: list[tuple[GenericCompiledDefinition, StartDefinitionViewV2]]
+    custom: list[tuple[str, str, dict]]
+    cursor: str | None
+
+
+def _selection(conn: sqlite3.Connection, org: Any, catalog: tuple,
+               budget: _ReadBudget, selectors: tuple[str, ...], after: str | None) -> _Selection:
     from runtime.workflows.sequential_author_views import _heads
     from runtime.workflows.sequential_authoring import _owner
     from runtime.workflows.sequential_setup_history import current_settings
@@ -159,7 +168,7 @@ def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
 
     present = conn.execute("SELECT 1 FROM sqlite_schema WHERE lower(name) GLOB 'workflow_seq_*' LIMIT 1").fetchone()
     metadata = _selected_layout(conn, budget) if present else None
-    values, selected, cursor = [], [], None
+    presets, custom, cursor = [], [], None
     authoring = metadata and 'workflow_seq_author_versions' in metadata
     if after and not _owner(org.slug, after):
         raise ProjectionRefusal('sequential_start_context_invalid', 422)
@@ -172,7 +181,6 @@ def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
     for compiled in catalog:
         if not active(compiled.pin.identity):
             continue
-        selected.append(compiled)
         budget.step()
         cause, saved, registered = 'sequential_storage_unavailable', None, False
         if metadata is not None:
@@ -193,7 +201,7 @@ def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
                         saved = GenericSettingsView(id=setting['id'], generation=setting['generation'],
                             snapshot_digest=setting['snapshot_digest'], snapshot=snapshot)
                         cause = 'sequential_settings_disabled' if snapshot.admission == 'Disabled' else None
-        values.append(StartDefinitionViewV2(selector=f'{compiled.pin.identity}@{compiled.pin.version}',
+        presets.append((compiled, StartDefinitionViewV2(selector=f'{compiled.pin.identity}@{compiled.pin.version}',
             pin=compiled.pin, description=compiled.definition.description,
             roles=tuple(StartRoleViewV2(role=role, requirement=requirement,
                 responsibilities=tuple(text for node in compiled.definition.nodes if node.role == role
@@ -203,7 +211,7 @@ def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
             registered=registered, settings=None if saved is None else StartSettingsViewV2(
                 id=saved.id, generation=saved.generation, snapshot_digest=saved.snapshot_digest),
             admission='Disabled' if saved is None else saved.snapshot.admission,
-            limits=None if saved is None else saved.snapshot.limits, unavailable_cause=cause))
+            limits=None if saved is None else saved.snapshot.limits, unavailable_cause=cause)))
 
     def add_custom(identity: str, expected: str) -> None:
         if not authoring or not _owner(org.slug, identity):
@@ -213,36 +221,18 @@ def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
         rows = current_settings(conn, org.slug, identity, budget)
         if not rows:
             raise ProjectionRefusal('sequential_definition_unavailable')
-        row = rows[0]
-        compiled, setting, snapshot = _pins(conn, metadata, org_slug=org.slug,
-            definition_id=row['definition_id'], settings_id=row['id'], budget=budget)
-        pin = compiled.pin
-        key = f'{pin.identity}@{pin.version}'
-        if (identity != pin.identity or not isinstance(snapshot, GenericStorageSettings)
-                or key != expected):
-            raise ProjectionRefusal('sequential_definition_unavailable')
-        definition = compiled.definition
-        requirements = dict(definition.roles)
-        selected.append(compiled)
-        values.append(CustomDefinitionView(selector=key, pin=pin, description=definition.description,
-            roles=tuple(CustomRoleView(role=node.role, node_id=node.id, revisions=node.limits.revisions,
-                title=json.loads(node.responsibilities[1])['name'], requirement=requirements[node.role],
-                responsibilities=node.responsibilities) for node in definition.nodes),
-            required_inputs=definition.required_inputs, definition_limits=definition.limits, registered=True,
-            settings=StartSettingsViewV2(id=setting['id'], generation=setting['generation'],
-                snapshot_digest=setting['snapshot_digest']), admission=snapshot.admission, limits=snapshot.limits,
-            unavailable_cause='sequential_settings_disabled' if snapshot.admission == 'Disabled' else None))
+        custom.append((identity, expected, rows[0]))
 
     if selectors:
         for key in selectors:
             if key.startswith('org/'):
                 add_custom(key.partition('@')[0], key)
-        if {item.selector for item in values} != set(selectors):
+        if {item.selector for _, item in presets} | {key for _, key, _ in custom} != set(selectors):
             raise ProjectionRefusal('sequential_definition_unavailable')
     elif authoring:
         position = after or ''
         while True:
-            page = _heads(conn, org.slug, budget, position)
+            page = _heads(conn, org.slug, budget, position, columns=('identity', 'version'))
             width = 1 if after is not None else 2
             for row in page[:width]:
                 position = row['identity']
@@ -252,7 +242,34 @@ def _definitions(conn: sqlite3.Connection, org: Any, catalog: tuple,
             if after is not None:
                 cursor = position
                 break
-    return tuple(selected), StartContextV2(definitions=tuple(values)), cursor
+    return _Selection(metadata, presets, custom, cursor)
+
+
+def _definitions(conn: sqlite3.Connection, org: Any, budget: _ReadBudget,
+                 selection: _Selection) -> Iterator[tuple[GenericCompiledDefinition, StartDefinitionViewV2]]:
+    # Compare the selected rows before materializing custom graphs. Authenticate
+    # the full publication, predecessor and current settings in the fenced view.
+    from runtime.workflows.sequential_run_validation import _pins
+
+    yield from selection.presets
+    for identity, expected, row in selection.custom:
+        compiled, setting, snapshot = _pins(conn, selection.metadata, org_slug=org.slug,
+            definition_id=row['definition_id'], settings_id=row['id'], budget=budget)
+        pin = compiled.pin
+        key = f'{pin.identity}@{pin.version}'
+        if (identity != pin.identity or not isinstance(snapshot, GenericStorageSettings)
+                or key != expected):
+            raise ProjectionRefusal('sequential_definition_unavailable')
+        definition = compiled.definition
+        requirements = dict(definition.roles)
+        yield compiled, CustomDefinitionView(selector=key, pin=pin, description=definition.description,
+            roles=tuple(CustomRoleView(role=node.role, node_id=node.id, revisions=node.limits.revisions,
+                title=json.loads(node.responsibilities[1])['name'], requirement=requirements[node.role],
+                responsibilities=node.responsibilities) for node in definition.nodes),
+            required_inputs=definition.required_inputs, definition_limits=definition.limits, registered=True,
+            settings=StartSettingsViewV2(id=setting['id'], generation=setting['generation'],
+                snapshot_digest=setting['snapshot_digest']), admission=snapshot.admission, limits=snapshot.limits,
+            unavailable_cause='sequential_settings_disabled' if snapshot.admission == 'Disabled' else None)
 
 
 def context_bytes(value: StartContextV2 | SelectorIndex) -> bytes:
@@ -271,8 +288,8 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
     budget = _ReadBudget()
     revalidate()
     with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-        source = read_start_source_v2(conn, org, task_id=task_id, principal=principal,
-                                     session_id=session_id, budget=budget)
+        read_start_source_v2(conn, org, task_id=task_id, principal=principal,
+                             session_id=session_id, budget=budget)
     authority = org.workflow_authority
     capture = authority.capture_admission()
     budget.check()
@@ -289,19 +306,7 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
     else:
         packages = release.generic_start_catalog()
     with org.db.coherent_read_view() as conn, _sql_budget(conn, budget):
-        catalog, initial, cursor = _definitions(conn, org, packages, budget, selectors, after)
-    checked = []
-    for compiled, value in zip(catalog, initial.definitions, strict=True):
-        if after is not None:
-            break
-        budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
-        candidates = eligible_role_agents(compiled, capture=capture, org_slug=org.slug, team=source['team'], budget=budget)
-        roles = tuple(role.model_copy(update={'eligible_agent_ids': candidates[role.role]}) for role in value.roles)
-        budget.reserve(96 * len(_bytes([role.model_dump(mode='json') for role in roles])) + 4096)
-        value = value.model_copy(update={'roles': roles})
-        if value.unavailable_cause is None and any(not ids for ids in candidates.values()):
-            value = value.model_copy(update={'unavailable_cause': 'sequential_assignments_unavailable'})
-        checked.append(value)
+        initial = _selection(conn, org, packages, budget, selectors, after)
     async with asyncio.timeout(max(0, budget.deadline - time.monotonic())), \
             authority._async_writer_lock, org.teams_lock, org.db_lock:
         with ExitStack() as fences:
@@ -325,8 +330,25 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
                     if not any(a['name'] == principal and a['role'] == 'manager' and a['status'] == 'active'
                             and a['executor'] and a['team'] == source['team'] for a in snapshot['agents']):
                         raise ProjectionRefusal('sequential_authority_denied', 403)
-                    if _definitions(conn, org, packages, budget, selectors, after) != (catalog, initial, cursor):
+                    selection = _selection(conn, org, packages, budget, selectors, after)
+                    if selection != initial:
                         raise ProjectionRefusal('sequential_settings_conflict')
+                    checked = []
+                    for compiled, value in _definitions(conn, org, budget, selection):
+                        if after is not None:
+                            checked.append(value)
+                            continue
+                        budget.reserve(48 * len(capture.ready.snapshot_bytes) + 512)
+                        candidates = eligible_role_agents(compiled, capture=capture, org_slug=org.slug,
+                                                          team=source['team'], budget=budget)
+                        roles = tuple(role.model_copy(update={'eligible_agent_ids': candidates[role.role]}) for role in value.roles)
+                        # Shallow role copies share the verified responsibilities. Charge
+                        # the new candidate lists here and the full serialized context below.
+                        budget.reserve(96 * len(_bytes(candidates)) + 4096 * len(roles))
+                        value = value.model_copy(update={'roles': roles})
+                        if value.unavailable_cause is None and any(not ids for ids in candidates.values()):
+                            value = value.model_copy(update={'unavailable_cause': 'sequential_assignments_unavailable'})
+                        checked.append(value)
                     delivered = ()
                     if selected_owner(conn, task_id, org.slug)[0] == 'seq_source_wait_set':
                         from runtime.workflows.sequential_initiator import _audience, _page
@@ -335,7 +357,7 @@ async def read_start_context_v2(org: Any, *, task_id: str, principal: str, sessi
                         delivered = tuple(item['notification_id'] for item in page['notifications'])
                     if after is not None:
                         value = SelectorIndex(entries=tuple(SelectorEntry(selector=item.selector, name=item.description,
-                            pin=item.pin) for item in initial.definitions), next_after=cursor)
+                            pin=item.pin) for item in checked), next_after=selection.cursor)
                     else:
                         value = StartContextV2(definitions=tuple(checked), delivered_notifications=delivered)
                     budget.reserve(96 * len(context_bytes(value)) + 4096)
