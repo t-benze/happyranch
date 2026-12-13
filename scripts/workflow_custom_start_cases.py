@@ -16,6 +16,7 @@ async def retirement(ns: dict, f: Any) -> None:
     selected = await request(f, PATH+'workflows')
     presets = {r['identity']: r for r in selected['workflows']}
     coding = presets['release/happyranch/coding']
+    assert coding['actions'] == ['view', 'retire'] and presets[ns['DR_IDENTITY']]['actions'] == ['view']
     before = ns['dr_inventory'](f)
     await request(f, PATH+'retire', retire(presets[ns['DR_IDENTITY']]), 409)
     await request(f, PATH+'retire', dict(retire(coding), definition_digest='0'*64), 409)
@@ -169,17 +170,32 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
             error = ('role_required' if len(invalid)<3 else
                      'role_ineligible' if invalid[0]['principal']=='s3_other' else 'independence')
             await ns['dr_compose'](f, (identity,), overrides=dict(role_overrides=invalid), error=error)
+        await ns['dr_compose'](f, (identity,), overrides=dict(role_overrides=[*roles, roles[0]]),
+                               error='sequential_assignment_role_key')
         batch = (identity, ns['DR_IDENTITY'])*4
     else:
         batch = (identity, identity) if case == 'p4_source' else (identity,)
     # Explicit assignment for every member, including repeated selectors.
     decision = await ns['dr_compose'](f, batch, overrides=dict(role_overrides=roles, lower_limits=limits))
+    if case == 'p4_history':
+        # The definition permits two returns, but Setup allows only one.
+        higher = dict(limits, node_revisions={A: 2, B: 0})
+        await ns['dr_compose'](f, batch, overrides=dict(lower_limits=higher),
+                               error='sequential_lower_limits_exceed_settings')
+        wrong = deepcopy(decision)
+        wrong['workflows'][0]['lower_limits'] = higher
+        await ns['dr_post'](f, wrong, status=409)
     if case == 'p4_batch':
         await ns['dr_compose'](f, (identity,), overrides=dict(lower_limits=dict(limits, node_revisions={A: 3})),
                                error='sequential_lower_limits_exceed_settings')
         wrong = deepcopy(decision)
         wrong['workflows'][6]['role_overrides'][2]['principal'] = 's3_author'
         await ns['dr_post'](f, wrong, status=409)
+        wrong = deepcopy(decision)
+        wrong['workflows'][6]['role_overrides'] = [*roles, roles[0]]
+        await ns['dr_post'](f, wrong, status=422, code='workflow_invalid_decision')
+        wrong['workflows'][6]['role_overrides'] = [dict(roles[0], principal='s3_other'), *roles[1:]]
+        await ns['dr_post'](f, wrong, status=409, code='sequential_assignment_team_scope')
         for fields in (dict(role_overrides=roles[:-1]), dict(role_overrides=[*roles, dict(role='extra', principal='s3_review')]),
                        dict(settings=dict(decision['workflows'][6]['settings'], generation=88)),
                        dict(lower_limits=dict(limits, node_revisions={A: 3}))):
@@ -229,6 +245,9 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         await ns['dr_post'](f, conflicting, body=dict(body, decision=conflicting), status=409)
         with ns['s5reopen'](f) as db:
             assert {row['id'] for row in runs} <= set(check_history(db).run_ids)
+        for member in runs:
+            detail = await request(f, 'views/v2/runs/'+member['id'])
+            assert detail['workflow_name'] == 'Coding' and detail['run']['definition']['identity'] == identity
         await f.sid('custom-source')
         await ns['dr_post'](f, dict(action='done', summary='Early'), status=409)
         f.ids = ns['dr_ids_for_stopped'](f, run)
@@ -327,11 +346,17 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
                                                       limit=2 if variant in ('third', 'visits') else 0)]
             assert detail['cancel_only_destination'] == (None if variant == 'visits' else A)
             context = json.loads(f.db._workflow_continuation.prompt_context(f.source).split('\n')[-1])
-            assert set(context['runs'][0]['controls']) == {'cancel'}
+            controls = context['runs'][0]['controls']
+            assert {key for key, value in controls.items() if 'command' in value} == {'cancel'}
+            assert controls['cancel']['command']['action'] == 'cancel'
             notice = context['page']['notifications'][0]
             if variant == 'visits':
+                assert set(controls) == {'retry', 'rebrief', 'reassign', 'cancel'}
+                for action in ('retry', 'rebrief', 'reassign'):
+                    assert controls[action] == {'refusal': 'exhausted'}, controls[action]
                 assert 'guidance' not in notice
             else:
+                assert set(context['runs'][0]['controls']) == {'cancel'}
                 assert 'only cancel' in notice['guidance'] and A in notice['guidance']
                 for action in ('retry', 'rebrief', 'reassign'):
                     command = ns['s4command'](f, action)

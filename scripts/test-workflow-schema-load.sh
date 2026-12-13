@@ -13976,7 +13976,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 prior_state=generic_result_state(f.conn,s4row(f,'workflow_seq_runs',run_id),
                     s4row(f,'workflow_seq_visits',visit['id']),f.compiled,_ReadBudget())
             s4baccept(f,visit['id'])
-            if excess:
+            if excess and not no_result:
                 from scripts.workflow_custom_start_cases import unrestricted_findings
                 unrestricted_findings(f, prior, s4row(f,'workflow_seq_visits',visit['id']), summary, content)
             if identity_negatives:
