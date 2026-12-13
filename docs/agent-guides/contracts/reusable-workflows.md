@@ -2002,6 +2002,13 @@ the saved document at its recorded revision and checks original settings
 and receipt. Independent signed-rowid audit pages cover definitions and
 the three companions. Exhausted checks report incomplete without repair.
 
+Complete observations verify every authored version. For versions without
+runs they retain the verified pin for settings checks and discard the graph
+after checking its links. Run graphs and raw rows remain charged. Deferred
+author and settings pages also settle temporary graph work per record.
+The 16-row page size, cumulative SQL cap and original deadline still apply.
+Save continues to use selected validation on eligible storage.
+
 
 ## S2a schema2 reference (inert)
 

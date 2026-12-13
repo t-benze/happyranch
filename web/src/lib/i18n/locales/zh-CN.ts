@@ -312,6 +312,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "seqwf.setup.adoptHelp": "你的草稿保留在表单中；下一次保存将基于当前代次。",
   "seqwf.setup.conflictWaiting": "未保存。已保存的配置已超过代次 {generation}，但尚未读取到更新的配置。你的草稿保留在下方；在读取到更新的配置之前，保存保持锁定。",
   "seqwf.setup.adoptWaitingHelp": "请刷新以读取更新的配置；只能基于比代次 {generation} 更新的配置继续。",
+  "seqwf.setup.notSent": "未发送请求。无法验证浏览器存储中的操作锁。请检查网站存储权限，以及其他标签页中是否有未完成的操作。",
   "seqwf.setup.refused": "未执行（HTTP {status}）。配置未改变；请查看下方代码后重试。",
   "seqwf.setup.defaults": "默认智能体",
   "seqwf.setup.defaultsHint": "{count} 个互不相同的智能体",

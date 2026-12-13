@@ -32,6 +32,7 @@ type Limits = SequentialLimits | GenericSequentialLimits;
 
 type Outcome =
   | { kind: 'none' }
+  | { kind: 'notSent' }
   | { kind: 'saved'; receipt: Receipt }
   | { kind: 'confirmed'; receipt: Receipt }
   /** `rejected` is the expected_generation the server refused; adoption needs a read past it. */
@@ -172,7 +173,9 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
       // The provider refused a second send synchronously: nothing was sent.
       if (error instanceof Error && error.message === 'sequential_settings_send_in_progress') return;
       const code = errCode(error) ?? '';
-      if (CONFLICT.has(code)) {
+      if (error instanceof Error && error.message === 'sequential_settings_not_sent') {
+        update(m => ({ ...m, outcome: { kind: 'notSent' } }));
+      } else if (CONFLICT.has(code)) {
         update(m => ({ ...m, outcome: { kind: 'conflict', code, rejected } }));
         void settings.refetch();
       } else if (error instanceof ApiError && actionsReleased(code)) {
@@ -281,6 +284,10 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
         <span className="text-text-muted text-xs">{adoptable ? t(admissionAction ? 'seqwf.setup.admissionAdoptHelp' : 'seqwf.setup.adoptHelp', { action: admissionAction ?? '' }) : t('seqwf.setup.adoptWaitingHelp', { generation: adoptFloor - 1 })}</span>
       </div>
     </section>}
+
+    {memory.outcome.kind === 'notSent' && <div role="alert" className="border-danger bg-danger-soft rounded-lg border px-4 py-3 text-sm">
+      {t('seqwf.setup.notSent')}
+    </div>}
 
     {!fence && memory.outcome.kind === 'refused' && <div role="alert" className="border-danger bg-danger-soft rounded-lg border px-4 py-3 text-sm">
       <p className="text-text-primary font-medium">{t('seqwf.setup.refused', { status: memory.outcome.status })}</p>

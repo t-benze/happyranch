@@ -197,7 +197,8 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
             if (mode === 'lost') { res.destroy(); return; }
             json(res, 200, mode === 'malformed' ? { ...receipt, receipt: { ...receipt.receipt, generation: -1 } } : receipt);
           };
-          if (mode === 'hold') held.push(finish); else finish();
+          if (mode === 'hold-stale') held.push(() => fail(res, 409, 'sequential_settings_generation_stale'));
+          else if (mode === 'hold') held.push(finish); else finish();
         });
         return true;
       }
@@ -383,12 +384,82 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('lock notice', await waitTrue(page, text(tr(locale,'seqwf.setup.otherLocked',{action:label('allow',locale),workflow:label('workflowCoding',locale)})), 'lock'), true);
       check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
       await shot(page, `draft-review-locked-by-coding-${locale}-${width}`, { locale, viewport, state: 'locked by Coding' });
+      // Closing the tab leaves durable ownership behind. Resolve the lost
+      // response before the next fixture replaces the original receipt.
+      await chooseWorkflow(page, 'workflowCoding', locale);
+      await fire(page, 'check', locale);
+      check('original confirmed before fixture reset', await waitTrue(page,
+        text(tr(locale,'seqwf.setup.admissionConfirmed',{generation:2})), 'Coding receipt'), true);
       await closePage(page); endCase();
       beginCase(`D07-not-installed-${locale}-${width}`, 'Draft not installed');
       page = await open({ definitions: 'no-draft' }, { locale, width, workflow: draftWf });
       check('not installed', await waitTrue(page, text(tr(locale,'seqwf.setup.notInstalled',{workflow:label('workflowDraftReview',locale)})), 'not installed'), true);
       check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
       await shot(page, `draft-review-not-installed-${locale}-${width}`, { locale, viewport, state: 'not installed' });
+      await closePage(page); endCase();
+    }
+    if (want('D08')) {
+      beginCase('D08', 'an observer releases a pending Coding claim only after its owner receives a definite refusal');
+      const sender = await open(), observer = await open();
+      const journal = quote('workflow-drafts:1:founder:' + org);
+      f.setMutation('hold-stale');
+      const from = ledger.length;
+      const [put] = await mutation(sender, 'allow');
+      check('one pending PUT', f.heldCount(), 1);
+      check('other tab imports original', await waitTrue(observer, text(put.body.operation_key), 'original key'), true);
+      await chooseWorkflow(observer, 'workflowDraftReview');
+      check('other preset also blocked', await evaluate(observer, locked('allow')), true);
+      const claim = await evaluate(sender, `localStorage.getItem(${journal})`);
+      await evaluate(sender, `localStorage.removeItem(${journal})`);
+      await chooseWorkflow(observer, 'workflowCoding');
+      check('missing journal cannot resolve the original', await evaluate(observer, text(put.body.operation_key)), true);
+      await evaluate(sender, `localStorage.setItem(${journal}, 'broken')`);
+      await chooseWorkflow(observer, 'workflowDraftReview');
+      check('corruption keeps both presets blocked', await evaluate(observer, locked('allow')), true);
+      await evaluate(sender, `localStorage.setItem(${journal}, ${quote(claim)})`);
+      f.release();
+      check('sender keeps local conflict', await waitTrue(sender, text(label('conflict')), 'local conflict'), true);
+      check('observer can Allow Draft after refusal', await waitTrue(observer, `!(${locked('allow')})`, 'Draft unlocked', 3000), true);
+      await chooseWorkflow(observer, 'workflowCoding');
+      check('observer can Allow Coding', await evaluate(observer, `!(${locked('allow')})`), true);
+      check('no automatic replay', puts(from).length, 1);
+      f.setMutation('ok');
+      check('deliberate observer Allow dispatches once', (await mutation(observer, 'allow')).length, 1);
+      check('sender still requires adoption', await evaluate(sender, text(label('conflict'))), true);
+      await closePage(observer); await closePage(sender); endCase();
+    }
+    if (want('D09')) {
+      const journal = quote('workflow-drafts:1:founder:' + org);
+      for (const [fault, locale, action] of [['locks','en','allow'], ['quota','zh-CN','disable'], ['corrupt','en','allow']]) {
+        beginCase('D09-' + fault, 'local claim failure shows a localized no-send alert without a PUT');
+        const page = await open({ state: action === 'allow' ? 'Disabled' : 'Allowed' }, { locale });
+        const before = await evaluate(page, `localStorage.getItem(${journal})`);
+        await evaluate(page, {
+          locks: "Object.defineProperty(navigator, 'locks', {value: undefined}); true",
+          quota: `const write = Storage.prototype.setItem;
+            Storage.prototype.setItem = function(k,v) {
+              if (k === ${journal}) throw new DOMException('quota','QuotaExceededError');
+              return write.call(this,k,v);
+            }; true`,
+          corrupt: `localStorage.setItem(${journal}, 'broken')`,
+        }[fault]);
+        const from = ledger.length;
+        check('action available before click', await evaluate(page, `!(${locked(action, locale)})`), true);
+        await fire(page, action, locale);
+        const message = locale === 'en' ? 'Nothing was sent' : '未发送请求';
+        check('visible no-send alert', await waitTrue(page,
+          `[...document.querySelectorAll('[role=alert]')].some(el => el.getClientRects().length && el.innerText.includes(${quote(message)}))`,
+          'storage feedback', 2500), true);
+        check('zero PUTs', puts(from).length, 0);
+        check('journal untouched', await evaluate(page, `localStorage.getItem(${journal})`), fault === 'corrupt' ? 'broken' : before);
+        await evaluate(page, `document.querySelector('[role="alert"]')?.scrollIntoView({block:'center'})`);
+        await shot(page, 'setup-storage-' + fault + '-' + locale, { locale, state: fault });
+        if (fault === 'corrupt') await evaluate(page, before === null ? `localStorage.removeItem(${journal})` : `localStorage.setItem(${journal}, ${quote(before)})`);
+        await closePage(page); endCase();
+      }
+      beginCase('D09-restored', 'verified storage permits a new deliberate action');
+      const page = await open();
+      check('Allow dispatches once with working storage', (await mutation(page, 'allow')).length, 1);
       await closePage(page); endCase();
     }
     if (want('D06')) {

@@ -7139,8 +7139,12 @@ review evidence. These cases add no required CI checks.
 ### Workflow authoring documents and original receipts
 
 These focused isolated cases cover the compiler, HTTP, integrity and
-closed start boundary respectively. Node cases use deferred responses
-and controlled storage. Browser evidence belongs to the editor release.
+closed start boundary respectively. Integrity includes 28 successive 16-node,
+seven-path Saves with package definitions, complete reads and paged audits.
+Node cases use deferred responses and controlled storage. Use the existing
+workflow-setup browser runner with the `--setup-admission=first_save`
+export, ordinary local build and `--workflow-case D08,D09` for the two-tab
+refusal and localized no-send alerts. Editor evidence remains separate.
 
 ```sh
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_abi

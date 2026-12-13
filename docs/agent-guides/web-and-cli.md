@@ -7127,6 +7127,13 @@ The browser coordinates Save and Setup through short exclusive Web Locks
 and a verified localStorage record scoped by origin, org and Founder.
 Keep the same new-draft ID on reopen. Local storage is visible to same-origin
 code. Never persist credentials or raw errors. If storage cannot be verified,
-do not send. Quarantine unreadable local ownership and use only verified
+do not send. Setup shows a localized alert when it cannot claim the action.
+Quarantine unreadable local ownership and use only verified
 server state until resolved. The server checks the request digest, original
 operation and current version. Setup compares generation and exact pin.
+
+An observing tab can release an imported Setup lock when the verified
+journal records settlement of the same owner, operation key and command
+digest. A matching original receipt or a definite precommit refusal records
+that settlement with the release. Missing or corrupt evidence leaves the
+lock in place. The sender still has to resolve its own conflict explicitly.

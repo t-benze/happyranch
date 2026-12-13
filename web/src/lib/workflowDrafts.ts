@@ -28,6 +28,7 @@ interface SaveClaim extends Claim {
 interface SetupClaim extends Claim { action: 'setup'; command: SetupCommand }
 interface Entry { draft?: Draft; pending?: SaveClaim | SetupClaim }
 interface Journal {
+  settledSetup?: Claim;
   format: 1; org: string; principal: 'founder'; aliases: Record<string, string>; entries: Record<string, Entry>;
 }
 
@@ -60,6 +61,10 @@ function custom(org: string, identity: string): boolean {
 }
 function validate(journal: Journal, org: string) {
   check(journal.format === 1 && journal.org === org && journal.principal === 'founder');
+  if (journal.settledSetup !== undefined) {
+    const { owner, key, digest } = journal.settledSetup;
+    check(revisionPattern.test(owner) && typeof key === 'string' && key && digestPattern.test(digest));
+  }
   for (const [alias, identity] of Object.entries(journal.aliases)) {
     check(revisionPattern.test(alias) && custom(org, identity) && journal.entries[identity] && !journal.entries[alias]);
   }
@@ -202,6 +207,11 @@ export class WorkflowDrafts {
       const entry = j.entries[key];
       if (entry?.pending?.owner !== claim.owner || entry.pending.key !== claim.key
         || entry.pending.digest !== claim.digest) return;
+      // Absence alone could mean storage loss. Publish positive evidence
+      // atomically with the matching release, never on a late reply.
+      if (entry.pending.action === 'setup') {
+        j.settledSetup = { owner: claim.owner, key: claim.key, digest: claim.digest };
+      }
       delete entry.pending;
       if (!entry.draft) delete j.entries[key];
     });

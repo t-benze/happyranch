@@ -41,8 +41,12 @@ def abi() -> None:
     a['paths'][0]['to']['key'] = C[2:]
     c['paths'][0]['to'] = dict(kind='node', key=B[2:])
     b['paths'][0]['to'] = dict(kind='complete')
-    first = compile_doc(doc)
-    assert first == compile_doc(doc)
+    source = _bytes(doc)
+    one = compiler.translate(source, IDENTITY, 1)
+    two = compiler.translate(source, IDENTITY, 1)
+    assert one.raw == two.raw, 'C4a compiled bytes'
+    assert one.pin.definition_digest == two.pin.definition_digest == sha256(one.raw).hexdigest(), 'C4a pin digest'
+    first = json.loads(one.raw)
     def direct(value: dict) -> None:
         assert value['nodes'][2]['outcomes']['p1'] == dict(action='next', node=B,
             consume_counter='node_revisions', invalidate_dependents=True), 'C4b return'
@@ -229,6 +233,9 @@ async def sizes(f: Any) -> None:
 async def run_case(ns: dict, case: str) -> None:
     if case == 'author_abi':
         return abi()
+    if case == 'author_integrity':
+        async with ns['dr_fixture'](configured=False) as f:
+            await accumulated_edits(f)
     async with ns['dr_fixture'](configured=False) as f:
         if case == 'author_api':
             await errors(f)
@@ -454,6 +461,40 @@ async def uncertainty(f: Any) -> None:
             assert opened['publisher'] == 'org_settings' and opened['state'] == 'active'
             assert last == dict(opened, state='unknown')
     print('PASS S1b S3b S5b stale attachment rollback vs lost post-commit acknowledgment')
+
+
+async def accumulated_edits(f: Any) -> None:
+    catalog = await request(f, 'definitions')
+    package = set(read_sequential_history(f.conn, expected_org_slug=ORG).definition_ids)
+    assert catalog['definitions'] and len(package) >= 3
+    document = graph(16, 7)
+    previous = None
+    ids = set()
+    for version in range(1, 29):
+        document['name'] = f'Revision {version}'
+        command = dict(save(version, previous), document=document, submitted_revision=f'{100+version:032x}')
+        previous = await request(f, PATH+'save', command)
+        assert previous['version'] == version
+        ids.add(previous['definition_id'])
+        assert await request(f, 'definitions') == catalog, version
+    assert len(ids) == 28
+    for startup in (False, True):
+        history = read_sequential_history(f.conn, expected_org_slug=ORG, startup=startup)
+        assert set(history.definition_ids) == package | ids
+    with sqlite3.connect(f.db.path) as reader:
+        reader.execute('PRAGMA query_only=ON')
+        for domain in (*AUTHOR_DOMAINS, 'settings', 'settings_operations'):
+            pos = initial_position(domain)
+            total = 0
+            while True:
+                reader.execute('BEGIN')
+                _, pos, count = check_page(reader, ORG, domain, pos)
+                reader.rollback()
+                total += count
+                if pos == initial_position(domain):
+                    break
+            assert total == f.conn.execute('SELECT count(*) FROM workflow_seq_' + domain).fetchone()[0], domain
+    print('PASS F1 28 successive 16x7 Saves, package GET, complete/startup and deferred pages')
 
 
 async def integrity(f: Any) -> None:

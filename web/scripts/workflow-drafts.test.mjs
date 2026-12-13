@@ -110,3 +110,28 @@ test('S5b unresolved Setup fences Save across reload. Storage failure before sen
   await assert.rejects(j.save(key, edited.revision, () => { sends++; }), /local_changes_lost/);
   assert.equal(sends, 0);
 });
+
+test('Setup publishes only the matching settlement and a late original cannot release a newer claim', async () => {
+  const sender = fixture(), observer = new WorkflowDrafts(org);
+  const sent = Promise.withResolvers(), put = Promise.withResolvers();
+  const pending = sender.setup(setup, () => { sent.resolve(); return put.promise; });
+  await sent.promise;
+  const { owner, key, digest } = (await observer.read()).entries[identity].pending;
+  const lookup = Promise.withResolvers(), reading = Promise.withResolvers();
+  const original = observer.setup(setup, () => { reading.resolve(); return lookup.promise; }, true);
+  await reading.promise;
+  const saved = { org_slug: org, operation_key: key, command: setup };
+  lookup.resolve(saved);
+  await original;
+  assert.deepEqual((await observer.read()).settledSetup, { owner, key, digest });
+  const next = { ...setup, operation_key: 'new' };
+  await assert.rejects(sender.setup(next, async () => { throw new Error('lost'); }), /lost/);
+  const current = (await observer.read()).entries[identity].pending;
+  assert.equal(current.key, 'new');
+  put.resolve(saved);
+  await pending;
+  const journal = await observer.read();
+  assert.deepEqual(journal.entries[identity].pending, current);
+  assert.deepEqual(journal.settledSetup, { owner, key, digest });
+  await assert.rejects(observer.setup(setup, assert.fail), /locked/);
+});

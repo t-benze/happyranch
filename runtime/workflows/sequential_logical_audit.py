@@ -290,13 +290,17 @@ def check_page(conn: sqlite3.Connection, org: str, domain: str, position: dict,
                 _row(conn, domain, row, budget)
                 if domain in AUTHOR_DOMAINS:
                     from runtime.workflows.sequential_authoring import audit_record
-                    audit_record(conn, org, domain, row, budget)
+                    # Page rows stay charged. Each linked graph is discarded
+                    # before the next row, under the same SQL cap and deadline.
+                    with budget.startup_accounting(), budget.record():
+                        audit_record(conn, org, domain, row, budget)
                 elif domain in ('consumption_receipts', 'consumed_notifications'):
                     from runtime.workflows.sequential_logical_relations import receipt_row
                     receipt_row(conn, metadata, org, domain, row, budget)
                 elif domain in ('settings', 'settings_operations'):
                     from runtime.workflows.sequential_logical_relations import settings_row
-                    settings_row(conn, metadata, org, domain, row, budget)
+                    with budget.startup_accounting(), budget.record():
+                        settings_row(conn, metadata, org, domain, row, budget)
                 elif domain in ('runs', 'source_wait_sets', 'source_memberships'):
                     from runtime.workflows.sequential_logical_relations import source_row
                     source_row(conn, metadata, org, domain, row, budget)

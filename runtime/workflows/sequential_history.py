@@ -629,19 +629,49 @@ def _definitions(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: 
     return result
 
 
+def _complete_definitions(conn: sqlite3.Connection, data: dict[str, list[dict]], budget: _ReadBudget,
+                          org_slug: str):
+    # Complete observations need every authenticated pin for settings, but
+    # only runs can use an authored graph afterwards. Never refund a live
+    # model. Selected reads and cumulative writer ledgers remain unchanged.
+    if not budget._settle_records or not data.get('workflow_seq_author_versions'):
+        return _definitions(conn, data, budget, org_slug), {}
+    budget.reserve(512 + 128 * len(data['workflow_seq_runs']))
+    used = {run['definition_id'] for run in data['workflow_seq_runs']}
+    definitions, pins = {}, {}
+    for row in data['workflow_seq_definitions']:
+        key = row['id']
+        single = {'workflow_seq_definitions': [row]}
+        if key in used or not row['identity'].startswith('org/'):
+            definitions.update(_definitions(conn, single, budget, org_slug))
+            continue
+        with budget.record():
+            pin = _definitions(conn, single, budget, org_slug)[key].pin
+            _require(isinstance(pin, GenericDefinitionPin), 'definition_pin_conflict')
+            # Keep the pin's share of the prepaid _parse model allowance.
+            # The original raw row and its containers were charged by _rows.
+            budget.keep(48 * len(_bytes(pin.model_dump(mode='json'))) + 512)
+            pins[key] = pin
+    return definitions, pins
+
+
 def _settings(data: dict[str, list[dict]], definitions: dict[str, CompiledDefinition],
-              org_slug: str, budget: _ReadBudget) -> tuple[dict[str, dict], dict[str, StorageSettings]]:
+              org_slug: str, budget: _ReadBudget, *,
+              pins: dict[str, GenericDefinitionPin] | None = None) -> tuple[dict[str, dict], dict[str, StorageSettings]]:
     rows = {row['id']: row for row in data['workflow_seq_settings']}
     snapshots = {}
     generations: dict[str, list[int]] = {}
     for key, row in rows.items():
         budget.step()
-        _require(row['org_slug'] == org_slug and row['definition_id'] in definitions, 'settings_owner_invalid')
+        definition = definitions.get(row['definition_id'])
+        pin = definition.pin if definition is not None else (pins or {}).get(row['definition_id'])
+        _require(row['org_slug'] == org_slug and pin is not None, 'settings_owner_invalid')
         snapshot = _storage_settings(_hashed(row['snapshot_bytes'], row['snapshot_digest']), budget)
-        definition = definitions[row['definition_id']]
-        _require(snapshot.definition == definition.pin and row['definition_identity'] == definition.pin.identity,
-                 'settings_pin_conflict')
-        _settings_bindings(snapshot, definition)
+        _require(snapshot.definition == pin and row['definition_identity'] == pin.identity, 'settings_pin_conflict')
+        if definition is not None:
+            _settings_bindings(snapshot, definition)
+        else:
+            _require(isinstance(snapshot, GenericStorageSettings), 'settings_pin_conflict')
         generations.setdefault(row['definition_identity'], []).append(row['generation'])
         snapshots[key] = snapshot
     for values in generations.values():
@@ -1165,11 +1195,11 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
                                 _require(value is None or (type(value) is int and value > 0), 'result_identity_invalid')
                             elif name.endswith(('_id', '_principal')) or name in ('id', 'org_slug', 'principal', 'operation_key', 'start_operation_key'):
                                 _require(value is None or (type(value) is str and bool(value) and '\x00' not in value), 'identity_invalid')
-            definitions = _definitions(conn, data, budget, expected_org_slug)
+            definitions, pins = _complete_definitions(conn, data, budget, expected_org_slug)
             if layout.authoring:
                 from runtime.workflows.sequential_authoring import check_operations
                 check_operations(conn, expected_org_slug, data, budget)
-            settings, snapshots = _settings(data, definitions, expected_org_slug, budget)
+            settings, snapshots = _settings(data, definitions, expected_org_slug, budget, pins=pins)
             runs = {row['id']: row for row in data['workflow_seq_runs']}
             visits = {row['id']: row for row in data['workflow_seq_visits']}
             events = {row['id']: row for row in data['workflow_seq_events']}
@@ -1237,9 +1267,9 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
         if reserve_cancellation:
             _reserve_generic_cancellation(data, budget)
         budget.check()
-        ready = bool(definitions and layout.ownership == 2)
+        ready = bool((definitions or pins) and layout.ownership == 2)
         result = SequentialHistory(layout, 'storage readable' if ready else 'new-engine unavailable',
-                                   tuple(sorted(definitions)), tuple(sorted(runs)), retained)
+                                   tuple(sorted((*definitions, *pins))), tuple(sorted(runs)), retained)
         if task_id is not None:
             from runtime.workflows.sequential_mixed_history import (
                 MixedSequentialHistory, close_mixed_history_uncommitted,
