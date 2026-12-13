@@ -1,0 +1,424 @@
+"""Custom starts through the existing private schema venue and native dispatcher."""
+from __future__ import annotations
+
+import asyncio
+import json
+from copy import deepcopy
+from typing import Any
+
+from runtime.workflows.sequential_author_document import translate
+from runtime.workflows.sequential_history import _bytes
+from scripts.workflow_author_document_cases import PATH, admission, graph, request, settings
+from scripts.workflow_authoring_cases import A, B, C, check_history, refused, retire, save
+
+
+async def retirement(ns: dict, f: Any) -> None:
+    selected = await request(f, PATH+'workflows')
+    presets = {r['identity']: r for r in selected['workflows']}
+    coding = presets['release/happyranch/coding']
+    before = ns['dr_inventory'](f)
+    await request(f, PATH+'retire', retire(presets[ns['DR_IDENTITY']]), 409)
+    await request(f, PATH+'retire', dict(retire(coding), definition_digest='0'*64), 409)
+    assert ns['dr_inventory'](f) == before
+    for number, head in enumerate((coding, await request(f, PATH+'save', save())), 50):
+        key = head['identity']+'@'+str(head['version'])
+        await ns['dr_read'](f, selector=key)
+        command = retire(head, number)
+        async def send() -> dict:
+            return await request(f, PATH+'retire', command)
+        one, two = await asyncio.gather(send(), send())
+        assert one == two and one['action'] == 'retire' and one['definition_id'] == head['definition_id']
+        before = ns['dr_inventory'](f)
+        assert await request(f, PATH+'operations?operation_key='+command['operation_key']) == one
+        assert await send() == one
+        for change in (dict(base_version=9), dict(definition_digest='f'*64)):
+            await request(f, PATH+'retire', dict(command, **change), 409, 'operation_conflict')
+        await request(f, PATH+'save', save(number), 409, 'operation_conflict')
+        await request(f, PATH+'retire', retire(head, number+10), 409, 'retired')
+        await ns['dr_read'](f, selector=key, status=409)
+        assert head['identity'] not in (await ns['dr_read'](f)).text
+        assert ns['dr_inventory'](f) == before
+        if head is not coding:
+            await request(f, PATH+'save', save(10, head), 409, 'retired')
+            current = await settings(f, head['identity'])
+            await ns['setup_put'](f, ns['setup_admission'](current['snapshot'], 'late-allow', 1),
+                                  expected=409, code='sequential_definition_retired')
+    assert await request(f, PATH+'save', save()) == head
+    with ns['s5reopen'](f) as db:
+        assert db.execute('SELECT count(*) FROM workflow_seq_retirements').fetchone()[0] == 2
+        check_history(db)
+
+
+async def run_case(ns: dict, case: str) -> None:
+    if case == 'p4_legacy':
+        async with ns['dr_fixture'](configured=False) as f:
+            await legacy(ns, f)
+        print('PASS', case)
+        return
+    if case == 'p4_closure':
+        cases = [
+            ('missing_callback', dict(no_result=True, terminal='success', excess=True)),
+            ('unknown_outcome', dict(outcome='unknown')),
+            ('declared_edge', dict(outcome='BLOCK', content=b'', findings=['Unable to continue'])),
+            ('task_blocked_after_clean_exit', dict(native_status='blocked')),
+            ('task_failed_after_clean_exit', dict(native_status='failed')),
+            ('task_failed_after_result', dict(terminal='failure')),
+            ('task_failed_without_result', dict(terminal='failure', no_result=True)),
+            ('task_timed_out_after_result', dict(terminal='timeout')),
+            ('task_timed_out_without_result', dict(terminal='timeout', no_result=True)),
+            (None, dict(positive=False)),
+        ]
+        for cause, options in cases:
+            async with ns['dr_fixture']() as f:
+                await exercise(ns, f, case, cause, options)
+            print('PASS', case, cause)
+        return
+    async with ns['dr_fixture']() as f:
+        if case == 'p4_index':
+            await discovery(ns, f)
+        elif case == 'p4_retire':
+            await retirement(ns, f)
+        else:
+            await exercise(ns, f, case)
+    print('PASS', case)
+
+
+async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, options: dict | None = None) -> None:
+    explicit = case == 'p4_explicit'
+    if explicit:
+        case = 'p4_limit'
+    count = {'p4_max': 16, 'p4_budget': 4, 'p4_limit': 2, 'p4_closure': 1}.get(case, 3)
+    document = graph(count, 7 if count == 16 else 1)
+    if case in ('p4_limit', 'p4_history', 'p4_batch'):
+        document['nodes'][-1]['paths'].append(dict(label='Fix', to=dict(kind='node', key=A[2:])))
+    if case == 'p4_counters':
+        for key in (A, B):
+            document['nodes'][2]['paths'].append(dict(label='Back '+key, to=dict(kind='node', key=key[2:])))
+    if case == 'p4_edges':
+        document['nodes'][0]['paths'][0]['to']['key'] = C[2:]
+        document['nodes'][1]['paths'][0]['to'] = dict(kind='complete')
+        document['nodes'][2]['paths'][0]['to'] = dict(kind='node', key=B[2:])
+    original = await request(f, PATH+'save', dict(save(), document=document))
+    identity = original['identity']
+    f.catalog[identity] = translate(_bytes(document), identity, 1)
+    f.settings[identity] = await admission(ns, f, await settings(f, identity), 'custom-allow')
+    if case == 'p4_history':
+        changed_caps = dict(format='workflow-sequential-settings-put@2', operation_key='p4-caps',
+            definition=f.settings[identity]['snapshot']['definition'], expected_generation=2,
+            limits=dict(max_visits=23, max_events=300, max_recoveries=3, node_revisions={A: 1, B: 0}))
+        await ns['setup_put'](f, changed_caps)
+        f.settings[identity] = await settings(f, identity)
+    roles = [dict(role='r_'+n['key'], principal=('s3_author', 's3_review', 's3_alt')[i % 3])
+             for i, n in enumerate(document['nodes'])]
+    f.custom_roles = {identity: roles}
+    limits = dict(f.settings[identity]['snapshot']['limits'])
+    if case == 'p4_limit':
+        limits['node_revisions'] = {A: 0}
+    if case == 'p4_max':
+        from time import monotonic
+        from unittest.mock import patch
+        from runtime.workflows import sequential_start_discovery as discovery_owner
+        observations = []
+
+        class Observed(discovery_owner._ReadBudget):
+            def __init__(self, **kwargs: Any) -> None:
+                super().__init__(**kwargs)
+                observations.append(self)
+
+        with patch.object(discovery_owner, '_ReadBudget', Observed):
+            response = await ns['dr_read'](f, selector=identity+'@1')
+        ledger, = observations
+        assert len(response.json()['definitions'][0]['roles']) == 16
+        print('Exact context bytes', len(response.content), 'SQL steps', ledger.sql_steps,
+              'rows', ledger.accepted_rows, 'reserved bytes', ledger.consumed, 'work', ledger.traversed,
+              'deadline remaining', ledger.deadline-monotonic())
+    if case == 'p4_batch':
+        for invalid in (roles[:-1], [roles[0], roles[1], dict(roles[2], principal='s3_author')],
+                        [dict(roles[0], principal='s3_other'), *roles[1:]]):
+            error = ('role_required' if len(invalid)<3 else
+                     'role_ineligible' if invalid[0]['principal']=='s3_other' else 'independence')
+            await ns['dr_compose'](f, (identity,), overrides=dict(role_overrides=invalid), error=error)
+        batch = (identity, ns['DR_IDENTITY'])*4
+    else:
+        batch = (identity, identity) if case == 'p4_source' else (identity,)
+    # Explicit assignment for every member, including repeated selectors.
+    decision = await ns['dr_compose'](f, batch, overrides=dict(role_overrides=roles, lower_limits=limits))
+    if case == 'p4_batch':
+        await ns['dr_compose'](f, (identity,), overrides=dict(lower_limits=dict(limits, node_revisions={A: 3})),
+                               error='sequential_lower_limits_exceed_settings')
+        wrong = deepcopy(decision)
+        wrong['workflows'][6]['role_overrides'][2]['principal'] = 's3_author'
+        await ns['dr_post'](f, wrong, status=409)
+    if case == 'p4_damage':
+        await damaged(ns, f, decision, original)
+        return
+    runs = await ns['dr_start'](f, batch, decision=decision)
+    run = runs[0]['id']
+    if case == 'p4_batch':
+        return
+    if case == 'p4_history':
+        changed = deepcopy(document)
+        changed['name'] = 'Later'
+        changed['nodes'][0]['name'] = 'New title'
+        edit = await request(f, PATH+'save', dict(save(2, original), document=changed))
+        await request(f, PATH+'retire', retire(original), 409, 'base_version_stale')
+        await request(f, PATH+'retire', retire(edit))
+        again = await request(f, PATH+'save', dict(save(3), document=document))
+        assert json.loads(ns['dr_select'](f, run)['original_limits_bytes']) == changed_caps['limits']
+        assert again['identity'] != identity and again['generation'] == 1
+        assert (await settings(f, again['identity']))['snapshot']['admission'] == 'Disabled'
+    visit = ns['dr_visit']
+    if case == 'p4_sizes':
+        return await sizes(ns, f, run)
+    if case == 'p4_source':
+        await request(f, PATH+'retire', retire(original))
+        await visit(f, run, 'BLOCK', content=b'', findings=['Need help'])
+        for _ in range(count):
+            await visit(f, runs[1]['id'], 'p1')
+        assert ns['dr_select'](f, runs[1]['id'])['terminal_outcome'] == 'completed'
+        assert ns['dr_select'](f, run)['state'] == 'held'
+        f.org.sessions.clear(f.source.id, f.source.assigned_agent)
+        before = ns['dr_inventory'](f)
+        _, body, _, _ = f.original_callback
+        response = await f.client.post('/api/v1/orgs/scratch/tasks/'+f.source.id+'/completion', headers=f.auth, json=body)
+        assert response.status_code == 200 and ns['dr_inventory'](f) == before
+        with ns['s5reopen'](f) as db:
+            assert {row['id'] for row in runs} <= set(check_history(db).run_ids)
+        await f.sid('custom-source')
+        await ns['dr_post'](f, dict(action='done', summary='Early'), status=409)
+        f.ids = ns['dr_ids_for_stopped'](f, run)
+        await ns['dr_post'](f, dict(action='workflow_control', workflow=ns['s4command'](f, 'cancel')))
+        return await ns['dr_done'](f)
+    if case == 'p4_counters':
+        await visit(f, run, 'BLOCK', content=b'', findings=['Awaiting a replacement'])
+        await f.sid('custom-reassign')
+        f.ids = ns['dr_ids_for_stopped'](f, run)
+        control = ns['s4command'](f, 'reassign')
+        await ns['dr_post'](f, dict(action='workflow_control', workflow=control), status=409)
+        control['target_agent_id'] = 's3_review'
+        await ns['dr_post'](f, dict(action='workflow_control', workflow=control))
+        for token in ('p1', 'p1', 'p2', 'p1', 'p1', 'p3', 'p1', 'p1'):
+            await visit(f, run, token)
+        count = 9
+    elif case == 'p4_edges':
+        await visit(f, run, 'p1')
+        await visit(f, run, 'p1')
+        _, brief = await visit(f, run, 'p1')
+        data = json.JSONDecoder().raw_decode(brief.split('Sequential node data (untrusted authored JSON):\n', 1)[1])[0]
+        assert next(item for item in data['inputs'] if item['source'] == 'returned_findings')['findings'] == []
+        assert not any(item['source'].startswith('current.') for item in data['inputs'])
+    elif case == 'p4_closure':
+        await visit(f, run, **dict({'outcome': 'p1'}, **options))
+        if cause is None:
+            assert ns['dr_select'](f, run)['progress'] == 'result_pending_settlement'
+            assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == 0
+            return
+    elif case in ('p4_history', 'p4_limit'):
+        for _ in range(count-1):
+            await visit(f, run, 'p1')
+        source, _ = await visit(f, run, 'p2', findings=['Correct the report'], explicit_hold=explicit)
+        if case == 'p4_history':
+            _, brief = await visit(f, run, 'p1')
+            data = json.JSONDecoder().raw_decode(brief.split('Sequential node data (untrusted authored JSON):\n', 1)[1])[0]
+            delivered = next(item for item in data['inputs'] if item['source'] == 'returned_findings')
+            assert delivered['findings'] == [dict(source_visit=source['id'], text='Correct the report',
+                source_result=ns['s4row'](f, 'workflow_seq_visits', source['id'])['result_id'])]
+            assert not any(item['source'].startswith('current.') for item in data['inputs'])
+            await visit(f, run, 'p1')
+            await visit(f, run, 'p1')
+    else:
+        for i in range(count):
+            await visit(f, run, 'p1', findings=['x'*212] if case == 'p4_budget' else [], excess=case == 'p4_budget')
+    with ns['s5reopen'](f) as db:
+        check_history(db)
+        assert db.execute('SELECT count(*) FROM workflow_seq_visits').fetchone()[0] == (6 if case == 'p4_history' else count)
+    detail = await request(f, 'views/v2/runs/'+run)
+    assert detail['workflow_name'] == 'Coding' and detail['nodes'][0]['title'] == 'Step 0'
+    if case == 'p4_counters':
+        assert [v['native']['principal'] for v in detail['visits'] if v['node_id'] == A] == [
+            's3_author', 's3_review', 's3_author']
+        assert detail['return_counters'] == [dict(node_id=n, used=1, limit=2) for n in (A, B)]
+    if case == 'p4_max':
+        wake, = f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox').fetchone()
+        assert len(json.loads(wake)['selected_output_refs']) == 16
+        length = f.conn.execute('SELECT max(length(event_bytes)) FROM workflow_seq_events').fetchone()[0]
+        print('16 references, wake bytes', len(wake), 'max event bytes', length)
+    if case == 'p4_edges':
+        assert [v['node_id'] for v in detail['visits']] == [A,C,B]
+        assert detail['visits'][-1]['revision'] == 1 and detail['visits'][1]['findings'] == []
+    if case == 'p4_history':
+        visits = detail['visits']
+        assert [v['node_id'] for v in visits] == [A,B,C,A,B,C]
+        assert visits[1]['native']['principal'] == visits[4]['native']['principal'] == 's3_review'
+        assert visits[3]['revision'] == 1 and detail['return_counters'] == [dict(node_id=A, used=1, limit=1)]
+        assert detail['nodes'][2]['choices'][1] == dict(token='p2', label='Fix', destination=A, name='Step 0')
+    if case in ('p4_limit', 'p4_closure'):
+        assert detail['run']['state'] == 'held'
+        await f.sid('p4-hold')
+        f.ids = ns['dr_ids_for_stopped'](f, run)
+        if case == 'p4_limit':
+            assert detail['run']['hold']['cause'] == ('revision_limit_exhausted' if explicit else 'limit_exhausted')
+            if explicit:
+                assert detail['visits'][-1]['accepted_result_id'] is None and detail['visits'][-1]['outcome'] is None
+            assert detail['cancel_only_destination'] == A
+            context = json.loads(f.db._workflow_continuation.prompt_context(f.source).split('\n')[-1])
+            assert set(context['runs'][0]['controls']) == {'cancel'}
+            assert 'only cancel' in context['page']['notifications'][0]['guidance']
+            for action in ('retry', 'rebrief', 'reassign'):
+                await ns['dr_post'](f, dict(action='workflow_control', workflow=ns['s4command'](f, action)),
+                                    status=409, code='custom_return_limit_cancel_only')
+        else:
+            assert detail['run']['hold']['cause'] == cause, detail['run']['hold']
+        cancel = dict(action='workflow_control', workflow=ns['s4command'](f, 'cancel'))
+        _, body = await ns['dr_post'](f, cancel)
+        before = ns['dr_inventory'](f)
+        await ns['dr_post'](f, cancel, body=body)
+        assert ns['dr_inventory'](f) == before
+        with ns['s5reopen'](f) as db:
+            assert run in check_history(db).run_ids
+    else:
+        assert detail['run']['terminal_outcome'] == 'completed'
+        if case == 'p4_budget':
+            assert [v['findings'] for v in detail['visits']] == [['x'*212]]*4
+    await ns['dr_done'](f)
+
+
+async def damaged(ns: dict, f: Any, decision: dict, head: dict) -> None:
+    conn = f.conn
+    identity = head['identity']
+    selector = identity+'@1'
+    original = conn.execute('SELECT document_bytes FROM workflow_seq_author_versions WHERE definition_id=?',
+                            (head['definition_id'],)).fetchone()[0]
+
+    def replace(value: bytes) -> None:
+        with conn:
+            ddl = conn.execute("SELECT sql FROM sqlite_schema WHERE name='workflow_seq_author_versions_no_update'").fetchone()[0]
+            conn.execute('DROP TRIGGER workflow_seq_author_versions_no_update')
+            conn.execute('UPDATE workflow_seq_author_versions SET document_bytes=? WHERE definition_id=?',
+                         (value, head['definition_id']))
+            conn.execute(ddl)
+
+    replace(b'{}')
+    await ns['dr_read'](f, selector=selector, status=409)
+    await ns['dr_compose'](f, (identity,), error='sequential_start_context_refused:409')
+    await ns['dr_post'](f, decision, status=409)
+    replace(original)
+    run, = await ns['dr_start'](f, (identity,), decision=decision)
+    await request(f, PATH+'save', save(2, head))
+    replace(b'{}')
+    with ns['s5reopen'](f) as db:
+        refused(lambda: check_history(db))
+    response = await f.client.get('/api/v1/orgs/scratch/workflows/sequential/views/v2/runs/'+run['id'], headers=f.auth)
+    assert response.status_code == 409 and response.json()['detail']['state'] == 'unavailable', response.text[:200]
+    assert response.json()['detail']['code'] == 'history_unverified'
+    assert response.headers.get('cache-control') == 'no-store', response.headers.get('cache-control')
+    refused(lambda: f.dispatcher._entry(conn, f.ids.visit_task_id))
+    replace(original)
+    assert (await request(f, 'views/v2/runs/'+run['id']))['nodes'][0]['title'] == 'Step 0'
+
+
+async def discovery(ns: dict, f: Any) -> None:
+    from functools import partial
+    read = partial(ns['dr_read'], f)
+    sid = f.source.current_session_id
+    from runtime.orchestrator.run_step import _build_agent_prompt
+    prompt = _build_agent_prompt(f.org.orchestrator, f.source, 's3_manager')
+    assert '&index=1' in prompt and '&definition=' in prompt
+    await read(params={'session_id': sid, 'index': '1'}, headers=f.auth, status=403)
+    await read(params={'session_id': 'expired', 'index': '1'}, status=403)
+    entries = []
+    for i in range(5):
+        doc = graph(16, 7)
+        for node in doc['nodes']:
+            node['responsibilities'] = 'x'*2048
+        result = await request(f, PATH+'save', dict(save(i+1), document=doc))
+        entries.append(result['identity']+'@1')
+    await read(status=409)
+    query = {'session_id': sid, 'index': '1'}
+    found = []
+    for _ in range(len(entries)):
+        page = (await read(params=query)).json()
+        found.extend(item['selector'] for item in page['entries'] if item['pin']['identity'].startswith('org/'))
+        if not page['next_after']:
+            break
+        query['after'] = page['next_after']
+    assert found == sorted(entries) and not page['next_after']
+    params = [('session_id', sid), ('definitions', found[0])]
+    await read(params=params+[('definitions', found[0])], status=422)
+    await read(params=params+[('definition', found[1])], status=422)
+    await read(params=params+[('definitions', key) for key in found[1:]], status=409)
+    one, = (await read(params=params)).json()['definitions']
+    assert one['admission'] == 'Disabled' and one['unavailable_cause'] == 'sequential_settings_disabled'
+    await request(f, PATH+'retire', retire(result))
+    await read(selector=entries[-1], status=409)
+
+
+async def sizes(ns: dict, f: Any, run_id: str) -> None:
+    """Synthetic byte boundaries isolated from valid graph reachability."""
+    from runtime.workflows.sequential_control import _append_event
+    from runtime.workflows.sequential_history import _ReadBudget
+    from runtime.workflows.sequential_initiator import _wake_body, wake_uncommitted
+    from runtime.workflows.sequential_start_discovery import SelectorIndex, context_bytes
+
+    run = ns['dr_select'](f, run_id)
+    visit = ns['s4row'](f, 'workflow_seq_visits', run['active_visit_id'])
+    entry = dict(selector='test', name='', pin=f.compiled.pin)
+    def index(amount: int) -> SelectorIndex:
+        return SelectorIndex(entries=(dict(entry, name='a'*amount),), next_after=None)
+    amount = 262144 - len(context_bytes(index(0)))
+    assert len(context_bytes(index(amount))) == 262144
+    refused(lambda: context_bytes(index(amount+1)), 'sequential_context_too_large')
+    conn = f.conn
+    visits = {visit['id']: visit}
+
+    def event(extra: int) -> dict:
+        key = _append_event(conn, run, kind='held', operation_key='synthetic-size',
+            payload=dict(cause='test', padding='a'*extra), budget=_ReadBudget(), resulting_state='held',
+            source_visit=visit['id'])
+        return ns['s4row'](f, 'workflow_seq_events', key)
+
+    conn.execute('BEGIN')
+    try:
+        room = 49152 - len(event(0)['event_bytes'])
+    finally:
+        conn.rollback()
+    conn.execute('BEGIN')
+    try:
+        refused(lambda: event(room+1), 'control_event_bounds')
+        row = event(room)
+        assert len(row['event_bytes']) == 49152
+        def wake(padding: int) -> None:
+            wake_uncommitted(conn, run, row, f.compiled, {visit['id']: dict(visit, task_id='a'*padding)}, _ReadBudget())
+        body = _wake_body(run, row, f.compiled, visits, _ReadBudget())
+        room = 16384 - len(_bytes(body)) + len(visit['task_id'])
+        refused(lambda: wake(room+1), 'initiator_wake_bounds')
+        wake(room)
+        assert conn.execute('SELECT length(notification_bytes) FROM workflow_seq_inbox').fetchone()[0] == 16384
+    finally:
+        conn.rollback()
+
+
+async def legacy(ns: dict, f: Any) -> None:
+    from runtime.workflows.sequential_history import _ReadBudget
+    from runtime.workflows.sequential_run_validation import _original_pins, _pins, _selected_layout
+
+    seed = ns['setup_command'](f, 'v2-seed', legacy=True)
+    ns['setup_seed_legacy_settings'](f, seed)
+    allowed = await ns['setup_put'](f, ns['setup_admission'](seed, 'v2-allowed', 1))
+    row = allowed.json()['original']
+    identity = seed['definition']['identity']
+    page = await request(f, PATH+'workflows')
+    target = next(item for item in page['workflows'] if item['identity'] == identity)
+    definition_id = f.conn.execute('SELECT id FROM workflow_seq_definitions WHERE identity=? AND version=2',
+                                   (identity,)).fetchone()[0]
+
+    def pins(conn: Any, reader: Any) -> tuple:
+        budget = _ReadBudget()
+        return reader(conn, _selected_layout(conn, budget), org_slug='scratch',
+                      definition_id=definition_id, settings_id=row['id'], budget=budget)
+    assert pins(f.conn, _pins)[2].admission == 'Allowed'
+    await request(f, PATH+'retire', retire(target))
+    with ns['s5reopen'](f) as db:
+        refused(lambda: pins(db, _pins), 'sequential_definition_retired')
+        assert pins(db, _original_pins)[2].admission == 'Allowed'
+        assert db.execute('SELECT count(*) FROM workflow_seq_definitions').fetchone()[0] == 3

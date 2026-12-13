@@ -15,7 +15,7 @@ from runtime.workflows.sequential_definition import generic_limits, validate_gen
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, _generic_limits_value
 from runtime.workflows.sequential_release import generic_start_catalog
 from runtime.workflows.sequential_start import _batch_decision
-from runtime.workflows.sequential_start_discovery import StartContextV2
+from runtime.workflows.sequential_start_discovery import CustomDefinitionView, StartContextV2
 
 
 class ComposeMemberV2(Closed):
@@ -47,9 +47,10 @@ class ComposeInputV2(Closed):
 
 
 def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2) -> bytes:
-    # One bounded GET for the catalog, not a renewed per-member discovery ledger.
+    from runtime.workflows.sequential_authoring import _owner
+    selectors = tuple(dict.fromkeys(member.definition for member in command.workflows))
     with client.stream('GET', f'/api/v1/orgs/{org}/workflows/sequential/start-context/v2',
-            params=[('session_id', sid)]) as response:
+            params=[('session_id', sid), *(('definitions', key) for key in selectors)]) as response:
         raw = bytearray()
         for chunk in response.iter_bytes():
             if len(raw) + len(chunk) > 262144:
@@ -65,7 +66,7 @@ def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2
             raise ValueError(f'sequential_start_context_refused:{response.status_code}:{code}')
         context = StartContextV2.model_validate_json(bytes(raw), strict=True)
     selected = {item.selector: item for item in context.definitions}
-    if len(selected) != len(context.definitions):
+    if len(selected) != len(context.definitions) or set(selected) != set(selectors):
         raise ValueError('sequential_definition_conflict')
     if not set(command.consume_notifications) <= set(context.delivered_notifications):
         raise ValueError('sequential_notification_not_delivered')
@@ -79,26 +80,49 @@ def compose_v2(client: httpx.Client, org: str, sid: str, command: ComposeInputV2
             raise ValueError('sequential_settings_conflict:409')
         if value.unavailable_cause is not None or value.admission != 'Allowed' or value.limits is None:
             raise ValueError(value.unavailable_cause or 'sequential_start_unavailable')
-        compiled, = generic_start_catalog(member.definition)
-        if compiled.pin != value.pin:
+        if member.definition != f'{value.pin.identity}@{value.pin.version}':
             raise ValueError('sequential_definition_conflict')
         # Preserve omission/value/null for target executor options, including
         # within each step. Never materialize omitted options as explicit null.
         start = parse_assignment_start(_bytes(dict(format=context.start_format,
             **member.model_dump(mode='json', exclude={'definition'}, exclude_unset=True),
             definition=value.pin.model_dump(mode='json'))))
-        require_explicit_roles(compiled, start)
-        validate_generic_start(start, compiled, original_limits=value.limits)
-        if (any(getattr(start.lower_limits, key) > getattr(value.limits, key) for key in ('max_visits', 'max_events', 'max_recoveries'))
-                or generic_limits(compiled, start.lower_limits) != generic_limits(compiled, value.limits, start.lower_limits)):
-            raise ValueError('sequential_lower_limits_exceed_settings')
         principals = {item.role: item.principal for item in start.role_overrides}
+        if isinstance(value, CustomDefinitionView):
+            if (not _owner(org, value.pin.identity) or not value.registered or start.inputs
+                    or [item.model_dump() for item in value.required_inputs] != [
+                        dict(name='request', contract='bounded-text@1', required=True)]):
+                raise ValueError('sequential_definition_conflict')
+            requirements = tuple((item.role, item.requirement) for item in value.roles)
+            ceilings = {item.node_id: item.revisions for item in value.roles}
+            if (not 1 <= len(ceilings) == len(value.roles) <= 16
+                    or any(item.node_id != 'n_' + item.role[2:] or not item.role.startswith('r_')
+                           or not set(item.requirement.independent_of) <= principals.keys() for item in value.roles)
+                    or set(principals) != {item.role for item in value.roles}
+                    or any(step.node not in ceilings for step in start.step_overrides)):
+                raise ValueError('sequential_assignment_role_required')
+            for bound in (value.definition_limits, value.limits):
+                if (any(count > min(ceilings.get(node, -1), dict(bound.node_revisions).get(node, count))
+                        for node, count in start.lower_limits.node_revisions)
+                        or any(getattr(start.lower_limits, key) > getattr(bound, key)
+                               for key in ('max_visits', 'max_events', 'max_recoveries'))):
+                    raise ValueError('sequential_lower_limits_exceed_settings')
+        else:
+            compiled, = generic_start_catalog(member.definition)
+            if compiled.pin != value.pin:
+                raise ValueError('sequential_definition_conflict')
+            requirements = compiled.definition.roles
+            require_explicit_roles(compiled, start)
+            validate_generic_start(start, compiled, original_limits=value.limits)
+            if (any(getattr(start.lower_limits, key) > getattr(value.limits, key) for key in ('max_visits', 'max_events', 'max_recoveries'))
+                    or generic_limits(compiled, start.lower_limits) != generic_limits(compiled, value.limits, start.lower_limits)):
+                raise ValueError('sequential_lower_limits_exceed_settings')
         candidates = {item.role: item.eligible_agent_ids for item in value.roles}
         for role, principal in principals.items():
             if principal not in candidates[role]:
                 raise ValueError('sequential_assignment_role_ineligible:' + role)
         if any(principals[role] is None or any(principals[role] == principals[other]
-                for other in requirement.independent_of) for role, requirement in compiled.definition.roles):
+                for other in requirement.independent_of) for role, requirement in requirements):
             raise ValueError('sequential_assignment_independence')
         workflows.append(dict(start.model_dump(mode='json', exclude_unset=True),
                               lower_limits=_generic_limits_value(start.lower_limits)))

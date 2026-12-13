@@ -402,6 +402,8 @@ def _retire(conn, org, command, budget):
     row = _one(conn, 'workflow_seq_definitions', budget, 'identity=? AND version=?', (identity, base))
     from runtime.workflows.sequential_history import _definitions
     pin = _definitions(conn, {'workflow_seq_definitions': [row]}, budget, org)[row['id']].pin
+    if identity == _CODING:
+        _require(pin == STAGED_GENERIC[(_CODING, 3)].pin, 'author_pin_conflict')
     _require(pin.definition_digest == command['definition_digest'], 'author_pin_conflict')
     return (_receipt(org, command, pin, row['id'], None, None),
             (org, 'founder', command['operation_key'], identity, base, row['id'], pin.definition_digest))

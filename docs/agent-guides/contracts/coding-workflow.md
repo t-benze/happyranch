@@ -145,6 +145,14 @@ list with exact pins and lower_limits. Empty/absent/partial lists refuse HTTP409
 `sequential_assignment_role_required` with zero batch allocation. Saved bindings
 and bundle defaults never fill fresh roles. Historical sections below retain
 attributed earlier rules; finished runs keep their original assignments/bytes.
+The Founder can permanently retire Coding for this org by its current
+installed v3 pin. Fresh @1 v2 and @2 v3 selection and allocation then
+refuse. An @1 callback already stored before retirement stays recorded
+even if allocation loses the race. Admitted runs, original controls and
+replays keep their pins. Draft → Review remains available subject to its
+own settings and cannot be retired. A custom workflow named Coding has
+no Coding transport, repository capability or release identity.
+
 Setup stores only caps/admission. The initiator supplies each fresh run's role selections separately.
 
 @2 admission supported for eligible own-source manager sessions. Discovery and

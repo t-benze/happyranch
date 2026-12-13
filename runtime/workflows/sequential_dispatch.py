@@ -334,10 +334,12 @@ class SequentialDispatcher:
             definitions = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (run['definition_id'],))
             _check(len(definitions) == 1)
             definition = definitions[0]
-            from runtime.workflows.sequential_definition import compile_generic_definition
+            from runtime.workflows.sequential_definition import parse_generic_start
             if run.get('engine_version', 1) == 2:
-                compiled = compile_generic_definition(definition['definition_bytes'], source_digest=definition['source_digest'])
-                _check(compiled.pin.definition_digest == definition['definition_digest'])
+                from runtime.workflows.sequential_history import _definitions
+                compiled = _definitions(conn, {'workflow_seq_definitions': definitions}, budget,
+                                        self.org.slug)[run['definition_id']]
+                _check(compiled.pin == parse_generic_start(run['start_bytes']).definition)
                 return run, visit, compiled
             compiled = compile_definition(definition['definition_bytes'], source_digest=definition['source_digest'])
             _check(compiled.pin.definition_digest == definition['definition_digest'])
@@ -1450,7 +1452,10 @@ class SequentialDispatcher:
         callback_content(self.org.root, payload)
         _native_metadata(task_id, agent, session_id, payload)
         node = next(node for node in compiled.definition.nodes if node.id == visit['node_id'])
-        parse_generic_callback(payload['output_summary'].encode('utf8'), contract=node.output_contract.type)
+        callback = parse_generic_callback(payload['output_summary'].encode('utf8'), contract=node.output_contract.type)
+        if compiled.pin.identity.startswith('org/'):
+            from runtime.workflows.sequential_author_document import check_findings
+            check_findings(visit['id'], callback.findings)
         _check(len(payload['output_summary'].encode('utf8')) + CARRIER_METADATA_LIMIT + 4096
                <= conn.getlimit(sqlite3.SQLITE_LIMIT_LENGTH), 'sequential_carrier_storage_unavailable')
         self.org.db._insert_task_result(task_id=task_id, agent=agent, session_id=session_id, **payload)

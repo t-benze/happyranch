@@ -82,6 +82,8 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
     if retired:
         audit_record(conn, slug, 'retirements', retired[0], budget)
         return None
+    if identity.startswith('org/') or identity == 'release/happyranch/coding':
+        result['actions'].append('retire')
     return result
 
 

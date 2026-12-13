@@ -7092,14 +7092,19 @@ page with `has_unfinished=true` never authorizes done.
 
 Use the existing Founder bearer and attached org under
 `/api/v1/orgs/{slug}/workflows/sequential/authoring/v1`. Responses carry
-no-store. There is no task-session fallback, author CLI, retirement route
-or custom start. The [document contract](contracts/reusable-workflows.md#document-grammar-and-diagnostics)
+no-store. Only the Founder can save or retire. A manager discovers
+active workflows separately through the CLI-only `start-context/v2`
+with session_id and index=1. Page with after, then replace index and after
+with one definition or one to eight distinct definitions parameters.
+The @2 start-compose CLI issues one exact GET for the batch and preserves
+repeated members. The genuine task completion performs admission. The [document contract](contracts/reusable-workflows.md#document-grammar-and-diagnostics)
 lists field errors, caps and translation rules.
 
 | Method and path | Result |
 | --- | --- |
 | GET /workflows | Active heads including installed read-only generic presets on page one. Pass next_after unchanged as after until null. |
 | GET /workflows/{definition_id} | Active saved document, high_water and resolved legend or read-only preset definition. Historical IDs remain available through Setup detail. |
+| PUT /retire | Send canonical org-workflow-retire@1 with operation_key, submitted_revision, identity, base_version and definition_digest. Only the current org head or installed Coding v3 can retire. Exact replay returns the original receipt before comparing current state. Read back uncertain results by key without resending. |
 | PUT /save | One canonical org-workflow-save@1 envelope. Success returns the original org-workflow-receipt@1. |
 | GET /operations?operation_key=… | Original committed receipt. Missing returns 404 operation_not_found. |
 

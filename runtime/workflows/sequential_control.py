@@ -191,6 +191,45 @@ def _finish_member_carrier(conn: sqlite3.Connection, run: dict) -> None:
                      "WHERE id=? AND status='pending'", (stamp, stamp, run['carrier_task_id']))
 
 
+def return_limit_target(conn: sqlite3.Connection, run: dict, compiled: object, visits: list[dict],
+                        events: list[dict], limits: dict[str, int], budget: _ReadBudget) -> str | None:
+    """Derive guidance from the original return, never the substituted hold edge."""
+    if run['state'] != 'held' or not compiled.pin.identity.startswith('org/'):
+        return None
+    from runtime.workflows.sequential_business_hold import generic_callback_bytes, generic_closed_visit
+    from runtime.workflows.sequential_definition import parse_generic_callback
+    event = next(item for item in events if item['id'] == run['held_event_id'])
+    body = _decode(_hashed(event['event_bytes'], event['event_digest']), budget)
+    decision = body.get('decision')
+    if event['kind'] == 'transition':
+        if decision['reason'] != 'limit_exhausted' or decision['activation'] is not None:
+            return None
+    elif event['kind'] != 'held' or body['cause'] != 'revision_limit_exhausted':
+        return None
+    visit = next(item for item in visits if item['id'] == event['source_visit_id'])
+    proof = generic_closed_visit(conn, run=run, visit=visit, budget=budget)
+    _require(proof['result_id'] is not None and proof['result_id'] == event['source_result_id']
+             and visit['node_id'] == run['held_node_id'], 'hold_native_conflict')
+    node = next(item for item in compiled.definition.nodes if item.id == visit['node_id'])
+    payload = generic_callback_bytes(conn, proof['result_id'], budget)
+    _require(payload is not None, 'hold_native_conflict')
+    callback = parse_generic_callback(payload[0], contract=node.output_contract.type)
+    edge = dict(node.outcomes).get(callback.outcome)
+    if getattr(edge, 'consume_counter', None) != 'node_revisions':
+        _require(decision is not None, 'hold_native_conflict')
+        return None
+    if decision is not None:
+        _require(decision['outcome'] == callback.outcome and decision['source']['visit_id'] == visit['id'],
+                 'hold_native_conflict')
+        used = dict(decision['before']['nodes'])[edge.node]['revisions']
+    else:
+        counter = conn.execute('SELECT revisions FROM workflow_seq_node_counters WHERE run_id=? AND node_id=?',
+                               (run['id'], edge.node)).fetchone()
+        used = counter[0] if counter else 0
+        _require(used >= limits[edge.node], 'hold_native_conflict')
+    return edge.node if used >= limits[edge.node] else None
+
+
 def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug: str, compiled: object,
                               actor: RetryClaim, capture: ControlCapture, authority: object,
                               replacement_task: TaskRecord | None = None) -> bytes:
@@ -218,6 +257,10 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
                 run_ids=frozenset((run['id'],)), source_ids=frozenset((run['source_task_id'],)))
             return _hashed(row['receipt_bytes'], row['receipt_digest'])
         _require(db._retry_claim_matches(actor), 'control_actor_conflict')
+        if compiled.pin.identity.startswith('org/'):
+            from runtime.workflows.sequential_authoring import check_version
+            check_version(conn, org_slug, run['definition_id'], compiled, budget)
+            _require(parse_generic_start(run['start_bytes']).definition == compiled.pin, 'run_pin_invalid')
         data = _rows(conn, run, budget)
         if run['held_event_id'] is not None:
             held = next(row for row in data['workflow_seq_events'] if row['id'] == run['held_event_id'])
@@ -228,6 +271,9 @@ def apply_control_uncommitted(conn: sqlite3.Connection, db: object, *, org_slug:
         from runtime.workflows.sequential_contracts import GenericLimits
         original = GenericLimits.model_validate_json(run['original_limits_bytes'])
         limits = generic_limits(compiled, original, start.lower_limits)
+        if command.action != 'cancel' and return_limit_target(conn, run, compiled, data['workflow_seq_visits'],
+                data['workflow_seq_events'], dict(limits.node_revisions), budget):
+            raise SequentialRefusal('custom_return_limit_cancel_only')
         disposition = reduce_generic_control(compiled, command, run=run, counters=counts, limits=limits)
         _require(run['cas'] == capture.prior_cas, 'control_cas_conflict')
         visit = next((row for row in data['workflow_seq_visits'] if row['id'] == run['active_visit_id']), None)
