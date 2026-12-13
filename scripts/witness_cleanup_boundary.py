@@ -607,16 +607,23 @@ sys.exit(int(bool(message)))
 
 def b6(w: Witness) -> None:
     import ctypes
-    import signal
     if sys.platform != 'linux' or ctypes.CDLL(None).prctl(36, 1, 0, 0, 0):
         raise RuntimeError('B6 requires Linux subreaper for fixture teardown')
+    _stalled_transport(w, darwin=False)
+    w.counter.unlink()
+    _stalled_transport(w, darwin=True)
+
+
+def _stalled_transport(w: Witness, *, darwin: bool) -> None:
+    import signal
     # Stall a transport grandchild under the real preserved command. The
     # witness adopts any leaks, even zombies, independently of batch ps.
     for name, body in {
         'git': r"""case "$1" in
   rev-parse) if [ "$2" = HEAD ]; then printf '%040d\n' 1; else echo task/TASK-1; fi ;;
   remote) echo https://github.com/example/fixture ;;
-  ls-remote) sh -c 'cat /proc/$$/stat > "$WITNESS_COUNT"; sleep 12 & wait' & wait ;;
+  ls-remote) sh -c 'if [ "$WITNESS_IGNORE_TERM" = yes ]; then trap "" TERM; fi
+                   cat /proc/$$/stat > "$WITNESS_COUNT"; sleep 12 & wait' & wait ;;
   *) exit 91 ;;
 esac""",
         'gh': """echo '[{"data":{"repository":{"pullRequests":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}]'""",
@@ -626,13 +633,28 @@ esac""",
         fixture.chmod(0o700)
     argv = [sys.executable, str(w.scripts / 'worktree_safety.py'), '--timeout', '1',
             'preserved', str(w.primary), str(w.primary), 'TASK-1']
-    proc = subprocess.Popen(argv, env=w.env, start_new_session=True, stdout=subprocess.PIPE, text=True)
+    if darwin:
+        # Only the inner helper takes the Darwin branch. Its parent still
+        # adopts orphans on Linux, standing in for launchd.
+        argv[1:2] = ['-c', 'import sys; sys.path.insert(0, sys.argv.pop(1)); '
+                     'import worktree_safety as s; sys.platform="darwin"; sys.exit(s.main())', str(w.scripts)]
+    proc = subprocess.Popen(argv, env=dict(w.env, WITNESS_IGNORE_TERM='yes' if darwin else 'no'),
+                            start_new_session=True, stdout=subprocess.PIPE, text=True)
     try:
         out, _ = proc.communicate(timeout=4)
         w.check(proc.returncode == 2 and json.loads(out)['reason'] == 'safety_deadline'
                 and w.counter.exists(), 'B6_transport_timed_out')
         fields = w.counter.read_text().split()
         w.check(int(fields[4]) == proc.pid, 'B6_transport_in_owner_group')
+        if darwin:
+            # Only the adopter can wait for exited orphans. A live one
+            # returns pid zero here and must fail before teardown.
+            try:
+                while True:
+                    w.check(os.waitpid(-1, os.WNOHANG)[0] > 0, 'B6_darwin_no_live_orphan')
+            except ChildProcessError:
+                w.check(not Path('/proc', fields[0]).exists(), 'B6_darwin_transport_settled')
+            return
         try:
             os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:

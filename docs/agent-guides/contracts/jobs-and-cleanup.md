@@ -791,11 +791,17 @@ and closed native coverage schema. The batch observer records real BSD mount
 command evidence and boot identity without GNU findmnt or synthetic procfs keys.
 All three BSD mount parsers refuse empty/malformed/incomplete tables.
 
-Linux `worktree_safety.py` uses subreaper adoption to kill and reap command
-descendants on error within its existing half-second reap allowance. This
-keeps the caller's process group intact for external cancellation. The five
-second work cap and timeout refusal still apply. A live process left behind
-by a successful command remains subject to the owner's residue check.
+`worktree_safety.py` keeps the caller's process group intact for external
+cancellation. On command timeout or error, Linux uses subreaper adoption
+to kill and reap descendants. On macOS, a pre-launch `ps` snapshot protects
+existing group members. The helper snapshots the command tree before TERM,
+tracks its PIDs across reparenting and includes new orphans in the owner's
+dedicated session group. It rechecks group membership before signalling,
+sends KILL to survivors, waits for the direct child and checks for live
+descendants again. Only the adopter can reap an orphaned zombie. Cleanup
+shares one half-second allowance. The five-second work cap and exit-2
+`safety_deadline` refusal still apply. A successful command's residue is
+left for the owner's independent check.
 
 **Completed workspace-cleanup runner groups (THR-407).** The batch reaps its
 runner before checking for residue. `killpg(..., 0)` alone also sees zombies;

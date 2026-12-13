@@ -853,12 +853,14 @@ from that table retains the residue halt. Live or unknown residue is stopped
 and recorded as `runner_group_residue:<termination-result>`; a valid exit-2
 receipt never waives that halt. This classification also applies to the
 observer's owned capture groups and to post-termination survival checks.
-On Linux the single-purpose safety helper becomes a child subreaper. On a
-command timeout or error it kills and waits for the child and adopted
-descendants within the existing cleanup allowance. The 5 s work cap remains
-in force and an expired preservation check still refuses. Descendants stay in
-the caller's group throughout. A successful command leaving a live process
-remains anomalous and subject to the group halt.
+On command timeout or error the safety helper has 0.5 s for cleanup. Linux
+uses child subreaper adoption to kill and reap descendants. On macOS the
+helper records existing group members before launch, then snapshots the
+command tree before TERM, sends KILL to survivors and checks for live
+descendants even after adoption by launchd. Children stay in the caller's
+group throughout. The 5 s work cap and exit-2 `safety_deadline` refusal
+remain in force. Any live or unknown residue still halts the batch,
+including live processes left by successful commands.
 
 A later reader requires complete enclosing native
 observation/sequence and whole-namespace acknowledgement coverage before it

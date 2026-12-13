@@ -33,8 +33,11 @@ captures in the terminal journal evidence. Two busy replies must refuse,
 a deadline followed by success must reach the retention gate, and a 502
 or a similar detail must refuse immediately. Linux `B6` stalls a nested
 transport under `preserved` and checks its owner group, timeout refusal and
-absence of adopted descendants in the witness. Neither case removes a
-candidate. For the read policy model, use the [pinned TLC command](../specs/formal/task-lifecycle/README.md#run-tlc)
+absence of adopted descendants in the witness. B6 also forces the inner
+helper's Darwin path with a TERM-ignoring transport. The Linux witness
+stands in for launchd and must find no live adoptees before teardown.
+Native macOS is outside this simulation. Neither case removes a candidate.
+For the read policy model, use the [pinned TLC command](../specs/formal/task-lifecycle/README.md#run-tlc)
 in `docs/specs/formal/workspace-cleanup` with `CensusRead.cfg`, module
 `CensusRead` and a fresh scratch metadir.
 
