@@ -140,6 +140,9 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         f.settings[identity] = await settings(f, identity)
     roles = [dict(role='r_'+n['key'], principal=('s3_author', 's3_review', 's3_alt')[i % 3])
              for i, n in enumerate(document['nodes'])]
+    if case == 'p4_counters':
+        # Only the replacement on A contributes as s3_review, never a launch role.
+        roles[1]['principal'] = 's3_author'
     f.custom_roles = {identity: roles}
     limits = dict(f.settings[identity]['snapshot']['limits'])
     if variant == 'visits':
@@ -261,9 +264,18 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
         await ns['dr_post'](f, dict(action='workflow_control', workflow=control), status=409)
         control['target_agent_id'] = 's3_review'
         await ns['dr_post'](f, dict(action='workflow_control', workflow=control))
-        for token in ('p1', 'p1', 'p2', 'p1', 'p1', 'p3', 'p1', 'p1'):
+        await visit(f, run, 'p1')
+        await visit(f, run, 'p1')
+        await visit(f, run, 'BLOCK', content=b'', findings=['Retry this step'])
+        await f.sid('custom-retry')
+        f.ids = ns['dr_ids_for_stopped'](f, run)
+        conflict = ns['s4command'](f, 'reassign', target_agent_id='s3_review')
+        await ns['dr_post'](f, dict(action='workflow_control', workflow=conflict), status=409,
+                            code='workflow_seq_assignment_contributor_conflict')
+        await ns['dr_post'](f, dict(action='workflow_control', workflow=ns['s4command'](f, 'retry')))
+        for token in ('p2', 'p1', 'p1', 'p3', 'p1', 'p1'):
             await visit(f, run, token)
-        count = 9
+        count = 10
     elif case == 'p4_edges':
         await visit(f, run, 'p1')
         _, join = await visit(f, run, 'p1')
@@ -317,6 +329,7 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
     if case == 'p4_counters':
         assert [v['native']['principal'] for v in detail['visits'] if v['node_id'] == A] == [
             's3_author', 's3_review', 's3_author']
+        assert [v['revision'] for v in detail['visits']] == [0, 0, 0, 0, 0, 1, 0, 0, 1, 0]
         assert detail['return_counters'] == [dict(node_id=n, used=1, limit=2) for n in (A, B)]
     if case == 'p4_max':
         wake, = f.conn.execute('SELECT notification_bytes FROM workflow_seq_inbox').fetchone()

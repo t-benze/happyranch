@@ -10497,6 +10497,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert charged
                             b=charged[0]
                             print('Start2 bounds',kind,'rows',b.accepted_rows,'bytes',b.consumed,'work',b.traversed,'sql',b.sql_steps,'deadline_remaining',b.deadline-time.monotonic(),flush=True)
+                        # The composer requests the distinct member set, not the full catalog.
+                        response=await read(params=[('session_id',sid),('definitions',member['definition'])])
+                        assert [item['selector'] for item in response.json()['definitions']]==[member['definition']]
                         await compose(payload,padding=262144-len(response.content))
                         await compose(payload,padding=262145-len(response.content),error='sequential_start_context_too_large')
                         # Max request strings fit in eight commands under unchanged ceilings.
@@ -10542,7 +10545,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             # Select only the second reviewed package; Coding bytes cannot be replaced by it.
                             discovered=(await read(params=[('session_id',sid),('definition',compiled.pin.identity+'@1')])).json()['definitions'][0]
                             assert discovered['pin']==compiled.pin.model_dump(mode='json') and discovered['registered']
-                            # Composer GETs the whole catalog. Keep the fixture's literal generic entry only.
+                            # Keep this synthetic package isolated for the exact composer read.
                             with patch.object(release,'GENERIC_CATALOG',{(compiled.pin.identity,1):entry}):
                                 second_member=dict(member,definition=compiled.pin.identity+'@1',role_overrides=s3_role_inputs(('developer','manager','reviewer')),settings={k:discovered['settings'][k] for k in ('generation','snapshot_digest')},
                                     lower_limits=dict(max_visits=3,max_events=8,max_recoveries=0))
