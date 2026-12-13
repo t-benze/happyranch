@@ -5445,7 +5445,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "wfa.createPending": "正在检查你能否创建工作流…",
   "wfa.createPendingBody": "工作流列表仍在加载。尚未创建任何内容。",
   "wfa.pendingCreatesTitle": {"other": "{count} 个新工作流的首次保存未确认"},
-  "wfa.pendingCreatesBody": "这些保存已从此浏览器发送但从未确认，因此它们可能出现也可能不出现在下方列表中。请逐个打开以检查保存状态；同一保存不会被应用两次。",
+  "wfa.pendingCreatesBody": "这些保存已从此浏览器发送但从未确认，因此每一项都可能已作为工作流保存。请逐个打开以检查保存状态；同一保存不会被应用两次。",
   "wfa.pendingCreateCheck": "打开以检查保存状态",
   "wfa.untitledWorkflow": "未命名工作流",
   "wfa.writesPaused": "由于无法刷新工作流列表，此页无法确认你仍可创建工作流，因此已暂停保存。你的草稿保留在这里。",

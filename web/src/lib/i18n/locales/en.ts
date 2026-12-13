@@ -5637,7 +5637,7 @@ export const en = {
   "wfa.createPending": "Checking whether you can create a workflow…",
   "wfa.createPendingBody": "The workflow list is still loading. Nothing has been created yet.",
   "wfa.pendingCreatesTitle": {"one": "{count} new workflow’s first save isn’t confirmed", "other": "{count} new workflows’ first saves aren’t confirmed"},
-  "wfa.pendingCreatesBody": "They were sent from this browser but never confirmed, so they may or may not appear below. Open each one to check its save status; it can’t be applied twice.",
+  "wfa.pendingCreatesBody": "They were sent from this browser but never confirmed, so each may already exist as a saved workflow. Open each one to check its save status; a save can’t be applied twice.",
   "wfa.pendingCreateCheck": "Open to check save status",
   "wfa.untitledWorkflow": "Untitled workflow",
   "wfa.writesPaused": "Saving is paused because the workflow list couldn’t be refreshed, so this page can’t confirm you can still create workflows. Your draft is kept here.",
