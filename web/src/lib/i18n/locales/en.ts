@@ -83,6 +83,7 @@ export const en = {
   "taskRuns.goesTo": "Goes to",
   "taskRuns.returnsTo": "Returns to",
   "taskRuns.cantProceed": "Can't proceed",
+  "taskRuns.nativeStatus": "Node task status: {status}",
   "taskRuns.noOutcome": "No outcome",
   "taskRuns.noOutcomeTimeout": "No outcome · timed out",
   "taskRuns.noOutcomeFailed": "No outcome · execution failed",

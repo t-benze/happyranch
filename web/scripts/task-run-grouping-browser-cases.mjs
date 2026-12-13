@@ -53,6 +53,11 @@ export function createTaskRunGroupingFixture(seed, org) {
           const native=tasks.get(v.native.task_id); native.status=progress==='queued'?'pending':'in_progress';
         }
         if (number === 42 && outcome === 'failed') visits.at(-1).findings=['Synthetic QA failure cause'];
+        // RUN-43's last (Final) visit is the active or held one: no recorded outcome yet; running while executing.
+        if (number === 43) {
+          const v=visits.at(-1); v.outcome=null; v.state=runState==='running'?'running':'held';
+          if(runState==='running') tasks.get(v.native.task_id).status='in_progress';
+        }
         // THR-424 P1 server facts in the merged run-view@2 shape (sequential_views.py): destination follows the
         // recorded outcome; revision = admitted returns into the visit's node before it; a QA retry (null
         // outcome) has no destination and spends no return. The refused sixth Review (return limit 2 of 2)
@@ -315,6 +320,10 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   const refresh=`window.dispatchEvent(new Event('visibilitychange')); true`;
   const from=ledger.length;
   const steps=async(id,what,body)=>{beginCase(`${selected}-${id}`,what);await body();endCase();};
+  // Visit 6 (refused return, null outcome): explicit No outcome, the native status only as a labelled neutral fact,
+  // no success colour (accent classes) and no bare native "Completed" badge in the row.
+  const noOutcomeRow=row=>`(r=>${has('r',L('taskRuns.noOutcome'))} && ${has('r',L('taskRuns.nativeStatus',{status:L('taskRuns.completed')}))}
+    && !r.querySelector('.bg-accent-soft, .text-accent-text') && ![...r.querySelectorAll('*')].some(e=>e.textContent.trim()===${quote(L('taskRuns.completed'))}))(${row})`;
 
   await steps('repeat','F3: visit ordinal from the per-node attempt; revision is a separate indicator',async()=>{
     g.set('held');const page=await open(`tasks/${g.source}`);
@@ -333,6 +342,7 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
     const requested=L('taskRuns.returnRequested',{node:L('taskRuns.roleDeveloper')});
     check('sixth visit shows requested destination',await evaluate(page,`(r=>r.length===6 && ${has('r[5]',requested)})(${rows('RUN-42')})`),true);
     check('per-destination counter and cancel-only copy',await evaluate(page,`${has(group('RUN-42'),L('taskRuns.returnsUsed',{node:L('taskRuns.roleDeveloper'),used:2,limit:2}))} && !${has(group('RUN-42'),L('taskRuns.recovery'))}`),true);
+    check('held visit 6: No outcome, labelled native status, no success colour',await waitTrue(page,noOutcomeRow(`${rows('RUN-42')}[5]`),'held visit 6 no outcome'),true);
     check('develop third visit: Third visit + Revision 2',await evaluate(page,`(r=>${has('r[4]',L('taskRuns.repeat3'))} && ${has('r[4]',L('taskRuns.revision',{count:2}))})(${rows('RUN-42')})`),true);
     check('contained, no overflow',await evaluate(page,contained),true);
     await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-limit-requested');await closePage(page);
@@ -343,7 +353,10 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
     await evaluate(page,`(b=>{if(b.getAttribute('aria-expanded')==='false')b.click();})(${group('RUN-42')}.querySelector('h3 button'))`);
     await waitTrue(page,`${rows('RUN-42')}.length===6`,'six visits');
     check('requested return after cancel',await evaluate(page,has(`${rows('RUN-42')}[5]`,L('taskRuns.returnRequested',{node:L('taskRuns.roleDeveloper')}))),true);
-    check('cancelled by initiating manager',await evaluate(page,has(group('RUN-42'),L('taskRuns.cancelledNote'))),true);
+    check('cancelled visit 6: still No outcome, labelled native status, no success colour',await waitTrue(page,noOutcomeRow(`${rows('RUN-42')}[5]`),'cancelled visit 6 no outcome'),true);
+    // The fixture's cancel control is by s3_manager, RUN-42's initiating manager (initiator_agent_id).
+    check('cancelled by initiating manager (actor named, owner is the initiating manager)',await evaluate(page,`${has(group('RUN-42'),L('taskRuns.cancelledBy',{agent:'s3_manager'}))} && ${has(group('RUN-42'),L('taskRuns.owner',{agent:'s3_manager'}))}`),true);
+    check('cancelled note keeps earlier findings',await evaluate(page,has(group('RUN-42'),L('taskRuns.cancelledNote'))),true);
     check('contained, no overflow',await evaluate(page,contained),true);
     await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-limit-cancelled');await closePage(page);
   });

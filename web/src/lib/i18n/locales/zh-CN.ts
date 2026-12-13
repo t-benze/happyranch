@@ -82,6 +82,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "taskRuns.goesTo": "前往",
   "taskRuns.returnsTo": "退回到",
   "taskRuns.cantProceed": "无法继续",
+  "taskRuns.nativeStatus": "节点任务状态：{status}",
   "taskRuns.noOutcome": "无结果",
   "taskRuns.noOutcomeTimeout": "无结果 · 已超时",
   "taskRuns.noOutcomeFailed": "无结果 · 执行失败",

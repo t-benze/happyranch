@@ -20,7 +20,10 @@ View run link. The task column has a bounded width on both layouts, so a long vi
 ID truncates inside its link (full ID in the title, 44px target) and never pushes the
 other columns out from under their headers. A refused return (null outcome with a return `destination`, as served
 for `revision_limit_exhausted`) shows "Return to <node> requested, not started", also
-after cancellation, never an accepted result or successor visit. The client renders
+after cancellation, never an accepted result or successor visit. A visit with a null
+outcome reads "No outcome" in Outcome & reason (also after the run is cancelled); its
+native task status appears only as a separate, labelled "Node task status" fact in
+neutral text, never as an outcome or in a success colour. The client renders
 gracefully if `destination`, `revision` or `return_counters` is absent. A failed
 run-list or run read shows Unavailable with Retry, never zero runs; a failed refresh
 (including a later page) keeps the last loaded runs marked stale with Unavailable and

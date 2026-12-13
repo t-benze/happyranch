@@ -61,6 +61,15 @@ function NativeStepStatus({ step }: { step: RunStep }): JSX.Element {
   if (task.data?.task_id === step.taskId && !task.isError) return <WorkflowTaskStatusBadge status={task.data.status} />;
   return <span className="text-text-secondary text-xs">{t(task.isError ? 'taskRuns.statusUnavailable' : 'taskRuns.statusLoading')}</span>;
 }
+/** A visit without a workflow outcome: the native task status is a separate, labelled fact in neutral text,
+ * never an outcome or a success colour (the run's outcome stays "No outcome", also after cancellation). */
+function NativeStatusFact({ taskId }: { taskId: string }): JSX.Element {
+  const { t } = useTranslation();
+  const task = useTask(taskId);
+  const status = task.data?.task_id === taskId && !task.isError ? task.data.status : null;
+  return <p className="text-text-secondary mt-0.5 text-xs wrap-anywhere">{status ? t('taskRuns.nativeStatus', { status: TASK_STATUS[status] ? t(TASK_STATUS[status]) : status })
+    : t(task.isError ? 'taskRuns.statusUnavailable' : 'taskRuns.statusLoading')}</p>;
+}
 export function WorkflowRunSteps({ steps, base }: { steps: RunStep[]; base: string }): JSX.Element {
   const { t } = useTranslation();
   return <ol aria-label={t('taskRuns.steps')} className="divide-border-default divide-y">{steps.map(step => <WorkflowStepRow key={step.key} step={step} base={base} />)}</ol>;
@@ -138,7 +147,8 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
             <span className="wrap-anywhere">{outcomeLabel(step.outcome)}</span><Destination step={step} nodeLabel={nodeLabel} />
           </span> : noOutcome ? <span className="text-attention-text inline-flex items-center gap-1 font-medium"><CirclePause size={14} aria-hidden="true" />{noOutcome}</span>
             : step.current ? <span className="text-info inline-flex items-center gap-1 font-medium"><Clock size={14} aria-hidden="true" /><span className="text-text-primary">{t(progressKey ?? 'taskRuns.inProgress')}</span></span>
-              : step.taskId ? <NativeStepStatus step={step} /> : null}
+              : step.taskId ? <span className="text-text-secondary font-medium">{t('taskRuns.noOutcome')}</span> : null}
+          {!step.outcome && !step.current && step.taskId && <NativeStatusFact taskId={step.taskId} />}
           {step.findings.map((finding, j) => <p key={j} className="text-text-secondary mt-0.5 wrap-anywhere">{finding}</p>)}
           {requested && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
             <Undo2 size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
