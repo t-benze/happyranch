@@ -3,9 +3,31 @@
 ## Carrier-free task detail and workflow runs (THR-336 PR A)
 
 Task detail separates ordinary Subtasks from Workflow runs, ordered newest first
-by the recorded RUN number. Each expandable run has its own status, declared-step
-progress and View run link. Earlier retry/loop-back visits remain visible, with
-attempts counted per node. Run detail uses the same step rows. Step detail links
+by the recorded RUN number. THR-424 v4: each run is its own card keyed by run ID,
+with Expand all / Collapse all, which counts and toggles only cards whose history loaded
+(an unavailable card cannot expand) and is hidden when no card can expand. Collapsed, a card shows the workflow, run ID, request scope, state
+(Running, Completed, Held, Failed, Cancelled) and a one-line summary; Held, Failed and
+Cancelled cards also show the cause and the initiating manager as owner. A
+return-limit hold lists returns per destination (`return_counters`) and says only
+the initiating manager can cancel. Other holds qualify retry/rebrief/reassign by the
+run's remaining recovery allowances and say cancel-only once the served counts reach
+the definition's ceilings (for example `max_recoveries` 0). Running cards keep the
+recorded progress (Queued, Executing, Finishing) next to the node and visit. Expanded,
+one row per recorded visit shows node, the visit ordinal from the per-node attempt
+(Second visit…), `revision` as a separate Revision N marker, assignee, outcome,
+destination (`destination`, marking returns), findings and the node task link, plus a
+View run link. The task column has a bounded width on both layouts, so a long visit task
+ID truncates inside its link (full ID in the title, 44px target) and never pushes the
+other columns out from under their headers. A refused return (null outcome with a return `destination`, as served
+for `revision_limit_exhausted`) shows "Return to <node> requested, not started", also
+after cancellation, never an accepted result or successor visit. A visit with a null
+outcome reads "No outcome" in Outcome & reason (also after the run is cancelled); its
+native task status appears only as a separate, labelled "Node task status" fact in
+neutral text, never as an outcome or in a success colour. The client renders
+gracefully if `destination`, `revision` or `return_counters` is absent. A failed
+run-list or run read shows Unavailable with Retry, never zero runs; a failed refresh
+(including a later page) keeps the last loaded runs marked stale with Unavailable and
+Retry, and an empty retained list shows Unavailable. Run detail keeps the step rows. Step detail links
 the initiating task, run and role/attempt; its lineage parent is labelled Initiator.
 Carrier task rows/links are hidden on these surfaces, including the execution tree.
 Task list/dashboard/search changes are reserved for PR B.

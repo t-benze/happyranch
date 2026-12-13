@@ -6,7 +6,16 @@ export async function runWorkflowViewCases(h, { org, fixture: f, selected }) {
   const runLink = id => `document.querySelector('main a[href$="/workflows/runs/${id}"]')`;
   const firstId = f.seed.paging.first.runs[0].id;
   const lastId = f.seed.paging.last.runs[0].id;
-  for (const locale of ['en', 'zh-CN']) for (const width of [390, 1440]) {
+  // Task page (THR-424 v4): terminal run cards start collapsed and mount their View run link only when expanded,
+  // so card identity is the run number on each card toggle; links are checked after expanding.
+  const toggles = "[...document.querySelectorAll('main h3 button[aria-expanded]')]";
+  const toggleFor = run => `${toggles}.find(b => b.textContent.match(/RUN-\\d+/)?.[0] === ${quote(run.display_id)})`;
+  const firstCard = toggleFor(f.seed.paging.first.runs[0]);
+  const lastCard = toggleFor(f.seed.paging.last.runs[0]);
+  const allCards = `Boolean(${firstCard}) && Boolean(${lastCard}) && ${toggles}.length === 33`;
+  const taskUnavailable = locale => `document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailableTitle'))}) && document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailableTask'))})`;
+  const noCards = `${toggles}.length === 0 && !${runLink(firstId)} && !${runLink(lastId)}`;
+  for (const locale of ['en', 'zh-CN']) for (const width of [390, 1024, 1440]) {
     if (selected !== 'W08' && selected !== `W08-${locale}-${width}`) continue;
     for (const surface of ['runs', 'task']) {
       beginCase(`W08-${surface}-${locale}-${width}`, 'fresh cursor pages, restart and access refusal');
@@ -14,28 +23,31 @@ export async function runWorkflowViewCases(h, { org, fixture: f, selected }) {
       const from = ledger.length;
       const route = surface === 'runs' ? 'workflows/runs' : `tasks/${f.seed.paging.task.id}`;
       let page = await openPage(`${base}/orgs/${org}/${route}`, { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
-      check('first page mounted', await waitTrue(page, `Boolean(${runLink(firstId)})`, 'first page'), true);
+      check('first page mounted', await waitTrue(page, surface === 'task' ? `Boolean(${firstCard})` : `Boolean(${runLink(firstId)})`, 'first page'), true);
       if (surface === 'task') {
-        check('all task pages grouped together', await waitTrue(page, `Boolean(${runLink(lastId)}) && document.querySelectorAll('main h3 button[aria-expanded]').length === 33`, 'all grouped pages'), true);
+        check('all task pages grouped together', await waitTrue(page, allCards, 'all grouped pages'), true);
         check('task cursor GET carries original cursor', ledger.slice(from).some(r => r.path.endsWith('/sequential-workflows') && r.search.includes('cursor=')), true);
         const toggle = "document.querySelector('main h3 button[aria-expanded]')";
         const geometry = await evaluate(page, `(() => { const el=${toggle}; el.scrollIntoView({block:'center'}); el.focus(); const r=el.getBoundingClientRect(); return {bounds:r.left>=0&&r.right<=innerWidth+1,focus:document.activeElement===el,overflow:document.documentElement.scrollWidth>innerWidth+1}; })()`);
         check('group collapse reachable/focused/no overflow', geometry, {bounds:true,focus:true,overflow:false});
+        await evaluate(page, `[${firstCard}, ${lastCard}].forEach(b => { if (b.getAttribute('aria-expanded') === 'false') b.click(); })`);
+        check('expanded first and last cards link to their runs', await waitTrue(page, `Boolean(${runLink(firstId)}) && Boolean(${runLink(lastId)}) && ${firstCard}.getAttribute('aria-expanded') === 'true' && ${lastCard}.getAttribute('aria-expanded') === 'true'`, 'expanded run links'), true);
         await capture(page, `views-task-all-${locale}-${width}`, {locale,width,state:'all pages grouped',surface});
         await closePage(page); f.reset(); f.setRead('denied-last');
         page = await openPage(`${base}/orgs/${org}/${route}`, {width,height:width===390?844:900,init:seedLocale(locale)});
-        check('later page access denial discards every group', await waitTrue(page, `document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailable'))}) && !${runLink(firstId)} && !${runLink(lastId)}`, 'grouped later denial'), true);
+        check('later page access denial discards every group', await waitTrue(page, `${taskUnavailable(locale)} && ${noCards}`, 'grouped later denial'), true);
         await capture(page, `views-task-denied-${locale}-${width}`, {locale,width,state:'later page denied',surface});
         f.setRead('ok'); await clickSrc(page, button(tr(locale,'taskRuns.retry')));
-        check('read Retry restarts all pages', await waitTrue(page, `Boolean(${runLink(firstId)}) && Boolean(${runLink(lastId)})`, 'grouped retry'), true);
+        check('read Retry restarts all pages', await waitTrue(page, `${allCards} && !document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailableTitle'))})`, 'grouped retry'), true);
         await closePage(page); f.reset(); f.setRead('hold-last');
         page = await openPage(`${base}/orgs/${org}/${route}`, {width,height:width===390?844:900,init:seedLocale(locale)});
         await waitTrue(page, `document.body.textContent.includes(${quote(tr(locale,'taskRuns.loading'))})`, 'grouped loading');
         f.setRead('denied');
         await evaluate(page, "history.pushState({}, '', '/orgs/workflow-other/tasks/" + f.seed.paging.task.id + "'); window.dispatchEvent(new PopStateEvent('popstate'));");
-        await waitTrue(page, `document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailable'))})`, 'other org task denied');
+        await waitTrue(page, taskUnavailable(locale), 'other org task denied');
         f.releaseReads();
-        check('late prior-org task pages stay hidden', await waitTrue(page, `!${runLink(firstId)} && !${runLink(lastId)} && document.body.textContent.includes(${quote(tr(locale,'taskRuns.unavailable'))})`, 'task late fence'), true);
+        await new Promise(resolve => setTimeout(resolve, 150));
+        check('late prior-org task pages stay hidden', await waitTrue(page, `${noCards} && ${taskUnavailable(locale)}`, 'task late fence'), true);
         await capture(page, `views-task-late-${locale}-${width}`, {locale,width,surface,state:'late response'});
         await closePage(page); endCase(); continue;
       }

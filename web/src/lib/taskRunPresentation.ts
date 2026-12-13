@@ -1,6 +1,6 @@
 /** Accepted read facts only. Attempt counts are per-node visits, never assignment
  * generations or content epochs; earlier visits are never replaced. */
-import type { GenericSequentialRunDetail, SequentialRunDetail } from './api/workflowSequential';
+import type { GenericSequentialRunDetail, GenericVisitDestination, SequentialRunDetail } from './api/workflowSequential';
 import type { TaskWorkflowPresentation, TaskRecallNode } from './api/types';
 import { parseSetupDefinition, type SetupDefView } from './workflowSequentialView';
 
@@ -8,11 +8,17 @@ export interface RunStep {
   key: string; nodeId: string; role: string; attempt: number;
   taskId: string | null; agent: string | null; state: string; outcome: string | null;
   current: boolean; held: boolean;
+  /** THR-424 P1 server facts, null when the daemon does not send them; never re-derived here. */
+  findings: string[]; destination: GenericVisitDestination | null; revision: number | null;
 }
+export interface ReturnCounter { nodeId: string; role: string; used: number; limit: number }
+export interface RunCancellation { by: string | null; origin: 'control' | 'founder_cancel' | 'source_terminal' }
 export interface TaskRunView {
   steps: RunStep[]; definition: SetupDefView | null; position: number | null;
   sourceId: string | null; sourceAgent: string | null; heldCause: string | null; failureCause: string | null;
   historical: boolean; legacyHold: SequentialRunDetail['holds'][number] | null;
+  /** Recorded visits only (no unreached placeholders), in time order. */
+  visits: RunStep[]; returnCounters: ReturnCounter[] | null; cancellation: RunCancellation | null; scope: string | null;
 }
 export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDetail, definitionText?: string, definitionOverride?: SetupDefView): TaskRunView {
   const generic = detail.format === 'workflow-sequential-run-view@2';
@@ -28,12 +34,24 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
     const assignment = generic && 'assignment_id' in v ? detail.assignments.find(a => a.id === v.assignment_id) : null;
     return { key: v.id, nodeId: v.node_id, role: assignment?.role ?? definition?.nodes.find(n => n.id === v.node_id)?.role ?? v.node_id,
       attempt, taskId: native.task_id, agent: native.principal, state: v.state, outcome: v.outcome,
-      current: detail.run.active_visit_id === v.id, held: detail.run.state === 'held' && heldId === v.id };
+      current: detail.run.active_visit_id === v.id, held: detail.run.state === 'held' && heldId === v.id,
+      findings: v.findings, destination: 'destination' in v && v.destination ? v.destination : null,
+      revision: 'revision' in v && typeof v.revision === 'number' ? v.revision : null };
   });
+  const visits = [...steps];
   for (const n of definition?.nodes ?? []) {
     if (!counts.has(n.id)) steps.push({ key: `unreached:${n.id}`, nodeId: n.id, role: n.role, attempt: 0,
-      taskId: null, agent: null, state: 'not_started', outcome: null, current: false, held: false });
+      taskId: null, agent: null, state: 'not_started', outcome: null, current: false, held: false, findings: [], destination: null, revision: null });
   }
+  const roleOf = (nodeId: string) => definition?.nodes.find(n => n.id === nodeId)?.role ?? nodeId;
+  const returnCounters = generic && Array.isArray(detail.return_counters)
+    ? detail.return_counters.map(c => ({ nodeId: c.node_id, role: roleOf(c.node_id), used: c.used, limit: c.limit })) : null;
+  const cancelled = generic ? detail.run.terminal_outcome === 'cancelled' || detail.run.progress === 'cancelling' : detail.run.state === 'cancelled';
+  const control = generic ? detail.controls.find(c => c.action === 'cancel') : undefined;
+  const native = generic ? detail.native_cancellations.find(c => c.kind === 'cancelled') : undefined;
+  const cancellation: RunCancellation | null = !cancelled ? null : control ? { by: control.actor_principal, origin: 'control' }
+    : native ? { by: null, origin: native.origin } : { by: null, origin: 'control' };
+  const scope = generic ? detail.request.split('\n').map(line => line.trim()).find(Boolean) ?? null : null;
   const stopped = steps.find(s => s.held || s.current);
   const last = steps.filter(s => s.taskId).at(-1);
   const terminal = generic ? detail.run.state === 'finished' : ['completed', 'failed', 'cancelled'].includes(detail.run.state);
@@ -46,7 +64,7 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
   const edge = definition?.nodes.find(n => n.id === lastVisit?.node_id)?.outcomes.find(o => o.outcome === lastVisit?.outcome)?.edge;
   const failureCause = lastVisit?.findings[0] ?? (edge?.action === 'fail' ? edge.code : null);
   const legacyHold = !generic && detail.run.state === 'held' ? detail.holds.find(h => h.visit_id === heldId) ?? null : null;
-  return { failureCause, steps, definition, historical: !generic, legacyHold, position: index >= 0 ? index + 1 : null,
+  return { failureCause, steps, visits, returnCounters, cancellation, scope, definition, historical: !generic, legacyHold, position: index >= 0 ? index + 1 : null,
     sourceId: generic ? detail.run.initiator_task_id : detail.run.tasks.find(t => t.relationship === 'source')?.task_id ?? null,
     sourceAgent: generic ? detail.run.initiator_agent_id : null,
     heldCause: generic ? detail.run.hold?.cause ?? null : legacyHold?.cause ?? null };

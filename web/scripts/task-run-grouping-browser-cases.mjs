@@ -25,7 +25,9 @@ export function createTaskRunGroupingFixture(seed, org) {
       details = [42,43,40,3].map((number, runIndex) => {
         const carrier = `TASK-CARRIER-${number}`, runId = `synthetic-run-${number}`;
         tasks.set(carrier, task(carrier, source, null, 'pending', 'Internal workflow placeholder'));
-        const visits = (number === 42 ? state === 'loopback' ? [0,1,0,1,0] : ['completed','initiator-finished'].includes(state) ? [0,1,0,1,2,2,3] : [0,1,0,1,2,2] : number === 3 ? [0] : [0,1,2,3]).map((index, ordinal) => {
+        const limitState = number === 42 && ['limit','limit-cancelled'].includes(state);
+        const sequence = (number === 42 ? limitState ? [0,1,0,1,0,1] : state === 'loopback' ? [0,1,0,1,0] : ['completed','initiator-finished'].includes(state) ? [0,1,0,1,2,2,3] : [0,1,0,1,2,2] : number === 3 ? [0] : [0,1,2,3]);
+        const visits = sequence.map((index, ordinal) => {
           const id = `visit-${number}-${ordinal+1}`;
           const taskId = number === 3 ? 'TASK-SEQ-seq-visit-' + '8f'.repeat(32) : `TASK-${number*100+ordinal+1}`;
           const failed = number === 42 && index === 2;
@@ -34,7 +36,8 @@ export function createTaskRunGroupingFixture(seed, org) {
           tasks.set(taskId, task(taskId, carrier, agent, status, `${roles[index]} synthetic visit`));
           return { id, node_id: nodes[index], ordinal: ordinal+1, state: failed ? 'held' : 'completed', selected: true,
             assignment_id: `assignment-${number}-${index}`, assignment_generation: 1, accepted_result_id: null,
-            outcome: index === 1 ? ordinal === 1 ? 'REQUEST_CHANGES' : 'APPROVE' : failed ? null : 'produced', findings: [], content_provenance: 'agent_reported',
+            // Review requests changes only when the next recorded visit returns to Develop (or the return is refused).
+            outcome: index === 1 ? sequence[ordinal+1] === 0 || limitState ? 'REQUEST_CHANGES' : 'APPROVE' : failed ? null : 'produced', findings: [], content_provenance: 'agent_reported',
             native: { kind: 'engine_authenticated', task_id: taskId, principal: agent, session_id: null, result_id: null, terminal_digest: null, outer_digest: null } };
         });
         let runState = number === 42 ? 'held' : number === 43 ? 'running' : 'finished';
@@ -43,23 +46,55 @@ export function createTaskRunGroupingFixture(seed, org) {
         let outcome = number === 3 ? 'cancelled' : number === 40 ? 'completed' : null;
         if (number === 42 && ['queued','executing','finishing','cancelling'].includes(state)) { runState = 'running'; progress = {finishing:'result_pending_settlement'}[state] ?? state; }
         if (number === 42 && ['completed','failed','cancelled','initiator-finished'].includes(state)) { runState = 'finished'; outcome = state === 'initiator-finished' ? 'completed' : state; }
+        if (number === 42 && state === 'limit-cancelled') { runState = 'finished'; outcome = 'cancelled'; }
         if (number === 42 && state === 'loopback') { runState = 'running'; progress = 'executing'; }
         if (number === 42 && ['running'].includes(runState)) {
           const v=visits.at(-1); v.state=progress==='queued'?'queued':progress==='result_pending_settlement'?'waiting':'running';
           const native=tasks.get(v.native.task_id); native.status=progress==='queued'?'pending':'in_progress';
         }
         if (number === 42 && outcome === 'failed') visits.at(-1).findings=['Synthetic QA failure cause'];
+        // RUN-43's last (Final) visit is the active or held one: no recorded outcome yet; running while executing.
+        if (number === 43) {
+          const v=visits.at(-1); v.outcome=null; v.state=runState==='running'?'running':'held';
+          if(runState==='running') tasks.get(v.native.task_id).status='in_progress';
+        }
+        // THR-424 P1 server facts in the merged run-view@2 shape (sequential_views.py): destination follows the
+        // recorded outcome; revision = admitted returns into the visit's node before it; a QA retry (null
+        // outcome) has no destination and spends no return. The refused sixth Review (return limit 2 of 2)
+        // keeps its requested destination with a null outcome and no accepted result.
+        const ended = outcome === 'completed' ? 'terminal' : null;
+        const returns = {};
+        visits.forEach((v, i) => {
+          v.revision = returns[v.node_id] ?? 0;
+          const next = visits[i + 1];
+          if (v.outcome === null) v.destination = null;
+          else if (next) {
+            const back = nodes.indexOf(next.node_id) <= nodes.indexOf(v.node_id);
+            v.destination = { kind: 'node', node_id: next.node_id, is_return: back };
+            if (back) returns[next.node_id] = (returns[next.node_id] ?? 0) + 1;
+          } else v.destination = ended ? { kind: ended } : null;
+        });
+        if (limitState) {
+          const v = visits.at(-1);
+          v.outcome = null; v.state = 'held'; v.destination = { kind: 'node', node_id: 'develop', is_return: true };
+          v.findings = [];
+        }
         const current = number === 42 ? visits.at(-1) : number === 43 ? visits.at(-1) : null;
         const run = { abi:'@2', history_label:'current_v2', id:runId, run_number:number, display_id:`RUN-${number}`,
           definition_id:coding.id, definition:clone(coding.pin), settings_id:'synthetic-settings', settings:{generation:1,snapshot_digest:'a'.repeat(64)},
           initiator_task_id:source, initiator_agent_id:'s3_manager', state:runState, terminal_outcome:outcome, progress,
           active_visit_id:runState === 'running' ? current?.id ?? null : null,
-          hold:runState === 'held' ? {event_id:'held-synthetic',node_id:current.node_id,visit_id:current.id,cause:'task_timed_out_without_result'} : null,
-          visits:visits.length,result_events:visits.length,stored_events:visits.length,recoveries:1,
+          hold:runState === 'held' ? {event_id:'held-synthetic',node_id:current.node_id,visit_id:current.id,cause:limitState ? 'revision_limit_exhausted' : 'task_timed_out_without_result'} : null,
+          visits:visits.length,result_events:visits.length,stored_events:visits.length,recoveries:number === 42 && state === 'no-recovery' ? 0 : 1,
           tasks:[{task_id:source,relationship:'source',visit_id:null},{task_id:carrier,relationship:'carrier',visit_id:null},...visits.map(v=>({task_id:v.native.task_id,relationship:'visit',visit_id:v.id}))] };
-        return {format:'workflow-sequential-run-view@2',org_slug:org,run,definition_json:JSON.stringify(declared),request:'Synthetic grouping request',inputs:[],
+        const runDefinition = number === 42 && state === 'no-recovery' ? { ...declared, limits: { ...declared.limits, max_recoveries: 0 } } : declared;
+        const controls = number === 42 && state === 'limit-cancelled' ? [{ id:'control-42-cancel', event_id:'event-42-cancel', event_sequence:99, operation_key:'synthetic-cancel', action:'cancel',
+          actor_task_id:source, actor_principal:'s3_manager', actor_session_id:'synthetic-session', actor_result_id:1, expected_cas:1, expected_held_event_id:'held-synthetic',
+          new_visit_id:null, request_digest:'d'.repeat(64), receipt_digest:'e'.repeat(64) }] : [];
+        return {format:'workflow-sequential-run-view@2',org_slug:org,run,definition_json:JSON.stringify(runDefinition),request:'Synthetic grouping request',inputs:[],
+          return_counters:[{node_id:'develop',used:returns.develop ?? 0,limit:2}],
           assignments:nodes.map((node_id,i)=>({id:`assignment-${number}-${i}`,node_id,role:roles[i],generation:1,principal:['s3_author','s3_reviewer','s3_qa','s3_manager'][i],principal_source:'run',predecessor_id:null,snapshot_digest:'b'.repeat(64),requested:{model:null,reasoning_effort:null},origins:{model:'agent_default',reasoning_effort:'agent_default'},selection:{model_override:null,reasoning_effort_override:null,override_source:null},effective:{model:null,reasoning_effort:null},executor:{name:'synthetic',kind:'synthetic',workspace_adapter_id:null,command_adapter_id:null}})),
-          controls:[],native_cancellations:[],visits,outputs:[]};
+          controls,native_cancellations:[],visits,outputs:[]};
       });
       const old = details.find(d => d.run.run_number === 3);
       const limits = JSON.parse(legacyDefinition.definition_json).limits;
@@ -81,21 +116,35 @@ export function createTaskRunGroupingFixture(seed, org) {
     setRead(value) { mode = value; }, release() { mode='ok'; held.splice(0).forEach(f=>f()); },
     handle(req,res,leaf) {
       const json=(status,body)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(body));};
-      const send = value => {
-        if (mode==='loading') held.push(()=>json(200,value));
+      // `network*` modes drop the connection (a transport failure, kept as refreshFailed by the hooks);
+      // `detail-unavailable` serves the lists but refuses each run detail with 409 history_unverified;
+      // `detail-mixed` refuses only the terminal RUN-40 and RUN-3 details.
+      const drop=()=>{req.socket.destroy();return true;};
+      const send = (value, kind = 'list', runNumber = null) => {
+        if (mode==='network') drop();
+        else if ((mode==='detail-unavailable' || mode==='detail-mixed' && [40,3].includes(runNumber)) && kind==='detail') json(409,{detail:{format:'workflow-sequential-unavailable@2',org_slug:org,state:'unavailable',code:'history_unverified'}});
+        else if (mode==='detail-unavailable' || mode==='detail-mixed') json(200,value);
+        else if (mode==='loading') held.push(()=>json(200,value));
         else if (mode==='denied') json(403,{detail:{code:'synthetic_denied'}});
         else if (mode==='unavailable') json(409,{detail:{format:'workflow-sequential-unavailable@2',org_slug:org,state:'unavailable',code:'history_unverified'}});
         else json(200,value);
       };
       if (leaf === 'workflows/sequential/views/v2/runs') {send({format:'workflow-sequential-runs-view@2',org_slug:org,storage:'readable',runs:details.map(d=>d.format==='workflow-sequential-history-view@2'?{abi:'@1',history_label:'historical_v1',run:d.run}:d.run),next_cursor:null});return true;}
       const run=details.find(d=>leaf===`workflows/sequential/views/v2/runs/${d.run.id}`);
-      if(run){send(run.format==='workflow-sequential-history-view@2'?{format:run.format,org_slug:org,abi:'@1',history_label:'historical_v1',detail:run.detail}:run);return true;}
+      if(run){send(run.format==='workflow-sequential-history-view@2'?{format:run.format,org_slug:org,abi:'@1',history_label:'historical_v1',detail:run.detail}:run,'detail',run.run.run_number);return true;}
       if (leaf===`workflows/sequential/definitions/${legacyDefinition.id}`) {json(200,legacyDefinition);return true;}
       const match=leaf.match(/^tasks\/([^/]+)(.*)$/);
       if(!match)return false;
       const id=decodeURIComponent(match[1]),suffix=match[2];
       const record=tasks.get(id); if(!record)return false;
-      if(suffix==='/sequential-workflows'){send({format:'workflow-sequential-task-runs@2',org_slug:org,task_id:id,storage:'readable',runs:details.filter(d=>d.run.tasks.some(t=>t.task_id===id)).map(d=>d.format==='workflow-sequential-history-view@2'?{abi:'@1',history_label:'historical_v1',run:d.run}:d.run),next_cursor:null});return true;}
+      if(suffix==='/sequential-workflows'){
+        const runs=details.filter(d=>d.run.tasks.some(t=>t.task_id===id)).map(d=>d.format==='workflow-sequential-history-view@2'?{abi:'@1',history_label:'historical_v1',run:d.run}:d.run);
+        // `network-last`: the first page is served and the later cursor page drops (a failed later page).
+        if(mode==='network-last'){
+          if(new URL(req.url,'http://private').searchParams.get('cursor'))return drop();
+          json(200,{format:'workflow-sequential-task-runs@2',org_slug:org,task_id:id,storage:'readable',runs:runs.slice(0,1),next_cursor:'synthetic-page-2'});return true;
+        }
+        send({format:'workflow-sequential-task-runs@2',org_slug:org,task_id:id,storage:'readable',runs,next_cursor:null});return true;}
       function tree(taskId){const r=tasks.get(taskId);return {task_id:taskId,status:r.status,brief:r.brief,assigned_agent:r.assigned_agent,output_summary:null,children:[...tasks.values()].filter(t=>t.parent_task_id===taskId).map(t=>tree(t.task_id))};}
       if(suffix==='/recall'){json(200,tree(id));return true;}
       if(suffix==='/events'){res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-store'});res.write('data: '+JSON.stringify({type:'audit',action:'workflow_started',timestamp:'2026-12-11T08:00:00+00:00',agent:'s3_manager',payload:{source_task_id:source,carrier_task_id:'TASK-CARRIER-42',children:[{task_id:'TASK-CARRIER-42'},{task_id:'TASK-4206'}]}})+'\n\n');return true;}
@@ -114,7 +163,8 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   const {openPage,closePage,evaluate,waitTrue,clickSrc,capture,check,beginCase,endCase,base,tr,seedLocale,ledger,cdp,crossTabSwitch}=h;
   const [,locale='en',widthText='390',theme='light']=selected.split('-');
   const actualLocale=selected.includes('zh-CN')?'zh-CN':locale;
-  const width=selected.includes('1440')?1440:Number(widthText)||390;
+  // `zh-CN` contains a hyphen, so read the width as the first 3-4 digit segment.
+  const width=Number(selected.match(/-(\d{3,4})(?=-|$)/)?.[1] ?? widthText)||390;
   const actualTheme=selected.endsWith('dark')?'dark':'light';
   const g=f.grouping;
   const contains=text=>`document.querySelector('main').textContent.includes(${quote(text)})`;
@@ -132,24 +182,25 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
       check(state+' displayed',await evaluate(page,['paused','two-held'].includes(state)?contains(tr(actualLocale,key,{count:2})):`${group}.textContent.includes(${quote(tr(actualLocale,key))})`),true);
       check(state+' carrier absent',await evaluate(page,noCarrier),true);
       check(state+' responsive',await evaluate(page,overflow),true);
-      if(['queued','executing','finishing','cancelling'].includes(state))check('declared position does not count retry visits',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.step',{position:3,total:4}))})`),true);
-      if(state==='loopback')check('loop-back lowers declared position',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.step',{position:1,total:4}))})`),true);
+      if(['queued','executing','finishing','cancelling'].includes(state))check('headline names node and actual visit',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.atVisit',{node:tr(actualLocale,'taskRuns.roleQA'),count:6}))})`),true);
+      if(state==='loopback')check('loop-back headline names Developer visit 5',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.atVisit',{node:tr(actualLocale,'taskRuns.roleDeveloper'),count:5}))})`),true);
       if(state==='failed')check('recorded failure cause',await evaluate(page,`${group}.textContent.includes('Synthetic QA failure cause')`),true);
-      if(['completed','initiator-finished'].includes(state))check('completed final allows full progress',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.step',{position:4,total:4}))})`),true);
+      if(['completed','initiator-finished'].includes(state))check('completed summary counts visits and returns',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.visitCount',{count:7}))}) && ${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.returnCount',{count:1}))})`),true);
       await evaluate(page,`${group}.scrollIntoView({block:'center'})`);await shot(page,'state-'+state);
       await closePage(page);endCase();
     }
     return;
   }
+  if (selected.startsWith('W11')) { await runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contains,overflow,noCarrier}); return; }
   beginCase(selected,'THR336 carrier-free grouping, attempts, breadcrumb, fallback, focus and responsive layout');
   const from=ledger.length;
   g.set('held');
   let page=await open(`tasks/${g.source}`);
   await waitTrue(page,contains('RUN-42'),'held groups mounted');
-  await waitTrue(page,contains(tr(actualLocale,'taskRuns.notStarted')),'unreached step');
+  await waitTrue(page,contains(tr(actualLocale,'taskRuns.repeat2')),'repeat visit label');
   check('no carrier in initiator sections/links',await evaluate(page,noCarrier),true);
   check('newest run first and all groups',await evaluate(page,`[...document.querySelectorAll('main h3 button[aria-expanded]')].map(b=>b.textContent.match(/RUN-\\d+/)?.[0])`),['RUN-43','RUN-42','RUN-40','RUN-3']);
-  check('every QA attempt retained',await evaluate(page,`[...document.querySelectorAll('main li')].filter(n=>n.textContent.includes('TASK-4205')||n.textContent.includes('TASK-4206')).length`),2);
+  check('every QA attempt retained',await evaluate(page,`[...document.querySelectorAll('main ol[aria-label] > li')].filter(n=>n.textContent.includes('TASK-4205')||n.textContent.includes('TASK-4206')).length`),2);
   check('held badge and explanatory recovery',await evaluate(page,`${contains(tr(actualLocale,'taskRuns.heldOne'))} && ${contains(tr(actualLocale,'taskRuns.recovery'))}`),true);
   check('no hold-time placeholder',await evaluate(page,`!document.querySelector('main').textContent.includes('Held since')`),true);
   check('no horizontal page overflow',await evaluate(page,overflow),true);
@@ -179,6 +230,30 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   await clickSrc(page,legacyToggle);
   check('legacy full ID available on hover/copy',await waitTrue(page,"Boolean(document.querySelector('main a[title^=\"TASK-SEQ-seq-visit-\"]'))",'legacy full ID'),true);
   check('legacy expanded group no page overflow',await evaluate(page,overflow),true);
+  // Round-3 finding 1: a 64-hex visit task ID must not widen the task column. The card is overflow-hidden, so the
+  // document check above cannot see clipping; measure the expanded row, its link and each column directly.
+  const legacyGroup="[...document.querySelectorAll('main section[aria-labelledby]')].find(s=>s.querySelector('h3 button')?.textContent.includes('RUN-3'))";
+  const legacyLayout=await evaluate(page,`(()=>{const s=${legacyGroup},card=s.parentElement,li=s.querySelector('ol[aria-label] > li'),a=li?.querySelector('a[title^="TASK-SEQ-seq-visit-"]');
+    if(!a)return {present:false};const c=card.getBoundingClientRect(),r=li.getBoundingClientRect(),l=a.getBoundingClientRect(),label=a.querySelector('.truncate');
+    return {present:true,linkInCard:l.left>=c.left-1&&l.right<=c.right+1,linkInRow:l.left>=r.left-1&&l.right<=r.right+1,linkHeight:l.height>=44,
+      truncatedInLink:label.scrollWidth>label.clientWidth&&label.getBoundingClientRect().right<=l.right+1,
+      title:a.title==='TASK-SEQ-seq-visit-'+'8f'.repeat(32),href:a.getAttribute('href').endsWith('/tasks/TASK-SEQ-seq-visit-'+'8f'.repeat(32)),
+      cardContained:card.scrollWidth<=card.clientWidth+1};})()`);
+  check('legacy long-ID row rendered',legacyLayout.present,true);
+  check('long-ID link inside card and row, 44px, truncated in link, full title/href',legacyLayout,{present:true,linkInCard:true,linkInRow:true,linkHeight:true,truncatedInLink:true,title:true,href:true,cardContained:true});
+  // Every expanded visit row: the node label stays on one line and, on the wide layout, each cell starts under its header.
+  const columns=await evaluate(page,`(()=>{const out=[];for(const ol of document.querySelectorAll('main section[aria-labelledby] ol[aria-label]')){
+    const header=ol.previousElementSibling,wide=!!header&&getComputedStyle(header).display==='grid',h=wide?[...header.children].map(x=>x.getBoundingClientRect()):[];
+    for(const li of ol.children){if(!li.querySelector(':scope > div.row-start-1'))continue;
+      const node=li.querySelector(':scope > div.col-start-2.row-start-1'),who=li.querySelector(':scope > div.row-start-2'),what=li.querySelector(':scope > div.row-start-3'),task=li.querySelector(':scope > div.col-start-3');
+      const label=node.querySelector('span.block'),rg=document.createRange();rg.selectNodeContents(label);
+      const lines=new Set([...rg.getClientRects()].map(x=>Math.round(x.top))).size,n=node.getBoundingClientRect(),w=who.getBoundingClientRect(),o=what.getBoundingClientRect(),t=task.getBoundingClientRect();
+      const near=(x,y)=>Math.abs(x-y)<=2;
+      out.push({row:li.textContent.slice(0,40),lines,aligned:wide?near(n.left,h[1].left)&&near(w.left,h[2].left)&&near(o.left,h[3].left)&&near(t.right,h[4].right)
+        :near(w.left,n.left)&&near(o.left,n.left)&&w.top>=n.bottom-1});}}return out;})()`);
+  check('expanded visit rows measured',columns.length>0,true);
+  check('node label one line and columns under their headers',columns.filter(c=>c.lines!==1||!c.aligned),[]);
+  await evaluate(page,`${legacyGroup}.scrollIntoView({block:'center'})`);await shot(page,'legacy-long-id-expanded');
   await closePage(page);
   page=await open('tasks/TASK-4206');
   await waitTrue(page,contains('RUN-42'),'step breadcrumb');
@@ -199,7 +274,7 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   await shot(page,'step-legacy');await closePage(page);
   for(const mode of ['loading','denied','unavailable']){
     g.set('held',mode);page=await open(`tasks/${g.source}`);
-    const expected=mode==='loading'?'taskRuns.loading':'taskRuns.unavailable';
+    const expected=mode==='loading'?'taskRuns.loading':'taskRuns.unavailableTitle';
     await waitTrue(page,contains(tr(actualLocale,expected)),mode+' state');
     check(mode+' has no run metadata or carrier',await evaluate(page,`${noCarrier} && !(${contains('RUN-42')})`),true);
     if(mode!=='loading')check(mode+' plain native step fallback',await evaluate(page,contains('TASK-4206')),true);
@@ -232,4 +307,127 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   }
   check('no workflow mutations',ledger.slice(from).filter(r=>r.method!=='GET'&&r.path.includes('/workflows/')),[]);
   endCase();
+}
+
+/** THR-424 v4 review fixes (TASK-21690 findings 1-7), driven by the run-view@2 fixture facts above. */
+async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contains,overflow,noCarrier}) {
+  const {evaluate,waitTrue,check,beginCase,endCase,tr,ledger,closePage}=h;
+  const L=(key,params)=>tr(actualLocale,key,params);
+  const group=run=>`[...document.querySelectorAll('main section[aria-labelledby]')].find(s=>s.querySelector('h3 button')?.textContent.includes(${quote(run)}))`;
+  const rows=run=>`[...${group(run)}.querySelectorAll('ol[aria-label] > li')]`;
+  const has=(scope,text)=>`${scope}.textContent.includes(${quote(text)})`;
+  const contained=`${overflow} && [...document.querySelectorAll('main section[aria-labelledby]')].every(s=>s.scrollWidth<=s.clientWidth+1)`;
+  const refresh=`window.dispatchEvent(new Event('visibilitychange')); true`;
+  const from=ledger.length;
+  const steps=async(id,what,body)=>{beginCase(`${selected}-${id}`,what);await body();endCase();};
+  // Visit 6 (refused return, null outcome): explicit No outcome, the native status only as a labelled neutral fact,
+  // no success colour (accent classes) and no bare native "Completed" badge in the row.
+  const noOutcomeRow=row=>`(r=>${has('r',L('taskRuns.noOutcome'))} && ${has('r',L('taskRuns.nativeStatus',{status:L('taskRuns.completed')}))}
+    && !r.querySelector('.bg-accent-soft, .text-accent-text') && ![...r.querySelectorAll('*')].some(e=>e.textContent.trim()===${quote(L('taskRuns.completed'))}))(${row})`;
+
+  await steps('repeat','F3: visit ordinal from the per-node attempt; revision is a separate indicator',async()=>{
+    g.set('held');const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,contains('RUN-42'),'held run');
+    await waitTrue(page,`${rows('RUN-42')}.length===6`,'six visits');
+    check('develop second visit: Second visit + Revision 1',await evaluate(page,`(r=>${has('r[2]',L('taskRuns.repeat2'))} && ${has('r[2]',L('taskRuns.revision',{count:1}))})(${rows('RUN-42')})`),true);
+    check('review second visit keeps Second visit, no revision',await evaluate(page,`(r=>${has('r[3]',L('taskRuns.repeat2'))} && !${has('r[3]',L('taskRuns.revision',{count:1}))})(${rows('RUN-42')})`),true);
+    check('QA retry keeps Second visit',await evaluate(page,`(r=>${has('r[5]',L('taskRuns.repeat2'))})(${rows('RUN-42')})`),true);
+    check('F7 node-task links are at least 44px tall',await evaluate(page,`[...document.querySelectorAll('main ol[aria-label] > li a[href*="/tasks/TASK-42"]')].every(a=>a.getBoundingClientRect().height>=44)`),true);
+    check('contained, no overflow',await evaluate(page,contained),true);
+    await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-repeat-revision');await closePage(page);
+  });
+  await steps('limit','F2: refused return shows the requested destination, not started, with no successor',async()=>{
+    g.set('limit');const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,contains(L('taskRuns.heldLimit')),'limit hold');
+    const requested=L('taskRuns.returnRequested',{node:L('taskRuns.roleDeveloper')});
+    check('sixth visit shows requested destination',await evaluate(page,`(r=>r.length===6 && ${has('r[5]',requested)})(${rows('RUN-42')})`),true);
+    check('per-destination counter and cancel-only copy',await evaluate(page,`${has(group('RUN-42'),L('taskRuns.returnsUsed',{node:L('taskRuns.roleDeveloper'),used:2,limit:2}))} && !${has(group('RUN-42'),L('taskRuns.recovery'))}`),true);
+    check('held visit 6: No outcome, labelled native status, no success colour',await waitTrue(page,noOutcomeRow(`${rows('RUN-42')}[5]`),'held visit 6 no outcome'),true);
+    check('develop third visit: Third visit + Revision 2',await evaluate(page,`(r=>${has('r[4]',L('taskRuns.repeat3'))} && ${has('r[4]',L('taskRuns.revision',{count:2}))})(${rows('RUN-42')})`),true);
+    check('contained, no overflow',await evaluate(page,contained),true);
+    await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-limit-requested');await closePage(page);
+  });
+  await steps('limit-cancelled','F2: the requested return stays visible after cancellation',async()=>{
+    g.set('limit-cancelled');const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,contains('RUN-42'),'cancelled run');
+    await evaluate(page,`(b=>{if(b.getAttribute('aria-expanded')==='false')b.click();})(${group('RUN-42')}.querySelector('h3 button'))`);
+    await waitTrue(page,`${rows('RUN-42')}.length===6`,'six visits');
+    check('requested return after cancel',await evaluate(page,has(`${rows('RUN-42')}[5]`,L('taskRuns.returnRequested',{node:L('taskRuns.roleDeveloper')}))),true);
+    check('cancelled visit 6: still No outcome, labelled native status, no success colour',await waitTrue(page,noOutcomeRow(`${rows('RUN-42')}[5]`),'cancelled visit 6 no outcome'),true);
+    // The fixture's cancel control is by s3_manager, RUN-42's initiating manager (initiator_agent_id).
+    check('cancelled by initiating manager (actor named, owner is the initiating manager)',await evaluate(page,`${has(group('RUN-42'),L('taskRuns.cancelledBy',{agent:'s3_manager'}))} && ${has(group('RUN-42'),L('taskRuns.owner',{agent:'s3_manager'}))}`),true);
+    check('cancelled note keeps earlier findings',await evaluate(page,has(group('RUN-42'),L('taskRuns.cancelledNote'))),true);
+    check('contained, no overflow',await evaluate(page,contained),true);
+    await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-limit-cancelled');await closePage(page);
+  });
+  for (const [state,key] of [['queued','taskRuns.queued'],['executing','taskRuns.executing'],['finishing','taskRuns.finishing']]) await steps(state,'F5: recorded progress label kept alongside node and visit',async()=>{
+    g.set(state);const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,contains('RUN-42'),state);
+    const headline=`${L('taskRuns.atVisit',{node:L('taskRuns.roleQA'),count:6})} · ${L(key)}`;
+    check(state+' headline',await evaluate(page,has(group('RUN-42'),headline)),true);
+    check(state+' current visit row',await evaluate(page,has(`${rows('RUN-42')}[5]`,L(key))),true);
+    check('contained, no overflow',await evaluate(page,contained),true);
+    await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-progress-'+state);await closePage(page);
+  });
+  await steps('no-recovery','F6: hold guidance is cancel-only when no recovery allowance remains',async()=>{
+    g.set('no-recovery');const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,contains(L('taskRuns.heldTimeout',{node:L('taskRuns.roleQA')})),'timeout hold');
+    check('no retry/rebrief/reassign promise',await evaluate(page,`!${has(group('RUN-42'),L('taskRuns.recovery'))} && ${has(group('RUN-42'),L('taskRuns.recoveryExhausted',{agent:'\u0000'}).split('\u0000')[0])}`),true);
+    await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-no-recovery');await closePage(page);
+    g.set('held');const ok=await open(`tasks/${g.source}`);
+    await waitTrue(ok,contains('RUN-42'),'held with allowances');
+    check('allowances left: qualified copy',await evaluate(ok,`${has(group('RUN-42'),L('taskRuns.recovery'))} && !${has(group('RUN-42'),L('taskRuns.recoveryExhausted',{agent:'\u0000'}).split('\u0000')[0])}`),true);
+    await evaluate(ok,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(ok,'v4-recovery-qualified');await closePage(ok);
+  });
+  await steps('detail-unavailable','F4: a 409 run detail shows only the fixed message, Retry and plain native steps',async()=>{
+    g.set('held','detail-unavailable');const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,contains(L('taskRuns.unavailableRun')),'run unavailable');
+    check('no workflow name or RUN number',await evaluate(page,`!${contains('RUN-4')} && !${contains(L('taskRuns.codingName',{version:3}))}`),true);
+    check('plain native step rows kept',await evaluate(page,contains('TASK-4206')),true);
+    check('Retry present',await evaluate(page,`[...document.querySelectorAll('main button')].some(b=>b.textContent===${quote(L('taskRuns.retry'))})`),true);
+    check('no carrier, no overflow',await evaluate(page,`${noCarrier} && ${overflow}`),true);
+    // Round-3 finding 2: no card can expand, so there is no Expand all / Collapse all control.
+    await waitTrue(page,`document.querySelectorAll('main [role=status]').length>=4`,'all four refused');
+    check('all refused: no Expand all / Collapse all',await evaluate(page,`![...document.querySelectorAll('main button')].some(b=>[${quote(L('taskRuns.expandAll'))},${quote(L('taskRuns.collapseAll'))}].includes(b.textContent))`),true);
+    await shot(page,'v4-detail-unavailable');await closePage(page);
+  });
+  await steps('detail-mixed','Expand all acts only on cards whose history loaded',async()=>{
+    g.set('held','detail-mixed');const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,`${contains('RUN-42')} && ${contains('RUN-43')} && document.querySelectorAll('main [role=status]').length>=2`,'mixed results');
+    const all=`[...document.querySelectorAll('main button')].find(b=>[${quote(L('taskRuns.expandAll'))},${quote(L('taskRuns.collapseAll'))}].includes(b.textContent))`;
+    const state=`(b=>b?{label:b.textContent,pressed:b.getAttribute('aria-pressed'),open:[...document.querySelectorAll('main h3 button[aria-expanded]')].map(x=>x.getAttribute('aria-expanded'))}:null)(${all})`;
+    check('two loaded cards open: Collapse all, pressed',await evaluate(page,state),{label:L('taskRuns.collapseAll'),pressed:'true',open:['true','true']});
+    check('refused cards keep fixed message only',await evaluate(page,`!${contains('RUN-40')} && !${contains('RUN-3')} && ${contains('TASK-4001')}`),true);
+    await evaluate(page,`document.querySelector('#task-workflow-runs-heading').scrollIntoView({block:'start'})`);await shot(page,'v4-detail-mixed');
+    await evaluate(page,`${all}.click()`);
+    check('Collapse all closes only loaded cards',await waitTrue(page,`(s=>s&&s.label===${quote(L('taskRuns.expandAll'))}&&s.pressed==='false'&&s.open.join()==='false,false')(${state})`,'collapsed'),true);
+    await evaluate(page,`${all}.click()`);
+    check('Expand all reopens them: Collapse all again',await waitTrue(page,`(s=>s&&s.label===${quote(L('taskRuns.collapseAll'))}&&s.pressed==='true'&&s.open.join()==='true,true')(${state})`,'expanded'),true);
+    check('contained, no overflow',await evaluate(page,contained),true);
+    await closePage(page);
+  });
+  for (const [id,mode] of [['stale','network'],['stale-later-page','network-last']]) await steps(id,'F1: a failed refresh keeps retained runs marked stale with Unavailable + Retry',async()=>{
+    g.set('held');const page=await open(`tasks/${g.source}`);
+    await waitTrue(page,contains('RUN-42'),'loaded');
+    g.setRead(mode);await evaluate(page,refresh);
+    check(id+' stale notice',await waitTrue(page,contains(L('taskRuns.unavailableStale')),'stale notice'),true);
+    check(id+' retained runs still shown',await evaluate(page,contains('RUN-42')),true);
+    check('contained, no overflow',await evaluate(page,contained),true);
+    await evaluate(page,`document.querySelector('#task-workflow-runs-heading').scrollIntoView({block:'start'})`);await shot(page,'v4-'+id);
+    g.setRead('ok');
+    check(id+' Retry offered',await evaluate(page,`(b=>!!b&&(b.click(),true))([...document.querySelectorAll('main button')].find(b=>b.textContent===${quote(L('taskRuns.retry'))}))`),true);
+    check(id+' Retry clears stale notice',await waitTrue(page,`!${contains(L('taskRuns.unavailableStale'))} && ${contains('RUN-42')}`,'retry'),true);
+    await closePage(page);
+  });
+  await steps('stale-empty','F1: an empty retained list after a failed refresh is Unavailable, never zero runs',async()=>{
+    g.set('held');const page=await open(`tasks/${g.ordinary}`);
+    await waitTrue(page,`Boolean(document.querySelector('main h1, main h2'))`,'ordinary task');
+    await waitTrue(page,`!document.querySelector('main [role=status]')`,'loaded, no section');
+    check('zero runs: no section',await evaluate(page,`!document.querySelector('#task-workflow-runs-heading')`),true);
+    g.setRead('network');await evaluate(page,refresh);
+    check('stale empty shows Unavailable + Retry',await waitTrue(page,contains(L('taskRuns.unavailableTask')),'unavailable'),true);
+    check('no overflow',await evaluate(page,overflow),true);
+    await shot(page,'v4-stale-empty');g.setRead('ok');await closePage(page);
+  });
+  check('no workflow mutations',ledger.slice(from).filter(r=>r.method!=='GET'&&r.path.includes('/workflows/')),[]);
 }
