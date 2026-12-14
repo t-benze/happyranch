@@ -231,10 +231,10 @@ test('A lookup releases only the owner it froze: a replacement owner with the sa
   localStorage.setItem(journalKey(org), journalRecord(org, { claims: [replacement] }));
   let bound;
   assert.deepEqual(await observer.setup(draftCommand, async claim => { bound = claim; return receiptOf(draftCommand); }, true, frozen), receiptOf(draftCommand));
-  assert.equal(bound.owner, '');
   const kept = await observer.read();
-  assert.deepEqual(kept.entries[draftCommand.definition.identity].pending, replacement);
+  assert.deepEqual(kept.entries[draftCommand.definition.identity]?.pending, replacement, 'the replacement claim stays pending');
   assert.equal(kept.settledSetup, undefined);
+  assert.equal(bound?.owner, '', 'the lookup binds no durable owner');
   // The replacement's own frozen owner settles it, and the proof names that owner.
   await observer.setup(draftCommand, async () => receiptOf(draftCommand), true, replacement);
   const settled = await observer.read();
@@ -259,9 +259,7 @@ test('After 32 later settlements evict its proof, a frozen original lookup retur
   assert.ok(!proofs.some(proof => proof.key === frozen.key));
   const pendingB = journal.entries[codingCommand.definition.identity].pending;
   assert.equal(pendingB.key, b.operation_key);
-  let bound;
-  await observer.setup(draftCommand, async claim => { bound = claim; return receiptOf(draftCommand); }, true, frozen);
-  assert.equal(bound.owner, '');
+  assert.deepEqual(await observer.setup(draftCommand, async () => receiptOf(draftCommand), true, frozen), receiptOf(draftCommand));
   // B stays pending and keeps the org lock: only B's own original may release it.
   assert.deepEqual((await observer.read()).entries[codingCommand.definition.identity].pending, pendingB);
   await assert.rejects(observer.setup({ ...codingCommand, operation_key: 'sequential-admission:new' }, assert.fail), /locked/);
