@@ -776,6 +776,7 @@ If a foreign thread cannot see the candidate at its host path, the Linux
 scanner can establish exclusion only for a direct ext4 root mount with
 unambiguous candidate paths. It compares complete scanner and thread
 mountinfo before and after observation (1 MiB and 4096 mounts per table).
+Every host read must match the digest from the initial single-proc check.
 Every same-device filesystem root must be disjoint from every candidate
 and containing root in both directions. Only distinct tmpfs, devtmpfs
 and devpts devices are otherwise accepted in the foreign view. Overlays,
@@ -785,7 +786,13 @@ incomplete evidence retain `mnt_ns_path_unverified`.
 A mount exclusion never exempts a thread from inspection. In addition to
 path checks, the scanner compares cwd, root, exe and private FD magic-link
 identities and maps device/inode pairs with the candidate tree, including
-hard links and handles retained across namespace changes. Two matching
+hard links and handles retained across namespace changes. For the root,
+cwd and directory FDs, the scanner pins each directory with `O_PATH`,
+rechecks its identity and requires its mount ID (from at most 4096 bytes
+of fdinfo) and device to match a verified foreign mount. The root must
+match the mount at `/`. A directory on the candidate device always
+prevents exclusion because a retained ancestor can still reach the tree,
+even through an alias or after a rename out of a bind subtree. Two matching
 no-follow inode inventories share the scanner deadline, with at most
 200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
 Thread census and view changes still refuse independently.
