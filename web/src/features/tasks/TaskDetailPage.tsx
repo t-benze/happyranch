@@ -269,11 +269,11 @@ function ExecutionSubtasks({ recall }: { recall: TaskRecallNode }): JSX.Element 
 type RunsState = 'ok' | 'loading' | 'fail' | 'stale';
 type SequentialRunLinkV2 = Parameters<typeof runEntrySummary>[0];
 function TaskSubtasks({
-  scope, base, rawChildren, shownChildren, carrierIds, runs, runsState, staleAt, retryRuns, paused, fallbackSteps, linkedRun, restoring,
+  scope, base, rawChildren, shownChildren, carrierIds, runs, runsState, staleAt, retryRuns, paused, fallbackSteps, linkedRun, restoring, rowsPending,
 }: {
   scope: string; base: string; rawChildren: TaskRecallNode[]; shownChildren: TaskRecallNode[]; carrierIds: string[];
   runs: SequentialRunLinkV2[]; runsState: RunsState; staleAt: string | null; retryRuns: () => unknown; paused: boolean;
-  fallbackSteps: TaskRecallNode[]; linkedRun: string | null; restoring: boolean;
+  fallbackSteps: TaskRecallNode[]; linkedRun: string | null; restoring: boolean; rowsPending: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const summaries = runs.map(runEntrySummary);
@@ -334,6 +334,7 @@ function TaskSubtasks({
       items={items}
       count={count}
       storageScope={scope}
+      rowsPending={rowsPending}
       renderPlain={(c) => <SubtaskRow node={c} />}
       actions={showRuns && runs.length > 1 && rows.openable.length > 0 ? <ExpandAllRuns rows={rows} /> : null}
       notice={paused && showRuns && runs.length > 0 ? <p className="bg-info-soft mb-2.5 rounded-md p-3 text-sm">{t('taskRuns.paused')}</p> : null}
@@ -1288,6 +1289,7 @@ export function TaskDetailPage(): JSX.Element {
                   fallbackSteps={rawRecall ? presentTaskTree(rawRecall, presentation, true).children : []}
                   linkedRun={new URLSearchParams(location.search).get('run')}
                   restoring={subtaskReturn.restoring}
+                  rowsPending={subtaskRowsPending}
                 />
               </div>
             )}

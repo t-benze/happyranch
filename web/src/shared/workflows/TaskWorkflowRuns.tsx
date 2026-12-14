@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState, type ReactNode } from 'react';
+import { useCallback, useId, useLayoutEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Ban, Check, ChevronDown, CircleAlert, CircleCheck, CirclePause, CircleX, Clock, Lock, Undo2, Workflow } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -269,7 +269,9 @@ export function WorkflowRunRow({ entry, base, open, onToggle, onExpandable, fall
   const id = useId();
   // Only a row with loaded history can expand; loading and unavailable rows are left out of Expand all runs.
   const canExpand = !loaded.unavailable && !!loaded.detail && !!loaded.view;
-  useEffect(() => { onExpandable(summary.id, canExpand); }, [onExpandable, summary.id, canExpand]);
+  // A layout effect: Expand all runs (in the list header) appears in the same commit as the loaded row, so a Back
+  // restore that runs once the rows are ready never sees the header grow afterwards (THR-424 P8 round 5).
+  useLayoutEffect(() => { onExpandable(summary.id, canExpand); }, [onExpandable, summary.id, canExpand]);
   if (loaded.unavailable) {
     const ids = new Set(summary.tasks.filter(link => link.relationship === 'visit').map(link => link.task_id));
     const plain: TaskRecallNode[] = [];

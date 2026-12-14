@@ -82,6 +82,12 @@ export function createSubtasksFixture(seed, org) {
         { track: { planned_agents: ['frontend_engineer', 'code_reviewer', 'qa_engineer'], step_index: 1, plan_source: 'active_chain' } }));
       tasks.set('TASK-21747', task('TASK-21747', 'TASK-21745', 'frontend_engineer', 'completed', 'P5 round 2 fixes', { output_summary: 'P5 round 2 is published. PR #2149, branch p5-round-2.' }));
       tasks.set('TASK-21748', task('TASK-21748', 'TASK-21745', 'code_reviewer', 'completed', 'Review P5 round 2', { verdict: 'REQUEST_CHANGES', output_summary: 'Verdict: REQUEST_CHANGES. Repository and exact review head checked.' }));
+      if (v.track === 'completed') {
+        // The same Track recorded as a completed two-leg launch_history chain (first leg keeps the carrier's brief and agent).
+        Object.assign(tasks.get('TASK-21745'), { status: 'completed', track: { planned_agents: ['frontend_engineer', 'code_reviewer'], step_index: null, plan_source: 'launch_history' } });
+        tasks.get('TASK-21747').brief = tasks.get('TASK-21745').brief;
+        Object.assign(tasks.get('TASK-21748'), { verdict: 'APPROVE', output_summary: 'Verdict: APPROVE. Review complete.' });
+      }
       if (v.runs !== 'zero') {
         const f2 = 'Checking an earlier save marked a newer draft as saved.';
         const steps88 = [[0, 'produced', ['Revision 1 of the editor save fix.'], to('review')], [1, 'REQUEST_CHANGES', [f2], back], [0, null, ['Fix in progress.'], null]];
@@ -143,6 +149,8 @@ export function createSubtasksFixture(seed, org) {
     /** Drives only RUN-88's own history read ('ok' | 'network'); the run list stays readable. */
     setDetailRead(value) { detailMode = value; },
     release() { mode = 'ok'; heldReplies.splice(0).forEach(f => f()); },
+    /** The initiating task's classification ('task') and '/recall' reads in the order they were answered. */
+    served: [],
     handle(req, res, leaf) {
       if (parentDelay && leaf === 'tasks/TASK-21679') {
         const ms = parentDelay;
@@ -176,13 +184,14 @@ export function createSubtasksFixture(seed, org) {
       const tree = taskId => { const r = tasks.get(taskId); return { task_id: taskId, status: r.status, brief: r.brief, assigned_agent: r.assigned_agent,
         output_summary: r.output_summary ?? null, track: r.track ?? null, verdict: r.verdict ?? null, revisit_of_task_id: null, block_kind: null, blocked_on_job_ids: null,
         children: [...tasks.values()].filter(t => t.parent_task_id === taskId).map(t => tree(t.task_id)) }; };
-      if (suffix === '/recall') { json(200, tree(id)); return true; }
+      if (suffix === '/recall') { if (id === 'TASK-21679') fixture.served.push('recall'); json(200, tree(id)); return true; }
       if (suffix === '') {
         const all = []; const pending = [tree(id)];
         while (pending.length) { const n = pending.pop(); all.push(n.task_id); pending.push(...n.children); }
         const carrier = t => /^TASK-C\d+$/.test(t);
         const isStep = carrier(record.parent_task_id ?? '');
         const { track: _track, verdict: _verdict, output_summary: _summary, ...plain } = record;
+        if (id === 'TASK-21679') fixture.served.push('task');
         json(200, { task: plain, pause: record.pause, workflow_presentation: { task_ids: all, carrier_task_ids: [...all.filter(carrier), ...(isStep ? [record.parent_task_id] : [])],
           step_task_ids: all.filter(t => carrier(tasks.get(t).parent_task_id ?? '')), parent_task_id: isStep ? tasks.get(record.parent_task_id).parent_task_id : record.parent_task_id,
           is_step: isStep, is_carrier: carrier(id) }, results: [], audit_log: [], revisit_chain: [], direct_revisits: [], predecessor_prior_status: null,
@@ -606,6 +615,65 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
       await closePage(page);
     }
   });
+
+  // Round 5: the Track's default disclosure is taken from the complete rows, before the Back restore runs. A completed
+  // Track (collapsed by default with 6+ children) stays collapsed and the failed Track stays open, whichever of the
+  // classification (task GET) and /recall reads answers first; the focused link keeps its viewport position.
+  for (const kind of ['completed', 'failed']) {
+    await step(`cold-back-track-${kind}`, `Cold Back with 14 extra subtasks and the ${kind} Track left untouched, both response orders: disclosure, focus and viewport position settle as before`, async () => {
+      const height = width <= 390 ? 844 : 900;
+      const want = kind === 'completed' ? 'false' : 'true';
+      const visit = 'TASK-8801';
+      const track = `document.querySelector('[aria-controls="track-steps-TASK-21745"]')`;
+      const scroller = `document.querySelector('main .overflow-y-auto')`;
+      const visitLink = `[...(${runBox('RUN-88')}?.querySelectorAll('a') ?? [])].find(a=>a.textContent.includes(${quote(visit)}))`;
+      // [classification delay, recall delay] on Back: classification first, then recall first.
+      for (const [order, parentMs, recallMs] of [['classification first', 0, 950], ['recall first', 950, 300]]) {
+        f.set({ siblings: 14, ...(kind === 'completed' ? { track: 'completed' } : {}) });
+        const page = await openPage(`${base}/orgs/${org}/tasks/TASK-21679?run=RUN-88`, { width, height, init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme','light');` });
+        await waitTrue(page, `${expanded('RUN-88')}==='true' && Boolean(${track}) && Boolean(${visitLink})`, 'RUN-88 open with the Track');
+        await pause(400);
+        check(`${order}: ${kind} Track starts ${want === 'true' ? 'open' : 'collapsed'} (default, untouched)`, await evaluate(page, `${track}.getAttribute('aria-expanded')`), want);
+        // Scroll only the page's scroll surface so the link sits near the bottom of the viewport (drift would hide it).
+        await evaluate(page, `(()=>{const sc=${scroller};sc.scrollTop+=${visitLink}.getBoundingClientRect().top-(innerHeight-85);return true;})()`);
+        await pause(200);
+        const before = await evaluate(page, `[${scroller}.scrollTop, Math.round(${visitLink}.getBoundingClientRect().top)]`);
+        // Direct click: real mouse input at the visible link, no scrolling first.
+        const box = await evaluate(page, `(r=>({x:r.x+r.width/2,y:r.y+r.height/2}))(${visitLink}.getBoundingClientRect())`);
+        for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await h.cdp.send('Input.dispatchMouseEvent', { type, ...box, button: 'left', clickCount: 1 }, page.sessionId);
+        await waitTrue(page, `location.pathname.endsWith('/tasks/${visit}')`, 'visit task opened');
+        await pause(300);
+        await evaluate(page, `location.reload(); true`);
+        await pause(1000);
+        await waitTrue(page, `location.pathname.endsWith('/tasks/${visit}') && document.readyState==='complete'`, 'child reloaded');
+        const savedTop = await evaluate(page, `(()=>{const k=Object.keys(sessionStorage).find(k=>k.includes('taskSubtasks.return'));const v=k&&JSON.parse(sessionStorage.getItem(k));return v&&v.href.endsWith('/${visit}')?v.top:null;})()`);
+        check(`${order}: the click saved the scrolled position (saved ${savedTop}, before ${before[0]})`, typeof savedTop === 'number' && Math.abs(savedTop - before[0]) <= 1, true);
+        check(`${order}: no Track choice saved (left untouched)`, await evaluate(page, `!Object.keys(sessionStorage).some(k=>k.includes('taskTracks.collapsed'))`), true);
+        f.setParentDelay(parentMs); f.setRecallDelay(recallMs); f.served.length = 0;
+        await evaluate(page, `history.back(); true`);
+        await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-21679')`, 'back');
+        await waitTrue(page, `Boolean(${visitLink})`, 'run link mounted');
+        // Stimulus presence: the reads were answered in this order, and with classification first the list mounted
+        // (run link back) while /recall was still pending.
+        const pending = await evaluate(page, `Boolean(document.querySelector('[data-subtasks][data-subtasks-loading]')) && !${track} && document.activeElement!==${visitLink}`);
+        if (parentMs < recallMs) check(`${order}: list mounted with /recall still pending`, pending, true);
+        await waitTrue(page, `Boolean(${track})`, 'Track row');
+        check(`${order}: Back reads answered ${parentMs < recallMs ? 'task, then recall' : 'recall, then task'}`, f.served.slice(0, 2), parentMs < recallMs ? ['task', 'recall'] : ['recall', 'task']);
+        const ready = await waitTrue(page, `Boolean(${track}) && !document.querySelector('[data-subtasks][data-subtasks-loading]') && document.activeElement===${visitLink}`, 'rows and restored focus');
+        f.setParentDelay(0); f.setRecallDelay(0);
+        check(`${order}: restored once the rows were complete`, ready, true);
+        await pause(800);
+        const after = await evaluate(page, `[${scroller}.scrollTop, Math.round(${visitLink}.getBoundingClientRect().top)]`);
+        check(`${order}: ${kind} Track disclosure unchanged (aria-expanded ${want})`, await evaluate(page, `${track}.getAttribute('aria-expanded')`), want);
+        check(`${order}: focus on the opened link`, await evaluate(page, `document.activeElement===${visitLink}`), true);
+        check(`${order}: scrollTop restored (±4px; saved ${savedTop}, final ${after[0]})`, Math.abs(after[0] - savedTop) <= 4, true);
+        check(`${order}: link at its viewport y (±4px; before ${before[1]}, final ${after[1]})`, Math.abs(after[1] - before[1]) <= 4, true);
+        check(`${order}: focused link visible inside the viewport`, await evaluate(page, `(()=>{const e=${visitLink},r=e.getBoundingClientRect(),s=${scroller}.getBoundingClientRect(),t=document.elementFromPoint(r.left+r.width/2,r.top+r.height/2);return r.top>=s.top&&r.bottom<=Math.min(innerHeight,s.bottom)&&!!t&&(t===e||e.contains(t));})()`), true);
+        await shot(page, `cold-back-track-${kind}-${order === 'recall first' ? 'recall-first' : 'classification-first'}`);
+        await closePage(page);
+      }
+    });
+  }
 
   await step('single-run', 'Single run, no other children: Subtasks stays and the run opens by default', async () => {
     f.set(); const page = await open('tasks/TASK-21690');

@@ -567,6 +567,7 @@ export function ExecutionTrackList({
   actions,
   notice,
   storageScope,
+  rowsPending = false,
 }: {
   nodes: TaskRecallNode[];
   /** Render order when the list also holds runs or notes; defaults to `nodes`. */
@@ -581,26 +582,32 @@ export function ExecutionTrackList({
   /** THR-424 P8: when set, Track disclosures are kept per task in session storage so Back restores them
    * (before focus is placed) and a reload keeps them. Display-only. */
   storageScope?: string;
+  /** THR-424 P8: the rows are still loading or unclassified; the default Track disclosure waits for them. */
+  rowsPending?: boolean;
 }): JSX.Element {
   const { t } = useTranslation();
   const tracks = nodes.filter(isTrackNode);
   const plainCount = nodes.length - tracks.length;
   const prefix = sharedPrefix(tracks.map((n) => firstLine(n.brief)));
   const many = nodes.length >= 6;
-  // Completed tracks start collapsed only when the parent has 6+ children.
-  const [collapsed, setCollapsedState] = useState<Set<string>>(
-    () =>
-      readCollapsedTracks(storageScope) ?? new Set(
-        many
-          ? tracks
-              .filter((n) => trackHeaderStatus(trackSteps(n), t, n.status).status === 'completed')
-              .map((n) => n.task_id)
-          : [],
-      ),
+  // Completed tracks start collapsed only when the parent has 6+ children. Without a saved choice the default is
+  // taken from the rows once they are complete (`rowsPending` false), so a list that mounts before its rows
+  // (cold Back) does not freeze an empty default; it is then kept, and only explicit toggles are saved.
+  const defaults = (): Set<string> => new Set(
+    many
+      ? tracks
+          .filter((n) => trackHeaderStatus(trackSteps(n), t, n.status).status === 'completed')
+          .map((n) => n.task_id)
+      : [],
   );
+  const [stored, setCollapsedState] = useState<Set<string> | null>(
+    () => readCollapsedTracks(storageScope) ?? (rowsPending ? null : defaults()),
+  );
+  if (stored === null && !rowsPending) setCollapsedState(defaults());
+  const collapsed = stored ?? defaults();
   const setCollapsed = (update: Set<string> | ((prev: Set<string>) => Set<string>)): void =>
     setCollapsedState((prev) => {
-      const next = typeof update === 'function' ? update(prev) : update;
+      const next = typeof update === 'function' ? update(prev ?? defaults()) : update;
       if (storageScope) {
         try {
           sessionStorage.setItem(collapsedTracksKey(storageScope), JSON.stringify([...next]));

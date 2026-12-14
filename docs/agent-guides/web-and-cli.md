@@ -43,7 +43,11 @@ the Track disclosures (both kept per task in session storage), then the scroll
 position and focus on the opened link. That restore waits until the list is ready
 (the link is rendered and nothing in the list is still loading: the run list, run
 histories, and the ordinary rows from recall and their classification until those
-reads resolve or fail), with no time cutoff; user
+reads resolve or fail), with no time cutoff. A Track disclosure the user never toggled
+keeps its default (completed Tracks collapsed with 6+ children, failed ones open), and
+that default is taken from the complete, classified rows, so it is in place before the
+restore whichever read answers first. Expand all runs appears in the same render as the
+run history that makes it available, so the header does not grow after the restore; user
 interaction (pointer, key, wheel, touch) or navigating away cancels a pending restore,
 from the Back onward. On a cold Back (for example after reloading the child) the page
 first shows a classification skeleton; the restore binds to the real scroll surface
