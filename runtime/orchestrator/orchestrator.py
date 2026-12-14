@@ -1487,7 +1487,7 @@ class Orchestrator:
             self._observe_memory_collection("launched", invocation=launch_observation)
 
         # Layer-1 throttle audit surfacing (issue #85): the per-provider throttle
-        # in executors._run_command calls this on a slot wait or a 429 backoff.
+        # calls this on a slot wait or a throttle-owned 429 backoff.
         # Additive action+payload via the existing insert_audit_log — no new
         # columns, no row-shape change. Scoped to the task_id + agent in hand.
         def _on_throttle_event(action: str, payload: dict) -> None:
@@ -1737,8 +1737,9 @@ class Orchestrator:
             AdmissionRequest,
             CancellationToken,
             LaunchResult,
+            SessionOutcome,
         )
-        from runtime.platform.session_backend import RunningHandle
+        from runtime.platform.session_backend import PrelaunchRefused, RunningHandle
         from runtime.orchestrator.task_pause import current_invocation
 
         from runtime.workflows.recovery import WorkflowTaskOwnership, classify_task
@@ -1832,7 +1833,27 @@ class Orchestrator:
         def _pre_launch_validator() -> None:
             pre_launch_integrity_validator()
 
+        # A provider wait can outlast an adapter upgrade. Recheck only the
+        # artifact and its dependencies after admission, before either kind
+        # of commitment. Passthrough verifies inside its own launch closure.
+        contained_backend = self._host_supervisor.probe().backend != "passthrough"
+        verify_adapter = getattr(executor, "verify_launch_ready", None) if contained_backend else None
+
+        def _validate_adapter() -> None:
+            if verify_adapter is None:
+                return
+            try:
+                error = verify_adapter()
+            except OSError as exc:
+                raise PrelaunchRefused("adapter verification failed") from exc
+            if error:
+                raise PrelaunchRefused(error)
+
+        if invocation is not None:
+            invocation.validate_before_commit = _validate_adapter if verify_adapter is not None else None
+
         def _final_prelaunch_validator() -> None:
+            _validate_adapter()
             if recovery:
                 recovery_launch_validator()
             if drafts is not None:
@@ -1926,6 +1947,15 @@ class Orchestrator:
                 payload=result,
             )
 
+        def _prelaunch_wrapper(launch: Callable[[], SessionOutcome]) -> SessionOutcome:
+            from runtime.orchestrator.throttle import get_throttle
+
+            # Match the key used by executor.run so it never waits again
+            # between spawn and stdin. Custom adapters use the supplied name.
+            profile = get_registry().get_profile(provider)
+            key = profile.name if profile is not None and profile.kind == "builtin" else provider
+            return get_throttle().run_contained(key, launch, on_throttle_event)
+
         host_request = AdmissionRequest(
             org=self._slug,
             invocation_kind="task",
@@ -1948,13 +1978,11 @@ class Orchestrator:
             host_request,
             launch_spec=launch_spec,
             launch_body=_launch_body,
+            prelaunch_wrapper=_prelaunch_wrapper if contained_backend else None,
             pre_launch_validator=_pre_launch_validator,
-            # Only the bounded completion-recovery checker is repeated after
-            # prepare. Ordinary task integrity validation keeps its existing
-            # single pre-prepare timing/count.
             final_prelaunch_validator=(
-                current_invocation()
-                or (_final_prelaunch_validator if recovery or drafts is not None else None)
+                invocation or (_final_prelaunch_validator
+                               if verify_adapter is not None or recovery or drafts is not None else None)
             ),
             on_terminal=_on_terminal,
             # The one-shot Codex completion recovery is one provider

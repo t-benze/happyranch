@@ -171,6 +171,7 @@ class TaskInvocation:
     _repository_effect_intervals: list = field(default_factory=list, repr=False)
     _repository_retained_effects: list = field(default_factory=list, repr=False)
     _repository_worker_active: bool = False
+    validate_before_commit: Callable[[], None] | None = None
 
     def repository_preparation_binding(self):
         from runtime.orchestrator.workspace_adapters import _repo_owner_binding
@@ -499,6 +500,8 @@ class TaskInvocation:
         return self.last_spec
 
     def _task_pause_commit(self, ctx: Any) -> Any:
+        if self.validate_before_commit is not None:
+            self.validate_before_commit()
         if not self.commit(ctx):
             return None
         return self.finalize()

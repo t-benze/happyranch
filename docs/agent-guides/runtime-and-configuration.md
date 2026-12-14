@@ -1794,13 +1794,13 @@ Slug resolution for per-org commands: explicit `--org <slug>` > `HAPPYRANCH_ORG_
 
 ## Executor Throttle
 
-A process-wide, **per-provider** throttle (`runtime/orchestrator/throttle.py`, issue #85) gates every agent-subprocess launch through both built-in `executors._run_command` and the independent `CustomAdapterExecutor.run`, reached by task and thread workers on OS threads. Claude delegates to the common helper; custom adapters own separate selflaunch, communication/parser and throttle bodies, so common-helper evidence does not cover the custom body. It caps concurrency, de-bursts launches, and absorbs transient 429s — without resizing either pool (they stay as producers; the semaphore is the consumer-side cap). Decision record: [`docs/adr/0001-per-provider-executor-throttle.md`](../adr/0001-per-provider-executor-throttle.md).
+A process-wide, **per-provider** throttle (`runtime/orchestrator/throttle.py`, issue #85) limits concurrency and spaces launches across task and thread workers without resizing either pool. The supervisor and executors share the throttle. Claude delegates to `executors._run_command`. Custom adapters own separate self-launch, communication, parsing and throttle code in `CustomAdapterExecutor.run`, so common-helper evidence does not cover the custom body. See [ADR 0001](../adr/0001-per-provider-executor-throttle.md).
 
-Contained thread invocations acquire their provider slot and honor spacing and
-`before_fifo()` revalidation after backend preparation/cancel-control registration,
-BEFORE final thread-move validation/commitment and `backend.launch`. The executor
-reuses that same attempt-scoped admission: no throttle wait or thread-move
-revalidation runs between spawn and its stdin communication. The slot stays held
+Contained tasks and threads acquire their provider slot and honor spacing after
+backend preparation and cancel-control registration, before final validation,
+commitment and `backend.launch`. Threads also revalidate with `before_fifo()`.
+The supervisor already owns task retry bookkeeping. The executor reuses the
+admission without another throttle wait between spawn and stdin. The slot stays held
 through backend cleanup and releases on every return, failure or typed deferral,
 before supervisor-owned 429 backoff/re-admission with a fresh handle. Terminal
 winners during admission are rechecked before final validation and launch;
@@ -1818,7 +1818,7 @@ Keyed by provider string (`claude | codex | opencode | pi | ...`), so saturating
 | `executor_launch_spacing_seconds` | `1.5` | Minimum interval between same-provider launches. `0` disables. Cross-provider launches are never spaced against each other. |
 | `executor_rate_limit_backoff_seconds` | `[5, 15, 45]` | On a rate limit in a **failed** launch (the retry is gated on `rate_limited and not success`, so a successful session is never relaunched) the launch releases its slot, sleeps `backoff[attempt]`, re-acquires, and retries. After the schedule is exhausted the task is marked terminal FAILED under normal failure handling; no daemon successor is spawned. `[]` disables retries. |
 
-Rate-limit detection is normalized: `_run_command` sets `ExecutorResult.rate_limited` from `is_rate_limit_signature(...)` and the classifier prefers that field over its legacy string heuristic. Two additive audit actions surface the activity through the existing `insert_audit_log` (no schema change): `executor_slot_wait` (`{provider, wait_seconds, ceiling}`) when a launch waited for a slot, and `executor_rate_limit_backoff` (`{provider, attempt, backoff_seconds}`) per 429 retry.
+Rate-limit detection is normalized: `_run_command` sets `ExecutorResult.rate_limited` from `is_rate_limit_signature(...)` and the classifier prefers that field over its legacy string heuristic. Two additive audit actions surface the activity through the existing `insert_audit_log` (no schema change): `executor_slot_wait` (`{provider, wait_seconds, ceiling}`) when a launch waited for a slot, and `executor_rate_limit_backoff` (`{provider, attempt, backoff_seconds}`) for each 429 backoff handled by the throttle. The supervisor does not emit this event when it retries a contained launch.
 
 The configured schedule remains the default for ordinary invocations. The
 bounded THR-247 Codex completion-recovery path alone opts out per invocation
