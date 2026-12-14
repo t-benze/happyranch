@@ -52,13 +52,27 @@ def test_terminal_warning(caplog: pytest.LogCaptureFixture, tmp_path: Path) -> N
         org = SimpleNamespace(db=db, slug=tmp_path.name, root=tmp_path, orchestrator=None)
         bridge = continuation.WorkflowContinuation(org)
         bridge.wake = Mock()
-        terminal = dict(pending=True, disposition='initiator_terminal')
-        states = [terminal, terminal, dict(pending=False, disposition='pending'), terminal]
-        with patch.object(continuation, 'observation', side_effect=states) as observe:
-            for expected in (1, 1, 1, 2):
+        terminal = dict(pending=True, disposition='initiator_terminal', has_unfinished=True)
+        missing = dict(pending=True, disposition='unavailable', has_unfinished=True)
+        cases = [
+            (dict(terminal, has_unfinished=False), None),
+            (dict(missing, has_unfinished=False), None),
+            (missing, 'unavailable'),
+            (missing, 'unavailable'),
+            (terminal, 'initiator_terminal'),
+            (terminal, None),
+            (dict(pending=False, disposition='pending', has_unfinished=True), None),
+            (terminal, 'initiator_terminal'),
+        ]
+        with patch.object(continuation, 'observation', return_value=None) as observe:
+            for state, expected in cases:
+                observe.return_value = state
+                caplog.clear()
                 bridge.rediscover()
-                assert sum('reason=initiator_terminal' in r.message for r in caplog.records) == expected
-        assert observe.call_count == bridge.wake.call_count == 4
+                warnings = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
+                assert warnings == ([] if expected is None else [
+                    f'initiator_unavailable org={org.slug} task=source reason={expected}'])
+        assert observe.call_count == bridge.wake.call_count == len(cases)
 
 
 @pytest.mark.asyncio

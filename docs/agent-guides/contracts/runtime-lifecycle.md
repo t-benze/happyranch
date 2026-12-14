@@ -1641,10 +1641,12 @@ inbox publication in independent pages of 32. Its existing readiness, Pause,
 live/job/ordinary dependency barriers and `enqueue_if_absent` remain controlling.
 One causal event has exactly one durable inbox item for its recorded initiator;
 queue hints may be redelivered/coalesced across boots. Terminal/unavailable
-initiators are logged and never replaced by another recipient. Wiring calls
+initiators are never replaced by another recipient. Wiring calls
 `rediscover(diagnostics=False)` to defer its separate diagnostic dependency
-observations until the normal periodic sweep. Periodic/default rediscovery keeps
-unavailable/pending reporting. A pending `initiator_terminal` warning appears
+observations until the normal periodic sweep. Periodic/default rediscovery warns
+about a pending unavailable or terminal initiator only while its wait set has
+a running or held run. Unconsumed events and final decision receipts can remain
+pending after all runs finish. A pending `initiator_terminal` warning appears
 once per org source per daemon, and again after observing a different
 disposition. Every diagnostic pass still observes the source. Before loading orgs the
 daemon builds immutable schema references from literal DDL. Each read charges
