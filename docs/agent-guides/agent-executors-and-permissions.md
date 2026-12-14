@@ -1131,6 +1131,10 @@ stale ready snapshot. Orgs with no dependency on the profile are untouched.
 path type (exists, regular file, executable) and SHA-256 immediately before
 EACH ``Popen``. The check is inside the per-attempt launch closure, so a
 throttle retry after a rate-limited response re-verifies the artifact.
+For contained tasks, each attempt checks the adapter and its declared
+dependencies before backend preparation and again after provider admission,
+before launch commitment. A failed second check abandons the prepared handle
+and releases capacity without spawning the adapter.
 Hash mismatch, removal, non-regular, or non-executable → launch fails closed
 with an actionable error: Reconnect guidance for direct-connect adapters (see
 Upgrade/reconnect above), re-registration/approval wording for legacy adapters.

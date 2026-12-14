@@ -1739,7 +1739,7 @@ class Orchestrator:
             LaunchResult,
             SessionOutcome,
         )
-        from runtime.platform.session_backend import RunningHandle
+        from runtime.platform.session_backend import PrelaunchRefused, RunningHandle
         from runtime.orchestrator.task_pause import current_invocation
 
         from runtime.workflows.recovery import WorkflowTaskOwnership, classify_task
@@ -1833,7 +1833,27 @@ class Orchestrator:
         def _pre_launch_validator() -> None:
             pre_launch_integrity_validator()
 
+        # A provider wait can outlast an adapter upgrade. Recheck only the
+        # artifact and its dependencies after admission, before either kind
+        # of commitment. Passthrough verifies inside its own launch closure.
+        contained_backend = self._host_supervisor.probe().backend != "passthrough"
+        verify_adapter = getattr(executor, "verify_launch_ready", None) if contained_backend else None
+
+        def _validate_adapter() -> None:
+            if verify_adapter is None:
+                return
+            try:
+                error = verify_adapter()
+            except OSError as exc:
+                raise PrelaunchRefused("adapter verification failed") from exc
+            if error:
+                raise PrelaunchRefused(error)
+
+        if invocation is not None:
+            invocation.validate_before_commit = _validate_adapter if verify_adapter is not None else None
+
         def _final_prelaunch_validator() -> None:
+            _validate_adapter()
             if recovery:
                 recovery_launch_validator()
             if drafts is not None:
@@ -1958,16 +1978,11 @@ class Orchestrator:
             host_request,
             launch_spec=launch_spec,
             launch_body=_launch_body,
-            prelaunch_wrapper=(
-                _prelaunch_wrapper if self._host_supervisor.probe().backend != "passthrough" else None
-            ),
+            prelaunch_wrapper=_prelaunch_wrapper if contained_backend else None,
             pre_launch_validator=_pre_launch_validator,
-            # Only the bounded completion-recovery checker is repeated after
-            # prepare. Ordinary task integrity validation keeps its existing
-            # single pre-prepare timing/count.
             final_prelaunch_validator=(
-                current_invocation()
-                or (_final_prelaunch_validator if recovery or drafts is not None else None)
+                invocation or (_final_prelaunch_validator
+                               if verify_adapter is not None or recovery or drafts is not None else None)
             ),
             on_terminal=_on_terminal,
             # The one-shot Codex completion recovery is one provider

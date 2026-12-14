@@ -129,7 +129,7 @@ and **no** row-shape change (precedent: `revisit_of`,
 | action | fires when | payload |
 | --- | --- | --- |
 | `executor_slot_wait` | a launch waited >0s for a provider slot (burst signal) | `{provider, wait_seconds, ceiling}` |
-| `executor_rate_limit_backoff` | each 429 backoff attempt | `{provider, attempt, backoff_seconds}` |
+| `executor_rate_limit_backoff` | each 429 backoff handled by the throttle. Contained supervisor retries do not emit this event. | `{provider, attempt, backoff_seconds}` |
 
 `task_id` carries the task id or `THR-` thread id exactly as the other
 thread-scoped audit rows do.

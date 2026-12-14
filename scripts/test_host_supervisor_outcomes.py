@@ -283,6 +283,103 @@ def test_contained_task_admits_provider_before_each_spawn(
     ]
 
 
+@pytest.mark.parametrize('with_invocation', [True, False], ids=['task', 'plain'])
+@pytest.mark.parametrize('change_attempt', [1, 2], ids=['initial', 'after-429'])
+def test_contained_task_refuses_adapter_changed_during_spacing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_invocation: bool, change_attempt: int,
+) -> None:
+    import hashlib
+    from contextlib import closing
+
+    from runtime.infrastructure.task_pause_controls import TaskPauseStore, install_pause_schema
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    from runtime.models import TaskRecord
+    from runtime.orchestrator import executors, task_pause
+    from runtime.orchestrator.orchestrator import Orchestrator
+    from runtime.orchestrator.throttle import ProviderThrottle
+
+    child = tmp_path / 'adapter'
+    child.write_bytes(b'approved')
+    child.chmod(0o700)
+    adapter = executors.CustomAdapterExecutor(profile_name='synthetic', adapter_entry_id='synthetic',
+        adapter_executable=str(child), adapter_hash=hashlib.sha256(child.read_bytes()).hexdigest(),
+        adapter_version='1', adapter_contract_version=1, provider='synthetic',
+        invocation_context={'agent': 'worker', 'org': 'synthetic', 'invocation_kind': 'task'})
+    events = []
+
+    def early_check():
+        assert adapter.verify_launch_ready() is None
+        events.append('ready')
+
+    def spacing(seconds):
+        events.append('wait')
+        if events.count('wait') == change_attempt:
+            child.write_bytes(b'changed')
+
+    throttle = ProviderThrottle(ceiling_default=1, spacing_seconds=1.5, monotonic=lambda: 0.0, sleep=spacing)
+    throttle.run('synthetic', lambda: None)
+    monkeypatch.setattr('runtime.orchestrator.throttle.get_throttle', lambda: throttle)
+    monkeypatch.setattr('runtime.infrastructure.org_access_fence.original_org_fence', lambda _: None)
+    monkeypatch.setattr('runtime.daemon.sessions.OrgFenceGuardian',
+                        lambda _: SimpleNamespace(close_confirmed=lambda: None))
+    monkeypatch.setattr(executors, '_callee_env', lambda **kw: {})
+    monkeypatch.setattr(executors, '_session_preamble', lambda *a, **kw: '')
+
+    class Process:
+        pid, returncode = 101, 0
+
+        def communicate(self, *, input, timeout):
+            events.append('429')
+            return json.dumps(dict(success=False, rate_limited=True, duration_seconds=0, returncode=1,
+                session_id=json.loads(input)['invocation']['invocation_id'], stdout_tail='', stderr_tail='',
+                adapter_metadata=dict(adapter='synthetic', adapter_version='1', contract_version=1))), ''
+
+    class Backend(PassthroughBackend):
+        def probe(self):
+            return replace(super().probe(), backend='synthetic')
+
+        def launch(self, pending, spec):
+            events.append('launch')
+            return replace(super().launch(pending, spec), root_pid=Process.pid, process=Process())
+
+        def abandon(self, pending):
+            events.append('abandon')
+            return super().abandon(pending)
+
+    with closing(initialize_fresh_org_database(tmp_path / 'happyranch.db', expected_org_slug='synthetic')) as db:
+        task = TaskRecord(id='TASK-001', assigned_agent='worker', brief='Synthetic task')
+        db.insert_task(task)
+        launcher = object.__new__(Orchestrator)
+        launcher._db, launcher._slug, launcher._sessions = db, 'synthetic', None
+        launcher._host_supervisor = build_default_host_supervisor(
+            backend=Backend(), max_retry_attempts=1, backoff_seconds=(0,))
+        if with_invocation:
+            install_pause_schema(db, org_slug='synthetic')
+            db._task_pause_store = TaskPauseStore(db, 'synthetic')
+            launcher._team_moves = SimpleNamespace(reserve_task_uncommitted=lambda _: None)
+            owner = task_pause.TaskInvocation(launcher, task, 'worker', 'sess-synthetic')
+            owner.prepare()
+            owner.prompt_reader = lambda: 'synthetic prompt'
+            owner.last_spec = LaunchSpec(argv=(str(child),))
+            monkeypatch.setattr(owner, 'commit', lambda ctx: events.append('commit') or True)
+            monkeypatch.setattr(task_pause, 'current_invocation', lambda: owner)
+        result = launcher._run_agent_launch_contained(
+            task_id=task.id, agent_name='worker', workspace=tmp_path, provider='synthetic',
+            model_name=None, reasoning_effort=None, executor=adapter,
+            session_id='sess-synthetic', full_prompt='synthetic prompt', timeout_seconds=5,
+            on_started=lambda pid: events.append('started'), on_throttle_event=None,
+            pre_launch_integrity_validator=early_check, recovery_launch_validator=lambda: None)
+
+    committed = ['commit'] if with_invocation else []
+    first = ['ready', 'wait', *committed, 'launch', 'started', '429'] if change_attempt == 2 else []
+    assert events == [*first, 'ready', 'wait', 'abandon']
+    assert not result.success and result.error == 'session failure before launch'
+    assert launcher._host_supervisor.active_count() == 0
+    slot = throttle._semaphore_for('synthetic')
+    assert slot.acquire(blocking=False)
+    slot.release()
+
+
 @pytest.mark.parametrize('executor_kind', ['generic', 'custom'])
 def test_passthrough_executor_preserves_on_started(db, tmp_path, monkeypatch, executor_kind):
     import hashlib
