@@ -1578,24 +1578,21 @@ class Evidence:
             if row['task_id'] == task_id or (not open_scratch and job_root == root):
                 raise Retain('active_job:' + row['status'])
         if open_scratch:
-            # A relative script can start anywhere beneath the workspace. Match
-            # the literal segment even in a pending hint, without resolving paths
-            # or treating TASK-21 as a reference to TASK-2.
-            segment = re.compile(rf'(?<![\w.-]){re.escape(task_id)}(?![\w.-])')
+            # An option can abut the ID (-CTASK-2) and volumes can ignore case.
+            # Only another digit extends the ID (TASK-21 must not veto TASK-2).
+            reference = re.compile(rf'{re.escape(task_id)}(?![0-9])', re.ASCII | re.IGNORECASE)
             for job in conn.execute(
                 "SELECT id,script_text,cwd_hint,cwd_resolved FROM jobs "
-                "WHERE status IN ('pending','queued','running') "
-                "AND (instr(script_text, ?) OR instr(cwd_hint, ?) OR instr(cwd_resolved, ?))",
-                (task_id, task_id, task_id),
+                "WHERE status IN ('pending','queued','running')"
             ):
                 check(self.deadline)
-                if any(segment.search(value) for value in job[1:] if value):
+                if any(reference.search(value) for value in job[1:] if value):
                     raise Retain('job_names_scratch:' + job['id'])
             # Match the native live-children partial index where installed.
             live = conn.execute(
                 "SELECT id FROM tasks WHERE status NOT IN ('completed','failed','cancelled','superseded') "
-                "AND (instr(brief, ?) OR instr(brief, ?)) LIMIT 1",
-                (str(path), 'task-tmp/' + task_id),
+                "AND (instr(brief, ?) OR instr(lower(brief), ?)) LIMIT 1",
+                (str(path), 'task-tmp/' + task_id.lower()),
             ).fetchone()
             if live:
                 raise Retain('named_by_live_task:' + live['id'])

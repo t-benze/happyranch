@@ -8575,6 +8575,16 @@ def c85() -> dict:
         'workspace_dot': (None, '.happyranch/task-tmp/./TASK-2'),
         'double_slash': ('.happyranch', 'task-tmp//TASK-2'),
     }
+    parent_scripts = {
+        'attached_option': 'tar -cf - -CTASK-2 nested/payload | tar -xOf -',
+        'spaced_option': 'tar -cf - -C TASK-2 nested/payload | tar -xOf -',
+        'lower_script': 'cat task-2/nested/payload',
+    }
+    pending_hints = {
+        'pending_hint': '.happyranch/task-tmp/./TASK-2',
+        'lower_pending_hint': '.happyranch/task-tmp/task-2',
+    }
+    briefs = {'short_brief': 'task-tmp/TASK-2', 'mixed_brief': 'Task-Tmp/tAsK-2'}
     results, failures = {}, {}
     for variant, expected in (
         ('old', None), ('six_hours', None), ('young', 'task_ended_under_6_hours'),
@@ -8583,9 +8593,12 @@ def c85() -> dict:
         ('sibling_job', None), ('script_text', 'job_names_scratch:JOB-1'),
         ('relative_sibling_script', 'job_names_scratch:JOB-1'),
         *((name, 'job_names_scratch:JOB-1') for name in sibling_reads),
-        ('pending_hint', 'job_names_scratch:JOB-1'), ('longer_task_id', None),
+        *((name, 'job_names_scratch:JOB-1') for name in parent_scripts),
+        *((name, 'job_names_scratch:JOB-1') for name in pending_hints),
+        ('longer_task_id', None), ('mixed_resolved', 'job_names_scratch:JOB-1'),
         ('cwd_hint', 'job_names_scratch:JOB-1'), ('cwd_resolved', 'job_names_scratch:JOB-1'),
-        ('brief', 'named_by_live_task:TASK-4'), ('short_brief', 'named_by_live_task:TASK-4'),
+        ('brief', 'named_by_live_task:TASK-4'),
+        *((name, 'named_by_live_task:TASK-4') for name in briefs),
         ('late_brief', 'named_by_live_task:TASK-4'),
     ):
         with fixture() as f:
@@ -8599,7 +8612,7 @@ def c85() -> dict:
             """)
             f.task('TASK-1', 'in_progress')
             target = f.scratch('TASK-2', parent='TASK-1')
-            if variant in sibling_reads or variant in ('pending_hint', 'longer_task_id'):
+            if variant in sibling_reads or variant in parent_scripts or variant in pending_hints or variant == 'longer_task_id':
                 f.scratch('TASK-3', 'in_progress', parent='TASK-1')
             else:
                 f.task('TASK-3', parent='TASK-1')
@@ -8633,10 +8646,23 @@ def c85() -> dict:
                     "VALUES('JOB-1','TASK-3','running',?,?,?)",
                     (f'cat {path}/nested/payload', hint, str(cwd)),
                 )
-            if variant == 'pending_hint':
+            if variant in parent_scripts:
+                f.db.execute(
+                    "INSERT INTO jobs(id,task_id,status,script_text,cwd_hint,cwd_resolved) "
+                    "VALUES('JOB-1','TASK-3','running',?,'.happyranch/task-tmp',?)",
+                    (parent_scripts[variant], str(target.parent)),
+                )
+            if variant in pending_hints:
                 f.db.execute(
                     "INSERT INTO jobs(id,task_id,status,script_text,cwd_hint) "
-                    "VALUES('JOB-1','TASK-3','pending','cat nested/payload','.happyranch/task-tmp/./TASK-2')"
+                    "VALUES('JOB-1','TASK-3','pending','cat nested/payload',?)",
+                    (pending_hints[variant],),
+                )
+            if variant == 'mixed_resolved':
+                f.db.execute(
+                    "INSERT INTO jobs(id,task_id,status,script_text,cwd_resolved) "
+                    "VALUES('JOB-1','TASK-4','queued','cat nested/payload',?)",
+                    (str(target.with_name('TaSk-2')),),
                 )
             if variant == 'longer_task_id':
                 other = f.scratch('TASK-21', 'in_progress', parent='TASK-1')
@@ -8645,8 +8671,8 @@ def c85() -> dict:
                     "VALUES('JOB-1','TASK-3','running',?,?,?)",
                     (f'cat {other}/nested/payload', str(other.relative_to(f.workspace)), str(other)),
                 )
-            if variant in ('brief', 'short_brief'):
-                name = str(target) if variant == 'brief' else 'task-tmp/TASK-2'
+            if variant == 'brief' or variant in briefs:
+                name = str(target) if variant == 'brief' else briefs[variant]
                 f.db.execute("UPDATE tasks SET brief=? WHERE id='TASK-4'", (f'read {name}/nested',))
             f.db.commit()
             if variant in ('young', 'sibling_job'):

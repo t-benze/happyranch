@@ -787,17 +787,17 @@ qualify while its structural root is pending, in progress or escalated.
   A younger task retains with `task_ended_under_6_hours`.
 * An unfinished owner job retains with `active_job:<status>`. Any unfinished
   job in the org retains with `job_names_scratch:<job>` if `script_text`,
-  `cwd_hint` or `cwd_resolved` contains the candidate ID as a literal path
-  segment. This includes unresolved pending hints, absolute paths,
-  workspace-relative paths and paths relative to any job working directory.
-  Field edges, slashes, whitespace, quotes and other punctuation delimit
-  the ID. Letters, digits, underscores, dots and hyphens do not. Thus
-  `../TASK-2/payload` and `task-tmp//TASK-2` match `TASK-2`, while
-  `TASK-21` does not. This conservative check can retain unrelated paths
-  and never executes scripts or expands shell expressions.
+  `cwd_hint` or `cwd_resolved` contains the literal candidate ID, ignoring
+  ASCII case. No left delimiter is required. Only a following ASCII digit
+  extends the ID. For example, `-CTASK-2`, `-C TASK-2` and `../task-2/payload`
+  match `TASK-2`, while `TASK-20` and `TASK-21` do not. This covers pending
+  hints before resolution, absolute paths and paths relative to any job
+  working directory. The check can retain unrelated text matches. It never
+  executes scripts or expands shell expressions.
   An unrelated job under the same root does not block removal.
 * Any nonterminal task in the org whose brief contains the literal absolute
   path or `task-tmp/<TASK-ID>` retains with `named_by_live_task:<task>`.
+  The `task-tmp/<TASK-ID>` substring check ignores ASCII case.
 
 Terminal roots keep the existing lineage-wide job veto without the six-hour
 floor or new reference checks. Direct socket leaves, worktrees and output
@@ -1297,8 +1297,9 @@ Seven actual on-night records of attributable results, retained/unknown/eligible
 
 For THR-407, run `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python scripts/verify_disk_sweeper.py --cases 85`
 under the actual task TMPDIR. This exercises the six-hour cutoff, cwd-relative
-scripts, unresolved hints, distinct task IDs, brief references, a late brief
-before removal and terminal-root controls.
+scripts, attached and spaced options, unresolved hints, mixed-case job and
+brief references, distinct task IDs, a late brief before removal and
+terminal-root controls.
 
 ROOT13983's registration-isolation correction extends the existing real-Git driver
 with C19-R/L/E/U/P, C20-U and C21-N/T/P. R runs first within c19: the actual census

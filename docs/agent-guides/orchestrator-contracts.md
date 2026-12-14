@@ -2013,8 +2013,11 @@ structural root must also have ended and have no unfinished lineage job.
 Only [Phase1 task directories](../specs/2026-10-15-nightly-disk-sweeper.md#phase1-task-temporary-roots)
 may qualify under an open root (THR-407 seq68 item 2). The owner's recorded
 completion must be timezone-aware and at least six hours old. Unfinished
-owner jobs, unfinished jobs naming the task ID as a path segment and live
-briefs naming the scratch path still veto removal across the org.
+owner jobs still veto removal. So does any unfinished job in the org whose
+script or working directory contains the literal task ID, ignoring ASCII case.
+No left delimiter is required and only a following ASCII digit extends the ID.
+Live briefs naming the scratch path also veto removal across the org, ignoring
+ASCII case in `task-tmp/<TASK-ID>`.
 Completed, failed and rejected jobs skip lineage lookup. Unknown job status
 or unresolved active lineage retains.
 Recursive mtime+ctime age of at least one hour and no-follow/same-filesystem containment
