@@ -809,8 +809,30 @@ def n1(w: Witness) -> None:
     parent_alias.symlink_to(target.parent)
     parent_id, _ = directory(parent_alias)
 
+    # Keep the foreign view disjoint and the host table stable on every read.
+    base = f'11 0 {dev} / / rw - ext4 /dev/test rw\n'
+    lower = '12 11 0:6 / /proc rw - proc proc rw\n'
+    upper = '13 12 0:7 / /proc rw - proc proc rw\n'
+    population = {
+        'single-proc': (lower, 1, None),
+        'single-none': (lower.replace('proc proc', 'proc none'), 1, None),
+        'proc-none': (lower + upper.replace('proc proc', 'proc none'), 2, 'proc_multiple'),
+        'none-proc': (lower.replace('proc proc', 'proc none') + upper, 2, 'proc_multiple'),
+        'proc-procfs': (lower + upper.replace('proc proc', 'proc procfs'), 2, 'proc_multiple'),
+        'procfs-proc': (lower.replace('proc proc', 'proc procfs') + upper, 2, 'proc_multiple'),
+        'proc-proc': (lower + upper, 2, 'proc_multiple'),
+        'proc-elsewhere': (lower + '13 11 0:7 / /other rw - proc none rw\n', 2, 'proc_multiple'),
+        'proc-tmpfs': (lower + upper.replace('proc proc', 'tmpfs tmpfs'), 1, 'proc_overmount'),
+        'tmpfs-proc': (lower.replace('proc proc', 'tmpfs tmpfs') + upper, 1, 'proc_overmount'),
+        'proc-pid-mask': (lower + '13 12 0:7 / /proc/42/fd rw - tmpfs tmpfs rw\n', 1, 'proc_overmount'),
+        'wrong-point': (lower.replace('/proc ', '/other '), 1, 'proc_mountpoint'),
+        'wrong-root': (lower.replace('/ /proc', '/sub /proc'), 1, 'proc_root'),
+        'no-proc': ('', 0, 'proc_missing'),
+        'bad-host-row': (lower + '13 11 0:7 / /other rw - tmpfs tmpfs\n', None, 'mountinfo_malformed'),
+    }
     failures = []
     for name, local, remote in (
+        *((name, base + rows, other + mount) for name, (rows, _, _) in population.items()),
         ('disjoint', host, other + mount),
         ('host-stack', host + '7 1 0:7 / /proc/misc rw - autofs systemd rw\n'
          '8 7 0:8 / /proc/misc rw - binfmt_misc binfmt_misc rw\n'
@@ -898,7 +920,16 @@ def n1(w: Witness) -> None:
         result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
         if name.endswith('-after-context'):
             w.check(host_reads >= 2 and result.coverage['host_context']['ok'], 'N1_initial_host_gate_' + name)
-        if name in ('disjoint', 'host-stack', 'root-consistent'):
+        if name in population:
+            _, count, reason = population[name]
+            context = result.coverage['host_context']
+            ok = (context['ok'] == (reason is None)
+                  and (count is None or context['proc_mounts'] == count))
+            if reason is None:
+                ok = ok and result.state == 'clear_observation' and not context['stacked']
+            else:
+                ok = ok and result.state == 'unknown' and 'host_context_unestablished:' + reason in result.reasons
+        elif name in ('disjoint', 'host-stack', 'root-consistent'):
             ok = result.state == 'clear_observation'
         elif name in ('inherited', 'mapping', 'reachable-hit'):
             expected = {'inherited': 'fd_inode', 'mapping': 'maps', 'reachable-hit': 'fd'}[name]

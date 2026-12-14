@@ -772,6 +772,17 @@ and shared deadline, reserving final census and identity/view checks. Known
 positive use remains `blocked` even with incomplete evidence. Public result,
 coverage and row schemas, scan/Bounds compatibility and exits 0/3/2 are retained.
 
+Run the Linux scanner in the daemon or job host mount namespace. A worker
+sandbox with stacked proc mounts refuses by design. Before indexing mount
+points, parse every host mountinfo row and count filesystem type `proc`
+(the first field after ` - `) regardless of source. Exactly one such row
+must exist in the entire table, rooted at `/` and mounted at `/proc`.
+No other filesystem may cover `/proc`, a numeric PID entry, `self` or
+`thread-self` under it, or any descendant of those process entries.
+Unrelated submounts such as `/proc/sys/fs/binfmt_misc` do not mask process
+data. Malformed rows or a failed population check yield `unknown` unless
+positive use already blocks the candidate.
+
 If a foreign thread cannot see the candidate at its host path, the Linux
 scanner can establish exclusion only for a direct ext4 root mount with
 unambiguous candidate paths. It compares complete scanner and thread

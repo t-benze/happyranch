@@ -94,6 +94,7 @@ class RealProc:
     def __init__(self, proc_root: str = "/proc") -> None:
         self.root = proc_root
         self.host_mount_digest: bytes | None = None
+        self.host_mount_error: str | None = None
         self._stat_cache: dict[str, Outcome] = {}
         self._skip_ino_prefixes = ("/proc/", "/sys/", "/dev/")
         self._admit = lambda: True
@@ -312,17 +313,22 @@ class RealProc:
         self_mnt = self.readlink(self_pid, "ns/mnt")
         mi = self.read_text(self_pid, "mountinfo", 1 << 20)
         self.host_mount_digest = hashlib.sha256(mi.value.encode()).digest() if mi.kind == OK else None
-        proc_mounts = []
+        proc_mounts = 0
+        self.host_mount_error = "mountinfo_unavailable"
         if mi.kind == OK:
-            proc_mounts = [ln for ln in mi.value.splitlines() if " - proc proc " in ln]
-        stacked = len(proc_mounts) != 1
+            try:
+                rows = _mount_rows(mi.value, lambda: not self._admit(), host=True)
+                proc_mounts, self.host_mount_error = _host_population(rows)
+            except ValueError:
+                self.host_mount_error = "mountinfo_malformed"
+        stacked = proc_mounts != 1 or self.host_mount_error == "proc_overmount"
         pid_ns_agree = (pid1_pid.kind == OK and self_pid_ns.kind == OK
                         and pid1_pid.value == self_pid_ns.value)
         mnt_agree = (pid1_mnt.kind == OK and self_mnt.kind == OK
                      and pid1_mnt.value == self_mnt.value)
-        ok = (pid1_comm in ("systemd", "init")) and not stacked
+        ok = pid1_comm in ("systemd", "init") and self.host_mount_error is None
         return {"pid1_comm": pid1_comm, "pid_ns_agree": pid_ns_agree,
-                "mnt_agree": mnt_agree, "proc_mounts": len(proc_mounts),
+                "mnt_agree": mnt_agree, "proc_mounts": proc_mounts,
                 "stacked": stacked, "mountinfo": mi.kind,
                 "pid1_ns_readable": pid1_pid.kind == OK, "ok": ok}
 
@@ -1257,7 +1263,11 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
     hc = proc.host_context(self_pid)
     res.coverage["host_context"] = hc
     if not hc.get("ok"):
-        lost = [k for k in ("pid_ns_agree", "stacked") if not hc.get(k)]
+        lost = []
+        if error := getattr(proc, "host_mount_error", None):
+            lost.append(error)
+        elif hc.get("stacked"):
+            lost.append("stacked")
         if hc.get("pid1_comm") not in ("systemd", "init"):
             lost.append("pid1_not_host_init")
         res.reasons.append("host_context_unestablished:" + ",".join(lost))
@@ -1705,41 +1715,60 @@ def _validate_frontier(proc, pid: str, rec: _Rec, bounds: Bounds,
         _identity_gap(res, pid, "frontier_changed_at_admission")
 
 
-def _mount_table(text: str, expired: Callable[[], bool], *, host: bool = False) -> dict[str, tuple[str, str, str, str]]:
+@dataclass(frozen=True)
+class _MountRow:
+    ident: str
+    device: str
+    root: str
+    point: str
+    fstype: str
+
+
+def _mount_rows(text: str, expired: Callable[[], bool], *, host: bool) -> list[_MountRow]:
     """Validate the mount tree before using filesystem roots for exclusion."""
     if not text.endswith("\n") or "\ufffd" in text or "\0" in text:
         raise ValueError
-    mounts = {}
+    rows = []
     parents = {}
     points = {}
     root_id = None
     for i, line in enumerate(io.StringIO(text)):
         if expired() or i >= 4096:
             raise ValueError
-        fields = line[:-1].split(" ")
-        if (len(fields) < 10 or not all(fields) or fields[-4] != "-"
+        left, separator, right = line[:-1].partition(" - ")
+        fields = left.split(" ")
+        tail = right.split(" ")
+        if (not separator or len(fields) < 6 or not all(fields)
+                or len(tail) != 3 or not all(tail) or not line[:-1].isprintable()
                 or not _decimal(fields[0], positive=True) or not _decimal(fields[1])
                 or not re.fullmatch(r"(0|[1-9][0-9]*):(0|[1-9][0-9]*)", fields[2])
                 or fields[2] == "0:0" or fields[0] in parents
-                or fields[-3] == "overlay" or fields[5].split(",")[0] not in ("rw", "ro")
+                or tail[0] == "-" or fields[5].split(",")[0] not in ("rw", "ro")
+                or tail[2].split(",")[0] not in ("rw", "ro")
                 or any(not re.fullmatch(r"(?:(?:shared|master|propagate_from):[1-9][0-9]*|unbindable)", tag)
-                       for tag in fields[6:-4])):
+                       for tag in fields[6:])):
             raise ValueError
         ident, parent, device, root, point = fields[:5]
         major, minor = map(int, device.split(":"))
         if major >= 4096 or minor >= 1 << 20:
             raise ValueError
-        if point in mounts and (not host or point == "/" or points.get(parent) != point):
-            raise ValueError
         for path in (root, point):
-            if (host and path == root and path != point and fields[-3] == "nsfs"
+            if (host and path == root and path != point and tail[0] == "nsfs"
                     and device.startswith("0:") and re.fullmatch(r"mnt:\[[0-9]+\]", path)):
                 continue
             if (not path.startswith("/") or path.startswith("//") or "\\" in path
                     or not path.isprintable() or os.path.normpath(path) != path):
                 raise ValueError
-        mounts[point] = (device, root, fields[-3], ident)
+        rows.append(_MountRow(ident, device, root, point, tail[0]))
         parents[ident] = parent
+    # Check stack ancestry without collapsing any rows by mount point.
+    seen_points = set()
+    for row in rows:
+        ident, point = row.ident, row.point
+        if expired() or (point in seen_points and (
+                not host or point == "/" or points.get(parents[ident]) != point)):
+            raise ValueError
+        seen_points.add(point)
         points[ident] = point
         if point == "/":
             root_id = ident
@@ -1757,7 +1786,36 @@ def _mount_table(text: str, expired: Callable[[], bool], *, host: bool = False) 
                 raise ValueError
             ident = parent
         connected.update(chain)
-    return mounts
+    return rows
+
+
+def _host_population(rows: list[_MountRow]) -> tuple[int, str | None]:
+    """Count filesystems, never sources or distinct mount points."""
+    procs = [row for row in rows if row.fstype == "proc"]
+    if not procs:
+        return 0, "proc_missing"
+    if len(procs) != 1:
+        return len(procs), "proc_multiple"
+    proc = procs[0]
+    if proc.point != "/proc":
+        return 1, "proc_mountpoint"
+    if proc.root != "/":
+        return 1, "proc_root"
+    # A submount such as binfmt_misc hides no process observations.
+    for row in rows:
+        if row is not proc and (row.point == "/proc" or re.match(
+                r"/proc/(?:[0-9]+|self|thread-self)(?:/|$)", row.point)):
+            return 1, "proc_overmount"
+    return 1, None
+
+
+def _mount_table(text: str, expired: Callable[[], bool], *, host: bool = False) -> dict[str, tuple[str, str, str, str]]:
+    rows = _mount_rows(text, expired, host=host)
+    if host and _host_population(rows)[1] is not None:
+        raise ValueError
+    if any(row.fstype == "overlay" for row in rows):
+        raise ValueError
+    return {row.point: (row.device, row.root, row.fstype, row.ident) for row in rows}
 
 
 def _disjoint_mounts(host: str, other: str, roots: dict,
