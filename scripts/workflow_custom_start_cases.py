@@ -12,6 +12,20 @@ from scripts.workflow_author_document_cases import PATH, admission, graph, reque
 from scripts.workflow_authoring_cases import A, B, C, check_history, refused, retire, save
 
 
+async def add_sibling(ns: dict, f: Any) -> str:
+    """A distinct org graph saved and allowed by the real Founder routes."""
+    document = dict(graph(2, 1), name='Independent checks')
+    saved = await request(f, PATH+'save', dict(save(90), document=document))
+    identity = saved['identity']
+    assert identity.startswith('org/scratch/') and saved['version'] == 1
+    f.catalog[identity] = translate(_bytes(document), identity, 1)
+    f.custom_roles = {**getattr(f, 'custom_roles', {}), identity: [
+        dict(role='r_'+node['key'], principal=agent)
+        for node, agent in zip(document['nodes'], ('s3_author', 's3_review'), strict=True)]}
+    f.settings[identity] = await admission(ns, f, await settings(f, identity), 'sibling-allow')
+    return identity
+
+
 async def retirement(ns: dict, f: Any) -> None:
     selected = await request(f, PATH+'workflows')
     presets = {r['identity']: r for r in selected['workflows']}
@@ -30,10 +44,12 @@ async def retirement(ns: dict, f: Any) -> None:
     initial = await settings(f, identity)
     allow = ns['setup_admission'](initial['snapshot'], 'allow-before-retirement', 1)
     f.settings[identity] = (await ns['setup_put'](f, allow)).json()['original']
+    sibling = await add_sibling(ns, f)
+    assert sibling != identity
     for number, head in enumerate((coding, custom), 50):
         key = head['identity']+'@'+str(head['version'])
         await ns['dr_read'](f, selector=key)
-        pending = await ns['dr_compose'](f, (ns['DR_IDENTITY'], head['identity']))
+        pending = await ns['dr_compose'](f, (sibling, head['identity']))
         command = retire(head, number)
         async def send() -> dict:
             return await request(f, PATH+'retire', command)
@@ -66,13 +82,13 @@ async def retirement(ns: dict, f: Any) -> None:
 async def run_case(ns: dict, case: str) -> None:
     if case == 'p4_legacy':
         for admitted in (False, True):
-            async with ns['dr_fixture'](configured=False) as f:
+            async with ns['seq_fixture'](configured=False) as f:
                 await legacy(ns, f, admitted)
         print('PASS', case)
         return
     if case == 'p4_limit':
         for variant in ('zero', 'visits', 'third'):
-            async with ns['dr_fixture']() as f:
+            async with ns['seq_fixture']() as f:
                 await exercise(ns, f, case, options={'variant': variant})
             print('PASS', case, variant, flush=True)
         return
@@ -90,15 +106,15 @@ async def run_case(ns: dict, case: str) -> None:
             (None, dict(positive=False)),
         ]
         for cause, options in cases:
-            async with ns['dr_fixture']() as f:
+            async with ns['seq_fixture']() as f:
                 await exercise(ns, f, case, cause, options)
             print('PASS', case, cause, flush=True)
         return
     if case == 'p4_index':
         for version, boundary in ((2, False), (1, False), (2, True)):
-            async with ns['dr_fixture']() as f:
+            async with ns['seq_fixture']() as f:
                 await large_discovery(ns, f, version, boundary)
-    async with ns['dr_fixture']() as f:
+    async with ns['seq_fixture']() as f:
         if case == 'p4_index':
             await discovery(ns, f)
         elif case == 'p4_retire':
@@ -179,7 +195,7 @@ async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, option
             await ns['dr_compose'](f, (identity,), overrides=dict(role_overrides=invalid), error=error)
         await ns['dr_compose'](f, (identity,), overrides=dict(role_overrides=[*roles, roles[0]]),
                                error='sequential_assignment_role_key')
-        batch = (identity, ns['DR_IDENTITY'])*4
+        batch = (identity, ns['CODING'])*4
     else:
         batch = (identity, identity) if case == 'p4_source' else (identity,)
     # Explicit assignment for every member, including repeated selectors.
@@ -489,8 +505,8 @@ async def large_discovery(ns: dict, f: Any, version: int, boundary: bool) -> Non
     page = (await ns['dr_read'](f, params={'session_id': sid, 'index': '1'})).json()
     entries = {item['selector']: item for item in page['entries']}
     assert set(entries) == {'release/happyranch/coding@3', ns['DR_IDENTITY']+'@1', selector}
-    preset_names = (entries['release/happyranch/coding@3']['name'], entries[ns['DR_IDENTITY']+'@1']['name'])
-    assert preset_names == ('Coding', 'Draft → Review'), preset_names
+    assert entries['release/happyranch/coding@3']['name'] == 'Coding'
+    assert entries[ns['DR_IDENTITY']+'@1']['name'] == 'Draft → Review'
     assert page['next_after'] is None and entries[selector]['name'] == doc['name']
     assert entries[selector]['pin']['definition_digest'] == head['definition_digest']
     for param in ('definition', 'definitions'):
@@ -641,4 +657,6 @@ async def legacy(ns: dict, f: Any, admitted: bool) -> None:
         assert _admitted_replay(db, f.org, claim, parse_start(_bytes(start)), _ReadBudget()) == ids
         refused(lambda: pins(db, _pins), 'sequential_definition_retired')
         assert pins(db, _original_pins)[2].admission == 'Allowed'
-        assert db.execute('SELECT count(*) FROM workflow_seq_definitions').fetchone()[0] == 3
+        assert sorted(tuple(r) for r in db.execute(
+            'SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions'
+        )) == sorted(ns['EXPECTED_REGISTERED_DEFINITIONS'])

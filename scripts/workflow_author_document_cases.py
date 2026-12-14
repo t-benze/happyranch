@@ -244,15 +244,15 @@ async def run_case(ns: dict, case: str) -> None:
     if case == 'author_integrity':
         failures = []
         for shape in ((1, 1), (16, 7)):
-            async with ns['dr_fixture'](configured=False) as f:
+            async with ns['seq_fixture'](configured=False) as f:
                 try:
-                    await accumulated_edits(f, shape)
+                    await accumulated_edits(ns, f, shape)
                 except AssertionError as error:
                     error.add_note(f'graph{shape}')
                     failures.append(error)
         if failures:
             raise ExceptionGroup('accumulated edits', failures)
-    async with ns['dr_fixture'](configured=False) as f:
+    async with ns['seq_fixture'](configured=False) as f:
         if case == 'author_api':
             await errors(f)
             await sizes(f)
@@ -298,8 +298,10 @@ async def phase(ns: dict, f: Any) -> None:
     member = dict(definition=identity+'@1', settings={k: active[k] for k in ('generation','snapshot_digest')},
         operation_key='custom-start', request='Check', inputs=[], step_overrides=[],
         role_overrides=[dict(role='r_'+A[2:], principal='s3_author')], lower_limits=active['snapshot']['limits'])
-    f.settings = {ns['DR_IDENTITY']: active}
-    decision = await ns['dr_compose'](f, overrides=member)
+    f.catalog[identity] = compiler.translate(_bytes(command['document']), identity, 1)
+    f.settings = {identity: active}
+    f.custom_roles = {identity: member['role_overrides']}
+    decision = await ns['dr_compose'](f, (identity,), overrides=dict(operation_key='custom-start', request='Check'))
     command = dict(member, definition=active['snapshot']['definition'], format='workflow-sequential-start@2')
     assert decision['workflows'] == [command]
     prepare_generic_start(f.org, start=_bytes(command), source=RetryClaim.from_task(f.source))
@@ -328,7 +330,8 @@ async def publication(ns: dict, f: Any) -> None:
     assert detail['high_water'] == C[2:] and detail['resolved'][0]['choices'][0]['destination'] == B
     page = await request(f, PATH+'workflows')
     presets = [r for r in page['workflows'] if r['origin'] == 'release']
-    assert len(presets) == 2 and all(
+    assert sorted(r['identity'] for r in presets) == [ns['CODING'], ns['DR_IDENTITY']]
+    assert all(
         r['actions'] == (['view', 'retire'] if r['identity'] == 'release/happyranch/coding' else ['view'])
         for r in presets)
     items = page['workflows']
@@ -490,10 +493,13 @@ async def uncertainty(f: Any, retire_head: dict | None = None) -> None:
     print('PASS', path, 'stale attachment rollback vs lost post-commit acknowledgment')
 
 
-async def accumulated_edits(f: Any, shape: tuple[int, int]) -> None:
+async def accumulated_edits(ns: dict, f: Any, shape: tuple[int, int]) -> None:
     catalog = await request(f, 'definitions')
     package = set(read_sequential_history(f.conn, expected_org_slug=ORG).definition_ids)
-    assert catalog['definitions'] and len(package) >= 3
+    assert catalog['definitions'] and len(package) == len(ns['EXPECTED_REGISTERED_DEFINITIONS'])
+    assert sorted(tuple(r) for r in f.conn.execute(
+        'SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions'
+    )) == sorted(ns['EXPECTED_REGISTERED_DEFINITIONS'])
     document = graph(*shape)
     ids = set()
 

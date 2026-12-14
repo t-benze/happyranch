@@ -140,7 +140,7 @@ with four genuinely admitted runs on eligible layouts (classic fixtures retained
 `--s7a=source_outer_capacity` admits four real eligible runs without a reserve
 patch, then exhausts the actual remaining validation meter AFTER original proofs;
 its typed refusal preserves those proofs and every business/native/queue row.
-`--draft-review=C34` retains complete-reader before/Finished-zero observations
+`--sequential=never_launched` retains complete-reader before/Finished-zero observations
 and additionally forbids eligible close mutation from selecting org H.
 
 ## Focused model shapes (THR-422 PR B)
@@ -275,7 +275,7 @@ with one focused selector at a time:
 
 Direct keepers: `--s7a=settings_scope`, `settings_corruption`, `builtin_scope`,
 `write_settings_chain`; `--setup-admission=replay`, `race`, `pins`;
-`--draft-review=C25`. `--pr2-classic --s7a=settings_corruption` retains old-layout
+`--sequential=setup_list`. `--pr2-classic --s7a=settings_corruption` retains old-layout
 full-chain damage refusal. Cost counters include actual meter SQL progress in
 1,000-step ticks. The existing acceptance venue isolation disables prepared-
 statement caching so every measured counter, including SQL, must be exactly
@@ -805,55 +805,69 @@ The nine checkpoints include both sides of source release and both sides of
 the first visit callback. IDs and timestamps vary across captures. Reader
 runs verify the checked-in digest and restore disposable copies.
 
-## Draft → Review released-bundle cases (THR-336 R2 unit c)
+## Sequential workflow cases
 
 Use the existing private schema-shell venue:
 
 ```bash
-WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=all
-WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --draft-review=all
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=all
+WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --sequential=all
 # One finite case, same venue:
-WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=C14
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=returned_findings
 ```
 
-The dispatcher accepts `C01` through `C34`, `caller_ledger`, or `all`, and emits
-attributable outcomes. Positive Draft/coexistence paths use the unpatched real
-`generic_start_catalog()`, qualified registrar and Founder Save/Allow APIs. No
+Use `--sequential=<name>` for any of the 41 selections below. The `all`
+selection runs them in declaration order and emits one result per name.
+The old suite name and case IDs are retired without aliases.
+
+Fresh shared cases use Coding v3 and a separate Founder-saved org workflow
+on layouts with authoring. Classic layouts use Coding for the width checks.
+The private engine cases restore the queued Draft run from pin history and
+a second SQLite backup with a one-revision limit. They continue admitted
+work without composing a new document graph. Positive shipped-preset checks
+still use the real `generic_start_catalog()`, qualified registrar and Founder
+Save/Allow APIs. No
 SQL-seeded new definitions/Allowed defaults substitute for those owners.
 Test-side native closure receipts are synthetic; actual task invocation,
 ASGI completion intake, INTEGER results, consumption and stored transitions are
 observed. No provider is launched. Unknown/malformed outcomes are distinct:
 undeclared `REVISE` lands then holds; malformed generic callbacks refuse
 categorical HTTP422 `workflow_sequential_callback_invalid` with no committed
-result or output. C16 observes that transport boundary (U1 hardening).
+result or output. `callback_bounds` observes that transport boundary (U1 hardening).
 The completion API allocates its own INTEGER result ID and ignores a supplied
-extra `result_id`. C16 checks the allocated identity, then uses the actual
+extra `result_id`. `callback_bounds` checks the allocated identity, then uses the actual
 accepted envelope and pre-acceptance state to check wrong output-result and
 stale-selection rejection at the reducer boundary, with zero persisted changes.
 
 | Cases | Observable boundary / retained keeper |
 | --- | --- |
-| C01–C03 | Literal source resource/LF/size/SHA256/ABI/data contract, real qualified registration and zero-write repetition, corruption/conflict refusal. Source imports prove no installed-wheel/frozen availability. |
-| C04–C05 | Full real two-entry and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. Coding remains independently eligible. |
-| C06 | Actual released Draft source audience refusals plus the existing full `--start2=audience` keeper (thread/wake/dream/recovery/foreign/native ownership), with no policy changes. |
-| C07–C08 | Two-worker Founder setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
-| C09–C12 | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight with zero-write refusal on classic layouts. |
-| C13–C15 | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
-| C16 | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
-| C17–C19 | BLOCK/timeout holds, genuine initiator controls and final return, real Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
-| C20 | Actual two-entry resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
-| C21 | Valid Founder/template/authority/role activation reaches old-lane retirement409; removed human stage/sign routes and CLI verbs remain absent; retained history reads. Other old author/revision/claim guards remain source-unchanged; this focused row does not claim new live old-lane execution. |
-| C22 | Five fixed supported bundle/example hashes (Coding v2/v3, Draft → Review v1 and both examples); old Coding v1 package ownership retires in P51. Raw base/head comparisons below are separate and mandatory; all does not invent a raw oracle. |
-| C23–C26 | Actual manager/worker and node briefs; two real identities' generations/CAS/global operation keys and admitted pins; unchanged Coding Setup list/export; exact documented Founder API sequence. |
-| C27 | Real TaskQueue → Dispatcher → run_step → SequentialDispatcher → _run_agent → node_instruction → launch COMMIT → subprocess boundary. Only the provider `_run_command` is stubbed; the real scratch preparation and launch COMMIT must succeed. Set absolute `WORKFLOW_QUEUED_DB` to export the actual refused DB on first invocation, then restore it into a fresh private runtime on a later invocation; no live DB is used. |
-| C28 | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
-| C29 | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
-| C30 | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like C27's Draft export. |
-| C31 | Draft → Review successor through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second ordinary `TASK-NNN` visit launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
-| C32 | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
-| C33 | Both released graphs through real queue: five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. Positive launch C27/C30 and successor C31 remain the keepers for launch/outer behavior. |
-| C34 | Human-only never-launched cancellation: both released graphs, exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. |
-| caller_ledger | Parse the actual ASGI-admitted native SQLite decision after 16384 sequential traversal units on the original ledger; still refuse before a new operation at its existing 65536 ceiling. Coding also admits after 16384 units, then refuses at its finite 32768 ceiling with the same causal code and original ledger. Pure reads leave the full persisted/accounting/queue inventory unchanged. C18 remains the end-to-end coexistence keeper, unchanged in order and assertions. |
+| package, registration, conflicts | Literal source resource/LF/size/SHA256/ABI/data contract, real qualified registration and zero-write repetition, corruption/conflict refusal. Source imports prove no installed-wheel/frozen availability. |
+| discovery, eligibility | Full real two-entry and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. Coding remains independently eligible. |
+| audience | Actual released Draft source audience refusals plus the existing full `--start2=audience` keeper (thread/wake/dream/recovery/foreign/native ownership), with no policy changes. |
+| setup, invalid_settings | Two-worker Founder setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
+| compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight with zero-write refusal on classic layouts. |
+| addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
+| callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
+| controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, real Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
+| ledgers | Actual mixed resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
+| retired_routes | Fourteen retired document routes return 404, six removed CLI verbs fail parsing and retained history reads without writes. |
+| hashes | Five fixed supported bundle/example hashes (Coding v2/v3, Draft → Review v1 and both examples); old Coding v1 package ownership retires in P51. Raw base/head comparisons below are separate and mandatory; all does not invent a raw oracle. |
+| prompts, settings_isolation, setup_list, setup_procedure | Actual manager/worker and node briefs; two real identities' generations/CAS/global operation keys and admitted pins; unchanged Coding Setup list/export; exact documented Founder API sequence. |
+| launch | Real TaskQueue → Dispatcher → run_step → SequentialDispatcher → _run_agent → node_instruction → launch COMMIT → subprocess boundary. Only the provider `_run_command` is stubbed; the real scratch preparation and launch COMMIT must succeed. Set absolute `WORKFLOW_QUEUED_DB` to export the actual refused DB on first invocation, then restore it into a fresh private runtime on a later invocation; no live DB is used. |
+| render | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
+| scratch | Generated counter carrier, first-task and second-visit IDs plus all four retained sequential ID forms pass real scratch preparation/manifest validation, canonical coverage and report discovery; malformed kind/digest/path components remain refused. No cleanup is performed. |
+| rediscovery | Coding v3 first-node real queue → prompt → scratch → launch COMMIT, plus an already-admitted queued/null DB restored into a fresh private runtime and rediscovered by `discover_pause_work` without Save/Allow. Both subprocess boundaries assert running/executing run, running visit/exact SID, in_progress native task/exact SID and rendered brief. Absolute `WORKFLOW_CODING_QUEUED_DB` exports/replays the actual pre-fix refused Coding DB, like the historical Draft export. |
+| successor | Historical Draft and fresh Coding successors through the real queue path after an actual ASGI completion callback and the first invocation's original terminal/outer settlement. Uses the existing real POSIX process-group backend and OS-selected process census around a harmless private sleep subprocess; only provider `_run_command` is stubbed. Persisted callback/result/closure identities and the second ordinary `TASK-NNN` visit launch COMMIT are asserted. This private Linux lifecycle fixture is not Mac platform acceptance. |
+| stale_queue | Genuine initiator cancellation persists finished/cancelled before consuming the stale item for the formerly queued visit. Queue admission/publication and real stale-item consumption refuse it, with no subprocess, SID binding or persisted work/visit/task changes. This tests terminal cancellation rather than only cancelling progress. |
+| launch_refusals | Historical Draft and fresh Coding through the real queue with five delivery/discovery cycles, zero preparation calls/journal entries, exactly three instruction refusals, Held and only the recorded initiator inbox/wake. The `launch`, `rediscovery` and `successor` cases check successful launch and outer settlement. |
+| never_launched | Human-only never-launched cancellation for historical Draft and fresh Coding with exact durable refusal codes, rollback, replay/readback and 256 retained unknown entries; unchanged automatic tail and stale-launch refusal. |
+| close_scope | Human close and replay check selected and sibling damage, unrelated history and native executor evidence under each scope. |
+| parser_budget | Parse the actual ASGI-admitted native SQLite decision after 16384 sequential traversal units on the original ledger; still refuse before a new operation at its existing 65536 ceiling. Coding also admits after 16384 units, then refuses at its finite 32768 ceiling with the same causal code and original ledger. Pure reads leave the full persisted/accounting/queue inventory unchanged. `mixed_return` remains the end-to-end coexistence keeper, unchanged in order and assertions. |
+| final_policy | Real Coding Final binding and prompt, explicit assessment refusal, omission accepted and ordinary source policy retained. |
+| allocation | Ordinary task counter allocation across two workflow members, successor and replay. |
+| allocation_race | A concurrent ordinary SQLite writer allocates only after the workflow transaction. |
+| retained_ids | Old hash, carrier, first-task and visit IDs stay linked through full and scoped history. |
+| numbering | Atomic run numbers, replay, rollback, legacy rows, views, briefs, CLI and wake labels. |
 
 Retain the ordinary focused keepers on **both** Python versions:
 `--start2=all`, `--setup-admission=all`, `--generic-abi=all`, `--s8a=all`,
@@ -872,8 +886,9 @@ and absolute `WORKFLOW_SETUP_GOLDEN_OUTPUT` for historical GET bytes. It also
 asserts the retired Save@1 fence. Both cases check the exported file against
 its SHA-256 pinned from `8dfe791a` before reporting success. Run each separately
 because their aggregates exclude them.
-C25 separately exports the actual v2 list's raw response using absolute
-`WORKFLOW_SETUP_LIST_OUTPUT` with `--setup-admission=first_save`.
+Use absolute `WORKFLOW_DRAFT_SETUP_LIST_OUTPUT` with `--sequential=setup_list`
+and `WORKFLOW_SETUP_LIST_OUTPUT` with `--setup-admission=first_save` to compare
+the actual v2 list responses byte for byte.
 For an older base lacking this observation-only export, apply only the identical
 response capture/export statements to its private source snapshot, with no
 production changes, before running the same deterministic fixture. Retain both
@@ -5945,7 +5960,7 @@ chain/fanout variants retain ordinary join bytes until genuine ordinary closure.
 `recovery_input_retired` uses real Coding v3 with developer revisions lowered to
 1: the second REQUEST_CHANGES holds, reviewer retry refuses `control_input_retired`
 with zero committed writes, cancel succeeds, and genuine source done releases
-the parent. Draft C15 checks retry/rebrief/reassign separately at this boundary.
+the parent. The historical `exhaustion` case checks retry/rebrief/reassign separately at this boundary.
 `accounting` builds a real native v2 continuation envelope and observes one
 spend/claim/applied receipt; route/consumer replay must preserve it.
 `all` excludes only `legacy_bytes`, which needs an explicit task-owned absolute
@@ -6092,7 +6107,7 @@ Use the existing schema-shell venue with `WORKFLOW_SCHEMA_PYTHON=3.12` and `3.14
 matrix through the actual org-load schema reader with unchanged saved labels
 and negative callbacks; false original predicates remain refused. These cases
 belong to existing aggregates/full execution.
-`--draft-review=U1_policy` reuses the configured released Coding fixture for actual
+`--sequential=final_policy` reuses the configured released Coding fixture for actual
 Final prompt/launch COMMIT/route ownership; the authority-omission script invokes
 that same keeper after its ordinary v2 preservation table. That script now honors
 `WORKFLOW_SCHEMA_PYTHON` too (default 3.14). Required checks remain Source Boundary
@@ -6264,7 +6279,7 @@ and OpenAPI remain; no required check or E2E trigger is added. Long verification
 runs as a persistent job at the exact clean committed head.
 
 THR-404 group 4 adds `--s7a=control_scope`, `--s7a=cancel_fence_scope` and
-`--s7a=cancel_finish_scope`, plus `--draft-review=C35`, on Python3.12/3.14.
+`--s7a=cancel_finish_scope`, plus `--sequential=close_scope`, on Python3.12/3.14.
 They drive original control/cancel/finish and human-close writers: queued
 immediate close, launched fence then positive terminal/outer finish, replacement
 controls, immutable replay and canonical audit bytes. Selected old event or
@@ -6272,7 +6287,7 @@ sibling damage refuses with rollback; disconnected corruption permits the
 addressed write and replay. Damaged affected history also refuses replay;
 changed command and missing positive closure retain their original refusal.
 `task_unrelated` now observes scoped direct cancel success while run views and
-the complete default still refuse. C34 retains its full no-launch/journal,
+the complete default still refuse. `never_launched` retains its full no-launch/journal,
 human authority, CAS, concurrency, audit and transaction-fault table. Its
 post-write fault observer now targets the scoped validator at the same boundary.
 S4a capacity cursor fixtures retain their explicit missing-prefix isolation
@@ -7110,16 +7125,16 @@ authorized. Required hosted checks remain Source Boundary Lint and Web Lint
 Use the existing private schema-load venue with Python 3.12 or 3.14:
 
 ```bash
-WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=task_ids
-WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=task_id_race
-WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=legacy_task_ids
-WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --draft-review=C29
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=allocation
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=allocation_race
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=retained_ids
+WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --sequential=scratch
 ```
 
 These observe atomic batch and successor counter allocation, start/advance
 replay, an interleaved ordinary task on a second SQLite connection, retained
 legacy-ID history/validation, and scratch/report coverage of numeric IDs plus
-all four old `TASK-SEQ-*` forms. Existing start2 rollback/replay and C31 native
+all four old `TASK-SEQ-*` forms. Existing start2 rollback/replay and `successor` native
 launch cases retain their distinct boundaries. Only focused cases run per PR;
 no full suite, live DB, deployment, retired unit lane or Product E2E is implied.
 
