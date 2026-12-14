@@ -665,22 +665,39 @@ def _sources_resume(ns: dict) -> None:
                 assert scratch == resumed and len(resumed) == expected, (domain, resumed)
                 assert all(job['count'] == 1 for job in resumed)
         assert before == _table_digest(f.conn)
-        previous_domains = tuple(domain for domain in pages.DOMAINS if domain not in pages.SOURCE_DOMAINS)
-        assert pages.DOMAINS[:len(previous_domains)] == previous_domains, 'new domains shifted persisted indexes'
+        # Checkpoint indexes predate first the source and then the author domains.
+        pre_source = ('events', 'runs', 'visits', 'evidence', 'outputs', 'outbox',
+                      'assignments', 'controls', 'node_counters', 'inbox', 'pending',
+                      'consumption_receipts', 'consumed_notifications', 'settings',
+                      'settings_operations', *pages.INVENTORY_TABLES)
+        pre_author = (*pre_source, 'source_wait_sets', 'source_memberships', 'inbox_deliveries')
+        assert pages.DOMAINS == (*pre_author, *pages.AUTHOR_DOMAINS), 'new domains shifted persisted indexes'
         with tempfile.TemporaryDirectory(prefix='audit-source-additive-') as scratch:
             parent = os.open(scratch, os.O_RDONLY | os.O_DIRECTORY)
             try:
-                old = worker._initial()
-                old['next_domain'] = previous_domains.index('native')
-                old['positions']['native'] = dict(after=2, high=7)
-                for domain in pages.SOURCE_DOMAINS:
-                    del old['positions'][domain]
-                    del old['coverage'][domain]
-                worker._save(parent, old)
-                resumed = worker._load(parent)
-                assert resumed['next_domain'] == old['next_domain'] and resumed['positions']['native'] == old['positions']['native']
-                for domain in pages.SOURCE_DOMAINS:
-                    assert resumed['positions'][domain] == pages.initial_position(domain) and resumed['coverage'][domain] == 0
+                for previous, current in ((pre_source, 'native'), (pre_author, 'source_memberships')):
+                    old = worker._initial()
+                    old['next_domain'] = previous.index(current)
+                    old['positions']['native'] = dict(after=2, high=7)
+                    old['coverage']['native'] = 2
+                    if previous == pre_source:
+                        old['remaining'] = ['source_memberships_deliveries']
+                    else:
+                        for index, domain in enumerate(pages.SOURCE_DOMAINS, 1):
+                            old['positions'][domain] = dict(after=index, high=6)
+                            old['coverage'][domain] = index
+                    added = pages.DOMAINS[len(previous):]
+                    for domain in added:
+                        del old['positions'][domain]
+                        del old['coverage'][domain]
+                    worker._save(parent, old)
+                    resumed = worker._load(parent)
+                    assert resumed['next_domain'] == old['next_domain']
+                    for domain in previous:
+                        assert resumed['positions'][domain] == old['positions'][domain]
+                        assert resumed['coverage'][domain] == old['coverage'][domain]
+                    for domain in added:
+                        assert resumed['positions'][domain] == pages.initial_position(domain) and resumed['coverage'][domain] == 0
             finally:
                 os.close(parent)
         print('PASS audit sources/memberships/unconsumed deliveries multi-page restart equality, read-only', flush=True)
