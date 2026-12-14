@@ -8,7 +8,7 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { workflowSequential } from '@/lib/api';
-import { WorkflowDrafts, type RetireClaim } from '@/lib/workflowDrafts';
+import { WorkflowDrafts, type RetireClaim, type RetireCoverage } from '@/lib/workflowDrafts';
 import type { AuthorDetail, AuthorSummary } from '@/lib/api/workflowSequential';
 
 export type { AuthorDetail, AuthorIssue, AuthorSummary } from '@/lib/api/workflowSequential';
@@ -52,8 +52,9 @@ export const saveAuthorWorkflow = (slug: string, key: string, revision: string) 
 export const recoverAuthorWorkflow = (slug: string, key: string) => workflowSequential.recoverAuthorWorkflow(slug, key);
 
 /** Delete / Remove from organization: one send; the journal holds the claim first (see `WorkflowDrafts.retire`). */
-export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'> & { name?: string }) =>
-  new WorkflowDrafts(slug).retire(target, body => workflowSequential.retireAuthorWorkflow(slug, body));
+export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'> & { name?: string },
+  covered: RetireCoverage) =>
+  new WorkflowDrafts(slug).retire(target, covered, body => workflowSequential.retireAuthorWorkflow(slug, body));
 /** Check status of a Delete: reads ONLY that claim's original operation; never resends. */
 export const recoverRetireAuthorWorkflow = (slug: string, claim: RetireClaim) =>
   new WorkflowDrafts(slug).recoverRetire(claim, key => workflowSequential.getAuthorOperation(slug, key));

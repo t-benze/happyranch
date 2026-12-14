@@ -7402,7 +7402,16 @@ no API change.
   before the one send. Unverifiable storage, or any pending claim for that
   workflow, sends nothing and shows a visible error. An unresolved first save
   also blocks it, but only for a custom identity with no local draft (it might
-  be that first save's result).
+  be that first save's result). Both checks run before the confirmation is
+  offered, too: the dialog opens only after the first-save veto passes and this
+  tab holds the editor lock of every create alias of the workflow. The
+  confirmation binds what it covers, the exact local draft revision (or proven
+  absence) and the set of locked aliases. The critical section that writes the
+  claim revalidates both. If either changed (for example a first save in another
+  tab resolved into this workflow and added an alias or a newer draft while the
+  dialog was open), nothing is sent (`workflow_retire_changed`, "This workflow
+  changed in this browser after you opened Delete"), the lock is released and
+  only a fresh Delete confirmation, with its discard warning, can send.
   A definite refusal (409 `base_version_stale`, `retired`, `preset_read_only`,
   404 `workflow_not_found`, 422 `invalid_request`) releases the claim;
   `base_version_stale` says the workflow changed and offers Back to Workflows.
@@ -7420,7 +7429,9 @@ no API change.
   editor lock and never mints a key. If another tab then settles or changes the
   journal claim, Check status still reads only that bound original operation.
 - The claim also records the workflow's display name and the local draft
-  revision the confirmation discards (`discards`, or null). The editor refuses
+  revision the confirmation discards (`discards`, or null: the bound revision,
+  not one read at send time). A verified receipt removes the entry and its
+  aliases only while the draft is still exactly that revision. The editor refuses
   to open by the identity or by any create alias (`/new/:draftKey`) while the
   claim is unresolved, and journal edits to that entry are refused
   (`workflow_retire_pending`).

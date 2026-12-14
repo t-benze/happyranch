@@ -121,6 +121,14 @@ function validate(journal: Journal, org: string) {
   }
 }
 
+/** The draft revision (or its absence) and the create aliases a Delete confirmation of `identity` covers. */
+export interface RetireCoverage { discards: string | null; unsaved: boolean; aliases: string[] }
+function coverageOf(journal: Journal, identity: string): RetireCoverage {
+  const draft = journal.entries[identity]?.draft;
+  return { discards: draft?.revision ?? null, unsaved: !!draft?.document,
+    aliases: Object.keys(journal.aliases).filter(alias => journal.aliases[alias] === identity).sort() };
+}
+
 function available(journal: Journal, key: string) {
   check(!journal.entries[key]?.pending && !journal.aliases[key], 'workflow_draft_locked');
   // A newly discovered identity might be the result of an unresolved create.
@@ -408,6 +416,16 @@ export class WorkflowDrafts {
     return pending?.action === 'retire' ? pending : undefined;
   }
 
+  /**
+   * What a Delete confirmation of `identity` covers, read before it is offered: the exact local
+   * draft revision it would discard (null: none) and every create draft key aliased to it. Throws
+   * `workflow_draft_locked` (nothing may be offered) while anything for it, or an unresolved first
+   * save that might become it, is pending. The caller must hold the editor lock of every alias.
+   */
+  async retireCoverage(identity: string): Promise<RetireCoverage> {
+    return this.access(false, j => { available(j, identity); return coverageOf(j, identity); });
+  }
+
   /** Throws `workflow_retire_pending` while an unresolved Delete covers `key` (an identity or a create alias). */
   static refuseRetirePending(journal: Pick<Journal, 'aliases' | 'entries'>, key: string) {
     check(journal.entries[journal.aliases[key] ?? key]?.pending?.action !== 'retire', 'workflow_retire_pending');
@@ -421,16 +439,22 @@ export class WorkflowDrafts {
    * and only `recoverRetire` (the original operation) can settle it.
    */
   async retire(target: { identity: string; version: number; definition_digest: string; definition_id: string; name?: string },
+    covered: RetireCoverage,
     send: (body: AuthorRetire) => Promise<RetirementReceipt>): Promise<{ claim: RetireClaim; receipt?: RetirementReceipt; error?: unknown }> {
     const claim = await this.access(true, async j => {
       const key = target.identity;
       check(custom(this.org, key) || key === CODING);
       available(j, key);
+      // Revalidated in the same critical section that writes the claim: if the draft revision or the
+      // aliases changed since the confirmation was offered (for example a first save in another tab
+      // resolved into this workflow), nothing is sent and a fresh confirmation is required.
+      const now = coverageOf(j, key);
+      check(now.discards === covered.discards && now.aliases.join('\n') === covered.aliases.join('\n'), 'workflow_retire_changed');
       const command: AuthorRetire = canonical({ format: 'org-workflow-retire@1', operation_key: id(), submitted_revision: id(),
         identity: key, base_version: target.version, definition_digest: target.definition_digest });
       // The confirmation discards exactly this draft revision (the dialog said so); nothing newer.
       const pending: RetireClaim = { action: 'retire', key: command.operation_key, owner: id(), digest: await hash(command),
-        command, definition: target.definition_id, name: target.name ?? '', discards: j.entries[key]?.draft?.revision ?? null };
+        command, definition: target.definition_id, name: target.name ?? '', discards: covered.discards };
       (j.entries[key] ??= {}).pending = pending;
       return pending;
     }).catch((error: unknown) => {

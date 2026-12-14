@@ -43,6 +43,7 @@ export function PendingRetireBanner({ flow, claim }: { flow: RetireFlow; claim?:
 const NOT_SENT: Record<string, MessageKey> = {
   workflow_storage_unavailable: 'wfa.retire.storage', workflow_storage_unverified: 'wfa.retire.storage',
   workflow_local_changes_lost: 'wfa.storage.lost', workflow_draft_locked: 'wfa.retire.locked',
+  workflow_retire_changed: 'wfa.retire.changed',
 };
 
 export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; preset: boolean; name: string; slug: string }): JSX.Element {

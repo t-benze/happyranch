@@ -13,7 +13,7 @@ import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import { ApiError } from '@/lib/api';
 import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, recoverRetireAuthorWorkflow, retireAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail, type AuthorSummary } from '@/hooks/workflowAuthoring';
-import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type EditorBinding, type RetireClaim, type WorkflowDocument } from '@/lib/workflowDrafts';
+import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type EditorBinding, type RetireClaim, type RetireCoverage, type WorkflowDocument } from '@/lib/workflowDrafts';
 import { fromDocument, mapServerIssues, toDocument, type EditorState, type Issue, type ServerIssue } from './model';
 
 export { useAuthorWorkflow, useAuthorWorkflows };
@@ -537,6 +537,9 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
   const navigate = useNavigate();
   const [phase, setPhase] = useState<RetirePhase>({ kind: 'closed' });
   const hold = useRef<EditorHold | null>(null);
+  // What the open confirmation covers (draft revision or none, and the locked create aliases).
+  // Confirm sends only if the journal still matches it exactly when the claim is written.
+  const coverage = useRef<RetireCoverage | null>(null);
   // The ORIGINAL claim this flow sent or adopted. Once bound it stays bound until a verified receipt
   // or a definite refusal, even if the journal no longer holds it (another tab settled it).
   const claim = useRef<RetireClaim | null>(adopted ?? null);
@@ -547,7 +550,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
   const [bound, setBound] = useState(!!adopted);
   const bind = useCallback((next: RetireClaim | null) => { claim.current = next; if (live.current) setBound(next !== null); }, []);
   useEffect(() => { live.current = true; return () => { live.current = false; hold.current?.end(); }; }, []);
-  const release = useCallback(() => { hold.current?.end(); hold.current = null; }, []);
+  const release = useCallback(() => { hold.current?.end(); hold.current = null; coverage.current = null; }, []);
 
   const open = useCallback(async () => {
     if (busy.current) return;
@@ -568,8 +571,16 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       const drafts = new WorkflowDrafts(slug);
       const pending = await drafts.pendingRetire(w.identity);
       if (pending) { bind(pending); setPhase({ kind: 'uncertain' }); return; }
-      const journal = await drafts.read();
-      setPhase({ kind: 'confirm', unsaved: !!journal.entries[w.identity]?.draft?.document });
+      // Before offering the confirmation: the first-save veto (an unresolved first save might become
+      // this workflow) and the editor lock of every create alias it covers, so no other editor can
+      // change what it would discard. Confirm revalidates both when it writes the claim.
+      const covered = await drafts.retireCoverage(w.identity);
+      for (const alias of covered.aliases) {
+        if (!(await h.add(alias))) { release(); if (live.current) setPhase({ kind: 'busy' }); return; }
+      }
+      if (!live.current) { h.end(); return; }
+      coverage.current = covered;
+      setPhase({ kind: 'confirm', unsaved: covered.unsaved });
     } catch (error) {
       release();
       if (live.current) setPhase({ kind: 'notSent', code: errorCode(error) });
@@ -607,11 +618,12 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
 
   const confirm = useCallback(async () => {
     // Never a second send while this flow is bound to an unresolved original.
-    if (busy.current || !hold.current || claim.current) return;
+    const covered = coverage.current;
+    if (busy.current || !hold.current || !covered || claim.current) return;
     busy.current = true;
     setPhase({ kind: 'sending' });
     try {
-      const result = await retireAuthorWorkflow(slug, { ...w, name });
+      const result = await retireAuthorWorkflow(slug, { ...w, name }, covered);
       bind(result.claim);
       if (result.receipt) { done(); return; }
       if (!live.current) return;
@@ -627,9 +639,11 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     } catch (error) {
       // Thrown only before the request could leave: the journal refused or couldn't store the claim.
       // Browser storage itself failed (quota, denied access): reported as unavailable storage.
+      // `workflow_retire_changed`: what the confirmation covered changed; only a fresh one may send.
+      if (refusedBeforeSend(error)) release();
       if (live.current) setPhase(refusedBeforeSend(error) ? { kind: 'notSent', code: error instanceof DOMException ? 'workflow_storage_unavailable' : errorCode(error) } : { kind: 'uncertain' });
     } finally { busy.current = false; }
-  }, [slug, w, name, done, bind]);
+  }, [slug, w, name, done, bind, release]);
 
   const check = useCallback(async () => {
     if (busy.current) return;

@@ -5387,6 +5387,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "wfa.retire.storage": "此浏览器无法验证其本地存储，因此没有发送任何内容。请允许此应用使用站点存储，然后重试。",
   "wfa.retire.locked": "此浏览器中有一次保存尚未确认，必须先检查，因此没有发送任何内容。请打开该工作流，或工作流列表中未确认的首次保存，检查其保存状态。",
   "wfa.retire.notSent": "没有发送任何内容。",
+  "wfa.retire.changed": "打开删除后，此浏览器中的这个工作流发生了变化，因此没有发送任何内容。请关闭此窗口，然后重新打开删除，查看将会舍弃的内容。",
   "wfa.retire.close": "关闭",
   "wfa.retire.pendingTag": "删除未确认",
   "wfa.retire.pendingTitle": "此浏览器发出的删除该工作流的请求尚未确认。",
