@@ -16625,7 +16625,10 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                         with db._lock:
                             history = read_sequential_history(conn, expected_org_slug='scratch')
                             assert history.layout.document == 'J' and history.layout.sequential and history.layout.ownership == 2 and history.layout.schema_version == 2, 'A2 route must initialize fresh combined J+Coding+sequential+ownership2'
-                            assert _layout(conn) == _canonical_sequential_layout('J', coding_extension=True, owner_indexed=True, ownership=2, schema_version=2, pending=not pr2_classic), 'A2 route differs from independent combined reference'
+                            assert _layout(conn) == _canonical_sequential_layout(
+                                'J', coding_extension=True, owner_indexed=True, ownership=2,
+                                schema_version=2, pending=not pr2_classic, authoring=not pr2_classic,
+                            ), 'A2 route differs from independent combined reference'
                             assert list(org.teams.teams()) == ['default']
                             manager = org.teams.manager_for_team('default')
                             assert manager.kind == 'human' and manager.principal == 'founder' and manager.workers == ()
