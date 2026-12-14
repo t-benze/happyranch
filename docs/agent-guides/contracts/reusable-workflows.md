@@ -3621,7 +3621,11 @@ owners stay unchanged. See the [current U6 remainder](../../specs/2026-11-11-seq
 
 This supersedes the earlier U6a/U6b1/U6b2a unmounted/remainder statuses. The
 existing Founder cancel/cascade selects one mixed admission transaction for
-fresh sequential stops and sequential-dependent ancestry. It reuses Coding's
+fresh sequential stops and sequential-dependent ancestry. Under the profile
+and publisher locks, this writer acquires and releases its publication lease
+inside the same `BEGIN IMMEDIATE` transaction. A refusal rolls back the lease
+and cancellation together. Terminal-source settlement keeps its separate lease
+transactions. The mixed writer reuses Coding's
 original inner command/event/native-overlay writer and document draft/review
 inner cancellation events. Detached native rows use the mixed overlay owner;
 each live task has one overlay/audit. Original complete readers, immutable

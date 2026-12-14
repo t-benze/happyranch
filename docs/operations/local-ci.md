@@ -80,8 +80,10 @@ admits a real queue candidate and measures source-root cascade cancellation
 of 401 native tasks. `--start2=all` runs each case once. The corresponding
 `--pr3=` aliases select the same cases. `NO_COUNT_200_SUBTREE` reports all
 nested charged meters and the completed selection, if any. A genuine finite
-whole-call refusal must carry its typed bound and leave database bytes unchanged;
-`NO_COUNT_200_BOUND` reports its dimension/request/remaining credit. Such a result
+whole-call refusal must carry its typed bound and leave database bytes unchanged.
+A second connection also checks that `PRAGMA data_version` stays unchanged across
+the call. This catches committed lease writes even when SQLite clears all deleted
+bytes. `NO_COUNT_200_BOUND` reports its dimension/request/remaining credit. Such a result
 proves atomic refusal, not successful200-run cancellation or live restart.
 No product cap or allowance is patched to seed the population.
 `--s6b=targeted_size5000` retains the point and cascade cost checks
@@ -7012,8 +7014,8 @@ publication-lease INSERT/DELETE can retain deleted token bytes when SQLite's
 `secure_delete` default is OFF; those writes are not capture. No bytes are masked,
 and `total_changes` also rejects writes that leave the same row values. The
 displaced-carrier refusal cases compare exact bytes around the real business
-transaction's rollback, while its publication lease is still held; both the
-current and optional archived selector retain the same HTTP refusal assertions.
+transaction, including rollback of its publication lease. Both the current
+and optional archived selector retain the same HTTP refusal assertions.
 The `--org-access-profile` attachment boundary case awaits the original thread-file
 lifecycle task before successful removal; active readers still refuse removal.
 

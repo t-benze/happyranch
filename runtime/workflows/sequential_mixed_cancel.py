@@ -243,7 +243,7 @@ def _cancel_captured(org: Any, task_id: str, *, cascade: bool, actor: str, ratio
     before_budget, after_budget = _Budget(), _Budget()
     authority = org.workflow_authority
     from runtime.workflows.sequential_refusals import rollback_refusals
-    writer = authority.admission_writer(capture)
+    writer = authority.admission_writer(capture) if source_terminal else authority._mixed_cancel_writer(capture)
     if source_terminal and settlement:
         writer = rollback_refusals(org.db, writer)
     with ExitStack() as captures:

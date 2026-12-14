@@ -21,7 +21,7 @@ import os
 import threading
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -488,8 +488,8 @@ class WorkflowAuthorityCoordinator:
             raise WorkflowAuthorityError("authority_active_journal_invalid")
         return str(active["id"]), str(active["publisher_invocation"])
 
-    def _acquire_lease(self, owner: str) -> None:
-        with self._transaction() as conn:
+    def _acquire_lease(self, owner: str, *, writer: sqlite3.Connection | None = None) -> None:
+        with self._transaction() if writer is None else nullcontext(writer) as conn:
             row = conn.execute(
                 "SELECT owner_token,owner_pid FROM workflow_publication_leases "
                 "WHERE namespace=?",
@@ -513,8 +513,8 @@ class WorkflowAuthorityCoordinator:
             else:
                 raise WorkflowAuthorityError("publication_lease_busy")
 
-    def _release_lease(self, owner: str) -> None:
-        with self._transaction() as conn:
+    def _release_lease(self, owner: str, *, writer: sqlite3.Connection | None = None) -> None:
+        with self._transaction() if writer is None else nullcontext(writer) as conn:
             row = conn.execute(
                 "SELECT owner_token,owner_pid FROM workflow_publication_leases "
                 "WHERE namespace=?",
@@ -1204,13 +1204,8 @@ class WorkflowAuthorityCoordinator:
                 raise
 
     @contextmanager
-    def _admission_ownership(self, capture: AuthorityAdmissionCapture) -> Iterator[None]:
-        """Own captured profile/publisher fences without a business writer.
-
-        Lease acquisition and release each finish their own short transaction.
-        Callers must finish (or roll back) the business writer before leaving;
-        no await, discovery, file read or host operation belongs in this scope.
-        """
+    def _admission_locks(self, capture: AuthorityAdmissionCapture) -> Iterator[str]:
+        """Hold profile and publisher locks for one admission lease owner."""
         coordinator = self._profile_coordinator
         if coordinator is None:
             raise WorkflowAuthorityError("authority_profile_coordinator_unavailable")
@@ -1219,12 +1214,32 @@ class WorkflowAuthorityCoordinator:
                 stack.enter_context(coordinator.profile_read(name))
                 coordinator._assert_no_active_operation(name)
             stack.enter_context(self._publisher_lock)
-            owner = f"workflow-admission:{uuid.uuid4().hex}"
+            yield f"workflow-admission:{uuid.uuid4().hex}"
+
+    @contextmanager
+    def _admission_ownership(self, capture: AuthorityAdmissionCapture) -> Iterator[None]:
+        """Own captured profile/publisher fences without a business writer.
+
+        Lease acquisition and release each finish their own short transaction.
+        Callers must finish (or roll back) the business writer before leaving;
+        no await, discovery, file read or host operation belongs in this scope.
+        """
+        with self._admission_locks(capture) as owner:
             self._acquire_lease(owner)
             try:
                 yield
             finally:
                 self._release_lease(owner)
+
+    @contextmanager
+    def _mixed_cancel_writer(self, capture: AuthorityAdmissionCapture) -> Iterator[sqlite3.Connection]:
+        """Roll back the publication lease together with a refused Founder cancel."""
+        with self._admission_locks(capture) as owner, self._admission_transaction() as conn:
+            # BEGIN IMMEDIATE excludes competing lease writers until commit or rollback.
+            self._acquire_lease(owner, writer=conn)
+            self._validate_admission_uncommitted(conn, capture)
+            yield conn
+            self._release_lease(owner, writer=conn)
 
     def _validate_admission_uncommitted(
         self, conn: sqlite3.Connection, capture: AuthorityAdmissionCapture,

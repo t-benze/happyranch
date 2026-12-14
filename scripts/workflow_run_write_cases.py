@@ -1110,12 +1110,17 @@ def no_count_200(ns: dict[str, Any]) -> None:
                 except (ValueError, RuntimeError, sqlite3.Error) as exc:
                     errors.append(exc)
                     raise
-            with patch.object(selection, 'select_cancel', observed_selection):
+            # A committed lease insert/delete can leave identical bytes with secure_delete.
+            # Only a separate connection observes the writer's commits via data_version.
+            with closing(sqlite3.connect(f.db.path)) as observer, patch.object(selection, 'select_cancel', observed_selection):
+                version = observer.execute('PRAGMA data_version').fetchone()[0]
                 measured = _measure('no-count-200', 200, 'source_root_cascade', cascade)
+                after_version = observer.execute('PRAGMA data_version').fetchone()[0]
             print('NO_COUNT_200_SUBTREE', json.dumps(dict(native_tasks=subtree, admitted_runs=200,
                 completed_selection=selected, seconds=measured['seconds'], totals=measured['totals']), sort_keys=True), flush=True)
             if measured['status'] == 'refused':
                 assert f.conn.serialize() == before, 'whole-call refusal changed database bytes'
+                assert after_version == version, 'whole-call refusal committed a database write'
                 pending, seen, bounds = list(errors), set(), []
                 while pending:
                     error = pending.pop()
