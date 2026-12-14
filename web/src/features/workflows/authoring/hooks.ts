@@ -76,6 +76,8 @@ export async function createDraft(slug: string, state: EditorState): Promise<str
 export async function openCreate(slug: string, key: string): Promise<DraftLoad | { saved: string } | null> {
   const drafts = new WorkflowDrafts(slug);
   const journal = await drafts.read();
+  // An unresolved Delete of the aliased workflow: nothing opens (or is edited) until it is checked.
+  WorkflowDrafts.refuseRetirePending(journal, key);
   const identity = journal.aliases[key];
   const entry = journal.entries[identity ?? key];
   if (identity && !entry?.draft?.document) return { saved: identity };
@@ -90,29 +92,49 @@ export async function openCreate(slug: string, key: string): Promise<DraftLoad |
 /** An unresolved first save of a new workflow, reachable only through its original draft key. */
 export interface PendingCreate { key: string; name: string }
 
+/** Unresolved claims and confirmed retirements in this browser's journal. */
+export interface PendingSaves {
+  /** False until the journal was read once (or found unreadable). */
+  ready: boolean;
+  identities: ReadonlySet<string>; creates: readonly PendingCreate[]; retires: ReadonlySet<string>;
+  /** The unresolved Delete claims themselves: recovery needs no live row (a committed Delete hides it). */
+  retireClaims: readonly RetireClaim[];
+  /** Definition IDs whose Delete this browser confirmed with a verified receipt (persisted). */
+  retiredDefinitions: ReadonlySet<string>;
+}
+const noPending = (ready: boolean): PendingSaves => ({ ready, identities: new Set(), creates: [], retires: new Set(), retireClaims: [], retiredDefinitions: new Set() });
+/** Same-tab journal changes the storage event never reports (it fires only in other tabs). */
+const retireSettled = new EventTarget();
+
 /**
  * Unresolved saves held in this browser's journal (shown on the list as recovery paths).
  * `identities` are existing workflows; `creates` are first saves whose identity is not
  * known yet, so they are listed by their original draft key and never matched to a row.
  */
-export function usePendingSaves(slug: string): { identities: ReadonlySet<string>; creates: readonly PendingCreate[]; retires: ReadonlySet<string> } {
+export function usePendingSaves(slug: string): PendingSaves {
   const drafts = useMemo(() => new WorkflowDrafts(slug), [slug]);
-  const [pending, setPending] = useState<{ identities: ReadonlySet<string>; creates: readonly PendingCreate[]; retires: ReadonlySet<string> }>(() => ({ identities: new Set(), creates: [], retires: new Set() }));
+  const [pending, setPending] = useState<PendingSaves>(() => noPending(false));
   useEffect(() => {
     let live = true;
     const read = () => drafts.read().then(j => {
       if (!live) return;
       const saves = Object.entries(j.entries).filter(([, e]) => e.pending?.action === 'save');
+      const retires = Object.entries(j.entries).flatMap(([, e]) => e.pending?.action === 'retire' ? [e.pending] : []);
       setPending({
+        ready: true,
         identities: new Set(saves.filter(([, e]) => e.pending?.action === 'save' && e.pending.target !== null).map(([k]) => k)),
         creates: saves.filter(([, e]) => e.pending?.action === 'save' && e.pending.target === null)
           .map(([key, e]) => ({ key, name: e.draft?.document?.name.trim() ?? '' })),
-        retires: new Set(Object.entries(j.entries).filter(([, e]) => e.pending?.action === 'retire').map(([k]) => k)),
+        retires: new Set(retires.map(c => c.command.identity)),
+        retireClaims: retires,
+        retiredDefinitions: new Set(j.confirmedRetirements ?? []),
       });
-    }, () => { if (live) setPending({ identities: new Set(), creates: [], retires: new Set() }); });
+    }, () => { if (live) setPending(noPending(true)); });
     void read();
     const off = drafts.subscribe(() => { void read(); });
-    return () => { live = false; off(); };
+    const local = () => { void read(); };
+    retireSettled.addEventListener('settled', local);
+    return () => { live = false; off(); retireSettled.removeEventListener('settled', local); };
   }, [drafts]);
   return pending;
 }
@@ -471,9 +493,15 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
 
 // ---- Delete / Remove from organization (org-workflow-retire@1) -------------
 
-/** Definition IDs this page confirmed retired: their detail and edit URLs land on the list (page memory only). */
+/**
+ * Definition IDs this page confirmed retired: their detail and edit URLs land on the list, and a list
+ * read that was already in flight can't bring the row back. A fresh document uses the journal's
+ * persisted `confirmedRetirements` instead (see `usePendingSaves`).
+ */
 const retiredHere = new Set<string>();
 export const wasRetired = (slug: string, definitionId: string): boolean => retiredHere.has(slug + ' ' + definitionId);
+/** Rows this page confirmed deleted are never rendered again, whatever a late list read returns. */
+export const withoutRetired = (slug: string, rows: readonly AuthorSummary[]): AuthorSummary[] => rows.filter(r => !wasRetired(slug, r.definition_id));
 
 export type RetirePhase =
   | { kind: 'closed' }
@@ -494,17 +522,29 @@ export type RetirePhase =
  * Confirm sends once; the journal stores the claim first. An uncertain outcome binds THIS flow to
  * that original claim (or the journal's, after a reload) and Check status reads only it.
  */
-export function useRetire(slug: string, w: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id' | 'origin'>, name: string) {
+export type RetireTarget = Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id' | 'origin'>;
+
+/** The workflow an unresolved Delete claim names, for recovery without a live list row or detail. */
+export const retireTargetOf = (c: RetireClaim): RetireTarget => ({ identity: c.command.identity, version: c.command.base_version,
+  definition_digest: c.command.definition_digest, definition_id: c.definition, origin: c.command.identity.startsWith('release/') ? 'release' : 'org' });
+
+/**
+ * `adopted`: an unresolved claim read from the journal with no live row (the server already hides a
+ * committed Delete). The flow is bound to it from the start, so it only ever offers Check status.
+ */
+export function useRetire(slug: string, w: RetireTarget, name: string, adopted?: RetireClaim) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const [phase, setPhase] = useState<RetirePhase>({ kind: 'closed' });
   const hold = useRef<EditorHold | null>(null);
-  const claim = useRef<RetireClaim | null>(null);
+  // The ORIGINAL claim this flow sent or adopted. Once bound it stays bound until a verified receipt
+  // or a definite refusal, even if the journal no longer holds it (another tab settled it).
+  const claim = useRef<RetireClaim | null>(adopted ?? null);
   const live = useRef(true);
   const busy = useRef(false);
   const opener = useRef<HTMLElement | null>(null);
   // Mirrors `claim` for rendering: an unresolved claim this flow sent or adopted.
-  const [bound, setBound] = useState(false);
+  const [bound, setBound] = useState(!!adopted);
   const bind = useCallback((next: RetireClaim | null) => { claim.current = next; if (live.current) setBound(next !== null); }, []);
   useEffect(() => { live.current = true; return () => { live.current = false; hold.current?.end(); }; }, []);
   const release = useCallback(() => { hold.current?.end(); hold.current = null; }, []);
@@ -513,6 +553,9 @@ export function useRetire(slug: string, w: Pick<AuthorSummary, 'identity' | 'ver
     if (busy.current) return;
     busy.current = true;
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Bound to an original claim: only Check status (that request) is offered. Never the confirmation,
+    // never a second send. Checking sends nothing, so no editor lock is taken for it.
+    if (claim.current) { busy.current = false; setPhase({ kind: 'uncertain' }); return; }
     setPhase({ kind: 'opening' });
     try {
       if (!navigator.locks) { setPhase({ kind: 'notSent', code: 'workflow_storage_unavailable' }); return; }
@@ -536,20 +579,25 @@ export function useRetire(slug: string, w: Pick<AuthorSummary, 'identity' | 'ver
   const done = useCallback(() => {
     retiredHere.add(slug + ' ' + w.definition_id);
     qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
+    // Drop the verified identity from cached rows now; the render also filters `retiredHere`, so a
+    // list read that started before the Delete committed can't bring the row back.
+    qc.setQueryData<AuthorSummary[]>(authorListQuery(slug).queryKey, rows => rows?.filter(r => r.identity !== w.identity));
     void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
+    retireSettled.dispatchEvent(new Event('settled'));
     release();
     bind(null);
     if (!live.current) return;
     setPhase({ kind: 'closed' });
     navigate(`/orgs/${slug}/workflows`, { state: w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name } satisfies SavedFlash });
-  }, [qc, slug, w.definition_id, w.origin, name, navigate, bind, release]);
+  }, [qc, slug, w.definition_id, w.identity, w.origin, name, navigate, bind, release]);
 
   const confirm = useCallback(async () => {
-    if (busy.current || !hold.current) return;
+    // Never a second send while this flow is bound to an unresolved original.
+    if (busy.current || !hold.current || claim.current) return;
     busy.current = true;
     setPhase({ kind: 'sending' });
     try {
-      const result = await retireAuthorWorkflow(slug, w);
+      const result = await retireAuthorWorkflow(slug, { ...w, name });
       bind(result.claim);
       if (result.receipt) { done(); return; }
       if (!live.current) return;
@@ -567,7 +615,7 @@ export function useRetire(slug: string, w: Pick<AuthorSummary, 'identity' | 'ver
       // Browser storage itself failed (quota, denied access): reported as unavailable storage.
       if (live.current) setPhase(refusedBeforeSend(error) ? { kind: 'notSent', code: error instanceof DOMException ? 'workflow_storage_unavailable' : errorCode(error) } : { kind: 'uncertain' });
     } finally { busy.current = false; }
-  }, [slug, w, done, bind]);
+  }, [slug, w, name, done, bind]);
 
   const check = useCallback(async () => {
     if (busy.current) return;

@@ -10,7 +10,7 @@ import { errorCode, useAuthorWorkflow, usePendingSaves, useRetire, wasRetired, t
 import { summaryOf } from './model';
 import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
-import { PendingRetireBanner, RetireButton, RetireDialog } from './RetireDialog';
+import { PendingRetireBanner, RetireButton, RetireDialog, RetireRecoveryDetail } from './RetireDialog';
 
 export function WorkflowDetail(): JSX.Element {
   const { slug = '', definitionId = '' } = useParams();
@@ -18,11 +18,20 @@ export function WorkflowDetail(): JSX.Element {
   const q = useAuthorWorkflow(slug, definitionId);
   const flash = (useLocation().state as SavedFlash | null) ?? undefined;
   const name = useWorkflowName();
+  const journal = usePendingSaves(slug);
   // A workflow this page confirmed deleted: its detail URL (for example browser Back) lands on the list.
   if (wasRetired(slug, definitionId)) return <Navigate replace to={`/orgs/${slug}/workflows`} />;
+  const missing = q.isError && q.error instanceof ApiError && q.error.status === 404;
+  if (missing) {
+    // A 404 alone proves nothing. Only this browser's persisted, verified Delete receipt redirects; an
+    // unresolved Delete of this definition offers Check status (its original request); anything else is Not found.
+    if (!journal.ready) return <><Breadcrumbs current={t('wfa.loadingShort')} /><p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p></>;
+    if (journal.retiredDefinitions.has(definitionId)) return <Navigate replace to={`/orgs/${slug}/workflows`} />;
+    const claim = journal.retireClaims.find(c => c.definition === definitionId);
+    if (claim) return <RetireRecoveryDetail slug={slug} claim={claim} />;
+  }
   if (q.isPending) return <><Breadcrumbs current={t('wfa.loadingShort')} /><p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p></>;
   if (q.isError) {
-    const missing = q.error instanceof ApiError && q.error.status === 404;
     return <><Breadcrumbs current={missing ? t('wfa.notFoundCrumb') : t('wfa.detailErrorCrumb')} />
       <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
         <h1 className="font-display text-text-primary text-lg">{missing ? t('wfa.notFound') : t('wfa.detailError')}</h1>

@@ -204,7 +204,7 @@ function RunHeadline({ kind, view, run }: { kind: RunKind; view: View; run: Load
   if (kind === 'held') {
     const stopped = heldVisit(view);
     const node = roleLabel(stopped?.role ?? last?.role ?? '');
-    const cause = view.heldCause === 'revision_limit_exhausted' ? t('taskRuns.heldLimit')
+    const cause = view.returnLimitHold ? t('taskRuns.heldLimit')
       : view.heldCause === 'task_timed_out_without_result' || view.heldCause === 'task_timed_out_after_result' ? t('taskRuns.heldTimeout', { node })
         : stopped?.outcome === 'BLOCK' ? t('taskRuns.heldBlocked', { node })
           : view.heldCause === 'task_failed_without_result' || view.heldCause === 'task_failed_after_result' ? t('taskRuns.heldCrash', { node }) : t('taskRuns.heldAt', { node });
@@ -246,7 +246,8 @@ function RunCause({ kind, view, run }: { kind: 'held' | 'failed' | 'cancelled'; 
   const ownerNode = owner ? <IdentityName canonicalId={owner} /> : '—';
   const stopped = heldVisit(view);
   const causeKey = view.heldCause && Object.prototype.hasOwnProperty.call(HOLD_CAUSE, view.heldCause) ? HOLD_CAUSE[view.heldCause as GenericHoldCause] : null;
-  const limit = kind === 'held' && view.heldCause === 'revision_limit_exhausted';
+  // Paused/cancel-only copy, never retry/rebrief/reassign (the server refuses them there).
+  const limit = kind === 'held' && view.returnLimitHold;
   const tone = kind === 'held' ? 'bg-attention-soft' : kind === 'failed' ? 'bg-tier-red-tint' : 'bg-surface-sunken';
   const icon = kind === 'held' ? <CirclePause size={16} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
     : kind === 'failed' ? <CircleX size={16} className="text-status-escalated mt-0.5 shrink-0" aria-hidden="true" /> : <Ban size={16} className="text-text-secondary mt-0.5 shrink-0" aria-hidden="true" />;

@@ -52,7 +52,7 @@ export const saveAuthorWorkflow = (slug: string, key: string, revision: string) 
 export const recoverAuthorWorkflow = (slug: string, key: string) => workflowSequential.recoverAuthorWorkflow(slug, key);
 
 /** Delete / Remove from organization: one send; the journal holds the claim first (see `WorkflowDrafts.retire`). */
-export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'>) =>
+export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'> & { name?: string }) =>
   new WorkflowDrafts(slug).retire(target, body => workflowSequential.retireAuthorWorkflow(slug, body));
 /** Check status of a Delete: reads ONLY that claim's original operation; never resends. */
 export const recoverRetireAuthorWorkflow = (slug: string, claim: RetireClaim) =>

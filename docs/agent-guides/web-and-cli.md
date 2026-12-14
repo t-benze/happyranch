@@ -8,8 +8,12 @@ with Expand all / Collapse all, which counts and toggles only cards whose histor
 (an unavailable card cannot expand) and is hidden when no card can expand. Collapsed, a card shows the workflow, run ID, request scope, state
 (Running, Completed, Held, Failed, Cancelled) and a one-line summary; Held, Failed and
 Cancelled cards also show the cause and the initiating manager as owner. A
-return-limit hold lists returns per destination (`return_counters`) and says the
-run is paused at the return limit and only the initiating manager can cancel. Other holds qualify retry/rebrief/reassign by the
+return-limit hold (`revision_limit_exhausted`, or a custom run's
+`limit_exhausted` hold with a non-null `cancel_only_destination`, the refused
+return the server names) lists returns per destination (`return_counters`) and says the
+run is paused at the return limit and only the initiating manager can cancel; it
+never suggests retry, rebrief or reassign. A generic `limit_exhausted` hold with a
+null `cancel_only_destination` keeps the recovery copy below. Other holds qualify retry/rebrief/reassign by the
 run's remaining recovery allowances and say cancel-only once the served counts reach
 the definition's ceilings (for example `max_recoveries` 0). Running cards keep the
 recorded progress (Queued, Executing, Finishing) next to the node and visit. Expanded,
@@ -7190,7 +7194,8 @@ First creation (EM ruling, THR-424 round 3, binding): the authoring list route
 is Founder-only on the server (a non-founder read is refused 401/403), so a
 FRESH successful list read made while the page is mounted is itself the create
 grant, including an empty or preset-only org. Item `actions` never grant or
-veto create (presets are always `actions=[view]`). Cached success from an
+veto create (presets never carry `edit`; Coding's `actions` are `[view, retire]`,
+Draft → Review's `[view]`). Cached success from an
 earlier page never grants it: the New workflow button and the create routes
 wait for this mount's own read to finish, and `/workflows/new` re-checks the
 query state at the moment it would allocate a draft key. A pending or failed
@@ -7403,15 +7408,36 @@ no API change.
   claim adopted after a reload) and settles only on a receipt verified against
   it (`action: retire`, same key, digest, identity, base, definition). A 404 or
   mismatch keeps the claim; success is never inferred from absence and nothing
-  is resent.
+  is resent. A page bound to its original claim stays bound even after another
+  tab settled it and removed the journal claim: its Delete button and banner
+  reopen Check status for that original (never the confirmation, never a second
+  PUT or a new key).
+- The claim also records the workflow's display name and the local draft
+  revision the confirmation discards (`discards`, or null). The editor refuses
+  to open by the identity or by any create alias (`/new/:draftKey`) while the
+  claim is unresolved, and journal edits to that entry are refused
+  (`workflow_retire_pending`).
 - While a claim is unresolved the detail page shows "A request from this
   browser to delete this workflow isn't confirmed" with Check status and no
   Edit, the list tags the row "Delete not confirmed", and the editor refuses to
   open (`workflow_retire_pending`). Save and Setup for that identity are refused
   by the journal like any other pending claim.
-- A verified receipt removes that identity's journal entry (including its local
-  draft) and aliases, invalidates the authoring queries and lands on the list
-  with "Deleted “name” from this organization…" (Coding: "Removed …"). The
-  list no longer shows it, and this page's later visits to its detail or edit URL
-  (for example browser Back) land on the list. That memory is per page; after a
-  reload the URL shows the existing "This workflow no longer exists" panel.
+- Recovery without a live row: a committed Delete hides the workflow from the
+  list and its detail reads 404, so a reload after a lost reply has no row. The
+  list then shows "N delete(s) from this browser aren't confirmed" with each
+  claim's name and a Check status button, and that definition's detail URL shows
+  the name, "This workflow can't be shown…" and the unconfirmed banner instead of
+  Not found. Both are driven only by the persisted claim and offer only Check
+  status for its original operation; absence is never read as settlement.
+- A verified receipt removes the claim. It removes that identity's journal entry
+  and aliases only when the entry's draft is the revision the confirmation
+  discarded (or there is none); a different revision is kept. It also records the
+  definition ID in the journal's `confirmedRetirements` (newest first, at most
+  32). The verified identity is dropped from the cached list at once and this
+  page never renders that definition's row again, so a list read already in
+  flight can't bring it back. It lands on the list with "Deleted “name” from
+  this organization…" (Coding: "Removed …"). Later visits to its detail or edit
+  URL in this page (for example browser Back) land on the list; in a fresh
+  document a detail 404 lands on the list only when `confirmedRetirements`
+  holds that definition ID. Any other 404 shows the existing "This workflow no
+  longer exists" panel.

@@ -26,11 +26,18 @@ interface SaveClaim extends Claim {
   action: 'save'; revision: string; base: number; target: string | null; source: string;
 }
 interface SetupClaim extends Claim { action: 'setup'; command: SetupCommand }
-/** An unresolved Delete/Remove (org-workflow-retire@1), stored before its one send. */
-export interface RetireClaim extends Claim { action: 'retire'; command: AuthorRetire; definition: string }
+/**
+ * An unresolved Delete/Remove (org-workflow-retire@1), stored before its one send. `name` is display
+ * only (recovery without a live row). `discards` is the local draft revision the confirmation
+ * discarded (null: none); a confirmed receipt never deletes a draft revision other than that one.
+ */
+export interface RetireClaim extends Claim { action: 'retire'; command: AuthorRetire; definition: string; name?: string; discards?: string | null }
 interface Entry { draft?: Draft; pending?: SaveClaim | SetupClaim | RetireClaim }
 const setupSettlementLimit = 32;
+/** Definition IDs this browser confirmed retired (newest first): their detail URL lands on the list. */
+const retiredLimit = 32;
 interface Journal {
+  confirmedRetirements?: string[];
   // Keep the latest proof readable by tabs using the original format.
   settledSetup?: Claim;
   earlierSetupSettlements?: Claim[];
@@ -41,6 +48,7 @@ const id = () => crypto.randomUUID().replaceAll('-', '');
 /** The only shipped preset the server lets the founder remove from an organization. */
 const CODING = 'release/happyranch/coding';
 const digestPattern = /^[a-f0-9]{64}$/;
+const definitionPattern = /^seq-definition-[a-f0-9]{64}$/;
 const revisionPattern = /^[a-f0-9]{32}$/;
 function check(ok: unknown, code = 'workflow_draft_invalid'): asserts ok {
   if (!ok) throw new Error(code);
@@ -78,6 +86,10 @@ function validate(journal: Journal, org: string) {
         && typeof digest === 'string' && digestPattern.test(digest));
     }
   }
+  const retired = journal.confirmedRetirements;
+  if (retired !== undefined) {
+    check(Array.isArray(retired) && retired.length <= retiredLimit && retired.every(d => typeof d === 'string' && definitionPattern.test(d)));
+  }
   for (const [alias, identity] of Object.entries(journal.aliases)) {
     check(revisionPattern.test(alias) && custom(org, identity) && journal.entries[identity] && !journal.entries[alias]);
   }
@@ -99,7 +111,8 @@ function validate(journal: Journal, org: string) {
         check((custom(org, key) || key === CODING) && c?.format === 'org-workflow-retire@1' && c.identity === key
           && c.operation_key === pending.key && revisionPattern.test(pending.key) && revisionPattern.test(c.submitted_revision)
           && Number.isSafeInteger(c.base_version) && c.base_version > 0 && digestPattern.test(c.definition_digest)
-          && /^seq-definition-[a-f0-9]{64}$/.test(pending.definition));
+          && definitionPattern.test(pending.definition) && (pending.name === undefined || typeof pending.name === 'string')
+          && (pending.discards === undefined || pending.discards === null || revisionPattern.test(pending.discards)));
       } else {
         check(pending.action === 'setup' && pending.command.definition.identity === key
           && pending.command.operation_key === pending.key);
@@ -245,7 +258,10 @@ export class WorkflowDrafts {
   edit(key: string, parent: string, document: WorkflowDocument, highWater: string) {
     const copy = canonical(document);
     return this.access(true, j => {
-      const draft = j.entries[j.aliases[key] ?? key]?.draft;
+      const entry = j.entries[j.aliases[key] ?? key];
+      // An unresolved Delete covers this draft: no edit lands until it is checked (it could be discarded).
+      check(entry?.pending?.action !== 'retire', 'workflow_retire_pending');
+      const draft = entry?.draft;
       check(draft && draft.revision === parent && highWater >= draft.highWater, 'workflow_draft_stale');
       Object.assign(draft, { revision: id(), document: copy, highWater });
       return draft;
@@ -392,6 +408,11 @@ export class WorkflowDrafts {
     return pending?.action === 'retire' ? pending : undefined;
   }
 
+  /** Throws `workflow_retire_pending` while an unresolved Delete covers `key` (an identity or a create alias). */
+  static refuseRetirePending(journal: Pick<Journal, 'aliases' | 'entries'>, key: string) {
+    check(journal.entries[journal.aliases[key] ?? key]?.pending?.action !== 'retire', 'workflow_retire_pending');
+  }
+
   /**
    * Delete (org workflow) or Remove from organization (Coding): ONE send. The operation key,
    * CAS base and request digest are stored in the journal before the request can leave; without
@@ -399,7 +420,7 @@ export class WorkflowDrafts {
    * pending, nothing is sent. A definite refusal releases the claim; any other failure keeps it,
    * and only `recoverRetire` (the original operation) can settle it.
    */
-  async retire(target: { identity: string; version: number; definition_digest: string; definition_id: string },
+  async retire(target: { identity: string; version: number; definition_digest: string; definition_id: string; name?: string },
     send: (body: AuthorRetire) => Promise<RetirementReceipt>): Promise<{ claim: RetireClaim; receipt?: RetirementReceipt; error?: unknown }> {
     const claim = await this.access(true, async j => {
       const key = target.identity;
@@ -407,8 +428,9 @@ export class WorkflowDrafts {
       available(j, key);
       const command: AuthorRetire = canonical({ format: 'org-workflow-retire@1', operation_key: id(), submitted_revision: id(),
         identity: key, base_version: target.version, definition_digest: target.definition_digest });
+      // The confirmation discards exactly this draft revision (the dialog said so); nothing newer.
       const pending: RetireClaim = { action: 'retire', key: command.operation_key, owner: id(), digest: await hash(command),
-        command, definition: target.definition_id };
+        command, definition: target.definition_id, name: target.name ?? '', discards: j.entries[key]?.draft?.revision ?? null };
       (j.entries[key] ??= {}).pending = pending;
       return pending;
     }).catch((error: unknown) => {
@@ -449,10 +471,15 @@ export class WorkflowDrafts {
       && r.definition_id === 'seq-definition-' + await hash([r.definition_digest]) && digestPattern.test(r.source_digest)
       && r.settings_id === null && r.generation === null, 'workflow_receipt_mismatch');
     await this.access(true, j => {
+      // Positive, persisted evidence (a reload can't infer it from a 404): the detail URL lands on the list.
+      j.confirmedRetirements = [claim.definition, ...(j.confirmedRetirements ?? []).filter(d => d !== claim.definition)].slice(0, retiredLimit);
       const entry = j.entries[c.identity];
       // Another tab may already have recorded this settlement; the verified receipt proves it either way.
       if (entry?.pending?.owner !== claim.owner || entry.pending.key !== claim.key || entry.pending.digest !== claim.digest) return;
-      // The workflow is gone: its local draft (the dialog said so) and any create alias go with it.
+      delete entry.pending;
+      // Only the draft revision the confirmation discarded goes (and any create alias with it). A
+      // different revision (written by a tab that didn't honour the claim) is kept, never deleted.
+      if (entry.draft && entry.draft.revision !== claim.discards) return;
       delete j.entries[c.identity];
       for (const [alias, identity] of Object.entries(j.aliases)) if (identity === c.identity) delete j.aliases[alias];
     });

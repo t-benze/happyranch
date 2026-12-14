@@ -12,8 +12,11 @@ import { Button } from '@/design-system/primitives/Button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/design-system/primitives/Dialog';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
-import type { RetireFlow } from './hooks';
-import { Banner } from './parts';
+import type { RetireClaim } from '@/lib/workflowDrafts';
+import { PageTitle } from '@/design-system/patterns/PageTitle';
+import { retireTargetOf, useRetire, type RetireFlow } from './hooks';
+import { Banner, Tag, useWorkflowName } from './parts';
+import { Breadcrumbs } from './Breadcrumbs';
 
 /** Detail-page action (text button) or list-row action (icon button named for the workflow). */
 export function RetireButton({ flow, preset, name, icon = false }: { flow: RetireFlow; preset: boolean; name: string; icon?: boolean }): JSX.Element {
@@ -27,7 +30,8 @@ export function RetireButton({ flow, preset, name, icon = false }: { flow: Retir
     <Trash2 aria-hidden="true" />{t(preset ? 'wfa.retire.remove' : 'wfa.retire.delete')}</Button>;
 }
 
-/** An unresolved Delete from this browser (for example after a reload): Check status is the only way on. */
+/** An unresolved Delete from this browser (for example after a reload): Check status is the only way on.
+ * A flow bound to its original claim opens straight on Check status, even after another tab settled it. */
 export function PendingRetireBanner({ flow }: { flow: RetireFlow }): JSX.Element {
   const { t } = useTranslation();
   return <Banner tone="warn" role="status" action={<Button variant="outline" size="sm" onClick={() => void flow.open()}>{t('wfa.retire.check')}</Button>}>
@@ -88,4 +92,57 @@ export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; p
       </DialogFooter>
     </DialogContent>
   </Dialog>;
+}
+
+/** The name a Delete claim recorded (display only); Coding shows its product name. */
+function useClaimName(): (c: RetireClaim) => string {
+  const { t } = useTranslation();
+  const name = useWorkflowName();
+  return c => {
+    const { identity, origin } = retireTargetOf(c);
+    return name({ identity, origin, name: c.name ?? '' }) || t('wfa.untitledWorkflow');
+  };
+}
+
+/**
+ * Unresolved Deletes from this browser whose workflow the list no longer shows. A committed Delete
+ * hides the workflow from the list and detail, but absence never proves it: each one offers only
+ * Check status, which reads its persisted original request.
+ */
+export function UnlistedRetires({ slug, claims }: { slug: string; claims: readonly RetireClaim[] }): JSX.Element | null {
+  const { t } = useTranslation();
+  if (!claims.length) return null;
+  return <section aria-labelledby="wf-unlisted-retires" className="border-attention/35 bg-attention-soft mb-4 rounded-lg border px-4 py-3.5">
+    <h2 id="wf-unlisted-retires" className="text-text-primary text-body-sm font-semibold">{t('wfa.retire.unlistedTitle', { count: claims.length })}</h2>
+    <p className="text-text-secondary mt-0.5 text-caption">{t('wfa.retire.unlistedBody')}</p>
+    <ul className="mt-2 grid gap-1.5">{claims.map(c => <UnlistedRetire key={c.key} slug={slug} claim={c} />)}</ul>
+  </section>;
+}
+
+function UnlistedRetire({ slug, claim }: { slug: string; claim: RetireClaim }): JSX.Element {
+  const { t } = useTranslation();
+  const name = useClaimName()(claim);
+  const target = retireTargetOf(claim);
+  const flow = useRetire(slug, target, name, claim);
+  const preset = target.origin === 'release';
+  return <li className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+    <span className="text-text-primary text-sm font-semibold wrap-anywhere">{name}</span>
+    <Tag tone="danger">{t('wfa.retire.pendingTag')}</Tag>
+    <Button variant="outline" size="sm" aria-label={t('wfa.retire.checkNamed', { name })} onClick={() => void flow.open()}>{t('wfa.retire.check')}</Button>
+    <RetireDialog flow={flow} preset={preset} name={name} slug={slug} />
+  </li>;
+}
+
+/** A detail URL that reads 404 while this browser holds an unresolved Delete of that definition. */
+export function RetireRecoveryDetail({ slug, claim }: { slug: string; claim: RetireClaim }): JSX.Element {
+  const { t } = useTranslation();
+  const name = useClaimName()(claim);
+  const target = retireTargetOf(claim);
+  const flow = useRetire(slug, target, name, claim);
+  return <div className="max-w-290">
+    <Breadcrumbs current={name} />
+    <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<span className="wrap-anywhere">{name}</span>} lede={t('wfa.retire.unavailableBody')} />
+    <PendingRetireBanner flow={flow} />
+    <RetireDialog flow={flow} preset={target.origin === 'release'} name={name} slug={slug} />
+  </div>;
 }
