@@ -137,7 +137,7 @@ migration, settings, admission or execution authority.
 The retired offline storage runbook and Coding v1 packaged resource are removed.
 Dormant stored seed bytes, SQL tables, original rows/rowids and admitted-run pins
 remain untouched. Current packages retain Coding v2/v3 and Draft → Review v1;
-C22 owns their fixed resource hashes plus both retained example hashes.
+C22 (now selected as `--sequential=hashes`) owns their fixed resource hashes plus both retained example hashes.
 
 Only the positively fresh POST `/orgs` owner creates final-v2 storage and performs
 physical target validation. Existing-org startup validates without installing
@@ -444,8 +444,10 @@ pilot and then/fanout retirement remain outside this delivery. See the
 ## R2 unit (a): saved defaults and new-run admission
 
 THR-336 msg472: settings contain no role bindings. The Setup catalog now includes
-installed Coding v2/v3 and Draft v1. The browser selector offers Coding and
-Draft → Review with Allow/Disable and read-only limits; every Start@2 initiator
+installed Coding v2/v3 and Draft v1. The browser Setup offers Coding only with
+Allow/Disable and read-only limits (THR-436 PR 3 removed the Draft → Review choice;
+an older browser's unresolved Draft claim keeps a read-only original-operation
+lookup, see the [web guide](../web-and-cli.md#workflows-tab-editor-thr-424-v4)); every Start@2 initiator
 supplies all eligible role agents.
 Optional Founder API Save@2 sets scalar/node ceilings within definition maxima;
 first Save is Disabled and later Save preserves admission. Generations are

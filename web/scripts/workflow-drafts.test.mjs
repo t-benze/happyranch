@@ -179,3 +179,44 @@ for (const mode of ['released', 'quota', 'replacement']) {
     assert.equal(outcome.refusal, mode === 'released' ? 'busy' : undefined);
   });
 }
+
+// THR-436 PR 3: Draft → Review left Setup. An older claim for it is still a Setup claim of this org.
+const draftCommand = { format: 'workflow-sequential-admission@1', operation_key: 'sequential-admission:draft',
+  expected_generation: 1, definition: { identity: 'release/happyranch/draft-review', version: 1 }, admission: 'Allowed' };
+const codingCommand = { ...draftCommand, operation_key: 'sequential-admission:coding', definition: { identity: 'release/happyranch/coding', version: 3 } };
+const canonicalOf = value => Array.isArray(value) ? value.map(canonicalOf) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonicalOf(value[k])])) : value;
+
+test('A claim for a withdrawn preset keeps the org Setup lock; only its exact original receipt releases it', async () => {
+  const j = fixture(), tab = new WorkflowDrafts(org);
+  await assert.rejects(j.setup(draftCommand, async () => { throw new Error('lost'); }), /lost/);
+  const claim = (await tab.read()).entries[draftCommand.definition.identity].pending;
+  let sends = 0;
+  await assert.rejects(tab.setup(codingCommand, () => { sends++; }), /locked/);
+  assert.equal(sends, 0);
+  // A lookup miss, a foreign org or a different command never releases the claim.
+  await assert.rejects(tab.setup(draftCommand, async () => { throw Object.assign(new Error('absent'), { code: 'sequential_settings_operation_not_found' }); }, true), /absent/);
+  await assert.rejects(tab.setup(draftCommand, async () => ({ org_slug: 'other', operation_key: draftCommand.operation_key, command: draftCommand }), true), /mismatch/);
+  await assert.rejects(tab.setup(draftCommand, async () => ({ org_slug: org, operation_key: draftCommand.operation_key, command: { ...draftCommand, admission: 'Disabled' } }), true), /mismatch/);
+  // A definitive refusal code is not a lookup outcome either.
+  await assert.rejects(tab.setup(draftCommand, async () => { throw Object.assign(new Error('refused'), { code: 'sequential_definition_conflict' }); }, true), /refused/);
+  assert.deepEqual((await tab.read()).entries[draftCommand.definition.identity].pending, claim);
+  await tab.setup(draftCommand, async () => ({ org_slug: org, operation_key: draftCommand.operation_key, command: draftCommand }), true);
+  const journal = await tab.read();
+  assert.equal(journal.entries[draftCommand.definition.identity], undefined);
+  assert.deepEqual(journal.settledSetup, { owner: claim.owner, key: claim.key, digest: claim.digest });
+  await tab.setup(codingCommand, async () => ({ org_slug: org, operation_key: codingCommand.operation_key, command: codingCommand }));
+  assert.equal((await tab.read()).entries[codingCommand.definition.identity], undefined);
+});
+
+test('The browser cases seed the withdrawn-preset claim in the exact format the journal writer produces', async () => {
+  const j = fixture();
+  await assert.rejects(j.setup(draftCommand, async () => { throw new Error('lost'); }), /lost/);
+  const written = JSON.parse(localStorage.getItem('workflow-drafts:1:founder:' + org));
+  const { owner } = written.journal.entries[draftCommand.definition.identity].pending;
+  // Same construction as oldClaimJournal() in workflow-setup-browser-cases.mjs.
+  const command = canonicalOf(draftCommand);
+  const pending = { action: 'setup', command, key: command.operation_key, digest: hash(command), owner };
+  const journal = { format: 1, org, principal: 'founder', aliases: {}, entries: { [command.definition.identity]: { pending } } };
+  assert.deepEqual(canonicalOf(written), canonicalOf({ journal, digest: hash(canonicalOf(journal)) }));
+});

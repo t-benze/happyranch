@@ -71,12 +71,18 @@ export function CantProceedRow(): JSX.Element {
 
 const PRESET_NAMES: Record<string, MessageKey> = {
   'release/happyranch/coding': 'seqwf.setup.workflowCoding',
-  'release/happyranch/draft-review': 'seqwf.setup.workflowDraftReview',
 };
 const PRESET_NODES: Record<string, MessageKey> = {
   develop: 'wfa.presetNode.develop', review: 'wfa.presetNode.review', qa: 'wfa.presetNode.qa',
-  finalize: 'wfa.presetNode.finalize', draft: 'wfa.presetNode.draft',
+  finalize: 'wfa.presetNode.finalize',
 };
+/**
+ * Shipped presets withdrawn from fresh use (THR-436: Draft → Review). An older server or a
+ * cached read may still list one; authoring never shows it (no row, banner, link or edit),
+ * and its detail URL renders the existing Not found state. Org workflows are never matched.
+ */
+const WITHDRAWN_PRESETS: ReadonlySet<string> = new Set(['release/happyranch/draft-review']);
+export const isWithdrawnPreset = (w: Pick<AuthorSummary, 'identity' | 'origin'>): boolean => w.origin === 'release' && WITHDRAWN_PRESETS.has(w.identity);
 const PRESET_OUTCOMES: Record<string, MessageKey> = {
   produced: 'wfa.presetOutcome.produced', APPROVE: 'wfa.presetOutcome.approve', REQUEST_CHANGES: 'wfa.presetOutcome.requestChanges',
   PASS: 'wfa.presetOutcome.pass', REVISE: 'wfa.presetOutcome.revise', merged: 'wfa.presetOutcome.merged',

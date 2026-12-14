@@ -164,8 +164,10 @@ QA and genuine live Final duties remain agent-owned. @1 bytes remain frozen.
 
 ## R2 unit (a): saved defaults and new-run admission
 
-In Settings → Organization, the Founder can Allow or Disable Coding v3 and
-Draft → Review v1 without picking roles or saving first. The former org routes
+In Settings → Organization, the Founder can Allow or Disable Coding v3 without
+picking roles or saving first (THR-436 PR 3 removed the browser Draft → Review v1
+choice; an older browser's unresolved Draft claim keeps a read-only original-operation
+lookup there, and its API procedure is unchanged until PR 4). The former org routes
 `/workflows/setup` and `/settings/coding` redirect there. First admission uses
 definition ceilings. Later admission preserves org caps. Optional role-free API Save sets caps and preserves admission.
 Disable affects only new starts. Pending/uncertain operations retain original
@@ -3010,10 +3012,10 @@ IDs with kind `carrier`,
 The original engine's `TASK-SEQ-<64 lowercase hex>` advance form is also
 recognized across these consumers; their uppercase grammar is retained. New
 IDs use the ordinary allocator within the graph writer; historical rows are
-never rewritten. The private C27 case
+never rewritten. The private C27 case (now `--sequential=launch`)
 reaches launch COMMIT and the provider-subprocess boundary through the real
 queue; replay restores an
-actual pre-fix refused DB and rediscovers it without Save/Allow. C29 covers
+actual pre-fix refused DB and rediscovers it without Save/Allow. C29 (now `--sequential=scratch`) covers
 scratch/manifest/report/coverage for generated carrier, first-task and second
 visit IDs, plus all four legacy forms. These source checks grant no
 live restart or run/settings mutation.

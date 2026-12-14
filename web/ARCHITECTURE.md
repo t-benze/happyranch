@@ -82,11 +82,14 @@ original admitted definition is unavailable. No run control is mounted.
 `shared/workflows/SequentialSetup` (Settings → Organization → Workflow setup; the Workflows Setup tab is retired) manages fresh-run admission
 through `useSequentialSettingsActions` / `useSequentialSettingsFence` provider
 custody. Admission receipts and lookup outcomes stay in per-QueryClient memory
-per org and workflow (never persisted). Setup offers a
-Coding | Draft → Review choice (`?workflow=draft-review`, absent = Coding) and picks the
-latest version of that workflow; the provider keeps one send fence per org, so the other
-workflow shows a lock notice with an Open button, and a result is filed under the sent
-command's identity. R2 unit (a) adds separate
+per org and definition identity (never persisted). Setup shows Coding only and picks
+its latest version; there is no workflow choice and `?workflow=` is not read (THR-436
+PR 3 withdrew Draft → Review, so an old `?workflow=draft-review` link lands on the
+default view). The provider keeps one send fence per org. A fence whose identity has no
+form here (an older browser's Draft → Review claim, or Coding while unlisted) locks the
+form and shows a read-only "Check original operation" panel that only GETs that
+original's lookup; a matching receipt releases only its claim and is filed under the
+claim's own identity, never the Coding form's memory or cache. R2 unit (a) adds separate
 Founder-authenticated Allow new runs / Disable new runs controls for fresh admission.
 Limits are read-only on Setup; optional cap Save is API-only, starts no work
 and preserves current admission (first Save initializes Disabled);

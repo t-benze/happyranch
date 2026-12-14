@@ -19,7 +19,7 @@ This is source support, not authorization for live operation. This PR performs
 no deploy/restart/live DB mutation/Allow. Founder must separately operate the
 admission and four explicit per-launch role inputs when the release is accepted. Public Start@2
 admission/continuation is supported by [R2 unit (b)](../agent-guides/contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation);
-R2 unit(c) now adds `release/happyranch/draft-review@1` on generic ABI@2 via the same catalog, definition-only registrar and Start@2 path. Draft admission is also on Workflows → Setup (Coding | Draft → Review choice, PR 4); cap Save stays API-only and the offline script stays unchanged. See the [current contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-c-supported-draft--review-bundle). The offline setup script
+R2 unit(c) now adds `release/happyranch/draft-review@1` on generic ABI@2 via the same catalog, definition-only registrar and Start@2 path. Draft admission was also on Workflows → Setup (Coding | Draft → Review choice, PR 4) until THR-436 PR 3 removed that browser choice; its Allow/Disable and cap Save stay API-only until PR 4 withdraws the preset and the offline script stays unchanged. See the [current contract](../agent-guides/contracts/reusable-workflows.md#r2-unit-c-supported-draft--review-bundle). The offline setup script
 is unchanged and still refuses fresh admission; its original replay is retained.
 
 ## S9 final source checkpoint

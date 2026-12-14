@@ -895,9 +895,9 @@ production changes, before running the same deterministic fixture. Retain both
 source SHAs and export hashes. Never infer raw equivalence by reserialization.
 `WORKFLOW_SETUP_BROWSER_FIXTURE` continues exporting the real first_save response,
 now with the actual second generic definition registered. An export is not a
-browser run. PR 4 adds the Draft → Review selector: the browser fixture keys
-settings by org and workflow, reruns A00.2/W01–W05 for Draft as `DR-…`, and adds
-D01–D06 (see the workflow-setup browser runner notes below).
+browser run. (Historical: PR 4 of THR-424 added a Draft → Review selector with
+`DR-…` reruns and D01–D06. THR-436 PR 3 removed that selector; see the
+workflow-setup browser runner notes below for the successor cases.)
 
 Required ordinary delivery remains clean committed-head `bash scripts/local_ci.sh all`,
 OpenAPI snapshot `--check`, normal hooks and hosted Source Boundary Lint + Web
@@ -1011,7 +1011,8 @@ former 268,551-byte lower tail, admission is 30,965 bytes short of its unchanged
 cancellation reservation. Reducing each tail by 2,904 document bytes (968 base64
 quanta / 30,976 history bytes) restores the boundary: the 265,647-byte lower tail
 consumes 50,300,405 bytes before its 16,808,448-byte reservation and leaves 11
-bytes; the next base64 quantum (265,650) refuses by 21 bytes. The 285,232-byte
+bytes; the next base64 quantum (265,650) refuses by 21 bytes (historical calibration
+with the three-pin sibling set; THR-436 PR 2 moved this case's fresh starts off Draft). The 285,232-byte
 upper tail now admits in both Held/cancelled phases under per-run accounting:
 443,681 bytes, 32 rows and 1,243 work exactly match the same fixed original
 batch with zero sibling payload history. A true zero-sibling start costs
@@ -2535,12 +2536,25 @@ with W01–W05 admission custody and W06 retained assignments. Merge the JSON fr
 `WORKFLOW_SETUP_HISTORY_FIXTURE` (`pinned_assignment_history`) into the `history`
 member of `WORKFLOW_SETUP_BROWSER_FIXTURE` (`first_save`), and add the
 `WORKFLOW_SETUP_ADMISSION_FIXTURE` (`first_admission`) response as `first_admission`
-before passing PATH. Draft → Review reruns use `--workflow-case DR-A00.2,DR-W01,…,DR-W05`
-(Draft settings re-pin the exported generic view to the exported Draft v1 pin and limits);
-D01–D06 cover Draft definition limits/first Allow, a Coding unknown result or conflict
-seen from Draft as a lock only, workflow/locale switches with no write, Draft not
-installed, and a Draft result filed under Draft. W01-legacy is Coding-only (Draft has
-one released version). Under a long `$TMPDIR`, run the runner with a short private
+before passing PATH. THR-436 PR 3 removed the Draft → Review Setup choice and
+retired the `DR-A00.2`/`DR-W01`–`DR-W05` case IDs without alias. Their successors run
+against the same export (the three-pin list is the current server; `two-pin` is a
+simulated PR 4 list, labelled as such): D01 `?workflow=draft-review` landing on
+Settings → Organization, legacy `/workflows/setup`, `/settings/coding`, reload/back
+and the desktop Settings dialog (en/zh-CN × 390/1440) with zero writes and no Draft
+request, then a deliberate Coding-only action; D02 an orphaned Draft claim locks the
+org and Coding conflict adoption keeps its floor; D03 three-pin, simulated two-pin,
+stale cached, missing Coding, custom-only, empty, malformed, loading, denied and error
+lists show no Draft; D04 authoring list/detail/`/edit` and the fresh-read Create grant;
+D05 original-only lookup of both old Draft command kinds (Allow and Save@2), every
+miss/mismatch/refusal kept, reload/remount/other org, journal settlement and later
+Coding use; D06 a late receipt after another tab settled; D07 localized recovery,
+refusal and not-installed screenshots; D08 two-tab settlement and remount; D09/D10
+unchanged. `W13` renders the `pinned_assignment_history` Draft runs on task rows,
+a held copy, a step breadcrumb and run detail with authoring refused (en/zh-CN ×
+390/1440). Old Draft claims are seeded in the unchanged journal format (the
+`workflow-drafts.test.mjs` keeper compares the seed with the shipping writer).
+W01-legacy is Coding-only. Under a long `$TMPDIR`, run the runner with a short private
 `TMPDIR` (Chrome's singleton socket path limit).
 W05/W06 capture en/zh-CN at 390×844 and 1440×900; exports are controlled stimuli,
 not browser PASS evidence. No live settings write or new live run is needed.
@@ -4026,7 +4040,8 @@ ordinary starts are admitted with `missing_assessment` / `binding_mismatch`;
 workflow_start retains its admitted attempt and audit. They proceed like a
 valid start, whose carrier has no diagnostic. Three independent cases each
 use their own fresh source task/SID, check exact evidence and read-only replay,
-and finish the same Draft → Review traversal. Sequential visits still refuse
+and finish the same traversal (Draft → Review historically; since THR-436 PR 2 it is
+Coding v3). Sequential visits still refuse
 assessment field presence (including null) with HTTP400
 `manager_self_evaluation_not_available` and zero allocations. No assessment
 gate or other production change is introduced.
@@ -4062,7 +4077,7 @@ Artifacts are uploaded on failure too and retained seven days.
 | Cases | Actual boundary and explicit limits |
 | --- | --- |
 | E1 / E1-revision | Real source start, node callbacks, terminal return and ordinary-v2 source consumption; REQUEST_CHANGES returns attributed findings to a second develop visit and retires dependent selections before QA/Final. |
-| E2 retry/rebrief/reassign | Native blocked result preserved, one causal Held, genuine same-run initiating control linked to its native result/SID and active-v2 attempt, replacement and final return. Draft reassignment has a distinct eligible worker. |
+| E2 retry/rebrief/reassign | Native blocked result preserved, one causal Held, genuine same-run initiating control linked to its native result/SID and active-v2 attempt, replacement and final return. Reassignment (of `develop` since THR-436 PR 2; Draft historically) has a distinct eligible worker. |
 | E3 clean/refused | Actual process exits without an accepted callback, including a real malformed-CLI refusal; zero callback rows/output, one missing-callback Held/inbox. |
 | B3 policy / U1 visit assessment | Independent omitted, mismatched and valid ordinary starts retain exact carrier/attempt/audit and allocation-free replay, then finish identical traversal; supplied sequential assessment refuses HTTP400 without allocation. |
 | E4-O / E4-R | Manager Final under active policy, actual full launched prompt, authentic predecessor/Held/control lineage and authoritative read-only precedence over the unchanged authored merge duty. Rebrief supplement is checked on original prompt bytes; retry truthfully has no invented supplement. Each recovery/exhaustion subvariant has an independent run with unchanged Final recoveries:1. Ineligible alternate-manager reassignment must genuinely refuse without allocation; positive Final reassignment is then NOT RUN. No actual merge is attempted. |
