@@ -4,14 +4,17 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+import hashlib
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
 from threading import Barrier
 import time
+from typing import Any, Iterator
 from unittest.mock import patch
 
 from runtime.infrastructure.database import Database
@@ -26,7 +29,6 @@ from runtime.workflows.sequential_run_validation import _selected_layout
 from runtime.workflows.sequential_settings import AdmissionCommand, GenericSettingsCommand, settings_operation
 from runtime.workflows.sequential_setup_history import read_setup_history
 from scripts.workflow_pending_layout_cases import _classic_fixture
-from scripts.workflow_pending_migration_cases import _copy, _files, _snapshot
 
 ORG = 'scratch'
 A, B, C, D = ('n_' + f'{i:016x}' for i in range(1, 5))
@@ -391,6 +393,35 @@ def registration(ns):
                 assert repeat['registered'] and repeat['write'] is None and conn.total_changes == changes
                 assert conn.execute('SELECT definition_bytes FROM workflow_seq_definitions').fetchone()[0] == coding.raw
             print('PASS offline register', installer.__name__, 'conflicts, trigger write denial, append and repeat')
+
+
+@contextmanager
+def _copy(conn: sqlite3.Connection) -> Iterator[tuple[Path, Path, Path]]:
+    with tempfile.TemporaryDirectory(prefix='pending-migration-', dir=os.environ.get('TMPDIR')) as temporary:
+        root = Path(temporary).resolve()
+        home = root / 'daemon-home'
+        home.mkdir()
+        (root / 'happyranch.yaml').write_text('schema_version: 2\ntype: multi-org-runtime\n')
+        org = root / 'orgs' / 'scratch' / 'org'
+        org.mkdir(parents=True)
+        (org / 'teams.yaml').write_text('teams: []\n')
+        (home / 'runtimes.yaml').write_text(json.dumps(dict(active=str(root), registered=[str(root)])))
+        path = org.parent / 'happyranch.db'
+        with sqlite3.connect(path) as target:
+            conn.backup(target)
+            target.execute('PRAGMA journal_mode=DELETE')
+        with patch.dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(home)):
+            yield root, home, path
+
+
+def _files(root: Path) -> dict:
+    return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob('*') if p.is_file()}
+
+
+def _snapshot(ns: dict[str, Any], path: Path) -> tuple:
+    with sqlite3.connect(path) as conn:
+        return ns['storage_snapshot'](conn)
 
 
 def migration_rowids():

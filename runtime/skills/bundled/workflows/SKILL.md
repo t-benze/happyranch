@@ -432,10 +432,8 @@ publication validates only its current-result batch. Eligible run writers each
 read OWN and apply the unchanged cancellation reserve on that run’s fresh meter,
 never summed with another run. Compatibility keeps summed headroom and its cap;
 all budgets stay.
-The explicit offline operator script defaults to a write-free check and requires
-`--apply --confirm-cooperative-offline` to install/backfill in one transaction;
-see docs/operations/workflow-pending-layout.md. Existing rows are preserved,
-both key differences and foreign keys checked, and reruns verify without writes.
+Fresh initialization creates the pending layout. Existing classic orgs stay
+on the classic layout. There is currently no supported upgrade path to pending.
 Eligible SQL-meter scopes now share native journal data by root and exact stored
 text inside one connection/transaction. Native control-row writers invalidate
 positive and negative copies before every mutation. Every reference still
@@ -493,13 +491,12 @@ next chain write; a subsequent new reader therefore uses the legacy fallback.
 
 PR2 pending shape includes `workflow_seq_live_children`, the partial native
 `tasks(parent_task_id,created_at)` index excluding all four terminal states.
-Fresh initialization and the explicit offline pending migration alone create
-it. Existing org startup never adds it. Exact complete, selected and retained
+Only fresh initialization creates this index. Startup never adds it to an
+existing org. Exact complete, selected and retained
 layout readers include its DDL; missing/changed/extra shapes refuse. Native
 canonical reference projections include its required columns without changing
 org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
-classic generic reopen; migration equality, byte preservation and rollback
-keepers cover this same complete target. There is no supported intermediate
+classic generic reopen. There is no supported intermediate
 pending shape that omits this index.
 
 
@@ -523,10 +520,10 @@ Classic, engine-1 and retained paths keep complete source validation.
 
 `workflow_seq_source_session_results` on native
 `task_results(task_id,agent,session_id)` preserves the exact current-session
-result predicate at flat cost. Like the live-child index it is created only
-by fresh pending-layout initialization or the explicit offline migration,
-with no generic startup installation, column/key change or intermediate
-shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+result predicate at flat cost. Fresh initialization creates this index
+alongside the live-child index. Startup never adds it to existing orgs.
+No columns or keys change, and there is no intermediate layout.
+Cancellation-tail discovery uses unfinished-run keys, the
 terminal-source outer fence uses unfinished runs and live native carriers,
 and the native cancellation source-status proof projects only its used cell.
 Native decision claims still compare all existing claim fields; legacy @1

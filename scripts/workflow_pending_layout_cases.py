@@ -637,10 +637,7 @@ def _live_child_index(ns: dict[str, Any], f: Any) -> None:
 
 
 def run_layout_cases(ns: dict[str, Any], selected: str) -> None:
-    if selected == 'migration':
-        from scripts.workflow_pending_migration_cases import run_migration_cases
-        run_migration_cases(ns)
-    elif selected == 'metadata-limit':
+    if selected == 'metadata-limit':
         _metadata_limit(ns)
     elif selected == 'compatibility':
         outcomes = []

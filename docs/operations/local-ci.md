@@ -2224,7 +2224,6 @@ WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layo
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=plans
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=metadata-limit
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --pr2-layout=metadata-limit
-WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-layout=migration
 WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-classic --fresh-catalog=registration
 ```
 
@@ -2244,13 +2243,8 @@ metadata exhaustion on the eligible run reader. The classic input retains the
 baseline's separate finished-history refusal with the original failed allowance
 and callers. Neither input changes a gate or declares its observed run count a
 product contract.
-`migration` invokes the real operator script on private synthetic copies: empty,
-three-source consumed/unconsumed/mixed real-writer history, retained preservation,
-equal-count missing/extra keys, interruption rollback, zero-write check/rerun,
-partial shape and stopped-state/path refusal. Every original schema definition,
-typed cell and rowid is compared. The final job sets the test-only
-`PR2_OLD_READER_ROOT` to its authenticated unchanged-main archive, proving that
-the older reader refuses a migrated copy. No live daemon/systemd is used.
+Fresh initialization creates the pending layout. Existing classic orgs stay
+on the classic layout and currently have no supported upgrade path to pending.
 Use a durable job for the complete final selector union and local CI; no full
 schema, retired Python unit suite or ad hoc Product E2E run is authorized here.
 
@@ -6653,13 +6647,12 @@ scaling and unchanged-main rollback when PR2_OLD_READER_ROOT names its exact arc
 
 PR2 pending shape includes `workflow_seq_live_children`, the partial native
 `tasks(parent_task_id,created_at)` index excluding all four terminal states.
-Fresh initialization and the explicit offline pending migration alone create
-it. Existing org startup never adds it. Exact complete, selected and retained
+Only fresh initialization creates this index. Startup never adds it to an
+existing org. Exact complete, selected and retained
 layout readers include its DDL; missing/changed/extra shapes refuse. Native
 canonical reference projections include its required columns without changing
 org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
-classic generic reopen; migration equality, byte preservation and rollback
-keepers cover this same complete target. The index belongs to the complete
+classic generic reopen. The index belongs to the complete
 pending layout; no intermediate pending shape is supported.
 
 
@@ -6683,10 +6676,10 @@ Classic, engine-1 and retained paths keep complete source validation.
 
 `workflow_seq_source_session_results` on native
 `task_results(task_id,agent,session_id)` preserves the exact current-session
-result predicate at flat cost. Like the live-child index it is created only
-by fresh pending-layout initialization or the explicit offline migration,
-with no generic startup installation, column/key change or intermediate
-shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+result predicate at flat cost. Fresh initialization creates this index
+alongside the live-child index. Startup never adds it to existing orgs.
+No columns or keys change, and there is no intermediate layout.
+Cancellation-tail discovery uses unfinished-run keys, the
 terminal-source outer fence uses unfinished runs and live native carriers,
 and the native cancellation source-status proof projects only its used cell.
 Native decision claims still compare all existing claim fields; legacy @1

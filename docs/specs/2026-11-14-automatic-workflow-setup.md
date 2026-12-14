@@ -56,10 +56,10 @@ suffix described in the [current storage contract](../agent-guides/contracts/reu
 The marker remains 2; a separate recognized-layout field distinguishes classic from pending
 storage independently of the authoring companion. Existing orgs retain their exact old shape, complete readers,
 cap and engine-1 behavior. Startup installs no suffix or native tasks index.
-Partial/extra/altered suffix objects refuse. This stage changes storage
-recognition, trigger maintenance and an explicit stopped-daemon
-[operator migration script](../operations/workflow-pending-layout.md); per-run
-reading is now selected for explicit run-owned writers only when indexed
+Partial/extra/altered suffix objects refuse. Only the pending layout uses
+the new triggers. Existing classic orgs stay on the classic layout.
+There is currently no supported upgrade path to pending.
+Per-run reading is now selected for explicit run-owned writers only when indexed
 operational checks exclude engine-1 and retained/unsupported work. Complete
 load/readers keep their previous reads. PR3 narrows eligible Setup/settings Save
 and registration to original pins/current settings; compatibility retains the
