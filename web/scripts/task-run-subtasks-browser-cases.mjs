@@ -595,8 +595,12 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
       check(`${run}: focus on the opened link`, await evaluate(page, `document.activeElement===${visitLink}`), true);
       const finalTop = await evaluate(page, `${scroller}.scrollTop`);
       const finalOffset = await evaluate(page, contentY);
+      // Where the link sat in the scroll surface when it was opened: its content offset minus the saved scrollTop.
+      const savedY = await evaluate(page, `Math.round(${scroller}.getBoundingClientRect().top)`) + linkOffset - savedTop;
+      const finalY = await evaluate(page, `Math.round(${visitLink}.getBoundingClientRect().top)`);
       check(`${run}: final scrollTop is the saved one (±4px; saved ${savedTop}, final ${finalTop})`, Math.abs(finalTop - savedTop) <= 4, true);
-      check(`${run}: focused link at its saved position, no rows inserted above it (±4px; offset before ${linkOffset}, final ${finalOffset})`, Math.abs(finalOffset - linkOffset) <= 4, true);
+      check(`${run}: no rows inserted above the link after the restore (±4px; offset before ${linkOffset}, final ${finalOffset})`, Math.abs(finalOffset - linkOffset) <= 4, true);
+      check(`${run}: focused link at its saved viewport position (±4px; saved y ${savedY}, final y ${finalY})`, Math.abs(finalY - savedY) <= 4, true);
       check(`${run}: focused link inside the viewport`, await evaluate(page, `(()=>{const r=${visitLink}.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()`), true);
       await shot(page, `cold-back-recall-${run.toLowerCase()}`);
       await closePage(page);
