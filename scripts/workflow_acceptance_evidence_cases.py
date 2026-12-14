@@ -100,7 +100,7 @@ def _unfinished(ns: dict[str, Any]) -> None:
 
 def _ordinary(ns: dict[str, Any]) -> None:
     from scripts.workflow_run_write_cases import _flat_cases
-    _flat_cases(ns, source_only=False, dimensions={
+    _flat_cases(ns, dimensions={
         'unrelated_ordinary_tasks': (0, 50, 500),
         'unrelated_ordinary_results': (0, 50, 500),
         'unrelated_ordinary_audits': (0, 50, 500)})
