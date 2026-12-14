@@ -266,6 +266,19 @@ Allowed admission, tasks or runs. Agent start and result procedure is in the
 [workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md).
 The unsuffixed Start@1 remains frozen. Both bundles use the same generic admission, control and continuation.
 
+History authenticates Draft v1 from the stored canonical definition and the
+fixed pin in `sequential_release.py`. The identity and version, ABI pins,
+2,470 canonical bytes and 2,471 source bytes including one LF must match the
+pinned digests. The canonical definition ID stays reserved even if an older
+installation stored the exact pin under another ID. The live entry and the
+historical pin represent one reservation. A conflict fails closed without
+rewriting the installed rows.
+
+Run views use that verified pin for the Draft and Review titles and choices.
+The legacy Coding transport, journal and local Final continue to reject its
+digest independently of discovery. These reads and checks need no package
+lookup. Fresh registration, discovery and admission still use the live bundle.
+
 The graph has two mutually independent worker roles, `author` and `reviewer`.
 `draft` emits an addressed immutable UTF-8 `document` (at most 1,048,576 bytes),
 then `review` emits a canonical JSON object `document_review` (at most 49,152

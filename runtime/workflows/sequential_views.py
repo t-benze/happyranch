@@ -774,7 +774,7 @@ class PinnedNode(Closed):
 
 
 def _pinned_labels(compiled: Any) -> tuple[str, tuple[PinnedNode, ...]]:
-    from runtime.workflows.sequential_release import STAGED_GENERIC
+    from runtime.workflows.sequential_release import pinned_preset_name
     pin = compiled.pin
     if pin.identity.startswith('org/'):
         labels = []
@@ -783,11 +783,10 @@ def _pinned_labels(compiled: Any) -> tuple[str, tuple[PinnedNode, ...]]:
             labels.append(PinnedNode(node_id=node.id, title=legend['name'],
                                      choices=tuple(PinnedChoice(**item) for item in legend['choices'])))
         return compiled.definition.description, tuple(labels)
-    preset = STAGED_GENERIC.get((pin.identity, pin.version))
-    name = compiled.definition.description
+    preset = pinned_preset_name(pin)
+    name = preset or compiled.definition.description
     titles = {}
-    if preset and preset.pin == pin:
-        name = 'Coding' if pin.identity == 'release/happyranch/coding' else 'Draft → Review'
+    if preset:
         titles = dict(develop='Develop', review='Review', qa='QA', finalize='Finalize', draft='Draft')
     labels = []
     for node in compiled.definition.nodes:
