@@ -1,0 +1,365 @@
+# Goal-end order, long groups first. Each full/conditional line is one argv.
+# 784 spellings (125 full, 1 conditional, 15 on-demand, 535 subsets, 108 aliases).
+# Five additional classic pairs bring the plan to 130 processes (131 with --notifications).
+# Default (no arguments) is covered by its component groups, including every
+# visit job and the startup tail. Do not repeat the serial invocation.
+# Include the conditional row only for notification, delivery or schema-validation changes.
+conditional --pr2-run=acceptance-notifications
+full --start2=all
+full --s7a=all
+full --draft-review=all
+full --s6b=all
+full --sequential-reuse
+full --s4b=all
+full --s6a=all
+full --s4a=all
+full --startup-tail
+full --setup-admission=all
+full --pr2-run=acceptance-ordinary
+full --pr2-run=acceptance-unfinished
+full --s5=all
+full --pr2-run=flat
+full --pr2-run=source-forty
+full --pr2-layout=plans
+full --daily-integrity
+full --pr2-run=admission-distinct-successive
+full --pr2-run=admission-shared-successive
+full --pr2-run=admission-distinct-batch
+full --pr2-run=admission-shared-batch
+full --startup-isolation
+full --assignments
+full --fresh-catalog
+full --setup-status
+full --org-access-fence
+full --s8b=all
+full --start-compose
+full --start-context
+full --bundled-catalog
+full --i2-cutover
+full --i2-native
+full --install-integrity
+full --trace-custody
+full --schema2
+full --generic-abi
+full --s8a=all
+
+# These pinned byte checks are explicitly excluded from their =all loops.
+full --start2=legacy_bytes
+full --setup-admission=legacy_golden
+
+# No standalone aggregate for these families.
+full --pin-history=fresh
+full --pin-history=legacy
+full --pin-history=links
+full --pin-history=pins
+full --pin-history=replay
+full --pin-history=sweep
+full --pin-history=upgrade
+full --pin-history=views
+full --pr2-baseline=cap
+full --pr2-layout=compatibility
+full --pr2-layout=corruption
+full --pr2-layout=live-index
+full --pr2-layout=metadata-limit
+full --pr2-layout=readers
+full --pr2-layout=rollback
+full --pr2-layout=triggers
+full --pr2-run=allowance-accept
+full --pr2-run=allowance-controls
+full --pr2-run=allowance-covered-boundary
+full --pr2-run=allowance-interrupt
+full --pr2-run=allowance-layout
+full --pr2-run=allowance-native
+full --pr2-run=allowance-native-limit
+full --pr2-run=allowance-prepared
+full --pr2-run=allowance-pristine
+full --pr2-run=allowance-race
+full --pr2-run=allowance-room
+full --pr2-run=allowance-start
+full --pr2-run=allowance-start-boundary
+full --pr2-run=allowance-start-stop
+full --pr2-run=allowance-states
+full --pr2-run=batch-width
+full --pr2-run=chain-ids
+full --pr2-run=choice
+full --pr2-run=control-damage
+full --pr2-run=damage
+full --pr2-run=damage-core
+full --pr2-run=journal-exhausted
+full --pr2-run=journal-fitting
+full --pr2-run=journal-fresh
+full --pr2-run=journal-unknown
+full --pr2-run=mixed-lifecycle
+full --pr2-run=source-damage
+full --pr2-run=source-pages
+full --pr2-run=source-payload-cancel
+full --pr2-run=source-questions
+full --pr2-run=source-unfinished
+full --pr2-run=unit-costs
+full --visit-jobs=V01
+full --visit-jobs=V02
+full --visit-jobs=V03
+full --visit-jobs=V04
+full --visit-jobs=V05
+full --visit-jobs=V06
+full --visit-jobs=V07
+full --visit-jobs=V08
+full --visit-jobs=V09
+full --visit-jobs=V10
+full --visit-jobs=V11
+full --visit-jobs=V12
+full --visit-jobs=V13a
+full --visit-jobs=V13b
+full --visit-jobs=V13c
+full --visit-jobs=V14
+full --visit-jobs=V15
+full --visit-jobs=V16a
+full --visit-jobs=V16b
+full --visit-jobs=V16c
+full --visit-jobs=V16d
+full --visit-jobs=V17
+full --visit-jobs=V18
+full --visit-jobs=V19
+full --visit-jobs=V20
+full --visit-jobs=V21
+full --visit-jobs=V21failure
+full --visit-jobs=V21failure-cancel
+full --visit-jobs=V21failure-rotated
+full --visit-jobs=V21failure-rotated-cancel
+full --visit-jobs=V22
+full --visit-jobs=V22dup
+full --visit-jobs=V22stop
+full --visit-jobs=V23
+full --visit-jobs=V24a
+full --visit-jobs=V24b
+full --visit-jobs=V24c
+full --visit-jobs=V25
+
+# --pr2-classic modifies the following selector's input layout.
+full --pr2-classic --s7a=settings_corruption
+full --pr2-classic --pr2-layout=metadata-limit
+full --pr2-classic --fresh-catalog=registration
+full --pr2-classic --s7a=views_compatibility
+# The eligible cap case admits the fourth run. Only classic asserts refusal.
+full --pr2-classic --pr2-baseline=cap
+
+# Measurement, private copy or original-writer fixture generation only.
+on-demand --pin-history=capture
+on-demand --pr2-baseline=matrix
+on-demand --pr2-baseline=meters
+on-demand --pr2-baseline=notifications
+on-demand --pr2-baseline=notifications-smoke
+on-demand --pr2-baseline=smoke
+on-demand --pr2-run=allowance-history
+on-demand --pr2-run=allowance-history3
+on-demand --pr2-run=allowance-visits-200k
+on-demand --pr2-run=allowance-visits-20k
+on-demand --pr2-run=allowance-visits-20k-three
+on-demand --pr2-run=allowance-visits-2k
+on-demand --pr2-run=allowance-visits-2k-three
+on-demand --pr2-run=allowance-visits-max
+on-demand --s5=pilot_copy
+
+# Non-running rows. Commas enumerate values for the same flag.
+# Bare --s8a takes the generic ABI branch. PR3 redirects by name.
+alias default
+alias --s8a
+alias --assignments=all
+alias --bundled-catalog=all
+alias --generic-abi=all
+alias --pr3=audit,audit_attach,audit_auxiliary,audit_auxiliary_control_receipt
+alias --pr3=audit_auxiliary_output_native,audit_auxiliary_visit_notification_extra
+alias --pr3=audit_auxiliary_visit_notification_missing,audit_auxiliary_wake_extra
+alias --pr3=audit_auxiliary_wake_missing,audit_cadence,audit_cas,audit_checkpoint,audit_compatibility
+alias --pr3=audit_compatibility_engine1,audit_compatibility_old_layout
+alias --pr3=audit_compatibility_retained_owner,audit_compatibility_workflow_coding_mappings
+alias --pr3=audit_deliveries,audit_deliveries_membership,audit_deliveries_orphan
+alias --pr3=audit_deliveries_principal,audit_deliveries_wake,audit_foreign,audit_ownership
+alias --pr3=audit_ownership_hidden_binding,audit_ownership_mark_missing,audit_ownership_native_missing
+alias --pr3=audit_ownership_org,audit_ownership_owner,audit_ownership_parent,audit_ownership_principal
+alias --pr3=audit_ownership_resume,audit_ownership_sid,audit_partition,audit_partition_notification
+alias --pr3=audit_partition_rescan,audit_partition_sink,audit_pending,audit_read_only,audit_receipts
+alias --pr3=audit_receipts_extra,audit_receipts_identity,audit_receipts_missing,audit_receipts_native
+alias --pr3=audit_receipts_orphan,audit_receipts_outside_page,audit_receipts_page,audit_receipts_resume
+alias --pr3=audit_receipts_substitution,audit_retry,audit_retry_bound,audit_rows,audit_semantic
+alias --pr3=audit_semantic_assignment,audit_semantic_control,audit_semantic_counter,audit_semantic_hold
+alias --pr3=audit_semantic_output,audit_semantic_projection,audit_semantic_resume
+alias --pr3=audit_semantic_transition,audit_settings,audit_settings_definition,audit_settings_gap
+alias --pr3=audit_settings_operation_missing,audit_settings_operation_orphan,audit_settings_org
+alias --pr3=audit_settings_receipt,audit_settings_request,audit_settings_resume,audit_sources
+alias --pr3=audit_sources_batch_extra,audit_sources_batch_missing,audit_sources_member_missing
+alias --pr3=audit_sources_member_orphan,audit_sources_native_decision,audit_sources_resume
+alias --pr3=audit_sources_singleton,audit_sources_wait_empty,audit_sources_wait_missing
+alias --pr3=audit_sources_wait_principal,audit_unavailable,cancellation_tail,no-count,no-count-200
+alias --pr3=publication,source_continuation,startup_compatibility_engine1
+alias --pr3=startup_compatibility_old_layout,startup_compatibility_retained_owner
+alias --pr3=startup_compatibility_unsupported,startup_corruption,startup_cost,startup_light
+alias --pr3=startup_registration,views,views_boundary,views_compatibility,views_cost,views_cursor
+alias --schema2=all
+alias --start-compose=all
+alias --start-context=all
+subset --assignments --assignments=default_precedence,executor_drift,independence,invalid_pair
+subset --assignments --assignments=model_null,model_omit,required_roles,role_override
+subset --bundled-catalog --bundled-catalog=admission,pins,refusals,registration,second_bundle
+subset --draft-review=all --draft-review=C01,C02,C03,C04,C05,C06,C07,C08,C09,C10,C11,C12,C13,C14,C15
+subset --draft-review=all --draft-review=C16,C17,C18,C19,C20,C21,C22,C23,C24,C25,C26,C27,C28,C29,C30
+subset --draft-review=all --draft-review=C31,C32,C33,C34,C35,U1_policy,caller_ledger,legacy_task_ids
+subset --draft-review=all --draft-review=run_numbers,task_id_race,task_ids
+subset --fresh-catalog --fresh-catalog=historical,registration,route
+subset --generic-abi --generic-abi=bounded_cycle,document_limit,generic_outcome,json_limit,legacy_bytes
+subset --generic-abi --generic-abi=node_limit
+subset --org-access-fence --org-access-guardian
+subset --org-access-fence --org-access-native
+subset --org-access-fence --org-access-openers
+subset --org-access-fence --org-access-profile
+subset --pr2-run=journal-fresh --pr2-run=journal-once
+subset --pr2-run=mixed-lifecycle --pr2-run=mixed-pins
+subset --s4a=all --s4a=bad_shape,cancel_never_held,cancel_replay_finished,cancel_resumed_running
+subset --s4a=all --s4a=capacity_cancel_defensive,capacity_held_cancel,capacity_no_result_hold
+subset --s4a=all --s4a=capacity_result_hold,capacity_running_cancel,capacity_running_refusal
+subset --s4a=all --s4a=control_cas_race,control_state_action_matrix,document_history_refusal
+subset --s4a=all --s4a=document_history_sweep,document_retry_history,document_variable_refusal
+subset --s4a=all --s4a=empty_summary_cancel,empty_summary_hold,exhausted,held_retry_replay_running
+subset --s4a=all --s4a=oversize,reassign_eligible,rebrief_history,replay_conflict,retry_cas
+subset --s4a=all --s4a=stale_hold_event,start_replay_cancel_boundary,start_replay_held
+subset --s4a=all --s4a=start_replay_retry,timeout_no_result,unavailable,unknown_outcome
+subset --s4a=all --s4a=v1_cancel_unchanged,v1_hold_unchanged
+subset --s4b=all --s4b=cancel_fences_acceptance,clean_exit_no_callback,exhausted_at_4094
+subset --s4b=all --s4b=failed_session_closed,generic_json,launch_assignment_drift,legacy_cause_history
+subset --s4b=all --s4b=lineage_compatibility,lineage_conflict,lineage_reassign,lineage_rebrief
+subset --s4b=all --s4b=lineage_retry,lineage_transition_historical,lineage_transition_reassign
+subset --s4b=all --s4b=lineage_transition_rebrief,lineage_transition_retry,native_before_outer
+subset --s4b=all --s4b=native_progress_prefix,native_status_clean_exit,no_coding_witness
+subset --s4b=all --s4b=nonrender_launch_failure,private_recipient,read_budget_rollback
+subset --s4b=all --s4b=recovery_read_only,shutdown_after_result,task_failed_after_result
+subset --s4b=all --s4b=task_timed_out_after_result,terminal_fallback,terminal_reason_causes
+subset --s4b=all --s4b=v1_unchanged
+subset --s5=all --s5=batch_all_or_none,crash_after_ack,crash_before_ack,duplicate_wake,hold_A_run_B
+subset --s5=all --s5=later_sid_no_batch_settle,return_A_run_B,settlement_alarm,settlement_delivery
+subset --s5=all --s5=settlement_receipt,settlement_safety,settlement_startup,settlement_success_cancel
+subset --s5=all --s5=settlement_unknown,source_outer_all_runs,source_with_ordinary_deps
+subset --s5=all --s5=u1_hold_atomicity
+subset --s6a=all --s6a=blocked_job_wait_passthrough,chain_preserved,control_live_chain_child
+subset --s6a=all --s6a=control_result_binding,done_outstanding_refused,event_session_dispatch_refused
+subset --s6a=all --s6a=fanout_metadata_refused,fanout_not_joined,final_done_after_drain
+subset --s6a=all --s6a=held_consume_controls,held_consume_dead_end,held_consume_history
+subset --s6a=all --s6a=held_consume_mixed,held_consume_omitted,held_consume_page_bound
+subset --s6a=all --s6a=held_consume_recovery,held_consume_rehold,held_consume_state_moved
+subset --s6a=all --s6a=held_consume_wait,initiator_event_run_B_live
+subset --s6a=all --s6a=legacy_summary_workflow_not_terminal,manager_event_race
+subset --s6a=all --s6a=manager_work_not_terminal,modern_missing_no_fallback,ordinary_done_lag
+subset --s6a=all --s6a=pause_live_initiator,read_waiting_children,resume_publishes_ready_initiator
+subset --s6a=all --s6a=resume_queue_refused_retains_release,settled_history_not_veto
+subset --s6a=all --s6a=sibling_finishes_run_B_live,wait_live_fanout_child,workflow_wait
+subset --s6b=all --s6b=cancel_source_all_runs,cancel_vs_retry,history_accounting,history_damage
+subset --s6b=all --s6b=history_ledger,history_limits,history_reads,history_rows,initiator_unavailable
+subset --s6b=all --s6b=pause_resume,selection_batches,selection_carrier,selection_cross_root
+subset --s6b=all --s6b=selection_cycle,selection_descendant,selection_missing,selection_parent
+subset --s6b=all --s6b=selection_retained,selection_retry,selection_source,selection_terminal_path
+subset --s6b=all --s6b=selection_visit,source_failed,targeted_acquisition,targeted_atomic
+subset --s6b=all --s6b=targeted_damage,targeted_deadlines,targeted_discovery_cost
+subset --s6b=all --s6b=targeted_discovery_cost_one,targeted_discovery_cost_two
+subset --s6b=all --s6b=targeted_discovery_mislinked,targeted_discovery_parity,targeted_member
+subset --s6b=all --s6b=targeted_old_layout,targeted_pin_damage,targeted_planning
+subset --s6b=all --s6b=targeted_recognition_budget,targeted_restart,targeted_size5000,targeted_source
+subset --s6b=all --s6b=targeted_status,terminal_layout,unknown_effect_kept
+subset --s7a=all --s7a=author_guards,author_layout,author_migration,author_pins,author_register
+subset --s7a=all --s7a=author_routes,author_rowids,author_writer,builtin_scope,cancel_fence_scope
+subset --s7a=all --s7a=cancel_finish_scope,control_scope,dispatch_scope,held_cause,history_label
+subset --s7a=all --s7a=hold_scope,initiator_scope,mixed_budget,mixed_candidate_fallback
+subset --s7a=all --s7a=mixed_candidates,mixed_corruption,mixed_default,mixed_empty
+subset --s7a=all --s7a=mixed_escaped_candidates,mixed_escaped_fallback,mixed_fallback,mixed_native
+subset --s7a=all --s7a=mixed_native_candidates,mixed_native_fallback,mixed_unrelated
+subset --s7a=all --s7a=pending_registration,pending_startup,plural_links,settings_compatibility
+subset --s7a=all --s7a=settings_corruption,settings_cost,settings_history_cost,settings_old_generation
+subset --s7a=all --s7a=settings_scope,setup_cost,setup_history_cost,source_outer_capacity
+subset --s7a=all --s7a=source_outer_earlier,source_outer_negative,source_outer_positive
+subset --s7a=all --s7a=source_outer_receipt,source_outer_replay,source_outer_rollback
+subset --s7a=all --s7a=source_outer_sibling,source_outer_stale,source_outer_unrelated_negative
+subset --s7a=all --s7a=source_outer_unrelated_positive,start_admission,start_callback_scope
+subset --s7a=all --s7a=start_legacy,start_preflight,startup_compatibility_engine1
+subset --s7a=all --s7a=startup_compatibility_old_layout,startup_compatibility_retained_owner
+subset --s7a=all --s7a=startup_compatibility_unsupported,startup_corruption,startup_cost,startup_light
+subset --s7a=all --s7a=startup_registration,task_absent,task_corruption,task_empty,task_scoped_data
+subset --s7a=all --s7a=task_unrelated,unavailable,views,views_boundary,views_compatibility,views_cost
+subset --s7a=all --s7a=views_cursor,write_headroom,write_settings_chain
+subset --s8a=all --s8a=coding_brief_roles,new_version_pin,no_setup_effect,reported_evidence
+subset --s8b=all --s8b=legacy_replay,new_transport_refused,old_fresh_refused,uncertain_final_preserved
+subset --schema2 --schema2=engine1_in_schema2,one_outstanding,two_runs_one_result
+subset --sequential-reuse --dormant-source-corruption
+subset --sequential-reuse --physical-corruption
+subset --sequential-reuse --retained-corruption
+subset --sequential-reuse --retained-corruption-phase=external,first,local,uncommitted
+subset --sequential-reuse --sequential-corruption
+subset --sequential-reuse --sequential-faults
+subset --sequential-reuse --sequential-freshness
+subset --sequential-reuse --sequential-load
+subset --sequential-reuse --sequential-sql-exhaustion
+subset --sequential-reuse --sequential-uncommitted
+subset --setup-admission=all --setup-admission=first_admission,first_save,history
+subset --setup-admission=all --setup-admission=pinned_assignment_history,pins,race,replay,rollback
+subset --setup-admission=all --setup-admission=validation
+subset --start-compose --start-compose=compose_no_write,compose_parses_at_dispatch,compose_refusals
+subset --start-compose --start-compose=compose_stale_settings_conflict,prompt_manager_offers
+subset --start-compose --start-compose=prompt_worker_refuses
+subset --start-context --start-context=bearer_audience_refused,bounds,definition_selector
+subset --start-context --start-context=direct_thread_refused,ended_or_recovery_sid_refused
+subset --start-context --start-context=foreign_context,manager_context,thread_origin_manager
+subset --start-context --start-context=unavailable_causes,worker_refused,zero_writes
+subset --start2=all --start2=accounting,admission,advisory,audience,audit,audit_attach,audit_auxiliary
+subset --start2=all --start2=audit_auxiliary_control_receipt,audit_auxiliary_output_native
+subset --start2=all --start2=audit_auxiliary_visit_notification_extra
+subset --start2=all --start2=audit_auxiliary_visit_notification_missing,audit_auxiliary_wake_extra
+subset --start2=all --start2=audit_auxiliary_wake_missing,audit_cadence,audit_cas,audit_checkpoint
+subset --start2=all --start2=audit_compatibility,audit_compatibility_engine1
+subset --start2=all --start2=audit_compatibility_old_layout,audit_compatibility_retained_owner
+subset --start2=all --start2=audit_compatibility_workflow_coding_mappings,audit_deliveries
+subset --start2=all --start2=audit_deliveries_membership,audit_deliveries_orphan
+subset --start2=all --start2=audit_deliveries_principal,audit_deliveries_wake,audit_foreign
+subset --start2=all --start2=audit_ownership,audit_ownership_hidden_binding
+subset --start2=all --start2=audit_ownership_mark_missing,audit_ownership_native_missing
+subset --start2=all --start2=audit_ownership_org,audit_ownership_owner,audit_ownership_parent
+subset --start2=all --start2=audit_ownership_principal,audit_ownership_resume,audit_ownership_sid
+subset --start2=all --start2=audit_partition,audit_partition_notification,audit_partition_rescan
+subset --start2=all --start2=audit_partition_sink,audit_pending,audit_read_only,audit_receipts
+subset --start2=all --start2=audit_receipts_extra,audit_receipts_identity,audit_receipts_missing
+subset --start2=all --start2=audit_receipts_native,audit_receipts_orphan,audit_receipts_outside_page
+subset --start2=all --start2=audit_receipts_page,audit_receipts_resume,audit_receipts_substitution
+subset --start2=all --start2=audit_retry,audit_retry_bound,audit_rows,audit_semantic
+subset --start2=all --start2=audit_semantic_assignment,audit_semantic_control,audit_semantic_counter
+subset --start2=all --start2=audit_semantic_hold,audit_semantic_output,audit_semantic_projection
+subset --start2=all --start2=audit_semantic_resume,audit_semantic_transition,audit_settings
+subset --start2=all --start2=audit_settings_definition,audit_settings_gap
+subset --start2=all --start2=audit_settings_operation_missing,audit_settings_operation_orphan
+subset --start2=all --start2=audit_settings_org,audit_settings_receipt,audit_settings_request
+subset --start2=all --start2=audit_settings_resume,audit_sources,audit_sources_batch_extra
+subset --start2=all --start2=audit_sources_batch_missing,audit_sources_member_missing
+subset --start2=all --start2=audit_sources_member_orphan,audit_sources_native_decision
+subset --start2=all --start2=audit_sources_resume,audit_sources_singleton,audit_sources_wait_empty
+subset --start2=all --start2=audit_sources_wait_missing,audit_sources_wait_principal,audit_unavailable
+subset --start2=all --start2=author_abi,author_api,author_integrity,author_phase,batch,bounds
+subset --start2=all --start2=cancellation_tail,capacity,catalog,compose,crash_reopen,discovery
+subset --start2=all --start2=held_consume_start,member8,native_bounds,no-count,no-count-200,no_ui
+subset --start2=all --start2=ordinary_pause_history,overrides,p4_batch,p4_budget,p4_closure,p4_counters
+subset --start2=all --start2=p4_damage,p4_edges,p4_explicit,p4_history,p4_index,p4_legacy,p4_limit
+subset --start2=all --start2=p4_max,p4_retire,p4_sizes,p4_source,pause_cancel,pins_settings
+subset --start2=all --start2=populated_long_batch,prompt,publication,read_only,recovery_cancel_held
+subset --start2=all --start2=recovery_cancel_launched,recovery_cancel_pristine,recovery_input_retired
+subset --start2=all --start2=recovery_reassign,recovery_reassign_fanout,recovery_rebrief,recovery_retry
+subset --start2=all --start2=recovery_retry_chain,related_sources,replay,rollback,settings_race
+subset --start2=all --start2=source_continuation,staged_unavailable
+subset --startup-isolation --startup-isolation=constructor,database,history,main_cancel,main_owner
+subset --startup-isolation --startup-isolation=main_restore,main_selector,main_success,main_sweep
+subset --startup-isolation --startup-isolation=main_unexpected,post_load,profile,profile_capture
+subset --startup-isolation --startup-isolation=profile_database,profile_filesystem,runtime_swap
+subset --startup-isolation --startup-isolation=selector
+subset --startup-tail --bounded-acquisition
+subset --startup-tail --returned-storage
+subset --startup-tail --returned-storage=absence,all,composed_archive_recheck,concurrent_return
+subset --startup-tail --returned-storage=discovery_budget,discovery_corruption,duplicate_return
+subset --startup-tail --returned-storage=marker_read_unavailable,parked_no_tail,restart_before_tail
+subset --startup-tail --returned-storage=restart_marker_only,restart_pending_or_settled_tail
+subset --startup-tail --returned-storage=selected_corruption,selected_nonreturn,selected_scope
+subset --startup-tail --returned-storage=selected_unrelated,thread_ancestor
+subset --startup-tail --returned-storage=thread_ancestor_nonroot_return,thread_root_return
+subset --startup-tail --returned-storage=thread_source,two_return_isolation

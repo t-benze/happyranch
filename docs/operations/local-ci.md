@@ -1,5 +1,54 @@
 # Local CI
 
+## Goal-end workflow schema pass
+
+At the authorized merged-main head, the manager runs the
+[checked-in list](../../scripts/workflow-schema-runlist.txt) once through the
+[parallel runner](../../scripts/run-workflow-schema-suite.sh) in a persistent
+job (THR-336 and THR-427). Keep the goal's round and time limits. This manual
+pass uses Python 3.14 only and adds no PR check, hook or schedule.
+
+```bash
+scripts/run-workflow-schema-suite.sh --check
+scripts/run-workflow-schema-suite.sh --list
+scripts/run-workflow-schema-suite.sh -j 6 --output "$TMPDIR/schema-pass"
+```
+
+**Only when the goal touches notification, delivery or schema-validation code**,
+add `--notifications` to the list and execution commands for that same pass.
+It starts `--pr2-run=acceptance-notifications` alongside the other entries.
+Budget about 20 minutes normally or 70 minutes with that 10,000-run tier.
+These are estimates. The baseline notification measurements stay on demand.
+
+The runner checks the list against the harness parser before launch. Each
+`full` row is one invocation in scheduling order. `conditional` requires the
+flag above. Use the original harness directly for `on-demand` work. Each
+`subset` row names its covering full entry first. The `alias` and subset rows
+enumerate accepted spellings, with comma-separated values for a common flag.
+Update classifications alongside selector changes and rerun `--check`.
+
+The 784 spellings include 125 full selectors, 1 conditional selector,
+15 on-demand selectors, 535 subsets and 108 aliases. Five additional classic
+pairs bring the default plan to 130 processes, or 131 with `--notifications`.
+
+The no-argument harness is a serial subset of this pass. Its cases run via
+their component selectors, including each visit job. `--startup-tail` includes
+bounded acquisition and returned storage. `--sequential-reuse` includes dormant
+and physical corruption. `--s6b=all` exports and consumes one private 100-run
+history in order. The two pinned legacy byte checks run separately because
+their aggregates exclude them. The classic pairs use the original input
+layout, with the views check selected directly through S7a. Both cap inputs
+run so that the fourth-run refusal and eligible admission are checked. The allowance-layout
+and chain-ids cases need Git object `bc2a9ef3b60a972b9053115796a61fc2cdddda33`
+(the pre-#2005 reader) locally for their private archives.
+
+Use a new output directory. `plan.txt` assigns one-based IDs. `summary.tsv`
+records selector, exit, start offset and wall seconds, byte counts and SHA-256
+for each complete raw `ID.stdout` and `ID.stderr`. Any failure or missing result
+fails the run. There are no retries. Inspect the actual job receipt and streams.
+For focused verification only, pass `--only-file PATH` with exact lines from
+`--list` and a fresh output directory. A focused run proves only those entries.
+
 ## Focused roots and settlement diagnostics
 
 Run `uv run --frozen pytest scripts/test_roots_settlement.py -q --tb=short` for standalone synthetic SQLite and ASGI checks without lifespan.
@@ -239,7 +288,7 @@ THR-336 cleanup B removes the legacy Coding setup/preflight and manual v1
 reader campaign. Current schema-load selections, source-boundary checks and
 standalone sequential helpers remain supported. The campaign's old manifest,
 embedded driver and instructions are retired; no current keeper test is removed
-with them. Full workflow schema matrices remain a separately authorized check.
+with them. The [goal-end pass](#goal-end-workflow-schema-pass) requires separate authorization.
 
 The focused `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --i2-cutover`
 selection retains C1–C5 real cutover transaction/replay/cold-reopen checks and C6:
@@ -263,8 +312,8 @@ The existing private schema venue accepts
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --pr2-baseline=meters`
 for the nested/reset meter observer check, `--pr2-baseline=smoke` for one healthy
 input across fourteen operations/readers, `--pr2-baseline=matrix` for the
-three-size dimensional measurements, and `--pr2-baseline=cap` for the unchanged
-fourth-unfinished-run refusal. The matrix finishes historical runs through the
+three-size dimensional measurements, and `--pr2-baseline=cap` for fourth-run
+admission. Use `--pr2-classic --pr2-baseline=cap` for the fourth-run refusal. The matrix finishes historical runs through the
 real writers before starting more; native callbacks and closure observations
 remain synthetic. It does not start a provider or daemon.
 
@@ -329,8 +378,8 @@ batch to admit atomically, retaining native metadata and all original batch pin 
 `--pr2-run=mixed-lifecycle` extends it with each run's advance/hold/retry/cancel
 and same-batch versus other-batch definition/settings/receipt damage.
 `--pr2-run=batch-width` records fixed-width costs at one and eight distinct pins.
-Eight unfinished runs still refuse the unchanged reservation on main and this
-branch; a successful eight-run cancellation is deferred until PR3's cap change.
+At width eight, only the classic layout expects refusal. The eligible layout
+checks admission of all eight runs and cancellation of one run.
 
 `--pr2-run=source-forty` finishes and consumes40 real runs through the existing
 private writers, then compares start, advance, native cancellation, source
@@ -356,7 +405,7 @@ orgs and closure inputs; no provider/systemd launch occurs. Rollback probes
 abort only after a fitting real fence; they never inject exhaustion. Finished
 carrier repeat keeps unchanged main's409 and exact storage. Source questions
 and the history allowance use their separate selectors below. Run the
-complete final selector union and local CI through the durable jobs contract.
+[goal-end pass](#goal-end-workflow-schema-pass) and local CI as durable jobs.
 
 The two history selectors split their inputs by storage layout. The pending
 half accepts a real 1,048,576-byte document, then attempts the original
@@ -427,9 +476,10 @@ with zero org-H acquisitions; compatibility retains its H-growth oracle. `--pr2-
 tasks, results and audits independently at0/50/500 using the same six-operation
 flat-cost keeper.
 
-Run `--pr2-run=acceptance-notifications` as a durable job and capture both
-output streams in full. It uses real writers at 100, 1,000 and 10,000 finished
-runs. The 100-run checkpoint replaces the separate smoke case. The founder
+Use `--notifications` in the [goal-end pass](#goal-end-workflow-schema-pass) only for goals
+touching notification, delivery or schema-validation code. The runner captures
+both streams of `--pr2-run=acceptance-notifications` in full. It uses real
+writers at 100, 1,000 and 10,000 finished runs. The 100-run checkpoint replaces the separate smoke case. The founder
 approved the reduction in THR-427 msg11 because 100,000 real runs would take
 an estimated 11.5 hours against a two-hour cap.
 The option D follow-up for `--pr2-baseline=notifications` is handled separately.
@@ -2096,8 +2146,7 @@ restoration, sticky observer failures, real rolled-back main/TEMP DDL and
 assigning/restored configuration. Outer instrumentation registers through
 `Database.observe_trace`, so it composes with the actual load observer. These
 focused cases use real SQLite and the legacy complete reader; they do not certify
-the entire sequential owner/ledger matrix or production-size timing. Omit
-the selector for the full existing venue; `--bounded-acquisition` stays unchanged.
+the entire sequential owner/ledger matrix or production-size timing. The [goal-end pass](#goal-end-workflow-schema-pass) includes trace custody.
 
 The same venue accepts `--sequential-reuse` on both runtimes for actual installed
 sequential fixtures (`--sequential-load` selects only its real first/next load
@@ -2111,8 +2160,8 @@ The initial native-limit cases reopen the private fresh-v2 database before
 lowering limits, so setup's cached statements cannot affect SQL preparation.
 Exact refusal comparisons, zero hits, no certificate and snapshot cleanup remain required.
 These focused cases do not replace the entire v3 corruption/fault matrix or
-current-data writable sizing. Run full schema-load3.12/3.14 plus local_ci all as
-an exact-clean-head durable job; required hosted checks remain lint/static only.
+current-data writable sizing. Use the [goal-end pass](#goal-end-workflow-schema-pass) and run local_ci all
+as a separate exact-clean-head durable job. Required hosted checks remain lint/static only.
 
 I2 extends the same keeper: `--sequential-load` observes native SQL from before
 Database construction through real recovery, projection, profile reconciliation
@@ -2284,8 +2333,8 @@ and callers. Neither input changes a gate or declares its observed run count a
 product contract.
 Fresh initialization creates the pending layout. Existing classic orgs stay
 on the classic layout and currently have no supported upgrade path to pending.
-Use a durable job for the complete final selector union and local CI; no full
-schema, retired Python unit suite or ad hoc Product E2E run is authorized here.
+The [goal-end pass](#goal-end-workflow-schema-pass) and local CI use durable jobs.
+This focused check authorizes no full schema run, retired Python unit suite or ad hoc Product E2E.
 
 Use the existing commands, with frozen Python3.14:
 
@@ -2316,8 +2365,8 @@ The PR records attributable RED, byte-exact production restoration and GREEN.
 not behavioral proof. S9 explicitly defers naming extraction because its full
 generic consumer migration exceeds the closed set. No extraction identity test
 or new verifier/venue is introduced; the retired v1 campaign formerly kept its
-original bounded legacy-read responsibility unchanged. Full Python3.12/3.14
-schema verification belongs to the manager at the final reviewed head. Local
+original bounded legacy-read responsibility unchanged. The manager owns
+the [goal-end pass](#goal-end-workflow-schema-pass) at the final reviewed head. Local
 Source Boundary Lint and Node24 Web static equivalents remain required; no
 retired Python units, general integration or ad hoc Product E2E is implied.
 
@@ -2369,7 +2418,7 @@ uncommitted rollback.
 
 F1 maps to rows 1–9 above, all named H/I/G/Coding table rows and their four
 unchanged phases, the exact-head fail/restore/pass pairs on Python3.12/3.14,
-both full schema-load commands, `scripts/local_ci.sh all`, final clean/head/guard
+the [goal-end pass](#goal-end-workflow-schema-pass), `scripts/local_ci.sh all`, final clean/head/guard
 and both literal hosted lints. Capacity has only the stated I2 sequencing
 exception; it does not waive any reachable predicate or original allowance.
 Readiness requires actual settled receipts. Independent review and scoped QA remain separate merge gates.
@@ -2384,8 +2433,8 @@ This is separately routed by the manager; importing this source grants no live
 operation, setup, Coding role, migration, restart or installation authority.
 
 
-Focused schema-load observation: run
-`bash scripts/test-workflow-schema-load.sh` locally with frozen Python3.14.
+For a focused schema-load observation run
+`bash scripts/test-workflow-schema-load.sh --bounded-acquisition` locally with frozen Python3.14.
 A0 extends its acquisition case table with native storage
 classes, exact/oversized byte lengths (including NUL/multibyte text), whole-row
 withholding, nullable NULL versus refusal sentinel, invalid UTF8/nonfinite REAL,
@@ -2393,9 +2442,9 @@ rowid extremes/gaps, WHERE parameters and original row/byte/work charges.
 Widths 1/4/11/32 each acquire 400 complete rows under the original 2M SQL/5s
 allowance; the singleton materialized gate avoids repeated per-column gates.
 Run the same venue on Python3.12 with
-`WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh`;
-the default remains frozen Python3.14. Add `--bounded-acquisition` to select
-only the A0 cases on either runtime; omit it for the complete existing venue. The test-side cursor observes actual
+`WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --bounded-acquisition`.
+This selects only the A0 cases. The [goal-end pass](#goal-end-workflow-schema-pass)
+covers them through `--startup-tail`. The test-side cursor observes actual
 before-fetch payload withholding and closure; it supplies no production result.
 This prerequisite retains full FK/domain checking and adds no install/startup
 caller, required check or test/build trigger.
@@ -2451,7 +2500,7 @@ four answers per named case, attributable absent-selector/prechange RED, credibl
 mutation REDs, byte-exact production restoration hashes and restored GREEN.
 Retain the S1/R1 selectors below and existing focused installation/storage selectors
 on both runtimes; run boundary-lint, guard and base-to-head diff check/stat.
-Full schema-load/local_ci all remain the manager's final-head work. This adds no
+The [goal-end pass](#goal-end-workflow-schema-pass) and local_ci all remain the manager's final-head work. This adds no
 CI trigger, live install, @2 admission, Product E2E, V3 or automatic setup behavior.
 
 S3 assignment proof uses the same private schema-shell venue:
@@ -2478,8 +2527,8 @@ one released version). Under a long `$TMPDIR`, run the runner with a short priva
 `TMPDIR` (Chrome's singleton socket path limit).
 W05/W06 capture en/zh-CN at 390×844 and 1440×900; exports are controlled stimuli,
 not browser PASS evidence. No live settings write or new live run is needed.
-The full schema script is reserved once for goal-end merged main (THR-336 msg484);
-per PR use focused selections, OpenAPI --check and both required lints.
+Reserve the [goal-end pass](#goal-end-workflow-schema-pass) for merged main (THR-336 msg484).
+For each PR use focused selections, OpenAPI --check and both required lints.
 
 ```bash
 WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --assignments=all
@@ -2503,7 +2552,7 @@ model token and effort, so executor drift remains the refusal under test.
 Record four answers per named case and one intended
 pre-fix equality/field-drop mutation failure, byte-exact restoration and restored
 passing result in the PR. Retain affected start/authority/settings/history
-keepers and boundary-lint. Full schema suites and local_ci all remain the
+keepers and boundary-lint. The [goal-end pass](#goal-end-workflow-schema-pass) and local_ci all remain the
 manager's final-head checks. Provider availability is NOT RUN. @2 public
 admission, Coding Disabled, hooks and independent review/QA are unchanged.
 
@@ -2527,7 +2576,7 @@ selector RED, intended domain-check/cycle/oversize mutation failures and exact
 restoration hashes, then restored GREEN. Retain `--start-compose=all`,
 `--start-context=all`, `--bundled-catalog=all`, `--returned-storage=all` on both
 runtimes, plus `bash scripts/local_ci.sh boundary-lint`, guard and base-to-head
-diff check/stat. Full schema-load/local_ci all belong to the manager's final
+diff check/stat. The [goal-end pass](#goal-end-workflow-schema-pass) and local_ci all belong to the manager's final
 approved head; no ad hoc Product E2E or V3. No required lane or trigger is added.
 
 R1b2 extends the same private R1b1 org/session/ASGI route fixture with a
@@ -2549,7 +2598,7 @@ thread builders. Record intended command-absent/prompt-absent RED, restored GREE
 and a credible mutation's byte-exact restoration hashes in the PR body. Run
 `--start-context=all`, `--bundled-catalog=all`, `--returned-storage=all` on both
 runtimes, `boundary-lint`, OpenAPI snapshot `--check`, diff check/stat and guard.
-Full schema-load and local_ci all are reserved for the manager's final approved
+The [goal-end pass](#goal-end-workflow-schema-pass) and local_ci all are reserved for the manager's final approved
 head. Product E2E, V3, retired Python/Web units and live setup are NOT RUN.
 
 R1b1 own-task discovery uses the existing private schema-load case table:
@@ -2573,8 +2622,8 @@ selectors, authority/native loss and fail-safe budget exhaustion. `bounds` adds
 scan. No successful-authority mock or production test seam is used. Record
 route-absent RED and audience mutation RED with byte-exact restoration hashes in
 the PR body. Retain `--bundled-catalog=all` and `--returned-storage=all` on both
-runtimes, snapshot `--check`, `boundary-lint` and the worktree guard. Full suites
-are reserved for the manager's final approved-head jobs. No Product E2E/V3,
+runtimes, snapshot `--check`, `boundary-lint` and the worktree guard. The manager owns
+the [goal-end pass](#goal-end-workflow-schema-pass). No Product E2E/V3,
 live setup or thread notification follows. Start@1 remains one run, fixed
 assignments and old source-terminal semantics.
 
@@ -2650,8 +2699,8 @@ These cases establish the scoped in-process R1a contracts, not serving restart
 latency or eventual thread delivery after a partial tail. Start@1 remains one
 run, fixed assignments and old source-terminal return semantics, with no chain
 replacement or R3–R7. No full schema-load, local-CI all, Product E2E or V3 runs
-are authorized by this focused R1a procedure; the manager runs full suites at the
-final reviewed head. Local `scripts/local_ci.sh boundary-lint`, normal hooks,
+are authorized by this focused R1a procedure. The manager runs the
+[goal-end pass](#goal-end-workflow-schema-pass) at the final reviewed head. Local `scripts/local_ci.sh boundary-lint`, normal hooks,
 independent review/QA and hosted Source Boundary Lint / Web Lint (Node 24)
 remain required. The timing script's separate rediscovery observations retain
 their original queue/order/error and latency limitations.
@@ -5420,9 +5469,8 @@ read-only helper makes zero changes. No success validator stub or production
 test seam is added. Gate-removal proof requires exit1, byte-exact restoration
 and exit0 on both runtimes in scratch.
 
-Run the full existing `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh`,
-the same with 3.14, and `scripts/local_ci.sh all` as one own-task persistent job
-at the final clean head; authenticate actual terminal `jobs show`/`jobs output`
+Use the [goal-end pass](#goal-end-workflow-schema-pass) and run `scripts/local_ci.sh all`
+separately as a persistent job at the final clean head. Authenticate terminal `jobs show`/`jobs output`
 before claiming a pass. This adds no CI lane, required check or Product E2E run.
 I2 removes inline physical checks; full FKs and parts 2–7 remain on complete
 reads. The daily report is I1b. See the
@@ -5776,8 +5824,8 @@ names), consumer/dynamic refusal after private directory removal, held pending
 groups versus malformed-members global holds, both real flock contention orders,
 discovery/effective-input movement, and repair/retry versus fresh construction.
 Use focused `-k` selections for these contracts; this does not run a workflow,
-listener, provider, retired unit or general integration suite. The full workflow
-schema suite remains the manager's once-at-goal-end merged-main check.
+listener, provider, retired unit or general integration suite. The manager owns the
+[goal-end pass](#goal-end-workflow-schema-pass) on merged main.
 
 ## History
 
@@ -6128,7 +6176,7 @@ unavailable authentic authority closure; other executed failures remain failures
 Actual A/B Held/inbox/control admissibility must be reported separately from synthetic S5; an unavailable authentic authority
 closure is NOT RUN, never a simulated done-test PASS. No DB/mirrors go in output.
 
-Run full schema suites and ordinary-authority omission on both Pythons, plus
+Use the [goal-end pass](#goal-end-workflow-schema-pass). Run ordinary-authority omission on both Pythons and
 `scripts/local_ci.sh all`, as durable jobs at the exact committed head. Retain
 [TLC](../specs/formal/task-lifecycle/README.md#run-tlc) current/restart and negative
 controls. This adds no CI trigger/check, U3 module, ad hoc Product E2E or live
@@ -6230,7 +6278,7 @@ against that validator; they still prove storage capacity only, never a full
 4094-event history. Keepers include cancel_never_held, cancel_resumed_running,
 cancel_replay_finished, stale_hold_event, control_state_action_matrix and the
 capacity_running_cancel/held_cancel/running_refusal boundaries. Prior G1-G3
-selectors and real result/authority keepers remain. Full schema suites stay
+selectors and real result/authority keepers remain. The [goal-end pass](#goal-end-workflow-schema-pass) stays
 deferred to the final serial head. No required CI check or E2E trigger is added.
 
 
@@ -6248,7 +6296,7 @@ scoped target-validation seam; its persisted rollback assertions are unchanged.
 nonempty owned workflow target: exclusive fresh creation must refuse and roll
 back. Existing `--fresh-catalog=route` / `registration` retain real POST creation,
 exact catalog delta, native safety and lost-authority checks. No new CI lane or
-required check; full schema suites remain for the final serial head.
+required check. The [goal-end pass](#goal-end-workflow-schema-pass) remains for the final serial head.
 
 The existing `--s7a=unavailable` genuine legacy-storage fixture also asserts
 settings PUT returns `sequential_storage_unavailable` without writes. Its absent
@@ -6332,8 +6380,8 @@ Every one of the ten enrolled core tables has an explicit forbidden-consumer-DML
 case. Lookup DML/reverted DML, query_only, savepoint and main/temp cookie drift
 refuse with exact rollback and context reset. These extend real SQLite/writer
 fixtures; no mock inventory or production test seam is added. Prior group-1–7R
-keepers and exact clean-head local CI/OpenAPI remain required maker evidence;
-final serial-head full schema suites remain a separate root-owned gate.
+keepers and exact clean-head local CI/OpenAPI remain required maker evidence.
+The final serial-head [goal-end pass](#goal-end-workflow-schema-pass) remains a separate root-owned gate.
 
 PR1 targeted-cancel baseline extends that same S6b venue with
 `--s6b=selection_visit`, `selection_carrier`, `selection_source`,
@@ -6862,7 +6910,7 @@ exports the synthetic database only to a new file under task TMPDIR using the
 SQLite backup API. No listener, provider or live home is used. Long selections
 use the jobs boundary; no full schema matrix or live workflow start is implied.
 
-An unselected full run (`bash scripts/test-workflow-schema-load.sh` with no
+The serial default (`bash scripts/test-workflow-schema-load.sh` with no
 arguments) self-provisions the fixture when `WORKFLOW_HISTORY_DAMAGE` is unset:
 `history_accounting` generates 100 finished runs and exports a fresh synthetic
 database inside the runner's private temporary directory under TMPDIR. It then
@@ -6872,7 +6920,9 @@ provisioning temporarily overrides `WORKFLOW_HISTORY_STARTS` and
 `WORKFLOW_HISTORY_EXPORT` for that accounting case; its `CASE_SECONDS` output
 includes generation and export time. Explicit selectors (including `--s6b=all`)
 keep their existing fixture requirements, and a caller-supplied
-`WORKFLOW_HISTORY_DAMAGE` is used unchanged.
+`WORKFLOW_HISTORY_DAMAGE` is used unchanged by the direct harness. The
+[goal-end pass](#goal-end-workflow-schema-pass) sets both export and damage paths to the
+same fresh private file for its single S6b process.
 
 To append the generated history to an existing read-only-backup copy, supply
 `WORKFLOW_HISTORY_ORG=happyranch` and `WORKFLOW_HISTORY_OVERLAY=/absolute/task/tmp/copy.db`.
@@ -7038,8 +7088,8 @@ SIDs, through causal Hold or running cancellation. They require original
 terminal/outer proofs, job drain and no node result or visit resumption.
 Dispatch occurs before aggregate
 fixtures. There is no visit-jobs=all. Keep each focused check under about one
-minute; the full schema matrix remains a once-at-goal-end merged-main run by
-the ordinary initiator. Retired Python/Web units are NOT RUN, general integration
+minute. The ordinary initiator runs the [goal-end pass](#goal-end-workflow-schema-pass)
+once on merged main. Retired Python/Web units are NOT RUN, general integration
 is SKIPPED under THR-243 seq42, and Product E2E is NOT RUN for this branch.
 
 Run each [VisitJobWait TLC configuration](../specs/formal/job-settlement/README.md#visit-job-waits)
