@@ -27,6 +27,10 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
+The 784 spellings include 125 full selectors, 1 conditional selector,
+15 on-demand selectors, 535 subsets and 108 aliases. Five additional classic
+pairs bring the default plan to 130 processes, or 131 with `--notifications`.
+
 The no-argument harness is a serial subset of this pass. Its cases run via
 their component selectors, including each visit job. `--startup-tail` includes
 bounded acquisition and returned storage. `--sequential-reuse` includes dormant
@@ -374,8 +378,8 @@ batch to admit atomically, retaining native metadata and all original batch pin 
 `--pr2-run=mixed-lifecycle` extends it with each run's advance/hold/retry/cancel
 and same-batch versus other-batch definition/settings/receipt damage.
 `--pr2-run=batch-width` records fixed-width costs at one and eight distinct pins.
-Eight unfinished runs still refuse the unchanged reservation on main and this
-branch; a successful eight-run cancellation is deferred until PR3's cap change.
+At width eight, only the classic layout expects refusal. The eligible layout
+checks admission of all eight runs and cancellation of one run.
 
 `--pr2-run=source-forty` finishes and consumes40 real runs through the existing
 private writers, then compares start, advance, native cancellation, source

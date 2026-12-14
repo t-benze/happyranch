@@ -1,4 +1,6 @@
 # Goal-end order, long groups first. Each full/conditional line is one argv.
+# 784 spellings (125 full, 1 conditional, 15 on-demand, 535 subsets, 108 aliases).
+# Five additional classic pairs bring the plan to 130 processes (131 with --notifications).
 # Default (no arguments) is covered by its component groups, including every
 # visit job and the startup tail. Do not repeat the serial invocation.
 # Include the conditional row only for notification, delivery or schema-validation changes.
@@ -86,10 +88,8 @@ full --pr2-run=damage-core
 full --pr2-run=journal-exhausted
 full --pr2-run=journal-fitting
 full --pr2-run=journal-fresh
-full --pr2-run=journal-once
 full --pr2-run=journal-unknown
 full --pr2-run=mixed-lifecycle
-full --pr2-run=mixed-pins
 full --pr2-run=source-damage
 full --pr2-run=source-pages
 full --pr2-run=source-payload-cancel
@@ -212,6 +212,8 @@ subset --org-access-fence --org-access-guardian
 subset --org-access-fence --org-access-native
 subset --org-access-fence --org-access-openers
 subset --org-access-fence --org-access-profile
+subset --pr2-run=journal-fresh --pr2-run=journal-once
+subset --pr2-run=mixed-lifecycle --pr2-run=mixed-pins
 subset --s4a=all --s4a=bad_shape,cancel_never_held,cancel_replay_finished,cancel_resumed_running
 subset --s4a=all --s4a=capacity_cancel_defensive,capacity_held_cancel,capacity_no_result_hold
 subset --s4a=all --s4a=capacity_result_hold,capacity_running_cancel,capacity_running_refusal
