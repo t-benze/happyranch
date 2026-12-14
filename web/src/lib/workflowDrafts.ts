@@ -435,7 +435,9 @@ export class WorkflowDrafts {
    * Delete (org workflow) or Remove from organization (Coding): ONE send. The operation key,
    * CAS base and request digest are stored in the journal before the request can leave; without
    * verified storage, or while anything for this workflow (or an unresolved first save) is
-   * pending, nothing is sent. A definite refusal releases the claim; any other failure keeps it,
+   * pending, nothing is sent. An unresolved Delete of it (`workflow_retire_pending`) or a recorded
+   * verified retirement of `definition_id` (`workflow_retire_confirmed`) refuses before any key is
+   * minted, so one definition never gets a second retire operation key. A definite refusal releases the claim; any other failure keeps it,
    * and only `recoverRetire` (the original operation) can settle it.
    */
   async retire(target: { identity: string; version: number; definition_digest: string; definition_id: string; name?: string },
@@ -444,6 +446,11 @@ export class WorkflowDrafts {
     const claim = await this.access(true, async j => {
       const key = target.identity;
       check(custom(this.org, key) || key === CODING);
+      // The one place a retire operation key is minted. At most one key per definition: an unresolved
+      // Delete of it from any tab (only its original operation may settle it), or a verified receipt
+      // this browser recorded, refuses before anything is sent and before a key exists.
+      WorkflowDrafts.refuseRetirePending(j, key);
+      check(!j.confirmedRetirements?.includes(target.definition_id), 'workflow_retire_confirmed');
       available(j, key);
       // Revalidated in the same critical section that writes the claim: if the draft revision or the
       // aliases changed since the confirmation was offered (for example a first save in another tab

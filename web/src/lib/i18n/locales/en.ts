@@ -5580,6 +5580,7 @@ export const en = {
   "wfa.retire.locked": "An unresolved save from this browser must be checked first, so nothing was sent. Open that workflow, or the unconfirmed first save on the Workflows list, and check its save status.",
   "wfa.retire.notSent": "Nothing was sent.",
   "wfa.retire.changed": "This workflow changed in this browser after you opened Delete, so nothing was sent. Close this, then open Delete again to see what it would discard.",
+  "wfa.retire.alreadyPending": "A Delete of this workflow from this browser is already waiting for confirmation, so nothing was sent. Use Check status to see whether it applied.",
   "wfa.retire.close": "Close",
   "wfa.retire.pendingTag": "Delete not confirmed",
   "wfa.retire.pendingTitle": "A request from this browser to delete this workflow isn’t confirmed.",

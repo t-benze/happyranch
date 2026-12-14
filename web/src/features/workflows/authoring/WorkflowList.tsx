@@ -5,6 +5,7 @@ import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
+import type { RetireClaim } from '@/lib/workflowDrafts';
 import { errorCode, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, PresetTag, Tag, usePresetNodeName, useWorkflowName } from './parts';
@@ -48,12 +49,13 @@ export function WorkflowList(): JSX.Element {
         <h2 className="font-display text-text-primary text-lg">{t('wfa.listEmpty')}</h2>
         <p className="text-text-muted mt-1 text-sm">{t('wfa.listEmptyBody')}</p>
       </div>
-      : <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{rows.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.identities.has(w.identity)} retiring={pending.retires.has(w.identity)} />)}</ul>}
+      : <ul aria-label={t('seqwf.title')} className="flex flex-col gap-2.5">{rows.map(w => <Row key={w.definition_id} w={w} slug={slug} pending={pending.identities.has(w.identity)} retiring={pending.retires.has(w.identity)}
+        shownClaim={pending.retireClaims.find(c => c.command.identity === w.identity)} />)}</ul>}
     {q.isRefetchError && <Banner tone="bad" role="alert">{t('wfa.listError')}</Banner>}
   </div>;
 }
 
-function Row({ w, slug, pending, retiring }: { w: AuthorSummary; slug: string; pending: boolean; retiring: boolean }): JSX.Element {
+function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slug: string; pending: boolean; retiring: boolean; shownClaim?: RetireClaim }): JSX.Element {
   const { t } = useTranslation();
   const name = useWorkflowName()(w);
   const presetNode = usePresetNodeName();
@@ -80,7 +82,7 @@ function Row({ w, slug, pending, retiring }: { w: AuthorSummary; slug: string; p
     </div>
     {(editable || retirable) && <div className="flex gap-0.5">
       {editable && <Button asChild variant="ghost" size="icon"><Link to={`${detailPath(slug, w.definition_id)}/edit`} aria-label={t('wfa.editNamed', { name })}><Pencil aria-hidden="true" /></Link></Button>}
-      {retirable && <RetireButton flow={retire} preset={w.origin === 'release'} name={name} icon />}
+      {retirable && <RetireButton flow={retire} preset={w.origin === 'release'} name={name} icon claim={shownClaim} />}
     </div>}
     {retirable && <RetireDialog flow={retire} preset={w.origin === 'release'} name={name} slug={slug} />}
   </li>;

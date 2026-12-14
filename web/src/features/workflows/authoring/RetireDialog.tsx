@@ -19,15 +19,21 @@ import { retireTargetOf, useRetire, type RetireFlow } from './hooks';
 import { Banner, Tag, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
 
-/** Detail-page action (text button) or list-row action (icon button named for the workflow). */
-export function RetireButton({ flow, preset, name, icon = false }: { flow: RetireFlow; preset: boolean; name: string; icon?: boolean }): JSX.Element {
+/**
+ * Detail-page action (text button) or list-row action (icon button named for the workflow).
+ * `claim`: the unresolved Delete of this workflow the page displays. Then the button is check-only,
+ * like the banner: it binds that claim at click time, before anything awaits, so a peer tab settling
+ * it meanwhile can never turn the click into a fresh confirmation or a second key.
+ */
+export function RetireButton({ flow, preset, name, icon = false, claim }: { flow: RetireFlow; preset: boolean; name: string; icon?: boolean; claim?: RetireClaim }): JSX.Element {
   const { t } = useTranslation();
   const opening = flow.phase.kind === 'opening';
+  const activate = () => { if (claim) flow.inspect(claim); else void flow.open(); };
   if (icon) {
     return <Button variant="ghost" size="icon" disabled={opening} aria-label={t(preset ? 'wfa.retire.removeNamed' : 'wfa.retire.deleteNamed', { name })}
-      onClick={() => void flow.open()}><Trash2 aria-hidden="true" /></Button>;
+      onClick={activate}><Trash2 aria-hidden="true" /></Button>;
   }
-  return <Button variant="outline" disabled={opening} onClick={() => void flow.open()}>
+  return <Button variant="outline" disabled={opening} onClick={activate}>
     <Trash2 aria-hidden="true" />{t(preset ? 'wfa.retire.remove' : 'wfa.retire.delete')}</Button>;
 }
 
@@ -43,7 +49,7 @@ export function PendingRetireBanner({ flow, claim }: { flow: RetireFlow; claim?:
 const NOT_SENT: Record<string, MessageKey> = {
   workflow_storage_unavailable: 'wfa.retire.storage', workflow_storage_unverified: 'wfa.retire.storage',
   workflow_local_changes_lost: 'wfa.storage.lost', workflow_draft_locked: 'wfa.retire.locked',
-  workflow_retire_changed: 'wfa.retire.changed',
+  workflow_retire_changed: 'wfa.retire.changed', workflow_retire_pending: 'wfa.retire.alreadyPending',
 };
 
 export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; preset: boolean; name: string; slug: string }): JSX.Element {

@@ -7412,6 +7412,21 @@ no API change.
   dialog was open), nothing is sent (`workflow_retire_changed`, "This workflow
   changed in this browser after you opened Delete"), the lock is released and
   only a fresh Delete confirmation, with its discard warning, can send.
+- One retire key per definition. `WorkflowDrafts.retire` is the only place a
+  retire operation key is minted (every Delete / Remove confirmation reaches it
+  through `retireAuthorWorkflow`). In the same critical section that writes the
+  claim, it refuses before any key exists and before any PUT when that workflow
+  already has an unresolved Delete claim from any tab (`workflow_retire_pending`)
+  or its definition ID is in `confirmedRetirements` (`workflow_retire_confirmed`).
+  The dialog then binds the pending original and offers only Check status, or
+  lands on the list for a verified one. If the pending claim can't be read back,
+  it says "A Delete of this workflow from this browser is already waiting for
+  confirmation, so nothing was sent". Opening a confirmation re-reads the journal after the editor-lock
+  wait and applies the same rule, so no confirmation is ever offered for a
+  definition with a claim or a verified retirement. When the page displays an
+  unresolved claim for that workflow, the list trash icon and the detail Delete
+  button are check-only like the banner: they bind the displayed claim at click
+  time, before any await, and open Check status for it.
   A definite refusal (409 `base_version_stale`, `retired`, `preset_read_only`,
   404 `workflow_not_found`, 422 `invalid_request`) releases the claim;
   `base_version_stale` says the workflow changed and offers Back to Workflows.

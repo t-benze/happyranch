@@ -552,6 +552,21 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
   useEffect(() => { live.current = true; return () => { live.current = false; hold.current?.end(); }; }, []);
   const release = useCallback(() => { hold.current?.end(); hold.current = null; coverage.current = null; }, []);
 
+  const done = useCallback(() => {
+    retiredHere.add(slug + ' ' + w.definition_id);
+    qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
+    // Drop the verified identity from cached rows now; the render also filters `retiredHere`, so a
+    // list read that started before the Delete committed can't bring the row back.
+    qc.setQueryData<AuthorSummary[]>(authorListQuery(slug).queryKey, rows => rows?.filter(r => r.identity !== w.identity));
+    void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
+    retireSettled.dispatchEvent(new Event('settled'));
+    release();
+    bind(null);
+    if (!live.current) return;
+    setPhase({ kind: 'closed' });
+    navigate(`/orgs/${slug}/workflows`, { state: w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name } satisfies SavedFlash });
+  }, [qc, slug, w.definition_id, w.identity, w.origin, name, navigate, bind, release]);
+
   const open = useCallback(async () => {
     if (busy.current) return;
     busy.current = true;
@@ -569,8 +584,14 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       if (!live.current) { h.end(); return; }
       if (!ok) { release(); setPhase({ kind: 'busy' }); return; }
       const drafts = new WorkflowDrafts(slug);
-      const pending = await drafts.pendingRetire(w.identity);
-      if (pending) { bind(pending); setPhase({ kind: 'uncertain' }); return; }
+      // Re-read the journal after the lock wait: another tab may have sent, or settled, a Delete of
+      // this workflow meanwhile. Never a confirmation then: Check status for a pending original, or
+      // the list for a verified one (the same landing as this flow's own receipt).
+      const journal = await drafts.read();
+      if (!live.current) { h.end(); return; }
+      const pending = journal.entries[w.identity]?.pending;
+      if (pending?.action === 'retire') { bind(pending); setPhase({ kind: 'uncertain' }); return; }
+      if (journal.confirmedRetirements?.includes(w.definition_id)) { done(); return; }
       // Before offering the confirmation: the first-save veto (an unresolved first save might become
       // this workflow) and the editor lock of every create alias it covers, so no other editor can
       // change what it would discard. Confirm revalidates both when it writes the claim.
@@ -585,7 +606,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       release();
       if (live.current) setPhase({ kind: 'notSent', code: errorCode(error) });
     } finally { busy.current = false; }
-  }, [slug, w.identity, bind, release]);
+  }, [slug, w.identity, w.definition_id, bind, release, done]);
 
   /**
    * Check status from an unconfirmed banner or recovery row: a check-only path, never the confirmation.
@@ -600,21 +621,6 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     if (!claim.current && displayed) bind(displayed);
     setPhase(claim.current ? { kind: 'uncertain' } : { kind: 'uncertain', lookup: 'error', detail: 'workflow_original_required' });
   }, [bind]);
-
-  const done = useCallback(() => {
-    retiredHere.add(slug + ' ' + w.definition_id);
-    qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
-    // Drop the verified identity from cached rows now; the render also filters `retiredHere`, so a
-    // list read that started before the Delete committed can't bring the row back.
-    qc.setQueryData<AuthorSummary[]>(authorListQuery(slug).queryKey, rows => rows?.filter(r => r.identity !== w.identity));
-    void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
-    retireSettled.dispatchEvent(new Event('settled'));
-    release();
-    bind(null);
-    if (!live.current) return;
-    setPhase({ kind: 'closed' });
-    navigate(`/orgs/${slug}/workflows`, { state: w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name } satisfies SavedFlash });
-  }, [qc, slug, w.definition_id, w.identity, w.origin, name, navigate, bind, release]);
 
   const confirm = useCallback(async () => {
     // Never a second send while this flow is bound to an unresolved original.
@@ -641,6 +647,12 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       // Browser storage itself failed (quota, denied access): reported as unavailable storage.
       // `workflow_retire_changed`: what the confirmation covered changed; only a fresh one may send.
       if (refusedBeforeSend(error)) release();
+      // The one-key rule (`WorkflowDrafts.retire`): this definition already has a Delete. A verified one
+      // lands on the list; a pending one offers only Check status for that original operation.
+      if (refusedBeforeSend(error) && errorCode(error) === 'workflow_retire_confirmed') { done(); return; }
+      const original = refusedBeforeSend(error) && errorCode(error) === 'workflow_retire_pending'
+        ? await new WorkflowDrafts(slug).pendingRetire(w.identity).catch(() => undefined) : undefined;
+      if (original) { bind(original); if (live.current) setPhase({ kind: 'uncertain' }); return; }
       if (live.current) setPhase(refusedBeforeSend(error) ? { kind: 'notSent', code: error instanceof DOMException ? 'workflow_storage_unavailable' : errorCode(error) } : { kind: 'uncertain' });
     } finally { busy.current = false; }
   }, [slug, w, name, done, bind, release]);

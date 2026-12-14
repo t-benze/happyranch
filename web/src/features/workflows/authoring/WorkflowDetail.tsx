@@ -73,7 +73,7 @@ function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDet
       <strong>{t('wfa.lockedTitle')}</strong> {t('wfa.lockedBody')}</Banner>}
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<><span className="wrap-anywhere">{title}</span>{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
       lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
-      actions={(editable || retirable) && <>{retirable && <RetireButton flow={retire} preset={preset} name={title} />}{editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>}</>} />
+      actions={(editable || retirable) && <>{retirable && <RetireButton flow={retire} preset={preset} name={title} claim={shownClaim} />}{editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>}</>} />
     {pendingRetire && <PendingRetireBanner flow={retire} claim={shownClaim} />}
     {retirable && <RetireDialog flow={retire} preset={preset} name={title} slug={slug} />}
     {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}
