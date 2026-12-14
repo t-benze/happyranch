@@ -56,10 +56,10 @@ suffix described in the [current storage contract](../agent-guides/contracts/reu
 The marker remains 2; a separate recognized-layout field distinguishes classic from pending
 storage independently of the authoring companion. Existing orgs retain their exact old shape, complete readers,
 cap and engine-1 behavior. Startup installs no suffix or native tasks index.
-Partial/extra/altered suffix objects refuse. This stage changes storage
-recognition, trigger maintenance and an explicit stopped-daemon
-[operator migration script](../operations/workflow-pending-layout.md); per-run
-reading is now selected for explicit run-owned writers only when indexed
+Partial/extra/altered suffix objects refuse. Only the pending layout uses
+the new triggers. Existing classic orgs stay on the classic layout.
+There is currently no supported upgrade path to pending.
+Per-run reading is now selected for explicit run-owned writers only when indexed
 operational checks exclude engine-1 and retained/unsupported work. Complete
 load/readers keep their previous reads. PR3 narrows eligible Setup/settings Save
 and registration to original pins/current settings; compatibility retains the
@@ -72,8 +72,7 @@ one connection/transaction, with native control-row writer invalidation and
 fresh per-reference closure/identity checks. Unelected/compatibility readers
 remain independent; large-journal refusal and sticky unknown custody remain.
 Source questions and the history allowance ship in PR 2; cap removal remains
-PR 3. The migration defaults to a write-free check;
-startup never invokes it. This text grants no live operator action.
+PR 3. This text grants no live operator action.
 
 Startup diagnostics measure the full ordinary interval without upgrade-time
 subtraction; `workflow_upgrade` is no longer emitted. PR1925's pre-worker

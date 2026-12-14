@@ -218,7 +218,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     sys.argv[1:] = ['--assignments']
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-layout='):
     pr2_layout_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_layout_case in ('compatibility', 'triggers', 'rollback', 'corruption', 'readers', 'plans', 'metadata-limit', 'migration', 'live-index')
+    assert pr2_layout_case in ('compatibility', 'triggers', 'rollback', 'corruption', 'readers', 'plans', 'metadata-limit', 'live-index')
     s5_case = 'pr2-layout'
     sys.argv[1:] = ['--assignments']
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-baseline='):

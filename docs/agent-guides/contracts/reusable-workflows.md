@@ -207,12 +207,8 @@ Flat source questions and the per-run history allowance are delivered on the
 eligible pending layout. Eligible run-owned writers now use independent OWN
 reads and unchanged reserves; no run-count admission limit applies. Compatibility
 keeps summed H and its cap. No budget or reservation constant changes.
-The explicit [offline operator migration](../../operations/workflow-pending-layout.md)
-checks without writing by default. Apply creates only the literal suffix and
-backfills its keys in one transaction, proving both key differences empty and
-all foreign keys valid before exact target recognition and commit. Existing
-rows, engine-1 and retained behavior remain unchanged; a rerun verifies without
-writes. No automatic upgrade or live migration is authorized.
+Fresh initialization creates the pending layout. Existing classic orgs stay
+on the classic layout. There is currently no supported upgrade path to pending.
 
 ### PR3 D38 light attachment
 
@@ -4252,13 +4248,12 @@ prevents early parent release. Ordinary final-done status lag remains THR-211.
 
 PR2 pending shape includes `workflow_seq_live_children`, the partial native
 `tasks(parent_task_id,created_at)` index excluding all four terminal states.
-Fresh initialization and the explicit offline pending migration alone create
-it. Existing org startup never adds it. Exact complete, selected and retained
+Only fresh initialization creates this index. Startup never adds it to an
+existing org. Exact complete, selected and retained
 layout readers include its DDL; missing/changed/extra shapes refuse. Native
 canonical reference projections include its required columns without changing
 org task columns. `--pr2-layout=live-index` checks actual query plans/costs and
-classic generic reopen; migration equality, byte preservation and rollback
-keepers cover this same complete target. There is no supported intermediate
+classic generic reopen. There is no supported intermediate
 pending shape that omits this index.
 
 
@@ -4292,17 +4287,17 @@ Classic, engine-1 and retained paths keep complete source validation.
 
 `workflow_seq_source_session_results` on native
 `task_results(task_id,agent,session_id)` preserves the exact current-session
-result predicate at flat cost. Like the live-child index it is created only
-by fresh pending-layout initialization or the explicit offline migration,
-with no generic startup installation, column/key change or intermediate
-shipped shape. Cancellation-tail discovery uses unfinished-run keys, the
+result predicate at flat cost. Fresh initialization creates this index
+alongside the live-child index. Startup never adds it to existing orgs.
+No columns or keys change, and there is no intermediate layout.
+Cancellation-tail discovery uses unfinished-run keys, the
 terminal-source outer fence uses unfinished runs and live native carriers,
 and the native cancellation source-status proof projects only its used cell.
 The pending-only `workflow_seq_runs_last_event(last_event_id)` index also bounds
 SQLite's deferred run-to-event lookup when an event is inserted. The
 `workflow_seq_visits_predecessor(predecessor_event_id)` index bounds its visit-to-event
 lookup under the admission writer's deferred-foreign-key mode. Both change no
-foreign-key, row, or history check and follow the same offline installation rule.
+foreign-key, row, or history check and follow the same fresh initialization rule.
 The pending-only `workflow_seq_headroom_runs(engine_version)` partial index
 for Running and Held rows supports the headroom reader's actual rowid keyset
 order, including the empty terminal page after the last unfinished run. Finished
@@ -4311,8 +4306,7 @@ eligible writers never acquire org H, while compatibility keeps its summed reser
 Task-leading indexes on controls, outbox, evidence, outputs and consumption
 receipts also bound SQLite's implicit reverse foreign-key checks when admission
 inserts a native task with deferred foreign keys. They preserve every foreign
-key and row check and use the same fresh-only or explicitly authorized offline
-installation; existing orgs never receive these indexes automatically.
+key and row check and are installed only at fresh initialization.
 Native decision claims still compare all existing claim fields; legacy @1
 fingerprint/ownership checks retain the brief/note values they actually use.
 

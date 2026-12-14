@@ -9,9 +9,10 @@ upgrade or automatic rollback exists.
 
 1. Use code supporting the [authoring companion](../agent-guides/contracts/reusable-workflows.md#org-workflow-storage)
    on every reader. The target must already have exact schema2, ownership2
-   and pending storage. An absent or classic org is ineligible. The separate
-   [pending procedure](workflow-pending-layout.md) carries a do-not-run
-   warning for real orgs. Stop and refer classic orgs to the operator.
+   and pending storage. An absent or classic org is ineligible. Existing
+   classic orgs stay on the classic layout and currently have no supported
+   upgrade path to pending. Fresh initialization creates the pending layout
+   with authoring storage already installed.
 2. Establish the registered active runtime and daemon home. Stop all writers
    and maintain exclusion of starts, workers and other operators for the
    entire procedure. Preserve lifecycle files and locks. Resolve recovery
