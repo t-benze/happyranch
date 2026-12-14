@@ -94,6 +94,7 @@ class RealProc:
     def __init__(self, proc_root: str = "/proc") -> None:
         self.root = proc_root
         self.host_mount_digest: bytes | None = None
+        self.host_mount_rows: list[_MountRow] = []
         self.host_mount_error: str | None = None
         self._stat_cache: dict[str, Outcome] = {}
         self._skip_ino_prefixes = ("/proc/", "/sys/", "/dev/")
@@ -315,10 +316,11 @@ class RealProc:
         self.host_mount_digest = hashlib.sha256(mi.value.encode()).digest() if mi.kind == OK else None
         proc_mounts = 0
         self.host_mount_error = "mountinfo_unavailable"
+        self.host_mount_rows = []
         if mi.kind == OK:
             try:
-                rows = _mount_rows(mi.value, lambda: not self._admit(), host=True)
-                proc_mounts, self.host_mount_error = _host_population(rows)
+                self.host_mount_rows = _mount_rows(mi.value, lambda: not self._admit(), host=True)
+                proc_mounts, self.host_mount_error = _host_population(self.host_mount_rows)
             except ValueError:
                 self.host_mount_error = "mountinfo_malformed"
         stacked = proc_mounts != 1 or self.host_mount_error == "proc_overmount"
@@ -1004,6 +1006,7 @@ class _Rec:
     frontier: dict[str, _TaskIdentity] = field(default_factory=dict)
     dead_refs: set[str] = field(default_factory=set)
     frontier_complete: bool = False
+    frontier_passes: int = 0
     views: dict[str, tuple[str, str, str]] = field(default_factory=dict)
 
 
@@ -1271,6 +1274,10 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         if hc.get("pid1_comm") not in ("systemd", "init"):
             lost.append("pid1_not_host_init")
         res.reasons.append("host_context_unestablished:" + ",".join(lost))
+    elif reason := _host_mount_issue(getattr(proc, "host_mount_rows", []), roots, expired):
+        # Same-namespace threads share this table, regardless of membership
+        # changes. Continue inspecting references so positive hits still win.
+        res.reasons.append(reason)
 
     self_mnt = proc.readlink(self_pid, "ns/mnt")
     self_mnt = self_mnt.value if self_mnt.kind == OK else None
@@ -1506,6 +1513,19 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         res.coverage["scanned"] += 1
         _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
                      accounting, mounts)
+
+    # A busy host group may have changed while we scanned other groups.
+    # Spend only spare passes, before target/mount revalidation, and keep
+    # both final admission reads. Never replace a foreign mount proof.
+    for pid, rec in records.items():
+        if expired():
+            break
+        if (rec.frontier_complete and rec.frontier_passes + 4 <= bounds.max_enum_passes
+                and self_mnt is not None and not rec.dead_refs
+                and rec.views.keys() == rec.frontier.keys()
+                and all(view[0] == self_mnt for view in rec.views.values())):
+            _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
+                         accounting, mounts)
 
     # F3/R3: no final revalidation read is admitted after the shared deadline.
     if expired():
@@ -1749,6 +1769,11 @@ def _mount_rows(text: str, expired: Callable[[], bool], *, host: bool) -> list[_
                        for tag in fields[6:])):
             raise ValueError
         ident, parent, device, root, point = fields[:5]
+        # Linux marks an unlinked mount root with one trailing //deleted.
+        # It cannot be an ancestor of a live candidate. Still validate its
+        # original path and compare containment both ways, never the marker.
+        if root.startswith("/") and not root.startswith("//"):
+            root = root.removesuffix("//deleted")
         major, minor = map(int, device.split(":"))
         if major >= 4096 or minor >= 1 << 20:
             raise ValueError
@@ -1807,6 +1832,35 @@ def _host_population(rows: list[_MountRow]) -> tuple[int, str | None]:
                 r"/proc/(?:[0-9]+|self|thread-self)(?:/|$)", row.point)):
             return 1, "proc_overmount"
     return 1, None
+
+
+def _host_mount_issue(rows: list[_MountRow], roots: dict, expired: Callable[[], bool]) -> str | None:
+    # As in _disjoint_mounts, only a direct ext4 / with no intervening
+    # remapping lets us compare canonical names to filesystem-relative roots.
+    # Keep stacked rows: an FD through a covered bind can still be live.
+    base = next((row for row in rows if row.point == "/"), None)
+    if not base or base.fstype != "ext4" or base.root != "/" or base.device.startswith("0:"):
+        return "host_mount_unverified"
+    for path, identity in roots.items():
+        if (not identity or not identity[1] or not path.isascii() or not path.isprintable()
+                or f"{os.major(identity[0])}:{os.minor(identity[0])}" != base.device):
+            return "host_mount_unverified"
+        path = path.lower()
+        for row in rows:
+            if expired() or not row.point.isascii():
+                return "host_mount_unverified"
+            if row.device == base.device:
+                if row.fstype != base.fstype or not row.root.isascii():
+                    return "host_mount_unverified"
+                if row.root == row.point:
+                    continue
+                root = row.root.lower()
+                if _under(path, root) or _under(root, path):
+                    return "host_mount_alias"
+            point = row.point.lower()
+            if _under(path, point) or _under(point, path):
+                return "host_mount_unverified"
+    return None
 
 
 def _mount_table(text: str, expired: Callable[[], bool], *, host: bool = False) -> dict[str, tuple[str, str, str, str]]:
@@ -1927,13 +1981,13 @@ class _MountProof:
             return None
 
     def finish(self, proc: _DeadlineProc, roots: dict, res: ScanResult, expired: Callable[[], bool]) -> None:
-        if not self.tables:
-            return
         try:
-            stable = self.inodes == _tree_inodes(roots, expired)
+            stable = not self.tables or self.inodes == _tree_inodes(roots, expired)
         except (OSError, ValueError):
             stable = False
         host = self.host_unchanged(proc)
+        if host is None:
+            res.reasons.append("host_mount_unverified")
         for (pid, tid), digest in self.tables.items():
             if expired():
                 _unverified(res, pid, tid)
@@ -2140,11 +2194,13 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                                  "evidence": link.value})
 
     previous_tids = None
+    refresh = rec.frontier_complete
     # Reserve two bounded census reads for the final admission bracket.
-    for _ in range(max(0, bounds.max_enum_passes - 2)):
+    for _ in range(2 if refresh else max(0, bounds.max_enum_passes - 2)):
         if expired():
             _identity_gap(res, pid, TRUNCATED)
             return
+        rec.frontier_passes += 1
         leader, leader_kind = _read_task_identity(proc, pid)
         if (leader_kind != "ok" or rec.identity is None
                 or leader.key != rec.identity.key):
@@ -2161,6 +2217,20 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
         compatible = (kind == "ok" and leader is not None and leader_kind == "ok"
                       and 0 < leader.threads <= bounds.max_threads
                       and leader.threads == len(tids) and pid in tids)
+        if refresh and previous_tids is None:
+            if not compatible or leader.zombie or leader.key != rec.identity.key:
+                _identity_gap(res, pid, "refresh_inconsistent")
+                return
+            if set(tids) == set(rec.frontier):
+                return
+            rec.frontier_complete = False
+            # Only previously bracketed nonleaders independently confirmed
+            # absent can retire. A lost group census never proves group exit.
+            for tid in rec.frontier.keys() - set(tids):
+                if _still_present(proc, pid, tid) is not False:
+                    _identity_gap(res, pid, f"refresh_missing:{tid}")
+                    continue
+                accounting.exit(res, rec.frontier.pop(tid), pid, absent=True)
         for tid in tids:
             if expired():
                 _identity_gap(res, pid, TRUNCATED)
@@ -2195,13 +2265,18 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 _identity_gap(res, pid, f"returned_after_exit:{tid}")
                 compatible = False
             observed = before
+            if refresh and before.zombie:
+                _identity_gap(res, pid, f"refresh_zombie:{tid}")
             # Repeated Z authorizes omission of THIS task's dead references.
             # No namespace, cwd/root/exe, maps or fd read is issued for it.
-            if not before.zombie and prior is None:
+            if not before.zombie and (prior is None or refresh):
                 view = f"{pid}/task/{tid}"
                 mnt = proc.readlink(pid, f"task/{tid}/ns/mnt")
                 usr = proc.readlink(pid, f"task/{tid}/ns/user")
                 same_ns = self_mnt is not None and mnt.kind == OK and mnt.value == self_mnt
+                prior_view = rec.views.get(tid)
+                if refresh and not same_ns:
+                    _identity_gap(res, pid, f"refresh_namespace:{tid}")
                 if mnt.kind != OK or usr.kind != OK:
                     ns_kind = mnt.kind if mnt.kind != OK else usr.kind
                     if _still_present(proc, pid, tid) is False:
@@ -2231,6 +2306,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                     _unverified(res, pid, tid)
                 post_view = _thread_view(proc, pid, tid)
                 if (post_view is None or mnt.kind != OK or usr.kind != OK
+                        or (refresh and prior is not None and post_view != prior_view)
                         or post_view != rec.views.get(tid)):
                     _identity_gap(res, pid, f"view_changed:{tid}")
                 else:
@@ -2273,6 +2349,8 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             if after_leader.threads > bounds.max_threads:
                 _identity_gap(res, pid, TRUNCATED)
             compatible = False
+        if refresh and not compatible:
+            _identity_gap(res, pid, "refresh_inconsistent")
         if (compatible and previous_tids == tids
                 and set(rec.frontier) == set(tids)):
             rec.frontier_complete = True

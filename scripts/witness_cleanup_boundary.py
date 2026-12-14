@@ -805,6 +805,8 @@ def n1(w: Witness) -> None:
     other = f'{root_id} 0 {tmpdev} / / rw - tmpfs tmpfs rw\n'
     pts_mount = f'{pts_id} {root_id} {ptsdev} / /dev/pts rw - devpts devpts rw\n'
     mount = f'3 {root_id} {dev} /usr /usr ro - ext4 /dev/test ro\n'
+    cache = '/etc/ld.so.cache'
+    deleted = mount.replace('/usr /usr', f'{cache}//deleted {cache}')
     parent_alias = w.root / 'parent-alias'
     parent_alias.symlink_to(target.parent)
     parent_id, _ = directory(parent_alias)
@@ -834,6 +836,15 @@ def n1(w: Witness) -> None:
     for name, local, remote in (
         *((name, base + rows, other + mount) for name, (rows, _, _) in population.items()),
         ('disjoint', host, other + mount),
+        ('deleted-root', host, other + deleted),
+        ('deleted-point', host, other + mount.replace('/usr ro', '/usr//deleted ro')),
+        ('deleted-ancestor', host, other + deleted.replace(cache, str(target.parent), 1)),
+        ('deleted-child', host, other + deleted.replace(cache, str(child), 1)),
+        ('workspace-bind', host, other + mount.replace('/usr ', str(target) + ' ', 1)),
+        ('bad-root', host, other + mount.replace('/usr ', '/etc//usr ', 1)),
+        ('bad-prefix', host, other + deleted.replace(cache, '/etc/../usr', 1)),
+        ('double-suffix', host, other + deleted.replace('//deleted', '//deleted//deleted')),
+        ('extra-slash', host, other + deleted.replace('//deleted', '///deleted')),
         ('host-stack', host + '7 1 0:7 / /proc/misc rw - autofs systemd rw\n'
          '8 7 0:8 / /proc/misc rw - binfmt_misc binfmt_misc rw\n'
          '9 1 0:5 mnt:[123] /run/ns rw - nsfs nsfs rw\n', other + mount),
@@ -929,7 +940,7 @@ def n1(w: Witness) -> None:
                 ok = ok and result.state == 'clear_observation' and not context['stacked']
             else:
                 ok = ok and result.state == 'unknown' and 'host_context_unestablished:' + reason in result.reasons
-        elif name in ('disjoint', 'host-stack', 'root-consistent'):
+        elif name in ('disjoint', 'deleted-root', 'host-stack', 'root-consistent'):
             ok = result.state == 'clear_observation'
         elif name in ('inherited', 'mapping', 'reachable-hit'):
             expected = {'inherited': 'fd_inode', 'mapping': 'maps', 'reachable-hit': 'fd'}[name]
@@ -940,6 +951,114 @@ def n1(w: Witness) -> None:
             failures.append((name, result.state, result.reasons))
         else:
             w.check(ok, 'N1_' + name)
+    # Change the host group's membership between collection and admission.
+    # The real proc reader sees updated stat counts and private task files.
+    (proc / '99/mountinfo').write_text(host)
+    (thread / 'ns/mnt').unlink()
+    (thread / 'ns/mnt').symlink_to('mnt:[1]')
+    (thread / 'fd/5').unlink()
+    worker = thread.parent / '43'
+    parked = w.root / 'parked'
+    shutil.copytree(thread, parked, symlinks=True)
+    (parked / 'status').write_text((thread / 'status').read_text().replace('Pid:\t42', 'Pid:\t43'))
+
+    def membership(two: bool) -> None:
+        if two and not worker.exists():
+            parked.rename(worker)
+        elif not two and worker.exists():
+            worker.rename(parked)
+        for tid, path in ((42, proc / '42'), (42, thread), (43, worker if two else parked)):
+            (path / 'stat').write_text(f'{tid} (worker) S 0 ' + '0 ' * 15 + f'{1 + two} 0 123\n')
+
+    refusals = {
+        'unstable': 'thread_coverage_frontier_nonconvergent:42',
+        'denied': 'maps_denied:42:43',
+        'unconfirmed': 'thread_coverage_refresh_missing:43:42',
+        'reuse': 'thread_coverage_reuse_or_credentials:42:42',
+        'view': 'thread_coverage_view_changed:42:42',
+        'gone': 'thread_coverage_leader_gone:42',
+        'no-budget': 'thread_coverage_frontier_changed_final:42',
+    }
+    # A host bind exposes a subdirectory under a different prefix. Model
+    # that pathname with a link and independently check the file it reaches.
+    src = target / 'src'
+    src.mkdir()
+    (src / 'keep').touch()
+    bind = f'7 1 {dev} {target.parent} {parent_alias} rw - ext4 /dev/test rw\n'
+    aliases = ('alias-join', 'alias-leave', 'alias-stable')
+    for name in ('join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
+        leaving = name in ('leave', 'unconfirmed', 'first-fd', 'alias-leave')
+        membership(leaving)
+        if name in aliases:
+            (proc / '99/mountinfo').write_text(host + bind)
+            for member in (thread, worker if leaving else parked):
+                (member / 'root').unlink()
+                (member / 'root').symlink_to('/')
+            # The parked worker brings its private FD when it joins. For
+            # departure and stable membership the leader holds it throughout.
+            holder = parked if name == 'alias-join' else thread
+            (holder / 'fd/7').symlink_to(parent_alias / target.name / 'src')
+        if name == 'first-fd':
+            (worker / 'fd/7').symlink_to(child)
+        source = scanner.RealProc(str(proc))
+        read = source.read_text
+        leader_reads = 0
+
+        def churn(pid: str, rel: str, limit: int) -> scanner.Outcome:
+            nonlocal leader_reads
+            value = read(pid, rel, limit)
+            if pid == '42' and rel == 'stat':
+                leader_reads += 1
+                # Snapshot, initial identity and two pairs of leader brackets.
+                if leader_reads == 6 and name != 'alias-stable':
+                    membership(not leaving)
+                    if name == 'first-fd':
+                        (parked / 'fd/7').unlink()
+                    if name == 'new-fd':
+                        (worker / 'fd/7').symlink_to(child)
+                    if name == 'old-maps':
+                        (thread / 'maps').write_text(f'1000-2000 r--p 00000000 00:00 0 {child}\n')
+                    if name == 'reuse':
+                        (thread / 'stat').write_text((thread / 'stat').read_text().replace('123', '456'))
+                    if name == 'view':
+                        (thread / 'root').unlink()
+                        (thread / 'root').symlink_to(pts)
+                elif name == 'unstable' and leader_reads == 8:
+                    membership(False)
+                if name == 'gone' and leader_reads > 6:
+                    return scanner.Outcome(scanner.VANISHED)
+            if name == 'denied' and rel == 'task/43/maps':
+                return scanner.Outcome(scanner.DENIED)
+            if name == 'unconfirmed' and rel == 'task/43/stat' and leader_reads >= 6:
+                return scanner.Outcome(scanner.DENIED)
+            return value
+
+        source.read_text = churn
+        bounds = scanner.Bounds(max_enum_passes=5) if name == 'no-budget' else scanner.Bounds()
+        result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000, bounds=bounds)
+        if name in aliases:
+            fd = (worker if name == 'alias-join' else thread) / 'fd/7'
+            w.check(worker.exists() == (name == 'alias-join') and (fd / 'keep').samefile(src / 'keep'),
+                    'N1_fd_reaches_src_' + name)
+            fd.unlink()
+            ok = result.state == 'unknown' and 'host_mount_alias' in result.reasons
+        elif name in ('join', 'leave'):
+            ok = result.state == 'clear_observation' and result.coverage['exited'] == int(name == 'leave')
+        elif name in ('new-fd', 'old-maps', 'first-fd'):
+            ok = result.state == 'blocked' and any(hit['kind'] == name.split('-')[1] for hit in result.hits)
+        else:
+            ok = result.state == 'unknown' and refusals[name] in result.reasons
+        if not ok:
+            failures.append((name, result.state, result.reasons))
+        else:
+            w.check(ok, 'N1_' + name)
+        if name == 'new-fd':
+            (worker / 'fd/7').unlink()
+        if name == 'old-maps':
+            (thread / 'maps').write_text('')
+        if name == 'view':
+            (thread / 'root').unlink()
+            (thread / 'root').symlink_to(tmpfs)
     if failures:
         raise AssertionError('N1_failures:' + repr(failures))
 
