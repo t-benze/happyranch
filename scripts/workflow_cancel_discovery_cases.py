@@ -14,7 +14,7 @@ from runtime.workflows.sequential_history import _ReadBudget, _sql_budget
 
 @contextmanager
 def _unchanged_admission(f: Any) -> Iterator[None]:
-    """Observe business rollback before the separate lease DELETE commits."""
+    """Observe rollback of the public cancellation and its publication lease."""
     transaction = f.org.workflow_authority._admission_transaction
     @contextmanager
     def observed() -> Iterator[Any]:
