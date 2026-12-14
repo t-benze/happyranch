@@ -7,7 +7,9 @@
  * receipt check. Nothing here retries a save.
  */
 import { useQuery } from '@tanstack/react-query';
-import { workflowSequential } from '@/lib/api';
+import { ApiError, NativeRecoveryError, workflowSequential } from '@/lib/api';
+import { NotSentError, RemoteReadOnlyError, ThrottledError } from '@/lib/api/client';
+import { WorkflowDrafts, type RetireClaim, type RetireCoverage } from '@/lib/workflowDrafts';
 import type { AuthorDetail, AuthorSummary } from '@/lib/api/workflowSequential';
 
 export type { AuthorDetail, AuthorIssue, AuthorSummary } from '@/lib/api/workflowSequential';
@@ -49,3 +51,25 @@ export function useAuthorWorkflow(slug: string, id: string) {
 export const saveAuthorWorkflow = (slug: string, key: string, revision: string) => workflowSequential.saveAuthorWorkflow(slug, key, revision);
 /** Reads the ORIGINAL pending operation only; a miss or mismatch never unlocks. */
 export const recoverAuthorWorkflow = (slug: string, key: string) => workflowSequential.recoverAuthorWorkflow(slug, key);
+
+/** Only a typed pre-forward refusal or a definite daemon rejection of this PUT releases custody. */
+function retireRefusal(error: unknown): string | undefined {
+  if (error instanceof NotSentError) return 'target_changed';
+  if (error instanceof ThrottledError) return 'too_many_requests';
+  if (error instanceof RemoteReadOnlyError) return 'remote_read_only';
+  // Stale targets and raw target_changed replies do not establish non-delivery.
+  if (error instanceof NativeRecoveryError && error.recovery.code !== 'target_changed') return error.recovery.code;
+  if (!(error instanceof ApiError) || !error.code) return;
+  const { status, code } = error;
+  if ((status === 409 && ['base_version_stale', 'retired', 'preset_read_only', 'org_secret_content_refused'].includes(code))
+    || (status === 404 && code === 'workflow_not_found') || (status === 422 && code === 'invalid_request')
+    || (status === 413 && code === 'request_too_large') || (status === 503 && code === 'store_unavailable')) return code;
+}
+
+/** Delete / Remove from organization: one send; the journal holds the claim first (see `WorkflowDrafts.retire`). */
+export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'> & { name?: string },
+  covered: RetireCoverage) =>
+  new WorkflowDrafts(slug).retire(target, covered, body => workflowSequential.retireAuthorWorkflow(slug, body), retireRefusal);
+/** Check status of a Delete: reads ONLY that claim's original operation; never resends. */
+export const recoverRetireAuthorWorkflow = (slug: string, claim: RetireClaim) =>
+  new WorkflowDrafts(slug).recoverRetire(claim, key => workflowSequential.getAuthorOperation(slug, key));

@@ -10,9 +10,10 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
 import { ApiError } from '@/lib/api';
-import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail } from '@/hooks/workflowAuthoring';
-import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type EditorBinding, type WorkflowDocument } from '@/lib/workflowDrafts';
+import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, recoverRetireAuthorWorkflow, retireAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail, type AuthorSummary } from '@/hooks/workflowAuthoring';
+import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type EditorBinding, type RetireClaim, type RetireCoverage, type WorkflowDocument } from '@/lib/workflowDrafts';
 import { fromDocument, mapServerIssues, toDocument, type EditorState, type Issue, type ServerIssue } from './model';
 
 export { useAuthorWorkflow, useAuthorWorkflows };
@@ -75,6 +76,8 @@ export async function createDraft(slug: string, state: EditorState): Promise<str
 export async function openCreate(slug: string, key: string): Promise<DraftLoad | { saved: string } | null> {
   const drafts = new WorkflowDrafts(slug);
   const journal = await drafts.read();
+  // An unresolved Delete of the aliased workflow: nothing opens (or is edited) until it is checked.
+  WorkflowDrafts.refuseRetirePending(journal, key);
   const identity = journal.aliases[key];
   const entry = journal.entries[identity ?? key];
   if (identity && !entry?.draft?.document) return { saved: identity };
@@ -89,28 +92,61 @@ export async function openCreate(slug: string, key: string): Promise<DraftLoad |
 /** An unresolved first save of a new workflow, reachable only through its original draft key. */
 export interface PendingCreate { key: string; name: string }
 
+/** Unresolved claims and confirmed retirements in this browser's journal. */
+export interface PendingSaves {
+  /** False until the journal was read once (or found unreadable). */
+  ready: boolean;
+  identities: ReadonlySet<string>; creates: readonly PendingCreate[]; retires: ReadonlySet<string>;
+  /** The unresolved Delete claims themselves: recovery needs no live row (a committed Delete hides it). */
+  retireClaims: readonly RetireClaim[];
+  /** Definition IDs whose Delete this browser confirmed with a verified receipt (persisted). */
+  retiredDefinitions: ReadonlySet<string>;
+}
+const noPending = (ready: boolean): PendingSaves => ({ ready, identities: new Set(), creates: [], retires: new Set(), retireClaims: [], retiredDefinitions: new Set() });
+/** Same-tab journal changes the storage event never reports (it fires only in other tabs). */
+const retireSettled = new EventTarget();
+
+/** Only a verified release by this document's PUT can end another flow's binding. */
+class RetireRefused extends Event {
+  constructor(readonly slug: string, readonly released: RetireClaim, readonly code: string) {
+    super('settled');
+  }
+
+  matches(slug: string, claim: RetireClaim) {
+    return this.slug === slug && this.released.command.identity === claim.command.identity
+      && this.released.owner === claim.owner && this.released.key === claim.key && this.released.digest === claim.digest;
+  }
+}
+
 /**
  * Unresolved saves held in this browser's journal (shown on the list as recovery paths).
  * `identities` are existing workflows; `creates` are first saves whose identity is not
  * known yet, so they are listed by their original draft key and never matched to a row.
  */
-export function usePendingSaves(slug: string): { identities: ReadonlySet<string>; creates: readonly PendingCreate[] } {
+export function usePendingSaves(slug: string): PendingSaves {
   const drafts = useMemo(() => new WorkflowDrafts(slug), [slug]);
-  const [pending, setPending] = useState<{ identities: ReadonlySet<string>; creates: readonly PendingCreate[] }>(() => ({ identities: new Set(), creates: [] }));
+  const [pending, setPending] = useState<PendingSaves>(() => noPending(false));
   useEffect(() => {
     let live = true;
     const read = () => drafts.read().then(j => {
       if (!live) return;
       const saves = Object.entries(j.entries).filter(([, e]) => e.pending?.action === 'save');
+      const retires = Object.entries(j.entries).flatMap(([, e]) => e.pending?.action === 'retire' ? [e.pending] : []);
       setPending({
+        ready: true,
         identities: new Set(saves.filter(([, e]) => e.pending?.action === 'save' && e.pending.target !== null).map(([k]) => k)),
         creates: saves.filter(([, e]) => e.pending?.action === 'save' && e.pending.target === null)
           .map(([key, e]) => ({ key, name: e.draft?.document?.name.trim() ?? '' })),
+        retires: new Set(retires.map(c => c.command.identity)),
+        retireClaims: retires,
+        retiredDefinitions: new Set(j.confirmedRetirements ?? []),
       });
-    }, () => { if (live) setPending({ identities: new Set(), creates: [] }); });
+    }, () => { if (live) setPending(noPending(true)); });
     void read();
     const off = drafts.subscribe(() => { void read(); });
-    return () => { live = false; off(); };
+    const local = () => { void read(); };
+    retireSettled.addEventListener('settled', local);
+    return () => { live = false; off(); retireSettled.removeEventListener('settled', local); };
   }, [drafts]);
   return pending;
 }
@@ -193,8 +229,8 @@ export async function holdAliases(slug: string, hold: EditorHold, identity: stri
   return true;
 }
 
-/** Where a confirmed save lands, and what the landing page says about it. */
-export interface SavedFlash { saved?: string; savedNewer?: true; savedUnlisted?: true }
+/** Where a confirmed save (or Delete) lands, and what the landing page says about it. */
+export interface SavedFlash { saved?: string; savedNewer?: true; savedUnlisted?: true; retired?: string; retiredPreset?: true }
 
 /**
  * Resolves a confirmed receipt by identity. The receipt's definition ID names exactly
@@ -466,3 +502,235 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
 
   return { state, key, phase, notice, serverIssues, setServerIssues, storageError, dirty, change, save, check, discard, setNotice, localOnly, localOnlyNow, generation, drained };
 }
+
+// ---- Delete / Remove from organization (org-workflow-retire@1) -------------
+
+/**
+ * Definition IDs this page confirmed retired: their detail and edit URLs land on the list, and a list
+ * read that was already in flight can't bring the row back. A fresh document uses the journal's
+ * persisted `confirmedRetirements` instead (see `usePendingSaves`).
+ */
+const retiredHere = new Set<string>();
+export const wasRetired = (slug: string, definitionId: string): boolean => retiredHere.has(slug + ' ' + definitionId);
+/** Rows this page confirmed deleted are never rendered again, whatever a late list read returns. */
+export const withoutRetired = (slug: string, rows: readonly AuthorSummary[]): AuthorSummary[] => rows.filter(r => !wasRetired(slug, r.definition_id));
+
+export type RetirePhase =
+  | { kind: 'closed' }
+  /** Taking the editor lock and reading this browser's journal before anything can be sent. */
+  | { kind: 'opening' }
+  | { kind: 'confirm'; unsaved: boolean }
+  | { kind: 'sending' }
+  /** Another tab of this browser has this workflow's editor open (rule 6): nothing can be sent here. */
+  | { kind: 'busy' }
+  /** The original request may or may not have applied; only Check status (that request) is offered. */
+  | { kind: 'uncertain'; lookup?: 'checking' | 'absent' | 'error'; detail?: string }
+  | { kind: 'refused'; code: string }
+  | { kind: 'notSent'; code: string };
+
+/**
+ * One Delete/Remove flow for one listed workflow. Opening takes the workflow's exclusive editor
+ * lock (rule 6: never from a tab where another tab edits it) and holds it until the dialog closes.
+ * Confirm sends once; the journal stores the claim first. An uncertain outcome binds THIS flow to
+ * that original claim (or the journal's, after a reload) and Check status reads only it.
+ */
+export type RetireTarget = Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id' | 'origin'>;
+
+/** The workflow an unresolved Delete claim names, for recovery without a live list row or detail. */
+export const retireTargetOf = (c: RetireClaim): RetireTarget => ({ identity: c.command.identity, version: c.command.base_version,
+  definition_digest: c.command.definition_digest, definition_id: c.definition, origin: c.command.identity.startsWith('release/') ? 'release' : 'org' });
+
+/**
+ * `adopted`: an unresolved claim read from the journal with no live row (the server already hides a
+ * committed Delete). The flow is bound to it from the start, so it only ever offers Check status.
+ */
+export function useRetire(slug: string, w: RetireTarget, name: string, adopted?: RetireClaim) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const [phase, setPhase] = useState<RetirePhase>({ kind: 'closed' });
+  const hold = useRef<EditorHold | null>(null);
+  // What the open confirmation covers (draft revision or none, and the locked create aliases).
+  // Confirm sends only if the journal still matches it exactly when the claim is written.
+  const coverage = useRef<RetireCoverage | null>(null);
+  // The ORIGINAL claim this flow sent or adopted. Once bound it stays bound until a verified receipt
+  // or a definite refusal, even if the journal no longer holds it (another tab settled it).
+  const claim = useRef<RetireClaim | null>(adopted ?? null);
+  const live = useRef(true);
+  const busy = useRef(false);
+  const opener = useRef<HTMLElement | null>(null);
+  // Mirrors `claim` for rendering: an unresolved claim this flow sent or adopted.
+  const [bound, setBound] = useState(!!adopted);
+  const bind = useCallback((next: RetireClaim | null) => { claim.current = next; if (live.current) setBound(next !== null); }, []);
+  useEffect(() => { live.current = true; return () => { live.current = false; hold.current?.end(); }; }, []);
+  const release = useCallback(() => { hold.current?.end(); hold.current = null; coverage.current = null; }, []);
+
+  // The journal reread can still be pending when the old banner is clicked.
+  const refusal = useRef<RetireRefused | null>(null);
+  useEffect(() => {
+    const settled = (event: Event) => {
+      if (!(event instanceof RetireRefused) || event.slug !== slug || event.released.command.identity !== w.identity) return;
+      refusal.current = event;
+      if (!claim.current || !event.matches(slug, claim.current)) return;
+      bind(null);
+      busy.current = false;
+      setPhase(current => current.kind === 'uncertain' ? { kind: 'refused', code: event.code } : current);
+    };
+    retireSettled.addEventListener('settled', settled);
+    return () => retireSettled.removeEventListener('settled', settled);
+  }, [slug, w.identity, bind]);
+
+  const done = useCallback(() => {
+    retiredHere.add(slug + ' ' + w.definition_id);
+    qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
+    // Drop the verified identity from cached rows now; the render also filters `retiredHere`, so a
+    // list read that started before the Delete committed can't bring the row back.
+    qc.setQueryData<AuthorSummary[]>(authorListQuery(slug).queryKey, rows => rows?.filter(r => r.identity !== w.identity));
+    void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
+    retireSettled.dispatchEvent(new Event('settled'));
+    release();
+    bind(null);
+    if (!live.current) return;
+    setPhase({ kind: 'closed' });
+    navigate(`/orgs/${slug}/workflows`, { state: w.origin === 'release' ? { retired: name, retiredPreset: true } : { retired: name } satisfies SavedFlash });
+  }, [qc, slug, w.definition_id, w.identity, w.origin, name, navigate, bind, release]);
+
+  const open = useCallback(async () => {
+    if (busy.current) return;
+    busy.current = true;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // Bound to an original claim: only Check status (that request) is offered. Never the confirmation,
+    // never a second send. Checking sends nothing, so no editor lock is taken for it.
+    if (claim.current) { busy.current = false; setPhase({ kind: 'uncertain' }); return; }
+    setPhase({ kind: 'opening' });
+    try {
+      if (!navigator.locks) { setPhase({ kind: 'notSent', code: 'workflow_storage_unavailable' }); return; }
+      const h = new EditorHold(slug);
+      hold.current?.end();
+      hold.current = h;
+      const ok = await h.add(w.identity).then(got => got && holdAliases(slug, h, w.identity));
+      if (!live.current) { h.end(); return; }
+      if (!ok) { release(); setPhase({ kind: 'busy' }); return; }
+      const drafts = new WorkflowDrafts(slug);
+      // Re-read the journal after the lock wait: another tab may have sent, or settled, a Delete of
+      // this workflow meanwhile. Never a confirmation then: Check status for a pending original, or
+      // the list for a verified one (the same landing as this flow's own receipt).
+      const journal = await drafts.read();
+      if (!live.current) { h.end(); return; }
+      const pending = journal.entries[w.identity]?.pending;
+      if (pending?.action === 'retire') { bind(pending); setPhase({ kind: 'uncertain' }); return; }
+      if (journal.confirmedRetirements?.includes(w.definition_id)) { done(); return; }
+      // Before offering the confirmation: the first-save veto (an unresolved first save might become
+      // this workflow) and the editor lock of every create alias it covers, so no other editor can
+      // change what it would discard. Confirm revalidates both when it writes the claim.
+      const covered = await drafts.retireCoverage(w.identity);
+      for (const alias of covered.aliases) {
+        if (!(await h.add(alias))) { release(); if (live.current) setPhase({ kind: 'busy' }); return; }
+      }
+      if (!live.current) { h.end(); return; }
+      // A stale tab can outlive the journal's 32 recent redirects. Require a fresh active head
+      // under the editor lock, outside the journal lock. Never join a cached or in-flight read.
+      const current = await authorDetailQuery(slug, w.definition_id).queryFn({}).catch(() => null);
+      if (!live.current) { h.end(); return; }
+      if (!current || current.identity !== w.identity || current.definition_id !== w.definition_id
+        || current.version !== w.version || current.definition_digest !== w.definition_digest
+        || !Array.isArray(current.actions) || !current.actions.includes('retire')) {
+        release();
+        setPhase({ kind: 'notSent', code: 'workflow_retire_unavailable' });
+        return;
+      }
+      coverage.current = covered;
+      setPhase({ kind: 'confirm', unsaved: covered.unsaved });
+    } catch (error) {
+      release();
+      if (live.current) setPhase({ kind: 'notSent', code: errorCode(error) });
+    } finally { busy.current = false; }
+  }, [slug, w.identity, w.definition_id, w.version, w.definition_digest, bind, release, done]);
+
+  /**
+   * Check status from an unconfirmed banner or recovery row: a check-only path, never the confirmation.
+   * It binds the claim the page displayed synchronously, before anything awaits, so a peer tab that
+   * settles it meanwhile can't turn this into a fresh Delete. An existing binding is kept. No editor
+   * lock is taken (checking sends nothing) and no key is minted; if the journal claim later vanishes
+   * or changes, Check status still reads only this bound original operation.
+   */
+  const inspect = useCallback((displayed?: RetireClaim) => {
+    if (busy.current) return;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!claim.current && displayed) {
+      if (refusal.current?.matches(slug, displayed)) { setPhase({ kind: 'refused', code: refusal.current.code }); return; }
+      bind(displayed);
+    }
+    setPhase(claim.current ? { kind: 'uncertain' } : { kind: 'uncertain', lookup: 'error', detail: 'workflow_original_required' });
+  }, [bind, slug]);
+
+  const confirm = useCallback(async () => {
+    // Never a second send while this flow is bound to an unresolved original.
+    const covered = coverage.current;
+    if (busy.current || !hold.current || !covered || claim.current) return;
+    busy.current = true;
+    setPhase({ kind: 'sending' });
+    try {
+      const result = await retireAuthorWorkflow(slug, { ...w, name }, covered);
+      if (result.receipt) { done(); return; }
+      if (result.refusal) {
+        // The verified release must refresh same-tab readers even if Back unmounted this dialog.
+        retireSettled.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
+        if (live.current) setPhase({ kind: 'refused', code: result.refusal });
+        return;
+      }
+      bind(result.claim);
+      if (live.current) setPhase({ kind: 'uncertain' });
+    } catch (error) {
+      // Thrown only before the request could leave: the journal refused or couldn't store the claim.
+      // Browser storage itself failed (quota, denied access): reported as unavailable storage.
+      // `workflow_retire_changed`: what the confirmation covered changed; only a fresh one may send.
+      if (refusedBeforeSend(error)) release();
+      // The one-key rule (`WorkflowDrafts.retire`): this definition already has a Delete. A verified one
+      // lands on the list; a pending one offers only Check status for that original operation.
+      if (refusedBeforeSend(error) && errorCode(error) === 'workflow_retire_confirmed') { done(); return; }
+      const original = refusedBeforeSend(error) && errorCode(error) === 'workflow_retire_pending'
+        ? await new WorkflowDrafts(slug).pendingRetire(w.identity).catch(() => undefined) : undefined;
+      if (original) { bind(original); if (live.current) setPhase({ kind: 'uncertain' }); return; }
+      if (live.current) setPhase(refusedBeforeSend(error) ? { kind: 'notSent', code: error instanceof DOMException ? 'workflow_storage_unavailable' : errorCode(error) } : { kind: 'uncertain' });
+    } finally { busy.current = false; }
+  }, [slug, w, name, done, bind, release]);
+
+  const check = useCallback(async () => {
+    if (busy.current) return;
+    const original = claim.current ?? await new WorkflowDrafts(slug).pendingRetire(w.identity).catch(() => undefined) ?? null;
+    if (!original) { setPhase({ kind: 'uncertain', lookup: 'error', detail: 'workflow_original_required' }); return; }
+    bind(original);
+    busy.current = true;
+    setPhase({ kind: 'uncertain', lookup: 'checking' });
+    try {
+      await recoverRetireAuthorWorkflow(slug, original);
+    } catch (error) {
+      // A miss or a mismatched receipt never proves anything: Check status stays the only action.
+      if (live.current && claim.current === original) {
+        setPhase({ kind: 'uncertain', lookup: error instanceof ApiError && error.status === 404 ? 'absent' : 'error', detail: errorCode(error) });
+      }
+      return;
+    } finally {
+      // A refusal can end this check while its GET is still in flight. Leave any newer flow alone.
+      if (claim.current === original) busy.current = false;
+    }
+    if (claim.current === original) done();
+  }, [slug, w.identity, done, bind]);
+
+  /** Closing is refused while a request or check is in flight. */
+  const close = useCallback(() => {
+    if (busy.current) return;
+    release();
+    setPhase({ kind: 'closed' });
+    if ((phase.kind === 'notSent' && phase.code === 'workflow_retire_unavailable')
+      || (phase.kind === 'refused' && phase.code === 'retired')) {
+      void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
+    }
+  }, [release, phase, qc, slug]);
+
+  // An unresolved claim this flow sent or adopted: the page shows it after the dialog closes
+  // (storage events only arrive from other tabs).
+  const unresolved = bound;
+  return { phase, open, inspect, confirm, check, close, opener, unresolved };
+}
+export type RetireFlow = ReturnType<typeof useRetire>;

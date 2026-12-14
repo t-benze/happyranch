@@ -24,6 +24,9 @@ export interface RunCancellation { by: string | null; origin: 'control' | 'found
 export interface TaskRunView {
   steps: RunStep[]; definition: SetupDefView | null; position: number | null;
   sourceId: string | null; sourceAgent: string | null; heldCause: string | null; failureCause: string | null;
+  /** Held at a return limit where cancel is the only action: the explicit cause, or a custom run's generic
+   * limit hold whose refused return the server names (non-null `cancel_only_destination`). */
+  returnLimitHold: boolean;
   historical: boolean; legacyHold: SequentialRunDetail['holds'][number] | null;
   /** Recorded visits only (no unreached placeholders), in time order. */
   visits: RunStep[]; returnCounters: ReturnCounter[] | null; cancellation: RunCancellation | null; scope: string | null;
@@ -92,12 +95,14 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
   const edge = definition?.nodes.find(n => n.id === lastVisit?.node_id)?.outcomes.find(o => o.outcome === lastVisit?.outcome)?.edge;
   const failureCause = lastVisit?.findings[0] ?? (edge?.action === 'fail' ? edge.code : null);
   const legacyHold = !generic && detail.run.state === 'held' ? detail.holds.find(h => h.visit_id === heldId) ?? null : null;
+  const heldCause = generic ? detail.run.hold?.cause ?? null : legacyHold?.cause ?? null;
   const cancelOnlyTarget = generic ? detail.cancel_only_destination : undefined;
   const workflowName = pinned.length && generic && detail.workflow_name ? detail.workflow_name : null;
   return { failureCause, steps, visits, returnCounters, cancellation, scope, workflowName, nodeTitles, cancelOnlyTarget, definition, historical: !generic, legacyHold, position: index >= 0 ? index + 1 : null,
     sourceId: generic ? detail.run.initiator_task_id : detail.run.tasks.find(t => t.relationship === 'source')?.task_id ?? null,
     sourceAgent: generic ? detail.run.initiator_agent_id : null,
-    heldCause: generic ? detail.run.hold?.cause ?? null : legacyHold?.cause ?? null };
+    heldCause,
+    returnLimitHold: heldCause === 'revision_limit_exhausted' || (heldCause === 'limit_exhausted' && cancelOnlyTarget != null) };
 }
 
 /** Whitelist the classified snapshot, hide carrier nodes and optionally promote

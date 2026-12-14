@@ -370,11 +370,8 @@ function RunCause({ kind, view, run }: { kind: 'held' | 'failed' | 'cancelled'; 
   const ownerNode = owner ? <IdentityName canonicalId={owner} /> : '—';
   const stopped = heldVisit(view);
   const causeKey = view.heldCause && Object.prototype.hasOwnProperty.call(HOLD_CAUSE, view.heldCause) ? HOLD_CAUSE[view.heldCause as GenericHoldCause] : null;
-  // Cancel-only copy only for a hold at the return limit; every other hold keeps its P1 cause and recovery wording.
-  // `limit_exhausted` also covers the visit, event and recovery caps; it is a return-limit hold only when the run
-  // view serves the refused return's target (`cancel_only_destination`, custom runs). Release presets record a
-  // return-limit hold as `revision_limit_exhausted`.
-  const limit = kind === 'held' && (view.heldCause === 'revision_limit_exhausted' || view.heldCause === 'limit_exhausted' && !!view.cancelOnlyTarget);
+  // Paused/cancel-only copy, never retry/rebrief/reassign (the server refuses them there).
+  const limit = kind === 'held' && view.returnLimitHold;
   const tone = kind === 'held' ? 'bg-attention-soft' : kind === 'failed' ? 'bg-tier-red-tint' : 'bg-surface-sunken';
   const icon = kind === 'held' ? <CirclePause size={16} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
     : kind === 'failed' ? <CircleX size={16} className="text-status-escalated mt-0.5 shrink-0" aria-hidden="true" /> : <Ban size={16} className="text-text-secondary mt-0.5 shrink-0" aria-hidden="true" />;
