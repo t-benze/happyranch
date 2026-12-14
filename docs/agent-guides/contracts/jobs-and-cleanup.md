@@ -517,10 +517,12 @@ Unknown evidence retains.
 **Founder THR-407 seq68 item 2** allows the nightly sweeper to reclaim a
 task-tmp directory while its structural root remains open. The terminal
 owner must have a timezone-aware completion time at least six hours old and
-no unfinished job. Any unfinished job naming the directory in its script or
-working directory, or any live task brief containing its absolute path or
-`task-tmp/<TASK-ID>`, vetoes removal across the org. Unrelated sibling jobs
-do not block. Inventory and fresh admission use the same
+no unfinished job. An unfinished job anywhere in the org vetoes removal if
+its script contains the absolute path or `.happyranch/task-tmp/<TASK-ID>`
+with or without a leading `./`. The sweeper also checks the workspace-relative
+path in `cwd_hint` and the absolute path in `cwd_resolved`. Any live task brief
+containing the absolute path or `task-tmp/<TASK-ID>` vetoes removal across
+the org. Unrelated sibling jobs do not block. Inventory and fresh admission use the same
 [Phase1 rules](../../specs/2026-10-15-nightly-disk-sweeper.md#phase1-task-temporary-roots).
 Terminal roots retain the whole-root job check without this six-hour delay.
 Direct socket leaves and worktrees still require ended roots.

@@ -786,8 +786,11 @@ qualify while its structural root is pending, in progress or escalated.
   A missing, invalid or naive timestamp retains with `unknown_task_end_time`.
   A younger task retains with `task_ended_under_6_hours`.
 * An unfinished owner job retains with `active_job:<status>`. Any unfinished
-  job in the org naming the path in `script_text`, `cwd_hint` (including the
-  workspace-relative form) or `cwd_resolved` retains with `job_names_scratch:<job>`.
+  job in the org retains with `job_names_scratch:<job>` if its `script_text`
+  contains the absolute path or the workspace-relative path
+  `.happyranch/task-tmp/<TASK-ID>` (with or without a leading `./`).
+  The same veto applies when `cwd_hint` contains the workspace-relative path
+  or `cwd_resolved` contains the absolute path.
   An unrelated job under the same root does not block removal.
 * Any nonterminal task in the org whose brief contains the literal absolute
   path or `task-tmp/<TASK-ID>` retains with `named_by_live_task:<task>`.

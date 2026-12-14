@@ -1579,11 +1579,14 @@ class Evidence:
                 raise Retain('active_job:' + row['status'])
         if open_scratch:
             # Same read transaction and deadline as the lineage checks. Only
-            # project IDs, never scripts or briefs. cwd_hint is workspace-relative.
+            # project IDs, never scripts or briefs. Without a cwd_hint, scripts
+            # start in the workspace. The relative substring also matches ./.
+            relative_path = str(path.relative_to(workspace))
             job = conn.execute(
                 "SELECT id FROM jobs WHERE status IN ('pending','queued','running') "
-                "AND (instr(script_text, ?) OR instr(cwd_hint, ?) OR instr(cwd_resolved, ?)) LIMIT 1",
-                (str(path), str(path.relative_to(workspace)), str(path)),
+                "AND (instr(script_text, ?) OR instr(script_text, ?) "
+                "OR instr(cwd_hint, ?) OR instr(cwd_resolved, ?)) LIMIT 1",
+                (str(path), relative_path, relative_path, str(path)),
             ).fetchone()
             if job:
                 raise Retain('job_names_scratch:' + job['id'])

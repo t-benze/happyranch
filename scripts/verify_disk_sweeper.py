@@ -8572,6 +8572,7 @@ def c85() -> dict:
         ('missing', 'unknown_task_end_time'), ('naive', 'unknown_task_end_time'),
         ('invalid', 'unknown_task_end_time'), ('owner_job', 'active_job:running'),
         ('sibling_job', None), ('script_text', 'job_names_scratch:JOB-1'),
+        ('relative_sibling_script', 'job_names_scratch:JOB-1'),
         ('cwd_hint', 'job_names_scratch:JOB-1'), ('cwd_resolved', 'job_names_scratch:JOB-1'),
         ('brief', 'named_by_live_task:TASK-4'), ('short_brief', 'named_by_live_task:TASK-4'),
         ('late_brief', 'named_by_live_task:TASK-4'),
@@ -8602,6 +8603,13 @@ def c85() -> dict:
                     if variant == 'script_text':
                         value = f'cat {value}/nested/payload'
                     f.db.execute(f'UPDATE jobs SET {variant}=?', (value,))
+            if variant == 'relative_sibling_script':
+                # Without a cwd_hint the sibling runs in the shared workspace.
+                f.db.execute(
+                    "INSERT INTO jobs(id,task_id,status,script_text,cwd_resolved) "
+                    "VALUES('JOB-1','TASK-3','running',?,?)",
+                    ('cat .happyranch/task-tmp/TASK-2/nested/payload', str(f.workspace)),
+                )
             if variant in ('brief', 'short_brief'):
                 name = str(target) if variant == 'brief' else 'task-tmp/TASK-2'
                 f.db.execute("UPDATE tasks SET brief=? WHERE id='TASK-4'", (f'read {name}/nested',))
