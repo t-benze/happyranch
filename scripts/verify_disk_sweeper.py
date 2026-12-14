@@ -8562,12 +8562,96 @@ def c84() -> list[dict]:
     return observations
 
 
+def c85() -> dict:
+    """THR-407: real scratch effects and exact vetoes under an open root."""
+    from datetime import datetime, timedelta, timezone
+
+    results, failures = {}, {}
+    for variant, expected in (
+        ('old', None), ('six_hours', None), ('young', 'task_ended_under_6_hours'),
+        ('missing', 'unknown_task_end_time'), ('naive', 'unknown_task_end_time'),
+        ('invalid', 'unknown_task_end_time'), ('owner_job', 'active_job:running'),
+        ('sibling_job', None), ('script_text', 'job_names_scratch:JOB-1'),
+        ('cwd_hint', 'job_names_scratch:JOB-1'), ('cwd_resolved', 'job_names_scratch:JOB-1'),
+        ('brief', 'named_by_live_task:TASK-4'), ('short_brief', 'named_by_live_task:TASK-4'),
+        ('late_brief', 'named_by_live_task:TASK-4'),
+    ):
+        with fixture() as f:
+            f.db.executescript("""
+                ALTER TABLE tasks ADD COLUMN completed_at TEXT;
+                ALTER TABLE tasks ADD COLUMN brief TEXT DEFAULT '';
+                ALTER TABLE jobs ADD COLUMN id TEXT;
+                ALTER TABLE jobs ADD COLUMN script_text TEXT DEFAULT '';
+                ALTER TABLE jobs ADD COLUMN cwd_hint TEXT;
+                ALTER TABLE jobs ADD COLUMN cwd_resolved TEXT;
+            """)
+            f.task('TASK-1', 'in_progress')
+            target = f.scratch('TASK-2', parent='TASK-1')
+            f.task('TASK-3', parent='TASK-1')
+            f.task('TASK-4', 'pending')
+            age = {'young': 21599, 'six_hours': 21600}.get(variant, 25200)
+            ended = datetime.fromtimestamp(NOW - age, timezone(timedelta(hours=8)))
+            stamp = {'missing': None, 'naive': ended.replace(tzinfo=None).isoformat(),
+                     'invalid': 'bad'}.get(variant, ended.isoformat())
+            f.db.execute("UPDATE tasks SET completed_at=? WHERE id='TASK-2'", (stamp,))
+            if variant in ('owner_job', 'sibling_job', 'script_text', 'cwd_hint', 'cwd_resolved'):
+                owner = {'owner_job': 'TASK-2', 'sibling_job': 'TASK-3'}.get(variant, 'TASK-4')
+                f.db.execute("INSERT INTO jobs(id,task_id,status) VALUES('JOB-1',?,'running')", (owner,))
+                if variant in ('script_text', 'cwd_hint', 'cwd_resolved'):
+                    value = str(target.relative_to(f.workspace) if variant == 'cwd_hint' else target)
+                    if variant == 'script_text':
+                        value = f'cat {value}/nested/payload'
+                    f.db.execute(f'UPDATE jobs SET {variant}=?', (value,))
+            if variant in ('brief', 'short_brief'):
+                name = str(target) if variant == 'brief' else 'task-tmp/TASK-2'
+                f.db.execute("UPDATE tasks SET brief=? WHERE id='TASK-4'", (f'read {name}/nested',))
+            f.db.commit()
+            if variant in ('young', 'sibling_job'):
+                # Same candidate under an ended root: no six-hour floor, lineage jobs still veto.
+                f.db.execute("UPDATE tasks SET status='completed' WHERE id='TASK-1'")
+                f.db.commit()
+                control = f.sweep('dry_run')
+                if variant == 'young':
+                    assert row(control, target)['state'] == 'eligible', row(control, target)
+                else:
+                    retained(control, target, 'active_job:running')
+                f.db.execute("UPDATE tasks SET status='in_progress' WHERE id='TASK-1'")
+                f.db.commit()
+
+            report = {}
+            injected = False
+
+            def checkpoint() -> None:
+                nonlocal injected
+                if variant == 'late_brief' and not injected and any(
+                    c['state'] == 'mutation_in_flight' for c in report.get('candidates', [])
+                ):
+                    f.db.execute("UPDATE tasks SET brief=? WHERE id='TASK-4'", (str(target),))
+                    f.db.commit()
+                    injected = True
+
+            ds.sweep_org(f.org, time.monotonic() + 12, mode='on', now=NOW,
+                         result=report, checkpoint=checkpoint)
+            item = row(report, target)
+            observed = item.get('reason', item['state'])
+            results[variant] = observed
+            if observed != (expected or 'removed') or injected != (variant == 'late_brief'):
+                failures[variant] = (expected or 'removed', observed, injected)
+            elif expected:
+                retained(report, target, expected)
+                assert (target / 'nested/payload').read_bytes() == b'payload' * 2048
+            else:
+                assert item['state'] == 'removed' and not target.exists(), item
+    assert not failures, failures
+    return results
+
+
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     selection=parser.add_mutually_exclusive_group()
     selection.add_argument('--corrections-only', action='store_true', help='THR307seq117/134: C1-C7, S1-S5 (8-12) and per-org settlement (13); no historical/isolation cases')
     selection.add_argument('--correction-cases', type=int, nargs='+', choices=range(1, 14), help='select finite cases within the corrections lane')
-    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,85))
+    selection.add_argument('--cases',type=int,nargs='+',choices=range(1,86))
     selection.add_argument('--candidate-benchmark', action='store_true')
     parser.add_argument('--candidate-baseline', help='run selected cases against exact production commit')
     parser.add_argument('--benchmark-baseline', default='53391d91b0812a2ef6bd2e7126ea87c9d6991e7d')
@@ -8629,7 +8713,8 @@ if __name__=='__main__':
             purposes += ('Verified staged/working/untracked archives and non-force removal', 'Archive readback/cap failures preserve source', 'Dirty age/admin/preview/nested/root/job gates', 'Fresh saved bytes and job checks before restore')
             purposes += ('Global old-phase ordering and persisted new-phase attribution', 'Post-save unsaved write survives without clean/remove')
             purposes += ('Read-only output parents retain untouched contents and complete coverage',)
-            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74,c75,c76,c77,c78,c79,c80,c81,c82,c83,c84),purposes),1):
+            purposes += ('Open-root scratch age, job and brief vetoes with terminal-root controls',)
+            for number,(fn,purpose) in enumerate(zip((c1,c2,c3,c4,c5,c6,c7,c8,c9,c10,c11,c12,c13,c14,c15,c16,c17,c18,c19,c20,c21,c22,c23,c24,c25,c26,c27,c28,c29,c30,c31,c32,c33,c34,c35,c36,c37,c38,c39,c40,c41,c42,c43,c44,c45,c46,c47,c48,c49,c50,c51,c52,c53,c54,c55,c56,c57,c58,c59,c60,c61,c62,c63,c64,c65,c66,c67,c68,c69,c70,c71,c72,c73,c74,c75,c76,c77,c78,c79,c80,c81,c82,c83,c84,c85),purposes),1):
                 if args.cases is None or number in args.cases:
                     if number in (3, 4):
                         RESULTS.append(dict(case=number, purpose=purpose, result='SUPERSEDED', reason='THR307 seq117 removed OS-process eligibility; historical source not executed'))

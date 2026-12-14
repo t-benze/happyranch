@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
 from types import CodeType
@@ -205,6 +205,7 @@ _CLASSIFICATION = {
 }
 _PRESERVATION_REASONS = {
     'task_or_root_not_terminal', 'active_job', 'dirty_or_untracked', 'unique_head_commit',
+    'task_ended_under_6_hours', 'job_names_scratch', 'named_by_live_task',
     'changed_within_hour', 'unknown_external_hardlinks', 'filesystem_boundary',
     'possible_nested_worktree', 'linked_descendant', 'git_unregistered_locked_or_prunable',
     'output_task_or_root_under_14_days', 'output_symlink', 'output_keep_class',
@@ -1423,9 +1424,10 @@ def read_json(path: Path, deadline: float, limit: int = 65536):
 
 class Evidence:
     """Read-only native task/job/audit records. Never opens Database/schema."""
-    def __init__(self, org: Path, deadline: float, *, writer_id: str | None = None, writing: bool = False):
+    def __init__(self, org: Path, deadline: float, *, writer_id: str | None = None, writing: bool = False, now: float | None = None):
         self.org, self.deadline = org, deadline
         self.writer_id, self.writing = writer_id, writing
+        self.now = now
 
     def _move_writer(self, conn: sqlite3.Connection) -> None:
         if not self.writing:
@@ -1514,7 +1516,7 @@ class Evidence:
             records['jobs'] = jobs
         return records['jobs']
 
-    def _ownership(self, conn: sqlite3.Connection, workspace: Path, task_id: str, records: dict) -> None:
+    def _ownership(self, conn: sqlite3.Connection, path: Path, workspace: Path, task_id: str, records: dict) -> None:
         """Same evaluator for refusal inventory and fresh, independent admission."""
         tasks = records.setdefault('tasks', {})
 
@@ -1522,17 +1524,33 @@ class Evidence:
         owner = tasks[task_id]
         if owner['assigned_agent'] != workspace.name:
             raise Retain('unknown_owner_workspace')
-        for row in (owner, tasks[root]):
+        # THR-407 applies only to the literal scratch directory. Socket leaves
+        # have their own evaluator. Older layouts without an end-time column
+        # cannot use the exception and keep the original root veto.
+        open_scratch = (
+            path == workspace / '.happyranch/task-tmp' / task_id
+            and owner['status'] in TERMINAL
+            and tasks[root]['status'] in ('pending', 'in_progress', 'escalated')
+            and conn.execute("SELECT 1 FROM pragma_table_info('tasks') WHERE name='completed_at'").fetchone() is not None
+        )
+        if open_scratch:
+            stamp, = conn.execute('SELECT completed_at FROM tasks WHERE id=?', (task_id,)).fetchone()
+            owner = dict(owner, completed_at=stamp)
+        for row in ((owner,) if open_scratch else (owner, tasks[root])):
             if row['status'] not in TERMINAL:
                 raise Retain('task_or_root_not_terminal:' + str(row['status']))
-            if 'ended_age' in records:
+            if open_scratch or 'ended_age' in records:
                 try:
                     ended = datetime.fromisoformat(row['completed_at'])
                     if ended.tzinfo is None:
                         raise ValueError('missing timezone')
                 except (TypeError, ValueError) as exc:
                     raise Retain('unknown_task_end_time') from exc
-                if ended.timestamp() > records['ended_age']:
+                if open_scratch:
+                    now = datetime.fromtimestamp(time.time() if self.now is None else self.now, timezone.utc)
+                    if ended > now - timedelta(hours=6):
+                        raise Retain('task_ended_under_6_hours')
+                elif ended.timestamp() > records['ended_age']:
                     raise Retain('output_task_or_root_under_14_days')
         # Actual recorded workspace evidence, not TASK-like basename alone.
         observed = []
@@ -1557,8 +1575,26 @@ class Evidence:
             if row['status'] not in ('pending', 'queued', 'running'):
                 raise Retain('unknown_job_status')
             job_root = self._ancestry(conn, row['task_id'], 'job_lineage_unknown', records)
-            if job_root == root:
+            if row['task_id'] == task_id or (not open_scratch and job_root == root):
                 raise Retain('active_job:' + row['status'])
+        if open_scratch:
+            # Same read transaction and deadline as the lineage checks. Only
+            # project IDs, never scripts or briefs. cwd_hint is workspace-relative.
+            job = conn.execute(
+                "SELECT id FROM jobs WHERE status IN ('pending','queued','running') "
+                "AND (instr(script_text, ?) OR instr(cwd_hint, ?) OR instr(cwd_resolved, ?)) LIMIT 1",
+                (str(path), str(path.relative_to(workspace)), str(path)),
+            ).fetchone()
+            if job:
+                raise Retain('job_names_scratch:' + job['id'])
+            # Match the native live-children partial index where installed.
+            live = conn.execute(
+                "SELECT id FROM tasks WHERE status NOT IN ('completed','failed','cancelled','superseded') "
+                "AND (instr(brief, ?) OR instr(brief, ?)) LIMIT 1",
+                (str(path), 'task-tmp/' + task_id),
+            ).fetchone()
+            if live:
+                raise Retain('named_by_live_task:' + live['id'])
 
     def _socket_ownership(self, conn: sqlite3.Connection, workspace: Path, prefix: str, records: dict, candidate: dict) -> None:
         """All numeric extensions across ALL agents; unknown defeats activity.
@@ -1626,7 +1662,7 @@ class Evidence:
     @observed('ownership')
     def ownership(self, path: Path, workspace: Path, task_id: str, *, ended_before: float | None = None) -> None:
         with self._connection() as conn:
-            self._ownership(conn, workspace, task_id, {} if ended_before is None else dict(ended_age=ended_before))
+            self._ownership(conn, path, workspace, task_id, {} if ended_before is None else dict(ended_age=ended_before))
 
     @observed('ownership')
     def inventory(self, candidates: list[dict]) -> dict[str, Exception]:
@@ -1647,7 +1683,7 @@ class Evidence:
                         if candidate.get('kind') == 'stray_socket':
                             self._socket_ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, records, candidate)
                         else:
-                            self._ownership(conn, Path(candidate['workspace']), Path(candidate['path']).name, records)
+                            self._ownership(conn, Path(candidate['path']), Path(candidate['workspace']), Path(candidate['path']).name, records)
                     except Expired:
                         raise
                     except Exception as exc:
@@ -2488,7 +2524,7 @@ def sweep_org(org: Path, deadline: float, *, mode: str, checkpoint=lambda: None,
         _summarize_org(result)
         checkpoint()
 
-    evidence = Evidence(org, deadline, writer_id=writer_id, writing=mode == 'on')
+    evidence = Evidence(org, deadline, writer_id=writer_id, writing=mode == 'on', now=now)
     measured_inodes = measurement_seen if measurement_seen is not None else set()
     removed_inodes = removal_seen if removal_seen is not None else set()
     uncertain_repos = set()
