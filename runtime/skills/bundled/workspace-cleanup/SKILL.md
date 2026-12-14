@@ -335,6 +335,16 @@ Unrelated submounts such as `/proc/sys/fs/binfmt_misc` do not mask process
 data. Malformed rows or a failed population check yield `unknown` unless
 positive use already blocks the candidate.
 
+For every candidate, check the shared host mount table even when thread
+membership is stable. On a direct ext4 `/` without intervening remapping,
+canonical paths are also paths on that device. A mount at a different
+path whose same-device root equals, contains or lies under the candidate
+or its containing worktree yields `unknown` with `host_mount_alias`.
+A directory FD through that mount can reach a child outside the observed
+path prefix. Check stacked rows too. An unproven mapping or failed final
+host table digest check gives `host_mount_unverified`. Positive hits
+still block and any uncertainty prevents removal.
+
 If a foreign thread cannot see the candidate at its host path, the Linux
 scanner can establish exclusion only for a direct ext4 root mount with
 unambiguous candidate paths. It compares complete scanner and thread

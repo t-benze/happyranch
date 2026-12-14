@@ -979,9 +979,25 @@ def n1(w: Witness) -> None:
         'gone': 'thread_coverage_leader_gone:42',
         'no-budget': 'thread_coverage_frontier_changed_final:42',
     }
-    for name in ('join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals):
-        leaving = name in ('leave', 'unconfirmed', 'first-fd')
+    # A host bind exposes a subdirectory under a different prefix. Model
+    # that pathname with a link and independently check the file it reaches.
+    src = target / 'src'
+    src.mkdir()
+    (src / 'keep').touch()
+    bind = f'7 1 {dev} {target.parent} {parent_alias} rw - ext4 /dev/test rw\n'
+    aliases = ('alias-join', 'alias-leave', 'alias-stable')
+    for name in ('join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
+        leaving = name in ('leave', 'unconfirmed', 'first-fd', 'alias-leave')
         membership(leaving)
+        if name in aliases:
+            (proc / '99/mountinfo').write_text(host + bind)
+            for member in (thread, worker if leaving else parked):
+                (member / 'root').unlink()
+                (member / 'root').symlink_to('/')
+            # The parked worker brings its private FD when it joins. For
+            # departure and stable membership the leader holds it throughout.
+            holder = parked if name == 'alias-join' else thread
+            (holder / 'fd/7').symlink_to(parent_alias / target.name / 'src')
         if name == 'first-fd':
             (worker / 'fd/7').symlink_to(child)
         source = scanner.RealProc(str(proc))
@@ -994,7 +1010,7 @@ def n1(w: Witness) -> None:
             if pid == '42' and rel == 'stat':
                 leader_reads += 1
                 # Snapshot, initial identity and two pairs of leader brackets.
-                if leader_reads == 6:
+                if leader_reads == 6 and name != 'alias-stable':
                     membership(not leaving)
                     if name == 'first-fd':
                         (parked / 'fd/7').unlink()
@@ -1020,7 +1036,13 @@ def n1(w: Witness) -> None:
         source.read_text = churn
         bounds = scanner.Bounds(max_enum_passes=5) if name == 'no-budget' else scanner.Bounds()
         result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000, bounds=bounds)
-        if name in ('join', 'leave'):
+        if name in aliases:
+            fd = (worker if name == 'alias-join' else thread) / 'fd/7'
+            w.check(worker.exists() == (name == 'alias-join') and (fd / 'keep').samefile(src / 'keep'),
+                    'N1_fd_reaches_src_' + name)
+            fd.unlink()
+            ok = result.state == 'unknown' and 'host_mount_alias' in result.reasons
+        elif name in ('join', 'leave'):
             ok = result.state == 'clear_observation' and result.coverage['exited'] == int(name == 'leave')
         elif name in ('new-fd', 'old-maps', 'first-fd'):
             ok = result.state == 'blocked' and any(hit['kind'] == name.split('-')[1] for hit in result.hits)

@@ -94,6 +94,7 @@ class RealProc:
     def __init__(self, proc_root: str = "/proc") -> None:
         self.root = proc_root
         self.host_mount_digest: bytes | None = None
+        self.host_mount_rows: list[_MountRow] = []
         self.host_mount_error: str | None = None
         self._stat_cache: dict[str, Outcome] = {}
         self._skip_ino_prefixes = ("/proc/", "/sys/", "/dev/")
@@ -315,10 +316,11 @@ class RealProc:
         self.host_mount_digest = hashlib.sha256(mi.value.encode()).digest() if mi.kind == OK else None
         proc_mounts = 0
         self.host_mount_error = "mountinfo_unavailable"
+        self.host_mount_rows = []
         if mi.kind == OK:
             try:
-                rows = _mount_rows(mi.value, lambda: not self._admit(), host=True)
-                proc_mounts, self.host_mount_error = _host_population(rows)
+                self.host_mount_rows = _mount_rows(mi.value, lambda: not self._admit(), host=True)
+                proc_mounts, self.host_mount_error = _host_population(self.host_mount_rows)
             except ValueError:
                 self.host_mount_error = "mountinfo_malformed"
         stacked = proc_mounts != 1 or self.host_mount_error == "proc_overmount"
@@ -1272,6 +1274,10 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         if hc.get("pid1_comm") not in ("systemd", "init"):
             lost.append("pid1_not_host_init")
         res.reasons.append("host_context_unestablished:" + ",".join(lost))
+    elif reason := _host_mount_issue(getattr(proc, "host_mount_rows", []), roots, expired):
+        # Same-namespace threads share this table, regardless of membership
+        # changes. Continue inspecting references so positive hits still win.
+        res.reasons.append(reason)
 
     self_mnt = proc.readlink(self_pid, "ns/mnt")
     self_mnt = self_mnt.value if self_mnt.kind == OK else None
@@ -1828,6 +1834,35 @@ def _host_population(rows: list[_MountRow]) -> tuple[int, str | None]:
     return 1, None
 
 
+def _host_mount_issue(rows: list[_MountRow], roots: dict, expired: Callable[[], bool]) -> str | None:
+    # As in _disjoint_mounts, only a direct ext4 / with no intervening
+    # remapping lets us compare canonical names to filesystem-relative roots.
+    # Keep stacked rows: an FD through a covered bind can still be live.
+    base = next((row for row in rows if row.point == "/"), None)
+    if not base or base.fstype != "ext4" or base.root != "/" or base.device.startswith("0:"):
+        return "host_mount_unverified"
+    for path, identity in roots.items():
+        if (not identity or not identity[1] or not path.isascii() or not path.isprintable()
+                or f"{os.major(identity[0])}:{os.minor(identity[0])}" != base.device):
+            return "host_mount_unverified"
+        path = path.lower()
+        for row in rows:
+            if expired() or not row.point.isascii():
+                return "host_mount_unverified"
+            if row.device == base.device:
+                if row.fstype != base.fstype or not row.root.isascii():
+                    return "host_mount_unverified"
+                if row.root == row.point:
+                    continue
+                root = row.root.lower()
+                if _under(path, root) or _under(root, path):
+                    return "host_mount_alias"
+            point = row.point.lower()
+            if _under(path, point) or _under(point, path):
+                return "host_mount_unverified"
+    return None
+
+
 def _mount_table(text: str, expired: Callable[[], bool], *, host: bool = False) -> dict[str, tuple[str, str, str, str]]:
     rows = _mount_rows(text, expired, host=host)
     if host and _host_population(rows)[1] is not None:
@@ -1946,13 +1981,13 @@ class _MountProof:
             return None
 
     def finish(self, proc: _DeadlineProc, roots: dict, res: ScanResult, expired: Callable[[], bool]) -> None:
-        if not self.tables:
-            return
         try:
-            stable = self.inodes == _tree_inodes(roots, expired)
+            stable = not self.tables or self.inodes == _tree_inodes(roots, expired)
         except (OSError, ValueError):
             stable = False
         host = self.host_unchanged(proc)
+        if host is None:
+            res.reasons.append("host_mount_unverified")
         for (pid, tid), digest in self.tables.items():
             if expired():
                 _unverified(res, pid, tid)
