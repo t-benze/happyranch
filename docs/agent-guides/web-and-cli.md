@@ -7448,8 +7448,12 @@ no API change.
   and request digest allow release. After verified journal readback the
   draft stays intact and an open dialog shows the reason. The list and
   detail views in the same tab reread the journal even if the user has
-  already left the dialog. If no other claim blocks the workflow, Edit and
-  Delete work as usual without a reload. `base_version_stale` offers
+  already left the dialog. A verified refusal in that document also ends
+  a Check status binding to that exact request, even after the dialog
+  closes. An open Check shows the refusal. A late lookup cannot reopen
+  the check or turn it into a confirmation. If no other claim blocks the
+  workflow, Edit returns without a reload and a fresh Delete action is
+  required to open a new confirmation. `base_version_stale` offers
   Back to Workflows. `retired` says the workflow was already removed and
   refreshes the view on close without claiming this request succeeded.
   Any other outcome is uncertain: the dialog offers only Check status, which

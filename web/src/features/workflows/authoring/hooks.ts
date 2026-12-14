@@ -106,6 +106,18 @@ const noPending = (ready: boolean): PendingSaves => ({ ready, identities: new Se
 /** Same-tab journal changes the storage event never reports (it fires only in other tabs). */
 const retireSettled = new EventTarget();
 
+/** Only a verified release by this document's PUT can end another flow's binding. */
+class RetireRefused extends Event {
+  constructor(readonly slug: string, readonly released: RetireClaim, readonly code: string) {
+    super('settled');
+  }
+
+  matches(slug: string, claim: RetireClaim) {
+    return this.slug === slug && this.released.command.identity === claim.command.identity
+      && this.released.owner === claim.owner && this.released.key === claim.key && this.released.digest === claim.digest;
+  }
+}
+
 /**
  * Unresolved saves held in this browser's journal (shown on the list as recovery paths).
  * `identities` are existing workflows; `creates` are first saves whose identity is not
@@ -552,6 +564,21 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
   useEffect(() => { live.current = true; return () => { live.current = false; hold.current?.end(); }; }, []);
   const release = useCallback(() => { hold.current?.end(); hold.current = null; coverage.current = null; }, []);
 
+  // The journal reread can still be pending when the old banner is clicked.
+  const refusal = useRef<RetireRefused | null>(null);
+  useEffect(() => {
+    const settled = (event: Event) => {
+      if (!(event instanceof RetireRefused) || event.slug !== slug || event.released.command.identity !== w.identity) return;
+      refusal.current = event;
+      if (!claim.current || !event.matches(slug, claim.current)) return;
+      bind(null);
+      busy.current = false;
+      setPhase(current => current.kind === 'uncertain' ? { kind: 'refused', code: event.code } : current);
+    };
+    retireSettled.addEventListener('settled', settled);
+    return () => retireSettled.removeEventListener('settled', settled);
+  }, [slug, w.identity, bind]);
+
   const done = useCallback(() => {
     retiredHere.add(slug + ' ' + w.definition_id);
     qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
@@ -629,9 +656,12 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
   const inspect = useCallback((displayed?: RetireClaim) => {
     if (busy.current) return;
     opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (!claim.current && displayed) bind(displayed);
+    if (!claim.current && displayed) {
+      if (refusal.current?.matches(slug, displayed)) { setPhase({ kind: 'refused', code: refusal.current.code }); return; }
+      bind(displayed);
+    }
     setPhase(claim.current ? { kind: 'uncertain' } : { kind: 'uncertain', lookup: 'error', detail: 'workflow_original_required' });
-  }, [bind]);
+  }, [bind, slug]);
 
   const confirm = useCallback(async () => {
     // Never a second send while this flow is bound to an unresolved original.
@@ -644,7 +674,7 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       if (result.receipt) { done(); return; }
       if (result.refusal) {
         // The verified release must refresh same-tab readers even if Back unmounted this dialog.
-        retireSettled.dispatchEvent(new Event('settled'));
+        retireSettled.dispatchEvent(new RetireRefused(slug, result.claim, result.refusal));
         if (live.current) setPhase({ kind: 'refused', code: result.refusal });
         return;
       }
@@ -674,11 +704,17 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     setPhase({ kind: 'uncertain', lookup: 'checking' });
     try {
       await recoverRetireAuthorWorkflow(slug, original);
-      done();
     } catch (error) {
       // A miss or a mismatched receipt never proves anything: Check status stays the only action.
-      if (live.current) setPhase({ kind: 'uncertain', lookup: error instanceof ApiError && error.status === 404 ? 'absent' : 'error', detail: errorCode(error) });
-    } finally { busy.current = false; }
+      if (live.current && claim.current === original) {
+        setPhase({ kind: 'uncertain', lookup: error instanceof ApiError && error.status === 404 ? 'absent' : 'error', detail: errorCode(error) });
+      }
+      return;
+    } finally {
+      // A refusal can end this check while its GET is still in flight. Leave any newer flow alone.
+      if (claim.current === original) busy.current = false;
+    }
+    if (claim.current === original) done();
   }, [slug, w.identity, done, bind]);
 
   /** Closing is refused while a request or check is in flight. */
