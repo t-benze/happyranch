@@ -50,6 +50,7 @@ import {
   applyOpenRequest,
   dialogLinkTarget,
   isSettingsPath,
+  isWorkflowSetupPath,
   nativeDialogRequest,
   parseDialogRequested,
   settingsRequestFromPath,
@@ -156,7 +157,8 @@ export function DesktopDialogsProvider({
   const lastMainLocation = useRef<Location | null>(null);
 
   useEffect(() => {
-    if (!isSettingsPath(location.pathname)) lastMainLocation.current = location;
+    // The retired Workflows → Setup URL is a Settings request too: never a page to return to.
+    if (!isSettingsPath(location.pathname) && !isWorkflowSetupPath(location.pathname)) lastMainLocation.current = location;
   }, [location]);
 
   // Remember the Main link a click (mouse or keyboard) activates, so a
@@ -441,6 +443,32 @@ export function DesktopSettingsRoute(): JSX.Element {
     if (background && sameOrg) navigate(background, { replace: true });
     else navigate(slug ? `/orgs/${slug}/dashboard` : '/', { replace: true });
     // Run once per Settings navigation (location.key changes per entry).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.key]);
+
+  return <></>;
+}
+
+/**
+ * Desktop element for the retired `/orgs/:slug/workflows/setup[?workflow=…]`: open the
+ * Settings dialog at Organization (which hosts workflow Setup) over a stable Main page,
+ * the Workflows list. The query (selected preset) and the Setup anchor travel with that
+ * Main URL, which the dialog's Setup reads. Main never lands back on this URL, so the
+ * Settings route cannot bounce between the two.
+ */
+export function DesktopWorkflowSetupRoute(): JSX.Element {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const orgMatch = useMatch('/orgs/:slug/*');
+  const context = useContext(DesktopDialogsContext);
+  if (!context) throw new Error('DesktopWorkflowSetupRoute must be used inside <DesktopDialogsProvider>');
+  const { openDesktopDialog, takeLinkInvoker } = context;
+  const slug = orgMatch?.params.slug ?? '';
+
+  useEffect(() => {
+    openDesktopDialog({ dialog: 'settings', section: 'organization' }, takeLinkInvoker(location.pathname));
+    navigate(`/orgs/${slug}/workflows${location.search}#workflow-setup`, { replace: true });
+    // Once per navigation entry, as DesktopSettingsRoute.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location.key]);
 

@@ -11,6 +11,7 @@ const {
   applyOpenRequest,
   settingsRequestFromPath,
   isSettingsPath,
+  isWorkflowSetupPath,
   parseDialogRequested,
   nativeDialogRequest,
   dialogLinkTarget,
@@ -24,9 +25,25 @@ test('Main Settings routes select exactly the requested page', () => {
   assert.deepEqual(settingsRequestFromPath('/orgs/acme/settings/organization/extra'), { dialog: 'settings', section: 'organization' });
 });
 
-test('bare, legacy (incl. removed coding) and unknown org pages select Capacity', () => {
-  for (const path of ['/orgs/acme/settings', '/orgs/acme/settings/', '/orgs/acme/settings/system', '/orgs/acme/settings/assistant', '/orgs/acme/settings/agents', '/orgs/acme/settings/coding', '/orgs/acme/settings/nope']) {
+test('bare, legacy and unknown org pages select Capacity', () => {
+  for (const path of ['/orgs/acme/settings', '/orgs/acme/settings/', '/orgs/acme/settings/system', '/orgs/acme/settings/assistant', '/orgs/acme/settings/agents', '/orgs/acme/settings/nope']) {
     assert.deepEqual(settingsRequestFromPath(path), { dialog: 'settings', section: 'daemon-capacity' }, path);
+  }
+});
+
+// THR-424 v4: the page route redirects the removed Coding page to Organization (workflow Setup); the dialog mirrors it.
+test('the removed coding page selects Organization, where workflow Setup lives', () => {
+  assert.deepEqual(settingsRequestFromPath('/orgs/acme/settings/coding'), { dialog: 'settings', section: 'organization' });
+  assert.deepEqual(settingsRequestFromPath('/orgs/acme/settings/coding/'), { dialog: 'settings', section: 'organization' });
+});
+
+test('the retired Workflows Setup URL is recognised exactly and is not a Settings path', () => {
+  for (const path of ['/orgs/acme/workflows/setup', '/orgs/acme/workflows/setup/']) {
+    assert.equal(isWorkflowSetupPath(path), true, path);
+    assert.equal(isSettingsPath(path), false, path);
+  }
+  for (const path of ['/orgs/acme/workflows', '/orgs/acme/workflows/setupx', '/orgs/acme/workflows/setup/extra', '/workflows/setup']) {
+    assert.equal(isWorkflowSetupPath(path), false, path);
   }
 });
 

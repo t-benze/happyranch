@@ -240,7 +240,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   const text = value => `document.body.textContent.includes(${quote(value)})`;
   async function open(options = {}, { locale = 'en', theme = 'light', width = 1440, workflow = wf } = {}) {
     f.reset({ ...options, workflow: workflow.identity });
-    const page = await openPage(`${base}/orgs/${org}/workflows/setup${workflow.query}`, { width, height: width === 390 ? 844 : 900,
+    const page = await openPage(`${base}/orgs/${org}/settings/organization${workflow.query}`, { width, height: width === 390 ? 844 : 900,
       init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme', ${quote(theme)});` });
     const hasForm = !['loading','empty','malformed','error','denied'].includes(options.definitions)
       && !(options.definitions === 'no-draft' && workflow.identity === DRAFT);
@@ -259,10 +259,14 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     while (!puts(from).length && Date.now() < deadline) await pause(20);
     await pause(150); return puts(from);
   }
+  // THR-424 v4: Setup lives in Settings → Organization. Navigating away uses
+  // Settings → Preferences, which unmounts Setup without issuing workflow reads
+  // (the old Runs sub-tab no longer exists).
   async function navigate(page, slug, view = 'setup') {
+    const path = view === 'setup' ? `/orgs/${slug}/settings/organization` : `/orgs/${slug}/settings/preferences`;
     const query = view === 'setup' ? wf.query : '';
-    await evaluate(page, `(() => { history.pushState({}, '', ${quote(`/orgs/${slug}/workflows/${view}${query}`)}); window.dispatchEvent(new PopStateEvent('popstate')); })()`);
-    await waitTrue(page, `location.pathname === ${quote(`/orgs/${slug}/workflows/${view}`)}`, 'route change');
+    await evaluate(page, `(() => { history.pushState({}, '', ${quote(`${path}${query}`)}); window.dispatchEvent(new PopStateEvent('popstate')); })()`);
+    await waitTrue(page, `location.pathname === ${quote(path)}`, 'route change');
     await pause(250);
   }
   async function shot(page, name, meta = {}) {
@@ -588,6 +592,11 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
     beginCase(`W01-${locale}-${width}`, 'first Allow without Save, followed by Disable at confirmed CAS');
     const from = ledger.length, page = await open({ state:'none' }, {locale,width});
+    // THR-424 v4: Setup is hosted in Settings → Organization, whose own fields read the roster
+    // when it mounts. Measure only what follows that mount, so any roster read Setup's
+    // Allow/Disable adds is counted on its own.
+    await pause(250);
+    const mounted = ledger.length;
     check('no role picker, Save or Discard', await evaluate(page, `!document.querySelector('select') && !${button('save',locale)} && !${button('discard',locale)}`), true);
     const allow = await mutation(page, 'allow', locale);
     check('one first admission', allow.length, 1);
@@ -598,7 +607,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     await shot(page,`setup-first-allow-${locale}-${width}`,{locale,viewport:`${width}x${width===390?844:900}`,state:'first Allow confirmed'});
     const disable = await mutation(page, 'disable', locale);
     check('Disable uses confirmed generation',[disable.length,disable[0]?.body.expected_generation,disable[0]?.body.admission],[1,1,'Disabled']);
-    check('Setup fetched no agent roster', ledger.slice(from).filter(r=>r.path.endsWith('/agents')), []);
+    check('Setup Allow/Disable add no agent roster read', ledger.slice(mounted).filter(r=>r.path.endsWith('/agents')), []);
     await closePage(page); endCase();
     }
     // Draft → Review has one released version, so an older saved version cannot exist (N/A).
@@ -915,7 +924,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   check('no workflow Start/Draft registration request',ledger.filter(r => r.method !== 'GET' && /\/workflows\//.test(r.path) && !/\/settings(?:\/v2|\/admission)?$/.test(r.path)),[]);
   if (selected === 'W07') check('real cancel POST exercised', ledger.some(r => r.method === 'POST' && r.path.endsWith('/cancel')), true);
   else if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
-  else if (selected.startsWith('W08')) check('real org/task paged reads and no workflow mutations',ledger.some(r=>r.path.endsWith('/views/v2/runs')&&r.search.includes('cursor='))&&ledger.some(r=>r.path.endsWith('/sequential-workflows')&&r.search.includes('cursor='))&&!ledger.some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),true);
+  else if (selected.startsWith('W08')) check('real task paged reads and no workflow mutations',ledger.some(r=>r.path.endsWith('/sequential-workflows')&&r.search.includes('cursor='))&&!ledger.some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),true);
   else check('real setup GET and mutation paths exercised',ledger.some(r=>r.path.endsWith('/views/v2/definitions'))&&ledger.some(r=>r.method==='PUT'),true);
   endCase();
 }

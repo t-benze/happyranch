@@ -22,7 +22,7 @@ import { ApiError } from '@/lib/api';
 import { parseSetupDefinition } from '@/lib/workflowSequentialView';
 import { isAccessRefusal } from '@/shared/workflows/SequentialTaskBanner';
 import { ReadState, StaleNotice } from './SequentialCommon';
-import { reviewDiagnostic } from './strings';
+import { reviewDiagnostic } from './workflowDiagnostics';
 
 type Actions = ReturnType<typeof useSequentialSettingsActions>;
 type Receipt = Awaited<ReturnType<Actions['admission']>>;

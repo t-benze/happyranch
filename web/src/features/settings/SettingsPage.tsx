@@ -27,15 +27,16 @@
  * enabled Preferences in ordinary production builds; W5 now uses full-mode
  * browser-language fallback when a saved preference is absent or invalid.
  *
- * THR-336: the Coding section was removed; workflow configuration lives only
- * under Workflows → Setup, and the old `coding` URL redirects there.
+ * THR-336: the Coding section was removed. THR-424 v4: workflow Setup (admission and
+ * ceilings) lives in the Organization section; `coding` and Workflows → Setup redirect there.
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Navigate,
   NavLink,
   Route,
   Routes,
+  useLocation,
   useParams,
 } from 'react-router-dom';
 import {
@@ -148,7 +149,7 @@ export function SettingsPage(): JSX.Element {
             }
           />
           {/* THR-336: the removed Coding tab's old URL goes to Workflows → Setup. */}
-          <Route path="coding" element={<Navigate to={`/orgs/${slug}/workflows/setup`} replace />} />
+          <Route path="coding" element={<Navigate to={`/orgs/${slug}/settings/organization#workflow-setup`} replace />} />
           <Route path="daemon-capacity" element={gated(<DaemonCapacityPanel key={slug} />)} />
           <Route path="organization" element={gated(settingsQuery.data && <OrganizationPanel key={slug} org={settingsQuery.data.org} />)} />
           <Route path="executors" element={gated(<ExecutorsPanel key={slug} />)} />
@@ -358,6 +359,8 @@ export function SettingsPane({ section }: { section: SettingsSection }): JSX.Ele
 // ----------------------------------------------------------------
 
 import { OrganizationSection } from './sections/OrganizationSection';
+import { SequentialSetup } from '@/shared/workflows/SequentialSetup';
+import { WorkflowSetupStatusCard } from '@/shared/workflows/SequentialTaskBanner';
 import { GuestAppsSection } from './sections/GuestAppsSection';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
 import { ExecutorsSection } from './sections/ExecutorsSection';
@@ -385,7 +388,33 @@ function OrganizationPanel({ org }: { org: OrgSettings }): JSX.Element {
       <OrganizationSection org={org} />
       {/* THR-362: read-only desktop-app guest setup text; calls no route. */}
       {slug && <GuestAppsSection slug={slug} />}
+      {/* THR-424 v4: workflow admission (Allow/Disable) and ceilings moved here from Workflows.
+          Its reads and fences take the slug from the route. The desktop Settings dialog renders
+          outside Main's routes, so there it mounts under a matching /orgs/:slug route. */}
+      {routeSlug ? <WorkflowSetupSection slug={routeSlug} />
+        : <Routes><Route path="/orgs/:slug/*" element={<RoutedWorkflowSetupSection />} /></Routes>}
     </div>
+  );
+}
+
+function RoutedWorkflowSetupSection(): JSX.Element {
+  const { slug = '' } = useParams<{ slug: string }>();
+  return <WorkflowSetupSection key={slug} slug={slug} />;
+}
+
+function WorkflowSetupSection({ slug }: { slug: string }): JSX.Element {
+  const { t } = useTranslation();
+  const ref = useRef<HTMLElement>(null);
+  const { hash } = useLocation();
+  useEffect(() => { if (hash === '#workflow-setup') ref.current?.scrollIntoView({ block: 'start' }); }, [hash]);
+  return (
+    <section ref={ref} id="workflow-setup" aria-labelledby="workflow-setup-title" className="border-border-default mt-8 scroll-mt-4 border-t pt-6">
+      <h3 id="workflow-setup-title" className="font-display mb-1 text-base font-semibold">{t('settings.workflowSetup.title')}</h3>
+      <p className="text-text-secondary mb-3 text-sm">{t('settings.workflowSetup.description')}</p>
+      <WorkflowSetupStatusCard key={slug} />
+      <p className="bg-info-soft text-text-primary my-3 rounded-md px-3 py-2 text-sm">{t('seqwf.setup.note')}</p>
+      <SequentialSetup key={slug} slug={slug} />
+    </section>
   );
 }
 

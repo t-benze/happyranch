@@ -22,6 +22,7 @@ import { OrgProvider } from '@/lib/orgSlug';
 import { AgentsPage } from '@/features/agents/AgentsPage';
 import { TeamEscalationPolicyPage } from '@/features/agents/TeamEscalationPolicyPage';
 import { SequentialWorkflowsPage } from '@/features/workflows/SequentialWorkflowsPage';
+import { WorkflowRunsRedirect, WorkflowSetupRedirect, WorkflowsPage } from '@/features/workflows/WorkflowsRoutes';
 import { JobsPage } from '@/features/jobs/JobsPage';
 import { JobDetailPage } from '@/features/jobs/JobDetailPage';
 import { AuditPage } from '@/features/audit/AuditPage';
@@ -50,6 +51,7 @@ import { ConnectionDialogBody } from '@/features/connection/ConnectionDialogBody
 import {
   DesktopDialogsProvider,
   DesktopSettingsRoute,
+  DesktopWorkflowSetupRoute,
   MAIN_CONTENT_ID,
 } from '@/features/desktop-dialogs/DesktopDialogs';
 import { isDesktopShell } from '@/features/desktop-dialogs/desktopShell';
@@ -235,9 +237,13 @@ export function AppRoutes(): JSX.Element {
             <Route path="dashboard" element={<DashboardPage />} />
             <Route path="threads" element={<ThreadsPage />} />
             <Route path="threads/:thread_id" element={<ThreadsPage />} />
-            <Route path="workflows" element={<SequentialWorkflowsPage view="definitions" />} />
-            <Route path="workflows/setup" element={<SequentialWorkflowsPage view="setup" />} />
-            <Route path="workflows/runs" element={<SequentialWorkflowsPage view="runs" />} />
+            <Route path="workflows" element={<WorkflowsPage view="list" />} />
+            <Route path="workflows/new" element={<WorkflowsPage view="create" />} />
+            <Route path="workflows/new/:draftKey" element={<WorkflowsPage view="createDraft" />} />
+            <Route path="workflows/w/:definitionId" element={<WorkflowsPage view="detail" />} />
+            <Route path="workflows/w/:definitionId/edit" element={<WorkflowsPage view="edit" />} />
+            <Route path="workflows/setup" element={desktop ? <DesktopWorkflowSetupRoute /> : <WorkflowSetupRedirect />} />
+            <Route path="workflows/runs" element={<WorkflowRunsRedirect />} />
             <Route path="workflows/definitions/:definitionId" element={<SequentialWorkflowsPage view="definition" />} />
             <Route path="workflows/runs/:runId" element={<SequentialWorkflowsPage view="run" />} />
             <Route path="tasks" element={<TasksPage />} />

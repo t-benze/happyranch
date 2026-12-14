@@ -76,8 +76,9 @@ export function applyOpenRequest(
  * Map a Main Settings route to the exact dialog page it names.
  *
  * `/orgs/:slug/settings/<page>` selects that page. The page route's own
- * redirects are mirrored: no page, the legacy `assistant`/`system`/`agents`
- * pages and unknown pages select Capacity. The org-less recovery route
+ * redirects are mirrored: the legacy `coding` page selects Organization (which
+ * hosts workflow Setup, THR-424 v4); no page, the legacy `assistant`/`system`/
+ * `agents` pages and unknown pages select Capacity. The org-less recovery route
  * `/settings/<page>` defaults to Language (Preferences), as its page does.
  * An optional page not in `enabledOptional` is unknown (it selects the
  * default page). Returns null for any other path.
@@ -89,6 +90,7 @@ export function settingsRequestFromPath(
   const org = /^\/orgs\/[^/]+\/settings(?:\/([^/]*))?(?:\/|$)/.exec(pathname);
   if (org) {
     const page = org[1] ?? '';
+    if (page === 'coding') return { dialog: 'settings', section: 'organization' };
     return { dialog: 'settings', section: isSection(page, enabledOptional) ? page : DEFAULT_ORG_SETTINGS_SECTION };
   }
   const recovery = /^\/settings(?:\/([^/]*))?(?:\/|$)/.exec(pathname);
@@ -97,6 +99,14 @@ export function settingsRequestFromPath(
     return { dialog: 'settings', section: isSection(page, enabledOptional) ? page : DEFAULT_RECOVERY_SETTINGS_SECTION };
   }
   return null;
+}
+
+/**
+ * The retired Workflows → Setup URL (`/orgs/:slug/workflows/setup`). On desktop it
+ * is a request for the Organization page, never a Main page to return to.
+ */
+export function isWorkflowSetupPath(pathname: string): boolean {
+  return /^\/orgs\/[^/]+\/workflows\/setup\/?$/.test(pathname);
 }
 
 /** True for a Main Settings route (org or org-less recovery). */

@@ -224,7 +224,7 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
-Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Workflows → Setup offers a Coding | Draft → Review choice (`?workflow=draft-review`; absent = Coding) with Allow/Disable and read-only limits; cap Save stays API-only and no browser Start is added.
+Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Workflow setup (Settings → Organization since THR-424 v4; the old Workflows → Setup URL redirects there) offers a Coding | Draft → Review choice (`?workflow=draft-review`; absent = Coding) with Allow/Disable and read-only limits; cap Save stays API-only and no browser Start is added.
 
 ## Multipart uploads in the native app scheme
 
@@ -5994,7 +5994,7 @@ SKIPPED24342. Genuine final-head executable QA/live-manager action stays root-ow
 ### Founder coding settings API
 
 THR-336 cleanup B removes the old GET/options/PUT routes, their TypeScript
-client and DTOs. Current Workflows → Setup retains its sequential settings and
+client and DTOs. Current Settings → Organization → Workflow setup retains its sequential settings and
 original-save lookup. Historical coding rows stay dormant without a transport.
 
 ### Founder coding settings page
@@ -6237,7 +6237,7 @@ grant/restart/deploy/live experiment, self-merge or cleanup is authorized here.
 
 THR-336 cleanup B removes the old host coordinator and maintenance-preflight
 command. It no longer supplies stop/build/backup/restart or saved-import
-operations. Current Workflows → Setup and the separately retained sequential
+operations. Current Settings → Organization → Workflow setup and the separately retained sequential
 offline helpers keep their documented boundaries. Source delivery grants no
 live action; preserve original private receipts and unresolved ownership.
 
@@ -6456,7 +6456,10 @@ and locale/focus preservation remain. Run detail displays pinned assignments.
 The original U8b/U7b descriptions below record historical behavior; the
 [current setup contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission) owns precedence.
 
-`/orgs/:slug/workflows/setup` (Setup tab) edits the CURRENT repo-free default agents of
+Since THR-424 v4 this Setup surface lives in Settings → Organization ("Workflow setup");
+`/orgs/:slug/workflows/setup` and `/orgs/:slug/settings/coding` redirect there (see
+[Workflows tab editor](#workflows-tab-editor-thr-424-v4)). The historical description follows.
+`/orgs/:slug/workflows/setup` (then the Setup tab) edited the CURRENT repo-free default agents of
 the latest stored definition version through the merged settings routes and provider
 custody: one row per definition role (permanent agent IDs; the agents list is advisory,
 the server decides eligibility), with saved limits shown read-only. R2 unit (a) adds
@@ -6465,8 +6468,8 @@ admission. Save never starts work and preserves current admission (first Save in
 Disabled); Disable affects only fresh admission and preserves already-admitted runs'
 immutable pins. No repository, start, retry, reassign or merge control is mounted.
 Public Start@2 admission/continuation supports Coding and Draft→Review through
-genuine task completion; Draft Allow/Disable is on Workflows → Setup (Draft → Review
-choice) and cap Save uses the
+genuine task completion; Draft Allow/Disable is in Settings → Organization workflow setup
+(Draft → Review choice) and cap Save uses the
 [Founder API procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration).
 See the [Start@2 contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation)
 and [R2 setup/admission contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
@@ -6490,9 +6493,9 @@ per org (never persisted), so navigation, org A→B→A and locale changes keep 
 request. The settings GET's 404 `sequential_settings_not_found` means "nothing saved
 yet" and does not fence the org; every other 403/404 keeps the U8a org-wide fence and F6
 applies to the settings read. `/orgs/:slug/settings/coding` no longer edits. Since
-THR-336 the Settings → Coding tab is removed and that URL redirects to
-`/orgs/:slug/workflows/setup` (in the desktop dialog host an unknown Settings page opens
-Capacity). Cleanup B retires the old settings transport and original-key lookup;
+THR-336 the Settings → Coding tab is removed; since THR-424 v4 that URL redirects to
+Settings → Organization (the desktop dialog host also maps the legacy `coding` page to
+Organization; other unknown Settings pages open Capacity). Cleanup B retires the old settings transport and original-key lookup;
 historical saved rows remain dormant. No historical command is converted or resent. See the
 [U8 specification](../specs/2026-11-12-sequential-coding-u8.md).
 
@@ -7141,10 +7144,222 @@ An observing tab can release an imported Setup lock when the verified
 journal records settlement of the same owner, operation key and command
 digest. A matching original receipt or a definite precommit refusal records
 that settlement with the release. The journal keeps the latest 32 Setup
-settlements so a tab returning from Runs can match an earlier claim even
+settlements so a tab returning from another page can match an earlier claim even
 after another operation settles. A newer pending claim still blocks both
 presets. Missing, evicted or corrupt evidence leaves the lock in place.
 The sender still has to resolve its own conflict explicitly.
 After a new send or lookup, an older lookup's receipt or error cannot
 replace the newer result. A conflict retains the rejected operation key
 and the action to continue from the current configuration.
+
+## Workflows tab editor (THR-424 v4)
+
+The Workflows tab is list / view / create / edit only. It has no Runs or
+Setup sub-tabs, no Delete/Retire control (a follow-up wires Retire to its own
+route), no preview step, no mobile layout and no agent assignment.
+
+| Route | Surface |
+| --- | --- |
+| `/orgs/:slug/workflows` | List of active heads and shipped presets (name, preset tag, node count, paths). Loading, empty and error-with-Retry states; never an empty claim on error. |
+| `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. |
+| `/orgs/:slug/workflows/w/:definitionId/edit` | Editor (org documents with `edit` in `actions`); anything else redirects to the view. |
+| `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. Both routes mount only when creating is permitted (below); otherwise a "Creating workflows isn't available" panel, with Retry after a failed list read. |
+| `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query (`?workflow=draft-review`). |
+| `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
+
+`/orgs/:slug/settings/coding` also redirects to Settings → Organization.
+Setup (Coding | Draft → Review choice, Allow/Disable new runs, read-only
+limits and the setup status card) now renders in Settings → Organization
+under "Workflow setup". Its behavior, locks and recovery are unchanged.
+In the desktop app both old URLs are Settings dialog requests for the
+Organization page: `/settings/coding` maps to Organization, and
+`/workflows/setup` opens that page over the Workflows list as a stable Main
+page, carrying its query (the selected preset) and the `#workflow-setup`
+anchor. Main never returns to the redirect URL itself. Inside the dialog,
+Setup mounts under the Main `/orgs/:slug` route it reads its slug and
+`?workflow=` from.
+
+Release 1 has no non-founder read audience: authoring stays founder-only and
+the authoring routes are Founder-bearer only. Read-only rendering is driven by
+the server's `actions`. Release presets (Coding, Draft → Review) are read-only
+with a preset-specific "Shipped preset" banner. An org workflow without `edit`
+shows a read-only banner and no Edit link.
+
+First creation (EM ruling, THR-424 round 3, binding): the authoring list route
+is Founder-only on the server (a non-founder read is refused 401/403), so a
+FRESH successful list read made while the page is mounted is itself the create
+grant, including an empty or preset-only org. Item `actions` never grant or
+veto create (presets are always `actions=[view]`). Cached success from an
+earlier page never grants it: the New workflow button and the create routes
+wait for this mount's own read to finish, and `/workflows/new` re-checks the
+query state at the moment it would allocate a draft key. A pending or failed
+read allocates nothing and hides New. While the read is pending both create
+routes show a "Checking whether you can create a workflow…" panel with a way
+back to the list; after a failure they show the unavailable panel with Retry. There is no API or permission change and no
+list-level grant field in release 1. Admission is separate from ongoing
+capability: once the create editor is open, a later failed list refresh only
+pauses saving (Save disabled, a banner with Retry); it never unmounts the editor
+or drops its local draft. A successful refresh re-enables Save.
+
+The editor has a workflow name, an outline of up to 16 nodes (add, move up and
+down, remove) and one node editor. Each node has a name, assignee
+responsibilities and up to 7 next paths. A path is an outcome label plus a
+destination, which is a node or Complete. A sole path may use Auto. Every node
+shows the fixed "Can't proceed" outcome, which holds for the initiating manager.
+A path to an earlier node is marked as a return. Client checks follow the
+server grammar: reserved names, byte limits, duplicate labels, unreachable
+nodes and loops with no path to Complete. Names are stripped exactly as
+Python `str.strip()` strips them (JS `trim()` is not used: it also strips U+FEFF,
+which the server keeps), then lowercased, without compatibility normalization
+(the server uses `str.casefold()`); pairs
+only full case folding equates are left to the server's 422. A sole path's
+outcome label becomes an editable field once it is invalid (for example the
+reserved `BLOCK` left behind by removing the other path), so it can be focused
+and corrected. A refused field that no longer exists focuses the error summary.
+The list follows `next_after` until null and fails visibly on a repeated cursor. A server 422 `invalid_document` maps
+`issues[].pointer` through the submitted snapshot. It lists the issues in an
+error summary and focuses the offending field.
+
+Save uses the authoring API through `lib/workflowDrafts.ts` (the Web Locks plus
+localStorage journal above). The editor's data access lives in
+`src/hooks/workflowAuthoring.ts`.
+
+- One editor per workflow per browser (round 6, rule 6): the editor route for a
+  workflow identity, or for a `/workflows/new/:draftKey` draft, takes an
+  exclusive Web Lock (`workflow-editor:1:founder:<org>:<identity or draft key>`)
+  before it opens the journal draft, and holds it until the editor actually
+  unmounts (leaving, navigation, closing the tab); it is released only after
+  the editor's queued journal writes finish. An edit route also takes the lock
+  of every create draft key aliased to its identity, and reopening a create
+  draft whose first save already confirmed also takes its identity's lock. A
+  create editor whose first save confirms while it stays mounted keeps only
+  its draft lock; an edit route for that identity still needs the aliased draft
+  key's lock, so it shows read-only. Either way both names of one journal entry
+  are covered. Only a mounted editor keeps a lock: a route that ends in a
+  terminal panel instead ("This draft was saved", a missing draft, an open
+  error, or a peer-held alias) releases it at once, so another tab can edit
+  that workflow. A tab that cannot get a lock shows the saved
+  definition read-only (a create draft shows only the panel) with "This
+  workflow is open for editing in another tab" and Back to Workflows: no
+  take-over and no field, Save, Check save status, Cancel or Discard. To edit
+  there, close the other editor and reload. Without Web Locks the editor refuses
+  to open with the storage-failure panel (`workflow_storage_unavailable`); it
+  never edits unlocked. The journal's alias, revision and settlement checks are
+  unchanged (defence in depth).
+- Save writes the pending claim before it sends.
+- While a save is unresolved, the editor offers only "Check save status". That
+  check GETs the original operation and reports only the submitted revision.
+- A confirmed earlier save never marks a later draft saved. The editor tracks
+  its local edit generation apart from the journal: a later edit whose local
+  write failed or has not landed keeps the editor dirty even when the journal
+  shows the confirmed revision. The editor stays mounted (it never navigates to
+  a possibly superseded edit URL) and shows "Earlier version saved. You still
+  have unsaved changes." The saved banner names only confirmed data: a clean
+  confirmation reads the receipt's `definition_id` (which names exactly the
+  confirmed revision) and takes the name from that detail, never from the
+  editor state, so a check names what was sent. The form is
+  read-only while that landing read runs (Cancel then goes to the list), and
+  the editor still rechecks its edit generation right before navigating.
+- Freeze (round 5): while a save, a Check save status, a discard or an exit
+  (Cancel, Discard, Leave) is in progress, every form field and outline control
+  is disabled (one `fieldset disabled`), Cancel and Save/Check are disabled,
+  and in-app navigation attempted meanwhile is held. The `leaving` flag that
+  releases both guards is set only immediately before the actual navigation,
+  so no edit can begin after an action starts and the editor never navigates
+  over one.
+- A clean confirmation lands by identity. If a newer version already replaced
+  the confirmed one (its `definition_id` reads 404), the editor opens the
+  identity's current version from the list with "Your save was confirmed. A
+  newer version was saved after it". If neither read resolves, it returns to
+  the list with that status. Once an earlier save confirmed, a save became
+  unresolved (its reply may have committed) or a `base_version_stale` refusal
+  arrived (another writer advanced the head), the edit URL's definition ID may
+  be superseded, and it stays so for the rest of that editor's lifetime,
+  whatever happens next (a later check, a refused or not-sent retry): the
+  breadcrumb, Cancel, Discard and Leave all go straight to the list (where
+  unresolved saves are tagged), with no lookup in between, and a browser
+  Back/Forward transition to that definition ID (its detail or edit URL) is
+  redirected to the list (after the usual discard/leave confirmation when edits
+  would be lost). That check matches the routed org and definition ID the way
+  the router does (a trailing slash, letter case of fixed segments or a
+  percent-encoded spelling of the same URL is the same original). None reaches a 404 or a superseded version. The confirmed
+  identity is tracked the moment a receipt is verified, so this also holds
+  while a clean save's landing read is still running. Leaving keeps the
+  pending operation and the original CAS base.
+- A create draft whose first save confirmed is an alias of its identity.
+  Reopening `/workflows/new/:draftKey` follows the alias: later unsaved edits
+  (or an unresolved save) reopen in the editor under the identity, keeping its
+  CAS base, with the earlier-saved notice. Only a clean identity says "This
+  draft was saved". Save, Check save status and Discard always resolve the
+  journal's verified alias inside the journal's critical section (as edits
+  already did), so a create confirmed earlier (in this editor or before a
+  reload) is saved next at its identity and CAS base, with the edits kept.
+- Reopening an edit URL whose version a save replaced (for example after a lost
+  reply that committed) shows "This version is no longer current" with a path
+  back to the list, not a storage error. The list tags each identity whose
+  journal entry holds an unresolved save ("Save not confirmed"); its editor
+  offers Check save status for the original request. An unresolved FIRST save
+  has no known identity, so the list shows it in a separate section linking to
+  its original `/workflows/new/:draftKey`; it is never matched to a listed row.
+  While any first save is unresolved the journal locks opening other
+  identities (`workflow_draft_locked`); that error lists the same unresolved
+  drafts as recovery links rather than guessing which identity is the result.
+- A reply that lands after the editor unmounted (Cancel, navigation) never
+  navigates. Leaving with changes opens one discard dialog per blocked
+  navigation; a failed discard keeps the editor and shows the error. A discard
+  refused as `workflow_draft_stale` (the journal holds a newer revision, so it
+  can never match) also offers an explicit "Leave without local edits": only
+  that choice leaves, it keeps the journal's newer copy, and the discard
+  comparison itself is unchanged. With rule 6 no second editor can make this
+  revision stale; the choice remains as a fallback. A confirmed exit keeps its
+  destination independently of the router blocker: if another navigation was
+  attempted (and held) while the discard ran, the editor still completes the
+  confirmed exit. Every confirmation dialog
+  returns focus to the control that opened it (captured before the form
+  freezes) on Escape or Keep editing.
+- Under an unresolved save, leaving (Cancel, breadcrumb, sidebar) never
+  discards: the journal keeps the original claim and every stored edit. If an
+  edit shown in the editor never reached the journal (its local write failed or
+  is still pending), leaving first asks "Leave without your latest changes?";
+  only that explicit confirmation leaves, and it still keeps the claim.
+- Reloading or closing the tab bypasses the router, so the editor also warns on
+  `beforeunload` while an edit is unverified: an action in flight, an
+  unresolved save, or an edit the journal has not stored.
+- Every in-editor path where the edits shown may not be stored (a failed local
+  write, a draft whose journal revision changed, Not saved before sending, a failed
+  discard) shows one banner with one message in both languages: the latest
+  edits may exist only on this page; keep the editor open and do not reload or
+  close it. No in-editor copy advises reopening. (Route-level open errors,
+  shown before any editor exists, keep their own copy.) The create-admission
+  panels make no outcome claim ("nothing was created"), because
+  `/workflows/new/:draftKey` may reopen a draft whose first save committed.
+- Original operation: each unresolved attempt is bound, in page memory only, to
+  its own original claim: the claim this editor sent, or the journal's pending
+  claim it adopted when it opened (for example after a reload). The binding
+  belongs to one mounted editor: every fresh open (including reopening the
+  same workflow from the list without a reload) adopts the journal's CURRENT
+  claim, and never a claim an earlier editor on the page was bound to. A live
+  attempt is never rebound, and a detail refetch never reopens the editor. Check save
+  status and a storage-event refresh look up and settle only that original
+  operation. A different (newer) claim in the journal is never queried, cleared
+  or reported as saved; it keeps Save locked and becomes the next bound claim
+  once the original is settled. Success is never inferred from a claim's
+  absence: a late reply carries a receipt verified against the original claim,
+  and a refresh that no longer finds the original pending runs a read-only
+  lookup of it. A verified receipt exits Saving or the unresolved state once
+  (one settlement per attempt), without resending; a lookup miss keeps the
+  lock.
+- Unverifiable storage before the claim sends nothing and shows a visible
+  error. Only failures proven to happen before the request could leave (the
+  editor's own flush checks or the journal refusing the claim) say "nothing was
+  sent". A failure after the claim (the request, its reply, or recording the
+  receipt) whose journal cannot be read is uncertain: the editor offers Check
+  save status, which rereads the original operation once storage works and
+  never resends.
+- Cancel with changes asks to discard. `WorkflowDrafts.discard(key, revision)`
+  follows the alias and refuses while a save is pending. Otherwise it deletes a
+  create draft, or drops an identity draft's document under a new revision.
+- A lost save whose original operation is never found keeps its lock
+  (P3 contract).
+- A `base_version_stale` conflict keeps local changes; Discard is the only way
+  forward.

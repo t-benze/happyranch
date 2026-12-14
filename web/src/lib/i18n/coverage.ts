@@ -83,11 +83,21 @@ export interface NamespaceCoverage {
 
 export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
   {
-    namespace: 'workflows', routeTokens: ['workflows', 'workflows/setup', 'workflows/runs', 'workflows/definitions/:definitionId', 'workflows/runs/:runId'], status: 'translated',
-    qualifiedRouteTokens: ['src/routes.tsx#/orgs/:slug:workflows', 'src/routes.tsx#/orgs/:slug:workflows/setup', 'src/routes.tsx#/orgs/:slug:workflows/runs',
+    namespace: 'workflows',
+    routeTokens: ['workflows', 'workflows/new', 'workflows/new/:draftKey', 'workflows/w/:definitionId', 'workflows/w/:definitionId/edit',
+      'workflows/definitions/:definitionId', 'workflows/runs/:runId'],
+    status: 'translated',
+    qualifiedRouteTokens: ['src/routes.tsx#/orgs/:slug:workflows', 'src/routes.tsx#/orgs/:slug:workflows/new',
+      'src/routes.tsx#/orgs/:slug:workflows/new/:draftKey', 'src/routes.tsx#/orgs/:slug:workflows/w/:definitionId',
+      'src/routes.tsx#/orgs/:slug:workflows/w/:definitionId/edit',
       'src/routes.tsx#/orgs/:slug:workflows/definitions/:definitionId', 'src/routes.tsx#/orgs/:slug:workflows/runs/:runId'],
-    surfaces: ['SequentialWorkflowsPage'],
-    surfaceOwners: { SequentialWorkflowsPage: 'src/features/workflows/SequentialWorkflowsPage.tsx' },
+    surfaces: ['SequentialWorkflowsPage', 'WorkflowList', 'WorkflowDetail', 'WorkflowEditor'],
+    surfaceOwners: {
+      SequentialWorkflowsPage: 'src/features/workflows/SequentialWorkflowsPage.tsx',
+      WorkflowList: 'src/features/workflows/authoring/WorkflowList.tsx',
+      WorkflowDetail: 'src/features/workflows/authoring/WorkflowDetail.tsx',
+      WorkflowEditor: 'src/features/workflows/authoring/WorkflowEditor.tsx',
+    },
   },
   {
     namespace: 'root-shell',
@@ -104,9 +114,12 @@ export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
   },
   {
     namespace: 'redirects',
-    routeTokens: ['/orgs/:slug', 'spend', 'schedule', 'artifacts'],
+    routeTokens: ['/orgs/:slug', 'spend', 'schedule', 'artifacts', 'workflows/setup', 'workflows/runs'],
     status: 'not-applicable',
-    surfaces: ['OrgLayout (org-context wrapper, no copy)', 'NavigateToHome', 'SpendRedirect', 'ScheduleRedirect', 'retired Artifacts Navigate redirects'],
+    // THR-424 v4: the removed Workflows Runs/Setup sub-tabs redirect (Setup now
+    // lives in Settings → Organization).
+    surfaces: ['OrgLayout (org-context wrapper, no copy)', 'NavigateToHome', 'SpendRedirect', 'ScheduleRedirect', 'retired Artifacts Navigate redirects',
+      'WorkflowSetupRedirect', 'DesktopWorkflowSetupRoute', 'WorkflowRunsRedirect'],
   },
   {
     namespace: 'onboarding',
@@ -298,6 +311,7 @@ export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
       'DefinitionDetailDialog',
       'ArchiveDefinitionDialog',
       'SecretsSection',
+      'WorkflowSetupSection',
     ],
   },
   {
@@ -309,7 +323,7 @@ export const COVERAGE_MANIFEST: readonly NamespaceCoverage[] = [
       'SettingsPage.tsx:assistant',
       'SettingsPage.tsx:system',
       'SettingsPage.tsx:agents',
-      // THR-336: the removed Coding tab's URL redirects to Workflows → Setup.
+      // THR-336/THR-424 v4: the removed Coding tab's URL redirects to Settings → Organization (Workflow setup).
       'SettingsPage.tsx:coding',
       'SettingsPage.tsx:*',
     ],

@@ -16,8 +16,8 @@ import type { MessageKey } from '@/lib/i18n';
 import { deriveRun, genericVisitAssignments, parseDefinition, taskLinks, type DefView, type RunFacts, type SequentialRunDetail as Detail, type Visit } from '@/lib/workflowSequentialView';
 import { OutcomeBadge, RunHeadlineText, RunStateBadge, useRecordedToken, useVisitState } from '@/shared/workflows/SequentialRunPresentation';
 import { GenericRunState, HistoricalLabel, HoldFacts, isAccessRefusal, isProjectionUnavailable, Pill } from '@/shared/workflows/SequentialTaskBanner';
-import { AgentReported, EngineAuthenticated, ReadOnlyNote, RunTaskLinks, StaleNotice, TaskRef, V2ReadState } from './SequentialCommon';
-import { reviewDiagnostic } from './strings';
+import { AgentReported, EngineAuthenticated, ReadOnlyNote, RunTaskLinks, StaleNotice, TaskRef, V2ReadState } from '@/shared/workflows/SequentialCommon';
+import { reviewDiagnostic } from '@/shared/workflows/workflowDiagnostics';
 
 import { WorkflowRunSteps } from '@/shared/workflows/WorkflowRunSteps';
 import { taskRunView } from '@/lib/taskRunPresentation';

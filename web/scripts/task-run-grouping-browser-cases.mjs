@@ -262,7 +262,8 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   check('no carrier on step detail',await evaluate(page,noCarrier),true);
   check('step page no overflow',await evaluate(page,overflow),true);
   await shot(page,'step-held');await closePage(page);
-  for(const route of ['workflows/runs','workflows/runs/synthetic-run-42']){
+  // THR-424 v4: the Runs list sub-tab is removed (it redirects to Workflows); the run detail remains.
+  for(const route of ['workflows/runs/synthetic-run-42']){
     page=await open(route);await waitTrue(page,contains('RUN-42'),'run surface');
     check('no carrier on '+route,await evaluate(page,noCarrier),true);
     check('run page no overflow',await evaluate(page,overflow),true);
@@ -333,6 +334,8 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
     check('review second visit keeps Second visit, no revision',await evaluate(page,`(r=>${has('r[3]',L('taskRuns.repeat2'))} && !${has('r[3]',L('taskRuns.revision',{count:1}))})(${rows('RUN-42')})`),true);
     check('QA retry keeps Second visit',await evaluate(page,`(r=>${has('r[5]',L('taskRuns.repeat2'))})(${rows('RUN-42')})`),true);
     check('F7 node-task links are at least 44px tall',await evaluate(page,`[...document.querySelectorAll('main ol[aria-label] > li a[href*="/tasks/TASK-42"]')].every(a=>a.getBoundingClientRect().height>=44)`),true);
+    // Handoff item 7: at 1024px each visit's task link sits beneath its reasons (outcome cell), not beside the node.
+    if (width===1024) check('1024px: each visit task link sits below its outcome and reasons',await evaluate(page,`(r=>r.length>0 && r.every(li=>{const a=li.querySelector('a[href*="/tasks/"]');if(!a)return true;const cells=[...li.children].filter(e=>e.tagName==='DIV');return a.getBoundingClientRect().top>=cells[2].getBoundingClientRect().bottom-1;}))(${rows('RUN-42')})`),true);
     check('contained, no overflow',await evaluate(page,contained),true);
     await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-repeat-revision');await closePage(page);
   });

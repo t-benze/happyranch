@@ -58,8 +58,10 @@ status words and shared global tones stay unchanged.
 
 ## Sequential Workflows (U8a/U8b)
 
-`features/workflows/SequentialWorkflowsPage` mounts the read-only Definitions,
-Runs, definition overview and run detail routes. `lib/workflowSequentialView`
+`features/workflows/WorkflowsRoutes` mounts the Workflows tab (list, view,
+create and edit in `features/workflows/authoring`, THR-424 v4) and the redirects
+from the removed Runs and Setup sub-tabs. `features/workflows/SequentialWorkflowsPage`
+keeps the read-only definition overview and run detail routes. `lib/workflowSequentialView`
 is the pure recorded-facts model (definition parsing, exhaustion predicate,
 per-node visits); `shared/workflows/SequentialRunPresentation` and
 `SequentialTaskBanner` are shared with Task detail so run detail and banner render
@@ -72,7 +74,7 @@ definition keeps the derived process/exhaustion/assessments with a warning whose
 Refresh refetches the definition, and any other definition error explains that the
 original admitted definition is unavailable. No run control is mounted.
 
-`features/workflows/SequentialSetup` (Setup tab) manages fresh-run admission
+`shared/workflows/SequentialSetup` (Settings → Organization → Workflow setup; the Workflows Setup tab is retired) manages fresh-run admission
 through `useSequentialSettingsActions` / `useSequentialSettingsFence` provider
 custody. Admission receipts and lookup outcomes stay in per-QueryClient memory
 per org and workflow (never persisted). Setup offers a
@@ -94,7 +96,9 @@ a conflict read below the known committed generation. For `generation_stale` the
 read must be strictly newer than the refused basis; for `operation_conflict` it
 may equal that basis (both also respect the committed floor). The former
 Settings → Coding tab was removed (THR-336): `/orgs/:slug/settings/coding`
-redirects to Workflows → Setup. Cleanup B also retires the old settings routes,
+redirects to Settings → Organization, which hosts workflow Setup since THR-424 v4
+(`/orgs/:slug/workflows/setup` redirects there too; on desktop both open the
+Settings dialog at Organization). Cleanup B also retires the old settings routes,
 client/DTOs and original-key lookup; historical rows remain dormant. See
 `docs/specs/2026-11-12-sequential-coding-u8.md`.
 

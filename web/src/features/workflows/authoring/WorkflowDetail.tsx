@@ -1,0 +1,80 @@
+/** Saved definition (THR-424 v4): numbered nodes, responsibilities and labelled destinations. */
+import { Link, useLocation, useParams } from 'react-router-dom';
+import { Lock, Pencil } from 'lucide-react';
+import { Button } from '@/design-system/primitives/Button';
+import { PageTitle } from '@/design-system/patterns/PageTitle';
+import { useTranslation } from '@/hooks/i18n';
+import { ApiError } from '@/lib/api';
+import type { AuthorDetail } from '@/hooks/workflowAuthoring';
+import { errorCode, useAuthorWorkflow, type SavedFlash } from './hooks';
+import { summaryOf } from './model';
+import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
+import { Breadcrumbs } from './Breadcrumbs';
+
+export function WorkflowDetail(): JSX.Element {
+  const { slug = '', definitionId = '' } = useParams();
+  const { t } = useTranslation();
+  const q = useAuthorWorkflow(slug, definitionId);
+  const flash = (useLocation().state as SavedFlash | null) ?? undefined;
+  const name = useWorkflowName();
+  if (q.isPending) return <><Breadcrumbs current={t('wfa.loadingShort')} /><p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p></>;
+  if (q.isError) {
+    const missing = q.error instanceof ApiError && q.error.status === 404;
+    return <><Breadcrumbs current={missing ? t('wfa.notFoundCrumb') : t('wfa.detailErrorCrumb')} />
+      <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
+        <h1 className="font-display text-text-primary text-lg">{missing ? t('wfa.notFound') : t('wfa.detailError')}</h1>
+        <p className="text-text-muted text-sm">{missing ? t('wfa.notFoundBody') : <span className="font-mono text-xs">{errorCode(q.error)}</span>}</p>
+        {missing ? <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
+          : <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button>}
+      </div></>;
+  }
+  return <Loaded d={q.data} slug={slug} flash={flash} title={name(q.data)} />;
+}
+
+/**
+ * Round-6 rule 6: this workflow's editor is open in another tab of this browser. This tab shows
+ * the saved definition read-only, with no take-over and no Edit, Save, Check or Discard.
+ */
+export function WorkflowOpenElsewhere({ d, slug, title }: { d: AuthorDetail; slug: string; title: string }): JSX.Element {
+  return <Loaded d={d} slug={slug} title={title} openElsewhere />;
+}
+
+function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDetail; slug: string; flash?: SavedFlash; title: string; openElsewhere?: boolean }): JSX.Element {
+  const { t } = useTranslation();
+  const nodes = useDetailNodes()(d);
+  const editable = !openElsewhere && d.actions.includes('edit') && d.origin === 'org';
+  const label = nodeLabelOf(nodes?.map(n => n.name) ?? [], t('wfa.untitledNode'));
+  return <div className="max-w-290">
+    <Breadcrumbs current={title} />
+    {flash?.saved && <Banner tone="ok"><span className="wrap-anywhere">{t('wfa.savedFlash', { name: flash.saved })}</span></Banner>}
+    {flash?.savedNewer && <Banner tone="warn">{t('wfa.savedNewer')}</Banner>}
+    {openElsewhere && <Banner tone="warn" role="status" action={<Button asChild variant="outline" size="sm"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>}>
+      <strong>{t('wfa.lockedTitle')}</strong> {t('wfa.lockedBody')}</Banner>}
+    <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<><span className="wrap-anywhere">{title}</span>{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
+      lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
+      actions={editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>} />
+    {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}
+    {d.origin === 'org' && !editable && !openElsewhere && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
+    {!nodes ? <p role="alert">{t('seqwf.defUnparsed')}</p>
+      : <ol aria-label={t('wfa.nodesAria')} className="grid gap-3">{nodes.map((n, i) => <li key={n.key} className="border-border-default bg-surface-raised rounded-lg border px-4.5 py-4">
+        <div className="mb-2.5 flex items-center gap-2.5">
+          <NodeNumber n={i + 1} />
+          <h2 className="m-0 text-h3 font-semibold wrap-anywhere"><span className="sr-only">{t('wfa.nodeSr', { n: i + 1 })} </span>{n.name}</h2>
+          {i === 0 && <EntryTag />}
+        </div>
+        <div className="pl-8.5">
+          <h3 className="text-text-secondary mb-1 text-xs font-semibold">{t('wfa.responsibilities')}</h3>
+          {n.responsibilities.length === 1 ? <p className="text-text-primary mb-3 max-w-prose text-sm whitespace-pre-wrap wrap-anywhere">{n.responsibilities[0]}</p>
+            : <ul className="mb-3 ml-5 max-w-prose list-disc text-sm wrap-anywhere">{n.responsibilities.map((r, k) => <li key={k}>{r}</li>)}</ul>}
+          <h3 className="text-text-secondary mb-1.5 text-xs font-semibold">{t(n.paths.length > 1 ? 'wfa.nextPathsChoose' : 'wfa.nextPath')}</h3>
+          <ul className="grid gap-1.5">
+            {n.paths.map((p, k) => <li key={k} className="border-border-default bg-surface-sunken flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-sm border px-2.5 py-1.5">
+              <span className="text-text-primary min-w-35 text-sm font-semibold wrap-anywhere">{p.label}</span>
+              {p.hold ? <HoldText /> : <DestinationText resolved={p.resolved} nodeLabel={label} from={i} />}
+            </li>)}
+            <CantProceedRow />
+          </ul>
+        </div>
+      </li>)}</ol>}
+  </div>;
+}

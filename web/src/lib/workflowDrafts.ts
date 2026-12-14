@@ -107,6 +107,44 @@ function available(journal: Journal, key: string) {
   }
 }
 
+/**
+ * Errors the journal raised while refusing a save claim, before any request could be
+ * sent. Every other failure of `save` (the request, its reply, or recording the
+ * receipt) leaves the outcome uncertain.
+ */
+const beforeSend = new WeakSet<object>();
+export const refusedBeforeSend = (error: unknown): boolean => typeof error === 'object' && error !== null && beforeSend.has(error);
+
+/**
+ * The unresolved save claim ONE mounted editor is bound to: the claim it sent, or the journal's
+ * pending claim it adopted when it opened (for example after a reload). Check save status looks
+ * up and settles ONLY that original operation, even if the journal later holds a different
+ * (newer) claim, so it can never query, clear or report another revision. The outcome is proven
+ * by a verified receipt, never inferred from the claim's absence. Page memory only.
+ *
+ * A binding lives exactly as long as its editor: each fresh open makes a new one (adopting the
+ * journal's CURRENT claim), and an earlier editor's binding is never inherited. An attempt keeps
+ * the binding it started with, so a live attempt is never rebound.
+ */
+export class EditorBinding {
+  /** @internal */ claim?: SaveClaim;
+  private readonly slots = new Set<string>();
+  /** @internal */ constructor(private readonly storageKey: string) {}
+  /** Also answers for `key` (a create draft's identity once its first save confirmed). */
+  cover(key: string) {
+    const slot = this.storageKey + ' ' + key;
+    this.slots.add(slot);
+    bindings.set(slot, this);
+  }
+  /** While the editor is mounted, its slots resolve to this binding. */
+  attach() { for (const slot of this.slots) bindings.set(slot, this); }
+  detach() { for (const slot of this.slots) if (bindings.get(slot) === this) bindings.delete(slot); }
+}
+const bindings = new Map<string, EditorBinding>();
+const forget = (claim: Claim) => {
+  for (const binding of bindings.values()) if (binding.claim?.key === claim.key) delete binding.claim;
+};
+
 /** One short, origin-local critical section per change. Never wait for HTTP here. */
 export class WorkflowDrafts {
   private readonly storageKey: string;
@@ -152,6 +190,31 @@ export class WorkflowDrafts {
 
   read() { return this.access(false, j => j); }
 
+  /** A fresh binding for a newly opened editor of `key`, replacing any earlier editor's. */
+  bind(key: string) {
+    const binding = new EditorBinding(this.storageKey);
+    binding.cover(key);
+    return binding;
+  }
+
+  /** The mounted editor's binding for `key`, or a transient one when no editor is mounted. */
+  private binding(key: string) {
+    return bindings.get(this.storageKey + ' ' + key) ?? new EditorBinding(this.storageKey);
+  }
+
+  /**
+   * Journal custody for `key`: whether any claim is pending there, its operation key, and the
+   * original save claim the mounted editor is bound to. With no bound claim yet, binds to the journal's
+   * pending save claim (adopting it as this editor's original). Never rebinds a bound claim.
+   */
+  async custody(key: string): Promise<{ pending: boolean; pendingKey?: string; bound?: string }> {
+    const binding = this.binding(key);
+    const journal = await this.read();
+    const pending = journal.entries[journal.aliases[key] ?? key]?.pending;
+    if (pending?.action === 'save' && !binding.claim) binding.claim = pending;
+    return { pending: !!pending, pendingKey: pending?.key, bound: binding.claim?.key };
+  }
+
   open(document: WorkflowDocument, highWater: string, identity?: string, version = 0) {
     const copy = canonical(document);
     return this.access(true, j => {
@@ -177,19 +240,50 @@ export class WorkflowDrafts {
     });
   }
 
+  /**
+   * Founder-confirmed discard of unsaved local edits. Refused while a save is
+   * unresolved: the pending claim and its submitted document stay intact.
+   */
+  discard(key: string, revision: string) {
+    return this.access(true, j => {
+      // A confirmed create key is an alias: the draft lives under its identity.
+      const target = j.aliases[key] ?? key;
+      const entry = j.entries[target];
+      check(!entry?.pending, 'workflow_draft_locked');
+      const draft = entry?.draft;
+      if (!draft) return;
+      check(draft.revision === revision, 'workflow_draft_stale');
+      if (!draft.base) {
+        delete j.entries[target];
+      } else {
+        draft.revision = id();
+        delete draft.document;
+      }
+    });
+  }
+
   async save(key: string, revision: string, send: (body: AuthorSave) => Promise<AuthorReceipt>) {
-    const { pending, body } = await this.access(true, async j => {
-      available(j, key);
-      const entry = j.entries[key], draft = entry?.draft;
+    // The editor that pressed Save, captured now: a later editor's binding is never this attempt's.
+    const binding = this.binding(key);
+    const { pending, body, target } = await this.access(true, async j => {
+      // Always save under the journal's verified alias: once a first save confirmed (in any
+      // tab), the draft and its CAS base live under the identity, as edit() already follows.
+      const target = j.aliases[key] ?? key;
+      available(j, target);
+      const entry = j.entries[target], draft = entry?.draft;
       check(draft?.document && draft.revision === revision, 'workflow_draft_stale');
       const body: AuthorSave = canonical({ format: 'org-workflow-save@1', operation_key: id(),
-        identity: draft.base ? key : null, base_version: draft.base, submitted_revision: revision, document: draft.document });
+        identity: draft.base ? target : null, base_version: draft.base, submitted_revision: revision, document: draft.document });
       check(new TextEncoder().encode(JSON.stringify(body)).length <= 131072, 'request_too_large');
       const pending: SaveClaim = { action: 'save', key: body.operation_key, owner: id(), target: body.identity,
         base: draft.base, revision, digest: await hash(body), source: await hash(body.document) };
       entry.pending = pending;
-      return { pending, body };
+      return { pending, body, target };
+    }).catch((error: unknown) => {
+      if (typeof error === 'object' && error !== null) beforeSend.add(error);
+      throw error;
     });
+    binding.claim = pending;
     let receipt: AuthorReceipt;
     try {
       receipt = await send(body);
@@ -198,20 +292,31 @@ export class WorkflowDrafts {
       if ((status === 422 && (code === 'invalid_document' || code === 'invalid_request'))
         || (status === 413 && code === 'request_too_large')
         || (status === 409 && ['base_version_stale', 'preset_read_only', 'retired', 'org_secret_content_refused'].includes(code ?? ''))) {
-        await this.release(key, pending);
+        await this.release(target, pending);
       }
       throw error;
     }
-    return this.resolve(key, pending, receipt);
+    return this.resolve(target, pending, receipt);
   }
 
+  /**
+   * Check save status: reads the ORIGINAL operation the mounted editor is bound to (see
+   * `EditorBinding`), binding to the journal's pending claim only when nothing is bound yet.
+   * A newer claim in the journal is never queried or cleared here. Never resends.
+   */
   async recover(key: string, lookup: (operation: string) => Promise<AuthorReceipt>) {
-    const pending = (await this.read()).entries[key]?.pending;
-    check(pending?.action === 'save', 'workflow_original_required');
-    return this.resolve(key, pending, await lookup(pending.key));
+    const binding = this.binding(key);
+    const journal = await this.read();
+    const target = journal.aliases[key] ?? key;
+    const pending = journal.entries[target]?.pending;
+    if (pending?.action === 'save' && !binding.claim) binding.claim = pending;
+    const claim = binding.claim;
+    check(claim, 'workflow_original_required');
+    return this.resolve(target, claim, await lookup(claim.key));
   }
 
   private release(key: string, claim: Claim) {
+    forget(claim); // a definite refusal: nothing of this claim was applied
     return this.access(true, j => {
       const entry = j.entries[key];
       if (entry?.pending?.owner !== claim.owner || entry.pending.key !== claim.key
@@ -245,9 +350,14 @@ export class WorkflowDrafts {
       && r.settings_id === 'seq-settings-' + await hash([this.org, 'founder', settingsKey])
       && Number.isSafeInteger(r.version) && Number.isSafeInteger(r.generation) && r.generation >= r.version && (claim.target || r.generation === 1),
     'workflow_receipt_mismatch');
-    return this.access(true, async j => {
+    const settled = await this.access(true, async j => {
       const entry = j.entries[key];
-      if (!entry?.draft?.document || JSON.stringify(entry.pending) !== JSON.stringify(claim)) return null;
+      if (!entry?.draft?.document || JSON.stringify(entry.pending) !== JSON.stringify(claim)) {
+        // Another tab already recorded this claim's settlement. The verified receipt itself
+        // proves the save; the journal's current draft says whether anything newer is kept.
+        const current = j.entries[r.identity]?.draft;
+        return { receipt: r, dirty: !!current?.document || current?.base !== r.version };
+      }
       const draft = entry.draft;
       if (!claim.target) {
         check(!j.entries[r.identity] && !j.aliases[key], 'workflow_draft_conflict');
@@ -260,6 +370,8 @@ export class WorkflowDrafts {
       delete entry.pending;
       return { receipt: r, dirty: !!draft.document };
     });
+    forget(claim);
+    return settled;
   }
 
   /** The Setup API validates the entire receipt before resolving this promise. */

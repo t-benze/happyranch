@@ -6,7 +6,7 @@ import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
 import type { SequentialProjection, SequentialRun } from '@/shared/workflows/SequentialTaskBanner';
 import { isAccessRefusal, isLateOrgResponse, isProjectionUnavailable, Pill, ProjectionUnavailable } from '@/shared/workflows/SequentialTaskBanner';
-import { reviewDiagnostic } from './strings';
+import { reviewDiagnostic } from './workflowDiagnostics';
 
 export function ReadOnlyNote(): JSX.Element {
   const { t } = useTranslation();
