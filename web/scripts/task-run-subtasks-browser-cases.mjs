@@ -12,7 +12,7 @@ export function createSubtasksFixture(seed, org) {
   const roles = ['developer', 'reviewer', 'qa', 'final_manager'];
   const agents = ['frontend_engineer', 'code_reviewer', 'qa_engineer', 'engineering_manager'];
   const declared = { ...definition, nodes: nodes.map((id, i) => ({ ...definition.nodes[0], id, role: roles[i] })) };
-  let tasks = new Map(), details = [], mode = 'ok', variant = {}, heldReplies = [];
+  let tasks = new Map(), details = [], mode = 'ok', variant = {}, heldReplies = [], detailMode = 'ok';
   const task = (id, parent, agent, status, brief, extra = {}) => ({ task_id: id, parent_task_id: parent, assigned_agent: agent, status, brief, team: 'engineering',
     block_kind: null, created_at: '2026-12-13T02:00:00+00:00', updated_at: '2026-12-14T01:20:00+00:00', closed_at: null, cancelled_at: null,
     revisit_of_task_id: null, session_timeout_seconds: null, ...extra });
@@ -56,11 +56,22 @@ export function createSubtasksFixture(seed, org) {
     expected_held_event_id: `p8-held-${number}`, new_visit_id: null, request_digest: 'd'.repeat(64), receipt_digest: 'e'.repeat(64) }];
   const nativeCancel = (number, origin) => [{ event_id: `p8-native-${number}`, event_sequence: 98, kind: 'cancelled', origin, source_task_id: 'TASK-21679',
     source_status: origin === 'source_terminal' ? 'completed' : 'cancelled', visit_id: `p8-visit-${number}-6`, held_event_id: `p8-held-${number}` }];
+  /** Pinned custom labels (run-view@2 `workflow_name`, `nodes`, `cancel_only_destination`) on one run detail. */
+  function customize(detail, { target, used }) {
+    detail.run.definition = { ...detail.run.definition, identity: 'org/test-org/w_0123456789abcdef', version: 1 };
+    detail.workflow_name = 'Quarterly report';
+    detail.cancel_only_destination = target;
+    detail.nodes = [
+      { node_id: 'develop', title: 'Write report', choices: [{ token: 'produced', label: 'Draft ready', destination: 'review', name: 'Check facts' }] },
+      { node_id: 'review', title: 'Check facts', choices: [{ token: 'REQUEST_CHANGES', label: 'Correct totals', destination: 'develop', name: 'Write report' }] },
+    ];
+    detail.return_counters = [{ node_id: 'develop', used, limit: 2 }];
+  }
   const fixture = {
     active: false,
-    /** `v`: { run88: 'fixed'|'cancelling', run89: 'cancelled'|'founder'|'source', runs: 'zero', paused } */
+    /** `v`: { run88: 'fixed'|'cancelling', run89: 'cancelled'|'founder'|'source', runs: 'zero', paused, custom: 'return'|'cap' } */
     set(v = {}, read = 'ok') {
-      fixture.active = true; mode = read; variant = v; heldReplies = []; tasks = new Map(); details = [];
+      fixture.active = true; mode = read; variant = v; heldReplies = []; tasks = new Map(); details = []; detailMode = 'ok';
       const source = 'TASK-21679';
       tasks.set(source, task(source, null, 'engineering_manager', 'in_progress', 'Workflows v4 · desktop design'));
       tasks.set('TASK-9000', task('TASK-9000', source, 'technical_writer', 'completed', 'Check editor copy'));
@@ -82,27 +93,44 @@ export function createSubtasksFixture(seed, org) {
           [0, 'produced', ['Revision 3: conflicts announced in a live region.'], to('review')], [1, null, ['The Restore button stays enabled while restoring.'], back]];
         if (v.run89 === 'cancelled') run(89, source, 'Editor recovery', steps89, { state: 'finished', outcome: 'cancelled', controls: cancelControl(89) });
         else if (v.run89 === 'founder' || v.run89 === 'source') run(89, source, 'Editor recovery', steps89, { state: 'finished', outcome: 'cancelled', native: nativeCancel(89, v.run89 === 'founder' ? 'founder_cancel' : 'source_terminal') });
-        else run(89, source, 'Editor recovery', steps89, { state: 'held', hold: 'revision_limit_exhausted' });
+        else if (v.custom === 'return') {
+          // Custom (org/) run, refused third return: the callback's outcome is recorded, the transition is
+          // limit_exhausted and the run view serves the target (cancel_only_destination) and the pinned labels.
+          steps89[5] = [1, 'REQUEST_CHANGES', steps89[5][2], back];
+          run(89, source, 'Verify Q3 totals', steps89, { state: 'held', hold: 'limit_exhausted' });
+          customize(details.at(-1), { target: 'develop', used: 2 });
+        } else if (v.custom === 'cap') {
+          // Custom run held at another cap (visit limit): limit_exhausted with no served return target, 0 of 2 returns.
+          run(89, source, 'Verify Q3 totals', steps89.slice(0, 2), { state: 'held', hold: 'limit_exhausted' });
+          customize(details.at(-1), { target: null, used: 0 });
+        } else run(89, source, 'Editor recovery', steps89, { state: 'held', hold: 'revision_limit_exhausted' });
       }
       if (v.paused) tasks.get(source).pause = { org_slug: org, root_task_id: source, lifecycle_status: 'in_progress', held: true, effective_hold: true, generation: 1, control_state: 'paused',
         paused_at: '2026-12-14T01:00:00+00:00', resumed_at: null, blockers: [], evidence_complete: true, observed_at: '2026-12-14T01:01:00+00:00' };
       // Single run, no other children (RUN-91 at QA).
       tasks.set('TASK-21690', task('TASK-21690', null, 'engineering_manager', 'in_progress', 'Settings copy pass'));
       run(91, 'TASK-21690', 'Settings copy pass', [[0, 'produced', ['Copy updated.'], to('review')], [1, 'APPROVE', ['Copy reads well.'], to('qa')], [2, null, [], null]]);
-      // Recorded terminal failure through the declared fail path ("Can't proceed").
+      // Real declared hold: "Can't proceed" (BLOCK) holds a Coding v3 run (its pinned BLOCK edge is a hold).
       tasks.set('TASK-21695', task('TASK-21695', null, 'engineering_manager', 'in_progress', 'Archive export'));
-      run(90, 'TASK-21695', 'Archive export', [[0, 'produced', ['Export written.'], to('review')], [1, 'BLOCK', ['The archive format is not approved for export.'], { kind: 'fail' }]], { state: 'finished', outcome: 'failed' });
+      run(90, 'TASK-21695', 'Archive export', [[0, 'produced', ['Export written.'], to('review')], [1, 'BLOCK', ['The archive format is not approved for export.'], { kind: 'hold' }]], { state: 'held', hold: 'declared_edge' });
+      // SYNTHETIC terminal failure, kept distinct from the real holds above: only the recorded run status
+      // (terminal_outcome failed, as an older Coding run records it) makes a run red Failed. Not a Coding v3 path.
+      tasks.set('TASK-21697', task('TASK-21697', null, 'engineering_manager', 'in_progress', 'Release notes'));
+      run(93, 'TASK-21697', 'Release notes', [[0, 'produced', ['Notes drafted.'], to('review')], [1, null, ['Synthetic recorded failure: the run ended as failed.'], { kind: 'fail' }, 'failed']], { state: 'finished', outcome: 'failed' });
       // Crash: the run is held with the P1 hold cause, not failed.
       tasks.set('TASK-21696', task('TASK-21696', null, 'engineering_manager', 'in_progress', 'Search index rebuild'));
       run(92, 'TASK-21696', 'Search index rebuild', [[0, null, [], null, 'failed']], { state: 'held', hold: 'task_failed_without_result' });
     },
     setRead(value) { mode = value; },
+    /** Drives only RUN-88's own history read ('ok' | 'network'); the run list stays readable. */
+    setDetailRead(value) { detailMode = value; },
     release() { mode = 'ok'; heldReplies.splice(0).forEach(f => f()); },
     handle(req, res, leaf) {
       const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
       const runList = id => details.filter(d => d.run.tasks.some(t => t.task_id === id)).map(d => d.run);
       if (leaf === 'workflows/sequential/views/v2/runs') { json(200, { format: 'workflow-sequential-runs-view@2', org_slug: org, storage: 'readable', runs: details.map(d => d.run), next_cursor: null }); return true; }
       const detail = details.find(d => leaf === `workflows/sequential/views/v2/runs/${d.run.id}`);
+      if (detail && detail.run.id === 'p8-run-88' && detailMode === 'network') { req.socket.destroy(); return true; }
       if (detail) { json(200, detail); return true; }
       const match = leaf.match(/^tasks\/([^/]+)(.*)$/);
       if (!match) return false;
@@ -157,7 +185,7 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
   const runBox = run => `${toggle(run)}.closest('[data-run-state]')`;
   // Top-level items in order: a run row reads its run ID, a Track its carrier ID, other rows their task ID.
   const card = `[...${list}.querySelector('section').children].at(-1)`;
-  const topItems = `[...${card}.children].map(c=>c.matches('[data-run-state]')?(c.querySelector('h3 button')?.id.replace('run-toggle-','')??'run'):c.querySelector('[aria-controls^="track-steps-"]')?c.querySelector('[aria-controls^="track-steps-"]').getAttribute('aria-controls').replace('track-steps-',''):(c.textContent.match(/TASK-\\d+/)||['note'])[0])`;
+  const topItems = `[...${card}.children].map(c=>c.matches('[data-runs-note]')?'note':c.matches('[data-run-state]')?(c.querySelector('h3 button')?.id.replace('run-toggle-','')??'run'):c.querySelector('[aria-controls^="track-steps-"]')?c.querySelector('[aria-controls^="track-steps-"]').getAttribute('aria-controls').replace('track-steps-',''):(c.textContent.match(/TASK-\\d+/)||['note'])[0])`;
   const countText = `${list}.querySelector('h3 + span')?.textContent`;
   const scrollTop = `(()=>{const sc=document.querySelector('main .overflow-y-auto'),h=${list}.querySelector('h3');sc.scrollTop+=h.getBoundingClientRect().top-sc.getBoundingClientRect().top-12;return true;})()`;
   const step = async (id, what, body) => { beginCase(`${selected}-${id}`, what); await body(); endCase(); };
@@ -192,9 +220,13 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await waitTrue(page, `${expanded('RUN-88')}==='true' && ${expanded('RUN-89')}==='true'`, 'all runs open');
     check('label switches to Collapse all runs', await evaluate(page, `[...${list}.querySelectorAll('button')].some(b=>b.textContent===${quote(L('taskRuns.collapseAllRuns'))})`), true);
     check('Track unchanged by Expand all runs', await evaluate(page, trackOpen), before);
-    // Back: open a visit task from RUN-89, then go back.
-    await evaluate(page, `[...${runBox('RUN-89')}.querySelectorAll('a')].find(a=>a.textContent.includes('TASK-8904')).scrollIntoView({block:'center'})`);
+    // Back: collapse the Track (finding 6: its disclosure must survive Back), open a visit task from RUN-89, go back.
+    await clickSrc(page, `document.querySelector('[aria-controls="track-steps-TASK-21745"]')`);
+    await waitTrue(page, `${trackOpen}==='false'`, 'Track collapsed');
+    const visitLink = `[...${runBox('RUN-89')}.querySelectorAll('a')].find(a=>a.textContent.includes('TASK-8904'))`;
+    await evaluate(page, `${visitLink}.scrollIntoView({block:'center'})`);
     const scrolled = await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`);
+    const linkY = await evaluate(page, `${visitLink}.getBoundingClientRect().top`);
     await clickSrc(page, `[...${runBox('RUN-89')}.querySelectorAll('a')].find(a=>a.textContent.includes('TASK-8904'))`);
     await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-8904')`, 'node task opened');
     check('opening a node task changes no toggle (stored state)', await evaluate(page, `JSON.parse(sessionStorage.getItem('happyranch.taskRuns.open.${org}:TASK-21679'))`), { 'p8-run-88': true, 'p8-run-89': true });
@@ -204,6 +236,8 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     check('Back restores open rows', await evaluate(page, `${expanded('RUN-88')}==='true' && ${expanded('RUN-89')}==='true'`), true);
     check('Back restores scroll (±40px)', Math.abs(restored - scrolled) <= 40, true);
     check('Back restores focus to the opened link', await evaluate(page, `document.activeElement.tagName==='A' && document.activeElement.textContent.includes('TASK-8904')`), true);
+    check('Back keeps the collapsed Track (finding 6)', await evaluate(page, trackOpen), 'false');
+    check('Back keeps the link where it was (±40px, finding 6)', Math.abs(await evaluate(page, `${visitLink}.getBoundingClientRect().top`) - linkY) <= 40, true);
     await closePage(page);
   });
 
@@ -236,14 +270,29 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     });
   }
 
-  await step('failed-cant-proceed', "Failed only via a recorded Can't proceed (declared fail path)", async () => {
+  await step('cant-proceed-held', "Can't proceed holds the run: Held badge from the recorded status, visit shows Can't proceed and its reason", async () => {
     f.set(); const page = await open('tasks/TASK-21695');
     await waitTrue(page, `${expanded('RUN-90')}==='true'`, 'single run opens by default');
     await pause(300);
-    check('failed state, red box', await evaluate(page, `${runBox('RUN-90')}.dataset.runState==='failed' && !!${runBox('RUN-90')}.querySelector('.bg-tier-red-tint')`), true);
-    check("Can't proceed named", await evaluate(page, `${runBox('RUN-90')}.textContent.includes(${quote(L('taskRuns.causeBlocked', { node: L('taskRuns.roleReview') }))})`), true);
+    check('held state, amber, never red', await evaluate(page, `${runBox('RUN-90')}.dataset.runState==='held' && !${runBox('RUN-90')}.querySelector('.bg-tier-red-tint')`), true);
+    check('no Failed pill', await evaluate(page, `![...${runBox('RUN-90')}.querySelectorAll('span')].some(e=>e.textContent===${quote(L('taskRuns.failed'))})`), true);
+    check("Can't proceed named in the cause box", await evaluate(page, `${runBox('RUN-90')}.textContent.includes(${quote(L('taskRuns.causeBlocked', { node: L('taskRuns.roleReview') }))})`), true);
+    check('recorded reason shown', await evaluate(page, `${runBox('RUN-90')}.textContent.includes(${quote(L('taskRuns.reason', { reason: 'The archive format is not approved for export.' }))})`), true);
+    check("visit shows Can't proceed", await evaluate(page, `${runBox('RUN-90')}.textContent.includes(${quote(L('taskRuns.cantProceed'))})`), true);
+    check('hold keeps its recovery actions, no cancel-only copy', await evaluate(page, `${runBox('RUN-90')}.textContent.includes(${quote(L('taskRuns.recovery').slice(0, 30))}) && !${runBox('RUN-90')}.textContent.includes(${quote(L('taskRuns.limitNote', { agent: 'engineering_manager' }).slice(0, 20))})`), true);
     check('Subtasks kept for a run-only task', await evaluate(page, `${list}.textContent.includes(${quote(L('tasks.detail.subtasks.heading'))})`), true);
-    await shot(page, 'failed-cant-proceed');
+    await shot(page, 'cant-proceed-held');
+    await closePage(page);
+  });
+
+  await step('terminal-failed-synthetic', 'SYNTHETIC recorded terminal failure (older Coding run status): red Failed only from the run status', async () => {
+    f.set(); const page = await open('tasks/TASK-21697');
+    await waitTrue(page, `${expanded('RUN-93')}==='true'`, 'single run open');
+    await pause(300);
+    check('failed state, red box', await evaluate(page, `${runBox('RUN-93')}.dataset.runState==='failed' && !!${runBox('RUN-93')}.querySelector('.bg-tier-red-tint')`), true);
+    check('recorded failure cause shown', await evaluate(page, `${runBox('RUN-93')}.textContent.includes('Synthetic recorded failure: the run ended as failed.')`), true);
+    check("no Can't proceed copy on a failure", await evaluate(page, `!${runBox('RUN-93')}.textContent.includes(${quote(L('taskRuns.causeBlocked', { node: L('taskRuns.roleReview') }))})`), true);
+    await shot(page, 'terminal-failed-synthetic');
     await closePage(page);
   });
 
@@ -285,6 +334,9 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await waitTrue(page, `(${countText}||'').includes(${quote(L('tasks.detail.subtasks.runsUnavailable'))})`, 'runs unavailable');
     check('ordinary row and Track visible', await evaluate(page, `${main}.textContent.includes('TASK-9000') && ${main}.textContent.includes('TASK-21745')`), true);
     check('inline unavailable message with Retry', await evaluate(page, `${list}.textContent.includes(${quote(L('taskRuns.unavailableTask'))})`), true);
+    check('count: 1 task · 1 Track · runs unavailable (finding 1)', await evaluate(page, countText), [L('tasks.detail.subtasks.countTasks', { count: 1 }), L('tasks.detail.tracks.countTracks', { count: 1 }), L('tasks.detail.subtasks.runsUnavailable')].join(' · '));
+    check('no loose node-task rows: top level is task, Track, note (finding 1)', await evaluate(page, topItems), ['TASK-9000', 'TASK-21745', 'note']);
+    check('plain node-task links grouped under the Unavailable row', await evaluate(page, `new Set([...${list}.querySelectorAll('[data-runs-note] a')].map(a=>(a.textContent.match(/TASK-8[89]\\d\\d/)||[''])[0]).filter(Boolean)).size`), 9);
     await evaluate(page, scrollTop); await pause(150); await shot(page, 'unavailable');
     f.setRead('ok');
     await clickSrc(page, `[...${list}.querySelectorAll('button')].find(b=>b.textContent===${quote(L('taskRuns.retry'))})`);
@@ -302,7 +354,91 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await waitTrue(page, `(${countText}||'').includes(${quote(L('tasks.detail.subtasks.countRunsStale', { count: 2 }))})`, 'stale count');
     check('stale chips on both runs', await evaluate(page, `[...document.querySelectorAll('[data-run-state]')].filter(r=>r.textContent.includes(${quote(L('taskRuns.staleAt', { time: '' }).trim())})).length`), 2);
     check('inline stale message', await evaluate(page, `${list}.textContent.includes(${quote(L('taskRuns.unavailableStale'))})`), true);
+    // Finding 4: every run title keeps a visible width and the stale chip overlaps neither the title nor the WORKFLOW label.
+    check('titles visible, stale chip overlaps nothing (finding 4)', await evaluate(page, `[...document.querySelectorAll('[data-run-state] h3 button')].every(b=>{
+      const row=b.closest('[data-run-state]'),chip=row.querySelector('.border-dashed').getBoundingClientRect(),title=b.querySelector('.truncate'),label=b.querySelector('.rounded-full').getBoundingClientRect(),tr=title.getBoundingClientRect();
+      const hit=r=>!(chip.right<=r.left||chip.left>=r.right||chip.bottom<=r.top||chip.top>=r.bottom);
+      return title.clientWidth>=40 && !hit(label) && !hit(tr);})`), true);
     await evaluate(page, scrollTop); await pause(150); await shot(page, 'stale');
+    await closePage(page);
+  });
+
+  await step('detail-stale', "Only RUN-88's history refresh fails: that row is stale with its own last load time; Retry is scoped to it", async () => {
+    f.set(); const page = await open('tasks/TASK-21679?run=RUN-88');
+    await waitTrue(page, `${expanded('RUN-88')}==='true'`, 'loaded');
+    f.setDetailRead('network');
+    await evaluate(page, `window.dispatchEvent(new Event('visibilitychange')); true`);
+    await waitTrue(page, `${runBox('RUN-88')}.textContent.includes(${quote(L('taskRuns.unavailableRunStale'))})`, 'run stale message');
+    check('stale chip with a time on RUN-88 (finding 5)', await evaluate(page, `/\\d\\d:\\d\\d/.test(${runBox('RUN-88')}.querySelector('.border-dashed')?.textContent ?? '')`), true);
+    check('RUN-89 not marked stale', await evaluate(page, `!${runBox('RUN-89')}.querySelector('.border-dashed')`), true);
+    check('list count not stale', await evaluate(page, countText), [L('tasks.detail.subtasks.countTasks', { count: 1 }), L('tasks.detail.tracks.countTracks', { count: 1 }), L('tasks.detail.subtasks.countRuns', { count: 2 })].join(' · '));
+    check('Retry inside RUN-88 only', await evaluate(page, `[...${runBox('RUN-88')}.querySelectorAll('button')].some(b=>b.textContent===${quote(L('taskRuns.retry'))}) && ![...${runBox('RUN-89')}.querySelectorAll('button')].some(b=>b.textContent===${quote(L('taskRuns.retry'))})`), true);
+    await evaluate(page, `${toggle('RUN-88')}.scrollIntoView({block:'start'}); true`); await pause(150); await shot(page, 'detail-stale');
+    f.setDetailRead('ok');
+    await clickSrc(page, `[...${runBox('RUN-88')}.querySelectorAll('button')].find(b=>b.textContent===${quote(L('taskRuns.retry'))})`);
+    await waitTrue(page, `!${runBox('RUN-88')}.querySelector('.border-dashed')`, 'Retry clears stale');
+    await closePage(page);
+  });
+
+  await step('custom-return-limit', 'Custom run: pinned names/choices; refused third return (limit_exhausted, served target) reads requested, not started', async () => {
+    f.set({ custom: 'return' }); const page = await open('tasks/TASK-21679?run=RUN-89');
+    await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
+    await pause(300);
+    const box = runBox('RUN-89');
+    check('pinned workflow name in the title (finding 3)', await evaluate(page, `${toggle('RUN-89')}.textContent.includes('Quarterly report · Verify Q3 totals')`), true);
+    check('pinned node titles and choice label (finding 3)', await evaluate(page, `['Write report','Check facts','Correct totals'].every(s=>${box}.textContent.includes(s)) && !${box}.textContent.includes(${quote(L('taskRuns.roleDeveloper'))})`), true);
+    check('refused return names the served target (finding 2)', await evaluate(page, `${box}.textContent.includes(${quote(L('taskRuns.returnRequested', { node: 'Write report' }))})`), true);
+    check('return-limit counter uses the pinned name', await evaluate(page, `${box}.textContent.includes(${quote(L('taskRuns.returnsUsed', { node: 'Write report', used: 2, limit: 2 }))})`), true);
+    check('cancel-only note', await evaluate(page, `${box}.textContent.includes(${quote(L('taskRuns.limitNote', { agent: 'engineering_manager' }).slice(0, 20))})`), true);
+    check('held visit finding kept', await evaluate(page, `${box}.textContent.includes('The Restore button stays enabled while restoring.')`), true);
+    check('no overflow', await evaluate(page, overflow), true);
+    await evaluate(page, `${toggle('RUN-89')}.scrollIntoView({block:'start'}); true`); await pause(150); await shot(page, 'custom-return-limit');
+    await closePage(page);
+  });
+
+  await step('custom-other-cap', 'Custom run held at another cap (limit_exhausted, no served target): no return-limit guidance', async () => {
+    f.set({ custom: 'cap' }); const page = await open('tasks/TASK-21679?run=RUN-89');
+    await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
+    await pause(300);
+    const box = runBox('RUN-89');
+    check('P1 cause: a run limit is exhausted', await evaluate(page, `${box}.textContent.includes(${quote(L('seqwf.v2.cause.limitExhausted'))})`), true);
+    check('no cancel-only / return-limit copy (finding 2)', await evaluate(page, `!${box}.textContent.includes(${quote(L('taskRuns.limitNote', { agent: 'engineering_manager' }).slice(0, 20))}) && !${box}.textContent.includes(${quote(L('taskRuns.returnsUsed', { node: 'Write report', used: 0, limit: 2 }))})`), true);
+    check('no requested-not-started copy', await evaluate(page, `!${box}.textContent.includes(${quote(L('taskRuns.returnRequested', { node: 'Write report' }))})`), true);
+    await evaluate(page, `${toggle('RUN-89')}.scrollIntoView({block:'start'}); true`); await pause(150); await shot(page, 'custom-other-cap');
+    await closePage(page);
+  });
+
+  await step('slow-back', 'Back with a run list that answers after 8.6 s: restore on readiness; user interaction cancels a pending restore', async () => {
+    f.set(); const page = await open('tasks/TASK-21679?run=RUN-89');
+    await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
+    await pause(300);
+    const visitLink = `[...(${runBox('RUN-89')}?.querySelectorAll('a') ?? [])].find(a=>a.textContent.includes('TASK-8904'))`;
+    await evaluate(page, `${visitLink}.scrollIntoView({block:'center'}); true`);
+    const scrolled = await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`);
+    await clickSrc(page, visitLink);
+    await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-8904')`, 'node task opened');
+    f.setRead('loading');
+    await evaluate(page, `history.back(); true`);
+    await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-21679')`, 'back');
+    await pause(8600); f.release();
+    await waitTrue(page, `document.activeElement===${visitLink}`, 'restored after readiness (finding 7)');
+    await pause(200);
+    check('focus on the opened link after a slow list (finding 7)', await evaluate(page, `document.activeElement===${visitLink}`), true);
+    check('scroll restored (±40px)', Math.abs(await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`) - scrolled) <= 40, true);
+    check('link inside the viewport', await evaluate(page, `(()=>{const r=${visitLink}.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()`), true);
+    await shot(page, 'slow-back');
+    // Interaction cancels: go again, interact while the list is still loading; no later jump or focus move.
+    await clickSrc(page, visitLink);
+    await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-8904')`, 'node task opened again');
+    f.setRead('loading');
+    await evaluate(page, `history.back(); true`);
+    await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-21679')`, 'back again');
+    await pause(400);
+    await evaluate(page, `window.dispatchEvent(new PointerEvent('pointerdown')); document.querySelector('main .overflow-y-auto').scrollTop=0; true`);
+    f.release();
+    await waitTrue(page, `Boolean(${visitLink})`, 'rows after release');
+    await pause(600);
+    check('no restore after user interaction', await evaluate(page, `document.activeElement!==${visitLink} && document.querySelector('main .overflow-y-auto').scrollTop===0`), true);
     await closePage(page);
   });
 

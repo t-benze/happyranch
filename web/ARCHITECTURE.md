@@ -32,10 +32,13 @@ its own state, independently of the initiator and native step status.
 
 Task detail collects all task-run cursor pages before sorting by `run_number`;
 a later-page refusal discards the projection. Loading uses skeletons; unavailable
-reads offer Retry and promote permitted native steps through hidden carrier nodes
-as a plain fallback, without run metadata or a false empty-runs claim. Nested run
-reads also have explicit loading/error states. Groups expand by default except
-terminal groups when the initiator owns at least three runs. Collapse state and
+reads offer Retry and group the permitted native steps (found through hidden carrier
+nodes) beneath the Unavailable row as a plain fallback, without run metadata, a false
+empty-runs claim or loose Subtasks rows; the execution tree still promotes them.
+Nested run reads also have explicit loading/error states. Runs are rows in the
+Subtasks list (THR-424 P8): a single run opens by default, several start collapsed
+unless a `?run=` deep link names one; open rows and Track disclosures are kept per
+task in session storage. Collapse state and
 focus survive locale changes. Step detail substitutes the initiator in the parent
 lineage and shows the run/role/attempt breadcrumb. Run pages omit carrier links.
 

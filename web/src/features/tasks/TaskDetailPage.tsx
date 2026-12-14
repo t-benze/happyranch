@@ -34,7 +34,7 @@ import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
 import { getTask } from '@/lib/api/tasks';
 import { isProjectionUnavailable } from '@/shared/workflows/SequentialTaskBanner';
 import { useTaskRunGroups } from '@/hooks/workflows';
-import { placeSubtaskSlots, presentTaskTree, type PlaceableRun } from '@/lib/taskRunPresentation';
+import { hiddenStepNodes, placeSubtaskSlots, presentTaskTree, type PlaceableRun } from '@/lib/taskRunPresentation';
 import { formatDateShapeFor } from '@/lib/i18n/format';
 import {
   ExpandAllRuns, RunHeldBadge, RunsListNote, WorkflowRunRow, WorkflowSkeleton, WorkflowStepContext, WorkflowUnavailable,
@@ -302,8 +302,9 @@ function TaskSubtasks({
       carrierIds: summaries[i]!.tasks.filter((link) => link.relationship === 'carrier').map((link) => link.task_id) }))
     // Runs unknown yet: hold the first carrier's place for the inline loading/unavailable row.
     : carrierIds.map((id) => ({ id: `pending:${id}`, runNumber: 0, carrierIds: [id], entry: null }));
-  const note = (key: string) => ({ key, element: <div key={key} className="border-border-default border-b last:border-b-0">
-    <RunsListNote state={runsState === 'ok' ? 'loading' : runsState} retry={retryRuns} /></div> });
+  const note = (key: string) => ({ key, element: <div key={key} data-runs-note="" className="border-border-default border-b last:border-b-0">
+    <RunsListNote state={runsState === 'ok' ? 'loading' : runsState} retry={retryRuns} base={base}
+      fallbackSteps={runsState === 'fail' ? hiddenStepNodes(fallbackSteps, shownChildren) : []} /></div> });
   const items: ExecutionListItem[] = [];
   let noted = runsState === 'ok';
   for (const slot of placeSubtaskSlots(rawChildren, shownChildren, placeable)) {
@@ -332,6 +333,7 @@ function TaskSubtasks({
       nodes={shownChildren}
       items={items}
       count={count}
+      storageScope={scope}
       renderPlain={(c) => <SubtaskRow node={c} />}
       actions={showRuns && runs.length > 1 && rows.openable.length > 0 ? <ExpandAllRuns rows={rows} /> : null}
       notice={paused && showRuns && runs.length > 0 ? <p className="bg-info-soft mb-2.5 rounded-md p-3 text-sm">{t('taskRuns.paused')}</p> : null}
@@ -1012,6 +1014,9 @@ export function TaskDetailPage(): JSX.Element {
   const rawRecall = !recall.isError ? selectedRecall(recall.data, taskId) : null;
   const runsFailed = workflowQuery.isError || isProjectionUnavailable(workflowQuery.data);
   const validRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, runsFailed) : null;
+  // The Subtasks list never promotes node tasks to loose rows: with the run list unavailable they are grouped
+  // under its Unavailable row (and stay in the execution tree below), out of the top-level count.
+  const subtaskRecall = rawRecall && presentation ? presentTaskTree(rawRecall, presentation, false) : null;
   // A failed refresh keeps the last loaded runs as stale; an empty retained list is unavailable, never zero.
   const runsState: RunsState = workflowData ? workflowQuery.refreshFailed ? sourceRuns.length ? 'stale' : 'fail' : 'ok'
     : runsFailed ? 'fail' : 'loading';
@@ -1270,8 +1275,8 @@ export function TaskDetailPage(): JSX.Element {
                 <TaskSubtasks
                   scope={subtaskScope}
                   base={`/orgs/${slug}`}
-                  rawChildren={validRecall && rawRecall ? rawRecall.children : []}
-                  shownChildren={validRecall?.children ?? []}
+                  rawChildren={subtaskRecall && rawRecall ? rawRecall.children : []}
+                  shownChildren={subtaskRecall?.children ?? []}
                   carrierIds={presentation.carrier_task_ids}
                   runs={sourceRuns}
                   runsState={runsState}

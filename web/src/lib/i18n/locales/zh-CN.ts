@@ -113,6 +113,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "taskRuns.recoveryExhausted": "此运行的恢复额度已用完，无法重试、更新说明后重试或改派。唯一的操作是由发起任务的经理 {agent} 取消此运行。",
   "taskRuns.returnRequested": "已请求退回到{node}，未开始。",
   "taskRuns.unavailableStale": "无法刷新工作流运行。下方显示的是上次成功加载的运行，可能已过期。",
+  "taskRuns.unavailableRunStale": "无法刷新此运行。下方的访问记录来自上次成功加载，可能已过期。",
   "taskRuns.rowLabel": "工作流",
   "taskRuns.expandAllRuns": "展开全部运行",
   "taskRuns.collapseAllRuns": "收起全部运行",

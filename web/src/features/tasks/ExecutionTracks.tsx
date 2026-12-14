@@ -544,6 +544,17 @@ function TrackGroup({
  * List
  * ================================================================ */
 
+const collapsedTracksKey = (scope: string): string => `happyranch.taskTracks.collapsed.${scope}`;
+function readCollapsedTracks(scope: string | undefined): Set<string> | null {
+  if (!scope) return null;
+  try {
+    const value: unknown = JSON.parse(sessionStorage.getItem(collapsedTracksKey(scope)) ?? 'null');
+    return Array.isArray(value) ? new Set(value.filter((id): id is string => typeof id === 'string')) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** A rendered Subtasks item: a recall row (Track or ordinary) or a caller-owned element such as a workflow run
  * row or an inline runs note (THR-424 P8). Elements draw their own `border-b last:border-b-0` divider. */
 export type ExecutionListItem = { key: string; node: TaskRecallNode } | { key: string; element: ReactNode };
@@ -555,6 +566,7 @@ export function ExecutionTrackList({
   count: countOverride,
   actions,
   notice,
+  storageScope,
 }: {
   nodes: TaskRecallNode[];
   /** Render order when the list also holds runs or notes; defaults to `nodes`. */
@@ -566,6 +578,9 @@ export function ExecutionTrackList({
   actions?: ReactNode;
   /** A note shown under the header. */
   notice?: ReactNode;
+  /** THR-424 P8: when set, Track disclosures are kept per task in session storage so Back restores them
+   * (before focus is placed) and a reload keeps them. Display-only. */
+  storageScope?: string;
 }): JSX.Element {
   const { t } = useTranslation();
   const tracks = nodes.filter(isTrackNode);
@@ -573,9 +588,9 @@ export function ExecutionTrackList({
   const prefix = sharedPrefix(tracks.map((n) => firstLine(n.brief)));
   const many = nodes.length >= 6;
   // Completed tracks start collapsed only when the parent has 6+ children.
-  const [collapsed, setCollapsed] = useState<Set<string>>(
+  const [collapsed, setCollapsedState] = useState<Set<string>>(
     () =>
-      new Set(
+      readCollapsedTracks(storageScope) ?? new Set(
         many
           ? tracks
               .filter((n) => trackHeaderStatus(trackSteps(n), t, n.status).status === 'completed')
@@ -583,6 +598,18 @@ export function ExecutionTrackList({
           : [],
       ),
   );
+  const setCollapsed = (update: Set<string> | ((prev: Set<string>) => Set<string>)): void =>
+    setCollapsedState((prev) => {
+      const next = typeof update === 'function' ? update(prev) : update;
+      if (storageScope) {
+        try {
+          sessionStorage.setItem(collapsedTracksKey(storageScope), JSON.stringify([...next]));
+        } catch {
+          /* storage unavailable: keep in memory */
+        }
+      }
+      return next;
+    });
   const anyCollapsed = tracks.some((n) => collapsed.has(n.task_id));
   const toggle = (id: string): void =>
     setCollapsed((prev) => {

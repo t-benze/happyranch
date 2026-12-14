@@ -11,34 +11,52 @@ inside their run. The header counts tasks, tracks and runs separately ("1 task �
 1 track · 2 runs"; visits never add to it); while the run list loads it reads "runs
 loading" with an inline loading row where the runs go, after a failure "runs
 unavailable" with an inline Unavailable row and Retry (ordinary rows and Tracks stay
-visible), and with retained data after a failed refresh "N runs (stale)" with a
-"stale · HH:MM" chip (last successful load) on each run row. It never shows a false
+visible; the permitted plain node-task links are grouped beneath that row, never
+promoted to loose Subtasks rows or counted; the execution tree still lists them), and
+with retained data after a failed refresh "N runs (stale)" with a "stale · HH:MM" chip
+(last successful load) on each run row. A run whose own history refresh fails keeps
+its retained history with its own "stale · HH:MM" chip (that read's last successful
+load) and a note whose Retry repeats only that read. It never shows a false
 zero. With zero confirmed runs the Subtasks list is unchanged. A run row reuses the
 Track row anatomy: chevron, workflow glyph, WORKFLOW label, workflow name · first
-request line, status pill with icon (running, held, completed, cancelled, cancelling,
+request line (a custom `org/` run uses the served pinned `workflow_name`, node titles
+and choice labels in the title, path, status line, counters and visits; release presets
+and absent fields keep the localized labels), status pill with icon (running, held, completed, cancelled, cancelling,
 failed), right-aligned run ID (links to the run page; the ID is also in the toggle's
 accessible name), a path strip of the actual visits (forward visits green, returns
 amber with the outcome, the active visit blue, a recorded terminal failure red; after
 four visits a "N earlier visits" chip replaces all but the last two; a completed run
-ends with Complete) and an always-visible status line or box. Red failed is only a
-recorded terminal `failed` outcome (a declared fail path such as Can't proceed); a
-crash or timeout holds the run and shows the held box with its P1 hold cause. Open
+ends with Complete) and an always-visible status line or box. When the list column is
+narrow (e.g. 1024px beside the rail) the status group stacks under the title, so the
+title keeps its width. The badge comes only from the recorded run status. Can't
+proceed holds the run: Held, and the visit shows Can't proceed with its recorded
+reason. A crash or timeout is also Held, with No outcome on the visit and its P1 hold
+cause. Red Failed is only a run recorded as terminally `failed` (for example an older
+Coding run). Each hold shows only the actions that run allows. Open
 row state is kept per initiating task in session storage: one run opens by default, several
 start collapsed unless a deep link (`/tasks/<id>?run=RUN-N`, display ID or run ID)
 names one, which opens it, scrolls it into view and focuses its toggle. Expand all
 runs / Collapse all runs acts only on run rows whose history loaded and never on
-Tracks. Opening a task link changes no toggle; Back restores the open rows, the
-scroll position and focus on the opened link. Retry rebuilds rows keyed by run ID,
+Tracks. Opening a task link changes no toggle; Back restores the open run rows and
+the Track disclosures (both kept per task in session storage), then the scroll
+position and focus on the opened link. That restore waits until the list is ready
+(the link is rendered and nothing above it is loading), with no time cutoff; user
+interaction (pointer, key, wheel, touch) or navigating away cancels a pending restore. Retry rebuilds rows keyed by run ID,
 without duplicates. While the initiating task is paused, a note under the header says
 held or returned runs wait for its resume. Held, Failed and Cancelled rows
 show the cause and the initiating manager as owner. A
-return-limit hold (`revision_limit_exhausted` or `limit_exhausted`) lists returns per
-destination (`return_counters`) and says only the initiating manager can cancel. Other
-holds qualify retry/rebrief/reassign by the
+return-limit hold lists returns per destination (`return_counters`) and says only the
+initiating manager can cancel. There are two return-limit cases:
+`revision_limit_exhausted` (release presets; null outcome), and `limit_exhausted` with
+a served `cancel_only_destination` (custom runs; the refused callback's outcome is
+recorded and the served target is the return). `limit_exhausted` without a served
+target is another cap (visits, events, recoveries): it keeps the P1 cause and recovery
+wording, with no return-limit copy or counters. Other holds qualify retry/rebrief/reassign by the
 run's remaining recovery allowances and say cancel-only once the served counts reach
 the definition's ceilings (for example `max_recoveries` 0). Cancelled rows name the
 origin: the cancelling agent for a control cancel, the founder, or the initiating task
-ending (the read serves no cancel time, so none is shown). Running rows read "Now:
+ending. Only the actor is shown: the read serves no cancel time (EM decision, no API
+change in THR-424). Running rows read "Now:
 <node>, visit N" with the recorded progress (Queued, Executing, Finishing) and the
 assignee, "is fixing <node>'s finding" after a return; Cancelling rows add a cancelling
 line; completed rows count visits and list returns. Expanded,
@@ -48,8 +66,11 @@ destination (`destination`, marking returns), findings and the node task link, p
 View run link. The task column has a bounded width on both layouts, so a long visit task
 ID truncates inside its link (full ID in the title, 44px target) and never pushes the
 other columns out from under their headers. A refused return (null outcome with a return `destination`, as served
-for `revision_limit_exhausted`) shows "Return to <node> requested, not started", also
-after cancellation, never an accepted result or successor visit. A visit with a null
+for `revision_limit_exhausted`, or the held visit of a `limit_exhausted` hold with a
+served `cancel_only_destination`, which names that target and drops the normal return
+arrow while keeping the recorded outcome and findings) shows "Return to <node>
+requested, not started", also after cancellation, never an accepted result or
+successor visit. A visit with a null
 outcome reads "No outcome" in Outcome & reason (also after the run is cancelled); its
 native task status appears only as a separate, labelled "Node task status" fact in
 neutral text, never as an outcome or in a success colour. The client renders

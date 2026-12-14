@@ -114,6 +114,7 @@ export const en = {
   "taskRuns.recoveryExhausted": "The run's recovery allowances are used up, so retry, rebrief and reassign aren't available. The only action is for {agent}, the initiating manager, to cancel this run.",
   "taskRuns.returnRequested": "Return to {node} requested, not started.",
   "taskRuns.unavailableStale": "Couldn't refresh the workflow runs. The runs below are from the last successful load and may be out of date.",
+  "taskRuns.unavailableRunStale": "Couldn't refresh this run. Its history below is from the last successful load and may be out of date.",
   "taskRuns.rowLabel": "Workflow",
   "taskRuns.expandAllRuns": "Expand all runs",
   "taskRuns.collapseAllRuns": "Collapse all runs",
