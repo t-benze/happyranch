@@ -25,6 +25,11 @@ export function useWorkflowRoleLabel(): (role: string) => string {
   const { t } = useTranslation();
   return role => ROLE[role] ? t(ROLE[role]) : role;
 }
+/** A step's node name: the pinned custom title when served, else the P1 role label. */
+export function useStepName(): (step: { role: string; title?: string | null }) => string {
+  const roleLabel = useWorkflowRoleLabel();
+  return step => step.title || roleLabel(step.role);
+}
 export function WorkflowStepRow({ step, base }: { step: RunStep; base: string }): JSX.Element {
   const { t } = useTranslation();
   const roleLabel = useWorkflowRoleLabel();
@@ -106,12 +111,19 @@ function Destination({ step, nodeLabel }: { step: RunStep; nodeLabel: (nodeId: s
  * visit task ID truncates inside its link and keeps the full ID in the title. */
 const VISIT_GRID = 'grid grid-cols-[2.5rem_minmax(0,1fr)_minmax(0,7.5rem)] gap-x-3 @2xl:grid-cols-[3rem_minmax(0,1.2fr)_minmax(0,1fr)_minmax(0,2.4fr)_minmax(0,9rem)]';
 /** Wide panes show five columns; a narrow pane (e.g. 1024px window with the side rail) stacks each visit. */
-export function VisitHistory({ runLabel, visits, base, heldCause, progress = null }: { runLabel: string; visits: RunStep[]; base: string; heldCause: string | null; progress?: GenericSequentialRun['progress'] }): JSX.Element {
+export function VisitHistory({ runLabel, visits, base, heldCause, progress = null, nodeTitles = {}, cancelOnlyTarget = null }: {
+  runLabel: string; visits: RunStep[]; base: string; heldCause: string | null; progress?: GenericSequentialRun['progress'];
+  /** Pinned custom node titles (run-view@2 `nodes`); absent keeps the P1 role labels. */
+  nodeTitles?: Record<string, string>;
+  /** Served return target of a cancel-only return-limit hold (`cancel_only_destination`). */
+  cancelOnlyTarget?: string | null;
+}): JSX.Element {
   const { t } = useTranslation();
   const roleLabel = useWorkflowRoleLabel();
+  const stepName = useStepName();
   const outcomeLabel = useOutcomeLabel();
   const roleOf = new Map(visits.map(v => [v.nodeId, v.role]));
-  const nodeLabel = (nodeId: string) => roleLabel(roleOf.get(nodeId) ?? nodeId);
+  const nodeLabel = (nodeId: string) => nodeTitles[nodeId] || roleLabel(roleOf.get(nodeId) ?? nodeId);
   const th = 'text-text-secondary text-xs font-semibold tracking-wider uppercase';
   return <div className="@container min-w-0 text-sm">
     <div aria-hidden="true" className={`${VISIT_GRID} border-border-default hidden border-b pb-2 @2xl:grid`}>
@@ -124,7 +136,14 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
       const noOutcome = step.held && heldCause && NO_OUTCOME_CAUSE[heldCause] ? t(NO_OUTCOME_CAUSE[heldCause]) : step.held ? t('taskRuns.noOutcome') : null;
       // A refused return keeps its recorded destination with no outcome; it was requested but never started,
       // whether the run is still held or was cancelled later. Older daemons omit the destination.
-      const requested = !step.outcome && step.destination?.kind === 'node' && step.destination.is_return ? step.destination : null;
+      // A cancel-only hold at a custom return target names the served target, also when the refused callback's
+      // outcome was recorded (transition limit_exhausted); the normal return arrow is then not shown.
+      // Once the run is no longer held (e.g. cancelled), the hold and served target are gone, so the recorded
+      // visit state (held/cancelled, never completed) still marks the chosen return as requested, not started:
+      // no return arrow, the choice and findings stay. While held, the served hold decides (other caps keep P1).
+      const cancelOnly = step.held && cancelOnlyTarget ? { node_id: cancelOnlyTarget }
+        : !step.held && step.returnNotStarted && step.destination?.kind === 'node' ? step.destination : null;
+      const requested = cancelOnly ?? (!step.outcome && step.destination?.kind === 'node' && step.destination.is_return ? step.destination : null);
       const refusedReturn = !requested && step.held && heldCause === 'revision_limit_exhausted';
       const progressKey = step.current && progress && progress !== 'cancelling' ? PROGRESS[progress] : undefined;
       return <li key={step.key} aria-current={step.current || step.held ? 'step' : undefined} className={`${VISIT_GRID} border-border-default relative gap-y-1 border-b py-3 last:border-b-0`}>
@@ -132,9 +151,9 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
         {i < visits.length - 1 && <span aria-hidden="true" className="bg-border-default absolute top-10 bottom-0 left-5 w-px @2xl:left-6" />}
         <span className={`relative row-span-4 inline-flex size-7 items-center justify-center justify-self-center rounded-full border text-xs font-semibold @2xl:row-span-1 ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-border-default bg-surface-sunken'}`}>
           <span className="sr-only">{t('taskRuns.colVisit')} </span>{i + 1}</span>
-        <div className="col-span-2 col-start-2 row-start-1 min-w-0 @2xl:col-span-1">
+        <div className="col-span-2 col-start-2 row-start-1 min-w-0 @2xl:col-span-1 @2xl:col-start-2">
           <span className="sr-only">{t('taskRuns.colNode')}: </span>
-          <span className="text-text-primary block font-semibold wrap-anywhere">{roleLabel(step.role)}</span>
+          <span className="text-text-primary block font-semibold wrap-anywhere">{stepName(step)}</span>
           {repeat > 1 && <span className="text-text-secondary block text-xs">{REPEAT[repeat] ? t(REPEAT[repeat]) : t('taskRuns.repeatN', { count: repeat })}</span>}
           {step.revision !== null && step.revision > 0 && <span className="text-text-secondary block text-xs">{t('taskRuns.revision', { count: step.revision })}</span>}
         </div>
@@ -143,8 +162,8 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
         </div>
         <div className="col-span-2 col-start-2 row-start-3 min-w-0 @2xl:col-span-1 @2xl:col-start-4 @2xl:row-start-1">
           <span className="sr-only">{t('taskRuns.colOutcome')}: </span>
-          {step.outcome ? <span className={`flex min-w-0 flex-wrap items-center gap-x-2 font-medium ${destinationTone(step.destination)}`}>
-            <span className="wrap-anywhere">{outcomeLabel(step.outcome)}</span><Destination step={step} nodeLabel={nodeLabel} />
+          {step.outcome ? <span className={`flex min-w-0 flex-wrap items-center gap-x-2 font-medium ${cancelOnly ? 'text-attention-text' : destinationTone(step.destination)}`}>
+            <span className="wrap-anywhere">{step.outcomeText || outcomeLabel(step.outcome)}</span>{!cancelOnly && <Destination step={step} nodeLabel={nodeLabel} />}
           </span> : noOutcome ? <span className="text-attention-text inline-flex items-center gap-1 font-medium"><CirclePause size={14} aria-hidden="true" />{noOutcome}</span>
             : step.current ? <span className="text-info inline-flex items-center gap-1 font-medium"><Clock size={14} aria-hidden="true" /><span className="text-text-primary">{t(progressKey ?? 'taskRuns.inProgress')}</span></span>
               : step.taskId ? <span className="text-text-secondary font-medium">{t('taskRuns.noOutcome')}</span> : null}
@@ -152,7 +171,7 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
           {step.findings.map((finding, j) => <p key={j} className="text-text-secondary mt-0.5 wrap-anywhere">{finding}</p>)}
           {requested && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
             <Undo2 size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
-            <span><strong>{t('taskRuns.returnRequested', { node: nodeLabel(requested.node_id) })}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}
+            <span><strong>{t('taskRuns.returnRequested', { node: nodeLabel(requested.node_id) })}</strong> {t(step.held && cancelOnlyTarget || !step.outcome || step.returnLimitSpent ? 'taskRuns.returnNotStartedDetail' : 'taskRuns.returnNotStartedNoVisit')}</span></p>}
           {refusedReturn && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
             <Lock size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
             <span><strong>{t('taskRuns.returnNotStarted')}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}

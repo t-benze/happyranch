@@ -20,7 +20,9 @@ classification withholds the tree, never treats it as ordinary. Native children,
 recall JSON and task ownership/storage are unchanged. Direct carrier detail URLs
 return to the initiating task. Flat task lists are a separate follow-up.
 
-`TaskWorkflowRuns` replaces the detail banner with newest-first run groups and
+`TaskWorkflowRuns` (`WorkflowRunRow`) draws each run as a row inside the task's
+Subtasks list (THR-424 P8), placed where its carrier sits in the recall children
+(`placeSubtaskSlots` in `lib/taskRunPresentation.ts`), and
 `WorkflowRunSteps` is shared with generic and historical run detail. Visits stay
 in ordinal order; attempts count visits to the declared node, including retries
 and loop-backs. Unreached declared nodes have no fabricated task identity.
@@ -30,10 +32,13 @@ its own state, independently of the initiator and native step status.
 
 Task detail collects all task-run cursor pages before sorting by `run_number`;
 a later-page refusal discards the projection. Loading uses skeletons; unavailable
-reads offer Retry and promote permitted native steps through hidden carrier nodes
-as a plain fallback, without run metadata or a false empty-runs claim. Nested run
-reads also have explicit loading/error states. Groups expand by default except
-terminal groups when the initiator owns at least three runs. Collapse state and
+reads offer Retry and group the permitted native steps (found through hidden carrier
+nodes) beneath the Unavailable row as a plain fallback, without run metadata, a false
+empty-runs claim or loose Subtasks rows; the execution tree still promotes them.
+Nested run reads also have explicit loading/error states. Runs are rows in the
+Subtasks list (THR-424 P8): a single run opens by default, several start collapsed
+unless a `?run=` deep link names one; open rows and Track disclosures are kept per
+task in session storage. Collapse state and
 focus survive locale changes. Step detail substitutes the initiator in the parent
 lineage and shows the run/role/attempt breadcrumb. Run pages omit carrier links.
 
@@ -46,7 +51,7 @@ the time-held line is omitted, with no placeholder or native-task-time substitut
 (EM ruling for TASK-21376). Task Pause is explained separately. No engine, schema,
 workflow write/control or authentication/authorization change accompanies this UI.
 The run groups use semantic theme tokens, EN/zh-CN copy, h3/list regions, wrapping
-mobile cards, 44px controls, visible focus and polite state announcements.
+mobile cards, 44px controls (including Expand all runs, the run disclosure and the run ID link in the Subtasks list), visible focus and polite state announcements.
 Shared step rows keep their current/held fills and use stronger existing text
 tokens locally for links and status badges so small text meets AA in both themes;
 unreached steps use secondary text. Global badge tones are unchanged.

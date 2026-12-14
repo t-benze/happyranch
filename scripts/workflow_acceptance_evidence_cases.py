@@ -113,6 +113,7 @@ def _notifications(ns: dict[str, Any], *, smoke: bool) -> None:
     records, pending, count = [], set(), 0
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
         _anchor(f)
+        f.confidence_through = 0  # This seed appends AUTOINCREMENT results in order.
 
         def equal_pending() -> None:
             actual = {row[0] for row in f.conn.execute(
@@ -152,6 +153,8 @@ def _notifications(ns: dict[str, Any], *, smoke: bool) -> None:
                 if count % 1000 == 0:
                     print('NOTIFICATION_SEED', count, 'real finished runs; pending', len(pending), flush=True)
             assert len(pending) == 3
+            assert not f.conn.execute('SELECT 1 FROM task_results WHERE id<=? AND confidence_score IS NULL LIMIT 1',
+                (f.confidence_through,)).fetchone()
             assert f.conn.execute('SELECT count(*) FROM workflow_seq_inbox').fetchone()[0] == size
             assert f.conn.execute('SELECT count(*) FROM workflow_seq_consumed_notifications').fetchone()[0] == size - 3
             sid = session('sparse-%06d' % size)
