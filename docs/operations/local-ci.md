@@ -715,6 +715,35 @@ rollback and historical-task silence during queue attachment/new events. It is
 outside retired Python units and skipped general integration, and adds no CI
 trigger or required check.
 
+## Installed Draft history (THR-436)
+
+Run the focused selections serially in the private schema venue. Both Python
+versions use the same project environment.
+
+```bash
+for py in 3.12 3.14; do
+  for case in fresh upgrade sweep views replay pins links legacy; do
+    WORKFLOW_SCHEMA_PYTHON=$py bash scripts/test-workflow-schema-load.sh --pin-history=$case || exit 1
+  done
+done
+```
+
+`fresh` exercises registration, discovery, settings and mixed admission with
+the packages present. The history cases remove Draft from the shared registry
+and count and deny template opens and live selection calls during reads.
+`sweep` exercises private startup, rediscovery and settlement with synthetic
+host receipts. It does not restart a daemon or run a provider.
+
+`scripts/fixtures/workflow-pin-history.json.xz` contains compressed JSON with
+SQLite backups, original commands, responses and receipts from synthetic orgs.
+The writer revision is `6ebe3d088c29066ecd23844009480717c66e036c`. To reproduce
+the capture, use only the schema harness and fixture helper changes with that
+revision's production code. Set `WORKFLOW_PIN_CAPTURE` to a new absolute scratch
+path and run `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pin-history=capture`.
+The nine checkpoints include both sides of source release and both sides of
+the first visit callback. IDs and timestamps vary across captures. Reader
+runs verify the checked-in digest and restore disposable copies.
+
 ## Draft → Review released-bundle cases (THR-336 R2 unit c)
 
 Use the existing private schema-shell venue:

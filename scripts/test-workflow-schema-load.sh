@@ -105,6 +105,11 @@ EXPECTED_REGISTERED_DEFINITIONS = (
      'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'),
 )
 DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy', 'task_ids', 'task_id_race', 'legacy_task_ids', 'run_numbers')
+pin_history_case = None
+if len(sys.argv) == 2 and sys.argv[1].startswith('--pin-history='):
+    pin_history_case = sys.argv[1].split('=', 1)[1]
+    assert pin_history_case in ('fresh', 'upgrade', 'views', 'replay', 'pins', 'links', 'legacy', 'capture', 'sweep')
+    sys.argv[1:] = ['--assignments']
 draft_review_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
     draft_review_case = sys.argv[1].split('=', 1)[1]
@@ -2298,7 +2303,7 @@ if sys.argv[1:] in ([], ['--assignments']):
             terminal_conditions=dict(done=dict(output='final_output')))
 
     @contextmanager
-    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False, layout='J', maximum_identities=False):
+    def s3_fixture(*, defaults=None, definition=None, slug='scratch', packaged=False, released=False, layout='J', maximum_identities=False, snapshot=None):
         with tempfile.TemporaryDirectory(prefix='s3-assignment-') as scratch:
             home = Path(scratch).resolve()
             runtime = RuntimeDir.init(home / 'runtime')
@@ -2321,16 +2326,25 @@ if sys.argv[1:] in ([], ['--assignments']):
                     enrolled_at=None, system_prompt='Private no-launch assignment proof')
                 (root / 'org/agents' / (agents[name].name + '.md')).write_text(render_agent_text(agents[name]))
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
-                if layout in ('F', 'F-unindexed'):
-                    from scripts.workflow_terminal_source_cases import initialize_f_coding
-                    db = initialize_f_coding(OrgPaths(root).db_path, expected_org_slug=slug, owner_indexed=layout == 'F')
+                if snapshot is not None:
+                    OrgPaths(root).db_path.write_bytes(snapshot)
+                    with closing(sqlite3.connect(OrgPaths(root).db_path)) as reader:
+                        mirror, digest = reader.execute('SELECT snapshot_bytes,snapshot_digest FROM '
+                            'workflow_publication_journals ORDER BY generation DESC LIMIT 1').fetchone()
+                        assert hashlib.sha256(mirror).hexdigest() == digest
+                        (root / 'org/.workflow-authority.json').write_bytes(mirror)
                 else:
-                    db = initialize_fresh_org_database(OrgPaths(root).db_path, expected_org_slug=slug)
-                initialize_fresh_reviewer_agents(OrgPaths(root), db)
-                db.close()
+                    if layout in ('F', 'F-unindexed'):
+                        from scripts.workflow_terminal_source_cases import initialize_f_coding
+                        db = initialize_f_coding(OrgPaths(root).db_path, expected_org_slug=slug, owner_indexed=layout == 'F')
+                    else:
+                        db = initialize_fresh_org_database(OrgPaths(root).db_path, expected_org_slug=slug)
+                    initialize_fresh_reviewer_agents(OrgPaths(root), db)
+                    db.close()
                 org = OrgState.load(slug=slug, root=root, settings=Settings())
                 try:
-                    schema2_routing_fixture(org.db, slug=slug)
+                    if snapshot is None:
+                        schema2_routing_fixture(org.db, slug=slug)
                     coordinator = ProfileCoordinator(daemon_home=home, orgs={slug: org})
                     org._profile_coordinator = org.workflow_authority._profile_coordinator = coordinator
                     coordinator.reconcile_startup()
@@ -2338,7 +2352,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                     source = TaskRecord(id='s3-source'.ljust(128, 'x') if maximum_identities else 's3-source', assigned_agent=aliases.get('s3_manager', 's3_manager'), team='engineering',
                         task_type='task', status='in_progress', current_session_id='s3-source-session'.ljust(128, 'x') if maximum_identities else 's3-source-session',
                         brief='Private source', model_override='gpt-5-initiator', reasoning_effort_override='low', override_source='manager')
-                    db.insert_task(source)
+                    if snapshot is None:
+                        db.insert_task(source)
+                    else:
+                        source = db.get_task(source.id)
                     if released:
                         # Real bundled registrar already ran in OrgState.load. No
                         # synthetic definition, settings, Allowed or result seed.
@@ -3320,7 +3337,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                 raise AssertionError('Unimplemented visit jobs case: ' + case)
         print('PASS visit-jobs', case, flush=True)
 
-    for case in (() if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case else ASSIGNMENT_CASES):
+    for case in (() if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or draft_review_case else ASSIGNMENT_CASES):
         if assignment_case not in (None, 'all', case):
             continue
         if case == 'required_roles':
@@ -3459,10 +3476,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                     f.org.workflow_authority.publish_current(publisher='private-s3-executor-drift')
                     s3_refuse(f, command, 'invalid_selection', 'develop')
         print('PASS S3', case, 'real authority/selection/native rows; provider NOT RUN; launch recheck UNMOUNTED', flush=True)
-    if sys.argv[1:] == ['--assignments'] and visit_jobs_case is None and not s4a_case and not s4b_case and not s5_case and not s6a_case and not s6b_case and not s7a_case and not s8b_case and not setup_admission_case and not start2_case and not draft_review_case:
+    if sys.argv[1:] == ['--assignments'] and visit_jobs_case is None and not s4a_case and not s4b_case and not s5_case and not s6a_case and not s6b_case and not s7a_case and not s8b_case and not setup_admission_case and not start2_case and not pin_history_case and not draft_review_case:
         raise SystemExit(0)
 
-if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case or not sys.argv[1:]:
+if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or draft_review_case or not sys.argv[1:]:
     import base64
     from threading import Barrier, Event, Thread
     from runtime.workflows.sequential_business_hold import hold_generic_uncommitted
@@ -4126,7 +4143,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 capture, seq_history._ReadBudget())
 
 
-    for case in (() if visit_jobs_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or draft_review_case else S4A_CASES):
+    for case in (() if visit_jobs_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or draft_review_case else S4A_CASES):
         if s4a_case not in (None, 'all', case):
             continue
         if case.startswith('start_replay_'):
@@ -10610,17 +10627,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     state.metrics_store.close()
                     state.direct_connect_authority_store.close()
 
-    async def pinned_assignment_history():
+    def pinned_assignment_exports():
         # Original production owners at 9d4f00c8 produced these immutable private
         # SQLite exports before the role rule changed. Two released definitions,
         # gen1/gen2 each; four finished runs, including two cancellations. SHA256
         # authenticates the uncompressed SQL, including every original BLOB.
         import zlib
-        from runtime.workflows.sequential_start_metadata import recognized_start
-        from runtime.infrastructure.workflow_coding_schema import _coding_scalar
-        from runtime.workflows.sequential_views import _project, _project_v2
-        from runtime.workflows.sequential_settings import _original
-        browser_history = []
         exports = (
             (False, 'e41d8ad461c4575d95120ba7eb3e3854b3bdcac776c84cb5e6d4119b89454f6a', (
                 'c-riJYnR-%k?42-ijKaFW^a#|?}zt}&y_Tz#96PM*v=;F+}u7O32NHv>F)GHvXYbkeyi{x0TLk5kI};(`B<7E0T3t@stWade*4?6zM1^+-Lr4LfA->sufF}}KR$c$-R-j<ZYMuHd;az9gzT&NZnjvxnmqk%()ly5CSQH?!|iWxznlEwyRZK1*?0dl`On+`nLPW`58r<E4UF<%x8M9Q?e*G`?dutI{o(d6KTN*)7XJU!*I)OW'
@@ -11165,6 +11177,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         for cancelled, digest, encoded in exports:
             raw = zlib.decompress(base64.b85decode(encoded))
             assert hashlib.sha256(raw).hexdigest() == digest
+            yield cancelled, raw
+
+    async def pinned_assignment_history():
+        from runtime.workflows.sequential_start_metadata import recognized_start
+        from runtime.infrastructure.workflow_coding_schema import _coding_scalar
+        from runtime.workflows.sequential_views import _project, _project_v2
+        from runtime.workflows.sequential_settings import _original
+        browser_history = []
+        for cancelled, raw in pinned_assignment_exports():
             with s3_fixture(released=True) as f, closing(sqlite3.connect(':memory:')) as frozen:
                 frozen.executescript(raw.decode())
                 frozen.backup(f.conn)
@@ -13864,6 +13885,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert f.db.get_authority_policy_v2_attempt_for_result(row['id']) is not None
         assert not s6queue(f),'entry released before source closure'
         f.original_callback=(row,body,decision,receipt)
+        if hasattr(f, 'before_release'):
+            await f.before_release()
         s5release(f)
         assert set(s6queue(f))=={i.visit_task_id for i in f.batch_ids}
         while not f.queue._queue.empty(): f.queue._queue.get_nowait()
@@ -13888,6 +13911,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         finally: _invocation.reset(token)
         visit=s4row(f,'workflow_seq_visits',visit['id'])
         f.org.sessions.set_active(visit['task_id'],visit['principal'],sid,org_slug='scratch')
+        if hasattr(f, 'before_callback'):
+            await f.before_callback()
         node=next(n for n in f.compiled.definition.nodes if n.id==visit['node_id'])
         if content is None: content=b'Private immutable draft \xe4\xb8\xad\xe6\x96\x87' if node.id=='draft' else b'{"evidence_limits":"private synthetic report","verdict":"reported"}'
         summary=summary if summary is not None else s4bytes(dict(format='workflow-sequential-callback@2',outcome=outcome,
@@ -15325,6 +15350,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 continue  # Explicit pinned-base raw stream export is a separate invocation.
             if start2_case in ('all',case):
                 asyncio.run(start2_cases(case))
+        raise SystemExit(0)
+
+    if pin_history_case:
+        from scripts.workflow_pin_history_cases import run_case
+        asyncio.run(run_case(globals(), pin_history_case))
+        print('PASS pin-history', pin_history_case, flush=True)
         raise SystemExit(0)
 
     if draft_review_case:
