@@ -958,9 +958,8 @@ export function TaskDetailPage(): JSX.Element {
   const routes = useTasksRoutes();
   const { locale, t, render } = useTranslation();
   const location = useLocation();
-  const scrollRef = useRef<HTMLDivElement>(null);
   const subtaskScope = `${slug ?? ''}:${taskId}`;
-  const subtaskReturn = useSubtaskReturn(subtaskScope, scrollRef);
+  const subtaskReturn = useSubtaskReturn(subtaskScope);
   const taskQuery = useTask(taskId);
   const task = {...taskQuery, data: !taskQuery.isError && taskQuery.data?.task_id === taskId ? taskQuery.data : undefined};
   const recall = useTaskRecall(taskId);
@@ -1124,7 +1123,7 @@ export function TaskDetailPage(): JSX.Element {
 
   return (
     <>
-      <ContentWrap scrollRef={scrollRef}>
+      <ContentWrap scrollRef={subtaskReturn.scrollRef}>
           {/* Back-nav — return to the roots list */}
           <nav className="mb-4">
             <Link

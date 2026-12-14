@@ -191,10 +191,12 @@ function RunPath({ view, kind, runLabel }: { view: View; kind: RunKind; runLabel
     const d = step.destination;
     const outcome = step.outcome ? step.outcomeText || outcomeLabel(step.outcome) : '';
     // A cancel-only return-limit hold: the refused return to the served target was requested, never started.
-    const refused = step.held && kind === 'held' && view.cancelOnlyTarget ? view.cancelOnlyTarget : null;
+    // Once the run is no longer held (e.g. cancelled): the recorded visit state shows the chosen return never started.
+    const refused = step.held && kind === 'held' && view.cancelOnlyTarget ? view.cancelOnlyTarget
+      : kind !== 'held' && step.returnNotStarted && d?.kind === 'node' ? d.node_id : null;
     if (step.current) return { tone: 'run', icon: <svg viewBox="0 0 12 12" aria-hidden="true" className="size-3 shrink-0"><circle cx="6" cy="6" r="3.5" fill="currentColor" /></svg>, sr: 'taskRuns.pathActive', text: node };
     if (d?.kind === 'fail' || kind === 'failed' && step === last) return { tone: 'fail', icon: <CircleX {...icon} />, sr: 'taskRuns.pathFailed', text: step.outcome ? `${node} · ${outcome}` : node };
-    if (refused) return { tone: 'ret', icon: <Lock {...icon} />, sr: 'taskRuns.pathHeld', text: t('taskRuns.pathReturnNotStarted', { node: `${node} → ${view.nodeTitles[refused] ?? stepName(visits.find(v => v.nodeId === refused) ?? { role: refused })}` }) };
+    if (refused) return { tone: 'ret', icon: <Lock {...icon} />, sr: kind === 'held' ? 'taskRuns.pathHeld' : 'taskRuns.pathReturnRequested', text: t('taskRuns.pathReturnNotStarted', { node: `${node} → ${view.nodeTitles[refused] ?? stepName(visits.find(v => v.nodeId === refused) ?? { role: refused })}` }) };
     if (!step.outcome && step.held && (d?.kind === 'node' && d.is_return || view.heldCause === 'revision_limit_exhausted'))
       return { tone: 'ret', icon: <Lock {...icon} />, sr: 'taskRuns.pathHeld', text: t('taskRuns.pathReturnNotStarted', { node }) };
     if (step.held) return { tone: 'held', icon: <CirclePause {...icon} />, sr: 'taskRuns.pathHeld', text: node };
@@ -226,7 +228,7 @@ function RunStatusLine({ kind, view, run }: { kind: RunKind; view: View; run: Lo
   const line = (icon: ReactNode, body: ReactNode) => <p className="text-text-secondary flex min-w-0 items-start gap-1.5 text-sm wrap-anywhere">{icon}<span className="min-w-0">{body}</span></p>;
   const icon = { size: 14, 'aria-hidden': true, className: 'mt-0.5 shrink-0' } as const;
   if (kind === 'completed') {
-    const returns = visits.map((v, i) => ({ v, n: i + 1 })).filter(({ v }) => v.destination?.kind === 'node' && v.destination.is_return);
+    const returns = visits.map((v, i) => ({ v, n: i + 1 })).filter(({ v }) => v.destination?.kind === 'node' && v.destination.is_return && !v.returnNotStarted);
     return line(<CircleCheck {...icon} className="text-accent-text mt-0.5 shrink-0" />, <>{t('taskRuns.lineCompleted', { count: visits.length })}
       {returns.length > 0 && <> · {t('taskRuns.lineReturns', { count: returns.length, list: returns.map(({ v, n }) => t('taskRuns.lineReturnItem', { node: stepName(v), count: n })).join(t('taskRuns.listSeparator')) })}</>}</>);
   }

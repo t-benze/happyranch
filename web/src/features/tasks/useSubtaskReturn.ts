@@ -3,7 +3,7 @@
  * the link that was opened. Open run rows are restored separately (session storage, useTaskRunRows).
  * Display-only: session storage per task, no request or mutation.
  */
-import { useEffect, useMemo, type MouseEvent, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useNavigationType } from 'react-router-dom';
 
 interface SavedReturn { top: number; href: string }
@@ -19,18 +19,35 @@ function readReturn(key: string): SavedReturn | null {
   } catch { return null; }
 }
 
-/** `restoring` is true while a Back navigation restores this list (a run deep link then does not scroll). */
-export function useSubtaskReturn(scope: string, scrollRef: RefObject<HTMLDivElement>): {
+/** `restoring` is true while a Back navigation restores this list (a run deep link then does not scroll).
+ * `scrollRef` is a callback ref for the page's real scroll surface: on a cold Back the page first renders a
+ * skeleton without it, so the restore binds to the element when it actually mounts. */
+export function useSubtaskReturn(scope: string): {
   restoring: boolean;
+  scrollRef: (element: HTMLDivElement | null) => void;
   onClickCapture: (event: MouseEvent<HTMLElement>) => void;
 } {
   const navigation = useNavigationType();
   const key = returnKey(scope);
   const saved = useMemo(() => navigation === 'POP' ? readReturn(key) : null, [key, navigation]);
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const scrollRef = useCallback((element: HTMLDivElement | null) => { rootRef.current = element; setRoot(element); }, []);
+  // Set from the POP onward, before the scroll surface exists: input or navigation away (unmount) ends the wait.
+  const cancelled = useRef(false);
   useEffect(() => {
     try { sessionStorage.removeItem(key); } catch { /* storage unavailable */ }
-    const root = scrollRef.current;
-    if (!saved || !root) return undefined;
+    cancelled.current = false;
+    if (!saved) return undefined;
+    const cancel = (): void => {
+      cancelled.current = true;
+      for (const type of INTERACTIONS) window.removeEventListener(type, cancel, true);
+    };
+    for (const type of INTERACTIONS) window.addEventListener(type, cancel, true);
+    return cancel;
+  }, [key, saved]);
+  useEffect(() => {
+    if (!saved || !root || cancelled.current) return undefined;
     // Restore once, when the list is ready: the opened link is rendered again and nothing above it is still
     // loading (run list, run histories). There is no time cutoff; the wait ends when the user interacts with
     // the page or navigates away (unmount), so a late restore never moves content the user is already using.
@@ -42,10 +59,12 @@ export function useSubtaskReturn(scope: string, scrollRef: RefObject<HTMLDivElem
     };
     const attempt = (): void => {
       if (done) return;
+      if (cancelled.current) { stop(); return; }
       const list = root.querySelector('[data-subtasks]');
       const link = list ? [...list.querySelectorAll<HTMLAnchorElement>('a[href]')].find((a) => a.getAttribute('href') === saved.href) : undefined;
       if (!list || !link || list.querySelector('[data-run-state="loading"], [data-subtasks-loading]')) return;
       stop();
+      cancelled.current = true; // restored: never restore again for this Back
       root.scrollTop = saved.top;
       link.focus({ preventScroll: true });
     };
@@ -54,12 +73,12 @@ export function useSubtaskReturn(scope: string, scrollRef: RefObject<HTMLDivElem
     for (const type of INTERACTIONS) window.addEventListener(type, stop, true);
     attempt();
     return stop;
-  }, [key, saved, scrollRef]);
+  }, [saved, root]);
   const onClickCapture = (event: MouseEvent<HTMLElement>): void => {
     const link = (event.target as Element).closest('a[href]');
-    const root = scrollRef.current;
-    if (!link || !root) return;
-    try { sessionStorage.setItem(key, JSON.stringify({ top: root.scrollTop, href: link.getAttribute('href') ?? '' })); } catch { /* storage unavailable */ }
+    const element = rootRef.current;
+    if (!link || !element) return;
+    try { sessionStorage.setItem(key, JSON.stringify({ top: element.scrollTop, href: link.getAttribute('href') ?? '' })); } catch { /* storage unavailable */ }
   };
-  return { restoring: !!saved, onClickCapture };
+  return { restoring: !!saved, scrollRef, onClickCapture };
 }

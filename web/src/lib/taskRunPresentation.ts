@@ -12,6 +12,12 @@ export interface RunStep {
   findings: string[]; destination: GenericVisitDestination | null; revision: number | null;
   /** Pinned custom (org/) labels from run-view@2 `nodes`: node title and the visit's choice label; null = P1 fallback. */
   title?: string | null; outcomeText?: string | null;
+  /** The visit chose a return but its recorded state is held/cancelled (never `completed`, which the engine
+   * records only when the transition created the successor): the return was requested and never started. This
+   * stays true after the run is cancelled, when the hold and `cancel_only_destination` are no longer served. */
+  returnNotStarted?: boolean;
+  /** The served return counter for the chosen return's destination is at its limit (never inferred from a visit cap). */
+  returnLimitSpent?: boolean;
 }
 export interface ReturnCounter { nodeId: string; role: string; title: string | null; used: number; limit: number }
 export interface RunCancellation { by: string | null; origin: 'control' | 'founder_cancel' | 'source_terminal' }
@@ -34,7 +40,9 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
   // THR-424: custom (org/) runs show the names pinned at launch; release presets keep the localized P1 labels.
   const pinned = generic && detail.run.definition.identity.startsWith('org/') && Array.isArray(detail.nodes) ? detail.nodes : [];
   const nodeTitles: Record<string, string> = Object.fromEntries(pinned.filter(n => n.title).map(n => [n.node_id, n.title]));
-  const choiceLabel = (nodeId: string, token: string | null) => token === null ? null
+  // The reserved BLOCK choice is daemon-injected fixed English, not authored text: it stays null so the UI
+  // localizes it (taskRuns.cantProceed). Only the authored pN choices use their pinned labels.
+  const choiceLabel = (nodeId: string, token: string | null) => token === null || token === 'BLOCK' ? null
     : pinned.find(n => n.node_id === nodeId)?.choices.find(c => c.token === token)?.label || null;
   const heldId = generic ? detail.run.hold?.visit_id : detail.run.state === 'held'
     ? detail.run.active_visit_id ?? [...ordered].reverse().find(v => v.selected)?.id : null;
@@ -48,7 +56,9 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
       current: detail.run.active_visit_id === v.id, held: detail.run.state === 'held' && heldId === v.id,
       findings: v.findings, destination: 'destination' in v && v.destination ? v.destination : null,
       revision: 'revision' in v && typeof v.revision === 'number' ? v.revision : null,
-      title: nodeTitles[v.node_id] ?? null, outcomeText: choiceLabel(v.node_id, v.outcome) };
+      title: nodeTitles[v.node_id] ?? null, outcomeText: choiceLabel(v.node_id, v.outcome),
+      returnNotStarted: 'destination' in v && v.destination?.kind === 'node' && v.destination.is_return
+        && (v.state === 'held' || v.state === 'cancelled') };
   });
   const visits = [...steps];
   for (const n of definition?.nodes ?? []) {
@@ -59,6 +69,11 @@ export function taskRunView(detail: GenericSequentialRunDetail | SequentialRunDe
   const roleOf = (nodeId: string) => definition?.nodes.find(n => n.id === nodeId)?.role ?? nodeId;
   const returnCounters = generic && Array.isArray(detail.return_counters)
     ? detail.return_counters.map(c => ({ nodeId: c.node_id, role: roleOf(c.node_id), title: nodeTitles[c.node_id] ?? null, used: c.used, limit: c.limit })) : null;
+  for (const step of visits) {
+    const d = step.destination;
+    const counter = d?.kind === 'node' ? returnCounters?.find(c => c.nodeId === d.node_id) : undefined;
+    step.returnLimitSpent = !!counter && counter.used >= counter.limit;
+  }
   const cancelled = generic ? detail.run.terminal_outcome === 'cancelled' || detail.run.progress === 'cancelling' : detail.run.state === 'cancelled';
   const control = generic ? detail.controls.find(c => c.action === 'cancel') : undefined;
   const native = generic ? detail.native_cancellations.find(c => c.kind === 'cancelled') : undefined;

@@ -41,15 +41,19 @@ Tracks. Opening a task link changes no toggle; Back restores the open run rows a
 the Track disclosures (both kept per task in session storage), then the scroll
 position and focus on the opened link. That restore waits until the list is ready
 (the link is rendered and nothing above it is loading), with no time cutoff; user
-interaction (pointer, key, wheel, touch) or navigating away cancels a pending restore. Retry rebuilds rows keyed by run ID,
+interaction (pointer, key, wheel, touch) or navigating away cancels a pending restore,
+from the Back onward. On a cold Back (for example after reloading the child) the page
+first shows a classification skeleton; the restore binds to the real scroll surface
+when it mounts. Retry rebuilds rows keyed by run ID,
 without duplicates. While the initiating task is paused, a note under the header says
 held or returned runs wait for its resume. Held, Failed and Cancelled rows
 show the cause and the initiating manager as owner. A
 return-limit hold lists returns per destination (`return_counters`) and says only the
 initiating manager can cancel. There are two return-limit cases:
-`revision_limit_exhausted` (release presets; null outcome), and `limit_exhausted` with
-a served `cancel_only_destination` (custom runs; the refused callback's outcome is
-recorded and the served target is the return). `limit_exhausted` without a served
+`revision_limit_exhausted` (null outcome: release presets, and explicit custom holds,
+which also serve `cancel_only_destination`), and `limit_exhausted` with a served
+`cancel_only_destination` (custom runs; the refused callback's outcome is recorded and
+the served target is the return). `limit_exhausted` without a served
 target is another cap (visits, events, recoveries): it keeps the P1 cause and recovery
 wording, with no return-limit copy or counters. Other holds qualify retry/rebrief/reassign by the
 run's remaining recovery allowances and say cancel-only once the served counts reach
@@ -70,7 +74,15 @@ for `revision_limit_exhausted`, or the held visit of a `limit_exhausted` hold wi
 served `cancel_only_destination`, which names that target and drops the normal return
 arrow while keeping the recorded outcome and findings) shows "Return to <node>
 requested, not started", also after cancellation, never an accepted result or
-successor visit. A visit with a null
+successor visit. After cancellation the run no longer serves the hold or
+`cancel_only_destination`; once the run is no longer held, a visit whose recorded `state` is `held` or `cancelled` (the
+engine records `completed` only when the transition created the successor) with a return
+`destination` still reads requested, not started, with its choice and findings, and the
+path never announces it as Returned. The "return limit was spent" sentence appears only
+while the served target is present or when that destination's served return counter is
+at its limit; otherwise the visit says no new visit was created (never inferred from a
+visit cap alone). Custom runs show authored choice labels, but the reserved `BLOCK`
+choice (the engine's fixed "Can't proceed") is always localized. A visit with a null
 outcome reads "No outcome" in Outcome & reason (also after the run is cancelled); its
 native task status appears only as a separate, labelled "Node task status" fact in
 neutral text, never as an outcome or in a success colour. The client renders

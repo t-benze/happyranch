@@ -138,7 +138,11 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
       // whether the run is still held or was cancelled later. Older daemons omit the destination.
       // A cancel-only hold at a custom return target names the served target, also when the refused callback's
       // outcome was recorded (transition limit_exhausted); the normal return arrow is then not shown.
-      const cancelOnly = step.held && cancelOnlyTarget ? { node_id: cancelOnlyTarget } : null;
+      // Once the run is no longer held (e.g. cancelled), the hold and served target are gone, so the recorded
+      // visit state (held/cancelled, never completed) still marks the chosen return as requested, not started:
+      // no return arrow, the choice and findings stay. While held, the served hold decides (other caps keep P1).
+      const cancelOnly = step.held && cancelOnlyTarget ? { node_id: cancelOnlyTarget }
+        : !step.held && step.returnNotStarted && step.destination?.kind === 'node' ? step.destination : null;
       const requested = cancelOnly ?? (!step.outcome && step.destination?.kind === 'node' && step.destination.is_return ? step.destination : null);
       const refusedReturn = !requested && step.held && heldCause === 'revision_limit_exhausted';
       const progressKey = step.current && progress && progress !== 'cancelling' ? PROGRESS[progress] : undefined;
@@ -167,7 +171,7 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
           {step.findings.map((finding, j) => <p key={j} className="text-text-secondary mt-0.5 wrap-anywhere">{finding}</p>)}
           {requested && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
             <Undo2 size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
-            <span><strong>{t('taskRuns.returnRequested', { node: nodeLabel(requested.node_id) })}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}
+            <span><strong>{t('taskRuns.returnRequested', { node: nodeLabel(requested.node_id) })}</strong> {t(step.held && cancelOnlyTarget || !step.outcome || step.returnLimitSpent ? 'taskRuns.returnNotStartedDetail' : 'taskRuns.returnNotStartedNoVisit')}</span></p>}
           {refusedReturn && <p className="bg-attention-soft border-feedback-warning mt-2 flex gap-2 rounded-md border border-dashed px-3 py-2 text-xs wrap-anywhere">
             <Lock size={14} className="text-attention-text mt-0.5 shrink-0" aria-hidden="true" />
             <span><strong>{t('taskRuns.returnNotStarted')}</strong> {t('taskRuns.returnNotStartedDetail')}</span></p>}

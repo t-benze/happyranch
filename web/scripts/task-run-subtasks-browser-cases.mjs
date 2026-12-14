@@ -12,7 +12,7 @@ export function createSubtasksFixture(seed, org) {
   const roles = ['developer', 'reviewer', 'qa', 'final_manager'];
   const agents = ['frontend_engineer', 'code_reviewer', 'qa_engineer', 'engineering_manager'];
   const declared = { ...definition, nodes: nodes.map((id, i) => ({ ...definition.nodes[0], id, role: roles[i] })) };
-  let tasks = new Map(), details = [], mode = 'ok', variant = {}, heldReplies = [], detailMode = 'ok';
+  let tasks = new Map(), details = [], mode = 'ok', variant = {}, heldReplies = [], detailMode = 'ok', parentDelay = 0;
   const task = (id, parent, agent, status, brief, extra = {}) => ({ task_id: id, parent_task_id: parent, assigned_agent: agent, status, brief, team: 'engineering',
     block_kind: null, created_at: '2026-12-13T02:00:00+00:00', updated_at: '2026-12-14T01:20:00+00:00', closed_at: null, cancelled_at: null,
     revisit_of_task_id: null, session_timeout_seconds: null, ...extra });
@@ -99,6 +99,13 @@ export function createSubtasksFixture(seed, org) {
           steps89[5] = [1, 'REQUEST_CHANGES', steps89[5][2], back];
           run(89, source, 'Verify Q3 totals', steps89, { state: 'held', hold: 'limit_exhausted' });
           customize(details.at(-1), { target: 'develop', used: 2 });
+        } else if (v.custom === 'cancelled') {
+          // The same custom run after the initiating manager cancelled the hold: the run no longer serves the
+          // hold or cancel_only_destination; the refused visit keeps its recorded held state, outcome and return.
+          steps89[5] = [1, 'REQUEST_CHANGES', steps89[5][2], back];
+          run(89, source, 'Verify Q3 totals', steps89, { state: 'finished', outcome: 'cancelled', controls: cancelControl(89) });
+          details.at(-1).visits.at(-1).state = 'held';
+          customize(details.at(-1), { target: null, used: v.used ?? 2 });
         } else if (v.custom === 'cap') {
           // Custom run held at another cap (visit limit): limit_exhausted with no served return target, 0 of 2 returns.
           run(89, source, 'Verify Q3 totals', steps89.slice(0, 2), { state: 'held', hold: 'limit_exhausted' });
@@ -113,6 +120,11 @@ export function createSubtasksFixture(seed, org) {
       // Real declared hold: "Can't proceed" (BLOCK) holds a Coding v3 run (its pinned BLOCK edge is a hold).
       tasks.set('TASK-21695', task('TASK-21695', null, 'engineering_manager', 'in_progress', 'Archive export'));
       run(90, 'TASK-21695', 'Archive export', [[0, 'produced', ['Export written.'], to('review')], [1, 'BLOCK', ['The archive format is not approved for export.'], { kind: 'hold' }]], { state: 'held', hold: 'declared_edge' });
+      if (v.custom === 'block') {
+        // Custom run with a declared BLOCK: the engine injects the fixed English "Can't proceed" choice beside the authored ones.
+        customize(details.at(-1), { target: null, used: 0 });
+        details.at(-1).nodes[1].choices.push({ token: 'BLOCK', label: "Can't proceed", destination: 'hold', name: null });
+      }
       // SYNTHETIC terminal failure, kept distinct from the real holds above: only the recorded run status
       // (terminal_outcome failed, as an older Coding run records it) makes a run red Failed. Not a Coding v3 path.
       tasks.set('TASK-21697', task('TASK-21697', null, 'engineering_manager', 'in_progress', 'Release notes'));
@@ -122,10 +134,17 @@ export function createSubtasksFixture(seed, org) {
       run(92, 'TASK-21696', 'Search index rebuild', [[0, null, [], null, 'failed']], { state: 'held', hold: 'task_failed_without_result' });
     },
     setRead(value) { mode = value; },
+    /** Delays the initiating task's own GET (classification) by `ms`, e.g. for a cold Back. */
+    setParentDelay(ms) { parentDelay = ms; },
     /** Drives only RUN-88's own history read ('ok' | 'network'); the run list stays readable. */
     setDetailRead(value) { detailMode = value; },
     release() { mode = 'ok'; heldReplies.splice(0).forEach(f => f()); },
     handle(req, res, leaf) {
+      if (parentDelay && leaf === 'tasks/TASK-21679') {
+        const ms = parentDelay;
+        setTimeout(() => { const keep = parentDelay; parentDelay = 0; try { fixture.handle(req, res, leaf); } finally { parentDelay = keep; } }, ms);
+        return true;
+      }
       const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
       const runList = id => details.filter(d => d.run.tasks.some(t => t.task_id === id)).map(d => d.run);
       if (leaf === 'workflows/sequential/views/v2/runs') { json(200, { format: 'workflow-sequential-runs-view@2', org_slug: org, storage: 'readable', runs: details.map(d => d.run), next_cursor: null }); return true; }
@@ -283,6 +302,16 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     check('Subtasks kept for a run-only task', await evaluate(page, `${list}.textContent.includes(${quote(L('tasks.detail.subtasks.heading'))})`), true);
     await shot(page, 'cant-proceed-held');
     await closePage(page);
+    // Custom (org/) run: the reserved BLOCK choice is localized, never the engine's fixed English label (round 3, finding 3).
+    f.set({ custom: 'block' }); const custom = await open('tasks/TASK-21695');
+    await waitTrue(custom, `${expanded('RUN-90')}==='true'`, 'custom run open');
+    await pause(300);
+    const visit = `${runBox('RUN-90')}.querySelector(${quote(`ol[aria-label="${L('taskRuns.visitsCaption', { run: 'RUN-90' })}"]`)}).lastElementChild`;
+    check('custom BLOCK visit shows the localized Can\'t proceed', await evaluate(custom, `${visit}.textContent.includes(${quote(L('taskRuns.cantProceed'))})`), true);
+    check('no engine English label in the visit or path', await evaluate(custom, `${quote(L('taskRuns.cantProceed'))}==="Can't proceed" || !${runBox('RUN-90')}.textContent.includes("Can't proceed")`), true);
+    check('custom BLOCK keeps its finding', await evaluate(custom, `${visit}.textContent.includes('The archive format is not approved for export.')`), true);
+    await evaluate(custom, `${visit}.scrollIntoView({block:'center'}); true`); await pause(150); await shot(custom, 'custom-block');
+    await closePage(custom);
   });
 
   await step('terminal-failed-synthetic', 'SYNTHETIC recorded terminal failure (older Coding run status): red Failed only from the run status', async () => {
@@ -396,6 +425,29 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await closePage(page);
   });
 
+  await step('custom-cancelled', 'Custom run cancelled at the return limit: the refused visit stays requested, not started (no return arrow, path not Returned)', async () => {
+    for (const used of [2, 1]) {
+      f.set({ custom: 'cancelled', used }); const page = await open('tasks/TASK-21679?run=RUN-89');
+      await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
+      await pause(300);
+      const box = runBox('RUN-89');
+      const visit = `${box}.querySelector(${quote(`ol[aria-label="${L('taskRuns.visitsCaption', { run: 'RUN-89' })}"]`)}).lastElementChild`;
+      const chip = `${box}.querySelector(${quote(`ol[aria-label="${L('taskRuns.pathAria', { run: 'RUN-89' })}"]`)}).lastElementChild`;
+      check(`cancelled state (used ${used})`, await evaluate(page, `${box}.dataset.runState`), 'cancelled');
+      check(`visit 6 requested, not started after cancellation (used ${used})`, await evaluate(page, `${visit}.textContent.includes(${quote(L('taskRuns.returnRequested', { node: 'Write report' }))})`), true);
+      check(`visit 6 keeps its choice and finding (used ${used})`, await evaluate(page, `${visit}.textContent.includes('Correct totals') && ${visit}.textContent.includes('The Restore button stays enabled while restoring.')`), true);
+      check(`visit 6 has no return arrow (used ${used})`, await evaluate(page, `![...${visit}.querySelectorAll('.sr-only')].some(e=>e.textContent.trim()===${quote(L('taskRuns.returnsTo'))})`), true);
+      check(`path does not announce Returned for visit 6 (used ${used})`, await evaluate(page, `!${chip}.textContent.includes(${quote(L('taskRuns.pathReturned'))}) && ${chip}.textContent.includes(${quote(L('taskRuns.pathReturnRequested'))})`), true);
+      // The spent-allowance sentence only when the served counter is at its limit, never from a cap alone.
+      check(`limit sentence only when the counter is spent (used ${used})`, await evaluate(page, used >= 2 ? `${visit}.textContent.includes(${quote(L('taskRuns.returnNotStartedDetail'))})`
+        : `${visit}.textContent.includes(${quote(L('taskRuns.returnNotStartedNoVisit'))}) && !${visit}.textContent.includes(${quote(L('taskRuns.returnNotStartedDetail'))})`), true);
+      check(`earlier returns still read as returns (used ${used})`, await evaluate(page, `[...${box}.querySelector(${quote(`ol[aria-label="${L('taskRuns.visitsCaption', { run: 'RUN-89' })}"]`)}).children].slice(0, 5).filter(li=>[...li.querySelectorAll('.sr-only')].some(e=>e.textContent.trim()===${quote(L('taskRuns.returnsTo'))})).length`), 2);
+      check('no overflow', await evaluate(page, overflow), true);
+      await evaluate(page, `${visit}.scrollIntoView({block:'center'}); true`); await pause(150); await shot(page, `custom-cancelled-used${used}`);
+      await closePage(page);
+    }
+  });
+
   await step('custom-other-cap', 'Custom run held at another cap (limit_exhausted, no served target): no return-limit guidance', async () => {
     f.set({ custom: 'cap' }); const page = await open('tasks/TASK-21679?run=RUN-89');
     await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
@@ -439,6 +491,39 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     await waitTrue(page, `Boolean(${visitLink})`, 'rows after release');
     await pause(600);
     check('no restore after user interaction', await evaluate(page, `document.activeElement!==${visitLink} && document.querySelector('main .overflow-y-auto').scrollTop===0`), true);
+    await closePage(page);
+  });
+
+  await step('cold-back', 'Cold Back (child reloaded, parent task GET delayed 500 ms): scroll and focus restore once the real scroll surface mounts', async () => {
+    f.set();
+    // No sessionStorage.clear() in this page's init: the reload and the Back load are new documents.
+    const page = await openPage(`${base}/orgs/${org}/tasks/TASK-21679?run=RUN-89`, { width, height: 900, init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme','light');` });
+    await waitTrue(page, `${expanded('RUN-89')}==='true'`, 'RUN-89 open');
+    await pause(300);
+    const visitLink = `[...(${runBox('RUN-89')}?.querySelectorAll('a') ?? [])].find(a=>a.textContent.includes('TASK-8904'))`;
+    await evaluate(page, `${visitLink}.scrollIntoView({block:'center'}); true`);
+    await pause(150);
+    const scrolled = await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`);
+    const linkY = await evaluate(page, `${visitLink}.getBoundingClientRect().top`);
+    check('scrolled away from the top before opening', scrolled > 100, true);
+    await clickSrc(page, visitLink);
+    await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-8904')`, 'node task opened');
+    await pause(300);
+    await evaluate(page, `location.reload(); true`);
+    await pause(1000);
+    await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-8904') && document.readyState==='complete'`, 'child reloaded');
+    check('saved return survives the child reload', await evaluate(page, `Object.keys(sessionStorage).some(k=>k.includes('taskSubtasks.return')&&sessionStorage.getItem(k).includes('TASK-8904'))`), true);
+    f.setParentDelay(500);
+    await evaluate(page, `history.back(); true`);
+    await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-21679')`, 'back');
+    await waitTrue(page, `Boolean(${visitLink})`, 'rows after the delayed classification');
+    f.setParentDelay(0);
+    await waitTrue(page, `document.activeElement===${visitLink}`, 'cold Back restores focus (round 3, finding 2)');
+    await pause(200);
+    check('cold Back: focus on the opened link', await evaluate(page, `document.activeElement===${visitLink}`), true);
+    check('cold Back: scroll restored (±40px)', Math.abs(await evaluate(page, `document.querySelector('main .overflow-y-auto').scrollTop`) - scrolled) <= 40, true);
+    check('cold Back: link where it was (±40px)', Math.abs(await evaluate(page, `${visitLink}.getBoundingClientRect().top`) - linkY) <= 40, true);
+    await shot(page, 'cold-back');
     await closePage(page);
   });
 
