@@ -1,4 +1,4 @@
-import type { SetupCommand, SetupReceipt } from './api/workflowSequential';
+import type { AuthorRetire, RetirementReceipt, SetupCommand, SetupReceipt } from './api/workflowSequential';
 
 export type Destination = { kind: 'node'; key: string } | { kind: 'auto' | 'complete' };
 export interface WorkflowDocument {
@@ -26,7 +26,9 @@ interface SaveClaim extends Claim {
   action: 'save'; revision: string; base: number; target: string | null; source: string;
 }
 interface SetupClaim extends Claim { action: 'setup'; command: SetupCommand }
-interface Entry { draft?: Draft; pending?: SaveClaim | SetupClaim }
+/** An unresolved Delete/Remove (org-workflow-retire@1), stored before its one send. */
+export interface RetireClaim extends Claim { action: 'retire'; command: AuthorRetire; definition: string }
+interface Entry { draft?: Draft; pending?: SaveClaim | SetupClaim | RetireClaim }
 const setupSettlementLimit = 32;
 interface Journal {
   // Keep the latest proof readable by tabs using the original format.
@@ -36,6 +38,8 @@ interface Journal {
 }
 
 const id = () => crypto.randomUUID().replaceAll('-', '');
+/** The only shipped preset the server lets the founder remove from an organization. */
+const CODING = 'release/happyranch/coding';
 const digestPattern = /^[a-f0-9]{64}$/;
 const revisionPattern = /^[a-f0-9]{32}$/;
 function check(ok: unknown, code = 'workflow_draft_invalid'): asserts ok {
@@ -90,6 +94,12 @@ function validate(journal: Journal, org: string) {
       if (pending.action === 'save') {
         check(draft?.document && draft.base === pending.base && pending.target === (creating ? null : key)
           && revisionPattern.test(pending.key) && revisionPattern.test(pending.revision) && digestPattern.test(pending.source));
+      } else if (pending.action === 'retire') {
+        const c = pending.command;
+        check((custom(org, key) || key === CODING) && c?.format === 'org-workflow-retire@1' && c.identity === key
+          && c.operation_key === pending.key && revisionPattern.test(pending.key) && revisionPattern.test(c.submitted_revision)
+          && Number.isSafeInteger(c.base_version) && c.base_version > 0 && digestPattern.test(c.definition_digest)
+          && /^seq-definition-[a-f0-9]{64}$/.test(pending.definition));
       } else {
         check(pending.action === 'setup' && pending.command.definition.identity === key
           && pending.command.operation_key === pending.key);
@@ -220,6 +230,8 @@ export class WorkflowDrafts {
     return this.access(true, j => {
       const key = identity ?? id();
       check(!identity || custom(this.org, identity));
+      // A Delete of this workflow from this browser is unresolved: nothing opens until it is checked.
+      check(j.entries[j.aliases[key] ?? key]?.pending?.action !== 'retire', 'workflow_retire_pending');
       const draft = j.entries[key]?.draft;
       if (draft?.document || draft?.base === version) return { key, draft };
       available(j, key);
@@ -372,6 +384,79 @@ export class WorkflowDrafts {
     });
     forget(claim);
     return settled;
+  }
+
+  /** The unresolved Delete/Remove of `identity` held in this browser's journal, if any. */
+  async pendingRetire(identity: string): Promise<RetireClaim | undefined> {
+    const pending = (await this.read()).entries[identity]?.pending;
+    return pending?.action === 'retire' ? pending : undefined;
+  }
+
+  /**
+   * Delete (org workflow) or Remove from organization (Coding): ONE send. The operation key,
+   * CAS base and request digest are stored in the journal before the request can leave; without
+   * verified storage, or while anything for this workflow (or an unresolved first save) is
+   * pending, nothing is sent. A definite refusal releases the claim; any other failure keeps it,
+   * and only `recoverRetire` (the original operation) can settle it.
+   */
+  async retire(target: { identity: string; version: number; definition_digest: string; definition_id: string },
+    send: (body: AuthorRetire) => Promise<RetirementReceipt>): Promise<{ claim: RetireClaim; receipt?: RetirementReceipt; error?: unknown }> {
+    const claim = await this.access(true, async j => {
+      const key = target.identity;
+      check(custom(this.org, key) || key === CODING);
+      available(j, key);
+      const command: AuthorRetire = canonical({ format: 'org-workflow-retire@1', operation_key: id(), submitted_revision: id(),
+        identity: key, base_version: target.version, definition_digest: target.definition_digest });
+      const pending: RetireClaim = { action: 'retire', key: command.operation_key, owner: id(), digest: await hash(command),
+        command, definition: target.definition_id };
+      (j.entries[key] ??= {}).pending = pending;
+      return pending;
+    }).catch((error: unknown) => {
+      if (typeof error === 'object' && error !== null) beforeSend.add(error);
+      throw error;
+    });
+    let receipt: RetirementReceipt;
+    try {
+      receipt = await send(claim.command);
+    } catch (error) {
+      const { status, code } = (error ?? {}) as { status?: number; code?: string };
+      if ((status === 409 && ['base_version_stale', 'retired', 'preset_read_only'].includes(code ?? ''))
+        || (status === 404 && code === 'workflow_not_found') || (status === 422 && code === 'invalid_request')) {
+        // If the journal can't record the release, the claim stays and the outcome is reported as unverified.
+        try { await this.release(target.identity, claim); } catch (released) { return { claim, error: released }; }
+      }
+      return { claim, error };
+    }
+    // A reply that can't be verified or recorded leaves the outcome uncertain, bound to this claim.
+    try { return { claim, receipt: await this.settleRetire(claim, receipt) }; } catch (error) { return { claim, error }; }
+  }
+
+  /** Check status: looks up ONLY `claim`'s original operation, never resends. A miss proves nothing. */
+  async recoverRetire(claim: RetireClaim, lookup: (operation: string) => Promise<unknown>) {
+    return this.settleRetire(claim, await lookup(claim.key) as RetirementReceipt);
+  }
+
+  private async settleRetire(claim: RetireClaim, r: RetirementReceipt) {
+    const c = claim.command;
+    const fields = ['format', 'org_slug', 'principal', 'action', 'operation_key', 'submitted_revision',
+      'request_digest', 'target', 'base_version', 'identity', 'version', 'source_digest', 'definition_digest',
+      'definition_id', 'settings_id', 'generation'] satisfies (keyof RetirementReceipt)[];
+    check(!!r && typeof r === 'object' && Object.keys(r).length === fields.length && fields.every(field => Object.hasOwn(r, field))
+      && r.format === 'org-workflow-receipt@1' && r.org_slug === this.org && r.principal === 'founder' && r.action === 'retire'
+      && r.operation_key === claim.key && r.request_digest === claim.digest && r.submitted_revision === c.submitted_revision
+      && r.target === c.identity && r.identity === c.identity && r.base_version === c.base_version && r.version === c.base_version
+      && r.definition_digest === c.definition_digest && r.definition_id === claim.definition
+      && r.definition_id === 'seq-definition-' + await hash([r.definition_digest]) && digestPattern.test(r.source_digest)
+      && r.settings_id === null && r.generation === null, 'workflow_receipt_mismatch');
+    await this.access(true, j => {
+      const entry = j.entries[c.identity];
+      // Another tab may already have recorded this settlement; the verified receipt proves it either way.
+      if (entry?.pending?.owner !== claim.owner || entry.pending.key !== claim.key || entry.pending.digest !== claim.digest) return;
+      // The workflow is gone: its local draft (the dialog said so) and any create alias go with it.
+      delete j.entries[c.identity];
+      for (const [alias, identity] of Object.entries(j.aliases)) if (identity === c.identity) delete j.aliases[alias];
+    });
+    return r;
   }
 
   /** The Setup API validates the entire receipt before resolving this promise. */

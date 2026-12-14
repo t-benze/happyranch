@@ -1,15 +1,16 @@
 /** Saved definition (THR-424 v4): numbered nodes, responsibilities and labelled destinations. */
-import { Link, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
 import { Lock, Pencil } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import { ApiError } from '@/lib/api';
 import type { AuthorDetail } from '@/hooks/workflowAuthoring';
-import { errorCode, useAuthorWorkflow, type SavedFlash } from './hooks';
+import { errorCode, useAuthorWorkflow, usePendingSaves, useRetire, wasRetired, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
+import { PendingRetireBanner, RetireButton, RetireDialog } from './RetireDialog';
 
 export function WorkflowDetail(): JSX.Element {
   const { slug = '', definitionId = '' } = useParams();
@@ -17,6 +18,8 @@ export function WorkflowDetail(): JSX.Element {
   const q = useAuthorWorkflow(slug, definitionId);
   const flash = (useLocation().state as SavedFlash | null) ?? undefined;
   const name = useWorkflowName();
+  // A workflow this page confirmed deleted: its detail URL (for example browser Back) lands on the list.
+  if (wasRetired(slug, definitionId)) return <Navigate replace to={`/orgs/${slug}/workflows`} />;
   if (q.isPending) return <><Breadcrumbs current={t('wfa.loadingShort')} /><p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p></>;
   if (q.isError) {
     const missing = q.error instanceof ApiError && q.error.status === 404;
@@ -42,7 +45,14 @@ export function WorkflowOpenElsewhere({ d, slug, title }: { d: AuthorDetail; slu
 function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDetail; slug: string; flash?: SavedFlash; title: string; openElsewhere?: boolean }): JSX.Element {
   const { t } = useTranslation();
   const nodes = useDetailNodes()(d);
-  const editable = !openElsewhere && d.actions.includes('edit') && d.origin === 'org';
+  // Founder-only on the server (actions include 'retire'); never in a tab where another tab edits it (rule 6).
+  const retirable = !openElsewhere && d.actions.includes('retire');
+  const preset = d.origin === 'release';
+  const retire = useRetire(slug, d, title);
+  const pendingRetire = (usePendingSaves(slug).retires.has(d.identity) || retire.unresolved) && retirable;
+  // While a Delete from this browser is unconfirmed the editor can't open, so Edit is not offered.
+  const canEdit = !openElsewhere && d.actions.includes('edit') && d.origin === 'org';
+  const editable = canEdit && !pendingRetire;
   const label = nodeLabelOf(nodes?.map(n => n.name) ?? [], t('wfa.untitledNode'));
   return <div className="max-w-290">
     <Breadcrumbs current={title} />
@@ -52,9 +62,11 @@ function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDet
       <strong>{t('wfa.lockedTitle')}</strong> {t('wfa.lockedBody')}</Banner>}
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<><span className="wrap-anywhere">{title}</span>{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
       lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
-      actions={editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>} />
+      actions={(editable || retirable) && <>{retirable && <RetireButton flow={retire} preset={preset} name={title} />}{editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>}</>} />
+    {pendingRetire && <PendingRetireBanner flow={retire} />}
+    {retirable && <RetireDialog flow={retire} preset={preset} name={title} slug={slug} />}
     {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}
-    {d.origin === 'org' && !editable && !openElsewhere && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
+    {d.origin === 'org' && !canEdit && !openElsewhere && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
     {!nodes ? <p role="alert">{t('seqwf.defUnparsed')}</p>
       : <ol aria-label={t('wfa.nodesAria')} className="grid gap-3">{nodes.map((n, i) => <li key={n.key} className="border-border-default bg-surface-raised rounded-lg border px-4.5 py-4">
         <div className="mb-2.5 flex items-center gap-2.5">

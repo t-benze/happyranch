@@ -8,6 +8,7 @@
  */
 import { useQuery } from '@tanstack/react-query';
 import { workflowSequential } from '@/lib/api';
+import { WorkflowDrafts, type RetireClaim } from '@/lib/workflowDrafts';
 import type { AuthorDetail, AuthorSummary } from '@/lib/api/workflowSequential';
 
 export type { AuthorDetail, AuthorIssue, AuthorSummary } from '@/lib/api/workflowSequential';
@@ -49,3 +50,10 @@ export function useAuthorWorkflow(slug: string, id: string) {
 export const saveAuthorWorkflow = (slug: string, key: string, revision: string) => workflowSequential.saveAuthorWorkflow(slug, key, revision);
 /** Reads the ORIGINAL pending operation only; a miss or mismatch never unlocks. */
 export const recoverAuthorWorkflow = (slug: string, key: string) => workflowSequential.recoverAuthorWorkflow(slug, key);
+
+/** Delete / Remove from organization: one send; the journal holds the claim first (see `WorkflowDrafts.retire`). */
+export const retireAuthorWorkflow = (slug: string, target: Pick<AuthorSummary, 'identity' | 'version' | 'definition_digest' | 'definition_id'>) =>
+  new WorkflowDrafts(slug).retire(target, body => workflowSequential.retireAuthorWorkflow(slug, body));
+/** Check status of a Delete: reads ONLY that claim's original operation; never resends. */
+export const recoverRetireAuthorWorkflow = (slug: string, claim: RetireClaim) =>
+  new WorkflowDrafts(slug).recoverRetire(claim, key => workflowSequential.getAuthorOperation(slug, key));

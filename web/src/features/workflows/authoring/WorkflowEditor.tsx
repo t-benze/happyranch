@@ -20,7 +20,7 @@ import type { Destination } from '@/lib/workflowDrafts';
 /** Plain join: tailwind-merge would read the custom `text-body-sm`/`text-overline` sizes as colours and drop them. */
 const cn = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(' ');
 import { Breadcrumbs } from './Breadcrumbs';
-import { createDraft, errorCode, holdAliases, landingFor, openCreate, openExisting, useAuthorWorkflow, useCreateAdmission, useDraftCustody, useEditorLock, usePendingSaves, type DraftLoad, type EditorHold, type SavedResult } from './hooks';
+import { createDraft, errorCode, holdAliases, wasRetired, landingFor, openCreate, openExisting, useAuthorWorkflow, useCreateAdmission, useDraftCustody, useEditorLock, usePendingSaves, type DraftLoad, type EditorHold, type SavedResult } from './hooks';
 import {
   MAX_NODES, MAX_PATHS, addNode, addPath, blankState, fieldId, isReturn, moveNode, removeNode, removePath, resolve,
   updateNode, updatePath, validate, type EditorState, type Issue,
@@ -65,6 +65,8 @@ export function WorkflowEditRoute(): JSX.Element {
       if (current()) setLoad({ error: errorCode(e) });
     });
   }, [slug, detail, hold]);
+  // A workflow this page confirmed deleted: its edit URL lands on the list too.
+  if (wasRetired(slug, definitionId)) return <Navigate replace to={`/orgs/${slug}/workflows`} />;
   if (load && !('error' in load) && !('busy' in load) && detail && hold) return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} hold={hold} />;
   // A 404 here is usually a version a later save replaced (possibly this browser's own
   // unconfirmed save). The list opens the identity's current version, where an unresolved
@@ -195,7 +197,7 @@ function EditGone({ slug }: { slug: string }): JSX.Element {
 }
 
 /** Codes this browser's draft journal raises; anything else is a server or read error. */
-const STORAGE_CODES = new Set(['workflow_local_changes_lost', 'workflow_draft_stale', 'workflow_draft_locked', 'workflow_storage_unavailable',
+const STORAGE_CODES = new Set(['workflow_local_changes_lost', 'workflow_draft_stale', 'workflow_draft_locked', 'workflow_retire_pending', 'workflow_storage_unavailable',
   'workflow_storage_unverified', 'workflow_draft_invalid', 'workflow_draft_conflict', 'workflow_receipt_mismatch']);
 
 function OpenError({ code, retry, recovery }: { code: string; retry?: () => void; recovery?: JSX.Element }): JSX.Element {
@@ -214,7 +216,8 @@ function OpenError({ code, retry, recovery }: { code: string; retry?: () => void
 const storageMessage = (code: string): MessageKey =>
   code === 'workflow_local_changes_lost' ? 'wfa.storage.lost'
     : code === 'workflow_draft_stale' ? 'wfa.storage.stale'
-      : code === 'workflow_draft_locked' ? 'wfa.storage.locked' : 'wfa.storage.unavailable';
+      : code === 'workflow_draft_locked' ? 'wfa.storage.locked'
+        : code === 'workflow_retire_pending' ? 'wfa.storage.retirePending' : 'wfa.storage.unavailable';
 
 // ---- editor ----------------------------------------------------------------
 

@@ -8,8 +8,8 @@ with Expand all / Collapse all, which counts and toggles only cards whose histor
 (an unavailable card cannot expand) and is hidden when no card can expand. Collapsed, a card shows the workflow, run ID, request scope, state
 (Running, Completed, Held, Failed, Cancelled) and a one-line summary; Held, Failed and
 Cancelled cards also show the cause and the initiating manager as owner. A
-return-limit hold lists returns per destination (`return_counters`) and says only
-the initiating manager can cancel. Other holds qualify retry/rebrief/reassign by the
+return-limit hold lists returns per destination (`return_counters`) and says the
+run is paused at the return limit and only the initiating manager can cancel. Other holds qualify retry/rebrief/reassign by the
 run's remaining recovery allowances and say cancel-only once the served counts reach
 the definition's ceilings (for example `max_recoveries` 0). Running cards keep the
 recorded progress (Queued, Executing, Finishing) next to the node and visit. Expanded,
@@ -7154,14 +7154,15 @@ and the action to continue from the current configuration.
 
 ## Workflows tab editor (THR-424 v4)
 
-The Workflows tab is list / view / create / edit only. It has no Runs or
-Setup sub-tabs, no Delete/Retire control (a follow-up wires Retire to its own
-route), no preview step, no mobile layout and no agent assignment.
+The Workflows tab is list / view / create / edit / delete only. It has no Runs or
+Setup sub-tabs, no preview step, no mobile layout and no agent assignment.
+Delete (Remove from organization for Coding) is described at the end of this
+section.
 
 | Route | Surface |
 | --- | --- |
 | `/orgs/:slug/workflows` | List of active heads and shipped presets (name, preset tag, node count, paths). Loading, empty and error-with-Retry states; never an empty claim on error. |
-| `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. |
+| `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. Delete / Remove from organization when `actions` include `retire`. |
 | `/orgs/:slug/workflows/w/:definitionId/edit` | Editor (org documents with `edit` in `actions`); anything else redirects to the view. |
 | `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. Both routes mount only when creating is permitted (below); otherwise a "Creating workflows isn't available" panel, with Retry after a failed list read. |
 | `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query (`?workflow=draft-review`). |
@@ -7304,6 +7305,8 @@ localStorage journal above). The editor's data access lives in
   While any first save is unresolved the journal locks opening other
   identities (`workflow_draft_locked`); that error lists the same unresolved
   drafts as recovery links rather than guessing which identity is the result.
+  Its copy says an unresolved save from this browser must be checked first; it
+  never claims the save belongs to the workflow being opened (P5b).
 - A reply that lands after the editor unmounted (Cancel, navigation) never
   navigates. Leaving with changes opens one discard dialog per blocked
   navigation; a failed discard keeps the editor and shows the error. A discard
@@ -7363,3 +7366,52 @@ localStorage journal above). The editor's data access lives in
   (P3 contract).
 - A `base_version_stale` conflict keeps local changes; Discard is the only way
   forward.
+
+### Delete / Remove from organization (THR-424 v4 P5b)
+
+The list row (trash icon named for the workflow) and the detail page (Delete
+button before Edit workflow) offer Delete only when the server's `actions`
+include `retire` (founder-only on the server; every other reader keeps the
+read-only view). Coding reads "Remove from organization" and keeps no Edit;
+Draft → Review has no `retire` and shows neither. The tab that shows a workflow
+read-only because another tab holds its editor lock has no Delete. The client is
+the existing `retireAuthorWorkflow` / `getAuthorOperation` in
+`lib/api/workflowSequential.ts` (`org-workflow-retire@1`: `operation_key`,
+`submitted_revision`, `identity`, `base_version`, `definition_digest`); there is
+no API change.
+
+- Opening the dialog takes the workflow's exclusive editor lock (rule 6, the
+  same `workflow-editor:1:founder:<org>:<identity>` lock and its aliased create
+  keys) and holds it until the dialog closes. If another tab of this browser has
+  the editor open, the dialog says so and offers no Delete; nothing is sent.
+  Without Web Locks nothing is sent and the dialog shows the storage error.
+- The confirm dialog names the workflow and says it is removed from this
+  organization, new runs can't start, and existing runs keep going with their
+  history available (Coding: the shipped preset stays available to other
+  organizations). If the journal holds unsaved edits for it, the dialog says they
+  will be discarded. Focus starts inside the dialog, Tab and Shift+Tab stay in
+  it, and Escape or Cancel returns focus to the opener.
+- Same safety model as Save. `WorkflowDrafts.retire` stores a `retire` claim
+  (operation key, CAS base, request digest, definition ID) in the journal
+  before the one send. Unverifiable storage, or any pending claim for that
+  workflow or an unresolved first save, sends nothing and shows a visible error.
+  A definite refusal (409 `base_version_stale`, `retired`, `preset_read_only`,
+  404 `workflow_not_found`, 422 `invalid_request`) releases the claim;
+  `base_version_stale` says the workflow changed and offers Back to Workflows.
+  Any other outcome is uncertain: the dialog offers only Check status, which
+  GETs the ORIGINAL operation (the claim this dialog sent, or the journal's
+  claim adopted after a reload) and settles only on a receipt verified against
+  it (`action: retire`, same key, digest, identity, base, definition). A 404 or
+  mismatch keeps the claim; success is never inferred from absence and nothing
+  is resent.
+- While a claim is unresolved the detail page shows "A request from this
+  browser to delete this workflow isn't confirmed" with Check status and no
+  Edit, the list tags the row "Delete not confirmed", and the editor refuses to
+  open (`workflow_retire_pending`). Save and Setup for that identity are refused
+  by the journal like any other pending claim.
+- A verified receipt removes that identity's journal entry (including its local
+  draft) and aliases, invalidates the authoring queries and lands on the list
+  with "Deleted “name” from this organization…" (Coding: "Removed …"). The
+  list no longer shows it, and this page's later visits to its detail or edit URL
+  (for example browser Back) land on the list. That memory is per page; after a
+  reload the URL shows the existing "This workflow no longer exists" panel.
