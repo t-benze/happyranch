@@ -5510,7 +5510,7 @@ export const en = {
   "settings.secrets.locked.checkFailed": "Couldn’t check secrets status. Try again.",
   "settings.secrets.concealUnsupported": "This browser can’t hide secret values, so values can’t be entered here. Use the HappyRanch app or Google Chrome.",
   "settings.workflowSetup.title": "Workflow setup",
-  "settings.workflowSetup.description": "Allow or disable new runs of each shipped workflow and view this organization's run ceilings. Definitions are edited in Workflows.",
+  "settings.workflowSetup.description": "Allow or disable new runs of the Coding workflow and view this organization's run ceilings. Definitions are edited in Workflows.",
   "wfa.listLede": "The paths an assignee may take through a piece of work. Runs start from tasks.",
   "wfa.new": "New workflow",
   "wfa.listLoading": "Loading workflows…",

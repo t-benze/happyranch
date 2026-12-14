@@ -100,6 +100,7 @@ const VISIBLE_SECTIONS = SECTIONS.filter((s) => s.key !== 'task-attributes' || f
  */
 export function SettingsPage(): JSX.Element {
   const { slug } = useParams<{ slug: string }>();
+  const { search } = useLocation();
   const settingsQuery = useSettings();
   const { t } = useTranslation();
 
@@ -148,8 +149,8 @@ export function SettingsPage(): JSX.Element {
               </SettingsContent>
             }
           />
-          {/* THR-336: the removed Coding tab's old URL goes to Workflows → Setup. */}
-          <Route path="coding" element={<Navigate to={`/orgs/${slug}/settings/organization#workflow-setup`} replace />} />
+          {/* THR-336: the removed Coding tab's old URL goes to Workflows → Setup, keeping its query. */}
+          <Route path="coding" element={<Navigate to={`/orgs/${slug}/settings/organization${search}#workflow-setup`} replace />} />
           <Route path="daemon-capacity" element={gated(<DaemonCapacityPanel key={slug} />)} />
           <Route path="organization" element={gated(settingsQuery.data && <OrganizationPanel key={slug} org={settingsQuery.data.org} />)} />
           <Route path="executors" element={gated(<ExecutorsPanel key={slug} />)} />

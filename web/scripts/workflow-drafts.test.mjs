@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { WorkflowDrafts } from '../src/lib/workflowDrafts.ts';
+import { journalKey, oldClaimJournal, setupClaim, journalRecord } from './setup-journal-seed.mjs';
 
 const org = 'scratch', identity = 'org/scratch/' + '1'.repeat(32);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -212,11 +213,58 @@ test('A claim for a withdrawn preset keeps the org Setup lock; only its exact or
 test('The browser cases seed the withdrawn-preset claim in the exact format the journal writer produces', async () => {
   const j = fixture();
   await assert.rejects(j.setup(draftCommand, async () => { throw new Error('lost'); }), /lost/);
-  const written = JSON.parse(localStorage.getItem('workflow-drafts:1:founder:' + org));
+  const written = JSON.parse(localStorage.getItem(journalKey(org)));
   const { owner } = written.journal.entries[draftCommand.definition.identity].pending;
-  // Same construction as oldClaimJournal() in workflow-setup-browser-cases.mjs.
-  const command = canonicalOf(draftCommand);
-  const pending = { action: 'setup', command, key: command.operation_key, digest: hash(command), owner };
-  const journal = { format: 1, org, principal: 'founder', aliases: {}, entries: { [command.definition.identity]: { pending } } };
-  assert.deepEqual(canonicalOf(written), canonicalOf({ journal, digest: hash(canonicalOf(journal)) }));
+  // The browser cases consume this same helper (setup-journal-seed.mjs), so drift there fails here.
+  assert.deepEqual(canonicalOf(written), canonicalOf(JSON.parse(oldClaimJournal(org, draftCommand, owner).record)));
+});
+
+const receiptOf = command => ({ org_slug: org, operation_key: command.operation_key, command });
+const lost = async () => { throw new Error('lost'); };
+
+test('A lookup releases only the owner it froze: a replacement owner with the same key and digest is neither adopted nor released', async () => {
+  const j = fixture(), observer = new WorkflowDrafts(org);
+  await assert.rejects(j.setup(draftCommand, lost), /lost/);
+  const frozen = (await observer.read()).entries[draftCommand.definition.identity].pending;
+  const replacement = setupClaim(draftCommand, 'e'.repeat(32));
+  assert.equal(replacement.digest, frozen.digest);
+  localStorage.setItem(journalKey(org), journalRecord(org, { claims: [replacement] }));
+  let bound;
+  assert.deepEqual(await observer.setup(draftCommand, async claim => { bound = claim; return receiptOf(draftCommand); }, true, frozen), receiptOf(draftCommand));
+  assert.equal(bound.owner, '');
+  const kept = await observer.read();
+  assert.deepEqual(kept.entries[draftCommand.definition.identity].pending, replacement);
+  assert.equal(kept.settledSetup, undefined);
+  // The replacement's own frozen owner settles it, and the proof names that owner.
+  await observer.setup(draftCommand, async () => receiptOf(draftCommand), true, replacement);
+  const settled = await observer.read();
+  assert.equal(settled.entries[draftCommand.definition.identity], undefined);
+  assert.deepEqual(settled.settledSetup, { owner: replacement.owner, key: replacement.key, digest: replacement.digest });
+});
+
+test('After 32 later settlements evict its proof, a frozen original lookup returns its receipt without touching a newer pending claim', async () => {
+  const j = fixture(), observer = new WorkflowDrafts(org), peer = new WorkflowDrafts(org);
+  await assert.rejects(j.setup(draftCommand, lost), /lost/);
+  const frozen = (await observer.read()).entries[draftCommand.definition.identity].pending;
+  await peer.setup(draftCommand, async () => receiptOf(draftCommand), true, frozen);
+  for (let n = 0; n < 32; n++) {
+    const next = { ...codingCommand, operation_key: `sequential-admission:settled-${n}` };
+    await peer.setup(next, async () => receiptOf(next));
+  }
+  const b = { ...codingCommand, operation_key: 'sequential-admission:pending-b' };
+  await assert.rejects(peer.setup(b, lost), /lost/);
+  const journal = await observer.read();
+  const proofs = [journal.settledSetup, ...journal.earlierSetupSettlements];
+  assert.equal(proofs.length, 32);
+  assert.ok(!proofs.some(proof => proof.key === frozen.key));
+  const pendingB = journal.entries[codingCommand.definition.identity].pending;
+  assert.equal(pendingB.key, b.operation_key);
+  let bound;
+  await observer.setup(draftCommand, async claim => { bound = claim; return receiptOf(draftCommand); }, true, frozen);
+  assert.equal(bound.owner, '');
+  // B stays pending and keeps the org lock: only B's own original may release it.
+  assert.deepEqual((await observer.read()).entries[codingCommand.definition.identity].pending, pendingB);
+  await assert.rejects(observer.setup({ ...codingCommand, operation_key: 'sequential-admission:new' }, assert.fail), /locked/);
+  await observer.setup(b, async () => receiptOf(b), true, pendingB);
+  assert.equal((await observer.read()).entries[codingCommand.definition.identity], undefined);
 });

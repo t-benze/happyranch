@@ -2548,12 +2548,18 @@ stale cached, missing Coding, custom-only, empty, malformed, loading, denied and
 lists show no Draft; D04 authoring list/detail/`/edit` and the fresh-read Create grant;
 D05 original-only lookup of both old Draft command kinds (Allow and Save@2), every
 miss/mismatch/refusal kept, reload/remount/other org, journal settlement and later
-Coding use; D06 a late receipt after another tab settled; D07 localized recovery,
+Coding use, with the stored claim's owner/key/digest inspected after every failed
+lookup and before reload (seeded once per tab); D06 a late receipt after another tab
+settled, an evicted proof with a newer pending Coding claim (on remount and as a late
+receipt; the claim is imported before any control unlocks) and a replacement owner
+under the same key and digest (never adopted or released), all read-only with exact
+lookup GETs; D07 localized recovery,
 refusal and not-installed screenshots; D08 two-tab settlement and remount; D09/D10
 unchanged. `W13` renders the `pinned_assignment_history` Draft runs on task rows,
 a held copy, a step breadcrumb and run detail with authoring refused (en/zh-CN ×
 390/1440). Old Draft claims are seeded in the unchanged journal format (the
-`workflow-drafts.test.mjs` keeper compares the seed with the shipping writer).
+`workflow-drafts.test.mjs` keeper compares the shared `setup-journal-seed.mjs` helper
+with the shipping writer).
 W01-legacy is Coding-only. Under a long `$TMPDIR`, run the runner with a short private
 `TMPDIR` (Chrome's singleton socket path limit).
 W05/W06 capture en/zh-CN at 390×844 and 1440×900; exports are controlled stimuli,

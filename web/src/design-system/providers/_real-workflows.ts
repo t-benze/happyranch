@@ -158,7 +158,9 @@ function useWorkflowSetupStatus() {
 export const realWorkflowsApi: WorkflowsApi = { useWorkflowSetupStatus, useSequentialSettingsActions, useSequentialSettingsFence, ...sequentialReads };
 
 
-type SetupFence = SequentialSettingsFence & { imported?: { owner: string; digest: string } };
+/** The journal claim a fence is bound to: frozen at import (another tab's claim) or at this tab's own send. */
+interface ClaimOwner { owner: string; digest: string }
+type SetupFence = SequentialSettingsFence & { imported?: ClaimOwner; claim?: ClaimOwner };
 interface SequentialSendStore {
   fences: Map<string, SetupFence>;
   listeners: Set<() => void>;
@@ -168,6 +170,14 @@ function sendStore(qc: QueryClient): SequentialSendStore {
   let value = sequentialSends.get(qc);
   if (!value) { value = { fences: new Map(), listeners: new Set() }; sequentialSends.set(qc, value); }
   return value;
+}
+/** The journal's pending Setup claim (one per org, any identity) as an imported uncertain fence. */
+function importedFence(entries: Awaited<ReturnType<WorkflowDrafts['read']>>['entries']): SetupFence | null {
+  const owner = Object.values(entries).find(entry => entry.pending?.action === 'setup')?.pending;
+  return owner?.action === 'setup' ? {
+    command: workflowSequential.freezeSequentialSettingsCommand(owner.command), phase: 'uncertain',
+    imported: { owner: owner.owner, digest: owner.digest },
+  } : null;
 }
 function setFence(store: SequentialSendStore, slug: string, value: SetupFence | null) {
   if (value) store.fences.set(slug, value); else store.fences.delete(slug);
@@ -191,11 +201,8 @@ function useSequentialSettingsFence(): SequentialSettingsFence | null {
         if (!imported || ![settledSetup, ...earlierSetupSettlements].some(proof =>
           proof?.owner === imported.owner && proof.key === current.command.operation_key && proof.digest === imported.digest)) return;
       }
-      const owner = Object.values(entries).find(entry => entry.pending?.action === 'setup')?.pending;
-      if (owner?.action === 'setup') setFence(store, slug, {
-        command: workflowSequential.freezeSequentialSettingsCommand(owner.command), phase: 'uncertain',
-        imported: { owner: owner.owner, digest: owner.digest },
-      });
+      const next = importedFence(entries);
+      if (next) setFence(store, slug, next);
       else if (current) setFence(store, slug, null);
     };
     const sync = () => { void refresh().catch(() => { /* Every send independently requires verified storage. */ }); };
@@ -215,10 +222,10 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         if (!slug || store.fences.has(slug)) throw new Error('sequential_settings_send_in_progress');
         const command = workflowSequential.freezeSequentialSettingsCommand(draft);
         setFence(store, slug, { command, phase: 'sending' });
-        let claimed = false;
+        const claimed: { claim?: ClaimOwner } = {};
         try {
-          const saved = await new WorkflowDrafts(slug).setup(command, () => {
-            claimed = true;
+          const saved = await new WorkflowDrafts(slug).setup(command, ({ owner, digest }) => {
+            claimed.claim = { owner, digest };
             return admittedSequentialRead(qc, slug, () => false, () => workflowSequential.putSequentialSetup(slug, command));
           });
           // A receipt is original history, never current settings cache data.
@@ -227,7 +234,7 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'setup-settings'] });
           return saved;
         } catch (error) {
-          if (!claimed) {
+          if (!claimed.claim) {
             // A refused local claim never dispatched this command.
             setFence(store, slug, null);
             throw new Error('sequential_settings_not_sent');
@@ -237,7 +244,7 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
             'sequential_settings_operation_conflict', 'sequential_definition_not_found',
             'sequential_definition_conflict', 'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied'];
           setFence(store, slug, code === 'sequential_settings_generation_stale' || code === 'sequential_settings_operation_conflict'
-            ? { command, phase: 'conflict' } : code && definite.includes(code) ? null : { command, phase: 'uncertain' });
+            ? { command, phase: 'conflict' } : code && definite.includes(code) ? null : { command, phase: 'uncertain', claim: claimed.claim });
           throw error;
         }
       };
@@ -257,15 +264,24 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
         const requireOriginal = () => {
           if (store.fences.get(slug) !== original) throw new Error('sequential_settings_original_required');
         };
-        const value = await new WorkflowDrafts(slug).setup(original.command, () =>
+        const journal = new WorkflowDrafts(slug);
+        // Only the claim this fence froze (owner and digest) may be released durably; a
+        // fence without one (or a different owner under the same key) releases nothing.
+        const value = await journal.setup(original.command, () =>
           admittedSequentialRead(qc, slug, isOperationAbsent,
-            signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal)), true)
+            signal => workflowSequential.getSequentialSetupOperation(slug, original.command, signal)), true,
+          original.imported ?? original.claim ?? { owner: '', digest: '' })
           .catch(error => { requireOriginal(); throw error; });
         requireOriginal();
         // 404/error/refusal/foreign/mismatched receipts keep original custody. Reading
         // while PUT is pending cannot release its synchronous send ownership.
         if (JSON.stringify(workflowSequential.freezeSequentialSettingsCommand(value.command)) === JSON.stringify(original.command)) {
-          setFence(store, slug, null);
+          // Release and reconcile in one step: the journal's current pending claim (a newer one
+          // from any tab, whose settlement proof may have outlived ours) is imported before any
+          // control unlocks. Unreadable storage keeps this original.
+          const next = importedFence((await journal.read()).entries);
+          requireOriginal();
+          setFence(store, slug, next);
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'settings'] });
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'setup-settings'] });
         }

@@ -7229,6 +7229,13 @@ releases only that claim, is filed under the claim's own identity (never the
 Coding form's receipt, generation floor or current-settings cache) and is shown
 as a confirmation notice. A lookup miss, foreign or mismatched receipt, error,
 access refusal, corrupt storage or a late/superseded response keeps the lock.
+Any lookup (panel or form) durably releases only the journal claim of the owner
+it froze at import or at its own send; another owner holding the same key and
+digest is neither adopted nor released. A confirmed original never unlocks on
+its own: the same step re-reads the journal and imports its current pending
+claim (for example a newer Coding claim whose tab's settlements evicted the
+original's proof), so the controls stay locked until that claim's own receipt.
+Unreadable storage keeps the original.
 The sender still has to resolve its own conflict explicitly.
 After a new send or lookup, an older lookup's receipt or error cannot
 replace the newer result. A conflict retains the rejected operation key
@@ -7250,7 +7257,7 @@ section.
 | `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query. Setup no longer reads `?workflow=` (THR-436 PR 3); an old `?workflow=draft-review` lands on the default Coding view. |
 | `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
 
-`/orgs/:slug/settings/coding` also redirects to Settings → Organization.
+`/orgs/:slug/settings/coding` also redirects to Settings → Organization, keeping the query.
 Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
 and the read-only original-operation panel) renders in Settings → Organization
 under "Workflow setup". There is no workflow choice since THR-436 PR 3.

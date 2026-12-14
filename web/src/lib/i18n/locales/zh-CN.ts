@@ -5318,7 +5318,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "settings.secrets.locked.checkFailed": "无法检查组织密钥状态。请重试。",
   "settings.secrets.concealUnsupported": "此浏览器无法隐藏密钥值，因此无法在此输入。请使用 HappyRanch 应用或 Google Chrome。",
   "settings.workflowSetup.title": "工作流设置",
-  "settings.workflowSetup.description": "允许或停用每个内置工作流的新运行，并查看本组织的运行上限。工作流定义在“工作流”中编辑。",
+  "settings.workflowSetup.description": "允许或停用“编码”工作流的新运行，并查看本组织的运行上限。工作流定义在“工作流”中编辑。",
   "wfa.listLede": "执行人在一项工作中可以走的路径。运行从任务发起。",
   "wfa.new": "新建工作流",
   "wfa.listLoading": "正在加载工作流…",
