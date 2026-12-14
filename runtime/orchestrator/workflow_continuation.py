@@ -27,12 +27,15 @@ _warning_lock = threading.Lock()
 
 
 def _warn_initiator(org: Any, task_id: str, value: dict | None) -> bool:
+    # Unconsumed notifications and final decision receipts can outlive every run.
+    pending_work = bool(value and value['pending'] and value['has_unfinished'])
+    disposition = value['disposition'] if value else None
     key = (str(org.root), task_id)
     with _warning_lock:
-        if not value or value['disposition'] != 'initiator_terminal':
+        if disposition != 'initiator_terminal':
             _terminal_warnings.discard(key)
-            return bool(value and value['pending'] and value['disposition'] == 'unavailable')
-        if not value['pending'] or key in _terminal_warnings:
+            return pending_work and disposition == 'unavailable'
+        if not pending_work or key in _terminal_warnings:
             return False
         _terminal_warnings.add(key)
         return True
