@@ -569,7 +569,9 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
       await evaluate(page, `(()=>{const sc=${scroller},r=${visitLink}.getBoundingClientRect(),s=sc.getBoundingClientRect();sc.scrollTop+=r.top-s.top-sc.clientHeight/2;return true;})()`);
       await pause(150);
       const scrolled = await evaluate(page, `${scroller}.scrollTop`);
-      const linkY = await evaluate(page, `${visitLink}.getBoundingClientRect().top`);
+      // The link's offset inside the scrolled content: unchanged unless rows are inserted above it.
+      const contentY = `(()=>{const sc=${scroller};return Math.round(${visitLink}.getBoundingClientRect().top-sc.getBoundingClientRect().top+sc.scrollTop);})()`;
+      const linkOffset = await evaluate(page, contentY);
       check(`${run}: scrolled away from the top before opening`, scrolled > 300, true);
       await clickSrc(page, visitLink);
       await waitTrue(page, `location.pathname.endsWith('/tasks/${visit}')`, 'visit task opened');
@@ -577,6 +579,9 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
       await evaluate(page, `location.reload(); true`);
       await pause(1000);
       await waitTrue(page, `location.pathname.endsWith('/tasks/${visit}') && document.readyState==='complete'`, 'child reloaded');
+      // The position the page saved when the link was opened (the harness click may scroll first).
+      const savedTop = await evaluate(page, `(()=>{const k=Object.keys(sessionStorage).find(k=>k.includes('taskSubtasks.return'));const v=k&&JSON.parse(sessionStorage.getItem(k));return v&&v.href.endsWith('/${visit}')?v.top:null;})()`);
+      check(`${run}: return position saved across the child reload`, typeof savedTop === 'number' && savedTop > 300, true);
       f.setRecallDelay(950);
       await evaluate(page, `history.back(); true`);
       await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-21679')`, 'back');
@@ -589,9 +594,9 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
       await pause(750);
       check(`${run}: focus on the opened link`, await evaluate(page, `document.activeElement===${visitLink}`), true);
       const finalTop = await evaluate(page, `${scroller}.scrollTop`);
-      const finalY = await evaluate(page, `${visitLink}.getBoundingClientRect().top`);
-      check(`${run}: final scrollTop restored (±40px; saved ${scrolled}, final ${finalTop})`, Math.abs(finalTop - scrolled) <= 40, true);
-      check(`${run}: focused link at its saved position (±40px; saved ${Math.round(linkY)}, final ${Math.round(finalY)})`, Math.abs(finalY - linkY) <= 40, true);
+      const finalOffset = await evaluate(page, contentY);
+      check(`${run}: final scrollTop is the saved one (±4px; saved ${savedTop}, final ${finalTop})`, Math.abs(finalTop - savedTop) <= 4, true);
+      check(`${run}: focused link at its saved position, no rows inserted above it (±4px; offset before ${linkOffset}, final ${finalOffset})`, Math.abs(finalOffset - linkOffset) <= 4, true);
       check(`${run}: focused link inside the viewport`, await evaluate(page, `(()=>{const r=${visitLink}.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()`), true);
       await shot(page, `cold-back-recall-${run.toLowerCase()}`);
       await closePage(page);
