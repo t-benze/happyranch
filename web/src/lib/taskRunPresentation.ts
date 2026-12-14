@@ -102,3 +102,29 @@ export function presentEventPayload(value: unknown, hiddenTaskIds: ReadonlySet<s
   }
   return value;
 }
+
+/** THR-424 P8: one Subtasks list. Each item is a shown recall row or a run placed where its carrier task
+ * sits in the raw recall children. Runs whose carrier is not in recall (historical @1, truncated recall) go
+ * after the other items by run number. Each run appears once; `shown` keeps presentTaskTree's filtering. */
+export interface PlaceableRun<R> { id: string; runNumber: number; carrierIds: string[]; entry: R }
+export type SubtaskSlot<R> = { kind: 'node'; node: TaskRecallNode } | { kind: 'run'; run: PlaceableRun<R> };
+export function placeSubtaskSlots<R>(raw: TaskRecallNode[], shown: TaskRecallNode[], runs: PlaceableRun<R>[]): SubtaskSlot<R>[] {
+  const shownById = new Map(shown.map(n => [n.task_id, n]));
+  const byCarrier = new Map<string, PlaceableRun<R>>();
+  for (const run of runs) for (const id of run.carrierIds) if (!byCarrier.has(id)) byCarrier.set(id, run);
+  const slots: SubtaskSlot<R>[] = [];
+  const placedRuns = new Set<string>(), placedNodes = new Set<string>();
+  const visit = (node: TaskRecallNode): void => {
+    const run = byCarrier.get(node.task_id);
+    if (run && !placedRuns.has(run.id)) { placedRuns.add(run.id); slots.push({ kind: 'run', run }); }
+    const own = shownById.get(node.task_id);
+    if (own && !placedNodes.has(own.task_id)) { placedNodes.add(own.task_id); slots.push({ kind: 'node', node: own }); return; }
+    // A hidden carrier may have promoted step rows (unavailable workflow read): keep them in its place.
+    for (const child of node.children) visit(child);
+  };
+  for (const node of raw) visit(node);
+  for (const node of shown) if (!placedNodes.has(node.task_id)) slots.push({ kind: 'node', node });
+  const rest = runs.filter(run => !placedRuns.has(run.id)).sort((a, b) => a.runNumber - b.runNumber);
+  for (const run of rest) slots.push({ kind: 'run', run });
+  return slots;
+}

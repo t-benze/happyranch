@@ -20,7 +20,9 @@ classification withholds the tree, never treats it as ordinary. Native children,
 recall JSON and task ownership/storage are unchanged. Direct carrier detail URLs
 return to the initiating task. Flat task lists are a separate follow-up.
 
-`TaskWorkflowRuns` replaces the detail banner with newest-first run groups and
+`TaskWorkflowRuns` (`WorkflowRunRow`) draws each run as a row inside the task's
+Subtasks list (THR-424 P8), placed where its carrier sits in the recall children
+(`placeSubtaskSlots` in `lib/taskRunPresentation.ts`), and
 `WorkflowRunSteps` is shared with generic and historical run detail. Visits stay
 in ordinal order; attempts count visits to the declared node, including retries
 and loop-backs. Unreached declared nodes have no fabricated task identity.

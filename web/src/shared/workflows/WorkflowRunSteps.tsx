@@ -132,7 +132,7 @@ export function VisitHistory({ runLabel, visits, base, heldCause, progress = nul
         {i < visits.length - 1 && <span aria-hidden="true" className="bg-border-default absolute top-10 bottom-0 left-5 w-px @2xl:left-6" />}
         <span className={`relative row-span-4 inline-flex size-7 items-center justify-center justify-self-center rounded-full border text-xs font-semibold @2xl:row-span-1 ${step.held ? 'border-feedback-warning bg-attention-soft' : step.current ? 'border-accent-default bg-info-soft' : 'border-border-default bg-surface-sunken'}`}>
           <span className="sr-only">{t('taskRuns.colVisit')} </span>{i + 1}</span>
-        <div className="col-span-2 col-start-2 row-start-1 min-w-0 @2xl:col-span-1">
+        <div className="col-span-2 col-start-2 row-start-1 min-w-0 @2xl:col-span-1 @2xl:col-start-2">
           <span className="sr-only">{t('taskRuns.colNode')}: </span>
           <span className="text-text-primary block font-semibold wrap-anywhere">{roleLabel(step.role)}</span>
           {repeat > 1 && <span className="text-text-secondary block text-xs">{REPEAT[repeat] ? t(REPEAT[repeat]) : t('taskRuns.repeatN', { count: repeat })}</span>}

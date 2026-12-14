@@ -8,7 +8,7 @@
  * header and the full title is its tooltip. Ordinary children keep the
  * caller's existing row unchanged. Display-only: no request or mutation.
  */
-import { useState, type ReactNode } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Card } from '@/design-system/primitives/Card';
 import { IdBadge } from '@/design-system/patterns/IdBadge';
@@ -394,7 +394,7 @@ function StepRow({
       ? t('tasks.detail.tracks.ended', { k: endedAt })
       : t('tasks.detail.tracks.createdWhen', { k: index });
   return (
-    <div className="border-border-default flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-1.5 py-2 last:border-b-0 sm:flex-nowrap">
+    <div className="border-border-default flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b px-1.5 py-2 last:border-b-0 @lg:flex-nowrap">
       <span className="flex w-4 shrink-0 justify-center" aria-hidden>
         <span className={`inline-block rounded-full ${NODE_CLASS[step.state]}`} />
       </span>
@@ -409,7 +409,7 @@ function StepRow({
           </p>
         )}
       </span>
-      <span className="flex w-full min-w-0 flex-wrap items-center gap-2.5 pl-7 sm:w-auto sm:shrink-0 sm:pl-0">
+      <span className="flex w-full min-w-0 flex-wrap items-center gap-2.5 pl-7 @lg:w-auto @lg:shrink-0 @lg:pl-0">
         {node ? (
           <>
             <IdBadge kind="task" id={node.task_id} to={routes.detail(node.task_id)} />
@@ -544,12 +544,28 @@ function TrackGroup({
  * List
  * ================================================================ */
 
+/** A rendered Subtasks item: a recall row (Track or ordinary) or a caller-owned element such as a workflow run
+ * row or an inline runs note (THR-424 P8). Elements draw their own `border-b last:border-b-0` divider. */
+export type ExecutionListItem = { key: string; node: TaskRecallNode } | { key: string; element: ReactNode };
+
 export function ExecutionTrackList({
   nodes,
+  items,
   renderPlain,
+  count: countOverride,
+  actions,
+  notice,
 }: {
   nodes: TaskRecallNode[];
+  /** Render order when the list also holds runs or notes; defaults to `nodes`. */
+  items?: ExecutionListItem[];
   renderPlain: (node: TaskRecallNode) => ReactNode;
+  /** Header count text; defaults to the track/subtask count. */
+  count?: string;
+  /** Extra header controls (e.g. Expand all runs), after the Track control. */
+  actions?: ReactNode;
+  /** A note shown under the header. */
+  notice?: ReactNode;
 }): JSX.Element {
   const { t } = useTranslation();
   const tracks = nodes.filter(isTrackNode);
@@ -575,12 +591,13 @@ export function ExecutionTrackList({
       else next.add(id);
       return next;
     });
-  const count = [
+  const count = countOverride ?? [
     tracks.length ? t('tasks.detail.tracks.countTracks', { count: tracks.length }) : '',
     plainCount ? t('tasks.detail.tracks.countSubtasks', { count: plainCount }) : '',
   ]
     .filter(Boolean)
     .join(' · ');
+  const rows: ExecutionListItem[] = items ?? nodes.map((n) => ({ key: n.task_id, node: n }));
   return (
     <section className="mt-6">
       <div className="mb-2.5 flex flex-wrap items-center gap-2.5">
@@ -588,9 +605,9 @@ export function ExecutionTrackList({
           {t('tasks.detail.subtasks.heading')}
         </h3>
         <span className="text-caption text-text-secondary tabular-nums">{count}</span>
+        {(tracks.length > 1 || actions) && <span className="flex-1" />}
         {tracks.length > 1 && (
           <>
-            <span className="flex-1" />
             <button
               type="button"
               className="text-caption text-info focus-visible:outline-info cursor-pointer rounded-sm px-1 py-0.5 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -602,7 +619,9 @@ export function ExecutionTrackList({
             </button>
           </>
         )}
+        {actions}
       </div>
+      {notice}
       {prefix && (
         <p className="text-caption text-text-secondary -mt-1 mb-2.5">
           {t('tasks.detail.tracks.prefix')}{' '}
@@ -610,22 +629,25 @@ export function ExecutionTrackList({
           {t('tasks.detail.tracks.prefixTail')}
         </p>
       )}
-      <Card padding="none" className="px-1.5 py-0.5">
-        {nodes.map((n) =>
-          isTrackNode(n) ? (
+      {/* A container: a Track step row stacks when the list column is narrow (e.g. 1024px with the side rail). */}
+      <Card padding="none" className="@container px-1.5 py-0.5">
+        {rows.map((item) => {
+          if (!('node' in item)) return <Fragment key={item.key}>{item.element}</Fragment>;
+          const n = item.node;
+          return isTrackNode(n) ? (
             <TrackGroup
-              key={n.task_id}
+              key={item.key}
               node={n}
               prefix={prefix}
               open={!collapsed.has(n.task_id)}
               onToggle={() => toggle(n.task_id)}
             />
           ) : (
-            <div key={n.task_id} className="border-border-default border-b px-1.5 py-1 last:border-b-0">
+            <div key={item.key} className="border-border-default border-b px-1.5 py-1 last:border-b-0">
               {renderPlain(n)}
             </div>
-          ),
-        )}
+          );
+        })}
       </Card>
     </section>
   );
