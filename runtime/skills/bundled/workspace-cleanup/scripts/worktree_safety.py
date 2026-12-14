@@ -139,8 +139,10 @@ def _settle_darwin(process: subprocess.Popen, before: set[int], deadline: float)
 
 
 class Budget:
-    def __init__(self, seconds: float):
-        self.deadline = time.monotonic() + min(5.0, seconds)
+    def __init__(self, seconds: float, *, preserved: bool = False):
+        # Missing task branches require two pairs of ls-remote plus repeated
+        # GitHub reads. Keep this inside the runner's 45 s capture deadline.
+        self.deadline = time.monotonic() + min(20.0 if preserved else 5.0, seconds)
 
     def check(self):
         if time.monotonic() >= self.deadline:
@@ -580,7 +582,7 @@ def git_preserved(containing, primary, task, budget):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--timeout', type=float, default=5.0)
+    parser.add_argument('--timeout', type=float, default=20.0)
     sub = parser.add_subparsers(dest='operation', required=True)
     snap = sub.add_parser('snapshot')
     for key in ('candidate', 'containing', 'primary', 'workspace', 'destination'):
@@ -592,7 +594,7 @@ def main():
     for key in ('containing', 'primary', 'task'):
         preservation.add_argument(key)
     args = parser.parse_args()
-    budget = Budget(args.timeout)
+    budget = Budget(args.timeout, preserved=args.operation == 'preserved')
     try:
         if args.operation == 'snapshot':
             snapshot_tree(args.candidate, args.containing, args.primary, args.workspace, args.destination, budget)

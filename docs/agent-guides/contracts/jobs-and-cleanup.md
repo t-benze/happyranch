@@ -729,13 +729,16 @@ recovery or directory-fsync/crash-atomic guarantee follows. Historical bytes rem
 historical, with missing new-contract proof explicit; never rebind or retry them.
 
 Submit repository batch jobs one at a time, only after the previous job is
-terminal, to avoid census database contention. Only candidate recall, peer
-tasks, trigger audit and the observer's before/after acting-task recall get one
-retry after 300 ms. Require a fully captured CLI exit 1, empty stderr and a
-single HTTP 503 on stdout with sole detail `census_database_busy` or
-`census_database_deadline`. Keep both receipts on retry (observer
-`owner_attempts` in before.json or after.json). A failed read after retry
-refuses the candidate or leaves the observation incomplete. Capture uncertainty
+terminal, to avoid census database contention. Only frozen candidate recalls
+in preparation, runner candidate recalls, peer tasks, trigger audit and the
+observer's before/after acting-task recall get one retry after 300 ms.
+Require a fully captured CLI exit 1, empty stderr and a single HTTP 503 on stdout with sole detail `census_database_busy` or
+`census_database_deadline`. Only preparation candidate recalls and peer
+`--cleanup-census` reads also accept `cleanup_census_unavailable`. Keep
+both receipts on retry (preparation row `recall_attempts`, separate runner
+captures or observer `owner_attempts`). Only the last reply enters validation.
+A failed retry drops the frozen row without refill, refuses the candidate
+or leaves the observation incomplete. Capture uncertainty
 on either attempt halts. The [read model](../../specs/formal/workspace-cleanup/CensusRead.tla)
 covers each read independently of the outer batch.
 
@@ -757,7 +760,8 @@ only. It independently enumerates the bounded group frontier before requiring
 leader namespaces or references. Repeated PID/TID, Tgid, starttime and complete
 UID identity with repeated `Z` may omit only that task's dead references; live
 workers still require their own `cwd`, `root`, `exe`, `maps`, private fd table,
-mount/user namespaces and path resolution through their own proc root. Missing
+mount/user namespaces and path resolution through their own proc root or
+the Linux mount exclusion proof below. Missing
 worker census after leader exit remains `unknown`; `Threads: 1`, a controller's
 TIDs or a guessed singleton never substitute for a complete census. Canonical
 positive ASCII TIDs, uniqueness, actual group membership and unique complete
@@ -767,6 +771,24 @@ Thread membership/count observations converge within the existing pass cap
 and shared deadline, reserving final census and identity/view checks. Known
 positive use remains `blocked` even with incomplete evidence. Public result,
 coverage and row schemas, scan/Bounds compatibility and exits 0/3/2 are retained.
+
+If a foreign thread cannot see the candidate at its host path, the Linux
+scanner can establish exclusion only for a direct ext4 root mount with
+unambiguous candidate paths. It compares complete scanner and thread
+mountinfo before and after observation (1 MiB and 4096 mounts per table).
+Every same-device filesystem root must be disjoint from every candidate
+and containing root in both directions. Only distinct tmpfs, devtmpfs
+and devpts devices are otherwise accepted in the foreign view. Overlays,
+ambiguous binds, nested candidate mounts, unknown devices, changed or
+incomplete evidence retain `mnt_ns_path_unverified`.
+
+A mount exclusion never exempts a thread from inspection. In addition to
+path checks, the scanner compares cwd, root, exe and private FD magic-link
+identities and maps device/inode pairs with the candidate tree, including
+hard links and handles retained across namespace changes. Two matching
+no-follow inode inventories share the scanner deadline, with at most
+200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
+Thread census and view changes still refuse independently.
 
 For receipts from this revised source, `scanned` counts distinct admitted
 non-exempt group leaders; `exited` counts distinct confirmed terminal task
@@ -803,9 +825,13 @@ tracks its PIDs across reparenting and includes new orphans in the owner's
 dedicated session group. It rechecks group membership before signalling,
 sends KILL to survivors, waits for the direct child and checks for live
 descendants again. Only the adopter can reap an orphaned zombie. Cleanup
-shares one half-second allowance. The five-second work cap and exit-2
-`safety_deadline` refusal still apply. A successful command's residue is
-left for the owner's independent check.
+shares one half-second allowance. Preservation has 20 seconds per pass.
+An absent owning branch alone requires four remote Git reads across the
+owning and default branches plus repeated GitHub queries. Both passes
+together can spend 40 of the 180 candidate seconds on preservation, each
+inside its 45-second capture. The five-second snapshot and post-action
+caps, shorter caller deadlines and exit-2 `safety_deadline` refusal still apply.
+A successful command's residue is left for the owner's independent check.
 
 **Completed workspace-cleanup runner groups (THR-407).** The batch reaps its
 runner before checking for residue. `killpg(..., 0)` alone also sees zombies;

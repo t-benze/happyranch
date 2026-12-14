@@ -42,6 +42,13 @@ proc inputs and CLI replies drive an empty disposable batch. Check recovery
 in both phases, repeated busy failures before and after launch, a lookalike
 detail, exact call counts, the delay and both native receipts.
 
+Use `T4` for frozen preparation recalls and `B8` for peer history. Both
+check recovery, repeated refusal, exact error matching and separate receipts.
+`B7` exercises a consistent pair of remote reads lasting over five seconds.
+`N1` uses a synthetic Linux proc tree and a fresh evidence directory on a
+block-backed filesystem to exercise mount exclusion, ambiguous or changing
+views and retained descriptors or mappings. No live scan or action runs.
+
 For the read policy model, use the [pinned TLC command](../specs/formal/task-lifecycle/README.md#run-tlc)
 in `docs/specs/formal/workspace-cleanup` with `CensusRead.cfg`, module
 `CensusRead` and a fresh scratch metadir.

@@ -312,7 +312,8 @@ only. It independently enumerates the bounded group frontier before requiring
 leader namespaces or references. Repeated PID/TID, Tgid, starttime and complete
 UID identity with repeated `Z` may omit only that task's dead references; live
 workers still require their own `cwd`, `root`, `exe`, `maps`, private fd table,
-mount/user namespaces and path resolution through their own proc root. Missing
+mount/user namespaces and path resolution through their own proc root or
+the Linux mount exclusion proof below. Missing
 worker census after leader exit remains `unknown`; `Threads: 1`, a controller's
 TIDs or a guessed singleton never substitute for a complete census. Canonical
 positive ASCII TIDs, uniqueness, actual group membership and unique complete
@@ -322,6 +323,24 @@ Thread membership/count observations converge within the existing pass cap
 and shared deadline, reserving final census and identity/view checks. Known
 positive use remains `blocked` even with incomplete evidence. Public result,
 coverage and row schemas, scan/Bounds compatibility and exits 0/3/2 are retained.
+
+If a foreign thread cannot see the candidate at its host path, the Linux
+scanner can establish exclusion only for a direct ext4 root mount with
+unambiguous candidate paths. It compares complete scanner and thread
+mountinfo before and after observation (1 MiB and 4096 mounts per table).
+Every same-device filesystem root must be disjoint from every candidate
+and containing root in both directions. Only distinct tmpfs, devtmpfs
+and devpts devices are otherwise accepted in the foreign view. Overlays,
+ambiguous binds, nested candidate mounts, unknown devices, changed or
+incomplete evidence retain `mnt_ns_path_unverified`.
+
+A mount exclusion never exempts a thread from inspection. In addition to
+path checks, the scanner compares cwd, root, exe and private FD magic-link
+identities and maps device/inode pairs with the candidate tree, including
+hard links and handles retained across namespace changes. Two matching
+no-follow inode inventories share the scanner deadline, with at most
+200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
+Thread census and view changes still refuse independently.
 
 For receipts from this revised source, `scanned` counts distinct admitted
 non-exempt group leaders; `exited` counts distinct confirmed terminal task
@@ -440,8 +459,9 @@ That order, in both the initial and immediately-pre-action passes, is:
 For each candidate recall, peer tasks or trigger audit read, the runner may
 retry once after 300 ms. Only a checked CLI exit 1 with empty stderr and a
 single HTTP 503 error on stdout whose sole detail is `census_database_busy` or
-`census_database_deadline` qualifies. Keep the original `.native.json` and a
-separate `.retry.native.json` in that pass. Only the final stdout goes to the
+`census_database_deadline` qualifies. Peer task reads with `--cleanup-census`
+also accept the exact detail `cleanup_census_unavailable`. Keep the original
+`.native.json` and a separate `.retry.native.json` in that pass. Only the final stdout goes to the
 gate. Other failures and a failed retry retain the ordinary refusal. Uncertain
 capture or publication on either attempt still stops with exit 3. This does
 not retry collection, jobs, actions, candidates or batches.
@@ -604,7 +624,11 @@ Inclusive age floors are exactly 604800 seconds for a worktree and 86400 for a
 cache, without directory mtime, guessed UTC or rounding. Both existing
 candidate passes call the packaged retention helper and retain their gate
 reason order. Preparation freezes at most40 by worktree/cache, terminal instant
-and literal path before fresh recalls and measurements; refusal never refills.
+and literal path before fresh recalls and measurements. Each selected
+candidate's fresh recall may retry once after 300 ms under the same exact
+three-detail rule as peer tasks. Retain both receipts in that row's
+`recall_attempts` on retry. Validate only the final reply. A failed retry
+drops the row without refill.
 
 `prepared_nonempty` supplies a useful exact four-key manifest; known unrelated
 eligible rows may survive isolated candidate uncertainty with its reasons.
@@ -646,8 +670,8 @@ In each phase only the acting task's owner recall gets one retry after 300 ms
 under the runner's exact busy/deadline 503 rule above. On retry, retain both
 native receipts in order in `owner_attempts` in that phase's JSON. Validate
 only the final reply against all owner and marker checks. Any remaining failure
-keeps the baseline or postcheck incomplete. Preparation and job rendering
-remain single-attempt.
+keeps the baseline or postcheck incomplete. The preparation owner check and job
+rendering remain single-attempt.
 
 On Linux, readable self UID/GID/PID/namespaces/mountinfo, host-init and one
 unstacked proc mount are mandatory; root PID1 namespace read errors remain
@@ -867,9 +891,11 @@ uses child subreaper adoption to kill and reap descendants. On macOS the
 helper records existing group members before launch, then snapshots the
 command tree before TERM, sends KILL to survivors and checks for live
 descendants even after adoption by launchd. Children stay in the caller's
-group throughout. The 5 s work cap and exit-2 `safety_deadline` refusal
-remain in force. Any live or unknown residue still halts the batch,
-including live processes left by successful commands.
+group throughout. The `preserved` work cap is 20 s per pass within the 45 s
+native capture. Snapshot and post-action retain 5 s. Shorter caller deadlines
+win and exhaustion still refuses with exit 2 (`safety_deadline`). Any live or
+unknown residue still halts the batch, including live processes left by
+successful commands.
 
 A later reader requires complete enclosing native
 observation/sequence and whole-namespace acknowledgement coverage before it

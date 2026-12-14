@@ -31,8 +31,8 @@ Contract (approved same-user population, seq185 name+role accident-prevention):
   * Confirmed exit is distinct from EACCES/EPERM, PID/TID reuse, changed
     credentials, incomplete enumeration and transient unreadable references.
   * Checked per thread: cwd, root, exe, maps and private FD table.
-  * Cross-mount-namespace processes require established path identity (the
-    target path resolves to the same dev/ino through /proc/<pid>/root).
+  * Cross-mount-namespace processes require established path identity or
+    stable mount exclusion with independent per-object inode coverage.
   * Positive non-exempt use blocks even when coverage is otherwise incomplete.
   * Enumeration is re-derived until bounded convergence; new processes are
     examined, never silently dropped.
@@ -44,6 +44,7 @@ Never ``safe``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -52,6 +53,7 @@ import stat as stat_mod
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 # seq185 exact name+role exception table. ``gcr-ssh-agent`` also matches when the
@@ -1237,6 +1239,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
     records: dict[str, _Rec] = {}
     processed: set[str] = set()
     accounting = _TaskAccounting()
+    mounts = _MountProof(self_pid)
 
     def snapshot(pid: str) -> _Rec:
         st = proc.read_text(pid, "stat", 4096)
@@ -1449,7 +1452,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             res.coverage["scanned"] += 1
             if rec.identity is not None:
                 _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
-                             accounting)
+                             accounting, mounts)
             else:
                 _identity_gap(res, pid, "leader_unbracketed")
             continue
@@ -1463,7 +1466,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             continue
         res.coverage["scanned"] += 1
         _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
-                     accounting)
+                     accounting, mounts)
 
     # F3/R3: no final revalidation read is admitted after the shared deadline.
     if expired():
@@ -1513,6 +1516,8 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
                     res.reasons.append("containing_resolution_changed")
             except OSError:
                 res.reasons.append("containing_resolution_changed")
+
+    mounts.finish(proc, roots, res, expired)
 
     # F: final group/frontier identities are independent of target identity.
     for pid, rec in records.items():
@@ -1671,14 +1676,198 @@ def _validate_frontier(proc, pid: str, rec: _Rec, bounds: Bounds,
         _identity_gap(res, pid, "frontier_changed_at_admission")
 
 
+def _mount_table(text: str, expired: Callable[[], bool], *, host: bool = False) -> dict[str, tuple[str, str, str]]:
+    """Validate the mount tree before using filesystem roots for exclusion."""
+    if not text.endswith("\n") or "\ufffd" in text or "\0" in text:
+        raise ValueError
+    mounts = {}
+    parents = {}
+    points = {}
+    root_id = None
+    for i, line in enumerate(io.StringIO(text)):
+        if expired() or i >= 4096:
+            raise ValueError
+        fields = line[:-1].split(" ")
+        if (len(fields) < 10 or not all(fields) or fields[-4] != "-"
+                or not _decimal(fields[0], positive=True) or not _decimal(fields[1])
+                or not re.fullmatch(r"(0|[1-9][0-9]*):(0|[1-9][0-9]*)", fields[2])
+                or fields[2] == "0:0" or fields[0] in parents
+                or fields[-3] == "overlay" or fields[5].split(",")[0] not in ("rw", "ro")
+                or any(not re.fullmatch(r"(?:(?:shared|master|propagate_from):[1-9][0-9]*|unbindable)", tag)
+                       for tag in fields[6:-4])):
+            raise ValueError
+        ident, parent, device, root, point = fields[:5]
+        major, minor = map(int, device.split(":"))
+        if major >= 4096 or minor >= 1 << 20:
+            raise ValueError
+        if point in mounts and (not host or point == "/" or points.get(parent) != point):
+            raise ValueError
+        for path in (root, point):
+            if (host and path == root and path != point and fields[-3] == "nsfs"
+                    and device.startswith("0:") and re.fullmatch(r"mnt:\[[0-9]+\]", path)):
+                continue
+            if (not path.startswith("/") or path.startswith("//") or "\\" in path
+                    or not path.isprintable() or os.path.normpath(path) != path):
+                raise ValueError
+        mounts[point] = (device, root, fields[-3])
+        parents[ident] = parent
+        points[ident] = point
+        if point == "/":
+            root_id = ident
+    if root_id is None or parents[root_id] in parents:
+        raise ValueError
+    connected = {root_id}
+    for ident in parents:
+        chain = set()
+        while ident not in connected:
+            if expired() or ident in chain or parents[ident] not in points:
+                raise ValueError
+            chain.add(ident)
+            parent = parents[ident]
+            if not _under(points[ident], points[parent]):
+                raise ValueError
+            ident = parent
+        connected.update(chain)
+    return mounts
+
+
+def _disjoint_mounts(host: str, other: str, roots: dict, expired: Callable[[], bool]) -> bool:
+    # Deliberately narrow: ordinary ext4 mounted at / with no intervening
+    # bind or nested mount. Thus canonical host paths ARE filesystem paths.
+    local = _mount_table(host, expired, host=True)
+    remote = _mount_table(other, expired)
+    device, base, fs = local["/"]
+    if fs != "ext4" or base != "/" or device.startswith("0:"):
+        return False
+    for path, identity in roots.items():
+        if not identity or not identity[1] or not path.isascii() or not path.isprintable():
+            return False
+        dev = identity[0]
+        if f"{os.major(dev)}:{os.minor(dev)}" != device:
+            return False
+        path = path.lower()
+        for point in local:
+            if expired() or (point != "/" and (_under(path, point.lower()) or _under(point.lower(), path))):
+                return False
+        for dev_id, root, kind in remote.values():
+            if expired():
+                return False
+            if dev_id == device:
+                if (kind != fs or not root.isascii() or _under(path, root.lower())
+                        or _under(root.lower(), path)):
+                    return False
+            elif kind not in ("tmpfs", "devtmpfs", "devpts") or not dev_id.startswith("0:"):
+                return False
+    return True
+
+
+def _tree_inodes(roots: dict, expired: Callable[[], bool]) -> set[tuple[int, int]]:
+    """Include descendants and hard links. Never follow a child symlink."""
+    path = min(roots, key=len)  # containing worktree for a cache
+    device = roots[path][0]
+    found = set()
+    count = 0
+
+    def visit(parent: int | None, name: str, expected: tuple[int, int], depth: int) -> None:
+        nonlocal count
+        if expired() or depth > 128:
+            raise ValueError
+        fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY, dir_fd=parent)
+        try:
+            if expired():
+                raise ValueError
+            before = os.fstat(fd)
+            if expired() or (before.st_dev, before.st_ino) != expected:
+                raise ValueError
+            found.add(expected)
+            with os.scandir(fd) as entries:
+                while not expired():
+                    entry = next(entries, None)
+                    if entry is None:
+                        break
+                    count += 1
+                    if expired() or count >= 200000:
+                        raise ValueError
+                    st = entry.stat(follow_symlinks=False)
+                    if st.st_dev != device or not st.st_ino:
+                        raise ValueError
+                    identity = (st.st_dev, st.st_ino)
+                    found.add(identity)
+                    if stat_mod.S_ISDIR(st.st_mode):
+                        visit(fd, entry.name, identity, depth + 1)
+            if expired() or os.fstat(fd).st_ctime_ns != before.st_ctime_ns:
+                raise ValueError
+        finally:
+            os.close(fd)
+
+    visit(None, path, roots[path], 0)
+    if not found.issuperset(roots.values()):
+        raise ValueError
+    return found
+
+
+@dataclass
+class _MountProof:
+    """Share one bounded candidate index across foreign thread observations."""
+    host_pid: str
+    inodes: set[tuple[int, int]] | None = None
+    tables: dict[tuple[str, str], bytes] = field(default_factory=dict)
+
+    def begin(self, proc: _DeadlineProc, pid: str, tid: str, roots: dict, expired: Callable[[], bool]) -> bool:
+        host = proc.read_text(self.host_pid, "mountinfo", 1 << 20)
+        other = proc.read_text(pid, f"task/{tid}/mountinfo", 1 << 20)
+        try:
+            if (host.kind != OK or other.kind != OK
+                    or not _disjoint_mounts(host.value, other.value, roots, expired)):
+                return False
+            if self.inodes is None:
+                self.inodes = _tree_inodes(roots, expired)
+            self.tables[pid, tid] = hashlib.sha256((host.value + "\0" + other.value).encode()).digest()
+            return True
+        except (OSError, ValueError, OverflowError, TypeError):
+            return False
+
+    def finish(self, proc: _DeadlineProc, roots: dict, res: ScanResult, expired: Callable[[], bool]) -> None:
+        if not self.tables:
+            return
+        try:
+            stable = self.inodes == _tree_inodes(roots, expired)
+        except (OSError, ValueError):
+            stable = False
+        host = proc.read_text(self.host_pid, "mountinfo", 1 << 20)
+        for (pid, tid), digest in self.tables.items():
+            if expired():
+                _unverified(res, pid, tid)
+                return
+            other = proc.read_text(pid, f"task/{tid}/mountinfo", 1 << 20)
+            if (not stable or host.kind != OK or other.kind != OK
+                    or hashlib.sha256((host.value + "\0" + other.value).encode()).digest() != digest):
+                _unverified(res, pid, tid)
+
+
+def _unverified(res: ScanResult, pid: str, tid: str) -> None:
+    reason = f"mnt_ns_path_unverified:{pid}:{tid}"
+    if reason not in res.reasons:
+        res.reasons.append(reason)
+        res.coverage["mnt_ns_path_unverified"] += 1
+
+
 def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                  res: ScanResult, self_mnt: str | None, expired,
-                 accounting: _TaskAccounting) -> None:
+                 accounting: _TaskAccounting, mounts: _MountProof) -> None:
     # Discover the group before attempting any leader namespace/reference.
     # Each reference resolves through the currently bracketed thread's root.
     observed: _TaskIdentity | None = None
     view = pid
-    same_ns = False
+    excluded = False
+
+    def object_hit(rel: str, kind: str, tid: str, value: str) -> None:
+        # A retained file may have no usable pathname in this namespace.
+        st = proc.stat_link(pid, rel)
+        if st.kind != OK or not getattr(st.value, "st_ino", None) or not getattr(st.value, "st_dev", None):
+            _unverified(res, pid, tid)
+        elif (st.value.st_dev, st.value.st_ino) in mounts.inodes:
+            res.hits.append({"pid": pid, "tid": tid, "kind": kind + "_inode", "evidence": value})
 
     def _inode_hit(value: str | None) -> bool:
         if not value or not value.startswith("/"):
@@ -1698,6 +1887,8 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
     def check(rel: str, kind: str, tid: str | None) -> None:
         link = proc.readlink(pid, rel)
         if link.kind == VANISHED:
+            if excluded:
+                _unverified(res, pid, tid)
             if kind == "exe":
                 # F2 names cwd/maps/fd explicitly. An absent exe symlink (e.g. a
                 # zombie/kernel task) is a closed reference, not a coverage hole.
@@ -1717,6 +1908,8 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 res.coverage["unreadable_same_user"] += 1
             return
         accounting.opened(observed.key, rel)
+        if excluded:
+            object_hit(rel, kind, tid, link.value)
         if kind == "root":
             rec.views[tid] = (mnt.value, usr.value, link.value)
         if _matches_any(link.value, roots):
@@ -1757,6 +1950,26 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 res.coverage["truncated"] += 1
                 return
             parts = line.split(None, 5)
+            if excluded:
+                # maps publishes the kernel device (hex) and inode (decimal),
+                # including mappings whose original path is now inaccessible.
+                try:
+                    if (not line.endswith("\n") or len(parts) < 5
+                            or not re.fullmatch(r"[0-9a-f]+-[0-9a-f]+", parts[0])
+                            or not re.fullmatch(r"[r-][w-][x-][ps]", parts[1])
+                            or not re.fullmatch(r"[0-9a-f]+", parts[2])
+                            or not re.fullmatch(r"[0-9a-f]+:[0-9a-f]+", parts[3])
+                            or not _decimal(parts[4])):
+                        raise ValueError
+                    dev = os.makedev(*(int(x, 16) for x in parts[3].split(":")))
+                    ino = int(parts[4])
+                    if bool(dev) != bool(ino):
+                        raise ValueError
+                    if (dev, ino) in mounts.inodes:
+                        res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
+                                         "evidence": parts[5] if len(parts) >= 6 else parts[4]})
+                except (ValueError, OverflowError):
+                    _unverified(res, pid, tid)
             if len(parts) >= 6 and _matches_any(parts[5], roots):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
                                  "evidence": parts[5]})
@@ -1807,6 +2020,8 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                     res.coverage["unreadable_same_user"] += 1
                 continue
             accounting.opened(observed.key, f"{rel}/{fd}")
+            if excluded:
+                object_hit(f"{rel}/{fd}", "fd", tid, link.value)
             if _matches_any(link.value, roots):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "fd",
                                  "evidence": link.value})
@@ -1884,17 +2099,26 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                         compatible = False
                         continue
                     _identity_gap(res, pid, "namespace_" + ns_kind)
+                excluded = False
+                prior_reasons = len(res.reasons)
                 if not same_ns:
                     res.coverage["mnt_ns_differs"] += 1
-                    for root, rid in roots.items():
-                        if rid is None or _path_identity(proc, view, root, False) != rid:
-                            res.reasons.append(f"mnt_ns_path_unverified:{pid}:{tid}")
-                            res.coverage["mnt_ns_path_unverified"] += 1
+                    unresolved = [root for root, rid in roots.items()
+                                  if rid is None or _path_identity(proc, view, root, False) != rid]
+                    if unresolved:
+                        excluded = (self_mnt is not None and mnt.kind == OK and usr.kind == OK
+                                    and all(proc.stat_through_root(view, root).kind == VANISHED
+                                            for root in unresolved)
+                                    and mounts.begin(proc, pid, tid, roots, expired))
+                        if not excluded:
+                            _unverified(res, pid, tid)
                 prefix = f"task/{tid}/"
                 for rel, ref_kind in (("cwd", "cwd"), ("root", "root"), ("exe", "exe")):
                     check(prefix + rel, ref_kind, tid)
                 check_maps(prefix + "maps", tid)
                 check_fds(prefix + "fd", tid)
+                if excluded and len(res.reasons) != prior_reasons:
+                    _unverified(res, pid, tid)
                 post_view = _thread_view(proc, pid, tid)
                 if (post_view is None or mnt.kind != OK or usr.kind != OK
                         or post_view != rec.views.get(tid)):

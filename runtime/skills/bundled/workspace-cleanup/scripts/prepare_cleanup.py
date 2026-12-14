@@ -138,10 +138,16 @@ def validate_inventory(value: Any, bound: dict[str, str]) -> None:
 
 
 def fresh_task(task_id: str, bound: dict[str, str], cwd: Path, *,
-               baseline: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
-    from observe_cleanup_batch import capture_command, capture_baseline_recall
+               baseline: dict[str, Any] | None = None,
+               candidate: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
+    from observe_cleanup_batch import capture_command, capture_recall
     argv = ['happyranch', 'recall', '--org', bound['ORG'], task_id]
-    receipt = capture_command(argv, cwd) if baseline is None else capture_baseline_recall(argv, cwd, baseline)
+    if candidate is not None:
+        receipt = capture_recall(argv, cwd, candidate, preparation=True)
+    elif baseline is not None:
+        receipt = capture_recall(argv, cwd, baseline)
+    else:
+        receipt = capture_command(argv, cwd)
     if not successful_receipts([receipt]):
         raise ValueError('fresh_recall_failed:' + json.dumps(receipt, sort_keys=True))
     return json.loads(receipt['stdout']), receipt
@@ -227,7 +233,7 @@ def prepare(inventory_path: Path, history_path: Path, output_dir: Path,
         for _, candidate, row in selected:
             entry = next(item for item in report['rows'] if item['candidate'] == candidate)
             try:
-                fresh, receipt = fresh_task(row['listing']['task_id'], bound, Path(bound['WORKSPACE']))
+                fresh, receipt = fresh_task(row['listing']['task_id'], bound, Path(bound['WORKSPACE']), candidate=entry)
                 report['receipts'].append(receipt)
                 entry['fresh'] = fresh
                 if not same_task_snapshot(row['listing'], fresh):
