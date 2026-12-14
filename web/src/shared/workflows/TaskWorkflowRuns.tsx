@@ -107,8 +107,10 @@ export function useTaskRunRows(scope: string, runIds: readonly string[]) {
 export function ExpandAllRuns({ rows }: { rows: ReturnType<typeof useTaskRunRows> }): JSX.Element {
   const { t } = useTranslation();
   return <button type="button" aria-pressed={rows.allOpen} onClick={rows.toggleAll}
-    className="text-caption text-info focus-visible:outline-info relative -my-3 inline-flex min-h-11 cursor-pointer items-center rounded-sm px-1 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2">
-    {t(rows.allOpen ? 'taskRuns.collapseAllRuns' : 'taskRuns.expandAllRuns')}</button>;
+    className="text-caption text-info group relative -my-3 inline-flex min-h-11 cursor-pointer items-center font-semibold focus-visible:outline-none">
+    {/* 44px hit area; the focus ring hugs the visible label. */}
+    <span className="group-focus-visible:outline-info rounded-sm px-1 py-0.5 group-focus-visible:outline-2 group-focus-visible:outline-offset-2">
+      {t(rows.allOpen ? 'taskRuns.collapseAllRuns' : 'taskRuns.expandAllRuns')}</span></button>;
 }
 /** Inline Subtasks row while the run list loads or after it failed; ordinary rows and Tracks stay visible. */
 export function RunsListNote({ state, retry, base, fallbackSteps = [] }: { state: 'loading' | 'fail' | 'stale'; retry: () => unknown; base: string; fallbackSteps?: TaskRecallNode[] }): JSX.Element {
@@ -298,13 +300,16 @@ export function WorkflowRunRow({ entry, base, open, onToggle, onExpandable, fall
         <div className="min-w-0 flex-1">
           <h3 id={`${id}-heading`} className="min-w-0">
             <button type="button" id={runToggleId(run.display_id)} aria-expanded={open} aria-controls={`${id}-history`} title={title} onClick={onToggle}
-              className="text-text-primary focus-visible:outline-info relative flex min-h-11 max-w-full min-w-0 cursor-pointer items-center gap-2 rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 max-sm:items-start sm:-my-3">
+              className="text-text-primary group relative flex min-h-11 max-w-full min-w-0 cursor-pointer items-center text-left focus-visible:outline-none sm:-my-3">
+              {/* 44px hit area (negative margins keep the row compact); the focus ring hugs the visible title. */}
+              <span className="group-focus-visible:outline-info flex min-w-0 items-center gap-2 rounded-sm group-focus-visible:outline-2 group-focus-visible:outline-offset-2 max-sm:items-start">
               <RowChevron open={open} />
               <Workflow size={16} aria-hidden="true" className="text-text-secondary shrink-0 max-sm:mt-0.5" />
               <span className="text-2xs text-text-secondary border-border-strong shrink-0 rounded-full border px-1.5 font-semibold tracking-wider uppercase max-sm:mt-0.5">{t('taskRuns.rowLabel')}</span>
               <span className="text-nav min-w-0 truncate font-semibold max-sm:line-clamp-2 max-sm:whitespace-normal">{title}</span>
               {/* The run ID is part of the name: two runs of one workflow can share a title. */}
               <span className="sr-only"> {run.display_id}, {t(KIND[kind].label)}. {t(open ? 'taskRuns.hideHistory' : 'taskRuns.showHistory')}</span>
+              </span>
             </button>
           </h3>
           <div className="ml-5"><RunPath view={view} kind={kind} runLabel={run.display_id} /></div>
@@ -314,7 +319,8 @@ export function WorkflowRunRow({ entry, base, open, onToggle, onExpandable, fall
             <CircleAlert size={12} aria-hidden="true" />{t('taskRuns.staleAt', { time: shownStaleAt })}</span>}
           <Pill tone={KIND[kind].tone}><KindIcon kind={kind} /><span className={KIND[kind].tone === 'info' ? 'text-text-primary' : undefined}>{t(KIND[kind].label)}</span></Pill>
           <Link to={runPage} title={t('taskRuns.view')} aria-label={`${t('taskRuns.view')} ${run.display_id}`}
-            className="text-2xs text-text-secondary hover:text-info focus-visible:outline-info relative -my-[15px] inline-flex min-h-11 min-w-14 items-center justify-end rounded-sm font-mono whitespace-nowrap hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">{run.display_id}</Link>
+            className="text-2xs text-text-secondary hover:text-info group relative -my-[15px] inline-flex min-h-11 min-w-14 items-center justify-end font-mono whitespace-nowrap hover:underline focus-visible:outline-none">
+            <span className="group-focus-visible:outline-info rounded-sm group-focus-visible:outline-2 group-focus-visible:outline-offset-2">{run.display_id}</span></Link>
         </div>
       </div>
       <p aria-live="polite" className="sr-only">{t('taskRuns.updated', { run: run.display_id, state: t(KIND[kind].label) })}</p>
