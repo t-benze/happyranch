@@ -220,27 +220,20 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     persist(next);
   }, [persist]);
 
-  /** Re-reads journal custody (storage events from another tab, or after a failure). */
-  const refresh = useCallback(async () => {
-    try {
-      const journal = await drafts.read();
-      const current = journal.aliases[keyRef.current] ?? keyRef.current;
-      const entry = journal.entries[current];
-      if (!live.current || busy.current) return;
-      setPhase(p => (entry?.pending ? (p.kind === 'uncertain' ? p : { kind: 'uncertain' }) : p.kind === 'uncertain' ? { kind: 'idle' } : p));
-      setStorageError(null);
-    } catch (error) {
-      if (live.current) setStorageError(errorCode(error));
-    }
-  }, [drafts]);
-  useEffect(() => drafts.subscribe(() => { void refresh(); }), [drafts, refresh]);
+  // Each save or check is one attempt; only the attempt still current may settle, so a
+  // verified receipt arriving by two routes (the reply and a lookup) settles once.
+  const attempt = useRef(0);
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
 
   /** `at` is the local edit generation when the save or check began. */
-  const settle = useCallback((result: { receipt: AuthorReceipt; dirty: boolean } | null, at: number) => {
+  const settle = useCallback((result: { receipt: AuthorReceipt; dirty: boolean }, at: number, n: number) => {
     void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
     // Fence: a reply that lands after this editor unmounted (Cancel, navigation) never navigates.
-    if (!live.current) return;
-    if (!result) { void refresh(); return; }
+    if (!live.current || n !== attempt.current) return;
+    attempt.current += 1;
+    // Settled by a lookup while the reply is still out: that late reply can no longer settle.
+    busy.current = false;
     if (result.receipt.identity !== keyRef.current) { keyRef.current = result.receipt.identity; setKey(result.receipt.identity); }
     setPhase({ kind: 'idle' });
     setServerIssues([]);
@@ -253,11 +246,45 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
       if (!result.dirty) docStored.current = false;
     } else { setDirty(false); docStored.current = false; }
     onSaved({ receipt: result.receipt, dirty, generation: at });
-  }, [qc, slug, onSaved, refresh, unstored]);
+  }, [qc, slug, onSaved, unstored]);
+
+  /**
+   * Re-reads journal custody (storage events from another tab, or after a failure). When the
+   * claim this page sent is no longer pending, another tab settled it: look up that ORIGINAL
+   * operation (never a resend) and settle only on its verified receipt. A claim this page never
+   * sent (seen on open, owned by another tab) just unlocks Save; the CAS base still guards it.
+   */
+  const refresh = useCallback(async () => {
+    let pending: boolean;
+    try {
+      const journal = await drafts.read();
+      pending = !!journal.entries[journal.aliases[keyRef.current] ?? keyRef.current]?.pending;
+    } catch (error) {
+      if (live.current) setStorageError(errorCode(error));
+      return;
+    }
+    if (!live.current) return;
+    // An edit whose write failed is still only on this page, whatever the journal says now.
+    setStorageError(persistError.current);
+    const p = phaseRef.current;
+    if (pending) {
+      if (!busy.current) setPhase(q => (q.kind === 'uncertain' ? q : { kind: 'uncertain' }));
+      return;
+    }
+    if (p.kind !== 'saving' && !(p.kind === 'uncertain' && p.lookup !== 'checking')) return;
+    if (drafts.sent(keyRef.current)) {
+      const n = attempt.current, at = edited.current;
+      recoverAuthorWorkflow(slug, keyRef.current).then(result => settle(result, at, n), () => { /* Check save status stays offered */ });
+    } else if (p.kind === 'uncertain' && !busy.current) {
+      setPhase({ kind: 'idle' });
+    }
+  }, [drafts, settle, slug]);
+  useEffect(() => drafts.subscribe(() => { void refresh(); }), [drafts, refresh]);
 
   const save = useCallback(async () => {
     if (busy.current || phase.kind === 'uncertain' || phase.kind === 'saving') return;
     busy.current = true;
+    const n = ++attempt.current;
     setPhase({ kind: 'saving' });
     setServerIssues([]);
     const submitted = latest.current;
@@ -274,10 +301,10 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
       sent = true;
       const result = await saveAuthorWorkflow(slug, keyRef.current, revision.current);
       busy.current = false;
-      settle(result, at);
+      settle(result, at, n);
     } catch (error) {
       busy.current = false;
-      if (!live.current) return;
+      if (!live.current || n !== attempt.current) return;
       const code = errorCode(error);
       if (error instanceof ApiError && error.status === 422 && code === 'invalid_document') {
         const detail = error.detail as { issues?: ServerIssue[]; detail?: { issues?: ServerIssue[] } } | null;
@@ -296,35 +323,32 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
       // the claim is uncertain, and Check save status rereads the original once
       // storage works again (it never resends).
       const proven = !sent || refusedBeforeSend(error);
-      try {
-        const journal = await drafts.read();
-        const pending = journal.entries[journal.aliases[keyRef.current] ?? keyRef.current]?.pending;
-        setPhase(pending ? { kind: 'uncertain' } : proven ? { kind: 'notSent', code } : { kind: 'uncertain' });
-      } catch (readError) {
-        setStorageError(errorCode(readError));
-        setPhase(proven ? { kind: 'notSent', code } : { kind: 'uncertain' });
-      }
+      setPhase(proven ? { kind: 'notSent', code } : { kind: 'uncertain' });
+      // A pending claim (this one, or another tab's) turns this into Check save status.
+      void refresh();
     }
-  }, [drafts, persist, phase.kind, settle, slug, unstored]);
+  }, [persist, phase.kind, refresh, settle, slug, unstored]);
 
   const check = useCallback(async () => {
     if (phase.kind !== 'uncertain' || phase.lookup === 'checking') return;
     busy.current = true;
+    const n = ++attempt.current;
     setPhase({ kind: 'uncertain', lookup: 'checking' });
     const at = edited.current;
     try {
       const result = await recoverAuthorWorkflow(slug, keyRef.current);
       busy.current = false;
-      settle(result, at);
+      settle(result, at, n);
     } catch (error) {
       busy.current = false;
-      if (!live.current) return;
+      if (!live.current || n !== attempt.current) return;
       const code = errorCode(error);
-      if (code === 'workflow_original_required') { void refresh(); setPhase({ kind: 'idle' }); return; }
+      // No pending claim and none sent from this page: nothing is unresolved here.
+      if (code === 'workflow_original_required') { setPhase({ kind: 'idle' }); return; }
       // A miss, an error or a mismatched receipt never unlocks or authorizes a resend.
       setPhase({ kind: 'uncertain', lookup: error instanceof ApiError && error.status === 404 ? 'absent' : 'error', detail: code });
     }
-  }, [phase, refresh, settle, slug]);
+  }, [phase, settle, slug]);
 
   /** True while an edit shown here is not verified in the journal (a failed or still-pending write). */
   const localOnly = useCallback(async () => { await chain.current; return unstored(); }, [unstored]);

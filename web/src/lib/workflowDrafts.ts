@@ -115,6 +115,17 @@ function available(journal: Journal, key: string) {
 const beforeSend = new WeakSet<object>();
 export const refusedBeforeSend = (error: unknown): boolean => typeof error === 'object' && error !== null && beforeSend.has(error);
 
+/**
+ * Save claims this page sent and has not yet seen settled, by journal slot and the key the
+ * editor saved under. Another tab may settle (and remove) the journal claim first; Check save
+ * status then still looks up this page's ORIGINAL operation and verifies its receipt, so the
+ * outcome is proven by a receipt, never inferred from the claim's absence. Page memory only.
+ */
+const sentClaims = new Map<string, SaveClaim>();
+const forget = (claim: Claim) => {
+  for (const [slot, sent] of sentClaims) if (sent.key === claim.key) sentClaims.delete(slot);
+};
+
 /** One short, origin-local critical section per change. Never wait for HTTP here. */
 export class WorkflowDrafts {
   private readonly storageKey: string;
@@ -160,6 +171,9 @@ export class WorkflowDrafts {
 
   read() { return this.access(false, j => j); }
 
+  /** True while this page sent a save under `key` whose receipt it has not seen verified. */
+  sent(key: string) { return sentClaims.has(this.storageKey + ' ' + key); }
+
   open(document: WorkflowDocument, highWater: string, identity?: string, version = 0) {
     const copy = canonical(document);
     return this.access(true, j => {
@@ -191,13 +205,15 @@ export class WorkflowDrafts {
    */
   discard(key: string, revision: string) {
     return this.access(true, j => {
-      const entry = j.entries[key];
-      check(!entry?.pending && !j.aliases[key], 'workflow_draft_locked');
+      // A confirmed create key is an alias: the draft lives under its identity.
+      const target = j.aliases[key] ?? key;
+      const entry = j.entries[target];
+      check(!entry?.pending, 'workflow_draft_locked');
       const draft = entry?.draft;
       if (!draft) return;
       check(draft.revision === revision, 'workflow_draft_stale');
       if (!draft.base) {
-        delete j.entries[key];
+        delete j.entries[target];
       } else {
         draft.revision = id();
         delete draft.document;
@@ -206,21 +222,25 @@ export class WorkflowDrafts {
   }
 
   async save(key: string, revision: string, send: (body: AuthorSave) => Promise<AuthorReceipt>) {
-    const { pending, body } = await this.access(true, async j => {
-      available(j, key);
-      const entry = j.entries[key], draft = entry?.draft;
+    const { pending, body, target } = await this.access(true, async j => {
+      // Always save under the journal's verified alias: once a first save confirmed (in any
+      // tab), the draft and its CAS base live under the identity, as edit() already follows.
+      const target = j.aliases[key] ?? key;
+      available(j, target);
+      const entry = j.entries[target], draft = entry?.draft;
       check(draft?.document && draft.revision === revision, 'workflow_draft_stale');
       const body: AuthorSave = canonical({ format: 'org-workflow-save@1', operation_key: id(),
-        identity: draft.base ? key : null, base_version: draft.base, submitted_revision: revision, document: draft.document });
+        identity: draft.base ? target : null, base_version: draft.base, submitted_revision: revision, document: draft.document });
       check(new TextEncoder().encode(JSON.stringify(body)).length <= 131072, 'request_too_large');
       const pending: SaveClaim = { action: 'save', key: body.operation_key, owner: id(), target: body.identity,
         base: draft.base, revision, digest: await hash(body), source: await hash(body.document) };
       entry.pending = pending;
-      return { pending, body };
+      return { pending, body, target };
     }).catch((error: unknown) => {
       if (typeof error === 'object' && error !== null) beforeSend.add(error);
       throw error;
     });
+    sentClaims.set(this.storageKey + ' ' + key, pending);
     let receipt: AuthorReceipt;
     try {
       receipt = await send(body);
@@ -229,20 +249,28 @@ export class WorkflowDrafts {
       if ((status === 422 && (code === 'invalid_document' || code === 'invalid_request'))
         || (status === 413 && code === 'request_too_large')
         || (status === 409 && ['base_version_stale', 'preset_read_only', 'retired', 'org_secret_content_refused'].includes(code ?? ''))) {
-        await this.release(key, pending);
+        await this.release(target, pending);
       }
       throw error;
     }
-    return this.resolve(key, pending, receipt);
+    return this.resolve(target, pending, receipt);
   }
 
+  /**
+   * Check save status: reads the ORIGINAL operation of the journal's pending claim, or of the
+   * claim this page sent when another tab already settled it. Never resends.
+   */
   async recover(key: string, lookup: (operation: string) => Promise<AuthorReceipt>) {
-    const pending = (await this.read()).entries[key]?.pending;
-    check(pending?.action === 'save', 'workflow_original_required');
-    return this.resolve(key, pending, await lookup(pending.key));
+    const journal = await this.read();
+    const target = journal.aliases[key] ?? key;
+    const pending = journal.entries[target]?.pending;
+    const claim = pending?.action === 'save' ? pending : sentClaims.get(this.storageKey + ' ' + key);
+    check(claim, 'workflow_original_required');
+    return this.resolve(target, claim, await lookup(claim.key));
   }
 
   private release(key: string, claim: Claim) {
+    forget(claim); // a definite refusal: nothing of this claim was applied
     return this.access(true, j => {
       const entry = j.entries[key];
       if (entry?.pending?.owner !== claim.owner || entry.pending.key !== claim.key
@@ -276,9 +304,14 @@ export class WorkflowDrafts {
       && r.settings_id === 'seq-settings-' + await hash([this.org, 'founder', settingsKey])
       && Number.isSafeInteger(r.version) && Number.isSafeInteger(r.generation) && r.generation >= r.version && (claim.target || r.generation === 1),
     'workflow_receipt_mismatch');
-    return this.access(true, async j => {
+    const settled = await this.access(true, async j => {
       const entry = j.entries[key];
-      if (!entry?.draft?.document || JSON.stringify(entry.pending) !== JSON.stringify(claim)) return null;
+      if (!entry?.draft?.document || JSON.stringify(entry.pending) !== JSON.stringify(claim)) {
+        // Another tab already recorded this claim's settlement. The verified receipt itself
+        // proves the save; the journal's current draft says whether anything newer is kept.
+        const current = j.entries[r.identity]?.draft;
+        return { receipt: r, dirty: !!current?.document || current?.base !== r.version };
+      }
       const draft = entry.draft;
       if (!claim.target) {
         check(!j.entries[r.identity] && !j.aliases[key], 'workflow_draft_conflict');
@@ -291,6 +324,8 @@ export class WorkflowDrafts {
       delete entry.pending;
       return { receipt: r, dirty: !!draft.document };
     });
+    forget(claim);
+    return settled;
   }
 
   /** The Setup API validates the entire receipt before resolving this promise. */

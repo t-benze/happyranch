@@ -7235,10 +7235,16 @@ localStorage journal above). The editor's data access lives in
   have unsaved changes." The saved banner names only confirmed data: a clean
   confirmation reads the receipt's `definition_id` (which names exactly the
   confirmed revision) and takes the name from that detail, never from the
-  editor state, so another tab's check names what was sent. The form stays
-  editable while that landing read runs, so the editor rechecks its edit
-  generation right before navigating: any later edit (stored in the journal or
-  not) keeps the editor open with the earlier-saved notice instead.
+  editor state, so another tab's check names what was sent. The form is
+  read-only while that landing read runs (Cancel then goes to the list), and
+  the editor still rechecks its edit generation right before navigating.
+- Freeze (round 5): while a save, a Check save status, a discard or an exit
+  (Cancel, Discard, Leave) is in progress, every form field and outline control
+  is disabled (one `fieldset disabled`), Cancel and Save/Check are disabled,
+  and in-app navigation attempted meanwhile is held. The `leaving` flag that
+  releases both guards is set only immediately before the actual navigation,
+  so no edit can begin after an action starts and the editor never navigates
+  over one.
 - A clean confirmation lands by identity. If a newer version already replaced
   the confirmed one (its `definition_id` reads 404), the editor opens the
   identity's current version from the list with "Your save was confirmed. A
@@ -7246,15 +7252,20 @@ localStorage journal above). The editor's data access lives in
   the list with that status. After an earlier save confirmed while later edits
   stay, under an unresolved save (its reply may have committed) and after a
   `base_version_stale` refusal (another writer advanced the head), the edit
-  URL's definition ID may be superseded: the breadcrumb returns to the list
-  (where unresolved saves are tagged) and Cancel, Discard and Leave resolve the
-  identity's current version, so none reaches a 404. Leaving keeps the pending
-  operation and the original CAS base.
+  URL's definition ID may be superseded: the breadcrumb, Cancel, Discard and
+  Leave all go straight to the list (where unresolved saves are tagged), with
+  no lookup in between, so none reaches a 404 or a superseded version. The
+  confirmed identity is tracked the moment a receipt is verified, so this also
+  holds while a clean save's landing read is still running. Leaving keeps the
+  pending operation and the original CAS base.
 - A create draft whose first save confirmed is an alias of its identity.
   Reopening `/workflows/new/:draftKey` follows the alias: later unsaved edits
   (or an unresolved save) reopen in the editor under the identity, keeping its
   CAS base, with the earlier-saved notice. Only a clean identity says "This
-  draft was saved".
+  draft was saved". Save, Check save status and Discard always resolve the
+  journal's verified alias inside the journal's critical section (as edits
+  already did), so a create confirmed by Check in another tab is saved next at
+  its identity and CAS base, with this tab's edits kept.
 - Reopening an edit URL whose version a save replaced (for example after a lost
   reply that committed) shows "This version is no longer current" with a path
   back to the list, not a storage error. The list tags each identity whose
@@ -7274,11 +7285,26 @@ localStorage journal above). The editor's data access lives in
   is still pending), leaving first asks "Leave without your latest changes?";
   only that explicit confirmation leaves, and it still keeps the claim.
 - Reloading or closing the tab bypasses the router, so the editor also warns on
-  `beforeunload` while an edit is unverified: a save or check in flight, an
-  unresolved save, or an edit the journal has not stored. Storage-failure copy
-  in the editor says the latest edits may exist only on that page and not to
-  reload it.
+  `beforeunload` while an edit is unverified: an action in flight, an
+  unresolved save, or an edit the journal has not stored.
+- Every in-editor path where the edits shown may not be stored (a failed local
+  write, a draft changed by another tab, Not saved before sending, a failed
+  discard) shows one banner with one message in both languages: the latest
+  edits may exist only on this page; keep the editor open and do not reload or
+  close it. No in-editor copy advises reopening. (Route-level open errors,
+  shown before any editor exists, keep their own copy.) The create-admission
+  panels make no outcome claim ("nothing was created"), because
+  `/workflows/new/:draftKey` may reopen a draft whose first save committed.
 - A second tab sees the lock through storage events and cannot send.
+- Settlement from another tab: the journal remembers, in page memory only, the
+  save claims this page sent. If another tab's Check settles one first, this
+  tab never infers success from the claim's absence: a late reply still carries
+  a receipt that is verified against the original claim, and an observed
+  settlement (storage event) triggers a read-only lookup of that ORIGINAL
+  operation. Either verified receipt exits Saving or the unresolved state once
+  (one settlement per attempt), without resending. A claim this page never sent
+  (seen only on open) just unlocks Save when it disappears; the CAS base still
+  guards the next save.
 - Unverifiable storage before the claim sends nothing and shows a visible
   error. Only failures proven to happen before the request could leave (the
   editor's own flush checks or the journal refusing the claim) say "nothing was
@@ -7287,8 +7313,8 @@ localStorage journal above). The editor's data access lives in
   save status, which rereads the original operation once storage works and
   never resends.
 - Cancel with changes asks to discard. `WorkflowDrafts.discard(key, revision)`
-  refuses while a save is pending or aliased. Otherwise it deletes a create
-  draft, or drops an identity draft's document under a new revision.
+  follows the alias and refuses while a save is pending. Otherwise it deletes a
+  create draft, or drops an identity draft's document under a new revision.
 - A lost save whose original operation is never found keeps its lock
   (P3 contract).
 - A `base_version_stale` conflict keeps local changes; Discard is the only way
