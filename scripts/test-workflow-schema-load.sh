@@ -4092,7 +4092,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         print('PASS S4a', case, 'later refusal' if later else 'original admission IDs', f.ids, 'zero writes', flush=True)
 
     def s4baccept(f, visit_id=None):
-        f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE confidence_score IS NULL')
+        if hasattr(f, 'confidence_through'):
+            # The notification seed only appends results. Include intervening
+            # consume receipts without rescanning every prior result per visit.
+            f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE id>? AND confidence_score IS NULL',
+                (f.confidence_through,))
+            f.confidence_through = f.conn.execute('SELECT max(id) FROM task_results').fetchone()[0]
+        else:
+            f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE confidence_score IS NULL')
         f.conn.commit()
         dispatcher = SequentialDispatcher(f.org)
         capture = f.org.workflow_authority.capture_admission()
@@ -9746,8 +9753,17 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             context=f.db._workflow_continuation.prompt_context(f.source)
                             projected=json.loads(context.split('\n')[-1])
                             held=next(run for run in projected['runs'] if run['run_id']==a.run_id)
-                            assert held['counters']['visits']==1 and set(held['controls'])=={'retry','rebrief','reassign','cancel'}
-                            assert held['controls']['cancel']['command']['expected_cas']==s4row(f,'workflow_seq_runs',a.run_id)['cas']
+                            stored=s4row(f,'workflow_seq_runs',a.run_id)
+                            delivered={item['run_id'] for item in projected['page']['notifications']}
+                            assert (a.run_id in delivered)==(not pristine and not launched)
+                            assert stored['visit_count']==1 and held['cas']==stored['cas']
+                            if (pristine or launched) and not pr2_classic:
+                                # D35 only projects a header for undelivered background runs.
+                                assert (held['state'],held['progress'])==('running','executing' if launched else 'queued')
+                                assert {'counters','limits','controls'}.isdisjoint(held)
+                            else:
+                                assert held['counters']['visits']==1 and set(held['controls'])=={'retry','rebrief','reassign','cancel'}
+                                assert held['controls']['cancel']['command']['expected_cas']==stored['cas']
                             if not pristine and not launched:
                                 assert held['cause'] and held['stopped_node_id']=='develop'
                                 assert held['controls']['retry']['command']['expected_held_event_id']==held['held_event_id']
@@ -14208,7 +14224,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         other.close()
             return
         if case == 'legacy_task_ids':
-            from runtime.workflows.sequential_history import read_sequential_history
             from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
             for kind in ('carrier', 'first-task', 'visit'):
                 with s3_fixture() as f:
@@ -14357,6 +14372,19 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         f.enclosure=enclosure;f.b_first=b_first
                         await dr_native_case(f,case)
             return
+        if case=='C12':
+            # D33 retains summed cancellation reserves only on classic layouts.
+            from scripts.workflow_pending_layout_cases import _classic_fixture
+            with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
+                async with dr_fixture() as classic:
+                    for count in (4,8):
+                        oversized=await dr_compose(classic,count=count)
+                        response=await dr_post(classic,oversized,status=409)
+                        assert 'workflow_seq_read_bytes_exhausted' in response.text,response.text
+            if not pr2_classic:
+                for count in (4,8):
+                    async with dr_fixture() as eligible:
+                        await dr_start(eligible,(DR_IDENTITY,)*count)
         async with dr_fixture(configured=case not in ('C02','C04','C05','C07','C08','C25','C26')) as f:
             if case=='C02':
                 rows=tuple(tuple(r) for r in f.conn.execute('SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions ORDER BY identity,version'))
@@ -14568,9 +14596,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     await dr_post(f,invalid,status=409,code='sequential_assignment_role_required')
             stale=deepcopy(mixed);stale['workflows'][1]['settings']['snapshot_digest']='0'*64
             await dr_post(f,stale,status=409)
-            for count in (4,8):
-                oversized=await dr_compose(f,count=count)
-                response=await dr_post(f,oversized,status=409);assert 'read_bytes_exhausted' in response.text,response.text
             from runtime.workflows import sequential_engine as engine
             original=engine._write_generic_admission;seen=[]
             def fault(*args,**kwargs):
