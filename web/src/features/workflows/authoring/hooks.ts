@@ -643,6 +643,8 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
       const result = await retireAuthorWorkflow(slug, { ...w, name }, covered);
       if (result.receipt) { done(); return; }
       if (result.refusal) {
+        // The verified release must refresh same-tab readers even if Back unmounted this dialog.
+        retireSettled.dispatchEvent(new Event('settled'));
         if (live.current) setPhase({ kind: 'refused', code: result.refusal });
         return;
       }

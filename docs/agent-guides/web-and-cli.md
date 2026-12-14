@@ -7446,7 +7446,10 @@ no API change.
   target change or a typed remote read-only refusal. A stale target or
   generic error alone proves nothing. Only a matching action, owner, key
   and request digest allow release. After verified journal readback the
-  dialog shows the reason and keeps the draft. `base_version_stale` offers
+  draft stays intact and an open dialog shows the reason. The list and
+  detail views in the same tab reread the journal even if the user has
+  already left the dialog. If no other claim blocks the workflow, Edit and
+  Delete work as usual without a reload. `base_version_stale` offers
   Back to Workflows. `retired` says the workflow was already removed and
   refreshes the view on close without claiming this request succeeded.
   Any other outcome is uncertain: the dialog offers only Check status, which
