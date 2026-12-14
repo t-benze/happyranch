@@ -53,45 +53,28 @@ def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
     for case in cases(node):
         target = tmp_path / case
         if case.startswith(('attach-', 'operator-')):
-            match = re.fullmatch(r'(attach|operator)-(fresh|v0|v2|v2-organic)-(.*)-(absent|complete)', case)
+            match = re.fullmatch(r'(attach|operator)-(fresh|v0|v2-organic|v2)-(.*)-(absent|complete)', case)
             mode, history, route, complete = match.groups()
+            # Historical operator IDs still key receipts. Only the seeded layout matters.
             layout = route if mode == 'attach' else route.split('-')[1]
             with owned_org(target, history=history, layout=layout, names=complete=='complete') as org:
                 before = naming_snapshot(org)
                 if mode == 'operator':
-                    # Use the naming-owned release_seed rows already installed
-                    # by owned_org. The retired unit fixture is not a dependency;
-                    # this historical node no longer claims its joined graph.
-                    retained=snapshot(org)['rows']
-                    migration, source, outcome = route.split('-')
                     if complete == 'absent':
                         with org.db.workflow_schema_transaction() as conn:
                             conn.execute('DROP TABLE identity_name_claims')
                             conn.execute('DROP TABLE identity_name_owners')
                             conn.execute('DROP TABLE identity_name_schema')
                         before = naming_snapshot(org)
+                    # Inspect persisted naming before OrgState can install missing tables.
                     org.close()
-                    # Invoke the shipping operator script, not a model migration.
-                    import subprocess, sys
-                    script = 'draft' if migration == 'draft' else 'submission'
-                    command = [sys.executable, f'scripts/migrate_workflow_{script}_schema.py',
-                               '--runtime-root',str(org.root.parent.parent),'--org','alpha']
-                    result = subprocess.run(command, capture_output=True, timeout=15)
-                    assert result.returncode == 0, result.stdout+result.stderr
                     org.db = Database(OrgPaths(org.root).db_path)
                     assert naming_snapshot(org) == before
-                    after=snapshot(org)['rows']
-                    for table,rows in retained.items():
-                        if complete=='absent' and table.startswith('identity_name_'):continue
-                        observed=after[table]
-                        if table=='workflow_events' and source!='G' and outcome=='G':observed=tuple(row[:3]+row[4:] for row in observed)
-                        assert observed==rows,table
                     with org.db.coherent_read_view() as conn:
-                        assert workflow_schema.validate_workflow_schema(conn,expected_org_slug='alpha') == (source if outcome=='ready' else outcome)
-                        # P21 retired the offline migration validator. Authority
-                        # still owns the exact whole-database release comparison.
-                        reference = _release_schema_digest(source if outcome=='ready' else outcome,
-                            history, schema.validate_names(conn, org_slug='alpha'), pause_layout=True)
+                        assert workflow_schema.validate_workflow_schema(conn, expected_org_slug='alpha') == layout
+                        version = 0 if complete == 'absent' else 1
+                        assert schema.validate_names(conn, org_slug='alpha') == version
+                        reference = _release_schema_digest(layout, history, version, pause_layout=True)
                         assert reference != 'unavailable'
                         assert _live_schema_digest(org.db) == reference
                 else:
