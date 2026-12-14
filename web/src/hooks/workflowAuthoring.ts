@@ -63,7 +63,7 @@ function retireRefusal(error: unknown): string | undefined {
   const { status, code } = error;
   if ((status === 409 && ['base_version_stale', 'retired', 'preset_read_only', 'org_secret_content_refused'].includes(code))
     || (status === 404 && code === 'workflow_not_found') || (status === 422 && code === 'invalid_request')
-    || (status === 413 && code === 'request_too_large')) return code;
+    || (status === 413 && code === 'request_too_large') || (status === 503 && code === 'store_unavailable')) return code;
 }
 
 /** Delete / Remove from organization: one send; the journal holds the claim first (see `WorkflowDrafts.retire`). */

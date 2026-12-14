@@ -5584,6 +5584,7 @@ export const en = {
   "wfa.retire.invalid": "The server rejected the removal request because it was invalid.",
   "wfa.retire.large": "The removal request was too large for the server to accept.",
   "wfa.retire.secret": "The request matched a stored organization secret. Nothing was removed. Any unsaved edits are still in this browser.",
+  "wfa.retire.storeUnavailable": "The server couldn’t check organization secrets. Nothing was removed. Any unsaved edits are still in this browser.",
   "wfa.retire.remote": "This connection is read-only. Nothing was removed.",
   "wfa.retire.locked": "An unresolved save from this browser must be checked first, so nothing was sent. Open that workflow, or the unconfirmed first save on the Workflows list, and check its save status.",
   "wfa.retire.notSent": "Nothing was sent.",

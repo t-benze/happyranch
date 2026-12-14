@@ -5392,6 +5392,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "wfa.retire.invalid": "移除请求无效，服务器已拒绝该请求。",
   "wfa.retire.large": "移除请求过大，服务器无法接受。",
   "wfa.retire.secret": "请求内容与已存储的组织密钥值匹配，未移除任何工作流。未保存的编辑仍保留在此浏览器中。",
+  "wfa.retire.storeUnavailable": "服务器无法检查组织密钥，未移除任何工作流。未保存的编辑仍保留在此浏览器中。",
   "wfa.retire.remote": "当前连接为只读，未移除任何工作流。",
   "wfa.retire.locked": "此浏览器中有一次保存尚未确认，必须先检查，因此没有发送任何内容。请打开该工作流，或工作流列表中未确认的首次保存，检查其保存状态。",
   "wfa.retire.notSent": "没有发送任何内容。",

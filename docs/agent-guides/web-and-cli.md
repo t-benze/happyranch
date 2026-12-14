@@ -7438,9 +7438,11 @@ no API change.
   save still points to Workflows.
 - Definite retire PUT refusals are 409 `base_version_stale`, `retired`,
   `preset_read_only` or `org_secret_content_refused`, 404 `workflow_not_found`,
-  413 `request_too_large` and 422 `invalid_request`. Typed native pre-forward
-  refusals also qualify: 429 `too_many_requests`, 503 `busy`, `no_target`,
-  `target_starting`, `target_unreachable` or `incompatible`, a not-sent
+  413 `request_too_large`, 422 `invalid_request` and 503 `store_unavailable`
+  (the server couldn't check organization secrets before publication).
+  Typed native pre-forward refusals also qualify. These include 429
+  `too_many_requests`, 503 `busy`, `no_target`, `target_starting`,
+  `target_unreachable` or `incompatible`, a not-sent
   target change or a typed remote read-only refusal. A stale target or
   generic error alone proves nothing. Only a matching action, owner, key
   and request digest allow release. After verified journal readback the
