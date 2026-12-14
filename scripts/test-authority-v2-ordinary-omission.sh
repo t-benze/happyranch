@@ -502,4 +502,4 @@ with tempfile.TemporaryDirectory(prefix='authority-omission-') as scratch:
 PY
 
 # Reuse the configured released-workflow keeper for prompt/binding/route ownership.
-bash scripts/test-workflow-schema-load.sh --draft-review=U1_policy
+bash scripts/test-workflow-schema-load.sh --sequential=final_policy

@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# Reject retired invocations before starting the schema harness.
+for arg in "$@"; do
+    case "$arg" in
+        --draft-review|--draft-review=*)
+            echo 'retired selector --draft-review; use --sequential=<name>' >&2
+            exit 1
+            ;;
+    esac
+done
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 # Test-only process ownership covers assertion failure and killed runners;
@@ -104,16 +113,33 @@ EXPECTED_REGISTERED_DEFINITIONS = (
      '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
      'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'),
 )
-DRAFT_REVIEW_CASES = tuple('C%02d' % n for n in range(1, 36)) + ('caller_ledger', 'U1_policy', 'task_ids', 'task_id_race', 'legacy_task_ids', 'run_numbers')
+CODING = 'release/happyranch/coding'
+DR_SELECTOR = 'release/happyranch/draft-review@1'
+DR_IDENTITY = 'release/happyranch/draft-review'
+DR_SOURCE = '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2'
+DR_DIGEST = 'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'
+
+SEQUENTIAL_CASES = (
+    'package', 'registration', 'conflicts', 'discovery', 'eligibility',
+    'audience', 'setup', 'invalid_settings', 'compose', 'assignments',
+    'admission', 'batch', 'addressed_output', 'returned_findings', 'exhaustion',
+    'callback_bounds', 'controls', 'mixed_return', 'replay', 'ledgers',
+    'retired_routes', 'hashes', 'prompts', 'settings_isolation', 'setup_list',
+    'setup_procedure', 'launch', 'render', 'scratch', 'rediscovery',
+    'successor', 'stale_queue', 'launch_refusals', 'never_launched', 'close_scope',
+    'parser_budget', 'final_policy', 'allocation', 'allocation_race', 'retained_ids',
+    'numbering',
+)
 pin_history_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pin-history='):
     pin_history_case = sys.argv[1].split('=', 1)[1]
     assert pin_history_case in ('fresh', 'upgrade', 'views', 'replay', 'pins', 'links', 'legacy', 'capture', 'sweep')
     sys.argv[1:] = ['--assignments']
-draft_review_case = None
-if len(sys.argv) == 2 and sys.argv[1].startswith('--draft-review='):
-    draft_review_case = sys.argv[1].split('=', 1)[1]
-    assert draft_review_case in ('all', *DRAFT_REVIEW_CASES)
+sequential_case = None
+if len(sys.argv) == 2 and sys.argv[1].startswith('--sequential='):
+    sequential_case = sys.argv[1].split('=', 1)[1]
+    if sequential_case not in ('all', *SEQUENTIAL_CASES):
+        raise SystemExit('unknown --sequential case: ' + sequential_case)
     sys.argv[1:] = ['--assignments']
 AUDIT_CASES = ('audit', 'audit_attach', 'audit_partition', 'audit_partition_notification', 'audit_partition_rescan', 'audit_partition_sink', 'audit_retry_bound', 'audit_sources', 'audit_deliveries', 'audit_sources_resume', 'audit_sources_singleton', 'audit_ownership', 'audit_ownership_resume', 'audit_foreign', 'audit_compatibility', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_unavailable', 'audit_cadence', 'audit_semantic', 'audit_semantic_resume', 'audit_auxiliary', 'audit_receipts', 'audit_receipts_resume', 'audit_settings', 'audit_settings_resume') + tuple('audit_sources_' + name for name in ('member_missing', 'member_orphan', 'wait_empty', 'wait_missing', 'wait_principal', 'batch_missing', 'batch_extra', 'native_decision')) + tuple('audit_deliveries_' + name for name in ('wake', 'orphan', 'membership', 'principal')) + tuple('audit_compatibility_' + name for name in ('engine1', 'retained_owner', 'workflow_coding_mappings', 'old_layout')) + tuple('audit_ownership_' + name for name in ('mark_missing', 'native_missing', 'org', 'owner', 'parent', 'principal', 'sid', 'hidden_binding')) + tuple('audit_settings_' + name for name in ('gap', 'operation_missing', 'operation_orphan', 'request', 'receipt', 'definition', 'org')) + tuple('audit_receipts_' + name for name in ('missing', 'extra', 'outside_page', 'substitution', 'identity', 'native', 'page', 'orphan')) + tuple('audit_semantic_' + name for name in ('projection', 'transition', 'hold', 'control', 'assignment', 'counter', 'output')) + tuple('audit_auxiliary_' + name for name in ('wake_missing', 'wake_extra', 'visit_notification_missing', 'visit_notification_extra', 'output_native', 'control_receipt'))
 START2_CASES = ('p4_legacy', 'p4_sizes', 'p4_counters', 'p4_source', 'p4_index', 'p4_damage', 'p4_edges', 'p4_explicit', 'p4_retire', 'p4_history', 'p4_limit', 'p4_budget', 'p4_max', 'p4_batch', 'p4_closure', 'author_api', 'author_abi', 'author_integrity', 'author_phase', 'no-count', 'no-count-200', 'audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
@@ -3337,7 +3363,7 @@ if sys.argv[1:] in ([], ['--assignments']):
                 raise AssertionError('Unimplemented visit jobs case: ' + case)
         print('PASS visit-jobs', case, flush=True)
 
-    for case in (() if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or draft_review_case else ASSIGNMENT_CASES):
+    for case in (() if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or sequential_case else ASSIGNMENT_CASES):
         if assignment_case not in (None, 'all', case):
             continue
         if case == 'required_roles':
@@ -3476,10 +3502,10 @@ if sys.argv[1:] in ([], ['--assignments']):
                     f.org.workflow_authority.publish_current(publisher='private-s3-executor-drift')
                     s3_refuse(f, command, 'invalid_selection', 'develop')
         print('PASS S3', case, 'real authority/selection/native rows; provider NOT RUN; launch recheck UNMOUNTED', flush=True)
-    if sys.argv[1:] == ['--assignments'] and visit_jobs_case is None and not s4a_case and not s4b_case and not s5_case and not s6a_case and not s6b_case and not s7a_case and not s8b_case and not setup_admission_case and not start2_case and not pin_history_case and not draft_review_case:
+    if sys.argv[1:] == ['--assignments'] and visit_jobs_case is None and not s4a_case and not s4b_case and not s5_case and not s6a_case and not s6b_case and not s7a_case and not s8b_case and not setup_admission_case and not start2_case and not pin_history_case and not sequential_case:
         raise SystemExit(0)
 
-if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or draft_review_case or not sys.argv[1:]:
+if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or sequential_case or not sys.argv[1:]:
     import base64
     from threading import Barrier, Event, Thread
     from runtime.workflows.sequential_business_hold import hold_generic_uncommitted
@@ -3658,7 +3684,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         # runs, independently of its success/refusal. Product meters stay fixed.
         committed, expected = 0, 0
         charges, increments = [], []
-        reserved_hold = 0
+        reserved_hold = total = 0
 
         def reserved_final_hold(f, label):
             from runtime.workflows import sequential_history_allowance as allowance
@@ -3724,7 +3750,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     from runtime.workflows import sequential_history_allowance as allowance
                     original_room = allowance.require_room
                     def measure_room(data, own, capacity, **kwargs):
-                        nonlocal expected, reserved_hold
+                        nonlocal expected, reserved_hold, total
                         run = data['workflow_seq_runs'][0]
                         active = next(row for row in data['workflow_seq_visits'] if row['id'] == run['active_visit_id'])
                         identity = sum(len(run[key].encode('utf8')) for key in (
@@ -3738,7 +3764,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         pending = 8 * (4 * ((1048576 + 2) // 3) + 16384) + 129 * 16384 + 16384 + 65536 + 128 * (identity + 16384)
                         increments.append(own.bytes - (charges[-1] if charges else 0))
                         charges.append(own.bytes)
-                        fits = own.bytes + pending + hold + cancel <= 67108864
+                        total = own.bytes + pending + hold + cancel
+                        fits = total <= 67108864
                         expected += int(fits)
                         if fits:
                             reserved_hold = hold
@@ -3787,6 +3814,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     f.conn.commit()
                 assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
                 print('PASS S4a budget', label, 'maximal committed retries=' + str(committed), flush=True)
+            return committed, total
 
     def s4spent(f):
         from runtime.workflows.sequential_contracts import GenericCounters, GenericNodeCounters
@@ -4143,7 +4171,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 capture, seq_history._ReadBudget())
 
 
-    for case in (() if visit_jobs_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or draft_review_case else S4A_CASES):
+    for case in (() if visit_jobs_case or s4b_case or s5_case or s6a_case or s6b_case or s7a_case or s8b_case or setup_admission_case or start2_case or pin_history_case or sequential_case else S4A_CASES):
         if s4a_case not in (None, 'all', case):
             continue
         if case.startswith('start_replay_'):
@@ -4151,12 +4179,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 command = f.command
                 s4startreplay(f, command, later=False)
                 if case == 'start_replay_cancel_boundary':
-                    # Registered Coding v2 + staged v3 + Draft Review v1: four full
-                    # documents, then a measured tail, all closed by real writers.
-                    # Explicit-role fixture bytes require 968 fewer base64 quanta
-                    # (2904 document bytes / 30976 history bytes). Each next
-                    # 3-byte quantum costs 32 history bytes; 265647 leaves 11
-                    # bytes, while 265650 refuses at 21 bytes over 64 MiB.
+                    # Retain the historical five-member replay prefix. Sibling
+                    # documents no longer consume an individual run's allowance.
                     for index, size in enumerate((1048576, 1048576, 1048576, 1048576, 265647)):
                         if index:
                             command = dict(f.command, operation_key='history-' + str(index))
@@ -4367,6 +4391,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         assert (run['state'], run['terminal_outcome'], run['active_visit_id']) == ('finished', 'cancelled', None), 'over-edge cancellation unavailable'
                         assert f.ids.run_id in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
                         print('PASS S4a', case, 'over-edge', phase, 'admitted; tail cancellation available; complete history readable', flush=True)
+
+                # Measure the live 64 MiB boundary on one run's own retained
+                # callbacks. After two full documents each extra base64 quantum
+                # costs 32 history bytes. Both paths must still permit cancellation.
+                for tail_size, retries, total in ((584187, 3, 67108861), (584188, 2, 67108893)):
+                    observed = s4budgethistory((1048576, 1048576, tail_size), ())
+                    assert observed == (retries, total), (tail_size, observed)
+                    print('PASS S4a adjacent', tail_size, 'charged', total, 'retries', retries, flush=True)
 
                 # A start whose OWN admission does not fit still refuses whole.
                 with s4fixture(document=True) as f:
@@ -9940,8 +9972,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             return
         if case == 'ordinary_pause_history':
             from runtime.infrastructure.task_pause_controls import decode_journal
-            async with dr_fixture() as f:
-                runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
+            async with seq_fixture() as f:
+                runs = await start_pair(f)
                 coding = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == 'release/happyranch/coding')
                 dr_select(f, coding['id'])
                 f.ids = dr_ids(f, coding)
@@ -10016,7 +10048,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     'exact result/control/receipt, unchanged sibling, all corruptions refused', flush=True)
             return
         if case == 'populated_long_batch':
-            async with dr_fixture() as f:
+            async with seq_fixture() as f:
                 stamp = f.source.created_at.isoformat()
                 f.conn.executemany('INSERT INTO tasks(id,assigned_agent,team,brief,status,task_type,created_at,updated_at) '
                     'VALUES (?,?,?,?,?,?,?,?)', ((f'ordinary-{i}', 's3_author', 'engineering', 'Ordinary history',
@@ -10026,10 +10058,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 f.conn.executemany('INSERT INTO task_results(task_id,agent,session_id,status,created_at) VALUES (?,?,?,?,?)',
                     ((f'ordinary-{i % 18817}', 's3_author', f'ordinary-sid-{i}', 'completed', stamp) for i in range(33940)))
                 f.conn.commit()
-                decision = await dr_compose(f, (DR_IDENTITY, 'release/happyranch/coding'),
+                pair = await mixed_pair(f)
+                decision = await dr_compose(f, pair,
                     overrides=dict(request='x' * 4096))
                 assert len(decision['workflows'][0]['request']) == 4096
-                await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'), decision=decision)
+                await dr_start(f, pair, decision=decision)
                 read_sequential_history(f.conn, expected_org_slug='scratch')
                 row = f.original_callback[0]
                 from runtime.workflows.coding_authority_history import _Budget
@@ -13704,11 +13737,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     # callbacks. The only fabricated native facts are positive closure receipts;
     # no provider is launched and no catalog/engine/receipt answer is replaced.
     from contextlib import asynccontextmanager
-    DR_SELECTOR = 'release/happyranch/draft-review@1'
-    DR_IDENTITY = 'release/happyranch/draft-review'
-    DR_SOURCE = '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2'
-    DR_DIGEST = 'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'
-
     def dr_catalog():
         from runtime.workflows.sequential_release import generic_start_catalog
         return {c.pin.identity: c for c in generic_start_catalog()}
@@ -13722,8 +13750,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     def dr_inventory(f):
         return tuple(f.conn.iterdump()), dict(f.db._v2_live_attempt_owners), tuple(s6queue(f))
 
+    def dr_fixture(*, configured=True):
+        # The original pin-history capture and shipped-preset checks use both releases.
+        return seq_fixture(configured=configured, shipped=True)
+
     @asynccontextmanager
-    async def dr_fixture(*, configured=True, revisions=2, launch=False):
+    async def seq_fixture(*, configured=True, shipped=False, launch=False, admitted=None):
         import httpx
         from runtime.daemon.app import create_app
         from runtime.daemon.state import DaemonState
@@ -13731,12 +13763,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.orchestrator.host_supervisor import HostSessionSupervisor, canary_policy
         from runtime.platform.passthrough_backend import PassthroughBackend
         from runtime.runtime import port_file
-        with s3_fixture(released=True) as f:
-            f.db.insert_thread(ThreadRecord(id='THR-draft',subject='Private real-bundle source'))
-            f.db.insert_task(TaskRecord(id='s5-parent',assigned_agent='s3_manager',team='engineering',
-                task_type='task',status='in_progress',block_kind='delegated',brief='Wider bounded goal'))
-            f.conn.execute('UPDATE tasks SET parent_task_id=?,dispatched_from_thread_id=? WHERE id=?',('s5-parent','THR-draft',f.source.id));f.conn.commit()
-            f.source=f.db.get_task(f.source.id)
+        with s3_fixture(released=True, snapshot=admitted) as f:
+            if admitted is None:
+                f.db.insert_thread(ThreadRecord(id='THR-draft',subject='Private real-bundle source'))
+                f.db.insert_task(TaskRecord(id='s5-parent',assigned_agent='s3_manager',team='engineering',
+                    task_type='task',status='in_progress',block_kind='delegated',brief='Wider bounded goal'))
+                f.conn.execute('UPDATE tasks SET parent_task_id=?,dispatched_from_thread_id=? WHERE id=?',('s5-parent','THR-draft',f.source.id));f.conn.commit()
+                f.source=f.db.get_task(f.source.id)
             f.queue=TaskQueue();f.org.orchestrator._queue=f.queue
             f.dispatcher=f.org.workflow_sequential_dispatch
             f.org.orchestrator._main_loop=asyncio.get_running_loop()
@@ -13748,7 +13781,23 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             home=Path(os.environ['HAPPYRANCH_DAEMON_HOME'])
             (home/'daemon.token').write_text('synthetic-setup-founder')
             port_file().write_text('43210')
-            f.catalog=dr_catalog();f.compiled=f.catalog.get(DR_IDENTITY)
+            f.catalog = dr_catalog()
+            f.primary = DR_IDENTITY if shipped else CODING
+            if admitted is not None:
+                from scripts.workflow_pin_history_cases import proof
+                from runtime.workflows.sequential_definition import compile_generic_definition
+                row, = f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=?', (DR_IDENTITY,))
+                proof(globals(), row)
+                f.catalog[DR_IDENTITY] = compile_generic_definition(row['definition_bytes'], source_digest=DR_SOURCE)
+                f.primary = DR_IDENTITY
+                run, = f.conn.execute('SELECT * FROM workflow_seq_runs')
+                assert (run['state'], run['progress']) == ('running', 'queued')
+                assert json.loads(run['start_bytes'])['definition'] == f.catalog[DR_IDENTITY].pin.model_dump(mode='json')
+                assert run['id'] in read_sequential_history(f.conn, expected_org_slug='scratch').run_ids
+                f.admitted = dict(run)
+                f.ids = dr_ids(f, run)
+                f.batch_ids = (f.ids,)
+            f.compiled = f.catalog[f.primary]
             f.cli={'x-happyranch-surface':'cli'}
             f.auth=dict(f.cli,authorization='Bearer synthetic-setup-founder')
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=f.app),base_url='http://private') as client:
@@ -13760,13 +13809,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     if f.conn.execute('SELECT 1 FROM workflow_seq_source_wait_sets WHERE source_task_id=?',(f.source.id,)).fetchone():
                         s5page(f,value,write=True)
                 f.sid=sid
-                await sid('draft-initial')
+                if admitted is None:
+                    await sid('draft-initial')
                 try:
-                    if configured:
-                        f.draft_save=dr_save(revisions=revisions)
+                    if configured and admitted is None:
                         f.coding_save=setup_command(f,'coding-save')
                         f.settings={};f.operation_receipts={}
-                        for body in (f.draft_save,f.coding_save):
+                        if shipped:
+                            f.draft_save = dr_save()
+                        for body in ((f.draft_save, f.coding_save) if shipped else (f.coding_save,)):
                             response=await setup_put(f,body)
                             f.operation_receipts[body['operation_key']]=response.content
                             assert response.json()['original']['generation']==1
@@ -13780,7 +13831,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         # startup. Direct OrgState fixture construction does not.
                         f.org.orchestrator.attach_sessions(f.org.sessions)
                         # Provision the isolated registry; real resolution stays
-                        # enabled and only _run_command is stubbed by C27.
+                        # enabled and only _run_command is stubbed by launch.
                         binary = Path(os.environ['HAPPYRANCH_DAEMON_HOME']) / 'private-codex'
                         binary.write_text('#!/bin/sh\nexit 97\n')
                         binary.chmod(0o700)
@@ -13811,9 +13862,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         if code: assert response.json()['detail']['code']==code,response.text
         return response
 
-    async def dr_compose(f, identities=(DR_IDENTITY,), *, error=None, count=None, overrides=None):
+    async def dr_compose(f, identities=None, *, error=None, count=None, overrides=None):
         import httpx
         from cli.main import build_parser
+        if identities is None: identities = (f.primary,)
         members=[]
         for i,identity in enumerate(identities if count is None else [identities[0]]*count):
             setting=f.settings[identity]
@@ -13875,12 +13927,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         out=f.conn.execute("SELECT id FROM workflow_seq_outbox WHERE run_id=? AND kind='visit_queued' ORDER BY rowid LIMIT 1",(run['id'],)).fetchone()
         return AdmissionIds(run['id'],run['carrier_task_id'],visit['id'],visit['task_id'],run['last_event_id'],out[0])
 
-    async def dr_start(f, identities=(DR_IDENTITY,), *, decision=None):
+    async def dr_start(f, identities=None, *, decision=None):
+        if identities is None: identities = (f.primary,)
         decision=decision or await dr_compose(f,identities)
         row,body=await dr_post(f,decision)
         runs=[dict(r) for r in f.conn.execute('SELECT * FROM workflow_seq_runs ORDER BY start_operation_key')]
         f.batch_ids=tuple(dr_ids(f,r) for r in runs);f.ids=f.batch_ids[0]
-        assert len(runs)==len(identities)
+        f.compiled = f.catalog[identities[0]]
+        assert [json.loads(r['start_bytes'])['definition']['identity'] for r in runs] == list(identities)
         assert f.conn.execute('SELECT count(*) FROM workflow_seq_source_wait_sets').fetchone()[0]==1
         assert f.conn.execute('SELECT count(*) FROM workflow_seq_source_memberships').fetchone()[0]==len(runs)
         receipt=f.conn.execute('SELECT receipt_bytes FROM workflow_seq_consumption_receipts WHERE result_id=?',(row['id'],)).fetchone()[0]
@@ -13956,7 +14010,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert parse_error is None, (rejected, parse_error, 'expected categorical HTTP422')
                 assert response.status_code == 422, response.text
                 assert response.json()['detail']['code'] == 'workflow_sequential_callback_invalid', response.text
-                print('C16 categorical ASGI refusal', rejected, 'HTTP422; zero result', flush=True)
+                print('callback_bounds categorical ASGI refusal', rejected, 'HTTP422; zero result', flush=True)
                 assert f.db.get_latest_task_result(visit['task_id'],visit['principal'],sid) is None
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs WHERE visit_id=?',(visit['id'],)).fetchone()[0]==0
                 assert s4row(f,'workflow_seq_runs',run_id)['visit_count']==run['visit_count']
@@ -14039,9 +14093,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 stale=envelope.model_copy(update={'input_selection_digest':'0'*64})
                 try: reduce_generic_result(f.compiled,prior_state,GenericAuthenticatedResult(**authenticated,envelope=stale))
                 except SequentialContractError as exc: assert str(exc)=='result_visit_mismatch',str(exc)
-                else: raise AssertionError('C16 accepted stale input selection')
+                else: raise AssertionError('callback_bounds accepted stale input selection')
                 assert dr_inventory(f)==before
-                print('C16 native INTEGER result owns callback; wrong output result held and stale selection refused, zero writes',flush=True)
+                print('callback_bounds native INTEGER result owns callback; wrong output result held and stale selection refused, zero writes',flush=True)
         assert f.db.get_task(f.source.id).status=='in_progress','member return completed source'
         return visit,rendered
 
@@ -14051,6 +14105,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             if run['state']=='finished': return
             assert run['state']=='running',run
             node=s4row(f,'workflow_seq_visits',run['active_visit_id'])['node_id']
+            if f.compiled.pin.identity.startswith('org/'):
+                await dr_visit(f, run_id, 'p1')
+                continue
             await dr_visit(f,run_id,dict(draft='produced',review='APPROVE',develop='produced',qa='PASS',finalize='merged')[node])
         raise AssertionError('released graph failed to finish within authored bounds')
 
@@ -14080,15 +14137,403 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             conn.execute(sql,args)
             for _,ddl in triggers: conn.execute(ddl)
 
-    async def dr_case(case):
+    def installed_run(*, revisions=2, launch=False):
+        # Private engine inputs only. Restore committed pre-upgrade work, never
+        # publish the document graph through authoring or issue a new start.
+        from scripts.workflow_pin_history_cases import fixtures
+        if revisions == 2:
+            queued = fixtures()['queued']
+            raw = base64.b64decode(queued['db'])
+            digest = queued['digest']
+        else:
+            assert revisions == 1
+            # Original writer 44a85065, Python 3.12. SQLite backup immediately
+            # after source release with draft revisions lowered to one at Save.
+            import lzma
+            raw = lzma.decompress(base64.b85decode(
+                '{Wp48S^xk9=GL@E0stWa761SMbT8$j|Nr`o>|FpUltrCj$Qk%1WQdL?{xOyP$A^Fl6+BjZX$gH$?uc>xUqlS?+M)ZnM>_ci;sQ@F0__4>uKM>SXhygN8jhGFlRNNicrGcCsy#SntZ@F`_SYizC|jAYv`3t3U=h!oPUDEbL(^XM4vdd6!jabJeHgqRs$4VrN!RyO#WOgY'
+                'iZG!{LuO^?>wH#o97YC!P*#r`u%A|D|85gP(il2f^U?!e1m{q|sSP;=M7y6)-K38m%;T4WkyAbRu%~Xl5l?ZUhw5M)ZeQpdi4+@eRmwd>L%Ui!wB`BVo2;=*4*gWZvBZLTbACWmqHuG24~g*$Hk*7*L*b`%ZeBMzIf##&N1?U3F8DORtF9u)E2(|4rsftmJ866GMQ;6F'
+                ')CB{XkN$W|952h5I!v%<uHGD`d!k^fh_GG4L_|{Mz-;kyKBQbVz(y;S4EcRCY6LD_?bZR8%Vh&O=K4#3V>s^@8U<-#-KC6c0i2;{<akdeelpUwyk!i2M))Q<r+rup3hM%M^I7%CJOi<I8&oud>6FeKFAVu`%XQlqCnJrm-xo5GtxH@HMcR|H-u0l3B@CJk%nFp!EX2><'
+                'DV+QNVftCzKP(PxH1i_>yij6B^9;ZCg!La}9iW2mHZCG#=_Lt6Q6QR<!;*C!$n<;3tGrN^rfSzn;FG8;Q@6a_yLpK!{En~Ss1LW-Ofs~tcE#^y+O|=iEVYmwk>#XZGahdSllhAzAc}eI>QKlBUThx|01_oPI?Iv{$adS?Wftr7DF1d99_~4#H=isjyg0#`0t|i=TuXT='
+                '?)^Ijg7=<#pKIOap2b<Vm(`tqN50N=rNCyJjJ(;9D7+_wEs@YWN2D}@o5plUsr(NSNt24W>@Fh5%-LY$MWXd!-#ut;_E{^Jt=P})U2<qdyUO=xLA`MoSAxOoG7hSF6~Hk4l4<CbB=Vl$pXdY><m*d1i(yZFy)2Q!4G0pELU=uD_B{tUGJZ&!II!RPH!~PcMYntx^iB(6'
+                'MNlzurOW$E^C0GAY0DaU#WYj*MP=$)zM~h=$-M2YZ=(#*<JoIXJz%w#y8CGbM^!1H9x#f~DUS{kw<3dfUq6kz%1QAzHvZqsUsyGv`T`6&W3I<Of%HVOcjt}n>eG>piR%?6n?Tw8&cVzrV-Sh4f10U0T?RT|$cf^|^TP6N3|G`Z#$HcH#dE<CPBf|69R@$aCSfp#So5d&'
+                'O~CTXsewZ%y}FsoFX;~GBfs)_+=$dtQd^{z4{-|DWV0|8&OoHp7mN8#)JK&9n%%eeuWy%eR+;fagbH5KofznR@C@i2)G5OJW)H~Agtk4wUE&O4brUPc7yakNn9jqWN++IMyd=_Kgej|FD1z*&qZx;0bfKa7nAcdbet7Oj3Ypmbdg9){##rie8h^*u@Ywx}=YVmZ1!cI9'
+                'r;ZaWbP)xc=9U>zKXWO;MnHS;jWCg}AFIqnzA~GS#3kOcAGhmIGE_*CGn<uHF9g+dPxz%hGVYyh)9(K&P2_<RHK6(NV}z$F^el2q-&+;Ss2s9`J5q8K7xxRbtoj=w8L7d36<lw_(PtBcv`e0@RW;mr*?<y>(VT0FMzTMhrXOEKZ*iULsT@AoMnMFFdoqfTsk1l~tRGa$'
+                'd!ih?!39~HE=EDuFV=;Hl8B*JZfaP?aq4i6vB)>ebJ676<c}Vfd9>y%-J57+PdR@Eaz;Chn%z+N#3|{07I6J-eDh#Mfy*>?3nGAu9_QubBqEG?f)V3?o~msk!Vxkgv;@j0h_+=K-O+O^V3JwvuMP`sdAhg*^LN`p@f<Gx_MxuIw`QBj^i2Q+M~+W2YF+N&#0+SFB~+p7'
+                '7|T6ZKLy_{*Z*lQQfc-XO$a*An^j{z{hFFvZorL=aYr7x7s^QD&vZ!Kgjm0$l~<RZ3J?W_1S(duvr(bCB~6vS32PqB2r0E<dhj#10o-3h%X#iYqvzc}GWtYn_DT>!^pOjUOIiOASGW@!*g!uuw1zzrn=4htf%Beareg(wRdVMlS#{dIW?H0lsb%t}9B801S0I;EOceC='
+                '?pOp;G^(=KmrOjz`fPVQwS43LeMv$g#h8QM$B^3CBd4AABR5d}iemFfMgEs{htU**!>^i@3a<ZR-rXbh9a|w=`m*@O=#Zw{E7_Tt&e!!R8pN4T#!z-l&!8@cR<Yr}9@9TH6}=Q?(bhZ$K0=(p5p}_UAQ#4vuOmKYJ;QQiJkXf&(i`u)WssiAm>DZw)<L4zlHP4rc8VA{'
+                'N1*X4AXebbYi50*t!E~(E)xMG@Z9(eGT@WVBC+T)+lbzEu1Ny8%n7;2TMODv-#6`JMLwd)*z?>T7cf(pwLNaA&vB0VS#4?nq_%C0p+X1yp_+^UC=a1&^n_^@?)~6t_t4?)4J>5im+3zpNx)mhYi()#z-d`3izLY)el+?;ncPu%Z=vO0sqy-SS4shJwLsv`WHUNF)v**-'
+                'tqV65y(pI3Oegswp(qkzbZSLqI%_Q-^xZBTH?PWYHWJt-<gusjZrUCJsd1In5beeWWRb`-)zur%>w6g1R){<Z*(J?}wHZ`5t4T}G>xRdm$MdrX?6V>Ub+xO4d6pa2M8eNRTbST?yFT1dPae5@J#B3L98!MCER7hzy3iAaXDO@G5K>Rt4Sy`HvAXQ7pDM=m+hfay5Wpg6'
+                'fTo=7be8R3h-90}e8K^kG4u4NvI+L1JTc<aCHlc6OOvHS#i%#cO=#x8K7hRKX+JX9WNYR-yN_N(VgO*!q%OV-qGr27`7CR&L~R@bcKuy^hIG~+9mF7*Fjc5}5&qhd!oir9&EUbLnp44d(3Rv2$tP@$4Rw&xEry`?IXW~dAA2OE5ubyP!=KCQ+f2Y5GAY9f`;tpH{q6p}'
+                'YGweOyXAd(lJ7d?L+|+`d<in7j6)9|gbtDKYu!^xsiTGF#+liyD^XGi)0ji}bPnY{Gzd%5B&gXp(n!m~*uB7ku<}HCJ}q1-y4YAF`#0c)Y3d8!;ZtWb{mg?t)#2kx;1je$%OFX`Yc=N@j>2v9phg^l12Avq^MQ{H0wkI6gk^|(O`gOR&7ObkVajg_rHL3t+|xR!Nib7g'
+                'Qx=)ae56-W##^TvS<?afah&;p=BO;&MOZFWY7*N`ui{6CG@?z<JEwV)c_cJ+ln2ER^${0QaiWc_%vnhCRd;%GXs8=Q=m6WS(6Q2T2EmC9wXF0W_x}WM?RZmO!KxKe0AgIdOY&BC+pQ+K{fM00GdyF`WH2LUu0VQKeN4<cM}>?BA6no+spn;SI@7|hMO~!BXu@WA2@bK%'
+                'w^iAV<XXx0*aYJkL+?_Q;aP>lHL8rHH|gy724#GaH-E0+AJ-lYmB^ntiKD6aQD4aBAvpUQ>UjIa6S9ZF_uO7hUM10XOJlr|97?HE-cL}}sGk=jtE0d7(atg&Y2uLdNgOHRoh+o<3&e1w<96Jo8{5q^6L5xx0@M1i+kl^9GC<RpT&c%KJRI6;4kkSixF9z^&E~blf{3Ri'
+                '+@<zG!UukgTCAQm)7hAZle5YJo`ZI0edmD8K(Fho)|Y~7CZ*(?@1xciY`sW{lJ@gZNfMcmY)8o%?F(~aul}*vVJ|vjk3Sf5s$H!+K~D!z%@*XIw*NfcVVw6g4$CyS3@}B6=<R8C@erympM|KKLI<$pc_Q0zO;l;vw3{Q7eA3x?8mrDn>d;PR5t7j~SCN1{4stv!O;niU'
+                '>{-yKo*Fby_u8l=Nc5xyIwinXJ!tpYuCcshZK1%3v}dW42a*SY_&Kc#-HK^eEk4dB-c)^D83gTvH@xU5D)a(yt)96ggvK8PCwAq0?|?wBD76y4U88&-3^fxCnA4HAyTJWN9oK>4*1k2qc0vwW<E3k%^o>pN3=C>tkVD*w!iOpdcwESH%5m_3&~X(e#L?W@EiX}-wF~>A'
+                '+5==sI8nt}R-{zV7_90Iq>68o0oJJ%4>>sOqvdMI(KHsHYZ%-hGo-(ihg}ceG7@^&^1e`tIMeD{hsxb2p#6QMQ<#&kXudq1+nl$L<g=XiI~o;2zK>P7ytno_avk?>YZK)5$P|VeLGOcpF4AAIBl&7_wl0tbbCb!7{ouT;0FH3AD)UN)!H`^tktL@9HO&Of&*6p%<_ei#'
+                '3U^hF-MIWx<A~Ia2o@5^QaynYcMZ7~H!8apv`|vZSdS|d&RB4t|21`5eSwV&G-Tp^l#Jz-85tirKftlcA9@=;{cU9`2(&5;AQSv|LKP3GH9%aFrJ!VhHd<%-tMZ5)M1&|9Q{5l5-4ux%tKeL12X*hLG9jcN;ix2n7Z@%B_4WL|-ebr^!#Z=GwON8lRTFeR>F@+|L~zlt'
+                'i5)y895>apfkRVPo4W`vmZ<PN*{l_84uIPrn@Sca^SEZqB3d9HFrFTMvCaG|Ql6$_s;0GL5B)~B@=8`~59rwYOr%&gx13WdlbSjJ3>8~2P#SkmLMQRhvwIL}sj!NdHh!<OuQR#fxgG;WTWrJ;66H7ww2+LN*b(&Y=E=-g6t=j2Td2f8q)$)CY1a>VzP?Bd^GD&r;0KUk'
+                'A(RBOvGzR7aQqJ^DxBGF59;{nn9yfV*(*p=^17ru$gvRnT(tf8I1k7;^2%P<*x1)i?Vcpm=(BB*_B=BH<4M6-vWKA+Gq|$o8%gkpZ_SIrZobD0SoM4udzsSS=|BNNf3qQ`i-Go<-}~=1N!u~TrR=a96mqYBW}$?!e$Lc1r}tcg-qx~qE>7TV%*@BzN4HEHs6G8d_{*3;'
+                'O7a<RI4ITy^2`^^?8i|z#aHXJ@q}SbFis%A$y?O2u~8$tQJD_nGYKLOsc@ePW|W!du*y@~W$2YKBFb^U6dG^Z<KD-)*7TO3G2?uf5a-OCi?x*vbL_7lX+ixf>3ki@IO<}yKOWF)EeM<<wZTUhzeG7-TXl9z^;N;bB*l?0Qby_@N_^b7aKV>^zg~v}2Chl)%P-8I5f5W('
+                'FsrlL<{`^Lq^#xoA_;uugo?w?udiW9&=!*Sthf9Wa32LxYW95e*b)+<JgThjlp7JI6s?Q1u#W0a#ZO)<W$A(WI*RPh3fZjds6N=Jry*mU%`Oex%>xVBX77oR(NKgK^LM$RR3=nfTixyYX(9-r1`TGJyu?~yQQ7;kPMUr(dwp)NA6DfiYdHDYT3*u3!S>@L?-I>!+iTfc'
+                'V6Bqb8xv#m6^`tZyEBDAB3c-lFGTGBmTFY!wR;Y~;V*8hDqbfxrT|m$GXN0)l`XF$yatlxYPnszQ1%&#OjBcVW~#A;#RnT)txs)3bQib^!r83#by-cTupn;@_gm}#DdD~$r#b+srNi2vFznBH6V*pD7gL?bUp7`blu+~v7HSdgSQE&)s18u>tzTVZD`UHf(e9I3iLXfS'
+                'Go*pq8@HrFnYJvaS)Yut=Q7L<vXRW^eWd^9pZiS}k;(GNFuIanH-~+ViYfj?q&X^OT+Nq|SUp}XPTVdWvVSc}4c-sWd%!}bbvPq{P@;ucWuOsmO`|L;X39ERAZzcRhAInSgSKzllus1=WOLF#UQS%62XO=sO#(wmv;^rgf5cL=l?14C>h!wAGn$!@!zkH3+uU+>;9zHF'
+                'Wid_`DijS?jmO5kY>X}c)%LlG8UK%pSs~;Rj0s2~8JuF+?`H`dm&#lK4!bY6AJk0P;3<s=8J5y?QHRsP$2;$(F~ExrwGwg_&sSx#dXAGAn}#a9_VuFk1<zHdtAFX5UzSuz0LzYmOTVjDcQ3-2EtFaaCWu6l0+cjJjo1U+4<n<CsvVXh>#-^A_7zQ>81S_mdpeg9D#-96'
+                'N{W=eCRRQrb3@);m^(;oPFeLsZ5dII>?KR;AUPITuMPvJbt>E$^;g$ObK02;ZbxE+w`+n}o6A**erg*+Do_;vuv&sVgufR|d{u-ExmP#;Yh-q3#5FzV1u{Lvgp_)2q_)ql>nP)ZLbN6<<h4%q$3u_;VX3m0WAog_eA`)F89K}C3=<=M3$<7B8-k(2c-Xjp(aImjc4qV<'
+                'x)Yh!2(5JDWbMQ^sy%EA85FVuN9Uk|sawTp9exke0|2W-vl??5=Vbf@i4MyjZCQCqabwrU`ay~2#`dN`d<!_|54NW;BBq-qvI$$2wwpym5aw4rB#j0ga^f;n!GQjR?ias}C%us(m@Be5dSwRfSHYC`jC+co)fN+j%<pLegMJN?BZ_d~p{JTAyT5ITjLnw+fKw^V)Vmlp'
+                ';)#l~)J5j#5?stI_~xpGLaNVz9m-gww{$g(@c+JRoQqL|5`9mCJpD=Lz(WJowwl`Aj5NnV`7#2XJa9KJg0K>=^KS+|pi7@Q#F#CwO676jGa<WcwM4~ZY7NEJa`abrCb53~9V;hvnvIU1XGqWY+{W8YLXXysg64}diBw$qi_PtKhp)LH#tPh8QR$@%3@-iJE)M5o#4N(}'
+                '|K|A^{7omRM_-jo9u$rRyZNn8Hf1oc#9?3`voWaP#%~{A5NphvDN#bFgOVOxbNWB|m)NFn&@X(2QWx`S@v@OpDyqqCd$4IkTC}m!VsPyP*}BTxS%*nHAic*yG-uX+m3fg2#9fSbMcyq~`i;Z9XkJ)43|Lo~a^A~P+d^vx6=h6&)RkwQ^FkEzh+`GkJ2{g-`<8q}^j`2a'
+                '+ZTjzY7bT^h{|;hUE$5BltV%Ta-q%&79|92TX-Mh0s!uU04vw@mx;X|2xUFsAi9%d_o^k~s9@>mCw5cyPfK;E;;>m?amV2E`fqqM_GN3Dpim~?Gj3(#wclP!GkCqC@iLuz0>#lwBQ(N!ZEfz60qpCoewU=a5eZWo)p{~H(9X37YaKL|DWnPrs5@y-uP%0okrpjts&B(C'
+                '8+f0Qmk9Kk?^i{-sSr?xco7K9I6TCInyH6Bf}2HIwoQWIE$wL06}thgtxBi`W#I+`bYZb^PO7aNTC?k^ELAS%<<KuY?teb%a_6=9I++fd1Uq%T57368*ucW3073PB-n(B=<-O=%+x$a*BpzddjYLsIV|)^iKhiR>o>&5GeZd80j|5@SeXr^eg3_BYAu*fB<!9l?-d2eI'
+                ')|Tm8#hhWpUvdXJCa^yX-zM?%t^PRl)J9sX_vunIJTle>_f;CUY3;hDr)sxD<&POx;ce(-4tIsteuwoKDVMd%ir#hqjl}{w7}=uWIHJpKS{p0=@5Uh4a9~!zF2w*BgM_Z|D;M}j;WaDss?X9$MNdg@>?QRH8UP~6tOKogTsFcgFrgBnG0Y=NOLfpl!xD;QzE^CmW=a%4'
+                'A>?$rk6BpUscQ?h-CIQPWso54e)uZD21?BL@wur37f_6jU>_+IZrL8I9ZRuAugA3S8opmWz6Ba4X8TOwQ^Ryk%=uD7c2HrM2m-RRpG0<P*of+#VKB*^m|Vi(Iym`dCBOvfcJC;F1P`zX(kH&WqSX@t;7l;$Q-|xUiR*kJ%8%d2M-A-_lj6y^?98{MR@y)lZs$ZTDRsgD'
+                'Kq*0D=G}1W=;b~LVd-nBx)h~96UgFZ;O_4$F5jN5Q*)=`I2%&6cH%T}?e>wK2dcYSYsOBj7>i_w+9Ny+k^OWw=etEqa7H9i3nyUP@;)5zrXM{xMp1+$Ngb6&Rm?G2oYD~m7&C9gH_&_f5=gO4VP{_3pKOZSyu_+%0nAW-DfxZ)Uwh>R+|$8Sd|dkQ(qkJc9h=48K!Xg-'
+                'Y!2|10r5%3kbsowJz?mpI_2Sr@>TyKYrHJg8G8)dX9udz)~E`w=qW##UckBLh0SR6U3@<7&g`sYmLzR|i_xVjZrhZfeNeq66+ZM-&(quL@!y>8D>wJ$^pcE@PS}{n+7mq-zuu|`Wwl8ZlK(+_+i~xR&79F}M!%dr2lw!C)3)lOm5^nE0PD|As$qiPqv-1}dKHgbN?-1*'
+                'S^7}MC^rF&t;p0*jn@<HPAp7;psy33jWB?1Af-p~bK-n`BU9R{nzD7egC9pYAA)yXFeV%0OOEuc^wc8=9dhued~Ib!!zY3iPuzZi&D|d88u1gXBPC=A(P}y|qI(9^oHxsw>!NJ<t))A0pWpU&m&~}~#o6C0>jq)4L2S`7fPX_GTxO2K8XX>w?-dKAFnA~kldLY09(7-2'
+                'QP`Y{xJ-zZ-W*9S|Ii8-aH`$K49+MM2D@liitBa>NPp(>5YE@R1bv$GR?drbt9pW#$@XZ}%c=J%;cGeeVV}fwKv+Ma^b<|w423Dcye116gs`@)^Jw-i)U3Z6`&BS!cG`4|FM~q#as4zg6YLH>3zoM9V+{;?tWJ=b?<%c41sii5Wok5lO*^6NS?i`MCw_EU##6@)bX@3Q'
+                'V>qL*1wh++!|@_0rM{zGQ7r(*D4E?4Ih5eZY`7Q{h!KHWPLpZJ;F}KYZsH~sj7+9W)p#i+qE;lY!uL5WX&+616tkN795OzxFM_GOe+XZSf?S@?zf0d2R%T$LvCgtYHtP`3?2mA6@T-^T^XsU6FRcpUK2(($I0lnina>MsmlLGa>2OHO=?i_4g}HtAe`iTE=VGnpmq~i8'
+                '0?jh}jC`<<hu}rTzU4l5k}lybX5Meu$ix<MsRvb5b(R&372Wdi-X8rmIP;`ug|Q{#9C)dJ4n~MCst}W+0=mfEht?KFXxe?1n7yi}DbkuB;#e+#zA=wbe9h{H{hW!biFvobXrKN(zo>w}Zj>)ufu`_zQ*x2|e%5T!wE4IVv)>zt&Q5*L?1)l7!CM>140`xQQuZVi`f~9?'
+                '-`ep&Yd|RZLtF^KQ+0=yRdzpTbKf^hNzkzwcm*htJ^5^zxO8SvS08}x1wU-qvW#2`!`y)fl{u6gfa%3$<JReU!GhDeg+}7Nf9qN401DQ(us6{Y73BbwD1G_C`ix$46g|%S7V%y`8mFG$9ODcHk%R%HPyL@`7+AA}78hGq7nt=${8xpxt*D>H1VKXtN7-w_Ni9KoEWor{'
+                '0?S>A9L;=Rhtx03!%jk;k~9&t4Y-;ne2-*oyVP644;H!L8{=Vnh|!X@N<5^^p<9AG#Jytd!}{ItZ$6`2F>SA;e$M1O4WrmM8gYIh3${;?C^{EZlD#+fw^9}+p(Yfw4ibj{)qpv=roiolJ3x>g2k*D7yg8z{IVUvsMv5mJs-R)aGw*!sPJRF2dzzzBulX!-rloxTLd&g$'
+                'ss{~-)J#6Q>~4}Z?Cz|*0qXv0IpEy_;zi`OQtj%_Zxw!<YKSV^An+T-)D)Wg#4~!2VB3`SfP@?=6@?!X8Fde}5xVCA9)CXZRIH+ledT$tuHio*IuP;1m?sCVgk=vJ%m<7VRLC<v5RoQ`2-LWKvd6bqisE}MiuT*C6@xTVo&(J+w(V@DgoOw-sH;N?7c`*Beo0qrI_4)F'
+                'Sn#Mmu|g#OO&Cd*HMbpHoI|E}c!ST>WVxQzlD@8%?fkBxD(4bWg}=szWq%t*jehvz!NEx|ZV^Ow_e<xcE6VZ#<p={44w~)dGV<b5thy0O9fz<+e#6ND<&1OD=H(xZwab1oRy3Mpsj$acdZPF?(sHKW@@QD|#q43M67DCNK=)o^eSFckke!#IU`%g(^*pz834qSQ!|L~I'
+                'l3q?P0KrP!MB3&@Ch<<XTbk5gwMmGVsAQr&+}!D+F7h(Vua|CPfkZv36AwwROp^xr6aZfw5Iqxa!g5*(Z+o807Zs<fui0y5zchE=mUY<M86|r8MGClXqgXov_vdRX0&+PSgw7+HWf@f>q9yNv-waxy+}4i%)+D;U#*jecKZaYSrVTO1s3%?#eX3Gws{nuVstH2(+1BuQ'
+                'RelyY0d0*`0p0_DCeTy&sRC=R;H+rP;aD}m)`hptbxe*yhYFo}R_YPRuUaTmt@moJrWP(n6r-M_Ok51e^D0B>Gmlrs6n46)Jz6gJ@noJR`0FKzN}|T;q@|s@Mxm1i?G5q}QJ|hut~q?%7DI*Ul1tdH6UR6ci_8P7A%yv`SfPi}0Mb3G+_XO?MH}1AmVw1AJyYt~Po={*'
+                'l3vKenigoQO(gF=ZV-NML<I_zhuW|cG-@(PU?!n(Ya%g$Z~{9>`<5k0ei#Py&9Jx}fDFdG#kIf_AH|jC5QX~O0|#H4Vt{x8$e8M>l|N0dcAT$#HXQ#cuuKR^z-V!GU&{C4jV-R1RqC!1$S@0ZLf?MeM;hq^T!t9!7qfW#$WiG5r0<7LNVLrRalB<atCdSY(x+<V&PLp4'
+                '%RN_Fp$8X4O?x3SDw*>ps6O#;<+B|Gl|+&1n^=@a?a6g@HP6}T9mRKXSB>kr4NyLtvc@3&t*NAm0E{UQct43E(v1R*J6aI6a(H%BtIp#64%9rtaJ<r*k=>u}XY*s_-Z*pG`7I8PXC2pf;^s)w#z{4-cAuvnu>%~{fX1Aw{O7jXO5zP>Ih*kOTn=t`pr1J08WpJ;?Upu+'
+                '-DoWOiMhMAI{tQ19KGHs>L-AM(F>m6QjZgJn%&A$O@N;L3+o@5xNtTEfVYp@nHveQlm#&{@FG<D)3GQU7xMj@1Hc0~@j*B>ZG43HCdG_EgZv90(n4P4qxWNW5{z^9J7L8f-hs~B?5;f1dE^}gmsn7!;mo%Q8<dK|Yi4%DcASY1mAZhyFIF|artyw}exP+BQrf#s_lrqZ'
+                '-swF7zE9?d^izt>5&2-d8D3U-RX)yd+qqi?%6C)Curo=pR_KbD+Z2H#@D`1L_U4uwJsC!F087XS0i1fb+p>KSQhGmk?59S;wRr<t@jiv2E_yQPO=n+h9gfZo&5mtaz6Wugr#E+?O2laV=$|BtgGinKz}`*T188x`_7g8uL<5z^u5g4?+~O+wng-)NCt+1b$r2<W#S%R`'
+                'e4)A0WO<}fXH>SKralz9b|n;K5oyV+vJS9`T99o*mSnZ~Q@=TSfRx%rM+~1?lg^S)D5Zlnu)WdKpChx><`uk!wvzjzP%FWDgDk5Ti|pj`V^>U;K^psY$6%~ig$mr!8qJPCfv}iDt*~md7vCQ2ER7^qM3g$RT_{Zk7(%@8r_ZffFwllsJC^wq5L!iOQBPjpB_F)VThD=$'
+                'i}k*c92}l^j=nT6d`d8Y#j~ab%j#ncYw2Eh-c^<ZHGAfZQf*Wnus6BK;GeCqbrGX8IKHei9rRzP9WM&7PkAD<Xv2i;XQ<ojb4j|Wt{FB*Cp^T$q+WXyP(~D}rC}LsU|wHWhVKS64}1)xW^whA`Dde4yG>?#Dj=$`|32nf)$;PZwGAj@RvXmyy$cQdttRuRZR=zObc<1i'
+                '?S~j?SP2+lnMkX4sAEcLcwVSTC8P1!#&{jBIS$2JgsN<EphLE!XtGv58W(sQOB2|?(i<N0#=*+8PPLY;E#{~&pj3y&+%9OXq_@ucz0rsJjnMNx)Cgmp>l2p(aT!_>TN>#vCiwRzZ}{O*t?;Ca(!!rc*qT`&L;oMDub<w)BGi_PnbRt~`02u17I$jt(v)hou(h}aZwnM6'
+                '=g3s9HAbbTk<e{W2UqOiHYeA6O`x~JdM7E*9ecOAoq`6*o7YkNcU3$(Ar;RW62YKxd+AP}eOD<ICJKY|Aq2jUBddLBx758pLv)HC0Guz6e;j^*N+QUX?JY!{FC@0wiU0k=ROh6GZQQIg@%UkP@RKGv<f&<ETl@Yo5e7?teULQP%Zf-*a^Ms{3~v5Tzp^>Z2MMbc8H6xO'
+                '9O&RfMQm6BMP)TKh8E)WlJF@=hh?Ja3+oJ1;FhuKYkf{s!2!^1I`&`J*|`Tlr2zalG3{fRK)xGAmazsY)L;L+mYB+|gULh~G~6FJ<`E3rV-(3|Z6%$GQda8FUQJ66W><=uZWb9MUkrwi!=b31DFva0pmd6yQjCxpGXUiJ&;qYEq{u_7<SvRF#P;%=u`qP)m47ofQ33`+'
+                '?D5Aj{#4U}QfZuBD1F1#F<UUCu*sI18zRK!zOJwZt4n+WFa*;*pnn?E_CYwa5oOYdPO^2wONO_@Nleca%kITDt3s<3IiyhlU4bDbA)EL2QwSzwVq5pR3XdLA7R*&bS4;Xi%RA&Ey1<6Ellz}x3X>^h31V~r_w`SSgfFYq4-vEU^!4c>DG|`bSaby+$nLOAgAJ1)=O-u0'
+                '8dPw#jCxn!>6fdbZI$}k-`Cm8?f4b9(0OR44@N6I7I8F&Ae{Vrrp%k$I9U$Bq=Mk&s^+Tl6A!G5y*etws2j#F-(4-7Mfo>x`h8UmaQ$L&YoH6$I;)5c?;X^xyEx39RMa%6T^3)aC_<EaCg#lev_5qp`BNSawdW5palmSyu++~bi4#i;3X?HTS#Iwwog!Vi|2LSNY*N6+'
+                'GTK&uonTq)(GrPjA$@RIEa%QUxr*Q2GdSg|G}uc0oy9Hxvxw5oMY}xm6`v_qeP!z{l^OL@c&CF#J*>-^hp^Im{$Hn+%62xHh2?=vz{S#+v1$oG&7$X7%*nEuegl11le-My6)oD{6cm6RPB$IV&w2z|^swQrR#p2i2wGwbI-9{cs5b@1?!G2Fqb>fPT>Lz}h*u?MbTuY$'
+                '0aCW?_KrjXO&-*JYM^<EwDf+?X3qCNaIIX99a<(6f`&fI>{7X&@;3Nq#j>tZZb^Q~H@s1)GP0?{G7H6<<i43F*F&Blz&}aqH|k3{ucvND*nmVD1RZ$pZA?eBou_D6ExzR*IE2K%;fAzrlN?ZhR|fOg7W3$(=uhdO%yu}gN@^r@U-q5uxluFkQgG%(uultZHTC^XYiub-'
+                'B@>Y`wHD4Wpq;9yze%Dqb`bp(fFFX#gg1I!!JGsm&_0!QfUCCS<AAb8Tfbgu+Us+H*J-{yT4xu&P8Pa@G!^{T3ZP^M{2lF<ga@Ofa>3cxFC=gO@@(b0B$p3_2{xh&<LV%p3o6WNySqf(!adl0LR-Y3zv{)JzO!h9y)Z$U4jP73$ef&6-;FRo!)8kpyI{f~I)T_8QTG^h'
+                'G=F-6`pD=Cgtdpmt~ob!HBrYoBFI4Ozfd!6xXOcb+j(%i_n_0v#%D|u-#T-#H7DaDo`oBpva&x53FcX<6!~FfciqtSqbqWK_QNpCyqtbX+){<h%Vut!=2xbg{bbh8b8*slNbB5dkDg${+A=yV#V>udHrZIi$a8tP&l>BP@!&L(=rmxU>g51lFn^p?*a36<v}o)#a3kQR'
+                '{G0Mq)~~)tHb*-aY;eq|{kX`W&vg}tMaA{F5BDTA#}|FmB*Ip&g@Jz5qz!*qK`xR=fD2sU0MY+4lIabm80iH(a8;4Jt<XMD8$d*{a6VK>9)eo`FO&cd&@epGTk_wi<b6~tj2KSWWR(-H8xZ?~x(K`()w?`Fi-fnIyAoaXx3^XG9kdS~zch3b_7nTj&yR4oZc>Ro6RDp#'
+                'SuJ{s)a?;=c%z=a>Rr~UG9L)eM$q!6zK$j-yy0cPiw69rLD%;5?9hvaZF7@faSX6q6F%B~pgC7*#;v&bZr2W~jlJX>gQk0*cU+fvL}VqU`&*JP>1CC#{2I^uwY}+XgZ`d;Ie=r0wIpcr1`u$w8twsanS<F8HUa9iSF<hl(2GiX`NVAAA~zKDu%+71M5|^!LbL3ebGpgy'
+                'E2|x>I`+4q(hIvguCO~~r!A8}!iA8t)NU=o+;c^AOm3Bi8!f}ONsP>bElGEkU>HVy5b{BK@||Qypkz9&-3|f=uyo|CS2!3^$yr{ID@XG87NGO@m$1lAt)ezU#jyPMs`qXQIoB}H;K7Z4Ns=UMBDF{Szy1W?`uV=f5Axh_kB%q%WVeX;c1{v4SrCz5j64feB=aMyi0krX'
+                'mPI;ewTBXERx5ApDh5u9SG4uZ7I>Y6CYAC)4gQh~c^g10Q+rLd*AP5Q9FbuM5Sw9K?%I=Qyl$_tP%Q2IuUK9oxf}}ogGLc3jOe8lxvVq|T)U+mD~AZA)EYVMb|L!RKWk{R)#{qj{`rw`N(D25F*$*YHOe!rvyt5Io#_5gF^?eSSHt?wHu9S=Htl}G+x-jMhFH5%dL)o-'
+                '0sreep6vm-HtXFArWdkNFE&ODrX$=Whcd^{GG~UfI_UTM+PrLaqs@dFmj!X$S1^GDZdSbgY%`Fx0-;UMjM`h$54B&Lv{F0mJI`~b-zoe4#i1oR!ZyOBqzJlQ-!NN-i*&IUi^|b$#Jk=*^ktL*a|Ck*$XXLg81bbJd;Gqc_MtxTl>%3CVyROQxC`tA3UH<*!p#;8dTSL<'
+                'Cm;$d_wtbG2rpxv#;@GOoC;zGOg?1>pffLJeD&0+UbPUc{9Cj_TEvI8Wl>A`hWW*SqtXr2DUy}8HxM6zJo==tTvIF1QF!G(W@TSOfr`m%_Pl46EUi2QJoYEm3HhJ~BLA~tM^$7k`4{8HZWEzEzcRO)P|Ta1e-=0@^)gO8PBT~c0%I*FSI-$S$6AN5@Ya*hsH3AnbRsE!'
+                'nCK!?gLrnTg_25n#26pgR)tfC{4ew)igMGmSvy10{jyJM>wP95H_9?|;g;uMi{cnQS{{`2Ij&JE!(@CAJ5Z`>r!Z9C(}8W)-uoN#{5^%hZDgeA|7sj&!x__xQpHOFOihR($|t0vP2WwXN8TFF>m@g8!20x1+|RN_<sSnhhB7@H@z@L-Us-q|wJc1~o<K3dR?^wL@iBPA'
+                '`<n{jWqs4s-=R}xHQM?Aa3O0#H;z;gbx7c|5=BfUMKXU<QmU<4stIIHSBCv<bd!=loE*n|JP+l$Xde4B8=i+LG3>2CwBIzvrvXBKEz@B&Lo4Y?Hy$nKfSGqS!l4?!&XiqTI07<IGj`YBAh=Y4Lm(lE&{Ig3eNeX#vDpD;C$&POTviQF4lCo(yd?hXLwT5)mN4TeVH2#q'
+                'km7J6nCFNuSd>)zgt<OEHaMoO9S~%Hd3Qe9VSs-o<Gkv!R8-Bg6u1Un6OyO#^G`;kMj=ZgUOif4>{$5ZFNKeRa-j=;$gUVf^Oi85u+SHXO=bk$*WeR8&u|{L)PMTWvnlA3zDvQs;!yX(a3Vg;B@3Bz&tZ5)`3ts9D)}uoNDhvyw5}q1UPKzkDG(A@R;z|;f3p7?q$z)@'
+                '%mSTz5;D`-`**CC<}b1QDXk>8lmgxY%MuEF7@k!9+31~3-H(Sra<G!N2{ShkX54b=XQ@}CgwboACK25Oo_JRMl@;owwA|9|yK(Mr(eoWhebjmN1ssO1!MG({Kl|D8NT_m}K~S*LGg&b~8ZFt(wPXW_Cpu!U@+!u%L-r4K%tw-K6&2XmaPNL)+zlj<|2)AXb7egj7)e-}'
+                'p~7*sx8oVlFQNHP@$J~2Gt1I|p$ydb@NN8FxX_Y>t~Svs56~{ifXg_A4dI*)f0nj{=4&SF%)ZdV*7z{Wl~w$66?ZWNe876MMv0^q@_GJNR8<j8Nny2=b(fSVxC6VGDZkC_fhSZn7Yf6Fg4o~^YE{U@@~^4%csR9tcY)<}st#0fKhjZp%-sdwdg_{EaC~%BJmH@o{5XC_'
+                '^!wy%$S|h5jH*k5WAJ5k14)TZY7=B{2!7hB+Xy?otma0Zy|l*I8^IBB#4vNfH$2kXAV1Dn9sF8=TI^&$#`*?$$wuLm`&)YZ%76m?e3NY47GXu}5qu3aW;@#Q#TY%2(zM|XQSD%m{}`h}k?U%rnaaw7O;zXVxN@y}?hXlTZH!01_;QM=T2M}au_Ba=dNntYIp4fR)l7Ob'
+                '_yfP0mbx{bWi1*vM^t04TQ1A(Xkm+!+bs^sx6crdY$e(h{5hqA0^LC{7xpp;$u9vy-hh$c_>#8w=~b4W2n%nLaWo8^0>7fI^&-MI0|E}8OKh<{{2V|HZC$8>YrmtnvQAP<P(H2=6@y}ku?3AIe6(uzhi4?{-?N?3Y#jI-M@bmTG>W_yHs+tZBlrGF;}`kU*O_uKyD;?K'
+                '5Ek%<cjhpssK*PG8_ZN8Ig5pC5cyHIs8WW4lztaPyE2wN$&dQ@=XjeAl)(??sii}>K=!!dJ%lc43>)X&XY=%_rQ&&l+*%vPaCF%}t#31Q(F$>?3Msi)Oo|PI<vg6Uh#CPsLZaR;kg0uV&IJe~JA%S^hf|kPHoWhO_!nGP2p)EPuVJT67kM-XlA$h1zTo)ALGl0<Ae|9@'
+                'UgEok82dxhQ)45LdNnA3G!HJUrGpaG13veNBGB{O<QB5CLN^hs{OODj#eYb^M`XXFtecH7_Q^W%227-JrU=yHXcqHs)?n;w26pH<X^8FDWXLPhh<Dl3K59}^I|UG)kBA)1yc3%%rB4#c{9}+9M<dQ;vlMwSTGm=Y-2$4<K9@N(g*a^yEhOzA2tAtICysu+9`U4-mf}c8'
+                'qS}C?i@8EJbX2HdcU0c6ZAb__Z}7C0(^vLzQeZSpr_>*x)hi+<M+NmKPWOy&_;w*lM-{15S)eI0+nWA7C!C&DYxn`v3F;3AkD0?Ueb52x1sGu!#!_R#B51R78cKOKdxZMcM5jdWm2!Awa;M<_#VYPuH;C%$J|p&5>k=8<Ip=y|7fCAT%UNNlP%e@*$`?wLUVOoQzbOLM'
+                'n_~fm3#&Wg4&(V*v2`o)Fup55#XWZGw(h>>RJ1H1No$Jk=*V~UHT$*Rdb1F<oF*h%)A?EjhTX<me<QXKobp6JM+Tt!{FVGYEt)<!WYzT@nkquo`Ms-C3h>tkf#_+glS9`|u8D{vQ@}TH>ih^JC%DGX!g&tq&P0)!o#;kH+2=*Da@Gboe<XM)R@yz6xn<UH>rQw2s7je5'
+                'iYdfB-`|=;V|Jl;fKfERAT1AdaMCO75sOA<bC34#+fl_GJk(NVJzII=O3}hA{n70uG3t{~7eQv1K3+5`2L(1|l!5~LBT+5ki2u8obo?#;Zt7ft)1K-4=DYU&D>GXQV%l8v1=zvz4n6PNVj8ND5p+3a4~<j~n<oG~W9G$8GZdNDYBgs6z1U(Cqr!?P<g46w?ayXbWikdC'
+                'W-Ugi1cBM|-@H1{Htqcb{;n(Qus?)~X!ooTODCasV_LdZxL1tdkq|bWd)ag7W-(*-3!q>Wm7<F$pt9=g|5@E&#J9d=UETSY34K3)w-03srpCeZQpVUjMjbvBDQ7v*UqMs)Hh?ACwhW$U$E7V3U!^RT00?xhO2R;mHH{UQaf%K<WLT$NzO;O`in7~S98bY&nOIvmQ|zJ?'
+                '>&5_FG{h0{nJDNcF<a|fmr|HJcXyOfkxP1(Ut+2@m^*7MObPQgYL&qtEUaBAWr%<f@@?d<ZS;YvdHhcVej!BNE)!523}5M#o{))aGJpN$Gv^&qZVTlnN*;t*L1yN+8drZ<XBZ<fV%?DY0t%j&)_3JMZ>fJDO;rwSbsBK4$A37`#C{Iii`o6mw`CZKl^_C`*8t%sg)T;q'
+                'OxGOGJfk=v(YWirh<Tm=0L26QPX&BqZOiOHUEvD2G<*RXHU~?GprK)XH3;(&*cs*&W_yuFI4+dg-yLtW{L8;2%i=vIh?EG}yMDAZr<RNPb|T&zKP9oUP{F6`pS8j!`=7f}P@2@C)D`txdp&j#jAEsZ)6*W#CQrzyP0o*7w6o!YJ66zh!6(JphF?SVJNI*+Eq}CdBG@_l'
+                'v3!#VnZBEg&lnV5)c9C0hkm=7l?I^S_vh7KCGv(12t0u}vekF+opA?+*`PMS`KfuD3l6V|2?<liCG+nP+2}=4UoZ_M$ycQxIIWxT2pp*!3ZS+=^^E4tG@XIkbwr~cLL!L_d|6ZhVVcRvSPb_NCYPi0icqnmnr*j&k}?NI|8*-M({ukh@nT`2s=|fL(;G~Ebfs%z-iCjb'
+                '*@!?Kk_qeev5dkAR_y7mE03vK)W6Gtwx#{p%lS|D=XO)T7UrIgIv)2V<oScLrrtr&;vJ(EBX*!2T>Byg(uKufDI)#E+{<|Z@a@E=yx$Ce5g(~h7i>5EpJ7hLtdpzB(6jOtqenI*wrdS*ZTAS`w-#A{<@ZN82^qJ2yp?<g3Me@z1cpBcmP)x<Rm`04mt1ZTSaOPc;;U#$'
+                'n1b{ZQqQFC;zyrJ%qxC~s^xINgh%lh)@@fn1neCi*0GGZsi-;*gB(k~v~>F%olo=g7226#gRt7g=Mq5N<B?V|COZ7f5%9-m3y56BXY(Jowjx!{7@s-(=T>_(j(=RFeFQ}t_XHJZR;3qAaq3Gw%yKv_yQ-EjulRd=QM}m*TnO|fY%Ade=RA)^6A@Ge^^w+?*7pXl&PUtD'
+                'jO-IX0v9oli!$%eJ9k-paIXI~hMk3wM$#kje?RQozl(AubdY1CrP1o&TJbgePPzGrjX6yU!dr>6o<|PklOMW*G%qODZ;X(pN#`;Al##S*K<E|o0Axa49-4dzcnS3^r`%I}aee$RjO7b=0aPWL)Xg~Qc-;de6r`8%O9818NIL|~*SILU8ob%j$!vE8m4GZWqh<bRVw}O%'
+                '*lBj)b`Z(-eJeurFpY1svQi){rYARc#iD?;+x;1QRXjDkv|OJ>DB=cqW=2B3^c_q4k4B?cYUz=8(`sF{i5zqspDws3F;O!dXm672+V<PoAAmsfQOjOUPwBZ9=V3Uy>qk<qId7Sh(lW>tHw)?0@gALg`oRdvr=ln(VH0{iH#@6$K=KH#T>KMy>vE7_ZVzxMoDTd)S$pv$'
+                '=}8}XIC-2NV4fUD{O$g*A>I#~Zxc{*0mf7@&8p<WeF2;Op)a`Q-}Y@5o55?oS|(#~Rj@r_6vzZAE--k?RS`V_S*WqC_Pvqv!v1dEB%E;%j3Cp%0m|Uw8p1VCw`c!9L^Mcqf!dPy*OML`EAn|aC~B76m-TOd%ek2iXapf*4{Y6y-y#0txO3J70z_^ptS*h5(u8QAnI%!N'
+                '2z+&fS4wUR;i~~!vtj@;vBwaM3RfqYZ<lutATJw)#{<%k=&%p`JP~prB?dDwC!e$;B#B&VTUVg5u}(uNY?XF6CfGy_=$<P1<e`R7wtJtMh;GT123286@FA!X&mIw&N64xkaHlDkrK?bb!}n*GPC~;i1&$|GCp~BNl`qKscr!mrUV^b-i5X7*AO=_1PS8_lh_M)lA_JPz'
+                'Ov9k^+?~LWpDIyb%p%uA1g6vGwEm%#D!ddly?@8VFSaKSeVxh66kr}+3?9j6D4>JnD?ifndo=s$N}jqY8lxH;&<ZqoI-rHJr!zMD9y{{H5X9{oL>bwWm=O9V(>VJ)b151g1{B!e-nz+{8lXXf_HRQNtn}%hIP-gT8(cr&!u+Ks7W(y0*tY0gj)t}S0Y^TM9#}FvG>J&?'
+                'Fk0?^syaMGZ5{v=xkp^@dR`<8&{ygo4vR8V17!CDwJ<%C`jbVj{Q5B|q07qU(ywJSDdRyeinTxP<{G&97#J=G?4%fnJ?$YtSsVe5CTu8(#7zAMTg22aq9mLS|7~sE{O00b)mvKRTUof{4F%8RGFHbrm}l?C_|r{8eph1RhG<b4uwXXSRqc0*%MCOw(IZ^fNslie_<!7P'
+                'X_atAT6}Q*Y2BXvKBPPw$}{0Syg3z=)}$|Dq<B}3jYvIrNgp|m-*_G^?&ox@eOg^>wOFWONBY|=Z>SO%E5%e1!mAzOYs*E+*O3<Lj&t7{`wt4Fz7iizGRrfl7{n?1z%ITc_Q#_2U~e1Aw)h9>oO@GK3&ZkCbKvEPmQv4@ErC1<r1TA)g0LSS(D_adEe!vRd<vb$hwO<$'
+                'wC^*@<rY^QhAf^%V@uCac$<XTGRf{ld%|XpqI2OAm%co+Fzl!G;&Q;<$WBfX<I=XZayFIs){dKKp@lY}_}7^#tx4uO?TmCxdMr!>F7|j@<6S>NPAA*g<tB#sL-O@ESZ0u$?fI<mn(H+hHq{I-snTJ6_k`%T38-g*mOADNA>4g$<4~OmePT_LUu)MG$02PY4Zt%2-1Wc7'
+                'm&ZBj2|piCnc%rPY;caij)EI078A|hEX&uZxn6K%p)J|j;q6sH)mOng(h{N<_<jsb)qUta3_}>nPwZ<?lK$bCr$ri|fFW|OvuNezS4oMr0Q7|X9n<ysteMEjK2yXaQK>Z%jv2{zoH5ft=9S%oC*j5?<LAMg*9e)I>$yT-ri`r*n1ijgkryE4PHgO?+-)<m*#LEOx+dgR'
+                'H$5>Y;|*f)62)Lrn7w8Ruq_ak^@gMIU1nRjE&p|`RkDb;-$TUE)P<15tHcPJvf^bm<F-tpe3f-(YM;rw(qw}!#+C5}_mXBrxpo(N-VN{pDl8GqIz&$2G41vKFmKz1>=DP9z*g5bqA?4~Wq^qHz@IkFaK@9hw)c%`@`w^+YJ<?C3(Qr=omzlgKJt49BHE?xGlwrZg`L`w'
+                '<neTmY%OS|z3ep4mVGyq-h;<l=TYfBv}(9Mupu+F75QqTS-%UHjS-vICO#<1&S~51VdFyO|M`-ghK96f&e=u9RLt-oy(u|1xuS7N*&~1}{~=asn-o|ir+zz{EGLL*HPgp9JfJ6St4GkYkp@UHp5U6TRQ*@-NOd^0uCyGzjNuj$5w)iXPn6^vG@Goh1x;Dxih8z+EYmxg'
+                'J2twDJKf*IwZLxwuhE0abW2a1C$&y5B$*iUC?AgFr;^*<E4as-n_^7#c2@GAzQ(R$g5my*R*((j2wCN{rp(~xuTnz1R9%ydg1D6H(JV8qKfA}qW7zl#hjIpviX)BUYo$-!{qk~EvAw}*u0z^&!p)WvKEjyv;Ao>vm=S!fWqexlHyB;JfRIWcl3{>&Xt9))xh{S%lek<|'
+                'M9Y2hR8om4-9&;!BV@$)M0LXLKv>8DX#`LiweU>$l9~!#{ncJDm$^!~U;Gu8o2UVbPPLzDmeYBBLPcYj0LPPVp0kRyo_77nwKYi1{lwgc2BB0|U~85I@lk<3yJR~~EY2&OYv=nS4S(Lg<4Q*a60gSi8xubu=#x#tqS-zkf<23=_8wgD6A-b%pLEAoY4B}q2R5d+D7vi='
+                'K}<I!M@~>C^Hs25UjWhdCS}dg$!X%gVwFFtom^@3RcM5v<y^5yFZK_&BOtR*x^3WQniHYYo>Xm|V&=O*Sc#yO*BOQ93n$@%H74A3b2Sx}dcrF@H}zg!zUp#Zw)pox04mf$QrlkO6-FDmW<TSxxTj9%xy|^@#bSx60Nd423JxdnF>Gl+`uVnTEv)2z23Tpr*Z|&6_>|Qs'
+                '<S8z4T2H5KG=ta$l6=S~hnsW8B(O3O2G!v!0wN|EUpLX0)JsuM9=zhscdUh?O)+djntG&R>{otZ0-}qJGbJi=+sOEs*s*&vuvUUfZz;WhbE29;c9mS^XXmZYblhfGV2G`Hf=X3%E+x9_?`2DW2UV|0cYP+<IT%9;fNgici3~lgQMTqV15CzoJF<|qJj+TWsq*%=w05S_'
+                'D?i|ve1N|B^_lkM^kpNTpPebotj-58P#KqzL~T<7u+pzi8yH*a>AL=wQKVI}7Hs>4nQ=X)s`fR7YN}J{OMv2{ZFkk`V<ScVAvsvf{VWW(%t(NgQvM9<*;5%g1&5=};qQ0E(8pV1Tq#Lb4;+o%$KM=xBWl(#F-Pfl$bK@9Qe*(RS@6K^*KrVxk+U`)_{w-QshmeJ*d?J~'
+                '@^otv_i%B7n77$zi5wB9A6^KqXgmG-3W56&A6;BscfGTO8V7;?Bd-$7!tl?Q?yR07YuvsIZxH2(<JQ4YL_-VFR}7or+02HE@feRVkOZ>wK0SC$7Wd|;fv}wB2ygZ+DhzZjOf<nD|3yZO&}Kv^@0(9NxptrL<b-2Ko(7xexGM}3vQod3ny~<-PqUC$-=jO7U(;r$m6SC;'
+                'XkPOH2LSr;OZ*!Q7e>mTV8@>AcGoZjZ@t}g?&Em5Ro6IOUi*PmgsIiZ2)bnc9=qURjJ*WeoRTarUnxfz{!-r0G;D|fZSgFR(l!{h(EB5lYM!x)Mrd~xyenxBAJ0Ft-|ZU7tpCcA&bA@-SVk_cQqJ-O)oa9HN)RJ=#6kV<%eyRNa3<^C)Z|Y}1wkao_}rP;JG46G5&Vx*'
+                'Sx_j!7~{X+Xg9K_V^)Sm$iw(TW0ppqnq?lhX4>}ZuKuYu>9*W2i--!Kj0XsgaMpyGp`H{?ca|uoJX7=`4P~09euV6GgJ^x-xH-E(qsO$7EL5@<$lZ6ujvaATt!LY=vl=yv*QK0=e7&}HQisz+%j6Ah>GNZY<0NOT1j>Gvi&)c$Sy%}PW;6F_31@tC=O`(4;cTeJD$*f3'
+                '&~87)d*CP15;YoqzVOd6N?^~^uX!Q~C5Vj;tbu|4F@2NSnA$26h5~r>Eae4GRQ04?U3g7*H@Ila5UkJ^K3EtUl(<AJ$6&h2%ut$Ymg_CiDxetzFy_upQo>%$s^`Gq^^VNoV959dThs2%;joio`yf~ldWVfPR!n`E1MLe`Y66*1&bIVXKz}}I*`1lTyOj&0?u7tw#UAF='
+                'i8sd$Lq!?>1tdaMZIcjMpgmm~JcokzQI)V8;EBa5efUA?x)3XWRFpd@9;#ed>jqL0X-PxOqjVo=-Zj4jy(4l6F=Fd2%xrPy0pPkm)V`4;Dq4(~{UMOb%8$t@g<~-2AhrJytUXRXTwNr+%!srJcAZ7sEDaLK-0iGIBlD`@j!-|t+EuTc$Ngn^ojzoKi4X~P+-1173ej(J'
+                '&KD$rK^wV`mS{Mylpg{V?2j)^3E6#ggbViDZnonzw?W8at*(CkQK0mnIP+$)g%K)__EFHyi&P{)+!v`qyrU7FcdOKpj5$VMfPh=l{@mTRjH;Z=pn>&=!--f=(CQc-|KDUIuWCop9IVN;kU<dRRxPm#BR5na$7V>xf<l<Etbbk?FiJ1o&_qFsfYloVD&v)#gB|+Wa@6T^'
+                'LK_CV%%zx0BS1F44eXqwt?RsiS7U=`@fH@qMf{$^C~8Vb)o@Ml5i4;S&VRC@=WiVT{#5F|HG%7in@Dn^KgFZuKWFmQwL`IZBm<NIN{S49cMPo<W+~}C2DkiuYTI!7_QR1P;odfeEBE+)MYM>K%@PRg##>$p;tcq6f**HD1fjUQ|9MBX6+!JEGc>qwe64?bzPeaw(oz=b'
+                '`+F4~72n*R9~{p?=W|&`=}GCy?~6Tui(KIS##t!YKJ|Biy+n1dBYthyQ>)mZ@&`-Vu_n^I@C4#~9x`AGIi8}|`ktkK4u@Cy7WIGLMRmV=ecBKXjr-e%>Tl_{J)Y^^gKbE#X#D!;N<&*I#eBl0Imc0vfIUVksAtL-e?wevI3<p^oc&A`fN!BCe*>x#mzuBRlM0(%!WWbk'
+                '6Y_6(;gZA3uu<9HPzU<>VTXul4>YJCP{y4f8aVg7oP|=7*aaaT3duwu1!$ov*hW`#Z+J<xA5u5p3Lwdcr3r>;0_rc7PhZMmAr58Xh!O@D1|t$Smkh~97&|4zw6XqrXKnKG-xR_eAI%In08~yYci}!)`$Y@Cllxt;KQ4p-)l=@m;ef=Wc$>bV|0dY4@D!*;CTnuWtV!JZ'
+                'Ax(@Dso?fAZ2I!hZR9_icoi6pfci?tzud&5QERJY8q1+`YYl@0+VpGLe!!+G&LU-YS5@;zw&UG|!+eh!9kjY2+}*O4eGP=~;0htT!g``E12b&AcjrqP;!Jf8;JYxyMRUAC!CKZ{_*&l~k1Ab^7Bj3%#RNRPSyz)dNG~`S`3yL(#X2u7Jo}EINBRRaKxwf>%`AHVjwe~U'
+                '$vg)sK3zy^KiGCgHs7Fg%{Y*zYYOw?M0YS(pEl;73K3C4b670VIZ6diFjzam7|$HKg~59R-8XJq`97yQXrcYWh_Y9*)^Rs+;1CQoFe$L4?tmcnoK={cM5TOGJsm+4IoTzkB7f&_)PhpbmoK7|m#gC#G^F}}Hm^D3SqqPZz#p)zIZ+U8%<v~}kH`c8`YntfyLqb0l6U?1'
+                '%7u=an;Q&_l6CK_;cApO?=Kf~Ker~WmtFQ5JB_!(m8M5gpsP0FsB2U-Dm|N}2(ek-{!jdIT7VE0DR;zzN)&V<kUUkdP!4D(qyw`7o7A$7un3o~h*?lo-NsPE|69>Rsu2>poJmr>VbdT%$`Ku4!|&7~Wx}f0_kozL1hN>wobb<<_S03xB($V&!<Cy-vJ-`q4-1T1Ep1-?'
+                'trjIUIjDYC#);%f#+2r>WBlg;iVGH#!0aTI7%Vkpc{14lSm634Jp{hLlAGCG@*P9sepFMeDV8@TS124FzQ&_S>Vrjnn}Mcbtg4#M4hm`&84R-<He9ADT<tge%8hw{+xF43mS|sX0{RE9;6|JWzbPbkucGf%6a_frQo<0bFv2uz*wSM+dsZkt5rC1qdBlp&Psp|=bQ8_A'
+                'vJnQFIM{n%_RLl{Ui7>#8GbAT0*cDZLf#-_3!1$YJZ>;hWY*aC|3f&uP!()st>x_OSc45x1zbOs@0TeBuH%%=$8Nkonyx19@>D5Wf#GUwNR3l6OKt_KSE?9|iN5ap6kt07)29M|#{yJJDePt^oA~#=asdjm9^3`J|G5CXH;DlYxU+6Lu}lL!4EMwG!^<q9JDo{A5Ae|C'
+                '{^jT8J<_vqrb+;teQxpMe!BLNvR@__&h~7F$;Ahb(y9zYSsnP^tg|Y)W^?eo$IV;GPk;yObclh-lC!UySz!_7RFGyTievyhm-VaLLHNTnf^4>sTn38p*R%eU4lHegJ>*eRsc>h?$HsZs;vN)DMaR2?v7{;hKlWf`9h)OwwH}C8Wp6-9Eq?jWP*+W(P-8u&c*yv>K#zc^'
+                'p(=fKC7C;tk?4Y+-S~6I8&U>S|HGn1a<M*bLD~P1c?)ft0y60Jq4M_|XFk<xEBaW*9a?1An=3j%P=&-Y;vT^rIQxekX9)ywD9zCpzdDPLnrYTWXCF~buIgS_0o7CB4Nq&H+;V0(L6s6oOlxS(z{->~ouOIz6=<rx-lif7eD~*D7Si%S{U2QBnKe~FzYiMh<4`e&e`+Cj'
+                'Xx%b&-OX|K64DD59w`uKqo*xkbqoeuRNJm*m6d6@=g7+YW>HU96F)Bcf_1#KoLYO$BLo{oJcW-?CCN`TB~py}%ltO%5ZOCD4uKJFaw>QmHB%XcoOWeJMnuyqA4&@^bMI8JMo0Dt#){f^2V`9u;^(`UpwFq=|5jkY%M=xk?6ssW{E_*95M6zwS~mraUl#_<Z&cWrsJ+NH'
+                '27mf4Bdy)QV7EiOz2|xZ_Vt3BJ+sSFTa}ePkDSuEI${%<sByy<iqzYiVb;~14c)B_n7}gqEY9L2E>i9f>TE)@Ptd&vzc^{6o2z_$(6&bkH}@Wt9u9cFZKv5mXlY&MQ{^+1t)YR>H{iBIhY%r2wJn^koB*W>$C~0pOH#0v;l>B#s57Hgo1*fNqDjX@Ivn*srCL8$EVJno'
+                '973_I--iwn%g-@-_C98|dh0tW`bAUHN+QNFBY2ni9+Z~Eh!OW8Ru>vf+{q(UyY(5(lIWy>lUzxRiD)AIsV=ufy83b45^1#lA-dPlA%{0H35je1%4VgLJXNcq0nwVFAKuT43b+g}88XyXFelPs&;!}UO*wX@>qHfQ`5Q2><)uP#puk3Q7vfcP8H+v%d)3D6o%vYWw3Iio'
+                'G<(U%;;hk-Z9`JK71Nb-;IZRnnO}&QHO2{OaJDZBUuuA;*Rgz>%h-t*HW=;X=JEA^b~kWJBLIgtg8__5#)HI%Hc}-zj}NLwXN%UbU7WD93U(?%El4AMR=E8_9olT{1XWMeNt+vf8L{dc8wye*M@~kRBJYZGDY`xhEpFFUFT!Wa#oM;p-q0o6p@Y^rOMLU{3%%wST9KP_'
+                'pUyAG+l>(Y1@)2*PLrIHh&Xs|$LH0$1{X@F%OQ+|XFyY1P$CZwL^=iPZLn)b*GZ2g3$|#jhrV5fgOmi+UMsZvOgB~NdzM4|Rz&u~FQ}9`$|;8Mee0p(g#(z35RfTn*V%w*hJRp-FTlzKhX7B7d==3ft=92j5SxyP2DB1VFV1cnd@pC&nn`?-4s~u%<iNDKK3T@OOm}m-'
+                'DfiL0-FUB!kTy9g;ddrSHsXmy;CiP?bGp=hu+s~0Z<{_0;JDpURS(-BiS+CI{qZ}ssMNc5#&&a&weDIck=ANst+goAw&$ay!&gF(HghFFY2sDyZ}nm#X+4Lb1Nv40r2>99=a(tL{P2iKUQdm0AVp<()p*h?KLhcw4xvdtNi3UKpRj`5Aod(h$iH0nsb=H<pqcoF-Uf2?'
+                '-jzd1Nz`(J#ZWS1V(TiGsGP{x?sgT@?w(`_K+^>Z&NzV_hJlM7|FgHcV;Ypd_(fnQTlYCXMN)Lz60Cy2MomSaab$(vKZerccpbD@B=@nHoBFvjb>&~)lpG^YO4$7fEwk#7Nyn=UQalNPX;>dw6UA+>zp)*^D_n;;=!+O@M~fb>dsl22vV%74B2E>OMQnuEIr#Hu2w`Q8'
+                'B4PYYJ53ah2Mn3(7VJoP9S>DS_Bt=a4BU$WL?HJ7t14a0j4YLaM(x_w_c!<L{m&B+x4!rnpr(7WwnzJY>$M>(QCQIXa)->tS>)6EBuFoGqVItweVfNz<x)+QXp%ARm^w+@dq0cORDE~c#`zECgi)N5bmWs<KEb}p5Jf$LFOp<GX>IQdtqQ;|qF5%#ny$|w$8l24tO;f_'
+                '|DXdrci&46Ca!g_<Lp}+SS`=%l`j-DxYc*<29SWAY0j!1JO*Wwcn)F%z)N^ScqFJ=PA~BU%S-Id3>&!+%ib?29K&jFA{l9bwYI(cEhTzcL5r!g5-|}}6k(2Rmju=F*<IdC-s;RJ59`0@h&eyjQ`xH)kfnWJO!f9*D60b782YXlNmQ}+t+$_7`NrLe#_EDtkO3g8LX)q7'
+                '`M#o2N?fx(%)>->Es-O5!kSBbq%zlsP*b-5_xqR#uxv;lHcS&rWKGn;G*klimpHpQY4UX6>+p|aJJM)asKXA}g3N_<tHg!bQS3Eow|_BQhl}XmXjD+Kh|WVu$S#6ZJVbchi2ueUatjkUzs;(jKsz^^I~<#GEnm)M2KAI)4H*pdA0J@d6H_jM$X>B_0FrYebQjHnBR3?F'
+                'Nu;=`!MHVk7~n<;-Lb&zw<@pF0$%+g=hwC<2zh{guT`t<+x~T^4^VYK<;s|8{aG@(G31S`NC0VQ8z;YXWE0_A{Hpee(Oz-UpH^3}CBUr%Jar~#wtLOeyBBXF@zDpQGT?(f$VuQ_7&YhAb21{xN~M8b8x8_yN%31}uj){5;WU2sN|hM%2sf!tk=9T&%fvzzdy^-q_lc^@'
+                '&o~FMfqytH6j(lTi6Nu-b4BkLAXTy054JV(+yk?R17(n=B88<`4oo$1aeR49T>bxUKb4}RxPd?g$-J;=f4k4nZ69^NgAoVrcr96WRexT4;Le!&hdhAT;QvQF(jeE&TBj6fT11Zk^(*KPZtaLZ*UKOpW~1dCVqeVy3S;F1?LgJ|bQn2%2PgXo-ay8fRzV<&(f5gW#8Z8>'
+                '8Xoso(ST)d>{X|^Fdf<EQ^#$%$O9iv(+_9Oy@IpimIx>{R@<_W27T?BV-s(Fp~3=Ko0Vmdbzg4hovWg&ZJ>@7(IC%|)py2vi3SvSf=<H(h<Z|+wf2%9ppoNT!RC#fxM{j{E}sK-VM7Eam1%>2AV=9<eBze~MKQgREN9FP?^00QR<y*v@RUSZLZq54tN<;NDT=UkFW0&j'
+                '`Wy3odb(pl_C|s^%kW}7w>+%mrn=o}1fB@%jF>9I;Vfb;TpuL45y<WmnUaDwW|V&u%`^8+-wxHB@P6o(E<!ep5lOb>n>Ox2Y0wLvinsc=&v@{I;;J}rdMzelW^ZkEMs%#FZ2a>iGf(>km#vP5pP)F60t;LTt`d1PS2WvxF;a8jwV6yc+*UTI;iLlTw70#m3pdHyuxvPk'
+                'k1VP?uIbX?CA7-$<6tn3z7jdt%6uOjuJ*HCWWFnI!Lw7G{sjjz%h|E^#A_87^ERy~`<h8ZxE~7~Vl5`F#e+6fn2Js|$J>HLH~9JHZNf-ACx>=-ux(&=l(`9o5v{u92n~YR=Gr$Cs^<nKvzD~juPd(4<6m;>DN9tYiyedZqHR`PZc-z^5&&mXATd1A)#@PvQ<_|%iAU#O'
+                'H?s0-E_KYT?|qykk3hd>X7wX!jvmnh`>xOqcq~0(gZ;j7ImQ}ECL8_Cb?Ptw;6UCphkbH6=uQb=-yAUps!S^>gT*Wds^4wpqG{SX|6Y4Pcn04*dzjBwaYlhXV_=0mo&a&z$(VOf+jcUFX7z{%#_OuqxVw%fZcq9ITy}?dV^Sz=TE(3WQavl)Xtc_6aP*yRp4c07V&o$~'
+                'b~1@M-kG2`H#%D-D=Ie{Erjt8Iq5G7#9T#&xa>i!aC#p~-*nT?jj)4C$qY-KLV@~hBIDl@Zd9nj(1458+?VYdWR;mk&IA|xY{zx9UxXHrKai+D+&&CCb!emnECIG*nHXfl#J?UjjR`%0RIKVL8V-mIq;QFC1YR204Y{f@+D9v**)^-b*Hxo3SwP-a4W!?CQuGV@v`n`-'
+                'J^glniSqcF5IoVB4tq0hIx~{l#g>vZamb11eh-u7YNcY{P~3+nT!rqGZ;UfFn?88oxszhKm*ZCB0<HebGfMu&t?fKzVKJ54yFkm8<vDF5tMXAlOn6(d_NfHngcB=HbJnW5MBDGUY_uBQe)IZZzuC|LHg@-DYW)nida?fU2W)b{!L!M;bO0UE_rgk2Lta#an;?tM4k!Q?'
+                'U?CyZFaDCkWdv`+#S~f&qr(Uz!t%GF`HKrSya4_%s0q6!gU0QvdVX|2YT$@~bL2AHvCGP-jL$uDZhob=#m<T$+KiRB?S0@~SjM(XtlYD)3CH)AuE`(3$$;16WKeP9)m#Q#Xx622mu--Gr=@FSKL&kE;*p=6{(<FbTgo^i;u%62#M@0&An#sfEjtTaN1K6)l*^9)gtiUs'
+                '-qZ4zfmdG#yvz0i=>IgX*DR%s^B~9+JSb|kyzk`4gL46m5JW|*q&ZWSAaP5_X;)TG;86v`$avU6Y%*)a#Ny<DZy9jInx{YEUDB2}Lqe4X+i<V|ZiNss_|)+Xj*~SWciwzsFxgr@ifCDQQ8-qYNTlE&A24P3(3ptV;a`Tvy(N7|nPPe}CMil0e}_E9djWoL_F$ch&dJ5R'
+                '{jH<ktgz&{e!2BvRo-{>9}U&gLkJD3^dg8vKByZ2!+7UV7BlhuAcNy7AMM;V0JqES=6~mIn$@n{+~zK*25Oi$v`U&U-lbZZ2UfMm4;%tc(@_`|?4TM?2>FFLBgq+)R@>11BtO-9eMM&T2^>7bL^_?0cktb1G7af1Cc}PVD%nmzl1bU%AQR~wi4S+YKzpFho^Hjk**s{}'
+                'U}1`EIjifret9>6?-YDM(S!_}cyT7?ufX>IhClE01lWqT)lVeF&{Jeh6fIy7*?IoRckaYNktE(&J}jK*(Ebzal59Is@dtcs;G@r=<>)^Yow5q8AVcaajJFM9Cq`ZWqcXqNxxMeZ?)ELZpm5jYWW12WoA8*J9)P@xpjP0yv_&hT>h;V6JU|=F8*w)uG;p`<!Mz&MJt}kh'
+                'cdbij5x(hPM?YkX>Ho2V$ez;TpSH~^tO+uB)IYswWo`0ULD87%_UZcpAAV8OJ=E(()5tB4>%>~`wivqca<z%LCN)>kr)?3LcTqxiXXLpi35;ts6%&~w$<Y}7j%KKRe(9Z6JHihd21J!Cqo9e)0;dD#DpPSs)nM{T9mP--C}TMsw0=cUQQhGf_b37~<u(lu4?}VBTUj$k'
+                '+G2XNpi+sJuwQya@jFL*J)W)_NHyh%4Ekub0jgP4wR8agZd34)rAJBlCj-;pWYQx)daUt&fUItWT76B-MTyv~^@)kElRM1VAD_?gGUlfFBk;z>9F13tGHix$%=QT5;mU)(V|uO>1<C~|_t|TJ@aeR8I-wI62BSctW1D;0>G*VQqLe;A$?g?L@rq>i2=T0X5hNa(m<Np?'
+                'tDG`btv51=0r2K?CG*QkdxSj{*<Kqo$ak$Myc~s-WmXsrVR!G(>Q$D2a51|0^`1R_GQ8+^5`4q!z(qn}btsn)n8Pa6pD)GZ<FJWS*>;3b{@7NGqj*_+oy>c(U-G^xM4Ez`B}zO<HH*?`M#sg(CS9d%o=YafCc>e$C}t!R7gXIR;kjR7+85%z!U_Tr6)3O@caFc}h^bDY'
+                '&rasdbTWXr_r^6fnn@QW;P1hF{8hdcOSCa8*WK9{S-d3Q&}I#>IYvz-gxZhn@WYbj4bwp1fDzm8*$N$WQ+iD*+Rc_n_q{|v9Hh$O;`$@*PZByw&GF&`%F2`VcpwB;*y=4ZcM9DA;=%gxAB6;^dU^teWf37ko=IW41@3$r@sUwsQRYhHtXDVk8!(!{%^l$mXjBNBtD*ZI'
+                'RpNCRl(45GCZ>A~#XjbzXZ2v6xCC*F#@e;Ww38pBz0wt&qf^rNAjLjlQGZW<k;Y;_A!(BKBjq^|9DUY;OMOAFW1-1N7xs?xTtjI%E6fUrT&JULa?iseU=S$Lv9@>Hk2HMYQ~27VUe*pJnI&NbKbd|B<Tww{NUgkEvSf`-$uLK$qfK>xhY!!sg0;RXWC4{Y#B_+=yph9F'
+                'sx_$<9rugYyyA%mMX>+&`X2E2S~}!-URmE3Cb0H~x5}GsV9aLLN_3o59<wS8ERmga68liaeS?sxi=KTR28359sx6*RE@NPly`pXym%FP^=xIvco2T2vd07{ci<pr1myKOw-?SV?Guyo<|E2iPRJF*#RB%__ORY?WWfu`t?7}iLsp;5>*Qv~zkpPmq{{+<ztx!lF^%gyx'
+                'yqyLKPr?5>E@&BWP=<3j7B8$deR{2&EksDr>9iIQ;i6>=&L6o@CUSypaNCjPROtkLexn4PEGFK0D~DeJ^m!Rqx|KrVV(h;La}gNpfr4wUJ{o@FH->-E1ZXf?c_W`Ct9~Y~!~kMsCZCL7LF(HM#D5T5XgM7|%K0fW7`h|2d?yh`2eL2(MCWB@8Um%f5$*qRZi384R>sRY'
+                '8_w0u3b5O<i>(|z!h3wJlZ!DxiQ%Nie(Fznuvi!OLxMO{6suA9?1s}wsYH%Za;vt$^L`mXO&?UchaS@oIaKISmna-C)m%-g7Lx>n#eb~d7dsq~2In~64UsGvGLsmKm+Mn}zM?|T$Vx_J`22b2B@0#}Ya;%LF7XQ_qz(|@o?Gpv;!*ep55<l`@#Wcu#4$UC!>oQbosPR8'
+                'b6w#d+pJhH0a>TpYij>)@Z*U#ER-;mz_JF_qM~!bP@8tp2o5*}V|hF5kYFt7RB7_DfseZ(gWL3R=do3QyQNTsxV_5CvlSq@Mg|8zbL;TGfe2rg5w}D9qq^~^48w99X&X>KI~mPYkJccbnGu|CSva}Hqk)Rr_PpY{kLvaM>x(+15&8c6!(wYr^~|hGaFpozdD>E&>bEp<'
+                '{M$2(UmLpVp$m{s!mY;#7E@KWB16yrkC%F;Hx-hyGwWfV**lS+8t2>-yw6(6h4#2gl^|_#(Tyl(j7sM!i;9SY?2}st5u)z41>#V_CwlMxgifzF9#qQ?j*r9Ma5fRA`1K_r(X?qK84W2FO6dm<j6%cueHaUkF~k+_sL^i^=X1oNcJ+&0DM-sD6qGK<=;NF7+xmE)0o_MO'
+                'tvz8osRogBwO=IY@3tM3=o>{OO@^E-Uf`-v$9CvS+lR}QSzhmjG$zpi9ybrW2=&&N{5R_<LkSw!_oazyc2HRlGfu$v^f`|X*R5h;_pru;fLJ&@i)~QB=hYrEhSa0Rj<b7l6-=tdNFN=6$a;6OW9y*H8_JURxYUUvLIL_R>PW=~8}wPZ8F6q~^F8>p7_wCi1?(!eh|fH)'
+                'b+E$Lz|N{>eI!X4ehhpl0SVSdN3N``?FB&hc^%{k>Cyo>Ae~+TPX;Z+Pwg_%7{ysQ>4|*?i8K})q!^m|m<!14y#1(T+RoOc$(@hVm<<lqGTJBOi7X>PzyX=M=&44pt)(~dx9=!P-fO8Dxx|6Oidt+m8-#_h&Jh6`J`}S6q)&F6@SqhIZR{3bB<RqF0Hsi`M@oVHLD#>l'
+                'w+y16A@y1Br|;f|r2Ocg@Se!D^ZEH{>V^{qGX{EcmT12w(3H*Sp<MGG*2YvO(uq<;&hzN=-}K5Jc<@?WkeDO6RA8P13bid{X1b|ICkva{Q))QQ{m9GtvC*{&k)hoEbE%{Yuo~N~<cIFG(QbW@*a<Xda|gUUKklS?J!5*0HR&`7Ec^?AEyNiVDVIpw@aTb4W<RiPQ5!gt'
+                '*qqRH#?LwMcA!ttaC2Th<WRo*VMLi7vN_1*Wj+85eRJ^)av44M<vzXB<d{=`kseg>8T(sIyX>m5w%6tpIH;24mvV!JX(!fb)W^snoJ1OMxmbN@h6sm=;VY*8iqi>s4H{`5=@}nP_>oWs0~bF;olIcGB_|xJFG2~}YO(cj4ZXaXdYd4aep(%V{57HlGq$q^-7tK+?u475'
+                'xBFCBgP!Gip!p`t6@l?>q0ekRUo+E!1EhvBht&!^@`ojgt5Jl~3zQ?%!jS7lt~>RVe-ylc$Ml;d5T}fT^}tOS3`FnehHgU&<~>lt@*4r9+p^Z748)s?eSrpi+(GsFB~2w2W>7m&z>^5g-K~R*`-|utQHB)XrAzHEfs%FsFcuHTt4#c_4}Xqa?*fsy5_qX%SGd3y(9R_9'
+                'pUY}PQ?Eei{Yg?FXyE+KBm>IA+k;ia+GFY8Pud=*Vpg@;jS4uN09B>(|Lr`t3xouqsR~gGtG3Z&AOUQV>3ijxSeQ^8Xzzs7a{YgnSXa$?=zqq6TIF_P*rucgdi`Q3k9n$!Q)s2PVLG=W*uknQa_+|BK*lK5B$YjHCaiE{Bp<yFP~*Wkfv=)SoH{+i*9=PM;&1q9XWIF7'
+                'kkU3U9R^00V(0nKQ*@wSrKdt3&%VaALzr2?Mz5;j*M}9QgSCJd^bzI7)7Xv@8WBJuoxw9S!d`+`-=53Q=Fdx7ue9)PpRB)ZN;@n+1mn2pZgph;7M#LC(3o=~t12|xyb7BFlN0|@1NN9w|J=)MUK#KQnfJD7Hh=Fb>6Gxod19@5Q9<0s>{^}Kf1r>-|3lGiF^N}uCy{fc'
+                'rqTPIB5f=%aC7H|fm-~;w9|0^DZ@wTKxFI`FqO6dI!h&t)-_F9(+*kqHBffBnLeb{o~~37F(17OYIDOT<HNH0e&rU2^Jm3U0H<SjLTmeG8R18r3jp{q7%AuSW-&}xsbq~#07sbZ**ikJQ7)@bjHB^jMSUjIO@YJc3!O)X(TFyU#+Uf;OA(+jwUs6E9mw{PPE=p9Mr{0Q'
+                'gq~)I3+OtKKZ>p4LVvT2DvE2}|MP;hOXa-u?dT&70Zw|XNde$)S;T<WA7Z7a_44C^uwJNfGP=mr92iU=z6ydT;$8UZZU3FG?^QBEQl9e7)>ZgC5H4*t`dVf;5tH}e_ohG02?Gcwvd}ct7nQlzHuhtfv)LcJ>&`;>8E3%DFkQy1*08K)`#_nu!ZyV6H!ct7_wpuJjXFga'
+                'NrS5|pi1GVA^iot$A+yZ$H6XlB<fi5l;BFn#$cxr=2EsH9{TlapiM&62-j%VTANe4E2|Ix=9g-mIHnRh!0izqb!IxxlC|N|e!&KBVN!%Q1gLhmtii34?GpWC6W*EcZZ5YK$EB*W$6~f%sh3(V=RP<-eJHa;w^xBfnh_Bdn({vOteN^`F|H}=@A(GW(%fiIu@{S$OmP^r'
+                'sK1UD&z+4hj#I4K*6I_Fl)*O(U?I?o*S>kCL0~uGJ!UZ(P0C&77<)@7TStg(YB>F2ztFx#Lc=ZyCb{Xd0Br?J(Jhj<DS`4tw+$=k2#-uX(w8t<A>;mojh>`(j91-N7mm5GtKGyC-p`9a4_UmB)N$%7F!J->KGRo?H=gK}4H|j1JHcAC$A;1n75|R9uyH`Wjr>O8@fE~m'
+                'jLu2Sn1hyQ!q)Vea~Haj1EAsg*GDs5wQ2=Bw?-%8i*p$<c}g27)Yfagb*2OBiQr}da8!Qu%N!a1DPquz^|qYvA<iTx*a)1A6bx;UA${ug{b?=>B<9e02mf}IkY}{s!=`~1=C#y{sxFGKso$!V)&tF~eJ=->$ZTz5#FO`3@|tN8RbQtt|FhP^oK;#f%1<X?COvCMWT<&0'
+                '+yajaM5<l#3)~TU4q5axo*t=0YEy_k?uN}@;~7fg=X%(FFQ?!dUAO9|wwh8y!IH^%=h>i&YbE^7Fvi7vd*JX<EJVLfnRFcEyLyKT;+*WPY97xlMYAPq?8-wc{o4BF(nUcRwV)CDN!3c0-fPSVe_Oz5IfCJL;PE|e$OYSS%6X8Tr@MANLOt-|PT=$2velyZ^WisnzFA#1'
+                'OtQxom}a*1bwX%q`2z2Hxr>9NK0RJ~0Q^(_4~F*Hx$QCN{~CpxHoyi`Vi1ubpTYcRW9J+e(NK-;=li?f#vfW2g9xXJr`{O*Fxa}UjBeCo&1soIQB3`DF>Jo`cyt6sEroZrs?LA_{7@3rXE^Uw6NIRS2e3gSJyIvXoJ&O8s>TG6h>;+k0_k;U$>sHkK+=e@DmNS6os$K^'
+                '*0PLUo<Qv<;2aO?zQ9|Ocm*+Q_!@*uWaCSnbwB)v)f&^|zF=||6HJ@_;%JTU<3hXCffy7F^tgt}ZX6p=$yU$(f}~o6N9J_&019dmfYIiI74>gwXMb0nCMz+3vcT46qS-o1MB)AKJn*)pJ`?O`8^|T)USI__4rXCN5dkoZ<MrWzTkyo)P&pUSD@uclC#t&NrtJy`k1X_M'
+                'N`iw!9DQ1V!rq2s>_!lmJ)JK<0jDCf@_O_L;3gi#I73NwLb3_~33Y>;V`-pbDPshM2*ct-#ZC-RZta&6Bk&+IvAyt*LFm6gF5dr-2x^5?s!(pxCL5fJ$G7%G*R4H-L6to#RnVbGP&!V{UQW%@pZy1sBL)nEG4hf}GY<-r9Y6c=w-w}#3!^=PWqfjk{vkV7J7j`o(G5TG'
+                'a!3}t*!N(Vnb?CW1YyCna(tYPm&EK+@@`!l31Ly4UYVmJcu3%va`tQ7RnVw-FGTHO8sj}$5k-hm@2akd=E+~~)^kIzj0MoE)TAyPVvU6^@NEwX{QnqYwBiGj*4`QRH9elOXq670uR6hpT>^t<s-f0!;0wDNrH<ooCIZbWa4xGC64GX5unGoMIPK)&i^{r0^*Y0myDHe<'
+                '(cn@r`%)F-Jo6yAaWTFzCO#bf+OEQ`gr@H`(Q?8qpWHrO|IrA>NX-Ze&{UViyCUaiV;Dt|WukB%lc0AEXna1rRz16nl2DX>!R+@eA5Pce72|I87X*(s6jk#_t-&dVeSjdxXCyWdXsv|eAJ2YocY}mcf0GIQ*B>PzPrtVI=!(P^8bc+$LZ1#iZ@d19EfUyj&oYQY=@xs3'
+                '2-oGlhk$L6{zwB!F?_XjLY8t)#%-mXDrMAS*7ohWhpeB&g6S}`E*zg<ysb?Cy9eC=2ZaJ|-C^42<1T}`J>Cb6MLt~BOFoID#D2V=e70F+VhMm^4(F>hHBLwplQ@yx_Z_cUYg>BY<I*9^enz!?^llBd!))G2@JwnIJdps){){R<7Bt#Xf{3v?(VqQ8?j>uf7Md_)i`^0W'
+                'xO}V4LNAaUm?RmH+btQ?KJ5X^QvLM;HLFzqb)`@X3s1`l0%5{ztf;s)8_t{jW3~;#XNOqxe^J$j<D${K>>BR`K9r(Ui-5c;Qz#1Z?t4CHNhrXWlbprn7)vS-qM~xPLNj6FZPwVwxhHKjb*C*5oq}N+dAhO%zJB}6;zNK=bJ7i=O3Roul9{G(BNO|N4w1CCL~`!<<}gZX'
+                's6)BDk-gM$EA-QP&-3k43%Dy*q9CcC@nVPw<pp_W4u<fdDw89%MttBSR%;7LeE>xi$Dl^tJt1zRr0kLDA&M(O(JlVt>n=PL9-1lpZgl2Pe^zzKG4K>#e`jm-+5l=v_lasflsK-myxz34GxQ?*ojGPyTkxjC!P-m{zkFuwwebhM2swV^u<!ho`ly(aa+1{3>G_uem%1#I'
+                'NZB#@<Qqp(>Jhn=>fUpSSxJCBkyPLe(Ultl_u28`nQ%Iy2g9716yTs;Ne0=V3(Y6>4(+0ME6ex|({chVQW?+dW2dJ&Z^0!RHDMI5)z^kU*|G>#CwDbN@jk8+aeZF$3^pPX62$uNwbwLjh6C=9y)$2Bl{vZBXf@*f3v(b{_w&dh{Pi@LT2gBcb^qBrqr%h7>Y0E~5ANb_'
+                '+?IM(Y~LoIs|uy6RYdzEvFw}%MEdQ|`GX}P6vj~$QyFYpp5ce(_qlq(4yKGuCn(37xSLINFlvb@r1mtVHw$L{4)f1;Uu@te-^O1-LUl#L1!%qSn)}+L@_Ul;o|1h>N0SB2N0`|`E|Nb7#8w4mX1gS2IirGuKU9khUPd!VEzJ@kOiYG?Z6{Qa^-0blEP>XsX;#mGdso7@'
+                'FCwS#M3lP}v7I$Q(3WnR(sjS^Q%|qcTdVzL^W9Fd2O=5P5{<sUbd231GRK)>L4xEzfAD_ztC>OV@Doqj;$N&knWRMgt7n0{#X~v}x{kd{IcQ#n_(`&<5`)A<Szx2u+Dyz$4tX(~&vlS8QQZx<;*`loxq><WD+c3>6K_)gEd4^9q_lMn)Gdm2OVo`-hcEe_VbjNQOzuj+'
+                'b<7;MGR><shTBN(e2!JScMNR4c(i$2$sa+L&YIrHt-%Kk-daU4Yef~I{s8x*9#OV|^jCK6-eT4^QLP0x)eO@FX64@W8^`rO;3%Y8CbLG9-?bn<%w>NT#XSad&MEmbRks)AyRnWoLZl5$%{<8arI@n^Q+q6`d~;<w>9b3fe6)B&1Hr{owd8XFPyB7Pzvo5$$Rov`y<%J~'
+                ';~3_IuKcA8$9uDi0b;^$C4X+^QcGSa|59kc`|bl)m-{-91ZeGyd_HWKupvU(I#voJo@<|m1E1{vi-@mAMq|`?5e<y4k#Gou%i=6H_~arubO{$97y+=uNFrM2C7c5!7dBKO57r%XjpKbl5$Q6wQ+Hlx$p-K<t+IQd#Y?KD&I(V(H@C07#Ox1Bq-8JSP|S!$jr1USb0EXP'
+                'HR!!|WM$am(do9xn}qkpKQ|0`_G<>Dyghqn29+o;SR9JK$<fct5BeesFM&LlE19SrYiTP`3$dgYKEK~^q*ba4vWroj6}n>82J8e^8o%$3`{ua!0Skzm%inC-hTgtZn`noDG=b*iw=GNObjRi1o4#0BgKEoB;JKOBsa?QL&RH#_ck``UDw3ipw^5CClQFHUnAVBB1UV(D'
+                '9`pFO!z%W~#b&wm7h5jthVpjLV{}!UT~$NH4jzrv1q{#ID+DLH?4m!H{8o)zCU1~XRS=^7b7>FmHfNqlsdzkNy`bL_0N)8@!>}19JpG6&Q1KPjc_rkywL1@^H3bHvig)HG+C{lRSbXSt4cQ$;6&9s8=3bXg{<m6ZJ@vpg5%&?a>&&RWM=B(}mN3Qg(3#5sbs!l@H9^C%'
+                '&)5r8J5o~n#QH()!?duzy~yIlm!61yvqm1<iSOzk(cfGOJs$>d=#)XJ^iF;z1_!=TEMDH(iXQJwWlIXH;$SV%#LcolT%;Oi8=tP2%5sFoDkvd34O*bs0|}Fk((#&Xf7ArKNQF1Sc@C((NPgP;23IEB3aWv{yDNQ+$|W_G{#R4ad_;1Md9N4aZ16xMsRH&YHkQj#@S<^j'
+                'T?|$he%oERd!^>iuCacmR70}o&Qx36I?oZ%j4!cL^SEmE^0x3H<|+{DBv@}z{-MDVLw4p9M0oP*brNW%`nDWblpf~xq4OWkG5uF|m+HW;(g8`OB9baNW06}^4jpH@A-~3P^67Z6nOXwKJMtaORaeZNGpd`W16kJSi3~};W57V*7@ZBV8U{o9J0vR!@LfyKK)Rw#t#)Pw'
+                'kxqyva$ILTsbNJ9G8}k#)}iI|a4DKB8p2WgUWN^~?-);7g*dkU%A0Fp%1-ES3TCP{a4Ub^g5WuYq0zNSW~b0dPfpMtt*85G{utOY@6k}%u^y-d5NW^wT)@e$OE<wHNLfIi-E!6#LAt|@$C@oT0!ViBsl)MkX=(|cMOzFJ+Y^FH!(3wg_>!FMd9;UH%_=_$c$yi3cYmF`'
+                'EjODv;8hNyL32!{Bi-YVA0r`Ld>~pIz`zxm6fNAA60S?YIMCnh#Kz5w{4Z}HQg@0gt$t~*9-WeAa5V4aJ&BjgJju3ZkW=!Uk$ov*3(F7JWIE?aR7kkt(dregJkFfT0+9pTI*ag-oRFhR>#li@NuFzkaUtqoGiCu9Mz@fYO`{i!168kLgjz$E!H(X&QdIwbiY=o19wcGQ'
+                'aj<_X51$rKAgDG5*Pf&3VwE()r?J;@N4b^6eQPJI|7_Mz-aN}L<?fg^0l?olU5eF|2@Do!N(3|t`7gQg7qUKRaWqe0#ZaI&qEVKS+Jy*nfd$@FF_&a9W07Ww->PF22VeEgd^G2gvy947;51rKOSdgoW;6GvlZ<N@ta}E&l3zWsQp=r{NF6)vFG{su|I>Nr;e1zvg)B65'
+                'ifmEgZH_Do()>fu(rPW3colVX+qfJbHG15%=#<pHiIAJ+JZ&P67ZIM4@cG-U>UlI|j7JlUKOhcwhtzI)9CUZDl(cAd#;6rcQ7ClO-agK=DFafa{vVf0pY)gqBH<j7(0G7P<vJ8>)wq~1SLDG9o4*7jYvc6ECd0Z*JL0kAN;-CiIy-vlF)#=n)r4az`%t;QD5gRSmI7s1'
+                'zqKE!IOV3<r5XzaQolxvWdRk#rgB((yX?7iNG1tJHIZ$YqXC@mtybX=6JFf9IAA0KBItonhQiklV1u`ce5dPyK9yrEuF5%hQY}gYuBWNozQ>U&?nU43IKHT(e*`qmn7RC=S%zgF(h{@NSEr#7#NOwrcRKgh5V>DTs`BYN)9e6hrA>F7oN=lTa4CbP*A_fK!dc9wU?iZS'
+                'fLm>V04*8z|CLB6`t@tF^oJacBHIBKy~R%cv$FAX!cNv$Mj--U0H(6yLtK3S;qK3rYu*O3gP#a~xz18sz$9S+c1@?(d*V`)V`$p@Pq>&7ShH;&B-J?irCl$G0pr?<=f>V*JcBQt1O@x>?lHmUEb8|pkOqolGtWT1!Eu~j%nQDuaPA)1Tsif}2U#k=lgu%g=pgjRfAeCK'
+                'gd6;zEJ(IhO))&=I*^MKWy5n0lv!DXFQP5XYC8WwR8%`GJGD;Q5tCxdv-cxIN8(ezt9~}8BSKP;;!vuCl!RL)Cx?OirOEmM88)%$#68=}qJeiqG=Kp^(i7Fel@bY6@>7}GrV1%CLJG~0CIeU1m?N#f{oh=w4LkDWiOujr-n&2(P8VlW7?#*gH$AZlW-~j5;Q2tVOJua2'
+                '{6df&ep#w$xh06nk0)i%rNj&vw9^o54kRR@?SAu`zw**&p51!Cf*<@5szvP7>Z?-Lo&<c{J>EL`_~{izO#A$?2K|4wXT8+0jIP-v&u;s%sR3~ZH>V+hFFjMSYD6%Iz3)qKu7F(FCYVnKoSsA=Og?qy>NO^}+Q1wFNdL>LM6{1G94YN6zd+wnFuPE_Kss;wCxB%^y0Orp'
+                '@z|g#2Ed%W-9%%de4of^RT}+@0|<vLZL$K>cY(h!^13NAm*X}pvi_g|TePK#5jk90^hIPPWy6mMDv}^9iPb`tJN`s|=Aush3ng6=m7Wc8ABAe!X!7#VB9usubigBZ0KBoMFWkNQ+|-RgBKnlxD^))i29G5!4UvMEZCRJLPquQXkNgVpI3F{%G^T26&S%BZ?k&H!zWP#u'
+                '9#s&^WYp<1``hX&E~6YG7BYur6-7b+05;yJeXChS^~uU7wThGU4tViuVq#@<I(D5GYUOVsyP*SH?js=>AfR!oxOdVak#`BI9iuv^;O;mJ8khzjO;E7nCy3#_q+6HKdg^S^IatBlHvqLel4p|t(LjZ#PB`l_tA4H}Cq9S{h$9w&J&H9SlhG%!ar%x&1gLT$^>DoFI|Ae0'
+                'yYoA`k%e5Iv22xc?AvkLZ{_NA+bmSwEMQ`ITtw(H_P@uG)zjg17NWd0lP%mkZDf2={tC08n8+Y9y|`LwTbD^j$hs?Kw%`f5I<6GE<7{FSz|r8qPxDi#_cl-RXj`(xM;0O+mgl6ebZY#ggXs}ILwWVapbOi4R2%;m-{%NH-YNUg8$xga==5wr92SM&o8Z_de+OgowJ0C4'
+                'D=f$+^{SeRiiulm2~A~Z$sn7Ex$2WKL`8w+pU9pr7+!Bbk<}cpki=MmUnzZvh$M-OKfS4)t<P^Hj+S-}mFDZk9OHE=LuGkvWrn+yRG|qD<V<QK1U`Gp9fC=tA8N{1GrxeKu|pEgh$1+NzlZcd+xm7*J#mO{jWGQUNTSeV<j^<y)0rA>Q^L^#sy{uHQXr6p<E=5WynjZ@'
+                'sI-P<Zlhs)NkqyR9WA?BTJd2x6eQFt%P1@8DIfP>|0p-?RE?Qdlz~0?q@ZOobzeNRw{hR21*WVj)Ft-HhOld{1|<dLqleC*-S8Z8&Qx1=k1wY>h>(2a%_)`QaSY9+@8$Bl(#TAJ2fh20b`yNe)rFx7#$$JH<Ke>|ZKBtc;gd82`@84a<>C$B$sSI9Pfq?xtE8m;8fHjJ'
+                '@9%8BZUZl?B&-w*x=zo>r`K9xg>5`!WqX%SD2kU|nZarj6y53pT|<@V=a<Qf<nGWJBx`Wol;NV^N4x<*J$m7v$oVp_v^D$D?p2a8D^>$VQoG1o_XGVX;y<|D16NjyMNi(S)FV0^xz^Dl>FC+e^|-9&qiG*-rdOTvcAH=<tLTY>mnCmOLch<`JKvoFt~#H`OQ2BsC_|Tu'
+                'ev&LyCil)<^98k*X3kOFo6f!hX`(gBRiiE+g@fOUwoM19c5>6PPU>26`N>Wu)X+BfU)n&qyzckR(GXk5XNnpGLK0D1+F{PGSCWsfgD+Sfj-Gh4v=qPN1Dr?N0m__+SBu2-9&@O?BB=m#oLtmub}PfUM<UzR2pO>y!8XAzMUi%qAL+|zM3?)GiFTzIkYJBq()K8g{~IWK'
+                '!fQp#TE8&pYb@o;c=%aNDvn=g^+pARnhSlWutY9j8`D=zVP;kU+4VAUE=_(L@)n#z_3j1=ouV6D8}6_`Y9WAsxjn4{yx#JRs>iYoBYBu)uICTyW$Dwk81=ch=Y?>i7ALE^PgjIiW80vG`J4+PJnk9PxroJx8uT@}pOHg7hDfywpTQZMm>rKRY$rD5s$c-9jPLGXL0;gi'
+                'WwQlthPDx{docgd1yLb(AWAlf6Z@R;>9Z`0jy&49G3j3*8f;4XXgk_Gf_r~9N*pfgDlEeTdACG>UyDQEG$FDCC5bblkG+bLbLoNflm|~w6e)0f=tDj(N85=E4J#9=`ZyISK>ANAt=?G9UuSvx4j;X&n7yFrD)>l~`8))>)_JB}V7YCu0JgVVYWzThG1H6DA3cfKe?Q!t'
+                'BSv=SUR2WJG8IBIVzXzmoFosI=vgebV7Ch0g~-61@a>>w15(H^($2ktD9q6OYESCmYj`=hy_iVd(kH<-ut2IXzdUJ&`gegv^GBBLPRpBg>xc9F<L@~5+~%6)q62Pkr@KPKdpqGRaV~VMWGQ?S6{4MbY7L_36nM|AHX)~$=-F7bOCSlX=|yUxXN!+lx@B-c)F)xFDidGU'
+                'Cx@rIsnOPrEQjEmAyS|Gc$pFjFM>RzX|a9Ff~5%aU>(FCwQ-N?;dz!0p|uEToV&+trHi7I2!*D_jtDwIM;*<fYp+HRT*X~n-S#q)+Q^zK&(e4L=W!N5McB~AE_ypvb@Z+78)X`IT3i;r8q73>5(yfzAzarRvaSC+2t23@p7|_d;$SFK!1i3a_#orVCoZCkSCxo?y(dV~'
+                '9F-)zz-BIy)ZND76Mg@da=En8FP<1o1rbxK)0_=7cNF9g(m0m+%yhG;np;(hB$8M}!(agw6afcj7kpHmOK?AZ9G=QWyMuou)KOamqpBB&G%NKUm|o<OTx)O%<{g{Pj}6Lkb|zj17714P+Xry7Du>u}eF3Y9V(#{`F=>1!mduGGy$0xMr83S2&C~*taYA5#Ayr8X0>rcG'
+                '|1FDsmPuaY8#+{J63|a08$dM6+1z`$%`O}avBdfd@*l`F05YvJP5z}6lnyd!5&YDe=2^u5Di9JJAmTdP7Bh4PP`UgsJ3uo1%A~kk_i#hQ=kND2b4w7*+z>c)KX78$?hgs&pGSq2X~yiKz#6wE$@^n){>vb>sLnew8Mtb*d84+n46$InvlxtU4Em$cC1+BfYY*}r8Uobq'
+                'nLKZ@I-H-xLPl1fjVayI13v31J3=jd)Jwk<JnNT!|Bp~vyVww-^-X5hSNDJ}@6h5yu1rs02tO1`p~wP-Z;>e7jZJ(~b6)hPwQKPrz3e1R5Mn`axK3nBT+0IS0s4kkc5>C{VtvUe4BMK$7D{*^sx{@br$}+rX%p1+ddrUFAm^{R6BYzO@G~|TdhNv%+CHI_ukpTZ-BEA7'
+                'i8L7_#;D9F%M7{6@Svupcq#&Mr4j@V2n%fH8n^LpGIISN2c+PG8glW%ot$rp6WI(_6=A2bg&9W|sYi=%FGOmB2-9u4`@%{gb->RHM0sH{@_qcVjmRCLhSBFApZaC)TkhxBBTKz#{Hf!+d|?r46zvX4O@@<0O;KLmWJfNGDma_~fE7r=Fa+EmQiRc4v+d6;r)<}0>C%<0'
+                '3bMA7fFQ+$N-DnHye5Z-*?3e=zTA~N>}wrSqg1Q)-KTaBSgiIT$R$O}H7x>fAGC4Lg4S$icgGYC_UHGt7OkG`vKN-J{sUOXX*@mt*FU-BJ0p@<DBgp){L%Jrh+SGeRDwO0Jpahj7tmJ!ytIY5q!Bv9MCCNwFlSEwc<sDA{@Rb6gl<QrjyOeJIki%z4`hJA2ZO2Pl|j^*'
+                'XZXekNHr_ubyJqwdSt~lBB*!rm}G<*xzk*RG6mv!o9M<~nBN$gLr!M-FwM#epsG|9C@OcN0ON2?rwGbWT$D4}uRqUqzaT)FrOoTr{`pnEpAQTnNz3I1wybeJgxB|#x#Qrlh%D9~CdZSNDGN^o`^}NdQ0Q?J0QnQu2-jg|;v>otKFYyNY9)BCxb9QGyD!2O(1oV(C~j&#'
+                'v-f9XfU?i_%p6E*>foqJ=->*wIFYJB&Q`O^Y|*Hgukwu(`i}^uIHu>9j@q~ft$C`bb(1<UhVMDKzLgt&^L)V=ih+S0YOO73@gOmR>)!#=Or(@44`A<5IB>cHQ<D{}{&A6+4yaC49-XO0WfP7AZdOF<6Kgi0cc$ZP!$Sn-%5S3v>S#<A%%`}pbn}FoQ`ZzGsablxSg+2$'
+                '`A3K_4g1h^!{Pcbh|8dlCGNvOG52)!Etf7zl}QW`zxN7+Y*ika7<X#|@(J!;C3lCEtP|1xkyPht(Mh3;wMlxrAF6!Y`caGUix%hv`nI*g3`h}*8ekl9ko|_5)?(3S4cN=%o?~uxTL!?9>&<wFF%+_%mg<U?+Oa-b!%oewbjYtLv8w5<F3TP^vP4SC7zp`|=IeHeFMc$j'
+                'ORdQfdk+ru@4(;d!X>FdMAtDB-&;$tTGD|{A7;9m%@!aqiP~g5F8=D(D(B!ZIPjDp%~a2ia#?`6Sob^Vm?nPrxaV%=$?z;G474_`7g_Ggazx3?XwiBP(QZ9|UYMK0_CxY~<iml38Jv?{mSHfY-4Y%di?B-TIF9^hWN`MhkT`QUgm8_It=!LDb<UXypv{6?0BDOA?$YLR'
+                'e<$rF6v)&v-q$fFDu+^3zl1Fm8VZP`F|y{?<4EfAniUb%WRG#WprpSJsjiJj6fq}H>@^13EaAi?>KlHs5f7I2&w4i-1%W0#ZFgwiND^>F5v@QG2>0|*lpu^~%9lRSJzk-fzB#wPTx~Xcy|ztr0wfF~-(-wm8ERl7#R;@0D|b!|kyGd^A*UiKU|#Qdvm4BN>+;4x0j0LM'
+                'XzdE&hO)YZh4tS{uIil<8q+}P`&|q;Au%n&8;CZm<O;P+%TS4xi7eEk@wvLIK!`wDW9)o46zfEqeAzwbs~aq(Xv@II!ehHj*{-DIZ?}%;I~H16g~!^SoJgxfSSj4Fv!JtAYf1df-?cZ*r1Rj}Ij;T{5JP5WH~~`#!pEO&u85y5Yv)FB>aN!N^FHBgMGFK34xwp(?6%-a'
+                'GV=5sZHRV7EzDHIelZ(V&xRWURG|H*0jbS^YO1Z~`1eqQ?2oC@^KOtnK*7d5{4_r_P>cxhM(y0>cOZhqBj$I~K~ZpJ3gO`BCxj_s@VDw>)CgkQ^d)3(l6p6MQkTOz98@)wkKB;0`bUOYzQV$4RqA^M3qoUk3eaI}Mk6YhHC-UgI4W8Y9AS4HW-|b2i=Vp2`a~{(_7v)&'
+                'h0I+&O9&^29fiF0K#0$S>m^%0CI-E5I3*3wpy{itC~MFNfX1TpBG7}~eeL3PP)2VVx{#hRZAubn#$<$^IP#8_3%)FLw3mnWC`3E6<XgU8Nj&X+jbAW(H_1oHa`I%_?a;>;HYns|FlFbu;Siugb0@f&CWPDH+;OxSiD3tlEOsKzu%QRwM7fS%fX4{Xtj7WV&vwk#Ug`5Q'
+                '%QTS@5va1)d^XpvaEnlf8GNIp!HUhfkl(g2gsnHedocyX&mP*ftJ95OGl2Lz%vH&qOUa-uS>u9J`$ju_&AcL8=D7qzZvnPT=ZahX$fusZ18TOs>MRalU2Y<xKmR^*0cz}X`s2Bs51>4HqZF`o?_B<5N0D7QwLU5=Yh9<|1nLnu-G#PM$ewlvF^qB9ypg|ToY%#gjSAx&'
+                'jxvVhW}}#X{RCfA)Y2ICq|yZq?G(|NX{s4ZjJH(|R@XYf_KpRo0utGL0@)@NA^S`f4k`0GRxH}>p@unlRHoBJ=5z5{oQH4+UG*P=`h7>E6&WQj0s0vTGD?DbrRC)~?BjgA&V%taeE4zw$i)7DBac#2`4WOw^8=OXrox5h!1JZ(0ADBDgUb516QYx1OH_MtoGZYWxz5<A'
+                'mC>ZZ#AOAZC?EyHz-d%~ioL<3Ry%kh5Jq4;UGoryt)l5=)n%5`KRCBJ=XZVe0`(QaE0I>XHn&Hj{B$qp<nTo6*=DT88^N=4(i+`c9g=n;2cgCp%?72h5XO(E0a@Wt4R%k`68ouQJCE@jvVBpEMUn=4rb?~DPmQZ`{-BgYkfkXPP$sON^xv)q<6}4u0y{TPg%~>Q@W^D}'
+                'gF=(u*LnuMcyuo_M;KHND8iLE@>_i?u0CQ!q7Va6M|M2zZY1kARAoAETu^{+m;f24T1v+;o3qy;Wn<dY3V#!XztFErsCO_EtZ5aSX-V_c60JHeJFV^Spx#^%+@_=9f_)n<QUVy6NE`g6JajgBGik6n5b5b4Hv8}$UpF~^F*p*oGI~aU87p*Sy3qEfBRSzm7kH$L&tN-U'
+                'xKw@RTg0qa*lbKOq?YD`f0oyO9+N~yiRJQ@p_vchiy!g7{5HwRL^uv*lhD@Y)a1UpaX^|*HfJ9j_i!5QzracOHqSOnSu*?nH0DK}tDh;VwScXi0MR1tPyzO#&-48#N{M`rPP4xpnj<#b9%9h)X%J@+hQwHgX)3p-`1(=&Dzg(8`?+(g#g<h5>&3%nAyKWHv`c<T_c@q8'
+                'fh>h!d4REalyRN%T?B~b?RLdL&eg8=Az-jh4$IF^T`i3NWCu?~THT_eKg;h4%fXsy9{=Ue*Z0%54ucHjuWM+AeMh_x0_xmXMvDjfK%K-A@5!l*E_aKBO&cBIB+39<8w#vkg57JitOohPOkh#|#EBFNE1rS8C}j2fLj$!L&BP^}orO|nImLkEyp6HHjmrA@bI>d~(K3ey'
+                '#gL=;D2ij+=RupJSBFrQAu5PI@6Guag_=WzuT@SS6iZvZY|MXME?q1s-I)eWTGYeNv40bwA3gPjSfe+p8Vp%+datSNkZ@~af<5-LFIxEtkloIN=};G(4G=2zi0vrzj#|Sa#jz=2YvlvAaWTl6-+wr7hUCkvg?%Xrl0iMo-~uP19bVn`(5r?UX#4(Ph(`;Moye=~ZbZ~j'
+                'd1zPwyVpV3d;UlkFiOH5CTzimlNt2MY<!^%n^UOZ*3p@j{W7t@6L(X19;_j~6f0}^<)vhrY0|);TW<%0cB*GNU;!B7tO9J2j)@2y%nMA(e)qu9kLeqlHSUUtYq<dQy&wQ3GeA}-=!-dFcK!K+{1$yrI8(<SP2kjY^o^|tA2_H@IK&cLZp#r0=GY0J)c%zS{(tvztP~*$'
+                'mVCA9{a#WLLeNcgaXtt*VNy1-*OD_K(r}8g9cN<rfHEHI1{nPcbW{p1zMm#^2)<JCwmX-dM){knjD1ytGr4C7vfPxnbnuPgvrkzV0Zd6zWnJb2`zyAN3HuEDZp2?{bYc$cAik>wh{4>)fMB5YD`CqaH$Z&V>NP%mg(LQQ6MvKZ{e9)TcBR~1T1sG&QW-A@T8%s}s=WpZ'
+                '>H309ttxIBpHO(5JC0T^-HZ#_LgF{CYEuRa3c116F8BZVg{_C_am~2m)n^8CWnMd&<N!2Dz!d&r!_G;T7pnU{I!!XBPuaZdH^mUPiI1m$!AY+S*Kd%2iF(BI>D4-Xxlr<5EgA-0s3urO!19V*W>#in{gp<5!=UIlUDxz76j9<=Ty6@R=lM52`~(2%uT9VRYPc^Mgi_>}'
+                'kM~9vnL3QCdj^3RsCE#De<k;fE@+FGbXlUt()t9;WgV$1tGiYfgI~x5&H^?ML9lkukNe=h1}R?coO`ROpdWW32ZxQzc{EHiSwGO^3<|7Rtvjx0xNoT%Zh|#~`(agdJAPB+srPsl7@EaIOrz!3rF>(R!_U`o>|GCl@<Hgl`DtlWui81jF24TEjNOHLHUvoP4G4v9lCAn4'
+                'MpTdACE=A4hi(}|**Pn^_`*o};b_#xU$K-nYvLbNZN=h2of*+%C=Ahil&;E6cw142HuJ(8@6FTeJn5^mm!GZTrN@xzE;F;*lDDw_LKV$~^_wNGkM)ZYGb9PfxCayNn`4SIZr4cJN!#ljU4Z3=o;9UXaaIOQo257IW>#M@w~jlb)&b)`HupK4H0vJ=fWS|Yu96WTn5&F!'
+                '=Br%;k&hFe<opN<^SLP-R5R-|ps*2O3R7eG%P*gt=oEMW1?E_wTbNwGymoVBP7?ew!HYHnBH8R_zQLLm7zM|rg#~OqIF!0>>fzK%zpSi^SQ{IQBOI<zmR})Sh!TY4|C@B;c&{dqPy|nc0Qt1lKUQ&5m}libs;h_r8g#8`wG(&-ajQFPh*ah4pBAmid7@EY0%&1XsT$}G'
+                '<+q>+Au3(NjS7hR8m_rmaR^*(|0uA*q0xJO9+Av?TLj6|w9uj+h)AtOXY6rBEaE%e@*c4q%;Z*lGR%`XC|wb*_~Kr4=vLJKNI}<H_C)*J;N~=oo`QL3)g>*X&+013%8gvuOnRI5#<sOVBTC}D01d=dMb4J6@(864A^`?Wpnct*j#Fs+nak)A*`lru;Mgi61^5@(fB1uE'
+                't~_J0scQZj7vd}N;#9sJwK>{C(7bPO<0Tdo@qp2E=qgu##%BxSQGkHfjJ&)P+{ZZbXPoW8>K;|!2@h-5nsKOOP!bt6u4e^wc*u{Yywmjp?HY&(z&3l6entTHRF#qe>YlG*cg-|z@J8=PCfkxRS~3I&4lqEZP=`PUJJXDm?a1`L8xzPg=z7LVa@P*~_V7fq$B#O{4QuK*'
+                'e4yKp8^xs2sluvwh#!{3h^N0~AcySLE_c(~WqoYi+NjL7vRjC;vJUvK!Z1xA<~qOhsH@$Cig`#>mfjWyylR9=r=%`kw{?{%KzaaFV#}<|Bf^-$uZ!n?9Q24}E*XTTigk@dT{L<FqsYDVGxDQ117YbdonJ<`iikC!Yi!^qpGCb7p>`Y9Y4YkDcX#7B2@nI48Th2EsKA`e'
+                '78u&`tmCKcYk^~bMJCGxL9BHViUx869pxK@`G_<g*{|2M%psp%Y))YehjFB!1tTYqWQA>Q?`86zPz&IaVaQ5CdDLZdXg~cer7v3Y1W`Mt3>XcN1(2gdnjS?P-Rc#Z&vZNt-tC#n=bw*%l7Z}1Sxy=rD>Qwo?hu5dWRc^D2jNFr3*Zx9&+(}R{F=|KA!a6Rpvp^kWOua6'
+                'o-bAF9rq%5I3?-`Dvhmr8{8f;PZ4R}eS4|*Zz(DSbXv^&$|#)%@07nXr+|HS$Evec0>d^qxs9vr?AXGn-Wg(C+qU%Dd~y)(F%irQ$cX-DU5te9+ccp*=?c~f(?zyDV0&zzR*Uz6=caCCvI2vBfR)#|DO1SX@3m^HXDN?^2MYgqHkPbpDSptiqfDe@^Jk@K+KN|v+?5d#'
+                'O9SS8=-YsDw2zBoI@Q7d>EQt1aD2Ep?pvluT2ofR9q&IYn<LI)<5{YYuM&c#a1qzuSp_$ies<HyC48HkqUmjJo{qrx)JSl)z5^Clm!y>3x>*)CjNJ}kk8<!V&hz)z#2DXe_gmq`I$!r<ox@*{$mY!nzX-@%iA!`)E3FA~@w6d>hD8;N#CjC|k*y(HVUsu*_4yg8c4!q|'
+                'L@DO7U6#XSAbpsz9xsS_R}-!e#=l6+lq-C&-D;Ghb&$3SB3%dAG8xdr3SOB_d1To+wPSIUt&C79K1KY*r}e_(5Z<h~9~ZkiZsK)@`XjXZ-;V3V%b$RUekB0D1U3L%QN<PzCE|Q~y@<#XZ`LrUBiPJy;O$k;!uMEx$0ttVJ6{SCBqDyf^w!Bzym6~YKlp8Qjq&i3i2bM^'
+                'Eb((dhy-N@Dx|`Esyu=+I6}uWuHP*xFJ3M-fk^P8eZzs9MHFr~euT*DSn7!P(h<Txv@D{Yy~X1h?6itSpxK=)pqXjZro|?5z0$a0ncznAv%^k+kuZ=?H2`9Bk9}3t5RLG>i*X=nN^A+ipa8FEE(bU!huyNzmzu1`p8?vPz*OfYX`w_;UnazvPZeYpIs*fp)*&pKYmAVQ'
+                'EH?kpFirROgEg6m$-*8iQ*Rw+X{j^qQ)b4~+5|1I=b0sjh4Jsg=Wy2CXJ5}YVzR;jm~f~maijQj{v8x{Cx`}uL^ieEa_sC<o;iFx@eWZa%PFI~sOW||Ne3y2wmjDp9rKg>figK5OkW7f5TAt;E#=N?2E=v@rL=*lI*n=-DBm-1s!{2=(#zCTZMOKdGYsdfA#6JiCbg>Z'
+                'C|21Z?yi{ETY-D^Be)v-;;u9ZYm)}rta7kXMDuW;pNMn>>9L8%cq+&P#8mi|!@a;c3nikfeZ-8?W>Upl3WRlevDLEggw|aDvs31**NK3({>o89AG0*VCDg||lga)H>FAbw|H)vJBt25ZkIjuLs*28+J5aRv@ZBhO2;p-K6mY7Xe2Fv@GfqM19jB<-b1nmO0oPh8TLeFg'
+                '4C8Vvcy<~F*?iH*U^|p{l*g7A(ew^xH#oaasQ@*Y19{5Y>{u-Uh)B{EAgeK`#+R_uQe~VOnlQ&(X?1`9tA7s^fJY6F-jFdD{K%g*q2?48nW${hJDBtSvh#aLa+%)v<oeag-b5}IJYr;vC1B(;jDop4Xa64HYwmh;T#9tS_1v-=pbE78(aZ^(vMSX&=_e8%r_<`HmIm1r'
+                '%6aaNj&Xu+?ba#f21I(^aeKgHx!w>15rEPbVluYUE88ym!<!&Cp6o@`L$1+=33imX9B0FO`IfpG>lHAyOkUZp4sOYhi56>7<m$I+=`tp~S{(EQBUmR~u!<ZQ62KR9ignjj?YK2jY-JkRWfa@qle?c>cP`@HKOSReQf~w0XJZ0^UbKA4&^i`vhxdjzk7DuXHdi#I!*st&'
+                's?#`JS_Rq#PX<Xh?jf7wkrn6CSLSMbiV-x~q@Tpc*RLY{_1zw<7C4p1-xwi_RTo^4`V<``9D+2-6hQgSa%V(8;Y9UmE%^sFse=hseKaiK<5`fGMUCu5|255L<uecUPEZacq3$ji2;VTf-w6HP>4SP#yg5o5bfLTDl-^Uru<gzNZ{t&Z^Ae-bT*h4J&rZ&(O`A)G%BmHX'
+                'ZzWmER32`^K0<ff4)KncJf>^90kP$CsX?;QaF8jokMsuE^*90g)PyEO(zsBSLUz=}fLa?0xYn$xch8Sjf|RMMHmf)#J-u#c;tj^HL|Og!JhyCr3t+V2Q=CeS^g{<$CC6^hF*Oxu1-6?+Z+%O7sT`oG%bx7D=<UCzGckhwU!i95niLR6+!qbZQH}ME=T5={XJ#LcBAdz}'
+                '$?2VmO;gnTj?A}2c^v-}Y3~9$8;#9MNqlp$NNhXydT$5+A+yyM?h`)yF`4bBt+FU~(Z0JMyK2#XiU%tC>7&LJJ-PhVJsSZg(R!+j3DvmQRa*?-CUY4eb~TXlH?E-E1mJx2^>VpF9{oYB$EKcSFJLW2;=VYqz^9xmbLbHyMFObOE>JP9$IArr(P%Jq3PK~Q?HmO0-=ep|'
+                'V+1&UpFS2NEY6|Z<{{BH(RT2mC)@l#(>bYe$xS4wlYn90>}t>r|B3L?O{o&9U8zY=)x%rwkCYOI)4v6Q3;K@%6{e{`M0s&I+azZZ_6D`u47Q79VJ3g(1m@zfWX!1<&KH)T<MyZs)toe*z~vo9pRd(4O@s;2MHEo)gsz!-<wxV+c_@pM$9Wx(Sj2~7ULvJzhm=w*y;(ug'
+                '2~UFW9J>$Be$Xu!DE&Qh0Wz1;Y}I(ay%#uw9*9qVljXjM)hT~B{%?t1&rG}cASaqL89YGv^58O#1J#A<wq-64PNQr?3yON{i<=HvMz<FOU09kCK=IVUGjP%Kr3<DMH{lI)iLQ9a;7}|i+puw-UU_|-yS6`R1q3wl4tY>Mz)QquUdo<`*m&WX6fTg9^)~ppep8HaU|Kd1'
+                'cO5IH9MzkS4fBN@bdmC+v0`7hdtU<_YyXC(B!K?SF$J$yH%K;q$c)LMJsB8lJn<;P%SnHFX0zB{Gf<a7<n@$uInmfKVA}lqYO_j<9w2h+u*a~F#bF0R#8S~(-SNP{%}y`mL8^!V`_MEDWi1MSzw}a+yUm5AR$P4E<fN|R^EUFHs|JdWEr~r0MnPJkzBpPsoa&KP;Xnz9'
+                'neJEHu!+3lK;0;G=w<e|NW1cIIcwSoe4mKY<`u>pGdq&zFUwJM^>h)8YdWYXi14miQ2NzdZfQeJr6RZ9T@G{@?j<D0c&Ea?PKEKA!R=ZiWtP6q`4nBS`>NF4FNuhA3#6bqlwV{yGiu~_u%}Qnre+O)ezx6+0}`V~^;vJ-1tk87;A9E(teQ+tVQ7QcUD$Lj3PPs+!u68X'
+                '=-5D({AotNlM#>*kufZ(y)rMjXQ2b5C;&9?y{xQ2a9DT+T@_VL$|hp40?$N32}ujzJdhP@%C{`#Gc|Aee%dk(dXc6qaSYj2194LU=qZp0F*A_p$`mD@cA{1^$|~)igW`1AaP^_BW_`Iw{XJg+IPewb^9$*Un1aDIMC1kK6|DjiJp^m(^JJVFQO984yBkC2UW%GfE6gL2'
+                'LHHIG<)6m(M4*r>V*;aGcVx*)4R4U~<XHEO1TQ2M2jd9t_?$(3R>!5R;!fp{TrgXy*7>JG_TQQg`lg%;uT6+?SufgHvbiOG(kdh~Za=Nd7^Oiuf(7ai%%7g-?}O95o2_O*O<+LAV<E;csVnS(^x8=krwEr3i#L#|tHCU}JVyC5u_>w^<GI9uqv>b(v(pj*U!E^242&?)'
+                '$EWiql?l3zH^GmU`h)wlrh)vKo7VFMcAhEK2Kr7*k@BY}nQ?~pep~ZtYTbabCP=9T5VbcY3f4E5gP0j!EA9asCm3X@tk1C?4R&x%p_Syd5BYSpuBBI<KLTxjq{7gHnigJ}Gq0n}A{2BgnVbbh+aqRmvdZj0&?*ohw)$7G*2SOeRDZmo5CCCR^pnKZepWSBeEcQeR{G*;'
+                '$5CXSddqw8__fsv#0p{-Xoy2eCB_H+)JuVh25|t{uodjn%!_CFdD*-Qj)EttKb1%GIa{U++yGDDf62RWCX8dTo%z<*0xT1ldvJ1gwndOZf0t|q+c#{Q8Ynn*#Df?x7=(+!Ms^_%**jR+af1pMHq-Vje>RXb3EipmRFKnS-j5HqBgKLCA(^6wFHeQT(aA7654X_UKf=4r'
+                '^QuEL-6Xb-TBup-?JfY)mv8Q>57pp`06pjl)gg7Cg5h!*MnwDWks9_XV40p`9{<ev9?`T@qnvZvJf|1NLn6;!6Ft3!UYR3yWB7xN>_%S)oD@KC(tD?!4@|4on{v;|BeBOWiaBv?5$ZD%Y97;E<|hFCO>>N?roYAUy~R&jy{4zx%$mBGF-a&eQnc^6gM6$Daz+<omojnQ'
+                'i?MP-afK8;8g#p9y<)bK5={d*%N39ga7OE&z_`@Zx&pW#4zG`krSN>K<O+|;jGZ#gUS=|Xe<C%a`($kTB`nWDat@t08*`}2AV!@&TM{ev`>O!f*?-_3HF<m3yFit6n0;|Z*n@oZ4oyg{#+wkGoFpm0uEs?I_mjV#HN$XW-dp)4!`7X&aIoEMBj|L2dsXhH2su9i<7Dn4'
+                'B4uR}%cs$e1FG|5*LCUfu1{Ow0L&p^gsw^zrBILt#X~hu&a>qWJ|w>6S&B&Cog&vlA&#1{Y&CA9r;hz`cp2#ock%i~O)PcRo#ELw)SAfwO}vEEYp5=an)8DzPcJi^0yiJS<wGQAPhRrmXmWY!J^-%RTA;*a=`j<{2=L87@X2Y;6hR69ebY79WTz%*sxk0f-hH<2ZDMFD'
+                'xTk>dLbP2LmTnp$oGH0v+88c*b0X0O|M~yuMzc!Ks>g1X?x(J`dDBkJB>#N)R&O3$?7l9l=B15CZ(1U9L^?6ErTCmY&1b5~Qywk8&S@1?>eOe~3j&AUO@10}EE?oqCXZ>yYHgD<Q4-Mfa*jj*T5D>mHKvKmHvVaV_?2;<V_4b&Ah~xpII!%Lm>44np7o0-_Z+E56sz1%'
+                'P#cpB=$s+x_ZHQ!-Zr<8GW}S!r-b~qbI4WQEZ5miwgk?kQqkBK`l!Ms^>e1*>R#9+CHZy5rcvPhpu#fD4pc&OEPtR}S3OQh!(nxf_*Y^P;6QFEa74ZH8WsHye_mYYiGS20Xsjo^sA+n_t5Pxq8>FD{Of1UtsFgk9q0dZ*{+YZKFpD{J!VdzQny7rduF1<McQ%E=<(`O#'
+                '8@ken6w;{qGnb+x0IsduxX*`c8%ZEnJ_mo62W%QFKqc$%ulg{b|G?11kkX|ND<&ApXsMY%qk~#;le!|c&cz?AQ(2Pp=-O~;xPeOe4MP&2mp;8g8qZSsJn&@?kzUZcRu36ud)^a1G5y+gpj3%^0UZ%;`|Ky)Z>VGb0-!M(xby$DC09=R)cDNwW^4)r8m#n0eLUaLJdksL'
+                '_<8DV8Hhm%UeT#ROKs=v1z1;Tm!;|OvDVr}5W2t{O&%5;xFHRwLev-8jXRFu`WiE_Yr0*jtA?g;iW+cLgWFhXG&023`+C@613&?YhH?5rONvoWC@<X$wRxSSZPNqbKzT~^H}qBgN9`R`b6%{_?MQuAKuu_c8be|gBp_a;I*mVG*#_PqgtJsfW<86PtS1JBPS7b$Vx|;f'
+                '=_imb*Tk^Un0N;_P9}<*3PN4Z`IWAbJ=M1k&JRt!rjU?{dbGR8F<l1`+Xj1`vEJV^n>P=zl90z-494zCjgPQaYCl+UQp{A%fksuN?@pc4)0Yw1A7kx&l2^8JHp<jLYubR35V-Ae-Y2~1RnVwXP7A*dmgJRgQcnhA0!~#sI!$F3G93Ns#%4}oSA?G%v{7u7JjZH6qE#t{'
+                'mi3l71Tb7J&ZYd-ig<iIov~KdO*H;;A$f7>yrg{~X`7P`RqJi3EtuYu)zGJ4YE`U3;<ZRdj9Y&CMk~#$G4DBc4f}uy4$?-;O$wDtJy)hyz8*iOMw5uj6reULk(95z<TEpY5~!pOCGX*xtrM)zS(%xT9zs)}0+f^Qdpr;*FDIJFWTyNjccBHZaa|tjUqLK;<fnkp%H05?'
+                '$*j@=f^aab+YZ2>sQbs?(C@{EZ`u^jp^n#A@}MZ$0#gofVKj&lprPdGY||fqZ_~UU3Im8yZc(JvLFw1j5==2!A@zho%}4vu=PD5HfH6F^zPO7nsV2Fz2Y}w1TTcO;iH}u|6J@2gH`r9@E;JZv{=zf)d<%}^B18eqVJ=z5|9-I{ze#1tDtkXxc$X;c3~4%e1LjwmK3Ys8'
+                'CG;Qy@Js~9*?N=Ft^lTiCK~lHOCjB~F2*L#@e_)w{YO5aT_1!P4i}`$tW4r}3xXSaQ~-SBVY1^V_sWG5e!+^eGdU%5vN%_Y?f%g4|MLebOsjH%A$*-CK)3+{i{ct-^u(Tc%BAW|kTqm@8oi@URKzS=Q2G*-EZPe1Tlac8&fXRJdMpe-pYZmLjw{u``Y-uz2$!E~FD7IP'
+                '(^_ORW;J7jeC1<L`Ha_>kYwz!TJq23P?h7t9mPbQqmtULD*lXuL?V@eL@ng~?tW6YU%jf$-zNogWhnp<$CYLjaxT=BItCs1QQHV4X0((4V&Ul}$~aCmM6_P>qi3hFcK+&25gKJTVn3xF*IoKwZY`#{rsypCh*-V~p?6v5_uS35*1fwfXKOHz;Ju3SkK4d0986QF4yf<d'
+                'VbAt{kWD$0Tf4!jM-#^{Ab2!q4_eYAEO>tH4{s^Z5T{mFKg$3O2(UF9!gjM1S1$ybZ@{Vm&!u@u1aQ@&!kY_I1w@o~ZI2+E*kCYGvrJ=%>HL1hmbAQskg<xX2rlSk7ZU}=eOBnKsfaa@Y`h<~@n3uYppo(CF0jU2&bCI<4^DvLptO-Ld)K@M%4WM6)7~Rf^ZEFA&1(eY'
+                'qXNhuL#6VRwD6x;aUt}pt0&vjC0R-K79t*d$w$4wmAO*8c!$+@{wJC6dtEjhubI47c%CDvM2e{~I8jnAzcu8gA*X<6zqxC5v0}nk5jB5ussXRCSixZ-hoxrgMiy=K<sRMC++Jw=WXgBUPp2DO{!W7|NtWEl9r|dXhHPPArVN>htlp35hu30Hf=<LSLn#N`{JHMMfa#p8'
+                '6uk8TbA<_$BY@jNMCcB-eL%eghcf}>q0-sBxC-y_9<qEtS^9u=8B5DF|0w3(_+9={gvgp<Dr0&P>OYrR{s1-p?iOQ}$VmIMzx+jE8#s>|{nk5?5=Y|C)B=EnwmRA5e`gtz3LYkl{)8Jiw;G;GUCS2}aY35=x1vr8Nu5(D78k0RCsO>=*Y$1&-p?GaORY-#3u2b_wk`UI'
+                'aE^WpS_b~HU<P#+^4qk4(Xb&TPJA5Wy;l7RU^)(%C{{;yvgMP9tsN9XcOqNG#Y<r(u?(=R6VMuV9PsdCMgoS>mFW5XZ%kLPw)9mk-G*RtpI_GuO-k}IAt{@^`;XJhihH7$U(Oz#X|whLte@HJ`dB+80Fpr<rt-t8Qp%m>#4=Uz(tu9Lt%jc}zN<arZaN$GN0%3_SMuQ2'
+                '7ct0YoX%tzUnegE?qcYm!O9UwUb&P1u5rp&Z1JfY4@IMB4)tlX&j+8Ma#b(=3aHV^tLLuE?<rO_BRj0P0-<&78HL;o+i)gn<+}*R`A8vn(o{&tE7aen+<Rs6j?FMuwy7W&z`~y$P#7MvM4-lmu%a{>0gvj|H=OcnNA^~b4S~TcR_UQw+-ft<&Z<(JAzO!`=ejNqx^S{`'
+                'E{1p{B_XdMte2cJNZ-`CtsG+w*cxPgQJPs;k$EPa8-#dm`ke()0P<^<$RF;g79wwmKnL_rB)P*=j8uJ&uq*sGk0{hwYaQ$NP!qM>tl8R3?we_#(*MbJ&Q<-or7L50vDgMzNFELXq+c|*z}PQqXOK4LtjjIgG&wg?48G5n^;IGfn{GUqvLUwjd`Fc3E!j94YD<iN89rfp'
+                'gK~H3Y>eGTK`FGXl&KBrTTW$Bciv~xN8uM&45nTjOrxe9((QCy>}JCDYD0!;yAhWToRsS<9I@vM<^QUPh^6e!Kz4uxH2c`;Gg9V>xd?0oAu~=u>vQnhZ$8cXdy6FxE)eNMxg#u}2M6A`HxLmgros&9sCUMcuI4SX62R>SRYVeAuu$q}darbY9h5Ymi5=PpHcC-5VkLX+'
+                'Y}<0oYA?;Pxy3m=kqd4l3qC<0sYi3ap^8Lyf_~gW#*k0^H3YqPT<uc*oj=*H<C|KlhA_LiPvrm<T!;2dM?xS=zQR=D_M?r}RhAHg14V|pdo%M3SB0P`uqy@uojn5q*teo6OsyY1n?*${$CUv|$b*;=Yfg2i3S%S8@5?#ly3Uv-(rGmmTZ>X?Ry(Nj!Q<KejYJOhi57NV'
+                'y`lxx&Jvz+acm+?kJ)<pLiKBgh1+mOJvI%GUiapU2W~iOO)Z{ofR#J(Qt%}#b>=*Pf7jz=D$=bN(sWY09d@Lvz(UISv;O-2rKe6A#OS2~?weg*34N1ZOD4$;Mt&#)%D~b{a6T54>+99zsplHkmS%4T6M(-N0`8+<?)%H(-Q5(%szwFs>CF2)XwhX@j;^wE8T^S>2!e<?'
+                '!;WibgvjYWzOyZ`Ns5^GU&G(s>(Bq=t%yAtGaqyaA`&g3#zH5j_ePJ4E>|)OXIWzTRsDq3IRjPa58+5AHQm^s|EdM^oRug@y+I9A>8Pa{$6J@?7BIo%xCE+gA7em3RYuC`KgoqQ{vMybfem~(FaM}yJp-z4Xnu6Z65d63L`740pVxr=mc@U$d)Es;+S^$Mk<#YLjoP{H'
+                'sGMqd`LKy%dpkKWHi*tfGRr=92@QB=_zfFxp`AvZ9PC}@4M_^>U@P(ko!ehqEUlOenPvn2CgHF207d%pnbCjXFcmfjCW7Jb^N+VnIdM+ZC;t<q`IE<efr(qsI@a-Cej0u%K!bnV<(b=0-LJI194P-K{iN}D2EQ$79ix)vWvTGQPRnFs1=mrzOJ>j}gkeX)5T1Waq4}v<'
+                'C0@Q8?>;|D7_d)p>shz=-Y^7h{LMdS4G51NM7!cj`bfX1)QrP8`AP3&X(0_K%N6&ICJA3YJU)}+KycorlpOa(r~e{6o9CRW&QLY|AMGBtDW-XA5%rP1N_X?xKWU^%X*r{2cF`P+rgD_=Oz7~tzlF)U4K(RRCJ|DHj~-cNIsWxT7Z_=}(b~j4ad%s#pBtBq*^tXp=MgQC'
+                'Yp&czlZ+uE#bl_zlQ<f8DI>I`M@!x8?s&k(1n*gx%#0%!q9Y2(x#7K`^p8c;yQG5DZ+xrgNQWBS?4S?FXxUltY&g!MRmBsm)~H3VB|tJ}Kpxn8Tz^iSqSu7SNv7r4I9GK5BXj%9-=%{|jX-;H@vndbG+JuRkJ{rcJF@f3hRp&BI5fPG0#mbP+K>r3TZvokAdB!$&ZeAb'
+                '_jF`Pa0}%hnJ3f6RUugE2GV}}3nqO6OE<g7RnfQu!a`8X@e3&%CpN-OFbj0teC$>|;Y*MGjcPGgHLebJ2DlCYQ>oq;4icyt2Wkq>+CaS*dHRX?)|NQg-`i)}Sv<F(<G7tQl=;*O_+yLV*JdU^ioSwG=ofx;A#j{NC3`%|WIVb?9l7m3Vcr$<LBiH#sKg9S;O(~)(Q1sI'
+                'n7jFHrT3tSgHcAF9bo?QrS8C6ats-z31oi5u4K$DPZ)MTr+k|i`-C;G0_tZ7s=nnqQqX+zBaYz7aKduvArhsNp_rFm<xOAypGKxuT<#T_LdsUveeJ@PmmMQXS%=Upx)Y!Cq4>fPIeQU%cPp92Sw)zi*u`Ms7Qyb<RL)T_-?#95sAj!`kWLT9@W?0RAKl@f2d0VlG)jV5'
+                '-z40)if=HgFf|RIsHPcs3qiW&ccBvkmAZSX^JV?<kG<QY%sOg04td?CI8`$sENRh<punf_mO$_MbmnEMZQ?WQG@X)5Zo8Z-14qoIFj`sW=n=2D!F%bGfmc@~@tk3sFYtRO(r+3Sm6#5Ya#@mg{7s#x#XEW$hCi*e^FK8N1=^%xGabQ?3d?huKajzgNwQt6dwLcX0~N-U'
+                'HZ&Mgox>ubu+o`|-FdTkhOXkoT80rL7El-Sea!Wo(a|oZ7pUK!h_JG|z-4-9K=fa-M06IV{DBf-OPipQq*I3nEPxuiL~Gf}x%4Nm>Eoo*t<z4Ju?-daPRCGjuq&8Gy5>^jKDj8^3+dHnwyc!{?D?wPxav2P1mUFvmTb#@6W)!p)v?uEPWK>JC=;(l*PK;ePuLJTPDx2l'
+                '=|>h=7k1X<Ge<uc!TBrD)?=W?*!EMqWRYXXi&Rx9`wJr2X)yggyOUU-FvTTYS6jREnx639+LW}{IgQo8C9SkBH)dWHR5`re&UQlBDv~v!Bc6A{si1@}(746|11DNoFw)nDD+3UXbr*6K2j{TcFQ1{59zJpZ=pU*TS8zpx>%Fb_0P?9Qrv5Q6qB?<BC7<L%X1=4}6b0fQ'
+                'u#F|_OSMT%9U%N?ra251t(G7p*(599=j8I+p;6IDWZsQQAeWsn7)B_(@G;Z%YW*;9n{EU$j1xtOw*p6rFC4D-4M5_Y##1rR%a)YCM$y~4x!eEa!&uuIoF3ZRPSIkuN~3YX{E(Ng=8HGI9jUdFSi5UTI#BavFTfVa$Dj>G##OiVW>Tyes9CU`35rjr_TD*fQ7OLO+$rkm'
+                '%A0byAgoqCb)t{xgp_}x_PYLXtK}BduCK6`hvmeq#Y+LbIs}o$T$Wws(-#MPc)+38Bu1KBkkZqm5l-MrB;tI^wo5ZwCTlS4Pa4#D7BuT4T4AyDLrJ@mzD_F0reY(pFvcaR>0^OeX2lw<2#-!3FHoOIHg7sxNlC;zV3x9A&9e6(JUZ|sKnZc$#7mVjPpC8&h&<YP@du{O'
+                'XW_U?_FY1p<PL&0B2D93U~B<Hvkek}^^H)^mW}g?B>)AVp}Z8vse!~tM{FK~d5k1wxMc_z?JHlNK_X0qeqqQfUSXA!c&ux8gGdAkzlwqKYnXCTEehe_X2Gdf4L^q}=MCy}HPfw?{rtB`%3!o?=Yaf?7B)hGr(!M&skB7vWPG{b68xug{4ze#mb`s)*WPPslGU<SGn<q`'
+                'Sz2|&C@JUEAYL{eZUcfsqU`o+NF>)DX<N%09lPGQ#TftYw!?d<PfQ&upjdFdY{C0(L;N^TG4ViirX^K?iAPvGC6wfNcPnAT#K9<CkNpe20^|rNKOqKpZZ~4+@NDg_XeZQ9cxasEEVQ&2wS`3aBvO6nn`{tGBs<krE}dK@UT-?tuy>!*d7hU}98(PtfBBIi7Y=e+E&Vec'
+                'uRg?|jPRon8o+2@7!Os$TizxG%iev3{98ImB{?s387`v;ql$!<4(zh}JSD#aUs{VOUCWln4?Mp*vUaWF8YJQ}q2Xa1i>V(s-`AWUNV9sSm{CEFGgyE=x?eT|6+IVIb^}W<WtF>v<w9_Kb9h-z`Out``jV}UYv9#xv*i^yNl{m+hiN2|HN62a1MDAJ&J%Bx^*n(|r1%tB'
+                ';MHq35InC0CINuR2YXurBO461@eB-v0+@v^x{6v}$?#368pdWG4-Sx_VVEGmI(M&R`Oar7Vz0s003r)IzVR;blzOlrmnow<8N8nX_#Hzf7{LsrM$Re%^=(!AR%V?peICerj?{0Z|F7Lr2<Ie7sP3f=ui}2M9MpR~+lh0;zXqe7VA=@Kmf5S(J_widntD*Ks6DZET3whO'
+                'DluW>e12elm)GT~AXef?<@k=nUNK(>x&_*84=T~`KNG0!e+lT%k~QE+Sw`XmFsOM4a3&IyMcGzYJ}kn61B*;Mp>GC$KPGu?F)w%0Xsu$t2#FYp?&zMiBmWVBMjR$HY81%Mn^NH|+TN}O0np-nP;&hd;!hc<ZKq;jrWW_t$MuhedzhP?m8uC(xeP*&z}gaH^GL~6Yg*7='
+                'o_x+5gC08~Oku%ysZGo6Y{IR6>L0;1j$J3wUyL{fY!aMsmRs42KJ@JmAjPj1Po9cM?<g^gf)lOJN1dZr40Or&o9aoeC0``N&i!albHx)Ba>|0n%M{JZ&C5{|aK^vwsjoV{n_0@L-}7HMtxeQ>TmFi3zkqA=oz5)_pK<13dhSogd{(hJvG<n4M{lK;Rc=8pVo5hRp0KV6'
+                'V246SD%!+BGe(Prob~I8wx8}3v%hRe61Dh^WSFHq($%BzX5eRjEV!nXMV!iJx)3PH6#;v^E6OKzdz?xQfX*DmlmcMKjt=`yXOw8s@Ws1Mw@JP*+0}HE_1PGnFo4kGn?nzKy$ihcY&DHrwnbf@ei5i4V-$=j0-Ho?4uTjdsyGIr(yqiA&b(Q;fH!7zD{njO-v}^s+|kWU'
+                'g(8jg^wqV5>k0fd5(hMY`&?`^@?V9E3vbPB#y|K|fbd@tr{t(Em_)Vk)-_0P%LUE|&oCP3T);qCe6;`CM7%%Zj`j@dRKB9^?OC^+Uy-z#`QY)Yrpind*w%104oViL|GOxTJA`+`vBF78+yNoIHO{v1%`$^x1Id<jnCmbYvCNzMUw_+n6ATaTPQ1%z4P$jcMOMX*;s9#$'
+                'A*`mlaU=8|<?q0aUJyc2JlzP}p}Yy9k;mWHI<aZ+NsRcRfc<2K<k`ew$BHbh6VR=yG$JQ?lXMxfk0la*Uk6w`ciSzrH-Y1Glt1+qyRFi#pQRB63(XKu1jz5>N(|FlT!fKck;Uy-A6kLB6J5(N`Y}ap%D$33>^T&56_X%HB_y;hugy>-Yew3G%rL-y>>r^p=FFvaRUF-0'
+                'c_7v`qs%4w=dppDKG|wN{iKKZLrLCc<u?x%AO9^lUcMW~hpMTpX6?YsSDu=H%&Gf`wf)$;<)F&&yu~?6SP+$d6|tpf3=1xp%z-Bo(x6CMx8)UBQ|YhefwZ){I2QY)8Tt?(xfLp?9Cc0T^R#8AVlzIF55|~EIK}g|q&4~#__dP2Znv@hui*Jfa(bEDiR&APZ0g9zyoBVy'
+                'apyxzPsQ}08^qd({R1x~&`X=AO=ov-1OTA3_-`}mE6!(n^;ScT(<S(^)3Ts<hO-HAolc?Azy{F}RLhE|p{Nhz$emVjKXu#-VMjWyJAuNkZ8W5zKac_@;3~*cNl2k9*7EPRJf)}lqtYA*286+X#rpZiW8h2v_w1%-ngMDZ0$}27O9wxIjY;G;<^il7!dmo!HI<*!(_P<S'
+                'cXEa@!DI?M*|)4W&-mEw%|ta2GOnqTNIyk9=P=FzYh<o4Mr^N0n3l2gVi~{$Wm?c;0vu8MX;u|k1NWqUTAQSL&5Vzg!RLUzqX2C(RX~nf&8k+;?#ce*P*Ucsacnmhge;=jbpMJpGK*eb$zHl#Zn|O1Ge?<fWQqW}jFId!G@vkPg7evjzmC_2JA387k6rkx3MzxF;m)i_'
+                'SAgv1>a?>Rs??f1STn3&JN@Ia;NW6#8jh58#>02o>E$PVYb6JdH2jR*8Eb7~Cw7WFfsC9{GGE9WV8j7cXDzX!WUP!Tgj~aC5e2c<a(TJfLuVb}OZ>I1#ZnXK{PfK;ScP*Vt_tDT%)9C|+%U&g;?Q5q&V@i)TxO(@BOu6jzDp5V-MsUl7%kbZV1uIG_0*1ZQOBb76k+}{'
+                'S9C|rRn=|YQVT!TpE1MCt(NS7&xPU}FUz};K7t?ElY?_PT5v%go)<ZOSlpHfiW)_js|X~!SAD{DvA`sgK3P)vxg3h>yOaQnlx-K_z56-Rj@0r`1%qrp{YQ2ii0R{OMui$Lll9wLBpCAMQNYs}2_ft2Y1GI<YptEI#lg`Jzu}eu<ohXZUg{1`xrb>ejXxWQuf1_xrh!cG'
+                'aEQU+K-9F6o&uhx54&n1)JNSe6^R{Pp^V>yH9W@8d)yW=o*yY;kL|ag(R4d;;JQ^aJp}Uq?l_P*O<Bx-Ro*F2MUJJo{KS&)mKi#Adp?jb=9iOE8hhT=ho40n*2rlN2I<;k{UK@4_bJf6UlD&q*`38d<ftoSS^ji6MoENiAdAi(M4%+R!nCnS4|8ySV*=@emVYp+j8&;E'
+                'xkA-#XLD)eCnW3ztGFSX5!M?ZC|E2(#NV!9f>=EZGwOkS^vnRT1Z(vLwg)yA)x4vJqM&u}9o-Jb3FT@J_^*!}sI2p;bBxY2bl0s&Eqx0eOpq{&PBOIbmnx1F$l>zrUtXhZd$y;BdyP%g=H~^Wc6=2#muXg4L24yS`3a^(M-k%PEoWW5F=c}zqrH^xk$qC8;~XeqDXf9>'
+                'GVI>kreK|*<?Qg`63G`l&p>~R1V&jDFjcQ^yAJqc+Va^=AlvC3HHfjOcmwVKY<K&)@mZ{oraL`2_ItQSA{4CqcZ(m7zr(n{!EepXrvziKdnQQD(Qs$$Y)H^u-&V1U7MMO-kSzg`V6OKJU?ed~q|d)p!{|`Z1}80X34jro<of8gE1W4Eg!#ovH|%~==^eitG4b>;nIqXw'
+                'i9tK_!e`&TF|G*veRN~*qojKmsa@9Y)@So!U-3IrgPG~X=#zx4)xmoepIk59ym4!hu4z{Tqq<8gFGJ%vSoBjEW{cDk7q(Zv;{jRQ9Sin(24fQAKuR9Vg8sPI<e_$y%~Nz6vtKsH0y;g4ViHqo3mFK3Cm=D8e=J4(+kHS|GqgN$7}wFaJ1b@%8#Qc~=nL3h9u17NL-nyD'
+                ';^vYaqsgq?k0G-*%^4Sj82`ZZ!T#)iz{+M(Z&MTJd_>A)Xrrqn?8walHZpXF&6do+hWMyb(vRYDB?bgA6a;9dD}|y00d83v@<6UVM_niSWpQW^qRWuP%#@L=1tv);Tr0|6&c@g&D+!n#jyXq)_*>eUnV)dRq8ha}(xJ46WoaqA_Fi9l)|zQgDcCQLindYCza;|ne|J8o'
+                'SMb?486j@b?!V4^td<c|efr}URo+Q1QHlLsjIQ;pwABWc5+EHwmC@lVhr$q;S=<^Xb4aa|l4q+E7vS?=|HZ|De_=<L`0|i@?|?(*G;7PZ-~N`jsQ+3|9qc+xo-tBR%N;^FK1<aCid~gVsISPkruv3ir>=X}MAvxp_Q`J=M~)#R!$nLixKv>h@+a0IarM18>%n#sV^VVr'
+                'L6)?;r5V#tpCHj5&QJ3(nO5YJi6}a>b)8U}?5sXRsOp+<AznSuIKw!HwmI+5;!!_xY6D`&WdSiuu3%^@1l&>fD{JqXOqsN*R_dJy{7*2aHBHF)P2R_OEQAO*27VJEv%#06tF8zN)fd7CI9)6k7YzlJ@2L4}{81LV^n%f#CZxfKI2Q+!H02^f5PXxRa2~8X`;VmT5f<9y'
+                '%#P_)D%fU@n1_E2s!6cH5uU89hSsWsw6;}k=~ZN{SC)u>W$u)0g59Sikp(RE>}J1b%AhR5HXUinfR4*vxkl8mrmVI`X-<pA8+-n<2O?XOyCHqj29yzsC2dl+sTyeOiArKg+dW9Tl$dQ<B*HQbs;~M80!YY9g(_iWUnRln5$Cw)TpXR)6e)}*RliYgett587b4JRHP8Xu'
+                '&L%aQK2O7OIQ7-!=<Hq-bQS{6d-iW&Qk3EjB~^+m`%`U*9cDl&YAJC7$IBW<=oq)L&8uaJW|ptznAq&=c4-xL-pdoyvi6+a16Nm|J>uN{Q(7vdhTwDz!QAV}_$a30yzl%kJP)`%*#T5nS^0Gxn6UUOkk-Hjrkn<~`SC*f39+h}V~`g&=G6D;x!c-!cj~t@DvtnU>Rm2S'
+                's|d=Vc7~X$2!z?yJgd`xEzOH<To+adHTo0cc4!Lp$3>>fa>yANxdGsf6u}ALe__CG;td&x5n31mqqd0elD541Z3v^RX1)<~!mC~c0;p{KI#W)%|1UAPI4^t=GMDSU9NL@cGHP-T=umHm5*Z;sbC$}I;VI_OH>#jh*uZk_%4krg)_jW_WIPJ{m6S*UDXIBOaQua#tUt(Q'
+                '($&`KkaD=ik`mGt*^ZXU8lsIS>^Ee1{evO?!&1`FNy;$$OG*&(Ic`{e3}`oni?!rqc1z6^R)bSCuhEESfAJi<kD+g^HVpt_ep}+PJQWWuXRe)C9^&1Bfu`EI=>4Gr-I77;sh;1itH}e>JHBcEjDjsH>$Z%9d?GP7WOGM32`5S<a2GXM^sO{3Kxc?Z@y`&J8H(DS^9T#j'
+                ')}g>bB&G=@inv7&+@rjkk}XHqsORgG5ciWEky+gZkD%M4PU}N6lyZ(%1B?Ef0=<8rftJv?aN)MOx}d};VA0T|m6Cew#L)&k=kAvz@ukzh%||V_V9x@B{OCWYkP70G&JyL23Y<XTdD?20h^5N-=P6hDaoiqb>p(36Rv=DU!Y4|_E5Wkm)Qs-xK-6QAH~u4cNy5RIZ{|rc'
+                'PKxp53kOo9KSKkuZuD&iTyronW3GBlp;Vmsa*?7}?FfZLX!w8sa(M8fJ?mt5ZJ5%hz}6CJ#+t!T!T(+ir<!JK82WMzW6S5RAjLQy(}VY7>LOhz1jEBT;SmNm6qK3EyPy?`B#6-8ZixuYnVh1nzNAPr1BE5u6`%IqIXc_^50gQ!^r}Q=DxX`M?+|%qF)`-q7du-$8RYc0'
+                'KOkO$J(*}&-ZdAdNgWe@KZfwRWwvY%i6C%sT?%SgRzP4P8rA7aIkE;qXJvQE`1L2w>F=s=&MbctF+^1|4K)s<?RD%(N=SQDs*I;Wjq^*w*KS%RnVbC%_rrsIXB+9pfq{H+qsLXC)-U^P&Dx}Z$*p4m(=#l`f#h|S;-d_{>6dO5c}?xAD(>(0V>$X`u%ijo1&%&2CoGj0'
+                '-F?M+BM8air)CToWMKmnefNwe5SPu+q^%+yOt2r;A28G1lh?EdjNza(HGFlN)f(g<*V9N~nM#0ad1%(rz#B&hPlq=v`jbtCbq(JbVgdM#*I7!-i-r&9z92PRMxsAxN#)=9ooHc>hg-b6{Setyfd`dA=2lTzrsJ~V*|b4+&>;6jGj^1}8geml+^(LQW%4$^XkB5@SS!jZ'
+                'lo%_coN|c#sd$WAbx}zmP`;lc8kiQ!pQ?#c9)3RDLS2q&qJmYJTKlp;{A&_*iER4nSBDS}Hx{#&9<U`Wym7T84FwvzSGLC{pTrCCWMIsn(>fHbYsX_5gvDhDhx&Jts(lOyakaH51?|>t7k^#3Ej_vno+hXS=jupg$N_Bz*$ioM3bvc_w@&Ov<~xG25qvl}k|LXTS3N5K'
+                'Ow5k6we3n|<2#&%B3NM?6FkuRAod*&5N=c>B$WTr6if{*>CXgV;V268qm>N>+ebKeP*;{R1h?1Vv6_$>eC~7Qnq_<tu(qL7U9zDxBm`~t!)ama5lke0k5BE37Ng2%XSK5sQs26rrP~ts$@K$l>dpoYQM8HXH2R?r{2*xqPgo!6h|Y)n*HUw1Hy_)wP+@OH+z4!~i$63f'
+                'V6twv(UM!&8$jTlkI?~f-3>GgI3<u!0u|Q-M)yK1YqZ|5VPUaCfQL(HJgbH9is!lKDQl@di348X9WTyXpYwtuD+e^v!20cK8A97{OM^rTA-Al9rmzGeSIu(hz2FF8k6+&bTGTgj0aQX8ljP&p3Q<lElaW4J?zzL92z79|ROb%+*9(?Jf{=CtFT41xrBD*=A#Lo-cT>vG'
+                'dN>1)_j+V_tEw`EpYQt=uP&7zxWk{de8*JZu~u_Ho6$zaNe<TyauUjgfI3W=yTbt(<(2?<4uFDZ#UXX<s;<J>_tL^js>-~YSUQgNtGEAyv|Ah5z);#61+tnGkW*@+hYWj%#9x(#bD!g?=Me)vYuNw$(yVJ2fTZl1M0C?Cz^{4j=Ulew^6jdlm`Je0#KWp}=U3Jr!D7n9'
+                '@=Php4H!#^S!UsVCNAx@wKULXXLfrabl}o%@ooue_G`K?{(FX1Tsm_mM3V1n35GK*Nl{jxMDBVi1#z6S%32B8EYtjy+Zu3kH2Roc9qFn5%3GVUj})P=aaLMfdE%dH%`6g=X5GPW-jvzL5iS>W;?(NAJ7?>Om(qV?>Y3yT07H#Fp^)V;fM*xAi?HKJjcHj;Vfu(?+4uj('
+                'Kx<k;JlYu)G)jyNx`~KDR{rmfpFZ^r?bh*&48zb)s*q+kSqn;MeF+IJxw`)b%1}br54pebGp}^JpyhT2kB6V@zFJ3t2NnMN7|n{c#B59rcoMHy9*3{|&1uL<UbKE4;zY+)@#Vr&CgV2Maa(i;y~B_O^cPbTbhZq;N*%5YvIO1}v7Zp%0~=DO`@MZM0{UJ*_f)1eP^1yR'
+                '`(b&a@;WCC^}zMBx80YCM>fnm874Yh4P8Mk<F^?Go8B^B`r>-Df}H#m24;@9>7kKK0t!$T4t@LCFwT${#LZ6m*Lo{4C&&z(NRj&)b6hSs!1d?B%X(yFAolyNkWY~b^@QEw!o3#ufINF#;=DGRc{&3_&lEoo73Bz8ufaS>3EukvSG7!seYNa`a#a3kFND{GMd!*NeL;F4'
+                '7xbIt)@fIil464ll)&yY2IYC`viOQv)2EKGjlD%NpEeGQC67El#<V*zXEQ7RaFuc?x-Kkt)vw^km6PuJ04X*09x_~`S&IU>?nyStS9cXnj_SyX6nAnNm~>FM>;1Ng(;wt&`&eR!<eZ(dQiX<h5;+ER5dLkDRn~jF^qgD$;UV&Pu^e{mcB{DYm$l?9b0Zh9{!;u@{8tm|'
+                'P)yab3D5&b`G(Ep#x%g^_+cf3uyQ8~Zx}u0Um!8P<AkAsWI7*a*iKPKa~eOIuU{-=tC2wvBOBD{0W@XawIpPgrFr5b?cR1%sdNf#dNfz8cJ#TtX#_0KzH>2Y0G`0eFJzb9>JmG`wD4XY<tUs*sL|JO3GV^C`-2Fy!Rq^e3c;A7`@hwZj7@|$TNV*Z_w%uMawQ-*Iy0lS'
+                '+ew*Z0FyP^S1ohZ_lgTN@-*SiUIp{Ocv=pY)zc0DT$aflDO2%u7r}y&CsR-n!$6Skz*@Td=ei5DT!vLVPuJvUL+O$$T!)H}rYl7~CIU;m$eF=aOnuQY1b#t}!(Xk_7A5KDs0s{8m4gJiUA~5`#V8c+WUAMzw04H5g>bt4TkZMr`!;U$T}!^?oi;f-awkbLDMPmgWD+bC'
+                'CkNiPByjr$&2Jsa1+{70Mx4S0Tn(QkAlYufxt*#7;Zk#m)_&TDIBDzF5xZc$=3kn?k7QBq-sZ#1qMRBDfzEKQm}ICV)_f~qp>5`ZvixKT^Y<-cG;~i_IuK$bYRxk`zCBe*e@J}#Viks6betQ5a;e4nVygX9b%m(Jkc0B?>}?8h|F2ffB-vAj*b_aNOm_sqDDeBR26M-G'
+                'kL`TM$7pDDm!KH>(FxlbYba1b`^L*tM1#BDh4jJp@B4aLARjAodhH(wDkB(wM-c`NVFI1fg9zJ(-*teOhCwfOj1uM-<Z+Q$1)cqtxY9$U!7!S0C^d#0AE(T9K-)iO;kN#SgutX=Q#-HKN1m;jai_v`^z8$1q+0&gqX06Xp7kgqnAv`6E`H1)@`GBA<Eh<6zaYF#ktHML'
+                'L<IihW0+8^o;AW55=pr?C;y@lQx!$-;2&&u7|^E=oK;CU30<TmlHQBY(qn#tIdze_a1pl^3ISbzj%upzq!~croa;5Asm<eyEN8^$cAXrh^Db^C?x;4!zyDsyvf5<ub?c&coBVlHv<d1jpE_Hd)`CJz=z=l~8ew9Rh~%6k%5<I>r<c<WfQYBrKI+AR|H=5t)38h1+1Ge6'
+                '@{!FDCNmU3d6I~vWdJzBn!pygZtsdDm`F2ozflcorPOf+nQm;UYgC<lGc=zQ!I^#kYvLj-7!XrGWdESy7x)f;Ce;lqn1mQ$6}fLHzX_UzC#Cy{()P5HYVmj?(FRX|Gy(N_&Y4FGV39HH8;iw16xGeFxnpFd&`MLyVS0cjj(X@M;a!N<SE!P~^Se37t)jVrKzGpaH%a>A'
+                '8XJiDJ)<})OAomWfjXYJiVk)vUrXyA9#!T4QORGxRt!3L-wq}HzU#wqSIM?Fq{G_!RyUbYZ(rdLy5gevi;Z2f-Xia;tn48xh{F=cqP8J&HFu3Rg&NPE49Yg-VSC3hsTc=qiUS)Q*b53_YaL6IV{%#7hTW_O7q;uFjh_W^Hq;Y;p}0gHX5bf9D)wX~z{0;=nr^>nq@*0!'
+                'CkWa0{nL?pea#5VV+p+`L9lS2`5jHN`DZ#`l>G*7r|q$9y1!x9F!P3*;|Vv2_Bl}HV=^OFIp{N9`8Bk*{;eL}3jOfHkK<$!-q@neyw2B#F+d8oHleJ(Tm7>tR30?>+Ln@^PM*3d`T>1MWFF%7VfzZx!IxuU?hWtxIjIU!8RjYpr%K`W%p9QhRR*H<8-B5B5-l|`O(eIK'
+                'pRidryWHTNv$T(3X#(lDT#C(cT%R}0Jog%(R^}++%pWzh+_K$4j$~oD3D%B0mq*s~uW)A1n&ZEj&9<T$1Iz~HROcE&JNGCq%%o<tgijJc-1J2sNflFdn_!8d6`Y?c#hav_n_+I!7rC8hg=^qbJ2JXfvMkGi*rVm?zJt&ww2uHLHJ+8?R^Cfq!}M6J_b8;~R3G7obfVC>'
+                'ZtVAZ^#o!IWZI*6KSf8Uw$uVWS@Aib6-5t~MGP-twBIC;{mni58Xyo^-SmuK&*p)2aw78koq2C0E`ZZK<Mu7hqD#{jW;uBoK$^q;Mk5Xgk25NZwHncGocBCqZ=4+zkhNsnE`&<(D>gex;?W}$nu+jpWaCsd_=x#oW(QOhY9l*nj8faH2~AY2DSG3UUVG3m7F_ZH@p(gQ'
+                '){sY==U8$M_+|QZfBsO25Y`VoAViSrW+OQ)FK@9MK|+uOvmj^B(t4gjbV-13mGyLz*$0wj;|YsA#tTjn+L8RyV|4s9${Y(T7QsU(QD@7&GpLTrn-#dkw<O9u%0c+n>wT=qOm0j14I7E~5rhe`j<53uE~bh;)|g0)EYEuojkEP`XUSjpz8_aHrEzl{X^sJ8Y397A{J+IO'
+                'Uv*$G?!Ha3rpo}&ZxCLkBnRjNPuG>FYP1V1s&D{hT|EvpdWlmoXoJP$3eYGHex5_WVs~(~2!5G_jsh-Iju=g6wyJUM6wsh&<1YY8eGjdOEwvA@hY9a+t4Q8qg=g>hf*y$f<CiFJ?w{Y0N|~uA`IjV;LkZk290`U3@<Y{I!Z(Bk+h3`o=FN`!MaMq=K(`d%U?Vg~b(mDN'
+                'e<W8Y-tRHEEGMplchPqkwVpmZAcem?j59v{fbquAMd1WhDQA>R<8>ta#<A;cM0`q*?T`!U^wC~WLG2{kQ44_2OL@@Gd(-(vgWF8Gm<Y>Sr=0a(z&esthe{iQxF&h5AQ?e#Nv@UYKB0X73^k{_cy-mZi@H?hf|>oJ#$JCSbX_U<_2W*3qO*Em7+a^MKB7w)W*8*$R6fVz'
+                'jW$4JH>U$JPC~b5*9{m8Vau9flwwEJIa^&b@y^LyBKYHlRN0QJ3_(sl5-v6h?u5<pNgM`SDmpC^$8|sjaju3gm&JK%sO`q|K9-W)Jcuu`$!%T^cR3f1Y*i^<kkFvT8|D+;b;ASe4jUAMtx_l&c52jV{vc;xO-a`Dw)^JV;~NU6#P(2N%OaalFO^vJvK6r8O}$6Om8f>N'
+                'f08^x^GXp^6{@R`F>8tV%Npr+1eJXE9TDic(r-G)^26(xAlCyQbxrL}$=-Eg@ds(MjjX|gQUcjJJ51aG)wP_qy5+1_Ym~2SCE+*MW6-PHtAMNSTd&?!F^Ld$l)43`OeXQvVIK)&!Va~<X<)1^3(iEX^^r1qOm1yfuR4bFcAt2;Z$?#L*%>RSojadXp89YZlaq}6zDif3'
+                '!{b=4OXR3ub+;DK#Q&x{+OPydEJS)qY_{KltF-&QokO3UxzwM*SG#1dF-SB84?$Pan!7wCEH_X)SI1o<=>i1LAyy^Yy&0V&{Q2oDr$uP~CnFh%T~36xr4n?fwiKZUsifTkl_La<k=5)5qzjkxe1=P6+%>tfhC!)~dqI?ow!&aYx_O<=U9<OIT??j;Y6(n?IPS-^v8;$*'
+                'AEDd?6UTDXAzTeE1rkn$K~>;TF6k(ihELFBm?}pDOrm1+I8SI<&)JGT*{m{=uMuAG$Rmc9mq3C8^261b<Uf#<CMrA!u(X)}p5t;)C@i18g_{7}%xb~pt6i5JEy!2sUa6Dqqa}M#Kv70hBd>_H6D`dp)-kkQbY||wpzq@-kgtT-CeX`l>O~>Bd1!ci?wCv6S!rDLGdFyd'
+                'jhYM~k@lFUnx`2`Uj+w1KIzY|l}6>m9{)Ofu@iWT(M1m@@R?V};3f90!DZXZiQVWYjOJhi(nE1Bz2XpG6zIfnA7a{aE~*5iUcB+_4Zv1_+aS7KK+c=n5|@xSyDx>vCd)6?vtE{MgI1`iGor!17g$Ksh_0M!AXW7U830M;N4B>aA<GjW$GT!x3Q5z)K$!}p7Js;Xx7fT)'
+                '`-nuu;$XVvpe+g2P5)QAMXc4AGQ`4qL2n2m0`6e>_B4mjso|`TA~d}=F1$*jFEQAsQkl(wsqG*MV>!=o%lDx`Dq(!t|MM!&>*UR-jwJ|dW#n5&!8Ov+<z@W+KD2jI3>$j{_-De!t=juZa@|m-7T|5)jI93NC|+)CGZ_DDDKH&?0$KQK&VrjWB2~2>2#n{WcUvyIsn`-}'
+                'iMnoI62k^P)EEd_k=g26@>Y4n$E-W#b3@dJqNZ{!Qa%-{?mHLTeM>^&IBK(9$hF1s8?81OTZ4JHn!0ZXuY{|w6vtS&1{uFMU<J{|<!Cnm?A!U6HV0vzaLuYdsMT2Z?>f=lA<yH=L=NevW6iF9&Dm2|wj=`3pbwi0I*v$EBR&lLqW2cXX`*?(pU>&&=&R4jb3<Hd%SoRD'
+                'Yf7*h`hEy}stWSed=jv+wGC|FY++>V(6`aWs&ST4f-NvQ{b6y@c?|iGP3Ew{0r{%d)-)E!#{#F1PE>oQ#QA}(aj%f~u-DHnpB$w>`iryJxOyJZOx~B|!*|HkOam?+<Muf{+vfWQ*6wVauGt_2T0lovRY)vlwBa9=_kiIjx5Cg=(o3A-#a#IXM!t8l>dqq`D#~txAFFBz'
+                '4hW&qL6IaHDk)}qlAgGdkdV$H&mzmh=*>I1I2gz&)-Aa#iD_}?KAS4uP#CjYkxR#P!2qeFU}>C;zv<)xH&t#Ltc#Uy1j8-RG@uNPlXOKotA~*4%KrJD^fWs|%f0e#Rj^{>#1xltN>hijO3I{w4Av^3G6d_|LzOsI){eT=<rKY=vk}2=;fWzjaLNK^;J~K>fgkA)8f~a>'
+                'tqd_4=1{K<0t?Xcr|5r~$Xpjhv=pf9s1cG8Of_rN<Kwt!t}Bs7CT@SwXQFZ;T#CFKD5D0jq3d|>L)UfP3vkiX5~2xJTvR~goO(GqH@T^}jk$VQ8KRkBdFQg$(^#7x^OeV0;dp4B|9QhV{brFpJrPZ^)l#rw)n(olf0vWvR8lAPU<Pi><e;p(veYgR(D#mk`=x+?25H%*'
+                '<o#A><gy1)*iWsT688ff7SL$TlyYc8b!0JK9$dv^f-T20(H(c#ERz&ts3>X^$MFvPH7Eq&w}f!aMFWq1s*Gu&za5O)?XG-j9EI!6<v4+S(Q%zWu5ZJB@Zxd{A~%5lLzxv3_M&eIkYeDn!kr{)g)-g{$%{UN+?sI(ZX{hZx%6VLZ6s_A46tRvc$cS`UxNIok4g>$4b|Cq'
+                '->#!<In9TSuTrnfsn^fBJu;Md@|z0d*3g5MgW9lC2{L^O5wfe6kB3XGGdJ}Ybf}N(k+3A#{iiT6)LTV-4eE;u#Swlw`R2riCS}3BI_lguu)kCi$rl5ny|zag1!&X6;KO_z?M}i2;=A*2sn0OA2}z59cWH`oh)1Y(q#P&f@0CJwSKRgb;G10RXY>2g$`l6Mb1!-Jt(o%Q'
+                '{NA?83uJS9y&v%7@|pZ8wb5%fVtGR?ZTS77FC7Rss=PlSkJ>P7$Z-0ytah?~PXQZSeY`~HZ-?t6g|4f$Y3mIrXl)O4gdi$!D}|ObR7a5=_hqhRit1uR<bz1)eFKoPJ5(--(xgjnH6Q<nUr<X^$b|LPcNL3`8e4;Cf5WyO#oSXbwMqW5;y<5|J5DLgT_{7ys(yGcd~%F;'
+                'N}yLj6CBai>Z4wDYL>b(Mb&erTvvJ+n9?8{OE~)*R8a7>{Ed>@r66kWYybR^UgJNX4Zkcb@nApHOwTH1+RpEA<|I%jvnYh$YEw|j_WOlDzVrfHY$vmBy_^3cGRGvu{Lvrufc~c1ry&5j6Ru5asj!L3)WRb&6{JWhr{#%?$TnkU5a!IIt(5sE6Y7S#JRyS_+Kz$2i0UK8'
+                'H`ioER?|MYMDMAfX0~&h;0IVH1s}3q*gvcUM}_9j#yF9-8e@bBkzEuZ8hu>bOr?|6KJy10e7`n<5sm8h=@1OQzJhWYTkCDk7F5385$;#+nFF_}Jrld5joheQO?lFN_88+5j7ic-UjD(GNsy>T0>GM&d#?#S9Nt9eT}={Qby3(S5v{@WD4jTHya;`riBUZz`Fxj8O2>ej'
+                'nrzBXuQ4mBmKc~XOk>FyA>r%bpw!LHk0zBO<(hS~u?KIFLk1i(w-2}A)m+8SCkc;lzv1Uh8p(IC-F2T`YU8}PxR}ss2YM8h#yrs?j%BZ!L`CjRR~>K3AuU%2OP}z>R$zjO-a~Jv6|XoYt^NAH^cJ5XnF+2CPT!GzO1FGiVi<}RR#VDfIYiA1zflusLLokc;j2KxoPa7R'
+                'PmI#Hn?CslA`O#{j*@*n0#p|I=&}31S)kdoqjW^l$tSy!I0-CBF+T9Z{Q6Nem}n4OW>_`XU1$RD)qsPgxh3VHK<}VU^-Xm&$z&{}9}z})t?jz4`9P0jy?oD6Rt{>G;25Y9pp+cYgnz@9Y$2qpN0j%J)!;Ol&P3`ADwh)7(oM_blP0@Je)Q_;Bd6DWynIAg=jd6pPtl<|'
+                '19^Zk7c~g^O6ejx!OqTIjAeSQxXwKp2vG1EkitJ&_<<s*pAnjmxn&tfU_r;}w>E=neo7`urPfEz*ow=^B=APoK$dAAD8Cv*KUp`m4aIl_Z+ZTv+iZmAbFj+meE*d?D&Jh8^ID_>#GWWvzK}2ABKt=WzK!F|+409kOY2T!B4j0GO9gk@^CSQ7;V?p^Zvjj}$(d}U)XYAW'
+                '{aMr-1A6wR<`>JR-|aP;YzN`J3>(MH=xDD~ZMSBP$-@rAHL3S7fErHGd;!__0&73U$d@xEg$t$BTd{p`#+)J$ML$}oy8#~R1_of_7#X&d_ac2YuphLJNUr-ktoqCz_D&Sgk70p>5D-GP>gq6qL7UcXDuZDGFx}P$gMhWBl>GmOstN9*E2;0h9~GRB=){aHx8A+}+%9Q+'
+                's%ZWzr6PY9-COp7d`!w1lRq`haHZeHI=ZjssKm4W8X`|y<C5Pp$4PfOP3KPikldal0Y7-NC;l~+nWM9L<BuH!(vO`H{btJ##gh^#>3k7ydYX<gx;U%bWHIL9#8F@5RL>40>)(79JIds~LQ|^4U@jBEDKa>%!qqXFPWM^7_i}tQ7`y6W!U=hoKGTbp&Zyuncxys@W3mXf'
+                'rfg4I3pxI60gt}p**%~kTtxoYrR9a#WFqDm$$Ss~|DW0PPHKm_=r*I*aW2|QB+@OqolP*Pe{4o@bzkp?n7f@pA>MhhN(nIhW_@QlHHRgHg`xeenS1>Ae7ysiwejV=4aEwQjuP0~DZpI}G!tG(6$$<FXOY-UbeYIdEQv5AZ{M`tda!Q$o{~0TF-J%aD&?4eWj%=fqjd0A'
+                'E)5xz>779Ryw`{~pdDQj_+C^46B+tQvXK7AJG#dWk*HL>cwCdaY`HA}j~nc<EM%LV_Y_Ob&h^F_Sjk1iu&T)mx(ulF?w1ABcjUF%v?%c9TFrm_)XSh^dUy**={F34#SB`to<Ik$WNceG(e8_YKaH7*G^gIn0PPU!fg04jP2TfP%?Uyz^3<Fdgv!MLuRpKRL=^~500EG>'
+                '1Aw5x0RR91alL!&6c;-%0{{R300dcD'
+            ))
+            digest = 'b50652bcb7952c38f9e6bbea49b00840fd1ab66b386344b9b891c4c525099c6f'
+        assert hashlib.sha256(raw).hexdigest() == digest
+        return seq_fixture(admitted=raw, launch=launch)
+
+    async def mixed_pair(f):
+        # The frozen classic layout predates org authoring.
+        if pr2_classic:
+            return (CODING, CODING)
+        from scripts.workflow_custom_start_cases import add_sibling
+        return (await add_sibling(globals(), f), CODING)
+
+    async def start_pair(f):
+        return await dr_start(f, await mixed_pair(f))
+
+    async def queued_run(f):
+        if hasattr(f, 'admitted'):
+            return f.admitted
+        return (await dr_start(f, (CODING,)))[0]
+
+    async def sequential_test(case):
         from dataclasses import replace
         from runtime.workflows import sequential_release as release
         from runtime.workflows.sequential_builtin import SequentialBuiltinStore, preset_catalog
-        if case == 'run_numbers':
+        if case == 'numbering':
             from runtime.workflows.sequential_views import read_projection_v2
             from runtime.workflows.sequential_source_pages import read_source_runs
-            async with dr_fixture() as f:
-                runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
+            async with seq_fixture() as f:
+                runs = await start_pair(f)
                 expected = {row['id']: row['run_number'] for row in f.conn.execute(
                     'SELECT id, rowid AS run_number FROM workflow_seq_runs')}
                 assert set(expected.values()) == {1, 2}, expected
@@ -14132,7 +14577,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 for name in ('RunView', 'GenericRunView', 'SourceRunHeader'):
                     assert schema[name]['properties']['run_number']['type'] == 'integer'
                     assert schema[name]['properties']['display_id']['type'] == 'string'
-                run = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == DR_IDENTITY)
+                run = runs[1]
                 visit, rendered = await dr_visit(f, run['id'], 'produced')
                 assert '\nWorkflow run: RUN-' + str(expected[run['id']]) + '\n' in rendered, rendered
                 assert f.db.get_task(visit['task_id']).brief.startswith('Workflow run: RUN-' + str(expected[run['id']]) + '\n')
@@ -14180,13 +14625,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 ids = f.admit(f.command)
                 view = await read_projection_v2(f.org, kind='run', selected=ids.run_id)
                 assert view.run.run_number == 1 and view.run.display_id == 'RUN-1'
-            print('PASS run_numbers: atomic rowid allocation, exact replay, existing rows, views, briefs, headers and wake display', flush=True)
+            print('PASS numbering: atomic rowid allocation, exact replay, existing rows, views, briefs, headers and wake display', flush=True)
             return
-        if case == 'task_ids':
+        if case == 'allocation':
             import re
-            async with dr_fixture() as f:
+            async with seq_fixture() as f:
                 f.db.insert_task(TaskRecord(id='TASK-9999', brief='Existing ordinary counter'))
-                runs = await dr_start(f, (DR_IDENTITY, 'release/happyranch/coding'))
+                runs = await start_pair(f)
                 allocated = [value for ids in f.batch_ids for value in (ids.carrier_task_id, ids.visit_task_id)]
                 assert set(allocated) == {'TASK-10000', 'TASK-10001', 'TASK-10002', 'TASK-10003'}, allocated
                 assert all(re.fullmatch(r'TASK-[0-9]+', value) for value in allocated), allocated
@@ -14195,7 +14640,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 response = await f.client.post('/api/v1/orgs/scratch/tasks/' + f.source.id + '/completion', headers=f.auth, json=body)
                 assert response.status_code == 200, response.text
                 assert tuple(f.conn.iterdump()) == before, 'start replay allocated new IDs or rows'
-                run = next(run for run in runs if json.loads(run['start_bytes'])['definition']['identity'] == DR_IDENTITY)
+                run = runs[1]
                 first = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
                 from runtime.workflows.sequential_views import read_projection_v2
                 view = await read_projection_v2(f.org, kind='run', selected=run['id'])
@@ -14209,12 +14654,12 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert tuple(f.conn.iterdump()) == before, 'advance replay allocated a duplicate visit/task'
                 assert f.db.next_task_id() == 'TASK-10005', 'workflow IDs not counted by ordinary allocator'
             return
-        if case == 'task_id_race':
+        if case == 'allocation_race':
             import copy
             import threading
             from concurrent.futures import ThreadPoolExecutor
             from runtime.workflows import sequential_engine
-            async with dr_fixture() as f:
+            async with seq_fixture() as f:
                 f.db.insert_task(TaskRecord(id='TASK-9999', brief='Existing ordinary counter'))
                 other = Database(f.db.path)
                 install_task_ownership(other, org_slug='scratch')
@@ -14251,7 +14696,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     finally:
                         other.close()
             return
-        if case == 'legacy_task_ids':
+        if case == 'retained_ids':
             from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
             for kind in ('carrier', 'first-task', 'visit'):
                 with s3_fixture() as f:
@@ -14266,13 +14711,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert set(legacy) <= {link.task_id for link in view.run.tasks}
                     assert f.db.get_task(legacy[0]) is not None and f.db.get_task(legacy[1]) is not None
             return
-        if case=='caller_ledger':
+        if case=='parser_budget':
             from runtime.workflows.coding_authority_history import _Budget
             from runtime.workflows.sequential_history import _ReadBudget
             from runtime.workflows.sequential_initiator import native_decision
             from runtime.workflows.sequential_start_metadata import _Unrecognized
             from runtime.workflows._read_exhaustion import ReadExhaustion
-            async with dr_fixture() as f:
+            async with seq_fixture() as f:
                 await dr_start(f)
                 row,_,decision,_=f.original_callback
                 raw=f.conn.execute('SELECT decision_json FROM task_results WHERE id=?',(row['id'],)).fetchone()[0].encode('utf8')
@@ -14308,7 +14753,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert dr_inventory(f)==before
                     print('caller ledger',ledger.__name__,start,'admitted' if admitted else 'refused',budget.traversed,ceiling,flush=True)
             return
-        if case=='C01':
+        if case=='package':
             catalog=dr_catalog();assert set(catalog)=={'release/happyranch/coding',DR_IDENTITY}
             c=catalog[DR_IDENTITY];entry=release.STAGED_GENERIC[(DR_IDENTITY,1)]
             raw=release.resources.files('runtime').joinpath(*entry.resource).read_bytes()
@@ -14330,7 +14775,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert all(n['limits']==dict(revisions=2,attempts=3,recoveries=1) for n in d['nodes'])
             assert len(preset_catalog())==3
             return
-        if case=='C03':
+        if case=='conflicts':
             entry=release.STAGED_GENERIC[(DR_IDENTITY,1)]
             for change,code in [(dict(size=entry.size+1),'sequential_release_corrupt'),
                     (dict(pin=entry.pin.model_copy(update={'source_digest':'0'*64})),'sequential_release_corrupt'),
@@ -14353,7 +14798,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 dr_corrupt_definition(f,'UPDATE workflow_seq_definitions SET source_digest=? WHERE identity=?',(DR_SOURCE,DR_IDENTITY))
                 SequentialBuiltinStore(f.org).ensure_registered()
             return
-        if case=='C22':
+        if case=='hashes':
             hashes={
                 'docs/agent-guides/contracts/reusable-workflows-examples/draft-review-v1.json':'9bd833e0ea0f474ef1bcdc5d291603d508320747a4699e9cdb3286e8b5c97800',
                 'docs/agent-guides/contracts/reusable-workflows-examples/draft-review-v2-data-variation.json':'f3906d2a17efdda13bf7776e74a9b9c26c0b8d1e6e57913edc99ba74985d3713',
@@ -14361,26 +14806,27 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 'runtime/workflows/builtin_templates/coding.v2.json':'5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
                 'runtime/workflows/builtin_templates/coding.v3.json':'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36'}
             assert all(hashlib.sha256(Path(p).read_bytes()).hexdigest()==h for p,h in hashes.items())
-            print('C22 five fixed supported-resource/example hashes; raw base/head exporters + cmp REQUIRED separately',flush=True)
+            print('hashes five fixed supported-resource/example hashes; raw base/head exporters + cmp REQUIRED separately',flush=True)
             return
-        if case=='C15':
-            for revisions in (2,1):
-                async with dr_fixture(revisions=revisions) as f:
+        if case in ('addressed_output', 'returned_findings', 'exhaustion', 'prompts'):
+            for revisions in ((2, 1) if case == 'exhaustion' else (2,)):
+                async with installed_run(revisions=revisions) as f:
+                    assert json.loads(f.admitted['original_limits_bytes'])['node_revisions']['draft'] == revisions
                     f.revision_bound=revisions
-                    await dr_native_case(f,case)
+                    await sequential_native_case(f,case)
             return
-        if case=='C16':
+        if case=='callback_bounds':
             await dr_output_cases()
             return
-        if case=='C17':
+        if case=='controls':
             for action in ('retry','rebrief','reassign','cancel'):
                 for no_result in (False,True):
-                    async with dr_fixture() as f:
+                    async with installed_run() as f:
                         f.recovery_action=action;f.no_result=no_result
-                        print('C17 control variant',action,'timeout' if no_result else 'BLOCK',flush=True)
-                        await dr_native_case(f,case)
-            async with dr_fixture() as f:
-                run=(await dr_start(f))[0]['id']
+                        print('controls control variant',action,'timeout' if no_result else 'BLOCK',flush=True)
+                        await sequential_native_case(f,case)
+            async with installed_run() as f:
+                run=f.admitted['id']
                 visit,_=await dr_visit(f,run,'BLOCK',findings=['Original launched work needs outer closure'],positive=False)
                 await f.sid('draft-cancel-unknown');dr_select(f,run)
                 await dr_post(f,dict(action='workflow_control',workflow=s4command(f,'cancel')))
@@ -14393,28 +14839,39 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert s4row(f,'workflow_seq_runs',run)['terminal_outcome']=='cancelled'
                 await dr_done(f)
             return
-        if case=='C18':
+        if case=='mixed_return':
             for enclosure in ('chain','fanout'):
                 for b_first in (False,True):
-                    async with dr_fixture() as f:
+                    async with seq_fixture() as f:
                         f.enclosure=enclosure;f.b_first=b_first
-                        await dr_native_case(f,case)
+                        await sequential_native_case(f,case)
+                        print('mixed_return', enclosure, 'Coding first' if b_first else 'sibling first', flush=True)
             return
-        if case=='C12':
+        if case=='batch':
             # D33 retains summed cancellation reserves only on classic layouts.
             from scripts.workflow_pending_layout_cases import _classic_fixture
             with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
-                async with dr_fixture() as classic:
+                async with seq_fixture() as classic:
                     for count in (4,8):
                         oversized=await dr_compose(classic,count=count)
                         response=await dr_post(classic,oversized,status=409)
                         assert 'workflow_seq_read_bytes_exhausted' in response.text,response.text
+                        print('batch classic byte refusal', count, flush=True)
             if not pr2_classic:
                 for count in (4,8):
-                    async with dr_fixture() as eligible:
-                        await dr_start(eligible,(DR_IDENTITY,)*count)
-        async with dr_fixture(configured=case not in ('C02','C04','C05','C07','C08','C25','C26')) as f:
-            if case=='C02':
+                    async with seq_fixture() as eligible:
+                        pair = await mixed_pair(eligible)
+                        await dr_start(eligible, pair * (count // 2))
+                        print('batch admitted mixed members', count, flush=True)
+        if case in ('admission', 'batch', 'replay', 'ledgers', 'retired_routes'):
+            async with seq_fixture() as f:
+                if case == 'retired_routes':
+                    await dr_retirement(f)
+                else:
+                    await sequential_native_case(f, case)
+            return
+        async with dr_fixture(configured=case not in ('registration','discovery','eligibility','setup','invalid_settings','setup_list','setup_procedure')) as f:
+            if case=='registration':
                 rows=tuple(tuple(r) for r in f.conn.execute('SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions ORDER BY identity,version'))
                 assert rows==tuple(sorted(EXPECTED_REGISTERED_DEFINITIONS))
                 assert not f.conn.execute('SELECT 1 FROM workflow_seq_settings').fetchone()
@@ -14427,7 +14884,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 SequentialBuiltinStore(f.org).ensure_registered()
                 assert tuple(f.conn.iterdump())==before and f.conn.total_changes==changes
                 read_sequential_history(f.conn,expected_org_slug='scratch');assert not f.conn.execute('PRAGMA foreign_key_check').fetchall()
-            elif case in ('C04','C05'):
+            elif case in ('discovery','eligibility'):
                 f.settings={}
                 # Configure Coding first: Draft unavailability cannot hide it.
                 coding=setup_command(f,'matrix-coding');await setup_put(f,coding)
@@ -14485,7 +14942,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 for selector in (DR_IDENTITY+'@2','release/unknown/workflow@1'):
                     await dr_read(f,selector=selector,status=409,code='sequential_release_unavailable')
                 await dr_read(f,params=[('session_id',f.source.current_session_id),('definition',DR_SELECTOR),('definition',DR_SELECTOR)],status=422,code='sequential_start_context_invalid')
-            elif case in ('C07','C26'):
+            elif case in ('setup','setup_procedure'):
                 coding=setup_command(f,'procedure-coding');await setup_put(f,coding)
                 coding_before=(await setup_put(f,setup_admission(coding,'procedure-coding-allow',1))).json()['original']
                 body=dr_save();work=setup_no_work(f)
@@ -14507,7 +14964,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 await setup_put(f,setup_admission(body,'again-allow',3))
                 later=(await setup_put(f,dr_save('later-save',4))).json()['original'];assert later['snapshot']['admission']=='Allowed'
                 print(case,'documented Save/lookup/read/Allow/lookup/read/Disable/lookup/read HTTP200; generations1/2/3; zero work',flush=True)
-            elif case=='C08':
+            elif case=='invalid_settings':
                 first=dr_save()
                 await setup_put(f,first)
                 for label,edit,status,code in [
@@ -14523,7 +14980,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 await setup_put(f,dr_save('stale',0),expected=409,code='sequential_settings_generation_stale')
                 await setup_put(f,dict(first,limits=dict(first['limits'],max_events=100)),expected=409,code='sequential_settings_operation_conflict')
                 assert tuple(f.conn.iterdump())==before
-            elif case=='C06':
+            elif case=='audience':
                 decision=await dr_compose(f)
                 for headers in ({},dict(f.cli,origin='http://browser'),f.auth):
                     await dr_read(f,headers=headers,status=403,code='sequential_task_session_required')
@@ -14537,15 +14994,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 f.db.update_task(f.source.id,status='completed')
                 await dr_read(f,status=403,code='sequential_task_session_required')
                 await start2_cases('audience')
-                print('C06 mapped keeper start2=audience: thread/wake/dream/recovery/carrier/visit/foreign guards',flush=True)
-            elif case=='C09':
+                print('audience mapped keeper start2=audience: thread/wake/dream/recovery/carrier/visit/foreign guards',flush=True)
+            elif case=='compose':
                 one=await dr_compose(f,overrides=dict(role_overrides=[dict(role='author',principal='s3_alt'),dict(role='reviewer',principal='s3_review')],
                     step_overrides=[dict(node='draft',model=None,reasoning_effort=None)]))
                 assert len(one['workflows'])==1 and one['workflows'][0]['step_overrides'][0]==dict(node='draft',model=None,reasoning_effort=None)
                 mixed=await dr_compose(f,(DR_IDENTITY,'release/happyranch/coding'))
                 assert [w['definition'] for w in mixed['workflows']]==[f.catalog[i].pin.model_dump(mode='json') for i in (DR_IDENTITY,'release/happyranch/coding')]
                 assert all('model' not in w['step_overrides'] for w in mixed['workflows'])
-            elif case=='C10':
+            elif case=='assignments':
                 decision=await dr_compose(f)
                 for shape in ('empty','omitted','partial'):
                     bad=deepcopy(decision)
@@ -14563,9 +15020,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 runs=await dr_start(f,decision=decision)
                 assert f.db.get_task(f.ids.visit_task_id).assigned_agent=='s3_alt'
                 await dr_finish(f,runs[0]['id']);await dr_done(f)
-            elif case in ('C11','C12','C13','C14','C15','C16','C17','C18','C19','C20','C23','C24'):
-                await dr_native_case(f,case)
-            elif case=='C25':
+            elif case == 'settings_isolation':
+                await sequential_native_case(f,case)
+            elif case=='setup_list':
                 coding=setup_command(f,'list-coding');await setup_put(f,coding)
                 coding_current=(await setup_put(f,setup_admission(coding,'list-coding-allow',1))).json()['original']
                 before=[(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')]
@@ -14576,19 +15033,20 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert stored['definition_digest']==d['pin']['definition_digest'],(stored,d)
                 for body in (dr_save(),setup_admission(dr_save(),'draft-allow',1),setup_admission(dr_save(),'draft-disable',2,'Disabled')):
                     await setup_put(f,body)
-                    assert [(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')]==before,('C25 list changed',before,[(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')])
+                    assert [(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')]==before,('setup_list list changed',before,[(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')])
                 output=os.environ.get('WORKFLOW_DRAFT_SETUP_LIST_OUTPUT')
                 if output: Path(output).write_bytes(before[0])
                 # Existing exporter uses actual registered second entry, never a
                 # hand-written filtered response. Caller may inspect its JSON.
                 await setup_case('first_save')
-            elif case=='C21':
-                await dr_retirement(f)
-            else: raise AssertionError('unimplemented Draft case '+case)
+            else: raise AssertionError('unimplemented sequential case '+case)
 
-    async def dr_native_case(f,case):
-        identities=(DR_IDENTITY,'release/happyranch/coding') if case in ('C12','C18','C24') else (DR_IDENTITY,)
-        if case=='C24':
+    async def sequential_native_case(f,case):
+        identities = (f.primary,)
+        if case in ('batch', 'mixed_return', 'ledgers'):
+            identities = await mixed_pair(f)
+        if case == 'settings_isolation':
+            identities = (DR_IDENTITY, CODING)
             coding_before=(await setup_request(f,'GET','/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fcoding')).content
             await setup_put(f,dr_save('draft-advance',2))
             await setup_put(f,setup_admission(f.draft_save,'draft-early-disable',3,'Disabled'))
@@ -14610,7 +15068,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             crossed=await dr_compose(f,identities)
             crossed['workflows'][0]['settings']=deepcopy(crossed['workflows'][1]['settings'])
             response=await dr_post(f,crossed,status=409);assert 'sequential_admission_pin_conflict' in response.text,response.text
-        if case=='C12':
+        if case=='batch':
             mixed=await dr_compose(f,identities)
             for member_index in (0,1,7):
                 for shape in ('empty','omitted','partial'):
@@ -14632,13 +15090,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 return result
             with patch.object(engine,'_write_generic_admission',fault): await dr_post(f,mixed,status=409)
             assert len(seen)==2
-        if case=='C18':
+            print('batch both admission writes reached, rolled back', identities, flush=True)
+        if case=='mixed_return':
             ordinary=s6ordinary(f,parent=f.source.id,task_id='draft-ordinary')
             native=(s4bytes(dict(legs=[],step_index=0,step_audit_id=1)).decode() if f.enclosure=='chain' else
                 s4bytes(dict(children_ids=[ordinary.id],children_details=[],width=1,manager_agent='s3_manager',status='spawned')).decode())
             f.conn.execute('UPDATE tasks SET active_'+f.enclosure+'=? WHERE id=?',(native,f.source.id));f.conn.commit()
             f.source=f.db.get_task(f.source.id)
-        if case=='C20':
+        if case=='ledgers':
             from runtime.workflows import sequential_history as history_owner
             observed=[];original_budget=history_owner._ReadBudget
             class Observed(original_budget):
@@ -14648,13 +15107,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             from runtime.workflows import sequential_start_discovery as discovery_owner
             from cli.commands import workflow_sequential_start_v2 as compose_owner
             with patch.object(history_owner,'_ReadBudget',Observed),patch.object(discovery_owner,'_ReadBudget',Observed),patch.object(compose_owner,'_ReadBudget',Observed):
-                await dr_read(f);await dr_compose(f,(DR_IDENTITY,'release/happyranch/coding'))
+                await dr_read(f);await dr_compose(f,identities)
             assert schema==tuple(f.conn.execute("SELECT type,name,sql FROM sqlite_schema ORDER BY name"))
             assert versions==tuple(f.conn.execute('SELECT * FROM workflow_seq_schema_versions'))
+            assert observed
             for budget in observed:
+                assert budget.sql_steps <= 2000000
                 assert budget.consumed<=67108864 and budget.accepted_rows<=8192 and budget.traversed<=65536
-            print('C20 two-entry measured ledgers',[(b.consumed,b.accepted_rows,b.traversed,b.sql_steps) for b in observed],flush=True)
-            candidate=await dr_compose(f,(DR_IDENTITY,'release/happyranch/coding'))
+            print('ledgers two-member measured ledgers',[(b.consumed,b.accepted_rows,b.traversed,b.sql_steps) for b in observed],flush=True)
+            candidate=await dr_compose(f,identities)
             original_preflight=f.db._workflow_continuation.preflight_start_uncommitted
             for kind in ('bytes','rows','work','deadline','sql'):
                 charged=[]
@@ -14672,23 +15133,26 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 with patch.object(f.db._workflow_continuation,'preflight_start_uncommitted',limited):
                     response=await dr_post(f,candidate,status=409)
                 assert charged and any(c in response.text for c in ('exhausted','coding_authority_history_invalid','sequential_history_unverified')),response.text
-                print('C20 finite existing budget',kind,'HTTP409 zero committed rows',flush=True)
+                print('ledgers finite existing budget',kind,'HTTP409 zero committed rows',flush=True)
 
         old_tables=('workflow_review_requests','workflow_submissions','workflow_rounds','workflow_review_receipts')
         old_rows={t:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+t+' ORDER BY rowid')) for t in old_tables}
-        runs=await dr_start(f,identities);a=runs[0]['id'];originals={r['id']:(r['start_bytes'],r['settings_id'],r['assignment_snapshot_bytes'],r['original_limits_bytes']) for r in runs}
-        if case=='C11':
+        runs = [f.admitted] if hasattr(f, 'admitted') else await dr_start(f, identities)
+        a=runs[0]['id'];originals={r['id']:(r['start_bytes'],r['settings_id'],r['assignment_snapshot_bytes'],r['original_limits_bytes']) for r in runs}
+        if case=='admission':
             assert f.db.get_task(f.source.id).dispatched_from_thread_id=='THR-draft'
-            assert len(f.batch_ids)==1 and s4row(f,'workflow_seq_visits',f.ids.visit_id)['node_id']=='draft'
-        if case in ('C13','C14','C15','C16','C23'):
+            assert len(f.batch_ids)==1 and s4row(f,'workflow_seq_visits',f.ids.visit_id)['node_id']=='develop'
+        if case in ('addressed_output','returned_findings','exhaustion','prompts'):
             visit,brief=await dr_visit(f,a,'produced',positive=False)
             assert s4row(f,'workflow_seq_runs',a)['visit_count']==1
             s4outer(f,visit['id']);s4baccept(f,visit['id'])
-            run=dr_select(f,a);review=s4row(f,'workflow_seq_visits',run['active_visit_id'])
+            run = dr_select(f, a)
+            assert run['active_visit_id'], (case, 'document delivery did not select a review visit', run['state'])
+            review = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
             assert review['node_id']=='review'
             selection=json.loads(review['input_selection_bytes'])['outputs'];assert len(selection)==1 and selection[0]['slot']=='document'
             assert selection[0]['digest']==hashlib.sha256(b'Private immutable draft \xe4\xb8\xad\xe6\x96\x87').hexdigest()
-            if case=='C13':
+            if case=='addressed_output':
                 from runtime.workflows.sequential_document_access import authorize_generic_input
                 from runtime.workflows.sequential_contracts import GenericOutputRef
                 from runtime.workflows.sequential_history import _ReadBudget
@@ -14698,14 +15162,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     stored_recipients=json.loads(output['recipients_bytes']),principal='s3_alt',visit=review,budget=_ReadBudget())
                 except ValueError as exc: assert str(exc)=='sequential_output_access_unavailable'
                 else: raise AssertionError('wrong recipient disclosed document')
-            if case in ('C14','C15'):
+            if case in ('returned_findings','exhaustion'):
                 findings=['needs_detail: Add the attributed detail']
-                for i in range(f.revision_bound+1 if case=='C15' else 1):
+                for i in range(f.revision_bound+1 if case=='exhaustion' else 1):
                     returning=s4row(f,'workflow_seq_runs',a)['active_visit_id']
                     await dr_visit(f,a,'REQUEST_CHANGES',findings=findings)
                     run=dr_select(f,a)
                     counters={r['node_id']:dict(r) for r in f.conn.execute('SELECT * FROM workflow_seq_node_counters WHERE run_id=?',(a,))}
-                    if case=='C15' and i==f.revision_bound:
+                    if case=='exhaustion' and i==f.revision_bound:
                         assert run['state']=='held' and run['visit_count']==2*(f.revision_bound+1),('draft revision exhaustion',f.revision_bound,run['state'],run['visit_count'])
                         assert json.loads(s4row(f,'workflow_seq_events',run['held_event_id'])['event_bytes'])['decision']['reason']=='limit_exhausted'
                         assert counters['draft']['revisions']==f.revision_bound and counters['draft']['visits']==f.revision_bound+1
@@ -14723,11 +15187,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                                     status=409,code='control_input_retired')
                                 assert dr_select(f,a)==run
                                 assert tuple(tuple(r) for r in f.conn.execute('SELECT * FROM workflow_seq_node_counters WHERE run_id=?',(a,)))==before
-                                print('C15 lower bound',action,'control_input_retired HTTP409 zero writes',flush=True)
+                                print('exhaustion lower bound',action,'control_input_retired HTTP409 zero writes',flush=True)
                             assert sum(r['node_id']=='draft' for r in f.conn.execute('SELECT node_id FROM workflow_seq_visits WHERE run_id=?',(a,)))==2
                         await dr_post(f,dict(action='workflow_control',workflow=s4command(f,'cancel')))
                         await dr_done(f)
-                        print('C15 revisions',f.revision_bound,'exhausted without allowance reset',flush=True)
+                        print('exhaustion revisions',f.revision_bound,'exhausted without allowance reset',flush=True)
                         return
                     assert counters['draft']['revisions']==i+1,('draft revision counter',counters['draft']['revisions'],i+1)
                     assert run['state']=='running'
@@ -14741,20 +15205,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     next_review=s4row(f,'workflow_seq_visits',dr_select(f,a)['active_visit_id'])
                     assert json.loads(next_review['input_selection_bytes'])['outputs'][0]['digest']!=selection[0]['digest']
                     assert f.conn.execute('SELECT count(*) FROM workflow_seq_outputs WHERE run_id=?',(a,)).fetchone()[0]==3+2*i
-            if case=='C16':
-                await dr_visit(f,a,'REVISE')
-                held=dr_select(f,a);assert held['state']=='held'
-                event=json.loads(s4row(f,'workflow_seq_events',held['held_event_id'])['event_bytes'])
-                assert 'unknown_outcome' in str(event),event
-                return
-            if case=='C23':
+            if case=='prompts':
                 await f.sid('draft-prompt')
                 prompt=_build_agent_prompt(f.org.orchestrator,f.db.get_task(f.source.id),'s3_manager')
                 assert 'supported generic catalog' in prompt and 'Draft→Review@1' in prompt
                 worker=_build_agent_prompt(f.org.orchestrator,f.db.get_task(review['task_id']),review['principal'])
                 assert 'for your own ordinary manager task' not in worker
                 assert 'workflow-sequential-callback@2' in brief
-        if case=='C17':
+        if case=='controls':
             await dr_visit(f,a,'BLOCK',findings=['Private causal blocker'],no_result=f.no_result)
             assert dr_select(f,a)['state']=='held'
             await f.sid('draft-control')
@@ -14770,22 +15228,22 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             replacement=s4row(f,'workflow_seq_visits',run['active_visit_id'])
             assert replacement['principal']==('s3_alt' if f.recovery_action=='reassign' else 's3_author')
             assert run['recovery_count']==1 and run['visit_count']==2
-        if case=='C18':
+        if case=='mixed_return':
             b=runs[1]['id']
-            await dr_visit(f,a,'BLOCK',findings=['A awaits initiator'])
+            await dr_visit(f,a,'BLOCK',findings=['A awaits initiator'],content=b'' if identities[0].startswith('org/') else None)
             await dr_visit(f,b,'produced');await dr_visit(f,b,'APPROVE');await dr_visit(f,b,'REVISE',findings=['qa_detail: Private QA return'])
             counters={r['node_id']:dict(r) for r in f.conn.execute('SELECT * FROM workflow_seq_node_counters WHERE run_id=?',(b,))}
             assert counters['develop']['revisions']==1 and dr_select(f,a)['state']=='held'
-            await f.sid('draft-recover');f.ids=dr_ids_for_stopped(f,a);f.compiled=f.catalog[DR_IDENTITY]
+            await f.sid('draft-recover');f.ids=dr_ids_for_stopped(f,a);f.compiled=f.catalog[identities[0]]
             await dr_post(f,dict(action='done',summary='Too early'),status=409)
             await dr_post(f,dict(action='workflow_control',workflow=s4command(f,'retry')))
             if f.b_first: await dr_finish(f,b)
             else: await dr_finish(f,a)
             assert f.db.get_task(f.source.id).status=='in_progress' and 's5-parent' not in s6queue(f)
-        if case=='C19':
+        if case=='replay':
             row,body,decision,receipt=f.original_callback
-            await setup_put(f,dr_save('after-admission-save',2))
-            await setup_put(f,setup_admission(f.draft_save,'after-admission-disable',3,'Disabled'))
+            await setup_put(f,setup_command(f,'after-admission-save',2))
+            await setup_put(f,setup_admission(f.coding_save,'after-admission-disable',3,'Disabled'))
             # Callback replay uses original result even after tracker cleanup.
             f.org.sessions.clear(f.source.id,f.source.assigned_agent)
             before=dr_inventory(f)
@@ -14796,7 +15254,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             await f.sid('draft-stale-new')
             stale=deepcopy(decision);stale['workflows'][0]['operation_key']='fresh-stale-pin'
             await dr_post(f,stale,status=409,code='workflow_seq_settings_generation_stale')
-        if case=='C24':
+        if case=='settings_isolation':
             await setup_put(f,setup_admission(f.draft_save,'draft-disabled',5,'Disabled'))
         for r in runs: await dr_finish(f,r['id'])
         for r in runs:
@@ -14806,7 +15264,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         assert f.db.get_task(f.source.id).status=='in_progress'
         assert {t:tuple(tuple(r) for r in f.conn.execute('SELECT * FROM '+t+' ORDER BY rowid')) for t in old_tables}==old_rows
         with s5reopen(f) as opened: read_sequential_history(opened,expected_org_slug='scratch')
-        if case in ('C18','C24'):
+        if case in ('mixed_return','settings_isolation'):
             await f.sid('draft-later-batch')
             later=await dr_compose(f,('release/happyranch/coding',))
             later['workflows'][0]['operation_key']='later-coding-valid'
@@ -14814,7 +15272,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             extra=dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE start_operation_key=?',('later-coding-valid',)).fetchone())
             assert f.conn.execute('SELECT count(*) FROM workflow_seq_source_wait_sets').fetchone()[0]==1
             s5release(f);await dr_finish(f,extra['id'])
-        if case=='C18':
+        if case=='mixed_return':
             assert getattr(f.db.get_task(f.source.id),'active_'+f.enclosure)==native
             await f.sid('draft-ordinary-pending')
             await dr_post(f,dict(action='done',summary='Ordinary child outstanding'),status=409)
@@ -14828,28 +15286,31 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     async def dr_output_cases():
         # Actual callback boundary, otherwise valid current native visit. Each
         # malformed input has its own expected parser code and no accepted output.
+        document = '中'.encode() * (1048576 // 3) + b'x'
         variants=[('base64',False,None,s4bytes(dict(format='workflow-sequential-callback@2',outcome='produced',content_base64='!',findings=[])).decode(),'invalid_base64'),
             ('empty',False,b'',None,'empty_callback_without_cause'),
-            ('document-over',False,b'x'*1048577,None,'generic_output_bounds'),
+            ('document-over',False,document + b'x',None,'generic_output_bounds'),
             ('json-over',True,s4bytes(dict(x='x'*(49152-7))),None,'generic_output_bounds'),
             ('json-shape',True,b'[]',None,'expected_object'),
             ('json-canonical',True,b'{"x": 1}',None,'noncanonical_bytes')]
         for label,review,content,summary,code in variants:
-            async with dr_fixture() as f:
-                run=(await dr_start(f))[0]['id']
+            if label.endswith('-over'):
+                assert len(content) == (49153 if review else 1048577)
+            async with installed_run() as f:
+                run=f.admitted['id']
                 if review: await dr_visit(f,run,'produced')
                 await dr_visit(f,run,'APPROVE' if review else 'produced',content=content,summary=summary,rejected=code)
-                print('C16 callback rejected',label,code,'zero accepted output/successor',flush=True)
-        for review,content in [(False,b'x'*1048576),(True,s4bytes(dict(x='x'*(49152-8))))]:
+                print('callback_bounds callback rejected',label,code,'zero accepted output/successor',flush=True)
+        for review,content in [(False,document),(True,s4bytes(dict(x='x'*(49152-8))))]:
             assert len(content)==(49152 if review else 1048576)
-            async with dr_fixture() as f:
-                run=(await dr_start(f))[0]['id']
+            async with installed_run() as f:
+                run=f.admitted['id']
                 if review: await dr_visit(f,run,'produced')
                 await dr_visit(f,run,'APPROVE' if review else 'produced',content=content,identity_negatives=True)
                 await dr_finish(f,run);await dr_done(f)
-                print('C16 exact cap accepted and settled',len(content),flush=True)
-        async with dr_fixture() as f:
-            run=(await dr_start(f))[0]['id']
+                print('callback_bounds exact cap accepted and settled',len(content),flush=True)
+        async with installed_run() as f:
+            run=f.admitted['id']
             await dr_visit(f,run,'produced');await dr_visit(f,run,'REVISE')
             held=dr_select(f,run);assert held['state']=='held'
             event=json.loads(s4row(f,'workflow_seq_events',held['held_event_id'])['event_bytes'])
@@ -14897,7 +15358,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
 
 
     async def dr_coding_retired():
-        async with dr_fixture() as f:
+        async with seq_fixture() as f:
             # The real Founder API lowers only the developer revision allowance.
             # Reviewer attempts/recoveries remain available at the stopped visit.
             lowered=dict(f.coding_save,operation_key='coding-lower-revisions',expected_generation=2)
@@ -14923,13 +15384,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert dr_select(f,run_id)['terminal_outcome']=='cancelled'
             await dr_done(f)
 
-    async def dr_first_launch(identity=DR_IDENTITY, *, successor=False, snapshot=None):
+    async def dr_first_launch(identity, *, successor=False, snapshot=None):
         from runtime.daemon.dispatcher import Dispatcher
         from runtime.daemon.state import DaemonState
         from runtime.orchestrator.executors import ExecutorResult
         from runtime.orchestrator.task_pause import discover_pause_work
         replay = bool(snapshot and Path(snapshot).exists())
-        async with dr_fixture(launch=True, configured=not replay) as f:
+        context = installed_run(launch=True) if identity == DR_IDENTITY else seq_fixture(launch=True, configured=not replay)
+        async with context as f:
             if replay:
                 # A previous pre-fix invocation exports its actual refused DB.
                 # Restore only into this fresh private runtime, never a live DB.
@@ -14945,7 +15407,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert len(runs) == 1
                 f.ids = dr_ids(f, runs[0])
             else:
-                runs = await dr_start(f, (identity,))
+                runs = [await queued_run(f)]
                 # The fixture's synthetic source closure has no native source
                 # preparation. Install its ordinary root control via the real
                 # store, as a genuinely prepared source session would have.
@@ -15004,7 +15466,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     content = (b'Private actual callback draft' if bound['node_id'] == 'draft' else
                         b'{"evidence_limits":"private synthetic report","verdict":"reported"}')
                     summary = s4bytes(dict(format='workflow-sequential-callback@2',
-                        outcome='produced' if bound['node_id'] == 'draft' else 'APPROVE',
+                        outcome='produced' if bound['node_id'] in ('draft', 'develop') else 'APPROVE',
                         content_base64=base64.b64encode(content).decode('ascii'), findings=[])).decode()
                     response = asyncio.run_coroutine_threadsafe(f.client.post(
                         '/api/v1/orgs/scratch/tasks/' + task_id + '/completion', headers=f.auth,
@@ -15061,7 +15523,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         run = dr_select(f, runs[0]['id'])
                         second = s4row(f, 'workflow_seq_visits', run['active_visit_id'])
                         task_id = second['task_id']
-                        assert first['node_id'] == 'draft' and second['node_id'] == 'review'
+                        assert first['node_id'] == ('draft' if identity == DR_IDENTITY else 'develop') and second['node_id'] == 'review'
                         assert task_id.startswith('TASK-') and task_id[5:].isdigit() and task_id != first_id
                         assert (run['progress'], second['state'], second['session_id']) == ('queued', 'queued', None)
                         assert s6queue(f) == [task_id], ('successor not published after original settlement', s6queue(f))
@@ -15085,7 +15547,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         'SELECT kind,evidence_bytes FROM workflow_seq_evidence WHERE visit_id=?', (f.ids.visit_id,))])
                 assert not failures, failures
                 assert tuple(tuple(r) for r in f.conn.execute('SELECT * FROM workflow_seq_settings ORDER BY id')) == settings
-                print('PASS first_launch', identity, 'persisted queue rediscovered without Save/Allow' if replay else 'fresh Start@2 queue',
+                print('PASS first_launch', identity, 'persisted queue rediscovered without Save/Allow' if replay else 'pre-upgrade queue' if identity == DR_IDENTITY else 'fresh Start@2 queue',
                       task_id, 'real dispatch/render/commit; one subprocess stub',
                       'genuine callback/original settlement/successor launch' if successor else '', flush=True)
             finally:
@@ -15095,7 +15557,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.orchestrator.executors import ExecutorResult
         from runtime.orchestrator.task_pause import _invocation
         from runtime.orchestrator.active_authority_policy import load_session_policy_binding
-        async with dr_fixture(launch=True) as f:
+        async with seq_fixture(launch=True) as f:
             run = (await dr_start(f, ('release/happyranch/coding',)))[0]
             for outcome in ('produced', 'APPROVE', 'PASS'):
                 await dr_visit(f, run['id'], outcome)
@@ -15166,8 +15628,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         observed = []
         for identity in (DR_IDENTITY, 'release/happyranch/coding'):
             try:
-                async with dr_fixture(launch=True) as f:
-                    await dr_start(f, (identity,))
+                context = installed_run(launch=True) if identity == DR_IDENTITY else seq_fixture(launch=True)
+                async with context as f:
+                    await queued_run(f)
                     store = f.db._task_pause_store
                     with store.writer(f.source.id) as (root, _):
                         store.ensure_uncommitted(root['id'])
@@ -15215,6 +15678,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert str(exc) == 'native_tasks_in_flight', exc
                 print('OBSERVED original queue close barrier preserved', flush=True)
         print('OBSERVED refusal boundaries:', observed, flush=True)
+        assert [row[0] for row in observed] == [DR_IDENTITY, CODING]
         assert all(row[1] == [0]*5 for row in observed), 'refused launch grew pause journal'
         assert all(row[7] for row in observed), 'refusal retained native ownership'
         assert all(row[6] == 0 for row in observed), 'refusal reached preparation effects'
@@ -15224,7 +15688,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
     async def dr_cancelled_launch():
         from runtime.daemon.dispatcher import Dispatcher
         from runtime.daemon.state import DaemonState
-        async with dr_fixture(launch=True) as f:
+        async with seq_fixture(launch=True) as f:
             run = (await dr_start(f))[0]
             task_id = f.ids.visit_task_id
             f.dispatcher.notify_queued(task_id, f.queue)
@@ -15267,7 +15731,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.orchestrator.task_scratch import TaskScratchError, prepare_task_scratch, observe_task_scratch_manifest
         from runtime.orchestrator.task_scratch_coverage import collect_task_scratch_coverage
         from runtime.orchestrator.task_scratch_report import report_registered_agent_task_scratch, report_task_scratch
-        async with dr_fixture() as f:
+        async with seq_fixture() as f:
             run = (await dr_start(f))[0]
             first = f.ids.visit_task_id
             await dr_visit(f, run['id'], 'produced')
@@ -15317,7 +15781,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
 
     async def dr_render_tuples():
         from runtime.workflows.sequential_dispatch import SequentialRefusal
-        async with dr_fixture() as f:
+        async with seq_fixture() as f:
             runs = await dr_start(f)
             run = runs[0]; visit = s4row(f, 'workflow_seq_visits', f.ids.visit_id)
             capture = f.org.workflow_authority.capture_admission()
@@ -15361,34 +15825,35 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         print('PASS pin-history', pin_history_case, flush=True)
         raise SystemExit(0)
 
-    if draft_review_case:
-        for case in DRAFT_REVIEW_CASES:
-            if draft_review_case in ('all',case):
-                if case == 'U1_policy':
+    if sequential_case:
+        for case in SEQUENTIAL_CASES:
+            if sequential_case in ('all',case):
+                if case == 'final_policy':
                     asyncio.run(dr_manager_policy())
-                elif case == 'C27':
-                    asyncio.run(dr_first_launch(snapshot=os.environ.get('WORKFLOW_QUEUED_DB')))
-                elif case == 'C28':
+                elif case == 'launch':
+                    asyncio.run(dr_first_launch(DR_IDENTITY, snapshot=os.environ.get('WORKFLOW_QUEUED_DB')))
+                elif case == 'render':
                     asyncio.run(dr_render_tuples())
-                elif case == 'C29':
+                elif case == 'scratch':
                     asyncio.run(dr_scratch_ids())
-                elif case == 'C30':
+                elif case == 'rediscovery':
                     asyncio.run(dr_coding_launch())
-                elif case == 'C31':
-                    asyncio.run(dr_first_launch(successor=True))
-                elif case == 'C34':
+                elif case == 'successor':
+                    for identity in (DR_IDENTITY, CODING):
+                        asyncio.run(dr_first_launch(identity, successor=True))
+                elif case == 'never_launched':
                     from scripts.workflow_cancel_close_cases import run_cases
-                    asyncio.run(run_cases(dr_fixture, dr_start, dr_inventory))
-                elif case == 'C35':
+                    asyncio.run(run_cases(seq_fixture, installed_run, queued_run, dr_inventory))
+                elif case == 'close_scope':
                     from scripts.workflow_cancel_close_cases import run_scope_cases
-                    asyncio.run(run_scope_cases(dr_fixture, dr_start, dr_inventory, s7legacy, classic=pr2_classic))
-                elif case == 'C33':
+                    asyncio.run(run_scope_cases(seq_fixture, start_pair, dr_inventory, s7legacy, classic=pr2_classic))
+                elif case == 'launch_refusals':
                     asyncio.run(dr_refused_launches())
-                elif case == 'C32':
+                elif case == 'stale_queue':
                     asyncio.run(dr_cancelled_launch())
                 else:
-                    asyncio.run(dr_case(case))
-                print('PASS Draft',case,'private real released catalog/ASGI/native boundary; provider NOT RUN',flush=True)
+                    asyncio.run(sequential_test(case))
+                print('PASS sequential',case,'private ASGI/native venue; provider NOT RUN',flush=True)
         raise SystemExit(0)
 
     if setup_admission_case:

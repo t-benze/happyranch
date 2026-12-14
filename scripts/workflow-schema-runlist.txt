@@ -7,7 +7,7 @@
 conditional --pr2-run=acceptance-notifications
 full --start2=all
 full --s7a=all
-full --draft-review=all
+full --sequential=all
 full --s6b=all
 full --sequential-reuse
 full --s4b=all
@@ -201,10 +201,12 @@ alias --start-context=all
 subset --assignments --assignments=default_precedence,executor_drift,independence,invalid_pair
 subset --assignments --assignments=model_null,model_omit,required_roles,role_override
 subset --bundled-catalog --bundled-catalog=admission,pins,refusals,registration,second_bundle
-subset --draft-review=all --draft-review=C01,C02,C03,C04,C05,C06,C07,C08,C09,C10,C11,C12,C13,C14,C15
-subset --draft-review=all --draft-review=C16,C17,C18,C19,C20,C21,C22,C23,C24,C25,C26,C27,C28,C29,C30
-subset --draft-review=all --draft-review=C31,C32,C33,C34,C35,U1_policy,caller_ledger,legacy_task_ids
-subset --draft-review=all --draft-review=run_numbers,task_id_race,task_ids
+subset --sequential=all --sequential=package,registration,conflicts,discovery,eligibility,audience,setup,invalid_settings
+subset --sequential=all --sequential=compose,assignments,admission,batch,addressed_output,returned_findings,exhaustion,callback_bounds
+subset --sequential=all --sequential=controls,mixed_return,replay,ledgers,retired_routes,hashes,prompts,settings_isolation
+subset --sequential=all --sequential=setup_list,setup_procedure,launch,render,scratch,rediscovery,successor,stale_queue
+subset --sequential=all --sequential=launch_refusals,never_launched,close_scope,parser_budget,final_policy,allocation,allocation_race,retained_ids
+subset --sequential=all --sequential=numbering
 subset --fresh-catalog --fresh-catalog=historical,registration,route
 subset --generic-abi --generic-abi=bounded_cycle,document_limit,generic_outcome,json_limit,legacy_bytes
 subset --generic-abi --generic-abi=node_limit

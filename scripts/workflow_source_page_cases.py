@@ -16,8 +16,8 @@ async def source_page_cases(ns: dict) -> None:
     from runtime.workflows.sequential_initiator import observe_dependencies
     from scripts.workflow_run_write_cases import _damage, _refused
     path = '/api/v1/orgs/scratch/workflows/sequential/source-runs'
-    async with ns['dr_fixture']() as f:
-        runs = await ns['dr_start'](f)
+    async with ns['seq_fixture']() as f:
+        runs = await ns['dr_start'](f, (ns['CODING'],))
         target = runs[0]['id']
         await f.sid('source-page-current')
         sid = f.source.current_session_id

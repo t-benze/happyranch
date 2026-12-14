@@ -203,7 +203,7 @@ def run_author_case(ns, name):
     if name == 'author_register':
         return registration(ns)
     if name == 'author_rowids':
-        return migration_rowids()
+        return migration_rowids(ns)
     with ns['s5fixture']() as f:
         if name == 'author_writer':
             writer(f)
@@ -304,7 +304,8 @@ def layouts(ns, f):
                 assert {r[0] for r in reopened.execute('SELECT engine_version FROM workflow_seq_runs')} == {1, 2}
                 prior = check_history(reopened).layout
                 assert prior.pending == (installer is historical) and not prior.authoring
-                assert reopened.execute("SELECT count(*) FROM workflow_seq_definitions").fetchone()[0] >= 3
+                assert set(ns['EXPECTED_REGISTERED_DEFINITIONS']) <= {tuple(row) for row in reopened.execute(
+                    'SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions')}
                 assert not reopened.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'workflow_seq_*_no_replace'").fetchone()
                 refused(lambda: publish(old, save()), 'migration_required')
     print('PASS I1a fresh, absent, classic and pre-author pending')
@@ -424,18 +425,32 @@ def _snapshot(ns: dict[str, Any], path: Path) -> tuple:
         return ns['storage_snapshot'](conn)
 
 
-def migration_rowids():
+def migration_rowids(ns):
     from scripts.migrate_workflow_authoring import migrate
 
-    v2, coding, draft = preset_catalog()
+    import base64
+    from scripts.workflow_pin_history_cases import fixtures, proof
+    coding = next(item for item in preset_catalog() if item.pin.identity == ns['CODING'] and item.pin.version == 3)
+    # Seed only historical rows. The v3 insert below must allocate its own rowid.
+    queued = fixtures()['queued']
+    raw = base64.b64decode(queued['db'])
+    assert sha256(raw).hexdigest() == queued['digest']
+    with ns['s3_fixture'](released=True, snapshot=raw) as prior:
+        def retained(identity, version):
+            row, = prior.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=? AND version=?',
+                                      (identity, version))
+            return dict(row)
+        v2 = retained(ns['CODING'], 2)
+        assert v2['definition_digest'] == ns['EXPECTED_REGISTERED_DEFINITIONS'][0][-1]
+        draft = retained(ns['DR_IDENTITY'], 1)
+        proof(ns, draft)
     with tempfile.TemporaryDirectory() as directory, closing(
             historical(Path(directory) / 'pending.db', expected_org_slug=ORG)) as db:
         for rowids, expected in (((-2,), None), ((-20, -8), None), ((-1, 3), None),
                                  ((-2, 4), 5), ((), 1), ((7,), 8), ((0,), 1)):
             with _copy(db._conn) as (root, _, path):
                 with closing(sqlite3.connect(path)) as conn:
-                    for rowid, item in zip(rowids, (v2, draft)):
-                        row, _ = inspect_definition(conn, item, _ReadBudget())
+                    for rowid, row in zip(rowids, (v2, draft)):
                         conn.execute('INSERT INTO workflow_seq_definitions(rowid,' + ','.join(row)
                                      + ') VALUES(?,?,?,?,?,?,?,?,?,?,?)', (rowid, *row.values()))
                     conn.commit()
@@ -540,7 +555,8 @@ def migration_faults(ns, old, root, path, migrate):
 def pins(ns, f):
     conn = f.conn
     catalog = preset_catalog()
-    assert len(catalog) == 3
+    assert sorted((c.pin.identity, c.pin.version, c.pin.source_digest, c.pin.definition_digest)
+                  for c in catalog) == sorted(ns['EXPECTED_REGISTERED_DEFINITIONS'])
     for item in catalog:
         row, exists = inspect_definition(conn, item, _ReadBudget())
         assert exists and row['definition_bytes'] == item.raw

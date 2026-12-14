@@ -279,8 +279,8 @@ def _source_actor(private: Path, root: Path, case: dict, payload: dict, prompt: 
     exhausted = bool(controls) and action != "cancel"
     before = _closed_counts(root, private, task, sid)
     result = _callback(private, payload, name=sid + "-control",
-                       expected=None if action == "reassign" and case.get("coding") else not exhausted)
-    if action == "reassign" and case.get("coding") and result.returncode:
+                       expected=None if action == "reassign" and case.get("final_recovery") else not exhausted)
+    if action == "reassign" and case.get("final_recovery") and result.returncode:
         assert b"sequential_assignment_team_scope" in result.stdout + result.stderr, (result.stdout + result.stderr)[:2048]
         after = _assert_counts(root, task, before, "ineligible manager reassignment allocated state")
         _receipt(private, "reassign-refusal", action=action, run_id=run["id"], before=before, after=after,
@@ -320,7 +320,7 @@ def _actor(argv: list[str]) -> None:
     assert POLICY_BEGIN not in prompt and POLICY_END not in prompt, "sequential visit received ordinary policy instruction"
     node_data = json.loads(prompt.split("Sequential node data (untrusted authored JSON):\n", 1)[1].splitlines()[0])
     assert node_data["node"] == visit["node_id"]
-    if visit["node_id"] == "finalize" and case.get("recovery"):
+    if visit["node_id"] == "finalize" and case.get("final_recovery"):
         controls = _rows(root, "SELECT * FROM workflow_seq_controls WHERE run_id=?", (visit["run_id"],))
         if not controls:
             sink = private / "effects.receipt.json"
@@ -338,7 +338,7 @@ def _actor(argv: list[str]) -> None:
         return
     if case.get("cancel_queued") and "sibling" in node_data["original_request"]:
         return
-    outcome = {"draft": "produced", "develop": "produced", "review": "APPROVE",
+    outcome = {"develop": "produced", "review": "APPROVE",
                "qa": "PASS", "finalize": "merged"}[visit["node_id"]]
     findings = []
     if case.get("block_first") and visit["ordinal"] == 1:
@@ -349,9 +349,8 @@ def _actor(argv: list[str]) -> None:
     if case.get("revision") and visit["node_id"] == "develop" and visit["ordinal"] > 1:
         assert "U3-attributed-finding" in prompt, "returned findings absent from actual revised prompt"
         assert node_data["remaining_limits"]["nodes"]["develop"]["revisions"] == 1
-    content = (f"Synthetic immutable document {visit['ordinal']} 中文".encode() if visit["node_id"] == "draft" else
-        _bytes(dict(synthetic=True, evidence_limits=["No real repository, provider or merge verification"],
-                    verdict=outcome, head="1" * 40, observation="read-only")))
+    content = _bytes(dict(synthetic=True, evidence_limits=["No real repository, provider or merge verification"],
+                          verdict=outcome, head="1" * 40, observation="read-only"))
     payload["summary"] = _bytes(dict(format="workflow-sequential-callback@2", outcome=outcome,
         content_base64=base64.b64encode(content).decode(), findings=findings)).decode()
     if case.get("assessment_on_visit") and visit["ordinal"] == 1:
@@ -448,12 +447,12 @@ class Lifecycle:
                  busy_seconds=self.busy_seconds,
                  possible_lock_issue=self.busy_count > self.polls / 2 or self.busy_seconds > 30)
 
-    def configure(self, *, coding: bool = False, **case: object) -> str:
+    def configure(self, **case: object) -> str:
         from runtime.workflows.sequential_release import generic_start_catalog
-        identity = "release/happyranch/" + ("coding" if coding else "draft-review")
+        identity = "release/happyranch/coding"
         compiled, = [c for c in generic_start_catalog() if c.pin.identity == identity]
-        if coding:
-            assert next(n for n in compiled.definition.nodes if n.id == "finalize").limits.recoveries == 1
+        assert compiled.pin.version == 3
+        assert next(n for n in compiled.definition.nodes if n.id == "finalize").limits.recoveries == 1
         policy_path = "/agents/engineering_head/team-escalation-policy"
         selector = self.request("GET", policy_path)
         self.request("POST", policy_path + "/v2/releases", dict(policy_id="u3-policy", title="Synthetic U3 policy",
@@ -461,9 +460,8 @@ class Lifecycle:
             based_on_selector_id=selector["selector_id"], expected_selector_id=selector["selector_id"],
             what_to_escalate="Uncertain authorization", what_not_to_escalate="Bounded synthetic observation",
             acknowledge_shared_credential_attribution=True), status=201)
-        bindings = (dict(developer="dev_agent", reviewer="code_reviewer", qa="qa_engineer", final_manager="engineering_head")
-                    if coding else dict(author="dev_agent", reviewer="code_reviewer"))
-        limits = dict(max_visits=16, max_events=4096, max_recoveries=4 if coding else 2,
+        bindings = dict(developer="dev_agent", reviewer="code_reviewer", qa="qa_engineer", final_manager="engineering_head")
+        limits = dict(max_visits=16, max_events=4096, max_recoveries=4,
                       node_revisions={n.id: n.limits.revisions for n in compiled.definition.nodes})
         save = dict(format="workflow-sequential-settings-put@2", operation_key="U3-save", expected_generation=0,
             definition=compiled.pin.model_dump(mode="json"), limits=limits)
@@ -471,14 +469,14 @@ class Lifecycle:
         assert saved["original"]["snapshot"]["admission"] == "Disabled"
         allowed = self.request("PUT", "/workflows/sequential/settings/admission", dict(format="workflow-sequential-admission@1",
             operation_key="U3-allow", expected_generation=1, definition=save["definition"], admission="Allowed"))["original"]
-        member = dict(definition=identity + ("@3" if coding else "@1"),
+        member = dict(definition=identity + "@3",
             settings={k: allowed[k] for k in ("generation", "snapshot_digest")}, operation_key="U3-start",
             request=REQUEST, inputs=[], role_overrides=[dict(role=k, principal=v) for k, v in bindings.items()],
             step_overrides=[], lower_limits=limits)
         members = [member]
         if case.get("cancel_queued"):
             members.append(dict(member, operation_key="U3-sibling", request=REQUEST + " sibling"))
-        self.case = dict(case, coding=coding, compose=dict(format="workflow-sequential-start-compose@2", workflows=members))
+        self.case = dict(case, compose=dict(format="workflow-sequential-start-compose@2", workflows=members))
         self.update()
         task = self.request("POST", "/tasks", dict(brief=REQUEST, team="engineering"))["task_id"]
         self.source = task
@@ -583,7 +581,7 @@ def test_real_policy_diagnostics(lifecycle, variant: str) -> None:
     observed = _policy_diagnostics(lifecycle.root, lifecycle.source, run["source_session_id"], variant)
     assert json.loads((lifecycle.private / "policy-diagnostic.receipt.json").read_bytes())["result_id"] == observed["result_id"]
     visits = lifecycle.rows("SELECT * FROM workflow_seq_visits ORDER BY ordinal")
-    assert [v["node_id"] for v in visits] == ["draft", "review"]
+    assert [v["node_id"] for v in visits] == ["develop", "review", "qa", "finalize"]
     assert all(v["session_id"] and v["result_id"] is not None and v["state"] == "completed" for v in visits)
     assert not lifecycle.rows("SELECT * FROM workflow_seq_controls")
 
@@ -604,7 +602,7 @@ def test_real_visit_assessment_refusal(lifecycle) -> None:
 
 @pytest.mark.parametrize("revision", [False, True], ids=["E1", "E1-revision"])
 def test_real_return(lifecycle, revision: bool) -> None:
-    lifecycle.configure(coding=revision, revision=revision)
+    lifecycle.configure(revision=revision)
     if revision:
         # Each committed transition selects the next visit. Only forward
         # progress earns a fresh wait. assert_return owns the sixth (Final).
@@ -613,8 +611,10 @@ def test_real_return(lifecycle, revision: bool) -> None:
                   label=f"revision transition {transition}")
     lifecycle.assert_return()
     lifecycle.assert_inbox(1)
-    if revision:
-        visits = lifecycle.rows("SELECT * FROM workflow_seq_visits ORDER BY ordinal")
+    visits = lifecycle.rows("SELECT * FROM workflow_seq_visits ORDER BY ordinal")
+    if not revision:
+        assert [v["node_id"] for v in visits] == ["develop", "review", "qa", "finalize"]
+    else:
         assert [v["node_id"] for v in visits] == ["develop", "review", "develop", "review", "qa", "finalize"]
         assert json.loads(visits[2]["input_selection_bytes"]) == {"outputs": []}, "dependent selections were not retired"
         counter, = lifecycle.rows("SELECT * FROM workflow_seq_node_counters WHERE node_id='develop'")
@@ -627,7 +627,9 @@ def test_real_block_control(lifecycle, action: str) -> None:
     lifecycle.assert_return()
     lifecycle.assert_inbox(2)
     run = lifecycle.run()
-    assert run["recovery_count"] == 1 and run["visit_count"] == 3
+    assert run["recovery_count"] == 1 and run["visit_count"] == 5
+    assert [v["node_id"] for v in lifecycle.rows("SELECT node_id FROM workflow_seq_visits ORDER BY ordinal")] == [
+        "develop", "develop", "review", "qa", "finalize"]
     control, = lifecycle.rows("SELECT * FROM workflow_seq_controls")
     assert control["action"] == action and control["actor_task_id"] == lifecycle.source
     _assert_control_actor(lifecycle.root, control, lifecycle.source)
@@ -656,7 +658,7 @@ def test_real_missing_callback(lifecycle, missing: str) -> None:
 
 def test_real_original_manager_final(lifecycle) -> None:
     """E4-O: original Final has no ordinary policy but source retains v2."""
-    lifecycle.configure(coding=True)
+    lifecycle.configure()
     lifecycle.assert_return()
     final, = lifecycle.rows("SELECT * FROM workflow_seq_visits WHERE node_id='finalize'")
     assert final["result_id"] is not None
@@ -668,7 +670,7 @@ def test_real_original_manager_final(lifecycle) -> None:
     ("reassign", "retry", False), ("rebrief", "retry", True),
 ], ids=["E4-R-retry", "E4-R-rebrief-retry-exhausted", "E4-R-rebrief-exhausted", "E4-R-reassign", "E4-R-reconciled"])
 def test_real_final_recovery(lifecycle, action: str, exhaustion: str, success: bool) -> None:
-    lifecycle.configure(coding=True, recovery=action, exhaustion_action=exhaustion,
+    lifecycle.configure(final_recovery=True, recovery=action, exhaustion_action=exhaustion,
                         alternate="content_manager", reconcile_success=success)
     if action == "reassign":
         refusal = lifecycle.private / "reassign-refusal.receipt.json"

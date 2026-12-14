@@ -1,4 +1,4 @@
-"""C34 cases in the existing private released-graph schema-shell venue."""
+"""Never-launched cancellation cases in the existing private released-graph schema-shell venue."""
 from __future__ import annotations
 
 import asyncio
@@ -23,10 +23,13 @@ from runtime.workflows.sequential_history import _ReadBudget, read_sequential_hi
 PATH = '/api/v1/orgs/scratch/workflows/sequential/cancel-close-never-launched'
 
 
-async def run_cases(fixture: Callable[..., Any], start: Callable[..., Any], inventory: Callable[..., Any]) -> None:
-    for identity in ('release/happyranch/draft-review', 'release/happyranch/coding'):
-        async with fixture() as f:
-            run = (await start(f, (identity,)))[0]
+async def run_cases(fixture: Callable[..., Any], installed: Callable[..., Any],
+                    queued: Callable[..., Any], inventory: Callable[..., Any]) -> None:
+    for context in (installed, fixture):
+        async with context() as f:
+            run = await queued(f)
+            identity = json.loads(run['start_bytes'])['definition']['identity']
+            assert identity == ('release/happyranch/draft-review' if context is installed else 'release/happyranch/coding')
             tid, vid = f.ids.visit_task_id, f.ids.visit_id
             # Literal retained uncertainty, not a test implementation of closure.
             # Reserve 256 historical SIDs without executing or settling anything.
@@ -263,7 +266,7 @@ async def run_cases(fixture: Callable[..., Any], start: Callable[..., Any], inve
 
     # Normal pristine cancellation can win first without a human-close receipt.
     async with fixture() as f:
-        run = (await start(f))[0]
+        run = await queued(f)
         await cancel_task(f.source.id, CancelBody(rationale='private engine winner'), f.org)
         assert f.conn.execute('SELECT state FROM workflow_seq_runs WHERE id=?', (run['id'],)).fetchone()[0] == 'finished'
         before = inventory(f)
@@ -274,10 +277,10 @@ async def run_cases(fixture: Callable[..., Any], start: Callable[..., Any], inve
 
 async def run_scope_cases(fixture: Callable[..., Any], start: Callable[..., Any],
                           inventory: Callable[..., Any], legacy: Callable[..., Any], *, classic: bool = False) -> None:
-    """C35: human close/replay authenticates the selected run; classic keeps source scope."""
+    """Human close/replay authenticates the selected run; classic keeps source scope."""
     for defect in ('valid', 'unrelated', 'selected_event', 'sibling_event', 'native'):
         async with fixture() as f:
-            runs = await start(f, ('release/happyranch/draft-review', 'release/happyranch/coding'))
+            runs = await start(f)
             run = next(row for row in runs if row['id'] == f.ids.run_id)
             tid = f.ids.visit_task_id
             store = f.db._task_pause_store
