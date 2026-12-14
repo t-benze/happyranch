@@ -634,25 +634,29 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       const codingClaim = n => ({ format: 'workflow-sequential-admission@1', operation_key: `sequential-admission:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
         expected_generation: 1, definition: f.pin(CODING), admission: 'Allowed' });
       const evicted = claim => journalRecord(org, { claims: claim ? [setupClaim(claim)] : [], settled: settlementProofs(32) });
-      const handedToB = async (page, a, b, label) => {
+      const handedToB = async (page, a, b, label, locale, width) => {
         const handed = await waitTrue(page, `!${originalPanel} && document.querySelector('[aria-labelledby="seqwf-setup-uncertain"]')?.textContent.includes(${quote(b.operation_key)})`, 'B imported', 3000);
         check(`${label}: confirmed A hands the lock to pending B`, handed, true);
-        check(`${label}: Coding controls stay locked`, await evaluate(page, `(${locked('allow')}) && (${locked('disable')})`), true);
+        check(`${label}: Coding controls stay locked`, await evaluate(page, `(${locked('allow', locale)}) && (${locked('disable', locale)})`), true);
         check(`${label}: A's receipt is filed under its own identity`, await evaluate(page, `document.querySelector('[aria-labelledby="seqwf-setup-original-receipt"]')?.textContent.includes(${quote(a.operation_key)}) ?? false`), true);
         // Soft probe: without B's panel there is no Check to press; record the failure and continue.
         if (!handed) { check(`${label}: B's Check offered`, false, true); return; }
-        await fire(page, 'check');
-        check(`${label}: only B's own receipt releases the Coding form`, await waitTrue(page, `!document.getElementById('seqwf-setup-uncertain') && !(${locked('disable')})`, 'B released', 3000), true);
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await evaluate(page, `document.querySelector('[aria-labelledby="seqwf-setup-original-receipt"]').scrollIntoView({block:'start'})`);
+        await shot(page, `recovery-evicted-${label}-handed-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'A confirmed; lock handed to pending Coding claim B' });
+        await fire(page, 'check', locale);
+        check(`${label}: only B's own receipt releases the Coding form`, await waitTrue(page, `!document.getElementById('seqwf-setup-uncertain') && !(${locked('disable', locale)})`, 'B released', 3000), true);
         check(`${label}: B released with its own settlement`, (await storedJournal(page)).entries[CODING] ?? null, null);
       };
-      for (const late of [false, true]) {
-        beginCase(late ? 'D06-evicted-late' : 'D06-evicted-remount', late
+      const variants = [[false, 'en', 1440], [true, 'en', 1440], [true, 'zh-CN', 390], [true, 'en', 390], [true, 'zh-CN', 1440]];
+      for (const [i, [late, locale, width]] of variants.entries()) {
+        beginCase(late ? `D06-evicted-late-${locale}-${width}` : 'D06-evicted-remount', late
           ? 'a late original receipt arriving after its proof was evicted and a newer Coding claim is pending imports that claim before unlocking'
           : 'an observer that left Setup with an imported claim whose proof was evicted reconciles a newer pending Coding claim on Check');
         const start = ledger.length;
-        const a = oldDraftCommand('admission', late ? 13 : 11), b = codingClaim(late ? 14 : 12);
+        const a = oldDraftCommand('admission', 11 + 2 * i), b = codingClaim(12 + 2 * i);
         const { record: recordA } = oldClaimJournal(org, a);
-        const observer = await open({ init: seedJournalOnce(org, recordA) });
+        const observer = await open({ init: seedJournalOnce(org, recordA) }, { locale, width });
         f.seedOriginal(a); f.seedOriginal(b); // after open(): open() resets the fixture
         check('observer imports A', await waitTrue(observer, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(a.operation_key)})`, 'A imported'), true);
         if (!late) {
@@ -660,30 +664,30 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
           check('observer left Setup', await waitTrue(observer, `!${section('admission')}`, 'left Setup'), true);
           await evaluate(observer, `localStorage.setItem(${quote(journalKey(org))}, ${quote(evicted(b))})`);
           await navigate(observer, org);
-          check('remount retains A without its proof; Coding locked', await waitTrue(observer, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(a.operation_key)}) && (${locked('allow')})`, 'A retained'), true);
+          check('remount retains A without its proof; Coding locked', await waitTrue(observer, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(a.operation_key)}) && (${locked('allow', locale)})`, 'A retained'), true);
           await clickSrc(observer, `${originalPanel}.querySelector('button')`);
         } else {
           await holdLookup(observer, a.operation_key);
           await clickSrc(observer, `${originalPanel}.querySelector('button')`);
           check('A lookup withheld', await waitTrue(observer, 'window.heldOriginal === true', 'held'), true);
           // Another tab writes the evicted history and the pending B while A's GET is outstanding.
-          const peer = await openPage(`${base}/orgs/${org}/settings/preferences`, { init: seedLocale('en') });
+          const peer = await openPage(`${base}/orgs/${org}/settings/preferences`, { init: seedLocale(locale) });
           await evaluate(peer, `localStorage.setItem(${quote(journalKey(org))}, ${quote(evicted(b))})`);
           await closePage(peer); await pause(300);
-          check('A kept while its receipt is outstanding', await evaluate(observer, `Boolean(${originalPanel}) && (${locked('allow')})`), true);
+          check('A kept while its receipt is outstanding', await evaluate(observer, `Boolean(${originalPanel}) && (${locked('allow', locale)})`), true);
           await evaluate(observer, 'window.releaseOriginal()');
         }
-        await handedToB(observer, a, b, late ? 'late' : 'remount');
+        await handedToB(observer, a, b, late ? 'late' : 'remount', locale, width);
         check('GETs: A once, then B once', opReads(start).map(r => new URLSearchParams(r.search).get('operation_key')), [a.operation_key, b.operation_key]);
         check('zero writes', writes(start), []);
-        if (late) await shot(observer, 'recovery-evicted-late-confirmed', { locale: 'en', viewport: '1440x900', state: 'A confirmed late, B released' });
+        if (late && locale === 'en' && width === 1440) await shot(observer, 'recovery-evicted-late-confirmed', { locale, viewport: viewportOf(width), state: 'A confirmed late, B released' });
         await closePage(observer); endCase();
       }
 
       {
         beginCase('D06-owner', 'a lookup never adopts or releases a different owner holding the same key and digest');
         const start = ledger.length;
-        const a = oldDraftCommand('admission', 15);
+        const a = oldDraftCommand('admission', 31);
         const { record: recordA, claim: frozen } = oldClaimJournal(org, a);
         const observer = await open({ init: seedJournalOnce(org, recordA) });
         f.seedOriginal(a);
