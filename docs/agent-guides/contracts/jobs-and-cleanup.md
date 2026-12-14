@@ -518,9 +518,11 @@ Unknown evidence retains.
 task-tmp directory while its structural root remains open. The terminal
 owner must have a timezone-aware completion time at least six hours old and
 no unfinished job. An unfinished job anywhere in the org vetoes removal if
-its script contains the absolute path or `.happyranch/task-tmp/<TASK-ID>`
-with or without a leading `./`. The sweeper also checks the workspace-relative
-path in `cwd_hint` and the absolute path in `cwd_resolved`. Any live task brief
+the task ID appears as a delimited path segment in `script_text`, `cwd_hint`
+or `cwd_resolved`, even before a pending job's hint resolves. Absolute,
+workspace-relative and other cwd-relative paths count, including
+`./TASK-2`, `../TASK-2` and `task-tmp//TASK-2`. A reference to `TASK-21`
+does not protect `TASK-2`. Any live task brief
 containing the absolute path or `task-tmp/<TASK-ID>` vetoes removal across
 the org. Unrelated sibling jobs do not block. Inventory and fresh admission use the same
 [Phase1 rules](../../specs/2026-10-15-nightly-disk-sweeper.md#phase1-task-temporary-roots).

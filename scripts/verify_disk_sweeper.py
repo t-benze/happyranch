@@ -8566,6 +8566,15 @@ def c85() -> dict:
     """THR-407: real scratch effects and exact vetoes under an open root."""
     from datetime import datetime, timedelta, timezone
 
+    # Literal cwd hints and script paths. Keep dot components and repeated slashes.
+    sibling_reads = {
+        'from_happyranch': ('.happyranch', 'task-tmp/TASK-2'),
+        'from_task_tmp': ('.happyranch/task-tmp', 'TASK-2'),
+        'from_task_tmp_dot': ('.happyranch/task-tmp', './TASK-2'),
+        'from_sibling': ('.happyranch/task-tmp/TASK-3', '../TASK-2'),
+        'workspace_dot': (None, '.happyranch/task-tmp/./TASK-2'),
+        'double_slash': ('.happyranch', 'task-tmp//TASK-2'),
+    }
     results, failures = {}, {}
     for variant, expected in (
         ('old', None), ('six_hours', None), ('young', 'task_ended_under_6_hours'),
@@ -8573,6 +8582,8 @@ def c85() -> dict:
         ('invalid', 'unknown_task_end_time'), ('owner_job', 'active_job:running'),
         ('sibling_job', None), ('script_text', 'job_names_scratch:JOB-1'),
         ('relative_sibling_script', 'job_names_scratch:JOB-1'),
+        *((name, 'job_names_scratch:JOB-1') for name in sibling_reads),
+        ('pending_hint', 'job_names_scratch:JOB-1'), ('longer_task_id', None),
         ('cwd_hint', 'job_names_scratch:JOB-1'), ('cwd_resolved', 'job_names_scratch:JOB-1'),
         ('brief', 'named_by_live_task:TASK-4'), ('short_brief', 'named_by_live_task:TASK-4'),
         ('late_brief', 'named_by_live_task:TASK-4'),
@@ -8588,7 +8599,10 @@ def c85() -> dict:
             """)
             f.task('TASK-1', 'in_progress')
             target = f.scratch('TASK-2', parent='TASK-1')
-            f.task('TASK-3', parent='TASK-1')
+            if variant in sibling_reads or variant in ('pending_hint', 'longer_task_id'):
+                f.scratch('TASK-3', 'in_progress', parent='TASK-1')
+            else:
+                f.task('TASK-3', parent='TASK-1')
             f.task('TASK-4', 'pending')
             age = {'young': 21599, 'six_hours': 21600}.get(variant, 25200)
             ended = datetime.fromtimestamp(NOW - age, timezone(timedelta(hours=8)))
@@ -8609,6 +8623,27 @@ def c85() -> dict:
                     "INSERT INTO jobs(id,task_id,status,script_text,cwd_resolved) "
                     "VALUES('JOB-1','TASK-3','running',?,?)",
                     ('cat .happyranch/task-tmp/TASK-2/nested/payload', str(f.workspace)),
+                )
+            if variant in sibling_reads:
+                hint, path = sibling_reads[variant]
+                cwd = f.workspace / (hint or '')
+                assert (cwd / path).samefile(target)
+                f.db.execute(
+                    "INSERT INTO jobs(id,task_id,status,script_text,cwd_hint,cwd_resolved) "
+                    "VALUES('JOB-1','TASK-3','running',?,?,?)",
+                    (f'cat {path}/nested/payload', hint, str(cwd)),
+                )
+            if variant == 'pending_hint':
+                f.db.execute(
+                    "INSERT INTO jobs(id,task_id,status,script_text,cwd_hint) "
+                    "VALUES('JOB-1','TASK-3','pending','cat nested/payload','.happyranch/task-tmp/./TASK-2')"
+                )
+            if variant == 'longer_task_id':
+                other = f.scratch('TASK-21', 'in_progress', parent='TASK-1')
+                f.db.execute(
+                    "INSERT INTO jobs(id,task_id,status,script_text,cwd_hint,cwd_resolved) "
+                    "VALUES('JOB-1','TASK-3','running',?,?,?)",
+                    (f'cat {other}/nested/payload', str(other.relative_to(f.workspace)), str(other)),
                 )
             if variant in ('brief', 'short_brief'):
                 name = str(target) if variant == 'brief' else 'task-tmp/TASK-2'

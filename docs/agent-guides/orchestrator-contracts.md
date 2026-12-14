@@ -2008,11 +2008,16 @@ batch budget. No cursor/rotation or candidate count cap. Unknown eligibility and
 unreached scope retain; the owned worker process group is stopped on deadline or
 shutdown. `output/` and durable scratch manifest/lock siblings stay excluded.
 
-Actual task AND structural root must each be completed/failed/cancelled/superseded.
-Recognized finished jobs completed/failed/rejected are skipped before owner-lineage
-lookup; active jobs still require valid lineage and retain their structural root.
-Unknown job status/active lineage retains. Recursive
-mtime+ctime age of at least one hour and no-follow/same-filesystem containment
+The owner must be completed, failed, cancelled or superseded. Normally its
+structural root must also have ended and have no unfinished lineage job.
+Only [Phase1 task directories](../specs/2026-10-15-nightly-disk-sweeper.md#phase1-task-temporary-roots)
+may qualify under an open root (THR-407 seq68 item 2). The owner's recorded
+completion must be timezone-aware and at least six hours old. Unfinished
+owner jobs, unfinished jobs naming the task ID as a path segment and live
+briefs naming the scratch path still veto removal across the org.
+Completed, failed and rejected jobs skip lineage lookup. Unknown job status
+or unresolved active lineage retains.
+Recursive mtime+ctime age of at least one hour and no-follow/same-filesystem containment
 apply to both phases. Git additionally requires owned registration,
 clean/nonignored-untracked status and HEAD reachability through retained local
 branches/remotes; branches remain, ignored contents are disposable. Git removal

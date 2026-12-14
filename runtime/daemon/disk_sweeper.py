@@ -1578,18 +1578,19 @@ class Evidence:
             if row['task_id'] == task_id or (not open_scratch and job_root == root):
                 raise Retain('active_job:' + row['status'])
         if open_scratch:
-            # Same read transaction and deadline as the lineage checks. Only
-            # project IDs, never scripts or briefs. Without a cwd_hint, scripts
-            # start in the workspace. The relative substring also matches ./.
-            relative_path = str(path.relative_to(workspace))
-            job = conn.execute(
-                "SELECT id FROM jobs WHERE status IN ('pending','queued','running') "
-                "AND (instr(script_text, ?) OR instr(script_text, ?) "
-                "OR instr(cwd_hint, ?) OR instr(cwd_resolved, ?)) LIMIT 1",
-                (str(path), relative_path, relative_path, str(path)),
-            ).fetchone()
-            if job:
-                raise Retain('job_names_scratch:' + job['id'])
+            # A relative script can start anywhere beneath the workspace. Match
+            # the literal segment even in a pending hint, without resolving paths
+            # or treating TASK-21 as a reference to TASK-2.
+            segment = re.compile(rf'(?<![\w.-]){re.escape(task_id)}(?![\w.-])')
+            for job in conn.execute(
+                "SELECT id,script_text,cwd_hint,cwd_resolved FROM jobs "
+                "WHERE status IN ('pending','queued','running') "
+                "AND (instr(script_text, ?) OR instr(cwd_hint, ?) OR instr(cwd_resolved, ?))",
+                (task_id, task_id, task_id),
+            ):
+                check(self.deadline)
+                if any(segment.search(value) for value in job[1:] if value):
+                    raise Retain('job_names_scratch:' + job['id'])
             # Match the native live-children partial index where installed.
             live = conn.execute(
                 "SELECT id FROM tasks WHERE status NOT IN ('completed','failed','cancelled','superseded') "

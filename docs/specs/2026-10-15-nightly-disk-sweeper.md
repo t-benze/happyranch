@@ -786,11 +786,15 @@ qualify while its structural root is pending, in progress or escalated.
   A missing, invalid or naive timestamp retains with `unknown_task_end_time`.
   A younger task retains with `task_ended_under_6_hours`.
 * An unfinished owner job retains with `active_job:<status>`. Any unfinished
-  job in the org retains with `job_names_scratch:<job>` if its `script_text`
-  contains the absolute path or the workspace-relative path
-  `.happyranch/task-tmp/<TASK-ID>` (with or without a leading `./`).
-  The same veto applies when `cwd_hint` contains the workspace-relative path
-  or `cwd_resolved` contains the absolute path.
+  job in the org retains with `job_names_scratch:<job>` if `script_text`,
+  `cwd_hint` or `cwd_resolved` contains the candidate ID as a literal path
+  segment. This includes unresolved pending hints, absolute paths,
+  workspace-relative paths and paths relative to any job working directory.
+  Field edges, slashes, whitespace, quotes and other punctuation delimit
+  the ID. Letters, digits, underscores, dots and hyphens do not. Thus
+  `../TASK-2/payload` and `task-tmp//TASK-2` match `TASK-2`, while
+  `TASK-21` does not. This conservative check can retain unrelated paths
+  and never executes scripts or expands shell expressions.
   An unrelated job under the same root does not block removal.
 * Any nonterminal task in the org whose brief contains the literal absolute
   path or `task-tmp/<TASK-ID>` retains with `named_by_live_task:<task>`.
@@ -1292,8 +1296,9 @@ Seven actual on-night records of attributable results, retained/unknown/eligible
 ## Finite disposable verification
 
 For THR-407, run `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python scripts/verify_disk_sweeper.py --cases 85`
-under the actual task TMPDIR. This exercises the six-hour cutoff, job and
-brief references, a late brief before removal and terminal-root controls.
+under the actual task TMPDIR. This exercises the six-hour cutoff, cwd-relative
+scripts, unresolved hints, distinct task IDs, brief references, a late brief
+before removal and terminal-root controls.
 
 ROOT13983's registration-isolation correction extends the existing real-Git driver
 with C19-R/L/E/U/P, C20-U and C21-N/T/P. R runs first within c19: the actual census
