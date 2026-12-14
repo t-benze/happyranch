@@ -58,7 +58,9 @@ function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDet
   const retirable = !openElsewhere && d.actions.includes('retire');
   const preset = d.origin === 'release';
   const retire = useRetire(slug, d, title);
-  const pendingRetire = (usePendingSaves(slug).retires.has(d.identity) || retire.unresolved) && retirable;
+  // The journal claim this page displays; the banner's Check status binds it at click time.
+  const shownClaim = usePendingSaves(slug).retireClaims.find(c => c.command.identity === d.identity);
+  const pendingRetire = (!!shownClaim || retire.unresolved) && retirable;
   // While a Delete from this browser is unconfirmed the editor can't open, so Edit is not offered.
   const canEdit = !openElsewhere && d.actions.includes('edit') && d.origin === 'org';
   const editable = canEdit && !pendingRetire;
@@ -72,7 +74,7 @@ function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDet
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<><span className="wrap-anywhere">{title}</span>{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
       lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
       actions={(editable || retirable) && <>{retirable && <RetireButton flow={retire} preset={preset} name={title} />}{editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>}</>} />
-    {pendingRetire && <PendingRetireBanner flow={retire} />}
+    {pendingRetire && <PendingRetireBanner flow={retire} claim={shownClaim} />}
     {retirable && <RetireDialog flow={retire} preset={preset} name={title} slug={slug} />}
     {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}
     {d.origin === 'org' && !canEdit && !openElsewhere && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}

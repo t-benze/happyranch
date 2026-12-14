@@ -4,7 +4,8 @@
  * Shown only when the server's `actions` include 'retire' (founder-only). The flow and its
  * safety model live in `useRetire` (hooks.ts) and `WorkflowDrafts.retire`: one send with the
  * claim stored first, Check status reads only the original operation, and the editor lock is
- * held while the dialog is open so a tab where another tab edits the workflow can't delete it.
+ * held while the Delete dialog is open so a tab where another tab edits the workflow can't delete it
+ * (Check status from a banner or recovery row is check-only and takes no lock).
  */
 import { Link } from 'react-router-dom';
 import { Trash2 } from 'lucide-react';
@@ -31,10 +32,11 @@ export function RetireButton({ flow, preset, name, icon = false }: { flow: Retir
 }
 
 /** An unresolved Delete from this browser (for example after a reload): Check status is the only way on.
- * A flow bound to its original claim opens straight on Check status, even after another tab settled it. */
-export function PendingRetireBanner({ flow }: { flow: RetireFlow }): JSX.Element {
+ * Its button is check-only (`flow.inspect`): it binds the claim shown here at click time, before
+ * anything awaits, and never reaches the confirmation, even if another tab settles the claim meanwhile. */
+export function PendingRetireBanner({ flow, claim }: { flow: RetireFlow; claim?: RetireClaim }): JSX.Element {
   const { t } = useTranslation();
-  return <Banner tone="warn" role="status" action={<Button variant="outline" size="sm" onClick={() => void flow.open()}>{t('wfa.retire.check')}</Button>}>
+  return <Banner tone="warn" role="status" action={<Button variant="outline" size="sm" onClick={() => flow.inspect(claim)}>{t('wfa.retire.check')}</Button>}>
     <strong>{t('wfa.retire.pendingTitle')}</strong> {t('wfa.retire.pendingBody')}</Banner>;
 }
 
@@ -128,7 +130,7 @@ function UnlistedRetire({ slug, claim }: { slug: string; claim: RetireClaim }): 
   return <li className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
     <span className="text-text-primary text-sm font-semibold wrap-anywhere">{name}</span>
     <Tag tone="danger">{t('wfa.retire.pendingTag')}</Tag>
-    <Button variant="outline" size="sm" aria-label={t('wfa.retire.checkNamed', { name })} onClick={() => void flow.open()}>{t('wfa.retire.check')}</Button>
+    <Button variant="outline" size="sm" aria-label={t('wfa.retire.checkNamed', { name })} onClick={() => flow.inspect(claim)}>{t('wfa.retire.check')}</Button>
     <RetireDialog flow={flow} preset={preset} name={name} slug={slug} />
   </li>;
 }
@@ -142,7 +144,7 @@ export function RetireRecoveryDetail({ slug, claim }: { slug: string; claim: Ret
   return <div className="max-w-290">
     <Breadcrumbs current={name} />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<span className="wrap-anywhere">{name}</span>} lede={t('wfa.retire.unavailableBody')} />
-    <PendingRetireBanner flow={flow} />
+    <PendingRetireBanner flow={flow} claim={claim} />
     <RetireDialog flow={flow} preset={target.origin === 'release'} name={name} slug={slug} />
   </div>;
 }

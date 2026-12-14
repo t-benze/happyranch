@@ -576,6 +576,20 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     } finally { busy.current = false; }
   }, [slug, w.identity, bind, release]);
 
+  /**
+   * Check status from an unconfirmed banner or recovery row: a check-only path, never the confirmation.
+   * It binds the claim the page displayed synchronously, before anything awaits, so a peer tab that
+   * settles it meanwhile can't turn this into a fresh Delete. An existing binding is kept. No editor
+   * lock is taken (checking sends nothing) and no key is minted; if the journal claim later vanishes
+   * or changes, Check status still reads only this bound original operation.
+   */
+  const inspect = useCallback((displayed?: RetireClaim) => {
+    if (busy.current) return;
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!claim.current && displayed) bind(displayed);
+    setPhase(claim.current ? { kind: 'uncertain' } : { kind: 'uncertain', lookup: 'error', detail: 'workflow_original_required' });
+  }, [bind]);
+
   const done = useCallback(() => {
     retiredHere.add(slug + ' ' + w.definition_id);
     qc.removeQueries({ queryKey: authorDetailQuery(slug, w.definition_id).queryKey });
@@ -643,6 +657,6 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
   // An unresolved claim this flow sent or adopted: the page shows it after the dialog closes
   // (storage events only arrive from other tabs).
   const unresolved = bound;
-  return { phase, open, confirm, check, close, opener, unresolved };
+  return { phase, open, inspect, confirm, check, close, opener, unresolved };
 }
 export type RetireFlow = ReturnType<typeof useRetire>;

@@ -7385,9 +7385,10 @@ the existing `retireAuthorWorkflow` / `getAuthorOperation` in
 `submitted_revision`, `identity`, `base_version`, `definition_digest`); there is
 no API change.
 
-- Opening the dialog takes the workflow's exclusive editor lock (rule 6, the
-  same `workflow-editor:1:founder:<org>:<identity>` lock and its aliased create
-  keys) and holds it until the dialog closes. If another tab of this browser has
+- Opening a new Delete confirmation takes the workflow's exclusive editor lock
+  (rule 6, the same `workflow-editor:1:founder:<org>:<identity>` lock and its
+  aliased create keys) and holds it until the dialog closes. Check status for a
+  bound or displayed claim sends nothing and skips the lock (see below). If another tab of this browser has
   the editor open, the dialog says so and offers no Delete; nothing is sent.
   Without Web Locks nothing is sent and the dialog shows the storage error.
 - The confirm dialog names the workflow and says it is removed from this
@@ -7399,7 +7400,9 @@ no API change.
 - Same safety model as Save. `WorkflowDrafts.retire` stores a `retire` claim
   (operation key, CAS base, request digest, definition ID) in the journal
   before the one send. Unverifiable storage, or any pending claim for that
-  workflow or an unresolved first save, sends nothing and shows a visible error.
+  workflow, sends nothing and shows a visible error. An unresolved first save
+  also blocks it, but only for a custom identity with no local draft (it might
+  be that first save's result).
   A definite refusal (409 `base_version_stale`, `retired`, `preset_read_only`,
   404 `workflow_not_found`, 422 `invalid_request`) releases the claim;
   `base_version_stale` says the workflow changed and offers Back to Workflows.
@@ -7411,7 +7414,11 @@ no API change.
   is resent. A page bound to its original claim stays bound even after another
   tab settled it and removed the journal claim: its Delete button and banner
   reopen Check status for that original (never the confirmation, never a second
-  PUT or a new key).
+  PUT or a new key). The unconfirmed banner's Check status (detail page, list
+  recovery row, 404 recovery view) is check-only: it binds the claim the page
+  displays at click time, before any await, keeps an existing binding, takes no
+  editor lock and never mints a key. If another tab then settles or changes the
+  journal claim, Check status still reads only that bound original operation.
 - The claim also records the workflow's display name and the local draft
   revision the confirmation discards (`discards`, or null). The editor refuses
   to open by the identity or by any create alias (`/new/:draftKey`) while the
