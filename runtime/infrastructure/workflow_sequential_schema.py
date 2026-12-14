@@ -375,7 +375,7 @@ CREATE TRIGGER workflow_seq_node_counters_monotonic BEFORE UPDATE ON workflow_se
 
 
 # A second exact layout within marker 2. Existing tables and the marker's CHECK
-# are frozen; this suffix is installed only by fresh creation or offline migration,
+# are frozen; this suffix is installed only by fresh creation,
 # after ownership exists. It is never applied by an installed-layout reader.
 SEQUENTIAL_PENDING_OBJECTS = frozenset((
     'workflow_seq_pending', 'workflow_seq_pending_inbox_insert',

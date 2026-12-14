@@ -72,8 +72,7 @@ one connection/transaction, with native control-row writer invalidation and
 fresh per-reference closure/identity checks. Unelected/compatibility readers
 remain independent; large-journal refusal and sticky unknown custody remain.
 Source questions and the history allowance ship in PR 2; cap removal remains
-PR 3. The migration defaults to a write-free check;
-startup never invokes it. This text grants no live operator action.
+PR 3. This text grants no live operator action.
 
 Startup diagnostics measure the full ordinary interval without upgrade-time
 subtraction; `workflow_upgrade` is no longer emitted. PR1925's pre-worker
