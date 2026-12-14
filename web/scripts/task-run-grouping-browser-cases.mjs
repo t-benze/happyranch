@@ -170,7 +170,10 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   const contains=text=>`document.querySelector('main').textContent.includes(${quote(text)})`;
   const noCarrier=`!document.querySelector('main').textContent.includes('TASK-CARRIER-') && ![...document.querySelectorAll('main a')].some(a=>a.href.includes('TASK-CARRIER-'))`;
   const overflow=`document.documentElement.scrollWidth <= innerWidth+1`;
-  const open=async(route)=>openPage(`${base}/orgs/${org}/${route}`,{width,height:width===390?844:900,init:`${seedLocale(actualLocale)}\nlocalStorage.setItem('happyranch.theme',${quote(actualTheme)});`});
+  // THR-424 P8: with several runs every run row starts collapsed. These cases inspect RUN-42's history, so its
+  // row is stored open for the initiating task (session storage, the same state a user's toggle writes).
+  const runOpen=`sessionStorage.setItem('happyranch.taskRuns.open.${org}:TASK-501',${quote(JSON.stringify({'synthetic-run-42':true}))});`;
+  const open=async(route)=>openPage(`${base}/orgs/${org}/${route}`,{width,height:width===390?844:900,init:`${seedLocale(actualLocale)}\nlocalStorage.setItem('happyranch.theme',${quote(actualTheme)});${runOpen}`});
   const shot=async(page,name)=>capture(page,`grouping-${name}-${actualLocale}-${width}-${actualTheme}`,{locale:actualLocale,width,theme:actualTheme,scope:'synthetic HTTP / shipping ordinary bundle'});
   if (selected.startsWith('W10')) {
     const labels={queued:'taskRuns.queued',executing:'taskRuns.executing',finishing:'taskRuns.finishing',cancelling:'taskRuns.cancelling',cancelled:'taskRuns.cancelled',completed:'taskRuns.completed',failed:'taskRuns.failed',loopback:'taskRuns.executing','initiator-finished':'taskRuns.completed',paused:'taskRuns.paused','two-held':'taskRuns.heldMany'};
@@ -182,8 +185,8 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
       check(state+' displayed',await evaluate(page,['paused','two-held'].includes(state)?contains(tr(actualLocale,key,{count:2})):`${group}.textContent.includes(${quote(tr(actualLocale,key))})`),true);
       check(state+' carrier absent',await evaluate(page,noCarrier),true);
       check(state+' responsive',await evaluate(page,overflow),true);
-      if(['queued','executing','finishing','cancelling'].includes(state))check('headline names node and actual visit',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.atVisit',{node:tr(actualLocale,'taskRuns.roleQA'),count:6}))})`),true);
-      if(state==='loopback')check('loop-back headline names Developer visit 5',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.atVisit',{node:tr(actualLocale,'taskRuns.roleDeveloper'),count:5}))})`),true);
+      if(['queued','executing','finishing','cancelling'].includes(state))check('headline names node and actual visit',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.nowVisit',{node:tr(actualLocale,'taskRuns.roleQA'),count:6}))})`),true);
+      if(state==='loopback')check('loop-back headline names Developer visit 5',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.nowVisit',{node:tr(actualLocale,'taskRuns.roleDeveloper'),count:5}))})`),true);
       if(state==='failed')check('recorded failure cause',await evaluate(page,`${group}.textContent.includes('Synthetic QA failure cause')`),true);
       if(['completed','initiator-finished'].includes(state))check('completed summary counts visits and returns',await evaluate(page,`${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.visitCount',{count:7}))}) && ${group}.textContent.includes(${quote(tr(actualLocale,'taskRuns.returnCount',{count:1}))})`),true);
       await evaluate(page,`${group}.scrollIntoView({block:'center'})`);await shot(page,'state-'+state);
@@ -199,7 +202,8 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   await waitTrue(page,contains('RUN-42'),'held groups mounted');
   await waitTrue(page,contains(tr(actualLocale,'taskRuns.repeat2')),'repeat visit label');
   check('no carrier in initiator sections/links',await evaluate(page,noCarrier),true);
-  check('newest run first and all groups',await evaluate(page,`[...document.querySelectorAll('main h3 button[aria-expanded]')].map(b=>b.textContent.match(/RUN-\\d+/)?.[0])`),['RUN-43','RUN-42','RUN-40','RUN-3']);
+  // THR-424 P8: runs sit where their carrier sits in the recall children (recorded order), not newest first.
+  check('runs in recorded carrier order and all groups',await evaluate(page,`[...document.querySelectorAll('main h3 button[aria-expanded]')].map(b=>b.textContent.match(/RUN-\\d+/)?.[0])`),['RUN-42','RUN-43','RUN-40','RUN-3']);
   check('every QA attempt retained',await evaluate(page,`[...document.querySelectorAll('main ol[aria-label] > li')].filter(n=>n.textContent.includes('TASK-4205')||n.textContent.includes('TASK-4206')).length`),2);
   check('held badge and explanatory recovery',await evaluate(page,`${contains(tr(actualLocale,'taskRuns.heldOne'))} && ${contains(tr(actualLocale,'taskRuns.recovery'))}`),true);
   check('no hold-time placeholder',await evaluate(page,`!document.querySelector('main').textContent.includes('Held since')`),true);
@@ -219,7 +223,7 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   }
   await clickSrc(page,toggle);
   await waitTrue(page,`${toggle}.getAttribute('aria-expanded')==='true'`,'pointer expansion');
-  check('terminal groups collapsed at 3+ runs',await evaluate(page,`[...document.querySelectorAll('main h3 button')].filter(b=>b.textContent.includes('RUN-40')||b.textContent.includes('RUN-3')).every(b=>b.getAttribute('aria-expanded')==='false')`),true);
+  check('several runs: unopened rows start collapsed',await evaluate(page,`[...document.querySelectorAll('main h3 button')].filter(b=>b.textContent.includes('RUN-40')||b.textContent.includes('RUN-3')).every(b=>b.getAttribute('aria-expanded')==='false')`),true);
   const eventToggle="[...document.querySelectorAll('main button')].find(b=>b.textContent.includes('workflow_started'))";
   check('structured native event received',await waitTrue(page,`Boolean(${eventToggle})`,'native event'),true);
   await clickSrc(page,eventToggle);
@@ -233,7 +237,7 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   // Round-3 finding 1: a 64-hex visit task ID must not widen the task column. The card is overflow-hidden, so the
   // document check above cannot see clipping; measure the expanded row, its link and each column directly.
   const legacyGroup="[...document.querySelectorAll('main section[aria-labelledby]')].find(s=>s.querySelector('h3 button')?.textContent.includes('RUN-3'))";
-  const legacyLayout=await evaluate(page,`(()=>{const s=${legacyGroup},card=s.parentElement,li=s.querySelector('ol[aria-label] > li'),a=li?.querySelector('a[title^="TASK-SEQ-seq-visit-"]');
+  const legacyLayout=await evaluate(page,`(()=>{const s=${legacyGroup},card=s.parentElement,li=s.querySelector(${quote(`ol[aria-label="${tr(actualLocale,'taskRuns.visitsCaption',{run:'RUN-3'})}"] > li`)}),a=li?.querySelector('a[title^="TASK-SEQ-seq-visit-"]');
     if(!a)return {present:false};const c=card.getBoundingClientRect(),r=li.getBoundingClientRect(),l=a.getBoundingClientRect(),label=a.querySelector('.truncate');
     return {present:true,linkInCard:l.left>=c.left-1&&l.right<=c.right+1,linkInRow:l.left>=r.left-1&&l.right<=r.right+1,linkHeight:l.height>=44,
       truncatedInLink:label.scrollWidth>label.clientWidth&&label.getBoundingClientRect().right<=l.right+1,
@@ -245,7 +249,7 @@ export async function runTaskRunGroupingCases(h,{org,fixture:f,selected}) {
   const columns=await evaluate(page,`(()=>{const out=[];for(const ol of document.querySelectorAll('main section[aria-labelledby] ol[aria-label]')){
     const header=ol.previousElementSibling,wide=!!header&&getComputedStyle(header).display==='grid',h=wide?[...header.children].map(x=>x.getBoundingClientRect()):[];
     for(const li of ol.children){if(!li.querySelector(':scope > div.row-start-1'))continue;
-      const node=li.querySelector(':scope > div.col-start-2.row-start-1'),who=li.querySelector(':scope > div.row-start-2'),what=li.querySelector(':scope > div.row-start-3'),task=li.querySelector(':scope > div.col-start-3');
+      const node=li.querySelector(':scope > div.col-start-2.row-start-1'),who=li.querySelector(':scope > div.row-start-2'),what=li.querySelector(':scope > div.row-start-3'),task=li.querySelector(':scope > div.row-start-4');
       const label=node.querySelector('span.block'),rg=document.createRange();rg.selectNodeContents(label);
       const lines=new Set([...rg.getClientRects()].map(x=>Math.round(x.top))).size,n=node.getBoundingClientRect(),w=who.getBoundingClientRect(),o=what.getBoundingClientRect(),t=task.getBoundingClientRect();
       const near=(x,y)=>Math.abs(x-y)<=2;
@@ -315,7 +319,8 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   const {evaluate,waitTrue,check,beginCase,endCase,tr,ledger,closePage}=h;
   const L=(key,params)=>tr(actualLocale,key,params);
   const group=run=>`[...document.querySelectorAll('main section[aria-labelledby]')].find(s=>s.querySelector('h3 button')?.textContent.includes(${quote(run)}))`;
-  const rows=run=>`[...${group(run)}.querySelectorAll('ol[aria-label] > li')]`;
+  // P8: a run row also has a path strip list; select the visit list by its caption.
+  const rows=run=>`[...${group(run)}.querySelectorAll(${quote(`ol[aria-label="${L('taskRuns.visitsCaption',{run})}"] > li`)})]`;
   const has=(scope,text)=>`${scope}.textContent.includes(${quote(text)})`;
   const contained=`${overflow} && [...document.querySelectorAll('main section[aria-labelledby]')].every(s=>s.scrollWidth<=s.clientWidth+1)`;
   const refresh=`window.dispatchEvent(new Event('visibilitychange')); true`;
@@ -341,7 +346,9 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   });
   await steps('limit','F2: refused return shows the requested destination, not started, with no successor',async()=>{
     g.set('limit');const page=await open(`tasks/${g.source}`);
-    await waitTrue(page,contains(L('taskRuns.heldLimit')),'limit hold');
+    // Wait on the hold facts the row renders now (P1 cause + per-destination counter) and require them.
+    const limitHeld=`${has(group('RUN-42'),L('seqwf.v2.cause.revisionLimitExhausted'))} && ${has(group('RUN-42'),L('taskRuns.returnsUsed',{node:L('taskRuns.roleDeveloper'),used:2,limit:2}))}`;
+    check('limit hold rendered (cause and return counter)',await waitTrue(page,limitHeld,'limit hold'),true);
     const requested=L('taskRuns.returnRequested',{node:L('taskRuns.roleDeveloper')});
     check('sixth visit shows requested destination',await evaluate(page,`(r=>r.length===6 && ${has('r[5]',requested)})(${rows('RUN-42')})`),true);
     check('per-destination counter and cancel-only copy',await evaluate(page,`${has(group('RUN-42'),L('taskRuns.returnsUsed',{node:L('taskRuns.roleDeveloper'),used:2,limit:2}))} && !${has(group('RUN-42'),L('taskRuns.recovery'))}`),true);
@@ -366,7 +373,7 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   for (const [state,key] of [['queued','taskRuns.queued'],['executing','taskRuns.executing'],['finishing','taskRuns.finishing']]) await steps(state,'F5: recorded progress label kept alongside node and visit',async()=>{
     g.set(state);const page=await open(`tasks/${g.source}`);
     await waitTrue(page,contains('RUN-42'),state);
-    const headline=`${L('taskRuns.atVisit',{node:L('taskRuns.roleQA'),count:6})} · ${L(key)}`;
+    const headline=`${L('taskRuns.nowVisit',{node:L('taskRuns.roleQA'),count:6})} · ${L(key)}`;
     check(state+' headline',await evaluate(page,has(group('RUN-42'),headline)),true);
     check(state+' current visit row',await evaluate(page,has(`${rows('RUN-42')}[5]`,L(key))),true);
     check('contained, no overflow',await evaluate(page,contained),true);
@@ -374,7 +381,7 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   });
   await steps('no-recovery','F6: hold guidance is cancel-only when no recovery allowance remains',async()=>{
     g.set('no-recovery');const page=await open(`tasks/${g.source}`);
-    await waitTrue(page,contains(L('taskRuns.heldTimeout',{node:L('taskRuns.roleQA')})),'timeout hold');
+    check('timeout hold rendered (P1 cause)',await waitTrue(page,has(group('RUN-42'),L('seqwf.v2.cause.taskTimedOutWithoutResult')),'timeout hold'),true);
     check('no retry/rebrief/reassign promise',await evaluate(page,`!${has(group('RUN-42'),L('taskRuns.recovery'))} && ${has(group('RUN-42'),L('taskRuns.recoveryExhausted',{agent:'\u0000'}).split('\u0000')[0])}`),true);
     await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-no-recovery');await closePage(page);
     g.set('held');const ok=await open(`tasks/${g.source}`);
@@ -391,21 +398,24 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
     check('no carrier, no overflow',await evaluate(page,`${noCarrier} && ${overflow}`),true);
     // Round-3 finding 2: no card can expand, so there is no Expand all / Collapse all control.
     await waitTrue(page,`document.querySelectorAll('main [role=status]').length>=4`,'all four refused');
-    check('all refused: no Expand all / Collapse all',await evaluate(page,`![...document.querySelectorAll('main button')].some(b=>[${quote(L('taskRuns.expandAll'))},${quote(L('taskRuns.collapseAll'))}].includes(b.textContent))`),true);
+    check('all refused: no Expand all / Collapse all',await evaluate(page,`![...document.querySelectorAll('main button')].some(b=>[${quote(L('taskRuns.expandAllRuns'))},${quote(L('taskRuns.collapseAllRuns'))}].includes(b.textContent))`),true);
     await shot(page,'v4-detail-unavailable');await closePage(page);
   });
   await steps('detail-mixed','Expand all acts only on cards whose history loaded',async()=>{
     g.set('held','detail-mixed');const page=await open(`tasks/${g.source}`);
     await waitTrue(page,`${contains('RUN-42')} && ${contains('RUN-43')} && document.querySelectorAll('main [role=status]').length>=2`,'mixed results');
-    const all=`[...document.querySelectorAll('main button')].find(b=>[${quote(L('taskRuns.expandAll'))},${quote(L('taskRuns.collapseAll'))}].includes(b.textContent))`;
+    const all=`[...document.querySelectorAll('main button')].find(b=>[${quote(L('taskRuns.expandAllRuns'))},${quote(L('taskRuns.collapseAllRuns'))}].includes(b.textContent))`;
     const state=`(b=>b?{label:b.textContent,pressed:b.getAttribute('aria-pressed'),open:[...document.querySelectorAll('main h3 button[aria-expanded]')].map(x=>x.getAttribute('aria-expanded'))}:null)(${all})`;
-    check('two loaded cards open: Collapse all, pressed',await evaluate(page,state),{label:L('taskRuns.collapseAll'),pressed:'true',open:['true','true']});
+    // P8: with several runs only the stored-open RUN-42 starts open, so the control offers Expand all runs.
+    check('one of two loaded rows open: Expand all runs, not pressed',await evaluate(page,state),{label:L('taskRuns.expandAllRuns'),pressed:'false',open:['true','false']});
+    await evaluate(page,`${all}.click()`);
+    check('Expand all runs opens both loaded rows',await waitTrue(page,`(s=>s&&s.label===${quote(L('taskRuns.collapseAllRuns'))}&&s.pressed==='true'&&s.open.join()==='true,true')(${state})`,'expanded'),true);
     check('refused cards keep fixed message only',await evaluate(page,`!${contains('RUN-40')} && !${contains('RUN-3')} && ${contains('TASK-4001')}`),true);
-    await evaluate(page,`document.querySelector('#task-workflow-runs-heading').scrollIntoView({block:'start'})`);await shot(page,'v4-detail-mixed');
+    await evaluate(page,`document.querySelector('[data-subtasks] h3').scrollIntoView({block:'start'})`);await shot(page,'v4-detail-mixed');
     await evaluate(page,`${all}.click()`);
-    check('Collapse all closes only loaded cards',await waitTrue(page,`(s=>s&&s.label===${quote(L('taskRuns.expandAll'))}&&s.pressed==='false'&&s.open.join()==='false,false')(${state})`,'collapsed'),true);
+    check('Collapse all closes only loaded cards',await waitTrue(page,`(s=>s&&s.label===${quote(L('taskRuns.expandAllRuns'))}&&s.pressed==='false'&&s.open.join()==='false,false')(${state})`,'collapsed'),true);
     await evaluate(page,`${all}.click()`);
-    check('Expand all reopens them: Collapse all again',await waitTrue(page,`(s=>s&&s.label===${quote(L('taskRuns.collapseAll'))}&&s.pressed==='true'&&s.open.join()==='true,true')(${state})`,'expanded'),true);
+    check('Expand all reopens them: Collapse all again',await waitTrue(page,`(s=>s&&s.label===${quote(L('taskRuns.collapseAllRuns'))}&&s.pressed==='true'&&s.open.join()==='true,true')(${state})`,'expanded'),true);
     check('contained, no overflow',await evaluate(page,contained),true);
     await closePage(page);
   });
@@ -416,7 +426,7 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
     check(id+' stale notice',await waitTrue(page,contains(L('taskRuns.unavailableStale')),'stale notice'),true);
     check(id+' retained runs still shown',await evaluate(page,contains('RUN-42')),true);
     check('contained, no overflow',await evaluate(page,contained),true);
-    await evaluate(page,`document.querySelector('#task-workflow-runs-heading').scrollIntoView({block:'start'})`);await shot(page,'v4-'+id);
+    await evaluate(page,`document.querySelector('[data-subtasks] h3').scrollIntoView({block:'start'})`);await shot(page,'v4-'+id);
     g.setRead('ok');
     check(id+' Retry offered',await evaluate(page,`(b=>!!b&&(b.click(),true))([...document.querySelectorAll('main button')].find(b=>b.textContent===${quote(L('taskRuns.retry'))}))`),true);
     check(id+' Retry clears stale notice',await waitTrue(page,`!${contains(L('taskRuns.unavailableStale'))} && ${contains('RUN-42')}`,'retry'),true);

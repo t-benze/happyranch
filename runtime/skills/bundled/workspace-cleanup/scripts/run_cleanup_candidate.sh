@@ -56,7 +56,10 @@ _wc_census_read() {
 import json, re, sys
 with open(sys.argv[1]) as stream:
     receipt = json.load(stream)
-pattern = r'Error \(503\): \{[ \t]*"detail"[ \t]*:[ \t]*"census_database_(busy|deadline)"[ \t]*\}\n'
+details = 'census_database_(busy|deadline)'
+if sys.argv[2:4] == ['happyranch', 'tasks'] and '--cleanup-census' in sys.argv[4:]:
+    details += '|cleanup_census_unavailable'
+pattern = r'Error \(503\): \{[ \t]*"detail"[ \t]*:[ \t]*"(' + details + r')"[ \t]*\}\n'
 if (receipt['argv'] != sys.argv[2:] or receipt['exit_code'] != 1 or receipt['error'] is not None
         or receipt['stderr'] or not re.fullmatch(pattern, receipt['stdout'])):
     raise SystemExit(1)

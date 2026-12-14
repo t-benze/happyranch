@@ -2,29 +2,95 @@
 
 ## Carrier-free task detail and workflow runs (THR-336 PR A)
 
-Task detail separates ordinary Subtasks from Workflow runs, ordered newest first
-by the recorded RUN number. THR-424 v4: each run is its own card keyed by run ID,
-with Expand all / Collapse all, which counts and toggles only cards whose history loaded
-(an unavailable card cannot expand) and is hidden when no card can expand. Collapsed, a card shows the workflow, run ID, request scope, state
-(Running, Completed, Held, Failed, Cancelled) and a one-line summary; Held, Failed and
-Cancelled cards also show the cause and the initiating manager as owner. A
-return-limit hold (`revision_limit_exhausted`, or a custom run's
-`limit_exhausted` hold with a non-null `cancel_only_destination`, the refused
-return the server names) lists returns per destination (`return_counters`) and says the
-run is paused at the return limit and only the initiating manager can cancel; it
-never suggests retry, rebrief or reassign. A generic `limit_exhausted` hold with a
-null `cancel_only_destination` keeps the recovery copy below. Other holds qualify retry/rebrief/reassign by the
+Task detail has one Subtasks list (THR-424 P8): ordinary subtasks, Tracks and
+workflow runs in recorded order, with no separate run section. Each run sits where its
+carrier task (run `tasks[]` relationship `carrier`) sits in the recall children; runs
+whose carrier is not in recall (historical @1, truncated recall) go after the other
+rows by run number. Carriers and visit tasks stay hidden, so node tasks appear only
+inside their run. The header counts tasks, tracks and runs separately ("1 task ·
+1 track · 2 runs"; visits never add to it); while the run list loads it reads "runs
+loading" with an inline loading row where the runs go, after a failure "runs
+unavailable" with an inline Unavailable row and Retry (ordinary rows and Tracks stay
+visible; the permitted plain node-task links are grouped beneath that row, never
+promoted to loose Subtasks rows or counted; the execution tree still lists them), and
+with retained data after a failed refresh "N runs (stale)" with a "stale · HH:MM" chip
+(last successful load) on each run row. A run whose own history refresh fails keeps
+its retained history with its own "stale · HH:MM" chip (that read's last successful
+load) and a note whose Retry repeats only that read. It never shows a false
+zero. With zero confirmed runs the Subtasks list is unchanged. A run row reuses the
+Track row anatomy: chevron, workflow glyph, WORKFLOW label, workflow name · first
+request line (a custom `org/` run uses the served pinned `workflow_name`, node titles
+and choice labels in the title, path, status line, counters and visits; release presets
+and absent fields keep the localized labels), status pill with icon (running, held, completed, cancelled, cancelling,
+failed), right-aligned run ID (links to the run page; the ID is also in the toggle's
+accessible name), a path strip of the actual visits (forward visits green, returns
+amber with the outcome, the active visit blue, a recorded terminal failure red; after
+four visits a "N earlier visits" chip replaces all but the last two; a completed run
+ends with Complete) and an always-visible status line or box. When the list column is
+narrow (e.g. 1024px beside the rail) the status group stacks under the title, so the
+title keeps its width. The badge comes only from the recorded run status. Can't
+proceed holds the run: Held, and the visit shows Can't proceed with its recorded
+reason. A crash or timeout is also Held, with No outcome on the visit and its P1 hold
+cause. Red Failed is only a run recorded as terminally `failed` (for example an older
+Coding run). Each hold shows only the actions that run allows. Open
+row state is kept per initiating task in session storage: one run opens by default, several
+start collapsed unless a deep link (`/tasks/<id>?run=RUN-N`, display ID or run ID)
+names one, which opens it, scrolls it into view and focuses its toggle. Expand all
+runs / Collapse all runs acts only on run rows whose history loaded and never on
+Tracks. Expand all runs, each run's disclosure and its run ID link have 44px-tall hit
+areas (negative margins keep the row layout compact). Opening a task link changes no toggle; Back restores the open run rows and
+the Track disclosures (both kept per task in session storage), then the scroll
+position and focus on the opened link. That restore waits until the list is ready
+(the link is rendered and nothing in the list is still loading: the run list, run
+histories, and the ordinary rows from recall and their classification until those
+reads resolve or fail), with no time cutoff. A Track disclosure the user never toggled
+keeps its default (completed Tracks collapsed with 6+ children, failed ones open), and
+that default is taken from the complete, classified rows, so it is in place before the
+restore whichever read answers first. Expand all runs appears in the same render as the
+run history that makes it available, so the header does not grow after the restore; user
+interaction (pointer, key, wheel, touch) or navigating away cancels a pending restore,
+from the Back onward. On a cold Back (for example after reloading the child) the page
+first shows a classification skeleton; the restore binds to the real scroll surface
+when it mounts. Retry rebuilds rows keyed by run ID,
+without duplicates. While the initiating task is paused, a note under the header says
+held or returned runs wait for its resume. Held, Failed and Cancelled rows
+show the cause and the initiating manager as owner. A
+return-limit hold lists returns per destination (`return_counters`). The row says the
+run is paused at the return limit and only the initiating manager can cancel it.
+It offers no retry, rebrief or reassign action. The two return-limit cases are
+`revision_limit_exhausted` (null outcome: release presets, and explicit custom holds,
+which also serve `cancel_only_destination`), and `limit_exhausted` with a served
+`cancel_only_destination` (custom runs; the refused callback's outcome is recorded and
+the served target is the return). `limit_exhausted` without a served
+target is another cap (visits, events, recoveries): it keeps the P1 cause and recovery
+wording, with no return-limit copy or counters. Other holds qualify retry/rebrief/reassign by the
 run's remaining recovery allowances and say cancel-only once the served counts reach
-the definition's ceilings (for example `max_recoveries` 0). Running cards keep the
-recorded progress (Queued, Executing, Finishing) next to the node and visit. Expanded,
+the definition's ceilings (for example `max_recoveries` 0). Cancelled rows name the
+origin: the cancelling agent for a control cancel, the founder, or the initiating task
+ending. Only the actor is shown: the read serves no cancel time (EM decision, no API
+change in THR-424). Running rows read "Now:
+<node>, visit N" with the recorded progress (Queued, Executing, Finishing) and the
+assignee, "is fixing <node>'s finding" after a return; Cancelling rows add a cancelling
+line; completed rows count visits and list returns. Expanded,
 one row per recorded visit shows node, the visit ordinal from the per-node attempt
 (Second visit…), `revision` as a separate Revision N marker, assignee, outcome,
 destination (`destination`, marking returns), findings and the node task link, plus a
 View run link. The task column has a bounded width on both layouts, so a long visit task
 ID truncates inside its link (full ID in the title, 44px target) and never pushes the
 other columns out from under their headers. A refused return (null outcome with a return `destination`, as served
-for `revision_limit_exhausted`) shows "Return to <node> requested, not started", also
-after cancellation, never an accepted result or successor visit. A visit with a null
+for `revision_limit_exhausted`, or the held visit of a `limit_exhausted` hold with a
+served `cancel_only_destination`, which names that target and drops the normal return
+arrow while keeping the recorded outcome and findings) shows "Return to <node>
+requested, not started", also after cancellation, never an accepted result or
+successor visit. After cancellation the run no longer serves the hold or
+`cancel_only_destination`; once the run is no longer held, a visit whose recorded `state` is `held` or `cancelled` (the
+engine records `completed` only when the transition created the successor) with a return
+`destination` still reads requested, not started, with its choice and findings, and the
+path never announces it as Returned. The "return limit was spent" sentence appears only
+while the served target is present or when that destination's served return counter is
+at its limit; otherwise the visit says no new visit was created (never inferred from a
+visit cap alone). Custom runs show authored choice labels, but the reserved `BLOCK`
+choice (the engine's fixed "Can't proceed") is always localized. A visit with a null
 outcome reads "No outcome" in Outcome & reason (also after the run is cancelled); its
 native task status appears only as a separate, labelled "Node task status" fact in
 neutral text, never as an outcome or in a success colour. The client renders
@@ -3090,7 +3156,7 @@ language defaulting; W5b supersedes the unset/invalid-English default.
 
 **W3b-1** translated the mounted Tasks route family (`tasks`, `tasks/:task_id`: `features/tasks/**` list/detail panes, filters, group/status/rollup presentation, fan-out band, chain/lineage timeline, recall tree, activity log, property rail and execution-status card, loading/empty/error states, and the owned Cancel/Revisit/ResolveEscalation dialogs). The shared `StatusBadge` takes an optional localized `waitingLabels` prop with an English default, so its Jobs and TaskCard callers are unchanged. Dialog errors are held as locale-neutral `TaskErrorView` descriptors (`features/tasks/strings.ts`: mapped catalog key; an unmapped daemon code or, with no code, a non-empty string diagnostic rendered verbatim; otherwise the localized fallback) and the Revisit validation message is a state-held key, so both re-translate in place. Briefs, summaries, notes, agent names, task/thread/job IDs, status/block-kind/verdict/reason machine values, unknown escalation flavors and work-status states (the daemon label), raw event actions/payloads, hrefs and shortcut keys stay verbatim; group and lineage React keys stay locale-neutral, so a locale switch keeps rows, selection, open dialogs, typed drafts and focus and issues no request. W3b-1 browser evidence runs `scripts/w3b-tasks-browser-evidence.mjs` against the ORDINARY dist.
 
-**Fan-out tracks on Task detail (THR-358).** `GET /tasks/{id}/recall` adds read-only keys to every node: `block_kind` and `blocked_on_job_ids` (the existing task waiting fields; the job list is parsed JSON or `null`), and `track`: `null` for ordinary tasks, or `{planned_agents, step_index, plan_source}` for a chain carrier. A carrier may have its own executor session and `task_results` row: a fitting persisted chain plan plus launch provenance proves its track. Fan-out provenance is the unique `fanout_spawned` audit naming the carrier (newest 64 rows by parent id, with a sentinel to detect overflow); its first child has the same brief and agent. A plain delegate-then carrier is also recognized when its live chain references its own `orchestration_step` delegate decision, whose first agent/prompt matches the first child and whose remaining agents/prompts match the saved chain. The first delegate agent comes from that decision, rather than the carrier’s assigned agent. An ordinary session-running subtask without a fitting chain stays `track: null`. Existing no-result fan-out carriers retain their historical projection, including plan-unavailable tracks. `planned_agents` (first leg agent, then each `then` leg) is read, in order, from the carrier's live `active_chain` (`plan_source: active_chain`, the only source of the 0-based `step_index`), the parent's live `active_fanout` entry for this child (`fanout`), or the parent's persisted fan-out launch history (`launch_history`): the single `fanout_spawned` audit whose `children_ids` names the carrier fixes the order, and every persisted fan-out decision of the parent (`orchestration_step` audit payload or `task_results.decision_json`; the `fanout_spawned` audits and each decision stream are bounded to the newest 64 rows by parent id) whose children map one-to-one by agent and prompt onto those rows must agree on the plan. Each of these three bounded streams (`fanout_spawned`, `orchestration_step`, `task_results`) reads one sentinel row past its bound; if any stream exceeds 64 rows the history is treated as truncated and the plan is unavailable, never inferred from a partial candidate set. The created legs must also be a prefix of the plan. For existing historical carriers, missing, malformed, ambiguous or non-matching provenance returns all three as `null` (plan unavailable); result-bearing carriers require a proven fitting plan and otherwise stay `track: null`; the plan is never guessed. The projection writes nothing and changes no chain, schema or orchestrator behaviour. Execution subtasks render each carrier as a track group (`features/tasks/ExecutionTracks.tsx`): header with chevron, branch glyph, `Track` label, name (first brief line minus a 16+ character prefix shared by all sibling tracks, noted once above the list; full line as tooltip), step strip, header status and the carrier ID link. Header status: any failed step → `failed · at Step N`; any cancelled → `cancelled · at Step N`; else a failed/cancelled/superseded carrier wins over all-completed children → `failed`/`cancelled · at Step K` (K = last created step); all done → `completed · N/N steps`; else the last created step: waiting on a job (`in_progress` + `blocked_on_job`) → `in_progress · Step K waiting on JOB-…`, queued → `pending · Step K queued`, otherwise `in_progress · Step K of N`. For a failed carrier the last created step is drawn failed; its row keeps the child's real status badge and shows its `verdict` (e.g. a completed reviewer with `REQUEST_CHANGES`). Waiting steps use the clock chip, a hollow ring and `in_progress · waiting on JOB-…`. Legs are `Step N · agent` rows (a revisit child replaces its leg); planned legs not yet created are dashed `not created` rows (`Created when Step K completes`, or `Not created: track ended at Step N` once ended). A non-completed carrier without a plan shows a `Remaining steps unavailable` row and a trailing `?` chip. With 6+ children, completed tracks (never failed/cancelled ones) start collapsed; Expand/Collapse all appears with 2+ tracks. Without carriers the list is unchanged; ordinary children keep `SubtaskRow`. Strings are in `tasks.detail.tracks.*` (en/zh-CN).
+**Fan-out tracks on Task detail (THR-358).** `GET /tasks/{id}/recall` adds read-only keys to every node: `block_kind` and `blocked_on_job_ids` (the existing task waiting fields; the job list is parsed JSON or `null`), and `track`: `null` for ordinary tasks, or `{planned_agents, step_index, plan_source}` for a chain carrier. A carrier may have its own executor session and `task_results` row: a fitting persisted chain plan plus launch provenance proves its track. Fan-out provenance is the unique `fanout_spawned` audit naming the carrier (newest 64 rows by parent id, with a sentinel to detect overflow); its first child has the same brief and agent. A plain delegate-then carrier is also recognized when its live chain references its own `orchestration_step` delegate decision, whose first agent/prompt matches the first child and whose remaining agents/prompts match the saved chain. The first delegate agent comes from that decision, rather than the carrier’s assigned agent. An ordinary session-running subtask without a fitting chain stays `track: null`. Existing no-result fan-out carriers retain their historical projection, including plan-unavailable tracks. `planned_agents` (first leg agent, then each `then` leg) is read, in order, from the carrier's live `active_chain` (`plan_source: active_chain`, the only source of the 0-based `step_index`), the parent's live `active_fanout` entry for this child (`fanout`), or the parent's persisted fan-out launch history (`launch_history`): the single `fanout_spawned` audit whose `children_ids` names the carrier fixes the order, and every persisted fan-out decision of the parent (`orchestration_step` audit payload or `task_results.decision_json`; the `fanout_spawned` audits and each decision stream are bounded to the newest 64 rows by parent id) whose children map one-to-one by agent and prompt onto those rows must agree on the plan. Each of these three bounded streams (`fanout_spawned`, `orchestration_step`, `task_results`) reads one sentinel row past its bound; if any stream exceeds 64 rows the history is treated as truncated and the plan is unavailable, never inferred from a partial candidate set. The created legs must also be a prefix of the plan. For existing historical carriers, missing, malformed, ambiguous or non-matching provenance returns all three as `null` (plan unavailable); result-bearing carriers require a proven fitting plan and otherwise stay `track: null`; the plan is never guessed. The projection writes nothing and changes no chain, schema or orchestrator behaviour. Execution subtasks render each carrier as a track group (`features/tasks/ExecutionTracks.tsx`): header with chevron, branch glyph, `Track` label, name (first brief line minus a 16+ character prefix shared by all sibling tracks, noted once above the list; full line as tooltip), step strip, header status and the carrier ID link. Header status: any failed step → `failed · at Step N`; any cancelled → `cancelled · at Step N`; else a failed/cancelled/superseded carrier wins over all-completed children → `failed`/`cancelled · at Step K` (K = last created step); all done → `completed · N/N steps`; else the last created step: waiting on a job (`in_progress` + `blocked_on_job`) → `in_progress · Step K waiting on JOB-…`, queued → `pending · Step K queued`, otherwise `in_progress · Step K of N`. For a failed carrier the last created step is drawn failed; its row keeps the child's real status badge and shows its `verdict` (e.g. a completed reviewer with `REQUEST_CHANGES`). Waiting steps use the clock chip, a hollow ring and `in_progress · waiting on JOB-…`. Legs are `Step N · agent` rows (a revisit child replaces its leg); planned legs not yet created are dashed `not created` rows (`Created when Step K completes`, or `Not created: track ended at Step N` once ended). A non-completed carrier without a plan shows a `Remaining steps unavailable` row and a trailing `?` chip. With 6+ children, completed tracks (never failed/cancelled ones) start collapsed; Expand/Collapse all appears with 2+ tracks. Step rows stack their task link and status under the step when the list column is narrower than 32rem (a container query, e.g. 1024px with the side rail), so the list never scrolls sideways. Without carriers the list is unchanged; ordinary children keep `SubtaskRow`. Strings are in `tasks.detail.tracks.*` (en/zh-CN).
 
 **Workflow chain timeline removed (THR-358).** Task detail no longer renders the 'Workflow chain — step N of M' timeline section for any task (roots with an active then-chain, fan-out/retry carriers or others). Display-only: the API `active_chain` field, `happyranch tasks show` chain output and orchestration are unchanged, and Task detail still reads the chain query for the escalation banner, fan-out band, job waits and lineage links.
 

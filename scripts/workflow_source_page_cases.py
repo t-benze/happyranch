@@ -137,7 +137,17 @@ def header_boundary(ns: dict, f: object, delivered: dict, live: object) -> None:
     delivered_ids = {row['run_id'] for row in delivered['notifications']}
     assert delivered_ids <= {row['run_id'] for row in original['runs']}
     assert live.run_id in {row['run_id'] for row in original['runs']}
-    assert original['page'] == delivered and original.get('continuation') is None
+    # Only the prompt copies carry readable IDs. Check every stored field and
+    # the two display fields against the original insertion numbers.
+    numbers = dict(f.conn.execute('SELECT id, rowid FROM workflow_seq_runs'))
+    assert all('run_number' not in item and 'display_id' not in item for item in delivered['notifications'])
+    expected = dict(delivered, notifications=[
+        dict(item, run_number=numbers[item['run_id']], display_id=f"RUN-{numbers[item['run_id']]}")
+        for item in delivered['notifications']])
+    sid = f.db.get_task(f.source.id).current_session_id
+    assert original['continuation'] is None
+    assert original['page'] == expected
+    assert ns['s5page'](f, sid) == delivered
     with sqlite3.connect(':memory:') as saved:
         f.conn.backup(saved)
         # Real finished-run rows/memberships are retained. Only their displayed
@@ -147,7 +157,8 @@ def header_boundary(ns: dict, f: object, delivered: dict, live: object) -> None:
             "terminal_outcome=NULL, held_node_id='develop', held_event_id=last_event_id WHERE state='finished'", ())
         try:
             view = prompt()
-            assert view['page'] == delivered, 'D35 changed the stored notification page'
+            assert view['page'] == expected
+            assert ns['s5page'](f, sid) == delivered, 'D35 changed the stored notification page'
             assert len(view['runs']) == 32 and delivered_ids == {row['run_id'] for row in view['runs']}
             assert view['continuation'] is not None, 'D35 omitted more-unfinished marker'
             assert view['continuation']['marker'] == 'more unfinished runs exist'

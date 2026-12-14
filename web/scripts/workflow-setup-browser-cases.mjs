@@ -1,5 +1,6 @@
 import { createTaskRunGroupingFixture, runTaskRunGroupingCases } from './task-run-grouping-browser-cases.mjs';
 import { runWorkflowViewCases } from './workflow-views-browser-cases.mjs';
+import { createSubtasksFixture, runSubtasksCases } from './task-run-subtasks-browser-cases.mjs';
 /** Unit (a) cases in the existing ordinary-build CDP/screenshot venue.
  * Synthetic HTTP responses are stimuli for the shipping parser/client/provider.
  * This fixture does not implement a send fence, CAS, authentication or SQLite.
@@ -48,8 +49,9 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       definition: copy(seed.legacy_command.definition), bindings: copy(seed.legacy_command.bindings),
       limits: copy(seed.legacy_command.limits), admission: 'Disabled' } });
   const grouping = createTaskRunGroupingFixture(seed, org);
+  const subtasks = createSubtasksFixture(seed, org);
   const fixture = {
-    seed, grouping,
+    seed, grouping, subtasks,
     reset({ state = 'Disabled', definitions = 'mixed', read = 'ok', workflow = CODING, other = 'Disabled' } = {}) {
       held = []; heldLookups = []; heldReads = []; originals = new Map(); active = workflow;
       const otherId = workflow === CODING ? DRAFT : CODING;
@@ -80,6 +82,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       const match = path.match(/^\/api\/v1\/orgs\/([^/]+)\/(.*)$/);
       if (!match || ![org, OTHER].includes(match[1])) return false;
       const [, slug, leaf] = match;
+      if (subtasks.active && subtasks.handle(req, res, leaf)) return true;
       if (grouping.active && grouping.handle(req, res, leaf)) return true;
       if (leaf === 'jobs' || leaf === 'jobs/') { json(res, 200, {jobs:[], next_cursor:null}); return true; }
       if (leaf === 'agents') { json(res, 200, { agents: seed.agents.map(agent => ({ ...baseAgent, ...agent })) }); return true; }
@@ -569,6 +572,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   }
 
   if (selected.startsWith('W08')) await runWorkflowViewCases(h, { org, fixture: f, selected });
+  // THR-424 P8: workflow runs inside the task's Subtasks list.
+  if (selected.startsWith('W12')) { await runSubtasksCases(h, { org, fixture: f.subtasks, selected }); return; }
   if (selected.startsWith('W09') || selected.startsWith('W10') || selected.startsWith('W11')) { await runTaskRunGroupingCases(h, { org, fixture: f, selected }); return; }
   for (wf of WFS) {
   if (want('A00.2')) {

@@ -359,16 +359,20 @@ def capture_protected(bound: dict[str, str], rows: list[dict[str, Any]], history
     return result
 
 
-def capture_baseline_recall(argv: list[str], cwd: Path, baseline: dict[str, Any]) -> dict[str, Any]:
+def capture_recall(argv: list[str], cwd: Path, evidence: dict[str, Any], *,
+                   preparation: bool = False) -> dict[str, Any]:
     first = capture_command(argv, cwd)
     # Match _wc_census_read in run_cleanup_candidate.sh (inline Python in a shell heredoc).
-    pattern = r'Error \(503\): \{[ \t]*"detail"[ \t]*:[ \t]*"census_database_(busy|deadline)"[ \t]*\}\n'
+    details = 'census_database_(busy|deadline)'
+    if preparation:
+        details += '|cleanup_census_unavailable'
+    pattern = r'Error \(503\): \{[ \t]*"detail"[ \t]*:[ \t]*"(' + details + r')"[ \t]*\}\n'
     if (first['argv'] != argv or first['exit_code'] != 1 or first['error'] is not None
             or first['stderr'] or not re.fullmatch(pattern, first['stdout'])):
         return first
     time.sleep(0.3)
     second = capture_command(argv, cwd)
-    baseline['owner_attempts'] = [first, second]
+    evidence['recall_attempts' if preparation else 'owner_attempts'] = [first, second]
     return second
 
 

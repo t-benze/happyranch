@@ -19,7 +19,8 @@ import sys
 import tempfile
 from typing import Any
 
-CASES = ('T1', 'T2', 'T3', 'O1', 'O2', 'O3', 'O4', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6', 'J1', 'P1', 'R1', 'R2', 'R3')
+CASES = ('T1', 'T2', 'T3', 'T4', 'O1', 'O2', 'O3', 'O4', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6',
+         'B7', 'B8', 'N1', 'J1', 'P1', 'R1', 'R2', 'R3')
 MARKER = 'HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)'
 
 
@@ -659,6 +660,288 @@ sys.exit(int(bool(message)))
                          json.loads(capture['stdout']) == w.records[f'TASK-{i}']), f'B5_stream_{i}')
         w.check(journal[i-1]['receipt'] == {'decision': 'refused', 'reason': reason}
                 and journal[i-1]['exit_code'] == 2 and (attempt / 'ack.json').exists(), f'B5_refusal_{i}')
+
+
+def t4(w: Witness) -> None:
+    busy = 'Error (503): {"detail":"census_database_busy"}'
+    inventory = w.inventory([w.candidate('TASK-1')])
+    for name, replies in (
+        ('lookalike', [busy.replace('busy', 'busy_extra')]),
+        ('recover', [busy, None]),
+        ('repeat', [busy, busy]),
+        ('deadline', [busy.replace('busy', 'deadline'), None]),
+        ('unavailable', [busy.replace('census_database_busy', 'cleanup_census_unavailable'), None]),
+    ):
+        w.replies['owner_errors'] = [None, *replies]
+        w.sync()
+        start = w.log.stat().st_size
+        receipt, report = w.prepare(inventory, name)
+        row, = report['rows']
+        recovered = replies[-1] is None
+        w.check(receipt['exit_code'] == (0 if recovered else 2)
+                and len(report['manifest']) == int(recovered)
+                and (row['reason'] == 'prepared' if recovered else row['reason'].startswith('fresh_recall_failed:'))
+                and not json.loads(w.reply.read_text())['owner_errors'], 'T4_manifest_' + name)
+        if name == 'lookalike':
+            calls = [json.loads(line) for line in w.log.read_bytes()[start:].splitlines()]
+            w.check([call for call in calls if call[:2] == ['happyranch', 'recall'] and call[-1] == 'TASK-1']
+                    == [['happyranch', 'recall', '--org', 'fixture', 'TASK-1']]
+                    and 'recall_attempts' not in row, 'T4_lookalike_single_call_no_retry_receipts')
+        if len(replies) == 2:
+            first, second = row['recall_attempts']
+            gap = dt.datetime.fromisoformat(second['started_at']) - dt.datetime.fromisoformat(first['ended_at'])
+            w.check(gap >= dt.timedelta(milliseconds=300) and first['stdout'] == replies[0] + '\n'
+                    and first['argv'] == second['argv'] and second['exit_code'] == int(not recovered),
+                    'T4_receipts_' + name)
+
+
+def b7(w: Witness) -> None:
+    # One complete, consistent pair of remote reads costs more than five seconds.
+    for name, body in {
+        'git': r"""case "$1" in
+  rev-parse) if [ "$2" = HEAD ]; then printf '%040d\n' 1; else echo task/TASK-1; fi ;;
+  remote) echo https://github.com/example/fixture ;;
+  ls-remote) sleep 2.7; echo "$4" >> "$WITNESS_COUNT"; printf '%040d\t%s\n' 1 "$4" ;;
+  cat-file|merge-base) exit 0 ;;
+  *) exit 91 ;;
+esac""",
+        'gh': """echo '[{"data":{"repository":{"pullRequests":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}]'""",
+    }.items():
+        fixture = w.fixtures / name
+        fixture.write_text('#!/bin/sh\n' + body + '\n')
+        fixture.chmod(0o700)
+    result = w.run([sys.executable, str(w.scripts / 'worktree_safety.py'), 'preserved',
+                    str(w.primary), str(w.primary), 'TASK-1'])
+    w.check(result['exit_code'] == 0 and json.loads(result['stdout']) == {'head': '1'.zfill(40), 'preserved': True}
+            and w.counter.read_text().splitlines() == ['refs/heads/task/TASK-1'] * 2,
+            'B7_both_slow_reads_preserved')
+
+
+def b8(w: Witness) -> None:
+    # Stop at the real peer join. Empty history must still require report-only.
+    fixture = w.fixtures / 'happyranch'
+    fixture.write_text(f"""#!{sys.executable}
+import json, os, pathlib, sys
+if sys.argv[1] == 'audit':
+    print('[]')
+    sys.exit(0)
+assert sys.argv[1] == 'tasks' and '--cleanup-census' in sys.argv
+p = pathlib.Path(os.environ['WITNESS_REPLIES'])
+replies = json.loads(p.read_text())
+message = replies.pop(0)
+p.write_text(json.dumps(replies))
+print(message or '[]')
+sys.exit(int(bool(message)))
+""")
+    unavailable = 'Error (503): {"detail":"cleanup_census_unavailable"}'
+    for name, replies in (('lookalike', [unavailable.replace('unavailable', 'unavailable_extra')]),
+                          ('recover', [unavailable, None]), ('repeat', [unavailable, unavailable])):
+        attempt = w.root / name
+        attempt.mkdir()
+        w.write(w.reply, replies)
+        result = w.run(['bash', '-c', 'source "$1"; _wc_join', 'join', str(w.scripts / 'run_cleanup_candidate.sh')],
+                       env=dict(w.env, WC_TMP=str(attempt), WC_ATTEMPT=str(attempt)))
+        expected = 'report_only_ordinal:0' if replies[-1] is None else 'peer_history_unavailable'
+        w.check(result['exit_code'] == 2 and json.loads(result['stdout'])['reason'] == expected
+                and json.loads(w.reply.read_text()) == [], 'B8_join_' + name)
+        captures = sorted(attempt.glob('peer-tasks-1*.native.json'))
+        w.check([json.loads(path.read_text())['stdout'] for path in captures]
+                == [(message or '[]') + '\n' for message in replies], 'B8_captures_' + name)
+
+
+def n1(w: Witness) -> None:
+    # RealProc over synthetic proc files. Hard links give the inherited file
+    # a different pathname but the same kernel identity as a candidate child.
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(w.scripts))
+    import check_path_use as scanner
+    target = w.evidence / 'tree'
+    target.mkdir()
+    child = target / 'file'
+    child.touch()
+    alias = w.evidence / 'alias'
+    os.link(child, alias)
+    device = target.stat().st_dev
+    major, minor = os.major(device), os.minor(device)
+    dev = f'{major}:{minor}'
+    proc = w.root / 'proc'
+    thread = proc / '42/task/42'
+    (thread / 'fd').mkdir(parents=True)
+    (thread / 'ns').mkdir()
+    (proc / '1/ns').mkdir(parents=True)
+    (proc / '1/comm').write_text('systemd\n')
+    (proc / '1/stat').write_text('1 (systemd) S 0 ' + '0 ' * 15 + '1 0 1\n')
+    (proc / '1/status').write_text('Name:\tsystemd\nPid:\t1\nTgid:\t1\nUid:\t0 0 0 0\nState:\tS (sleeping)\n')
+    (proc / '1/ns/mnt').symlink_to('mnt:[1]')
+    (proc / '1/ns/pid').symlink_to('pid:[1]')
+    (proc / '99/ns').mkdir(parents=True)
+    (proc / '99/ns/pid').symlink_to('pid:[1]')
+    (proc / '99/ns/mnt').symlink_to('mnt:[1]')
+    (thread / 'ns/mnt').symlink_to('mnt:[2]')
+    (thread / 'ns/user').symlink_to('user:[3]')
+    for path in (proc / '42', thread):
+        (path / 'stat').write_text('42 (worker) S 0 ' + '0 ' * 15 + '1 0 123\n')
+        (path / 'status').write_text('Name:\tworker\nPid:\t42\nTgid:\t42\nUid:\t1000 1000 1000 1000\nState:\tS (sleeping)\n')
+    # Build synthetic mount rows from independent open directories. The
+    # test runner's own mountinfo can describe a different, masked view.
+    def directory(path: Path) -> tuple[str, str]:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            info = Path(f'/proc/self/fdinfo/{fd}').read_text()
+            ident, = [line.split()[1] for line in info.splitlines() if line.startswith('mnt_id:')]
+            device = path.stat().st_dev
+            return ident, f'{os.major(device)}:{os.minor(device)}'
+        finally:
+            os.close(fd)
+
+    tmpfs = Path('/dev/shm')
+    root_id, tmpdev = directory(tmpfs)
+    pts = Path('/dev/pts')
+    pts_id, ptsdev = directory(pts)
+    (thread / 'root').symlink_to(tmpfs)
+    (thread / 'exe').symlink_to(sys.executable)
+    (thread / 'maps').touch()
+    host = f'1 0 {dev} / / rw - ext4 /dev/test rw\n6 1 0:6 / /proc rw - proc proc rw\n'
+    other = f'{root_id} 0 {tmpdev} / / rw - tmpfs tmpfs rw\n'
+    pts_mount = f'{pts_id} {root_id} {ptsdev} / /dev/pts rw - devpts devpts rw\n'
+    mount = f'3 {root_id} {dev} /usr /usr ro - ext4 /dev/test ro\n'
+    parent_alias = w.root / 'parent-alias'
+    parent_alias.symlink_to(target.parent)
+    parent_id, _ = directory(parent_alias)
+
+    # Keep the foreign view disjoint and the host table stable on every read.
+    base = f'11 0 {dev} / / rw - ext4 /dev/test rw\n'
+    lower = '12 11 0:6 / /proc rw - proc proc rw\n'
+    upper = '13 12 0:7 / /proc rw - proc proc rw\n'
+    population = {
+        'single-proc': (lower, 1, None),
+        'single-none': (lower.replace('proc proc', 'proc none'), 1, None),
+        'proc-none': (lower + upper.replace('proc proc', 'proc none'), 2, 'proc_multiple'),
+        'none-proc': (lower.replace('proc proc', 'proc none') + upper, 2, 'proc_multiple'),
+        'proc-procfs': (lower + upper.replace('proc proc', 'proc procfs'), 2, 'proc_multiple'),
+        'procfs-proc': (lower.replace('proc proc', 'proc procfs') + upper, 2, 'proc_multiple'),
+        'proc-proc': (lower + upper, 2, 'proc_multiple'),
+        'proc-elsewhere': (lower + '13 11 0:7 / /other rw - proc none rw\n', 2, 'proc_multiple'),
+        'proc-tmpfs': (lower + upper.replace('proc proc', 'tmpfs tmpfs'), 1, 'proc_overmount'),
+        'tmpfs-proc': (lower.replace('proc proc', 'tmpfs tmpfs') + upper, 1, 'proc_overmount'),
+        'proc-pid-mask': (lower + '13 12 0:7 / /proc/42/fd rw - tmpfs tmpfs rw\n', 1, 'proc_overmount'),
+        'wrong-point': (lower.replace('/proc ', '/other '), 1, 'proc_mountpoint'),
+        'wrong-root': (lower.replace('/ /proc', '/sub /proc'), 1, 'proc_root'),
+        'no-proc': ('', 0, 'proc_missing'),
+        'bad-host-row': (lower + '13 11 0:7 / /other rw - tmpfs tmpfs\n', None, 'mountinfo_malformed'),
+    }
+    failures = []
+    for name, local, remote in (
+        *((name, base + rows, other + mount) for name, (rows, _, _) in population.items()),
+        ('disjoint', host, other + mount),
+        ('host-stack', host + '7 1 0:7 / /proc/misc rw - autofs systemd rw\n'
+         '8 7 0:8 / /proc/misc rw - binfmt_misc binfmt_misc rw\n'
+         '9 1 0:5 mnt:[123] /run/ns rw - nsfs nsfs rw\n', other + mount),
+        ('cap', host, other + 'x' * (1 << 20)),
+        ('orphan', host, other + mount.replace(f'3 {root_id}', '3 8')),
+        ('cycle', host, other + mount.replace(f'3 {root_id}', '3 3')),
+        ('stacked', host, other + mount + mount.replace(f'3 {root_id}', '4 3')),
+        ('bad-options', host, other.replace('rw -', 'rw bogus -')),
+        ('bad-maps', host, other), ('short-maps', host, other),
+        ('tree-change', host, other), ('bad-device', host, other.replace(tmpdev, '0:0')),
+        ('root-consistent', host, other + pts_mount),
+        ('root-device', host, other.replace(tmpdev, '0:999' if tmpdev != '0:999' else '0:998') + pts_mount),
+        ('root-mount', host, f'2 0 {tmpdev} / / rw - tmpfs tmpfs rw\n'
+         f'{root_id} 2 {tmpdev} / /alias rw - tmpfs tmpfs rw\n' + pts_mount.replace(f' {root_id} ', ' 2 ')),
+        ('parent-fd', host, other + mount), ('ancestor-cwd', host, other + mount),
+        ('parent-fd-bind', host, other + mount.replace('3 ', parent_id + ' ', 1)),
+        ('proc-stacked-after-context', host, other),
+        ('bind-gone-after-context', host + f'5 1 {dev} /other {target} rw - ext4 /dev/test rw\n', other),
+        ('unreadable-fd', host, other),
+        ('ancestor', host, other + mount.replace('/usr ', '/ ', 1)),
+        ('descendant', host, other + mount.replace('/usr ', str(child) + ' ', 1)),
+        ('overlay', host, other.replace('tmpfs', 'overlay')),
+        ('bind', host + f'5 1 {dev} /other {target} rw - ext4 /dev/test rw\n', other),
+        ('unknown-device', host.replace(dev, '8:999'), other),
+        ('malformed', host, other + 'bad\n'), ('short', host, other.rstrip()),
+        ('changed', host, other), ('host-changed', host, other), ('missing', host, ''),
+        ('mapping', host, other), ('inherited', host, other), ('reachable-hit', host, other + mount.replace('/usr ', '/ ', 1)),
+    ):
+        (proc / '99/mountinfo').write_text(local)
+        if (thread / 'cwd').is_symlink():
+            (thread / 'cwd').unlink()
+        cwd = pts if name.startswith('root-') else tmpfs
+        (thread / 'cwd').symlink_to(target.parent.parent if name == 'ancestor-cwd' else cwd)
+        if name == 'ancestor-cwd':
+            w.check((thread / 'cwd' / target.parent.name / 'tree/file').samefile(child), 'N1_cwd_reaches_child')
+        if name in ('parent-fd', 'parent-fd-bind'):
+            (thread / 'fd/6').symlink_to(parent_alias)
+            w.check((thread / 'fd/6/tree/file').samefile(child), 'N1_alias_reaches_child_' + name)
+        elif (thread / 'fd/6').is_symlink():
+            (thread / 'fd/6').unlink()
+        if remote:
+            (thread / 'mountinfo').write_text(remote)
+        else:
+            (thread / 'mountinfo').unlink()
+        (thread / 'maps').write_text(
+            f'1000-2000 r--p 00000000 {major:x}:{minor:x} {child.stat().st_ino} /alias\n' if name == 'mapping' else '')
+        if name == 'bad-maps':
+            (thread / 'maps').write_text('malformed\n')
+        if name == 'short-maps':
+            (thread / 'maps').write_text('1000-2000 r--p 00000000 00:00 0')
+        if name == 'unreadable-fd':
+            (thread / 'fd/3').symlink_to(w.root / 'missing')
+        elif (thread / 'fd/3').is_symlink():
+            (thread / 'fd/3').unlink()
+        if name == 'inherited':
+            (thread / 'fd/4').symlink_to(alias)
+        elif (thread / 'fd/4').is_symlink():
+            (thread / 'fd/4').unlink()
+        if name == 'reachable-hit':
+            (thread / 'fd/5').symlink_to(child)
+        source = scanner.RealProc(str(proc))
+        read = source.read_text
+        host_reads = 0
+
+        def changing(pid: str, rel: str, limit: int) -> scanner.Outcome:
+            nonlocal host_reads
+            value = read(pid, rel, limit)
+            if pid == '99' and rel == 'mountinfo':
+                host_reads += 1
+                if name == 'proc-stacked-after-context' and host_reads == 1:
+                    (proc / pid / rel).write_text(host + '7 6 0:7 / /proc rw - proc proc rw\n')
+                elif name == 'bind-gone-after-context' and host_reads == 1:
+                    (proc / pid / rel).write_text(host)
+                elif name == 'host-changed' and host_reads == 2:
+                    (proc / pid / rel).write_text(host + '7 1 0:7 / /other rw - tmpfs tmpfs rw\n')
+            elif name == 'tree-change' and rel.endswith('/maps'):
+                (target / 'new').touch()
+            elif name == 'changed' and rel.endswith('mountinfo') and pid == '42':
+                with (proc / pid / rel).open('a') as stream:
+                    stream.write(mount)
+            return value
+
+        source.read_text = changing
+        result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+        if name.endswith('-after-context'):
+            w.check(host_reads >= 2 and result.coverage['host_context']['ok'], 'N1_initial_host_gate_' + name)
+        if name in population:
+            _, count, reason = population[name]
+            context = result.coverage['host_context']
+            ok = (context['ok'] == (reason is None)
+                  and (count is None or context['proc_mounts'] == count))
+            if reason is None:
+                ok = ok and result.state == 'clear_observation' and not context['stacked']
+            else:
+                ok = ok and result.state == 'unknown' and 'host_context_unestablished:' + reason in result.reasons
+        elif name in ('disjoint', 'host-stack', 'root-consistent'):
+            ok = result.state == 'clear_observation'
+        elif name in ('inherited', 'mapping', 'reachable-hit'):
+            expected = {'inherited': 'fd_inode', 'mapping': 'maps', 'reachable-hit': 'fd'}[name]
+            ok = result.state == 'blocked' and any(hit['kind'] == expected for hit in result.hits)
+        else:
+            ok = result.state == 'unknown' and 'mnt_ns_path_unverified:42:42' in result.reasons
+        if not ok:
+            failures.append((name, result.state, result.reasons))
+        else:
+            w.check(ok, 'N1_' + name)
+    if failures:
+        raise AssertionError('N1_failures:' + repr(failures))
 
 
 def b6(w: Witness) -> None:

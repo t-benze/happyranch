@@ -838,9 +838,11 @@ setup, pilot or live-operation authority from registration or source delivery.
 ## Task scratch and owned processes
 
 Stop and reap task-owned processes before successful completion, and settle
-real owned jobs or report their genuine authorized wait. Once both task and
-structural root have ended, nightly sweeping may remove eligible scratch and
-worktrees; do not rely on those folders afterward. Put regenerable fixture/cache
+real owned jobs or report their genuine authorized wait. Nightly sweeping may
+remove eligible task-tmp directories six hours after task completion even
+while the structural root remains open (Founder THR-407 seq68 item 2). Once
+both end, eligible scratch and worktrees may be removed without that six-hour
+delay. Do not rely on these folders after completion. Put regenerable fixture/cache
 trees in runtime task-tmp; durable output and sibling scratch manifests/locks
 are excluded. If you created linked worktrees in task-tmp, use `git worktree remove`
 on your exact owned worktrees before completion under the existing preservation

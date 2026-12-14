@@ -42,6 +42,15 @@ proc inputs and CLI replies drive an empty disposable batch. Check recovery
 in both phases, repeated busy failures before and after launch, a lookalike
 detail, exact call counts, the delay and both native receipts.
 
+Use `T4` for frozen preparation recalls and `B8` for peer history. Both
+check recovery, repeated refusal, exact error matching and separate receipts.
+`B7` exercises a consistent pair of remote reads lasting over five seconds.
+`N1` uses a synthetic Linux proc tree and a fresh evidence directory on a
+block-backed filesystem to exercise mount exclusion, changes after the host
+population check, root mismatches, retained ancestor directories and file
+or mapping hits. It reads directory metadata for /dev/shm and /dev/pts and
+mount IDs from /proc/self/fdinfo. No live scan or action runs.
+
 For the read policy model, use the [pinned TLC command](../specs/formal/task-lifecycle/README.md#run-tlc)
 in `docs/specs/formal/workspace-cleanup` with `CensusRead.cfg`, module
 `CensusRead` and a fresh scratch metadir.
@@ -738,7 +747,7 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 | C04–C05 | Full real two-entry and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. Coding remains independently eligible. |
 | C06 | Actual released Draft source audience refusals plus the existing full `--start2=audience` keeper (thread/wake/dream/recovery/foreign/native ownership), with no policy changes. |
 | C07–C08 | Two-worker Founder setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
-| C09–C12 | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and four/eight capacity refusal. |
+| C09–C12 | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight with zero-write refusal on classic layouts. |
 | C13–C15 | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | C16 | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
 | C17–C19 | BLOCK/timeout holds, genuine initiator controls and final return, real Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
@@ -2113,10 +2122,13 @@ corruption matrix uses True only for eligible physical-corruption startup reads.
 No ledger field is excluded from equality.
 The full selection and `--sequential-reuse` include these tables. They do not
 replace nonempty family-corruption coverage. `--sequential-sql-exhaustion` selects
-twelve cases from the same fault keeper: each original A/B/C2M and L32M native
-SQL meter on first reads, changed sources and changed caller-owned targets.
-Delegating test-side contexts add real recursive SQLite work inside those actual
-meters. No counter is preset and no limit or deadline changes. Each interruption
+twelve cases from the same fault keeper, covering the original A/B/C 2M and L 32M
+SQL meters on first reads, changed sources and changed caller-owned targets.
+A, C and L run extra recursive SQLite work inside their native progress contexts.
+For B the test measures that query on a private SQLite connection and adds its
+step count to a copy of the literal reference. The real reference charge replays
+the work against the original B allowance, leaving the cached value intact.
+No budget counter is preset and no limit or deadline changes. Each interruption
 must retain the original allowance and limit-plus-1000-step attribution, exactly
 match the public complete-reader refusal, clear the certificate and preserve
 native transaction ownership. Full, reuse and fault selections include them.

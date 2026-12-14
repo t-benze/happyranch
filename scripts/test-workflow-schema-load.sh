@@ -4092,7 +4092,14 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         print('PASS S4a', case, 'later refusal' if later else 'original admission IDs', f.ids, 'zero writes', flush=True)
 
     def s4baccept(f, visit_id=None):
-        f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE confidence_score IS NULL')
+        if hasattr(f, 'confidence_through'):
+            # The notification seed only appends results. Include intervening
+            # consume receipts without rescanning every prior result per visit.
+            f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE id>? AND confidence_score IS NULL',
+                (f.confidence_through,))
+            f.confidence_through = f.conn.execute('SELECT max(id) FROM task_results').fetchone()[0]
+        else:
+            f.conn.execute('UPDATE task_results SET confidence_score=80 WHERE confidence_score IS NULL')
         f.conn.commit()
         dispatcher = SequentialDispatcher(f.org)
         capture = f.org.workflow_authority.capture_admission()
@@ -9746,8 +9753,17 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             context=f.db._workflow_continuation.prompt_context(f.source)
                             projected=json.loads(context.split('\n')[-1])
                             held=next(run for run in projected['runs'] if run['run_id']==a.run_id)
-                            assert held['counters']['visits']==1 and set(held['controls'])=={'retry','rebrief','reassign','cancel'}
-                            assert held['controls']['cancel']['command']['expected_cas']==s4row(f,'workflow_seq_runs',a.run_id)['cas']
+                            stored=s4row(f,'workflow_seq_runs',a.run_id)
+                            delivered={item['run_id'] for item in projected['page']['notifications']}
+                            assert (a.run_id in delivered)==(not pristine and not launched)
+                            assert stored['visit_count']==1 and held['cas']==stored['cas']
+                            if (pristine or launched) and not pr2_classic:
+                                # D35 only projects a header for undelivered background runs.
+                                assert (held['state'],held['progress'])==('running','executing' if launched else 'queued')
+                                assert {'counters','limits','controls'}.isdisjoint(held)
+                            else:
+                                assert held['counters']['visits']==1 and set(held['controls'])=={'retry','rebrief','reassign','cancel'}
+                                assert held['controls']['cancel']['command']['expected_cas']==stored['cas']
                             if not pristine and not launched:
                                 assert held['cause'] and held['stopped_node_id']=='develop'
                                 assert held['controls']['retry']['command']['expected_held_event_id']==held['held_event_id']
@@ -14208,7 +14224,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         other.close()
             return
         if case == 'legacy_task_ids':
-            from runtime.workflows.sequential_history import read_sequential_history
             from runtime.workflows.sequential_run_validation import validate_selected_run_uncommitted
             for kind in ('carrier', 'first-task', 'visit'):
                 with s3_fixture() as f:
@@ -14357,6 +14372,19 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         f.enclosure=enclosure;f.b_first=b_first
                         await dr_native_case(f,case)
             return
+        if case=='C12':
+            # D33 retains summed cancellation reserves only on classic layouts.
+            from scripts.workflow_pending_layout_cases import _classic_fixture
+            with patch.dict(globals(), {'initialize_fresh_org_database': _classic_fixture}):
+                async with dr_fixture() as classic:
+                    for count in (4,8):
+                        oversized=await dr_compose(classic,count=count)
+                        response=await dr_post(classic,oversized,status=409)
+                        assert 'workflow_seq_read_bytes_exhausted' in response.text,response.text
+            if not pr2_classic:
+                for count in (4,8):
+                    async with dr_fixture() as eligible:
+                        await dr_start(eligible,(DR_IDENTITY,)*count)
         async with dr_fixture(configured=case not in ('C02','C04','C05','C07','C08','C25','C26')) as f:
             if case=='C02':
                 rows=tuple(tuple(r) for r in f.conn.execute('SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions ORDER BY identity,version'))
@@ -14568,9 +14596,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     await dr_post(f,invalid,status=409,code='sequential_assignment_role_required')
             stale=deepcopy(mixed);stale['workflows'][1]['settings']['snapshot_digest']='0'*64
             await dr_post(f,stale,status=409)
-            for count in (4,8):
-                oversized=await dr_compose(f,count=count)
-                response=await dr_post(f,oversized,status=409);assert 'read_bytes_exhausted' in response.text,response.text
             from runtime.workflows import sequential_engine as engine
             original=engine._write_generic_admission;seen=[]
             def fault(*args,**kwargs):
@@ -17428,18 +17453,19 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     # supplies successful layout/catalog output.
                     import runtime.workflows.sequential_history as history_module
                     import runtime.workflows.sequential_builtin as builtin_module
-                    real_canonical, real_catalog = history_module._canonical_connection, builtin_module.preset_catalog
-                    @contextmanager
-                    def expired_reference(*args, **kwargs):
-                        time.sleep(1.02)
-                        with real_canonical(*args, **kwargs) as reference:
-                            yield reference
-                    def expired_catalog():
-                        time.sleep(1.02)
-                        return real_catalog()
-                    for module, symbol, delayed in ((history_module, '_canonical_connection', expired_reference), (builtin_module, 'preset_catalog', expired_catalog)):
+                    # Warm layouts skip _canonical_connection, but every read
+                    # looks up the literal reference before charging its budget.
+                    for module, symbol in ((history_module, '_literal_reference'), (builtin_module, 'preset_catalog')):
+                        original = getattr(module, symbol)
+                        completed = []
+                        def delayed(*args, **kwargs):
+                            result = original(*args, **kwargs)
+                            time.sleep(1.02)
+                            completed.append(symbol)
+                            return result
                         with patch.object(module, symbol, delayed):
                             await current_status('unknown')
+                        assert completed, ('P01 deadline injection missed', symbol)
                     # Nested layout scope restores the original meter and never
                     # extends its deadline; ordinary defaults retain 5 seconds.
                     budget = _ReadBudget(deadline=time.monotonic()+.5)
@@ -18601,9 +18627,25 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                 fault_failures.append((name, str(exc)))
                 print('FAIL A0b sequential fault:', name, str(exc), flush=True)
 
-        # Add real VM work inside the original A/B/C/L progress contexts.
-        # Delegation preserves each actual allowance and the original deadline;
-        # no counter is preset and no native/progress limit is reduced.
+        from dataclasses import replace
+        load_work = ('WITH RECURSIVE load_work(n) AS '
+                     '(VALUES(0) UNION ALL SELECT n+1 FROM load_work WHERE n<4000000) '
+                     'SELECT sum(n) FROM load_work')
+
+        # Even a cold literal build has its own meter. B replays measured VM
+        # work, so measure the same query once for the reference input.
+        def reference_work_steps():
+            steps = 0
+            def count_steps():
+                nonlocal steps
+                steps += 1000
+                return 0
+            with closing(sqlite3.connect(':memory:')) as probe:
+                probe.set_progress_handler(count_steps, 1000)
+                probe.execute(load_work).fetchone()
+            return steps
+
+        extra_steps = reference_work_steps()
         for phase, allowance in product(('first', 'changed source', 'changed target'), ('A', 'B', 'C', 'L')):
             name = 'original SQL ' + allowance + ' ' + phase
             with sequential_fault_case(name), sequential_fixture() as (db, root, sql):
@@ -18621,21 +18663,26 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
                     def observe_sql_exhaustion(operation):
                         selected, charged = [None], []
                         original_layout, original_sql = seq_history._read_layout, seq_history._sql_budget
+                        original_charge = seq_history._LiteralReference.charge
                         def select_layout(conn, observed, reference, data):
                             selected[0] = dict(A=observed, B=reference, C=data).get(allowance)
                             return original_layout(conn, observed, reference, data)
+                        def charge(literal, budget):
+                            if allowance == 'B' and budget is selected[0]:
+                                charged.append(budget)
+                                literal = replace(literal, sql_steps=literal.sql_steps + extra_steps)
+                            return original_charge(literal, budget)
                         @contextmanager
                         def metered(conn, budget):
                             with original_sql(conn, budget):
                                 if not charged and (budget is selected[0] or
                                         (allowance == 'L' and budget.sql_limit == 32000000)):
                                     charged.append(budget)
-                                    conn.execute('WITH RECURSIVE load_work(n) AS '
-                                        '(VALUES(0) UNION ALL SELECT n+1 FROM load_work WHERE n<4000000) '
-                                        'SELECT sum(n) FROM load_work').fetchone()
+                                    conn.execute(load_work).fetchone()
                                 yield
                         with patch.object(seq_history, '_read_layout', select_layout), patch.object(
-                                seq_history, '_sql_budget', metered):
+                                seq_history, '_sql_budget', metered), patch.object(
+                                seq_history._LiteralReference, 'charge', charge):
                             outcome = sequential_outcome(operation)
                         return outcome, charged
                     operation = (lambda: load_guard.read_workflow_schema_target_for_org_load(
