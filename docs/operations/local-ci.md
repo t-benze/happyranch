@@ -72,19 +72,19 @@ acquisition. `--s6b=history_limits` retains every raw compatibility/sticky-ledge
 check and adds real eligible OWN application. With no supplied history fixture,
 that focused selector backs up its private admission fixture; caller-supplied
 `WORKFLOW_HISTORY_DAMAGE` files are still used unchanged.
-D33 also adds `--pr3=no-count`: the existing distinct-pin keeper is reused
-at width8 for one batch and successive admissions, each member independently
-cancelled. It also admits200 real unfinished runs in25 original eight-member
-batches, measures a new Start with that background (201 total), restores the
-200-run snapshot, admits a real queue candidate, and measures source-root
-cascade cancellation of401 native tasks. `--pr3=no-count-200` selects only that
-case for a focused owner regression proof. `NO_COUNT_200_SUBTREE` reports all
+D33 uses `--start2=no-count` for eight distinct pins in one batch and in
+successive admissions, with each member cancelled independently.
+`--start2=no-count-200` admits 200 real unfinished runs in 25 eight-member
+batches, measures a new Start (201 total), restores the 200-run snapshot,
+admits a real queue candidate and measures source-root cascade cancellation
+of 401 native tasks. `--start2=all` runs each case once. The corresponding
+`--pr3=` aliases select the same cases. `NO_COUNT_200_SUBTREE` reports all
 nested charged meters and the completed selection, if any. A genuine finite
 whole-call refusal must carry its typed bound and leave database bytes unchanged;
 `NO_COUNT_200_BOUND` reports its dimension/request/remaining credit. Such a result
 proves atomic refusal, not successful200-run cancellation or live restart.
 No product cap or allowance is patched to seed the population.
-`--s6b=targeted_size600` / `targeted_size5000` retain their cost oracles
+`--s6b=targeted_size5000` retains the point and cascade cost checks
 with four genuinely admitted runs on eligible layouts (classic fixtures retained).
 `--s7a=source_outer_capacity` admits four real eligible runs without a reserve
 patch, then exhausts the actual remaining validation meter AFTER original proofs;
@@ -303,11 +303,10 @@ writer histories; query-only measurements never substitute for that result.
 The per-run core adds `--pr2-run=damage`: a real native cancel fence accepts a
 healthy run beside a damaged earlier source run; own-run damage and the classic
 layout still refuse with the original cause and no committed effects. Complete
-history remains the damage oracle. `--pr2-run=flat-source` measures start,
-advance, hold/retry, single-run cancel, done-check and source settlement at the
-original0/1/3 earlier-batch sizes;
-`--pr2-run=flat` extends those operations across all seven baseline dimensions.
-Both reuse the original nested/reset meter observer. They require exact bytes,
+history remains the damage oracle. `--pr2-run=flat` measures start, advance,
+hold/retry, single-run cancel, done-check and source settlement across all
+seven baseline dimensions, including 0, 1 and 3 earlier source batches.
+It uses the original nested/reset meter observer and requires exact bytes,
 work and rows outside the deliberately linear ancestor dimension, with at most
 10,000 charged SQL steps' spread for nested 1,000-step tick rounding and index
 depth. `source-forty` below separately covers40 finished/consumed source runs;
@@ -817,9 +816,10 @@ using absolute `WORKFLOW_START2_GOLDEN_OUTPUT` and `cmp` the raw files. After
 Save@1 retirement, use the same test-side offline-writer seed on both source
 versions; this seeds retained history, not a public write.
 `--setup-admission=legacy_golden` uses the existing immutable engine@1 fixture
-and absolute `WORKFLOW_SETUP_GOLDEN_OUTPUT` for historical GET bytes, then asserts
-the retired Save@1 fence; old fresh Save responses are no longer its golden.
-Both cases remain excluded from their own aggregates.
+and absolute `WORKFLOW_SETUP_GOLDEN_OUTPUT` for historical GET bytes. It also
+asserts the retired Save@1 fence. Both cases check the exported file against
+its SHA-256 pinned from `8dfe791a` before reporting success. Run each separately
+because their aggregates exclude them.
 C25 separately exports the actual v2 list's raw response using absolute
 `WORKFLOW_SETUP_LIST_OUTPUT` with `--setup-admission=first_save`.
 For an older base lacking this observation-only export, apply only the identical
@@ -6354,8 +6354,8 @@ The same S6b venue adds `targeted_planning` (DML, reverted DML, query_only,
 savepoint and both schema cookies), `targeted_deadlines` (six seconds waiting
 for locks, then four seconds per independent fence), `targeted_status` (a
 competing status change between read and stamp), `targeted_atomic` (last fence
-exhaustion and owner attachment failure), `targeted_size600`,
-`targeted_size5000` and `targeted_damage`. Use the `--s6b=` prefix and Python3.14.
+exhaustion and owner attachment failure), `targeted_size5000` and
+`targeted_damage`. Use the `--s6b=` prefix and Python 3.14.
 `targeted_discovery_parity`, `targeted_discovery_mislinked` and
 `targeted_discovery_cost` reuse this same S6b venue for unfinished-only source
 expansion (D41). Literal point/cascade/source-fence/member selections and
@@ -6372,8 +6372,8 @@ source invocation is released through its real fixture owner, and finished inbox
 notifications are consumed, so source-proof presence and pending work stay fixed. Total source-root cascade/fence cost grows
 with the selected native subtree. Original-batch callback validation and the
 source-page caller's existing authentication remain intact.
-The size cases seed finished ordinary siblings through the native writer,
-exercise point stop, cascade and genuine Start@2, and compare task-walk bytes,
+The size case seeds 5,000 finished ordinary siblings through the native writer,
+exercises point stop, cascade and genuine Start@2, and compares task-walk bytes,
 rows, traversal and SQL steps with the same selected subtree and no siblings.
 The damage pair keeps an outside broken mark untouched and refuses the same
 broken mark inside the closure. Temporary mutations remove the stamp's status
@@ -6755,7 +6755,7 @@ ledger, so their sum is an operation cost, not a run-owned allowance. These
 cases cover the D11 maxima; the dimensional, refusal-shape and compatibility
 selectors and the D12 table measure their respective contracts separately.
 
-The `flat` and `flat-source` cases also measure and assert hold→retry,
+The `flat` case also measures and asserts hold→retry,
 initiator done-check and source settlement, alongside start, advance and
 single-run cancel. All nested/reset meter increments remain included. The
 seven existing baseline dimensions retain their exact byte/work/row checks

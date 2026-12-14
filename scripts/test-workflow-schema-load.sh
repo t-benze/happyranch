@@ -183,7 +183,7 @@ S6B_CASES = ('cancel_vs_retry', 'cancel_source_all_runs', 'source_failed',
     'targeted_discovery_cost_one', 'targeted_discovery_cost_two',
     'targeted_deadlines', 'targeted_status', 'targeted_atomic', 'targeted_recognition_budget',
     'targeted_acquisition', 'targeted_pin_damage',
-    'targeted_size600', 'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger', 'history_reads', 'history_rows')
+    'targeted_size5000', 'targeted_damage', 'targeted_source', 'targeted_member', 'targeted_restart', 'terminal_layout', 'history_accounting', 'history_damage', 'history_limits', 'history_ledger', 'history_reads', 'history_rows')
 s6b_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--s6b='):
     s6b_case = sys.argv[1].split('=', 1)[1]
@@ -215,7 +215,7 @@ pr2_layout_case = None
 pr2_run_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pr2-run='):
     pr2_run_case = sys.argv[1].split('=', 1)[1]
-    assert pr2_run_case in ('acceptance-unfinished', 'acceptance-ordinary', 'acceptance-notifications', 'damage', 'damage-core', 'control-damage', 'allowance-interrupt', 'allowance-history3', 'allowance-history', 'allowance-visits-2k', 'allowance-visits-20k', 'allowance-visits-200k', 'allowance-visits-max', 'allowance-visits-2k-three', 'allowance-visits-20k-three', 'allowance-states', 'allowance-race', 'allowance-prepared', 'allowance-pristine', 'allowance-covered-boundary', 'allowance-layout', 'allowance-start-stop', 'allowance-start-boundary', 'allowance-native', 'allowance-native-limit', 'allowance-room', 'allowance-start', 'allowance-accept', 'allowance-controls', 'flat', 'flat-source', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
+    assert pr2_run_case in ('acceptance-unfinished', 'acceptance-ordinary', 'acceptance-notifications', 'damage', 'damage-core', 'control-damage', 'allowance-interrupt', 'allowance-history3', 'allowance-history', 'allowance-visits-2k', 'allowance-visits-20k', 'allowance-visits-200k', 'allowance-visits-max', 'allowance-visits-2k-three', 'allowance-visits-20k-three', 'allowance-states', 'allowance-race', 'allowance-prepared', 'allowance-pristine', 'allowance-covered-boundary', 'allowance-layout', 'allowance-start-stop', 'allowance-start-boundary', 'allowance-native', 'allowance-native-limit', 'allowance-room', 'allowance-start', 'allowance-accept', 'allowance-controls', 'flat', 'choice', 'mixed-pins', 'mixed-lifecycle', 'batch-width', 'source-forty', 'source-pages', 'journal-fresh', 'journal-once', 'journal-fitting', 'journal-exhausted', 'journal-unknown', 'chain-ids', 'source-unfinished', 'source-questions', 'source-damage', 'source-payload-cancel', 'unit-costs', 'admission-shared-batch', 'admission-distinct-batch', 'admission-shared-successive', 'admission-distinct-successive')
     if pr2_run_case == 'choice':
         s7a_case = 'read_set_choice'
     else:
@@ -8010,10 +8010,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert fence_terminal_source(f.org, f.source.id, settlement=settlement)
                     assert tuple(f.conn.iterdump()) == stable
                     print('PASS targeted source ' + status + ' settlement=' + str(settlement) + ' exact native set/proofs/replay', flush=True)
-        elif case in ('targeted_size600', 'targeted_size5000'):
+        elif case == 'targeted_size5000':
             import runtime.workflows.sequential_cancel_selection as selection_owner
             from fastapi import HTTPException
-            size = 600 if case == 'targeted_size600' else 5000
+            size = 5000
             for cascade in (False, True):
                 samples = []
                 for siblings in (0, size):
@@ -9925,7 +9925,6 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 return
             for mode in ('admission-distinct-batch', 'admission-distinct-successive'):
                 _admission_bounds(globals(), mode, widths=(8,))
-            await asyncio.to_thread(no_count_200, globals())
             return
         if case == 'cancellation_tail':
             from scripts.workflow_cancellation_page_cases import cancellation_page_cases
@@ -10182,7 +10181,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         output = os.environ.get('WORKFLOW_START2_GOLDEN_OUTPUT')
                         assert output, 'legacy_bytes requires an absolute WORKFLOW_START2_GOLDEN_OUTPUT'
                         Path(output).write_bytes(b'context\n'+response.content+b'\ncomposer\n'+decision+b'\ndecision\n'+_bytes(parsed.model_dump(mode='json'))+b'\n')
-                        print('PASS Start2 legacy_bytes raw context/composer/decision exported; compare with pinned base', flush=True)
+                        digest = hashlib.sha256(Path(output).read_bytes()).hexdigest()
+                        assert digest == 'e79321467c2adbbb02a6445f00da8fb9730cbe3fe831ec8bf3e22f5a530fb251', ('legacy_bytes', digest)
+                        print('PASS Start2 legacy_bytes raw context/composer/decision match pinned SHA-256', flush=True)
                         return
                     if case == 'pins_settings':
                         empty=(await read()).json()['definitions'][0]
@@ -11306,6 +11307,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 output = os.environ.get('WORKFLOW_SETUP_GOLDEN_OUTPUT')
                 assert output, 'legacy_golden needs WORKFLOW_SETUP_GOLDEN_OUTPUT (task-owned path)'
                 Path(output).write_bytes(s4bytes(dict(responses=[r.content.hex() for r in responses])))
+                digest = hashlib.sha256(Path(output).read_bytes()).hexdigest()
+                assert digest == '9cc47dd8ab11340f49cec7b4c2af9ca0b6eb155dae39597aca4b03341f06f330', ('legacy_golden', digest)
                 return
             if case == 'history':
                 for prior in ('Disabled','Allowed'):

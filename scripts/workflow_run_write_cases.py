@@ -66,11 +66,11 @@ def _damage_cases(ns: dict[str, Any]) -> None:
             print('PASS PR2 run damage', 'pending' if pending else 'classic', 'own' if own else 'other', flush=True)
 
 
-def _flat_cases(ns: dict[str, Any], *, source_only: bool, dimensions: dict | None = None) -> None:
+def _flat_cases(ns: dict[str, Any], *, dimensions: dict | None = None) -> None:
     from scripts.workflow_run_baseline import _batch, _DIMENSIONS, _measure, _operations, _seed
     results = []
     if dimensions is None:
-        dimensions = {'earlier_source_batches': _DIMENSIONS['earlier_source_batches']} if source_only else _DIMENSIONS
+        dimensions = _DIMENSIONS
     for dimension, sizes in dimensions.items():
         for size in sizes:
             with ns['s5fixture'](admitted=False, recoveries=2) as f:
@@ -1028,8 +1028,8 @@ def run_write_cases(ns: dict[str, Any], selected: str) -> None:
         _source_forty(ns)
     elif selected == 'damage':
         _damage_cases(ns)
-    elif selected in ('flat', 'flat-source'):
-        _flat_cases(ns, source_only=selected == 'flat-source')
+    elif selected == 'flat':
+        _flat_cases(ns)
     elif selected == 'damage-core':
         _damage_core(ns)
     elif selected == 'choice':

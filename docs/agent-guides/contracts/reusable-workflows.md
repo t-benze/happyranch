@@ -527,7 +527,8 @@ Scoped verification extends the existing private schema-load venue (Python 3.12
 or 3.14): `bash scripts/test-workflow-schema-load.sh --setup-admission=all`;
 individual selections are `first_admission`, `first_save`, `validation`, `replay`, `race`, `pins`,
 `rollback`, `history`. `legacy_golden` is separate: set a task-owned absolute
-`WORKFLOW_SETUP_GOLDEN_OUTPUT` to export retained engine@1 reads; the case also asserts the retired Save fence.
+`WORKFLOW_SETUP_GOLDEN_OUTPUT` to export retained engine@1 reads. The case checks
+the file against a pinned SHA-256 and asserts the retired Save fence.
 Retain `--s8b=legacy_replay` and `--s8b=old_fresh_refused`. This is scoped direct
 source verification, not a restored Python/Vitest suite or Product E2E trigger.
 The required checks remain Source Boundary Lint and Web Lint (Node 24).
