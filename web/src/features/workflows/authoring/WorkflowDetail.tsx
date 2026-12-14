@@ -31,20 +31,30 @@ export function WorkflowDetail(): JSX.Element {
   return <Loaded d={q.data} slug={slug} flash={flash} title={name(q.data)} />;
 }
 
-function Loaded({ d, slug, flash, title }: { d: AuthorDetail; slug: string; flash?: SavedFlash; title: string }): JSX.Element {
+/**
+ * Round-6 rule 6: this workflow's editor is open in another tab of this browser. This tab shows
+ * the saved definition read-only, with no take-over and no Edit, Save, Check or Discard.
+ */
+export function WorkflowOpenElsewhere({ d, slug, title }: { d: AuthorDetail; slug: string; title: string }): JSX.Element {
+  return <Loaded d={d} slug={slug} title={title} openElsewhere />;
+}
+
+function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDetail; slug: string; flash?: SavedFlash; title: string; openElsewhere?: boolean }): JSX.Element {
   const { t } = useTranslation();
   const nodes = useDetailNodes()(d);
-  const editable = d.actions.includes('edit') && d.origin === 'org';
+  const editable = !openElsewhere && d.actions.includes('edit') && d.origin === 'org';
   const label = nodeLabelOf(nodes?.map(n => n.name) ?? [], t('wfa.untitledNode'));
   return <div className="max-w-290">
     <Breadcrumbs current={title} />
     {flash?.saved && <Banner tone="ok"><span className="wrap-anywhere">{t('wfa.savedFlash', { name: flash.saved })}</span></Banner>}
     {flash?.savedNewer && <Banner tone="warn">{t('wfa.savedNewer')}</Banner>}
+    {openElsewhere && <Banner tone="warn" role="status" action={<Button asChild variant="outline" size="sm"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>}>
+      <strong>{t('wfa.lockedTitle')}</strong> {t('wfa.lockedBody')}</Banner>}
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<><span className="wrap-anywhere">{title}</span>{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
       lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
       actions={editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>} />
     {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}
-    {d.origin === 'org' && !editable && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
+    {d.origin === 'org' && !editable && !openElsewhere && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
     {!nodes ? <p role="alert">{t('seqwf.defUnparsed')}</p>
       : <ol aria-label={t('wfa.nodesAria')} className="grid gap-3">{nodes.map((n, i) => <li key={n.key} className="border-border-default bg-surface-raised rounded-lg border px-4.5 py-4">
         <div className="mb-2.5 flex items-center gap-2.5">

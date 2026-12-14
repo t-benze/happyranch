@@ -116,10 +116,12 @@ const beforeSend = new WeakSet<object>();
 export const refusedBeforeSend = (error: unknown): boolean => typeof error === 'object' && error !== null && beforeSend.has(error);
 
 /**
- * Save claims this page sent and has not yet seen settled, by journal slot and the key the
- * editor saved under. Another tab may settle (and remove) the journal claim first; Check save
- * status then still looks up this page's ORIGINAL operation and verifies its receipt, so the
- * outcome is proven by a receipt, never inferred from the claim's absence. Page memory only.
+ * The unresolved save claim each editor on this page is bound to, by journal slot and the key
+ * the editor saves under: the claim it sent, or the journal's pending claim it adopted (opened
+ * after a reload). Check save status looks up and settles ONLY that original operation, even if
+ * the journal later holds a different (newer) claim, so it can never query, clear or report
+ * another revision. The outcome is proven by a verified receipt, never inferred from the claim's
+ * absence. Page memory only.
  */
 const sentClaims = new Map<string, SaveClaim>();
 const forget = (claim: Claim) => {
@@ -171,8 +173,18 @@ export class WorkflowDrafts {
 
   read() { return this.access(false, j => j); }
 
-  /** True while this page sent a save under `key` whose receipt it has not seen verified. */
-  sent(key: string) { return sentClaims.has(this.storageKey + ' ' + key); }
+  /**
+   * Journal custody for `key`: whether any claim is pending there, its operation key, and the
+   * original save claim this page is bound to. With no bound claim yet, binds to the journal's
+   * pending save claim (adopting it as this editor's original). Never rebinds a bound claim.
+   */
+  async custody(key: string): Promise<{ pending: boolean; pendingKey?: string; bound?: string }> {
+    const journal = await this.read();
+    const pending = journal.entries[journal.aliases[key] ?? key]?.pending;
+    const slot = this.storageKey + ' ' + key;
+    if (pending?.action === 'save' && !sentClaims.has(slot)) sentClaims.set(slot, pending);
+    return { pending: !!pending, pendingKey: pending?.key, bound: sentClaims.get(slot)?.key };
+  }
 
   open(document: WorkflowDocument, highWater: string, identity?: string, version = 0) {
     const copy = canonical(document);
@@ -257,14 +269,17 @@ export class WorkflowDrafts {
   }
 
   /**
-   * Check save status: reads the ORIGINAL operation of the journal's pending claim, or of the
-   * claim this page sent when another tab already settled it. Never resends.
+   * Check save status: reads the ORIGINAL operation this page's editor is bound to (see
+   * `sentClaims`), binding to the journal's pending claim only when nothing is bound yet.
+   * A newer claim in the journal is never queried or cleared here. Never resends.
    */
   async recover(key: string, lookup: (operation: string) => Promise<AuthorReceipt>) {
     const journal = await this.read();
     const target = journal.aliases[key] ?? key;
+    const slot = this.storageKey + ' ' + key;
     const pending = journal.entries[target]?.pending;
-    const claim = pending?.action === 'save' ? pending : sentClaims.get(this.storageKey + ' ' + key);
+    if (pending?.action === 'save' && !sentClaims.has(slot)) sentClaims.set(slot, pending);
+    const claim = sentClaims.get(slot);
     check(claim, 'workflow_original_required');
     return this.resolve(target, claim, await lookup(claim.key));
   }

@@ -49,9 +49,10 @@ export interface DraftLoad {
 export async function openExisting(slug: string, detail: Extract<AuthorDetail, { origin: 'org' }>): Promise<DraftLoad> {
   const drafts = new WorkflowDrafts(slug);
   const { key, draft } = await drafts.open(detail.document, detail.high_water, detail.identity, detail.version);
-  const journal = await drafts.read();
+  // Binds this editor to the journal's pending claim (if any) as its original operation.
+  const { pending } = await drafts.custody(key);
   const doc = draft.document as WorkflowDocument | undefined;
-  return { key, revision: draft.revision, pending: !!journal.entries[key]?.pending, restored: !!doc,
+  return { key, revision: draft.revision, pending, restored: !!doc,
     state: fromDocument(doc ?? detail.document, draft.highWater) };
 }
 
@@ -68,11 +69,14 @@ export async function createDraft(slug: string, state: EditorState): Promise<str
  * base. Only a clean identity entry reports `saved`.
  */
 export async function openCreate(slug: string, key: string): Promise<DraftLoad | { saved: string } | null> {
-  const journal = await new WorkflowDrafts(slug).read();
+  const drafts = new WorkflowDrafts(slug);
+  const journal = await drafts.read();
   const identity = journal.aliases[key];
   const entry = journal.entries[identity ?? key];
   if (identity && !entry?.draft?.document) return { saved: identity };
   if (!entry?.draft?.document) return null;
+  // Binds this editor to the journal's pending claim (if any) as its original operation.
+  if (entry.pending) await drafts.custody(identity ?? key);
   return { key: identity ?? key, revision: entry.draft.revision, pending: !!entry.pending, restored: !!identity, aliased: !!identity,
     state: fromDocument(entry.draft.document, entry.draft.highWater) };
 }
@@ -104,6 +108,84 @@ export function usePendingSaves(slug: string): { identities: ReadonlySet<string>
     return () => { live = false; off(); };
   }, [drafts]);
   return pending;
+}
+
+// ---- one editor per workflow per browser (round-6 rule 6) ------------------
+
+const lockName = (slug: string, id: string) => `workflow-editor:1:founder:${slug}:${id}`;
+
+/**
+ * Exclusive Web Locks held for one editor route's lifetime: the workflow identity, or a
+ * /new/:draftKey draft, plus any create draft key whose first save produced that identity
+ * (both name the same journal entry). Another tab that cannot get a lock shows the workflow
+ * read-only; there is no take-over. `end()` releases after the editor's queued journal writes
+ * finish, so the next editor never starts on a revision that is still being written.
+ */
+export class EditorHold {
+  private release!: () => void;
+  private readonly done = new Promise<void>(r => { this.release = r; });
+  private readonly drains: Array<() => Promise<unknown>> = [];
+  private ended = false;
+  private readonly held = new Set<string>();
+  constructor(private readonly slug: string) {}
+
+  /** Takes the lock for `id` until `end()`. False while another editor (in any tab) holds it. */
+  async add(id: string): Promise<boolean> {
+    // Already ours (the route reopens after a detail refetch): never ask again, or it would refuse itself.
+    if (this.held.has(id)) return !this.ended;
+    for (let attempt = 0; ; attempt += 1) {
+      if (this.ended) return false;
+      const got = await new Promise<boolean>((granted, failed) => {
+        navigator.locks.request(lockName(this.slug, id), { ifAvailable: true }, async lock => {
+          granted(!!lock);
+          if (lock) await this.done;
+        }).catch(failed);
+      });
+      if (got) { this.held.add(id); return true; }
+      if (attempt >= 2) return false;
+      // An editor this tab just closed may still be finishing its last journal write.
+      await new Promise(r => setTimeout(r, 150));
+    }
+  }
+
+  drain(settled: () => Promise<unknown>) { this.drains.push(settled); }
+
+  end() {
+    if (this.ended) return;
+    this.ended = true;
+    void Promise.allSettled(this.drains.map(d => d())).then(() => this.release());
+  }
+}
+
+export type EditorLockState = 'waiting' | 'held' | 'busy' | 'unavailable';
+
+/**
+ * Takes the editor lock for `id` while the calling route is mounted. Without Web Locks the
+ * editor refuses to open (storage-failure copy); it never edits unlocked.
+ */
+export function useEditorLock(slug: string, id: string | null): { state: EditorLockState; hold: EditorHold | null } {
+  const [lock, setLock] = useState<{ id: string; state: EditorLockState; hold: EditorHold | null } | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    if (!navigator.locks) { setLock({ id, state: 'unavailable', hold: null }); return; }
+    let live = true;
+    const hold = new EditorHold(slug);
+    hold.add(id).then(ok => {
+      if (!ok) hold.end();
+      if (live) setLock({ id, state: ok ? 'held' : 'busy', hold: ok ? hold : null });
+    }, () => { hold.end(); if (live) setLock({ id, state: 'unavailable', hold: null }); });
+    return () => { live = false; hold.end(); };
+  }, [slug, id]);
+  return lock && lock.id === id ? lock : { state: 'waiting', hold: null };
+}
+
+/** Adds every create draft key aliased to `identity` to the hold. False if another editor holds one. */
+export async function holdAliases(slug: string, hold: EditorHold, identity: string): Promise<boolean> {
+  const { aliases } = await new WorkflowDrafts(slug).read();
+  for (const [draftKey, target] of Object.entries(aliases)) {
+    if (target === identity && !(await hold.add(draftKey))) return false;
+  }
+  return true;
 }
 
 /** Where a confirmed save lands, and what the landing page says about it. */
@@ -225,6 +307,7 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
   const attempt = useRef(0);
   const phaseRef = useRef(phase);
   phaseRef.current = phase;
+  const refreshRef = useRef<() => Promise<void>>(async () => undefined);
 
   /** `at` is the local edit generation when the save or check began. */
   const settle = useCallback((result: { receipt: AuthorReceipt; dirty: boolean }, at: number, n: number) => {
@@ -246,6 +329,8 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
       if (!result.dirty) docStored.current = false;
     } else { setDirty(false); docStored.current = false; }
     onSaved({ receipt: result.receipt, dirty, generation: at });
+    // A different claim still pending in the journal keeps Save locked (bound as the next original).
+    void refreshRef.current();
   }, [qc, slug, onSaved, unstored]);
 
   /**
@@ -255,10 +340,9 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
    * sent (seen on open, owned by another tab) just unlocks Save; the CAS base still guards it.
    */
   const refresh = useCallback(async () => {
-    let pending: boolean;
+    let custody: Awaited<ReturnType<WorkflowDrafts['custody']>>;
     try {
-      const journal = await drafts.read();
-      pending = !!journal.entries[journal.aliases[keyRef.current] ?? keyRef.current]?.pending;
+      custody = await drafts.custody(keyRef.current);
     } catch (error) {
       if (live.current) setStorageError(errorCode(error));
       return;
@@ -267,18 +351,22 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     // An edit whose write failed is still only on this page, whatever the journal says now.
     setStorageError(persistError.current);
     const p = phaseRef.current;
-    if (pending) {
+    const { pending, pendingKey, bound } = custody;
+    // Unresolved while the journal still holds this editor's original claim (or a claim it can't bind).
+    if (pending && (!bound || pendingKey === bound)) {
       if (!busy.current) setPhase(q => (q.kind === 'uncertain' ? q : { kind: 'uncertain' }));
       return;
     }
     if (p.kind !== 'saving' && !(p.kind === 'uncertain' && p.lookup !== 'checking')) return;
-    if (drafts.sent(keyRef.current)) {
+    // The original claim left the journal (or a different claim replaced it): look up only that original.
+    if (bound) {
       const n = attempt.current, at = edited.current;
       recoverAuthorWorkflow(slug, keyRef.current).then(result => settle(result, at, n), () => { /* Check save status stays offered */ });
     } else if (p.kind === 'uncertain' && !busy.current) {
       setPhase({ kind: 'idle' });
     }
   }, [drafts, settle, slug]);
+  refreshRef.current = refresh;
   useEffect(() => drafts.subscribe(() => { void refresh(); }), [drafts, refresh]);
 
   const save = useCallback(async () => {
@@ -361,5 +449,8 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     await drafts.discard(keyRef.current, revision.current);
   }, [drafts]);
 
-  return { state, key, phase, notice, serverIssues, setServerIssues, storageError, dirty, change, save, check, discard, setNotice, localOnly, localOnlyNow, generation };
+  /** Settles once every queued journal write has finished (the editor lock is held until then). */
+  const drained = useCallback(() => chain.current, []);
+
+  return { state, key, phase, notice, serverIssues, setServerIssues, storageError, dirty, change, save, check, discard, setNotice, localOnly, localOnlyNow, generation, drained };
 }

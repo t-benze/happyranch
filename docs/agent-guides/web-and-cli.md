@@ -7224,6 +7224,22 @@ Save uses the authoring API through `lib/workflowDrafts.ts` (the Web Locks plus
 localStorage journal above). The editor's data access lives in
 `src/hooks/workflowAuthoring.ts`.
 
+- One editor per workflow per browser (round 6, rule 6): the editor route for a
+  workflow identity, or for a `/workflows/new/:draftKey` draft, takes an
+  exclusive Web Lock (`workflow-editor:1:founder:<org>:<identity or draft key>`)
+  before it opens the journal draft, and holds it until the editor actually
+  unmounts (leaving, navigation, closing the tab); it is released only after
+  the editor's queued journal writes finish. An edit route also takes the lock
+  of every create draft key aliased to its identity, and a create draft whose
+  first save confirmed also takes its identity's lock, so both names of one
+  journal entry are covered. A tab that cannot get a lock shows the saved
+  definition read-only (a create draft shows only the panel) with "This
+  workflow is open for editing in another tab" and Back to Workflows: no
+  take-over and no field, Save, Check save status, Cancel or Discard. To edit
+  there, close the other editor and reload. Without Web Locks the editor refuses
+  to open with the storage-failure panel (`workflow_storage_unavailable`); it
+  never edits unlocked. The journal's alias, revision and settlement checks are
+  unchanged (defence in depth).
 - Save writes the pending claim before it sends.
 - While a save is unresolved, the editor offers only "Check save status". That
   check GETs the original operation and reports only the submitted revision.
@@ -7235,7 +7251,7 @@ localStorage journal above). The editor's data access lives in
   have unsaved changes." The saved banner names only confirmed data: a clean
   confirmation reads the receipt's `definition_id` (which names exactly the
   confirmed revision) and takes the name from that detail, never from the
-  editor state, so another tab's check names what was sent. The form is
+  editor state, so a check names what was sent. The form is
   read-only while that landing read runs (Cancel then goes to the list), and
   the editor still rechecks its edit generation right before navigating.
 - Freeze (round 5): while a save, a Check save status, a discard or an exit
@@ -7249,14 +7265,18 @@ localStorage journal above). The editor's data access lives in
   the confirmed one (its `definition_id` reads 404), the editor opens the
   identity's current version from the list with "Your save was confirmed. A
   newer version was saved after it". If neither read resolves, it returns to
-  the list with that status. After an earlier save confirmed while later edits
-  stay, under an unresolved save (its reply may have committed) and after a
-  `base_version_stale` refusal (another writer advanced the head), the edit
-  URL's definition ID may be superseded: the breadcrumb, Cancel, Discard and
-  Leave all go straight to the list (where unresolved saves are tagged), with
-  no lookup in between, so none reaches a 404 or a superseded version. The
-  confirmed identity is tracked the moment a receipt is verified, so this also
-  holds while a clean save's landing read is still running. Leaving keeps the
+  the list with that status. Once an earlier save confirmed, a save became
+  unresolved (its reply may have committed) or a `base_version_stale` refusal
+  arrived (another writer advanced the head), the edit URL's definition ID may
+  be superseded, and it stays so for the rest of that editor's lifetime,
+  whatever happens next (a later check, a refused or not-sent retry): the
+  breadcrumb, Cancel, Discard and Leave all go straight to the list (where
+  unresolved saves are tagged), with no lookup in between, and a browser
+  Back/Forward transition to that definition ID (its detail or edit URL) is
+  redirected to the list (after the usual discard/leave confirmation when edits
+  would be lost). None reaches a 404 or a superseded version. The confirmed
+  identity is tracked the moment a receipt is verified, so this also holds
+  while a clean save's landing read is still running. Leaving keeps the
   pending operation and the original CAS base.
 - A create draft whose first save confirmed is an alias of its identity.
   Reopening `/workflows/new/:draftKey` follows the alias: later unsaved edits
@@ -7264,8 +7284,8 @@ localStorage journal above). The editor's data access lives in
   CAS base, with the earlier-saved notice. Only a clean identity says "This
   draft was saved". Save, Check save status and Discard always resolve the
   journal's verified alias inside the journal's critical section (as edits
-  already did), so a create confirmed by Check in another tab is saved next at
-  its identity and CAS base, with this tab's edits kept.
+  already did), so a create confirmed earlier (in this editor or before a
+  reload) is saved next at its identity and CAS base, with the edits kept.
 - Reopening an edit URL whose version a save replaced (for example after a lost
   reply that committed) shows "This version is no longer current" with a path
   back to the list, not a storage error. The list tags each identity whose
@@ -7278,7 +7298,14 @@ localStorage journal above). The editor's data access lives in
   drafts as recovery links rather than guessing which identity is the result.
 - A reply that lands after the editor unmounted (Cancel, navigation) never
   navigates. Leaving with changes opens one discard dialog per blocked
-  navigation; a failed discard keeps the editor and shows the error.
+  navigation; a failed discard keeps the editor and shows the error. A discard
+  refused as `workflow_draft_stale` (the journal holds a newer revision, so it
+  can never match) also offers an explicit "Leave without local edits": only
+  that choice leaves, it keeps the journal's newer copy, and the discard
+  comparison itself is unchanged. With rule 6 no second editor can make this
+  revision stale; the choice remains as a fallback. Every confirmation dialog
+  returns focus to the control that opened it (captured before the form
+  freezes) on Escape or Keep editing.
 - Under an unresolved save, leaving (Cancel, breadcrumb, sidebar) never
   discards: the journal keeps the original claim and every stored edit. If an
   edit shown in the editor never reached the journal (its local write failed or
@@ -7288,23 +7315,25 @@ localStorage journal above). The editor's data access lives in
   `beforeunload` while an edit is unverified: an action in flight, an
   unresolved save, or an edit the journal has not stored.
 - Every in-editor path where the edits shown may not be stored (a failed local
-  write, a draft changed by another tab, Not saved before sending, a failed
+  write, a draft whose journal revision changed, Not saved before sending, a failed
   discard) shows one banner with one message in both languages: the latest
   edits may exist only on this page; keep the editor open and do not reload or
   close it. No in-editor copy advises reopening. (Route-level open errors,
   shown before any editor exists, keep their own copy.) The create-admission
   panels make no outcome claim ("nothing was created"), because
   `/workflows/new/:draftKey` may reopen a draft whose first save committed.
-- A second tab sees the lock through storage events and cannot send.
-- Settlement from another tab: the journal remembers, in page memory only, the
-  save claims this page sent. If another tab's Check settles one first, this
-  tab never infers success from the claim's absence: a late reply still carries
-  a receipt that is verified against the original claim, and an observed
-  settlement (storage event) triggers a read-only lookup of that ORIGINAL
-  operation. Either verified receipt exits Saving or the unresolved state once
-  (one settlement per attempt), without resending. A claim this page never sent
-  (seen only on open) just unlocks Save when it disappears; the CAS base still
-  guards the next save.
+- Original operation: each unresolved attempt is bound, in page memory only, to
+  its own original claim: the claim this editor sent, or the journal's pending
+  claim it adopted when it opened (for example after a reload). Check save
+  status and a storage-event refresh look up and settle only that original
+  operation. A different (newer) claim in the journal is never queried, cleared
+  or reported as saved; it keeps Save locked and becomes the next bound claim
+  once the original is settled. Success is never inferred from a claim's
+  absence: a late reply carries a receipt verified against the original claim,
+  and a refresh that no longer finds the original pending runs a read-only
+  lookup of it. A verified receipt exits Saving or the unresolved state once
+  (one settlement per attempt), without resending; a lookup miss keeps the
+  lock.
 - Unverifiable storage before the claim sends nothing and shows a visible
   error. Only failures proven to happen before the request could leave (the
   editor's own flush checks or the journal refusing the claim) say "nothing was

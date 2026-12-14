@@ -20,13 +20,14 @@ import type { Destination } from '@/lib/workflowDrafts';
 /** Plain join: tailwind-merge would read the custom `text-body-sm`/`text-overline` sizes as colours and drop them. */
 const cn = (...parts: Array<string | false | null | undefined>): string => parts.filter(Boolean).join(' ');
 import { Breadcrumbs } from './Breadcrumbs';
-import { createDraft, errorCode, landingFor, openCreate, openExisting, useAuthorWorkflow, useCreateAdmission, useDraftCustody, usePendingSaves, type DraftLoad, type SavedResult } from './hooks';
+import { createDraft, errorCode, holdAliases, landingFor, openCreate, openExisting, useAuthorWorkflow, useCreateAdmission, useDraftCustody, useEditorLock, usePendingSaves, type DraftLoad, type EditorHold, type SavedResult } from './hooks';
 import {
   MAX_NODES, MAX_PATHS, addNode, addPath, blankState, fieldId, isReturn, moveNode, removeNode, removePath, resolve,
   updateNode, updatePath, validate, type EditorState, type Issue,
 } from './model';
 import { Banner, CantProceedRow, DestinationText, NodeNumber, Tag, editorNames, nodeLabelOf, useWorkflowName } from './parts';
 import { PendingCreates, detailPath } from './WorkflowList';
+import { WorkflowOpenElsewhere } from './WorkflowDetail';
 
 const inputCls = 'border-border-strong bg-surface-raised text-text-primary w-full rounded-sm border px-2.5 py-2 text-sm focus:border-accent-default focus:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[invalid=true]:border-danger';
 
@@ -37,19 +38,27 @@ export function WorkflowEditRoute(): JSX.Element {
   const { t } = useTranslation();
   const q = useAuthorWorkflow(slug, definitionId);
   const name = useWorkflowName();
-  const [load, setLoad] = useState<DraftLoad | { error: string } | null>(null);
+  const [load, setLoad] = useState<DraftLoad | { error: string } | { busy: true } | null>(null);
   const detail = q.data;
   const opening = useRef(false);
+  // Rule 6: one editor per workflow identity per browser, held for this route's lifetime.
+  const lock = useEditorLock(slug, detail?.origin === 'org' && detail.actions.includes('edit') ? detail.identity : null);
+  const hold = lock.hold;
   useEffect(() => {
-    // Open the journal draft once. Later refetches (after a save this definition ID may be
-    // superseded and read 404) never reopen or unmount a mounted editor.
-    if (opening.current || !detail || detail.origin !== 'org' || !detail.actions.includes('edit')) return;
+    // Open the journal draft once, only while holding the editor lock. Later refetches (after a
+    // save this definition ID may be superseded and read 404) never reopen or unmount a mounted editor.
+    if (opening.current || !hold || !detail || detail.origin !== 'org' || !detail.actions.includes('edit')) return;
     opening.current = true;
     let live = true;
-    openExisting(slug, detail).then(v => { if (live) setLoad(v); }, e => { if (live) setLoad({ error: errorCode(e) }); });
+    openExisting(slug, detail).then(async v => {
+      // A create draft whose first save produced this identity edits the same journal entry.
+      const ok = await holdAliases(slug, hold, detail.identity);
+      if (!ok) hold.end();
+      if (live) setLoad(ok ? v : { busy: true });
+    }).catch(e => { if (live) setLoad({ error: errorCode(e) }); });
     return () => { live = false; opening.current = false; };
-  }, [slug, detail]);
-  if (load && !('error' in load) && detail) return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} />;
+  }, [slug, detail, hold]);
+  if (load && !('error' in load) && !('busy' in load) && detail && hold) return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} hold={hold} />;
   // A 404 here is usually a version a later save replaced (possibly this browser's own
   // unconfirmed save). The list opens the identity's current version, where an unresolved
   // save still offers Check save status.
@@ -58,6 +67,10 @@ export function WorkflowEditRoute(): JSX.Element {
   if (!detail) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
   // Read-only for everyone without edit (shipped presets, non-founders): show the definition.
   if (detail.origin !== 'org' || !detail.actions.includes('edit')) return <Navigate replace to={detailPath(slug, definitionId)} />;
+  // Without Web Locks this browser can't keep to one editor, so editing is refused (never unlocked).
+  if (lock.state === 'unavailable') return <OpenError code="workflow_storage_unavailable" />;
+  // Open for editing in another tab: read-only here, no take-over and no Save/Check/Discard.
+  if (lock.state === 'busy' || (load && 'busy' in load)) return <WorkflowOpenElsewhere d={detail} slug={slug} title={name(detail)} />;
   if (!load) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
   const code = 'error' in load ? load.error : 'workflow_draft_invalid';
   // A locked identity may be the result of an unresolved first save from this browser.
@@ -128,20 +141,35 @@ export function WorkflowCreateDraftRoute(): JSX.Element {
 
 function CreateDraft({ slug, draftKey, gate }: { slug: string; draftKey: string; gate: CreateGateState }): JSX.Element {
   const { t } = useTranslation();
-  const [load, setLoad] = useState<DraftLoad | { saved: string } | { error: string } | null | undefined>(undefined);
+  const [load, setLoad] = useState<DraftLoad | { saved: string } | { error: string } | { busy: true } | null | undefined>(undefined);
+  // Rule 6: one editor per draft per browser; a confirmed draft also takes its identity's lock.
+  const lock = useEditorLock(slug, draftKey);
+  const hold = lock.hold;
   useEffect(() => {
+    if (!hold) return;
     let live = true;
-    openCreate(slug, draftKey).then(v => { if (live) setLoad(v); }, e => { if (live) setLoad({ error: errorCode(e) }); });
+    openCreate(slug, draftKey).then(async v => {
+      const ok = !v || !('aliased' in v) || !v.aliased || await hold.add(v.key);
+      if (!ok) hold.end();
+      if (live) setLoad(ok ? v : { busy: true });
+    }).catch(e => { if (live) setLoad({ error: errorCode(e) }); });
     return () => { live = false; };
-  }, [slug, draftKey]);
-  if (load === undefined) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
+  }, [slug, draftKey, hold]);
+  if (lock.state === 'unavailable') return <OpenError code="workflow_storage_unavailable" />;
+  if (lock.state === 'busy' || (load && 'busy' in load)) return <><Breadcrumbs current={t('wfa.new')} />
+    <div role="status" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
+      <h1 className="font-display text-text-primary text-lg">{t('wfa.lockedTitle')}</h1>
+      <p className="text-text-secondary text-sm">{t('wfa.lockedDraftBody')}</p>
+      <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
+    </div></>;
+  if (load === undefined || !hold) return <p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p>;
   if (load === null || 'saved' in load) return <><Breadcrumbs current={t('wfa.new')} />
     <div role="status" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
       <h1 className="font-display text-text-primary text-lg">{t(load === null ? 'wfa.draftMissing' : 'wfa.draftSaved')}</h1>
       <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
     </div></>;
   if ('error' in load) return <OpenError code={load.error} />;
-  return <WorkflowEditor key={load.key} slug={slug} load={load} gate={gate} />;
+  return <WorkflowEditor key={load.key} slug={slug} load={load} gate={gate} hold={hold} />;
 }
 
 function EditGone({ slug }: { slug: string }): JSX.Element {
@@ -180,7 +208,7 @@ const storageMessage = (code: string): MessageKey =>
 
 const ALWAYS: CreateGateState = { writable: true, retry: () => undefined, fresh: () => true };
 
-function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS }: { slug: string; load: DraftLoad; title?: string; definitionId?: string; gate?: CreateGateState }): JSX.Element {
+function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS, hold }: { slug: string; load: DraftLoad; title?: string; definitionId?: string; gate?: CreateGateState; hold: EditorHold }): JSX.Element {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -216,14 +244,21 @@ function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS }: { sl
   const custody = useDraftCustody(slug, load, onSaved, load.aliased ? 'earlierSaved' : null);
   custodyRef.current = custody;
   const { state, phase } = custody;
+  // The route's editor lock is released only after this editor's queued journal writes finish.
+  const { drained } = custody;
+  useEffect(() => { hold.drain(drained); }, [hold, drained]);
   const [sel, setSel] = useState(state.nodes[0].key);
   const [tried, setTried] = useState(false);
   const [focusTarget, setFocusTarget] = useState<string | null>(null);
   const [announce, setAnnounce] = useState('');
   const [confirm, setConfirmState] = useState<null | ConfirmState>(null);
   // Escape/Keep editing return focus to whatever opened the dialog (Cancel, a link, the sidebar).
-  const setConfirm = useCallback((value: null | Omit<ConfirmState, 'opener'>) =>
-    setConfirmState(value && { ...value, opener: document.activeElement instanceof HTMLElement ? document.activeElement : null }), []);
+  // An opener captured before the form froze (freezing disables Cancel and drops its focus) wins.
+  const lastOpener = useRef<HTMLElement | null>(null);
+  const setConfirm = useCallback((value: null | Omit<ConfirmState, 'opener'>, opener?: HTMLElement | null) => {
+    if (value) lastOpener.current = opener !== undefined ? opener : document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setConfirmState(value && { ...value, opener: lastOpener.current });
+  }, []);
   // Sole outcome labels that were ever invalid stay editable so they can be corrected in place.
   const [openLabels, setOpenLabels] = useState<ReadonlySet<string>>(() => new Set());
   const done = t('wfa.defaultLabel');
@@ -282,9 +317,25 @@ function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS }: { sl
   const { discard, localOnly, localOnlyNow } = custody;
   const actingRef = useRef(acting);
   actingRef.current = acting;
+  // The definition ID this editor opened may be superseded after a confirmed save, an
+  // unresolved save (possibly applied) or a base_version_stale refusal (another writer). Once
+  // that is possible it stays so for this editor's lifetime, whatever the latest phase says:
+  // every exit goes straight to the list, where unresolved saves are marked, and a history
+  // transition (browser Back/Forward) to that ID is redirected there. The journal entry, its
+  // pending operation and CAS base are untouched by leaving.
+  const supersedable = useRef(false);
+  if (saved || unresolved || (phase.kind === 'refused' && phase.code === 'base_version_stale')) supersedable.current = true;
+  const superseded = supersedable.current;
+  const listPath = `/orgs/${slug}/workflows`;
+  const original = definitionId ? detailPath(slug, definitionId) : null;
+  const toOriginal = (pathname: string) => !!original && supersedable.current && (pathname === original || pathname === original + '/edit');
+  const toOriginalRef = useRef(toOriginal);
+  toOriginalRef.current = toOriginal;
+  const dirtyRef = useRef(custody.dirty);
+  dirtyRef.current = custody.dirty;
   const blocker = useBlocker(({ currentLocation, nextLocation }) =>
     !leaving.current && currentLocation.pathname !== nextLocation.pathname
-      && (actingRef.current || (unresolved ? localOnlyNow() : custody.dirty)));
+      && (actingRef.current || toOriginalRef.current(nextLocation.pathname) || (unresolved ? localOnlyNow() : custody.dirty)));
   const blockerRef = useRef(blocker);
   blockerRef.current = blocker;
   const unresolvedRef = useRef(unresolved);
@@ -304,42 +355,56 @@ function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS }: { sl
     return () => window.removeEventListener('beforeunload', onUnload);
   }, [localOnlyNow]);
   const go = useCallback((to: () => void) => { leaving.current = true; to(); }, []);
-  /** Discards (journal-confirmed) with the form frozen, then leaves; a failure keeps everything here. */
-  const discardThen = useCallback((to: () => void, keep: () => void) => {
+  /**
+   * Discards (journal-confirmed) with the form frozen, then leaves; a failure keeps everything
+   * here. A proven stale revision (the journal holds a newer copy, so this discard can never
+   * match) offers an explicit Leave without local edits to `dest`, keeping that newer copy; the
+   * discard comparison itself is unchanged and nothing leaves silently.
+   */
+  const discardThen = useCallback((to: () => void, keep: () => void, dest: string) => {
     setExiting(true);
     discard().then(() => { setDiscardError(null); go(to); },
-      error => { setExiting(false); keep(); setDiscardError(errorCode(error)); });
-  }, [discard, go]);
+      error => {
+        setExiting(false); keep();
+        const code = errorCode(error);
+        setDiscardError(code);
+        if (code === 'workflow_draft_stale') {
+          setConfirm({ kind: 'stale', onDiscard: () => go(() => navigate(dest)), onKeep: () => undefined }, lastOpener.current);
+        }
+      });
+  }, [discard, go, navigate, setConfirm]);
   // One dialog per blocked transition; a transition attempted while an action runs is held.
   useEffect(() => {
     if (blocker.state !== 'blocked') return;
     if (actingRef.current) { blockerRef.current.reset?.(); return; }
-    const proceed = () => blockerRef.current.proceed?.();
+    const next = blocker.location;
+    // History back/forward to the possibly superseded original goes to the list instead.
+    const redirect = toOriginalRef.current(next.pathname);
+    const dest = redirect ? listPath : next.pathname + next.search + next.hash;
+    const proceed = redirect ? () => { blockerRef.current.reset?.(); navigate(listPath); } : () => blockerRef.current.proceed?.();
     const reset = () => blockerRef.current.reset?.();
+    if (!(unresolvedRef.current ? localOnlyNow() : dirtyRef.current)) { go(proceed); return; }
     setConfirm(unresolvedRef.current
       ? { kind: 'leave', onDiscard: () => go(proceed), onKeep: reset }
-      : { kind: 'discard', onDiscard: () => discardThen(proceed, reset), onKeep: reset });
-  }, [blocker.state, discardThen, go, setConfirm]);
-  // The definition ID this editor opened may be superseded after a confirmed save, an
-  // unresolved save (possibly applied) or a base_version_stale refusal (another writer).
-  // Then every exit goes straight to the list, where unresolved saves are marked. The journal
-  // entry, its pending operation and CAS base are untouched by leaving.
-  const superseded = !!saved || unresolved || (phase.kind === 'refused' && phase.code === 'base_version_stale');
-  const backTo = superseded || create ? `/orgs/${slug}/workflows` : detailPath(slug, definitionId);
+      : { kind: 'discard', onDiscard: () => discardThen(proceed, reset, dest), onKeep: reset });
+  }, [blocker.state, blocker.location, discardThen, go, setConfirm, listPath, localOnlyNow, navigate]);
+  const backTo = superseded || create ? listPath : detailPath(slug, definitionId);
   const leave = () => go(() => navigate(backTo));
   const cancel = async () => {
     if (acting) return;
+    // Captured before the form freezes: disabling Cancel would otherwise lose the dialog's opener.
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (unresolved) {
       setExiting(true);
       const local = await localOnly();
       if (!mounted.current) return;
       setExiting(false);
       if (!local) { leave(); return; }
-      setConfirm({ kind: 'leave', onDiscard: leave, onKeep: () => undefined });
+      setConfirm({ kind: 'leave', onDiscard: leave, onKeep: () => undefined }, opener);
       return;
     }
     if (!custody.dirty) { leave(); return; }
-    setConfirm({ kind: 'discard', onDiscard: () => discardThen(leave, () => undefined), onKeep: () => undefined });
+    setConfirm({ kind: 'discard', onDiscard: () => discardThen(leave, () => undefined, backTo), onKeep: () => undefined }, opener);
   };
 
   const structural = (next: EditorState, message: string) => { edit(next); setAnnounce(message); };
@@ -553,24 +618,31 @@ const refusedMessage = (code: string): MessageKey =>
         : code === 'request_too_large' ? 'wfa.refused.tooLarge'
           : code === 'org_secret_content_refused' ? 'wfa.refused.secret' : 'wfa.refused.other';
 
-/** `discard` drops unsaved journal edits; `leave` keeps the journal (and any unresolved claim) and loses only edits it never stored. */
-interface ConfirmState { kind: 'discard' | 'leave'; onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }
+/**
+ * `discard` drops unsaved journal edits; `leave` keeps the journal (and any unresolved claim) and
+ * loses only edits it never stored; `stale` leaves after a proven stale discard, keeping the
+ * journal's newer copy and losing only the edits shown on this page.
+ */
+interface ConfirmState { kind: 'discard' | 'leave' | 'stale'; onDiscard: () => void; onKeep: () => void; opener: HTMLElement | null }
 
 function DiscardDialog({ confirm, close }: { confirm: null | ConfirmState; close: () => void }): JSX.Element {
   const { t } = useTranslation();
   const opener = useRef<HTMLElement | null>(null);
   const kind = useRef<ConfirmState['kind']>('discard');
   if (confirm) { opener.current = confirm.opener; kind.current = confirm.kind; }
-  const leave = kind.current === 'leave';
+  const copy = { discard: ['wfa.discardTitle', 'wfa.discardBody', 'wfa.discard'], leave: ['wfa.leaveTitle', 'wfa.leaveBody', 'wfa.leave'],
+    stale: ['wfa.staleLeaveTitle', 'wfa.staleLeaveBody', 'wfa.staleLeave'] } as const satisfies Record<ConfirmState['kind'], readonly MessageKey[]>;
+  const [title, body, action] = copy[kind.current];
   return <Dialog open={!!confirm} onOpenChange={open => { if (!open) { confirm?.onKeep(); close(); } }}>
-    <DialogContent onCloseAutoFocus={e => { if (opener.current?.isConnected) { e.preventDefault(); opener.current.focus(); } }}>
+    {/* Focus returns to the opener once it is enabled again (it may be disabled while the form is frozen). */}
+    <DialogContent onCloseAutoFocus={e => { if (opener.current?.isConnected) { e.preventDefault(); const el = opener.current; requestAnimationFrame(() => el.focus()); } }}>
       <DialogHeader>
-        <DialogTitle>{t(leave ? 'wfa.leaveTitle' : 'wfa.discardTitle')}</DialogTitle>
-        <DialogDescription>{t(leave ? 'wfa.leaveBody' : 'wfa.discardBody')}</DialogDescription>
+        <DialogTitle>{t(title)}</DialogTitle>
+        <DialogDescription>{t(body)}</DialogDescription>
       </DialogHeader>
       <DialogFooter>
         <Button variant="outline" onClick={() => { confirm?.onKeep(); close(); }}>{t('wfa.keepEditing')}</Button>
-        <Button variant="destructive" onClick={() => { confirm?.onDiscard(); close(); }}>{t(leave ? 'wfa.leave' : 'wfa.discard')}</Button>
+        <Button variant="destructive" onClick={() => { confirm?.onDiscard(); close(); }}>{t(action)}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;
