@@ -340,6 +340,9 @@ scanner can establish exclusion only for a direct ext4 root mount with
 unambiguous candidate paths. It compares complete scanner and thread
 mountinfo before and after observation (1 MiB and 4096 mounts per table).
 Every host read must match the digest from the initial single-proc check.
+Only the mount root may carry Linux's trailing `//deleted` marker.
+Strip it once before validating the original path and comparing containment.
+Mount points must remain normalized. Digests cover the unmodified tables.
 Every same-device filesystem root must be disjoint from every candidate
 and containing root in both directions. Only distinct tmpfs, devtmpfs
 and devpts devices are otherwise accepted in the foreign view. Overlays,
@@ -358,7 +361,16 @@ prevents exclusion because a retained ancestor can still reach the tree,
 even through an alias or after a rename out of a bind subtree. Two matching
 no-follow inode inventories share the scanner deadline, with at most
 200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
-Thread census and view changes still refuse independently.
+
+Before final validation, a fully observed group in the scanner's mount
+namespace can use two spare census passes if its thread membership changed.
+The leader must remain identifiable. A previously observed worker missing
+from the new census must also have an absent task stat. Both passes must
+agree on membership and counts and inspect every live thread's cwd, root,
+exe, maps and private FDs again. Prior identities and namespace/root views
+must still match. The shared deadline and both final census checks remain
+in force. A lost group, further churn, incomplete reads or changed views
+still refuse clearance. Earlier hits and errors remain in the result.
 
 For receipts from this revised source, `scanned` counts distinct admitted
 non-exempt group leaders; `exited` counts distinct confirmed terminal task

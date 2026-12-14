@@ -1004,6 +1004,7 @@ class _Rec:
     frontier: dict[str, _TaskIdentity] = field(default_factory=dict)
     dead_refs: set[str] = field(default_factory=set)
     frontier_complete: bool = False
+    frontier_passes: int = 0
     views: dict[str, tuple[str, str, str]] = field(default_factory=dict)
 
 
@@ -1507,6 +1508,19 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
                      accounting, mounts)
 
+    # A busy host group may have changed while we scanned other groups.
+    # Spend only spare passes, before target/mount revalidation, and keep
+    # both final admission reads. Never replace a foreign mount proof.
+    for pid, rec in records.items():
+        if expired():
+            break
+        if (rec.frontier_complete and rec.frontier_passes + 4 <= bounds.max_enum_passes
+                and self_mnt is not None and not rec.dead_refs
+                and rec.views.keys() == rec.frontier.keys()
+                and all(view[0] == self_mnt for view in rec.views.values())):
+            _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
+                         accounting, mounts)
+
     # F3/R3: no final revalidation read is admitted after the shared deadline.
     if expired():
         res.reasons.append("deadline_exceeded")
@@ -1749,6 +1763,11 @@ def _mount_rows(text: str, expired: Callable[[], bool], *, host: bool) -> list[_
                        for tag in fields[6:])):
             raise ValueError
         ident, parent, device, root, point = fields[:5]
+        # Linux marks an unlinked mount root with one trailing //deleted.
+        # It cannot be an ancestor of a live candidate. Still validate its
+        # original path and compare containment both ways, never the marker.
+        if root.startswith("/") and not root.startswith("//"):
+            root = root.removesuffix("//deleted")
         major, minor = map(int, device.split(":"))
         if major >= 4096 or minor >= 1 << 20:
             raise ValueError
@@ -2140,11 +2159,13 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                                  "evidence": link.value})
 
     previous_tids = None
+    refresh = rec.frontier_complete
     # Reserve two bounded census reads for the final admission bracket.
-    for _ in range(max(0, bounds.max_enum_passes - 2)):
+    for _ in range(2 if refresh else max(0, bounds.max_enum_passes - 2)):
         if expired():
             _identity_gap(res, pid, TRUNCATED)
             return
+        rec.frontier_passes += 1
         leader, leader_kind = _read_task_identity(proc, pid)
         if (leader_kind != "ok" or rec.identity is None
                 or leader.key != rec.identity.key):
@@ -2161,6 +2182,20 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
         compatible = (kind == "ok" and leader is not None and leader_kind == "ok"
                       and 0 < leader.threads <= bounds.max_threads
                       and leader.threads == len(tids) and pid in tids)
+        if refresh and previous_tids is None:
+            if not compatible or leader.zombie or leader.key != rec.identity.key:
+                _identity_gap(res, pid, "refresh_inconsistent")
+                return
+            if set(tids) == set(rec.frontier):
+                return
+            rec.frontier_complete = False
+            # Only previously bracketed nonleaders independently confirmed
+            # absent can retire. A lost group census never proves group exit.
+            for tid in rec.frontier.keys() - set(tids):
+                if _still_present(proc, pid, tid) is not False:
+                    _identity_gap(res, pid, f"refresh_missing:{tid}")
+                    continue
+                accounting.exit(res, rec.frontier.pop(tid), pid, absent=True)
         for tid in tids:
             if expired():
                 _identity_gap(res, pid, TRUNCATED)
@@ -2195,13 +2230,18 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 _identity_gap(res, pid, f"returned_after_exit:{tid}")
                 compatible = False
             observed = before
+            if refresh and before.zombie:
+                _identity_gap(res, pid, f"refresh_zombie:{tid}")
             # Repeated Z authorizes omission of THIS task's dead references.
             # No namespace, cwd/root/exe, maps or fd read is issued for it.
-            if not before.zombie and prior is None:
+            if not before.zombie and (prior is None or refresh):
                 view = f"{pid}/task/{tid}"
                 mnt = proc.readlink(pid, f"task/{tid}/ns/mnt")
                 usr = proc.readlink(pid, f"task/{tid}/ns/user")
                 same_ns = self_mnt is not None and mnt.kind == OK and mnt.value == self_mnt
+                prior_view = rec.views.get(tid)
+                if refresh and not same_ns:
+                    _identity_gap(res, pid, f"refresh_namespace:{tid}")
                 if mnt.kind != OK or usr.kind != OK:
                     ns_kind = mnt.kind if mnt.kind != OK else usr.kind
                     if _still_present(proc, pid, tid) is False:
@@ -2231,6 +2271,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                     _unverified(res, pid, tid)
                 post_view = _thread_view(proc, pid, tid)
                 if (post_view is None or mnt.kind != OK or usr.kind != OK
+                        or (refresh and prior is not None and post_view != prior_view)
                         or post_view != rec.views.get(tid)):
                     _identity_gap(res, pid, f"view_changed:{tid}")
                 else:
@@ -2273,6 +2314,8 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             if after_leader.threads > bounds.max_threads:
                 _identity_gap(res, pid, TRUNCATED)
             compatible = False
+        if refresh and not compatible:
+            _identity_gap(res, pid, "refresh_inconsistent")
         if (compatible and previous_tids == tids
                 and set(rec.frontier) == set(tids)):
             rec.frontier_complete = True
