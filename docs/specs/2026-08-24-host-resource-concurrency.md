@@ -1,9 +1,9 @@
 # Host-Resource Concurrency: Capability-Based Session Supervisor
 
-> **Issue #1307 contained-thread ordering correction (PR-B).** After the existing
-> ownership/integrity/prepare/cancel-register/ownership gates, thread invocations
-> on a real backend acquire provider capacity, spacing and `before_fifo()` checks
-> before final thread-move validation/commitment and spawn. An attempt-scoped
+> **Contained launch ordering (#1307 threads, THR-433 tasks).** After the existing
+> ownership/integrity/prepare/cancel-register/ownership gates, tasks and threads
+> on a real backend acquire provider capacity and honor spacing before final
+> validation, commitment and spawn. Threads also run `before_fifo()`. An attempt-scoped
 > throttle binding lets the executor communicate without repeating those gates
 > after spawn. Capacity spans backend cleanup and releases on abandon, veto,
 > failure and success, before supervisor-owned 429 sleep/re-admission. A terminal

@@ -1424,12 +1424,13 @@ daemon-crash cleanup remain outside that guarantee. Linux retains kernel
 provenance; Linux fixture results establish neither genuine macOS behavior nor
 historical process ownership. No permission, sandbox or credential rule changes.
 
-Built-in executors converge on `executors._run_command`, which runs every launch under the **per-provider throttle** (`runtime/orchestrator/throttle.py`, issue #85): a `threading.BoundedSemaphore` ceiling per provider string, an inter-launch spacing gate, and slot-releasing 429 backoff. Each executor passes its own `provider` string (the profile name — `"claude"`, `"codex"`, `"opencode"`, `"pi"`, or a custom profile name) and an optional `on_throttle_event` audit callback. The throttle never touches the permission surface — it is purely a launch-timing wrapper. See [runtime-and-configuration.md → Executor Throttle](./runtime-and-configuration.md#executor-throttle) and `docs/adr/0001-per-provider-executor-throttle.md`.
+Built-in executors use `executors._run_command` to acquire or reuse the **per-provider throttle** (`runtime/orchestrator/throttle.py`, issue #85). It provides a `threading.BoundedSemaphore` ceiling per provider string, an inter-launch spacing gate, and slot-releasing 429 backoff. Each executor passes its own `provider` string (the profile name — `"claude"`, `"codex"`, `"opencode"`, `"pi"`, or a custom profile name) and an optional `on_throttle_event` audit callback. The throttle never touches the permission surface — it is purely a launch-timing wrapper. See [runtime-and-configuration.md → Executor Throttle](./runtime-and-configuration.md#executor-throttle) and `docs/adr/0001-per-provider-executor-throttle.md`.
 
-For contained thread invocations, the supervisor's per-attempt prelaunch wrapper
-runs the throttle before final thread-move validation/commitment and spawn. The
-common builtin body and independent custom-adapter body reuse the already-held
-provider slot; neither repeats slot/spacing waits or `before_fifo()` after spawn.
+For contained tasks and threads, the supervisor's per-attempt prelaunch wrapper
+runs the throttle before final validation, commitment and spawn. The built-in
+and custom-adapter executors reuse that slot without waiting again before stdin.
+Task admission uses the built-in executor's canonical key or the custom adapter's
+supplied profile name. Thread `before_fifo()` checks also precede spawn.
 All abandon/veto/exception paths release it, as does completed containment cleanup,
 before supervisor-owned 429 backoff. Passthrough and direct self-launch keep the
 existing executor-owned throttle; other contained producers keep their wiring.

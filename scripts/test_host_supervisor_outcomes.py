@@ -9,7 +9,9 @@ import sys
 import threading
 import time
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -195,6 +197,90 @@ def test_supervisor_outcome_start_and_release_preserved(db, monkeypatch, kind, c
         'cancel_after': ['prepare', 'launch', 'finish', 'publish', 'guardian_close'],
     }[case])
     assert rows(db) == []
+
+
+@pytest.mark.parametrize('provider', ['claude', 'Claude'])
+def test_contained_task_admits_provider_before_each_spawn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str,
+) -> None:
+    from contextlib import closing
+
+    from runtime.infrastructure.workflow_schema import initialize_fresh_org_database
+    from runtime.models import TaskRecord
+    from runtime.orchestrator import executors
+    from runtime.orchestrator._paths import OrgPaths
+    from runtime.orchestrator.orchestrator import Orchestrator
+    from runtime.orchestrator.throttle import ProviderThrottle
+    from runtime.platform.session_backend import CapabilityReport, PendingHandle, Receipt, RunningHandle
+
+    events = []
+    # Seed the previous launch at the same instant. Two slots let an erroneous
+    # nested admission surface as a second wait instead of hanging the test.
+    throttle = ProviderThrottle(ceiling_default=2, spacing_seconds=1.5, backoff_seconds=(5,),
+                                monotonic=lambda: 0.0, sleep=events.append)
+    throttle.run('claude', lambda: None)
+    slot = throttle._semaphore_for('claude')
+    acquire = slot.acquire
+
+    def observe_acquire(*args: Any, **kwargs: Any) -> bool:
+        acquired = acquire(*args, **kwargs)
+        if acquired:
+            events.append('slot')
+        return acquired
+
+    monkeypatch.setattr(slot, 'acquire', observe_acquire)
+    monkeypatch.setattr('runtime.orchestrator.throttle.get_throttle', lambda: throttle)
+    monkeypatch.setattr('runtime.infrastructure.org_access_fence.original_org_fence', lambda _: None)
+    monkeypatch.setattr('runtime.daemon.sessions.OrgFenceGuardian',
+                        lambda _: SimpleNamespace(close_confirmed=lambda: None))
+    monkeypatch.setattr(executors, '_resolve_binary', lambda _: 'synthetic')
+    monkeypatch.setattr(executors, '_callee_env', lambda **kw: {})
+    monkeypatch.setattr(executors, '_session_preamble', lambda *a, **kw: '')
+
+    class Process:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+            self.returncode = 1 if pid == 101 else 0
+
+        def communicate(self, *, input: str, timeout: float) -> tuple[str, str]:
+            events.append(('stdin', self.pid, input))
+            return ('', '429 rate limit') if self.returncode else ('{}', '')
+
+    class Backend(PassthroughBackend):
+        pids = iter((101, 102))
+
+        def probe(self) -> CapabilityReport:
+            return replace(super().probe(), backend='synthetic')
+
+        def launch(self, pending: PendingHandle, spec: LaunchSpec) -> RunningHandle:
+            events.append('launch')
+            process = Process(next(self.pids))
+            return replace(super().launch(pending, spec), root_pid=process.pid, process=process)
+
+        def finish(self, *args: Any, **kwargs: Any) -> Receipt:
+            events.append('finish')
+            return super().finish(*args, **kwargs)
+
+    with closing(initialize_fresh_org_database(tmp_path / 'happyranch.db', expected_org_slug='synthetic')) as db:
+        db.insert_task(TaskRecord(id='TASK-001', assigned_agent='worker', brief='Synthetic task'))
+        launcher = object.__new__(Orchestrator)
+        launcher._db, launcher._slug, launcher._sessions = db, 'synthetic', None
+        launcher._host_supervisor = build_default_host_supervisor(
+            backend=Backend(), max_retry_attempts=1, backoff_seconds=(0,))
+        result = launcher._run_agent_launch_contained(
+            task_id='TASK-001', agent_name='worker', workspace=tmp_path / 'worker', provider=provider,
+            model_name=None, reasoning_effort=None,
+            executor=executors.ClaudeExecutor('synthetic', 'default', SimpleNamespace(), OrgPaths(tmp_path),
+                                              profile_name=provider),
+            session_id='sess-synthetic', full_prompt='synthetic prompt', timeout_seconds=5,
+            on_started=lambda pid: events.append(('started', pid)), on_throttle_event=None,
+            pre_launch_integrity_validator=lambda: None, recovery_launch_validator=lambda: None)
+
+    assert result.success, result.error
+    assert events == [
+        'slot', 1.5, 'launch', ('started', 101), ('stdin', 101, 'synthetic prompt'), 'finish',
+        'slot', 1.5, 'launch', ('started', 102), ('stdin', 102, 'synthetic prompt'), 'finish',
+    ]
 
 
 @pytest.mark.parametrize('executor_kind', ['generic', 'custom'])

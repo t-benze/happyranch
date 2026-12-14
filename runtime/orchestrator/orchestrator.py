@@ -1487,7 +1487,7 @@ class Orchestrator:
             self._observe_memory_collection("launched", invocation=launch_observation)
 
         # Layer-1 throttle audit surfacing (issue #85): the per-provider throttle
-        # in executors._run_command calls this on a slot wait or a 429 backoff.
+        # calls this on a slot wait or a throttle-owned 429 backoff.
         # Additive action+payload via the existing insert_audit_log — no new
         # columns, no row-shape change. Scoped to the task_id + agent in hand.
         def _on_throttle_event(action: str, payload: dict) -> None:
@@ -1737,6 +1737,7 @@ class Orchestrator:
             AdmissionRequest,
             CancellationToken,
             LaunchResult,
+            SessionOutcome,
         )
         from runtime.platform.session_backend import RunningHandle
         from runtime.orchestrator.task_pause import current_invocation
@@ -1926,6 +1927,15 @@ class Orchestrator:
                 payload=result,
             )
 
+        def _prelaunch_wrapper(launch: Callable[[], SessionOutcome]) -> SessionOutcome:
+            from runtime.orchestrator.throttle import get_throttle
+
+            # Match the key used by executor.run so it never waits again
+            # between spawn and stdin. Custom adapters use the supplied name.
+            profile = get_registry().get_profile(provider)
+            key = profile.name if profile is not None and profile.kind == "builtin" else provider
+            return get_throttle().run_contained(key, launch, on_throttle_event)
+
         host_request = AdmissionRequest(
             org=self._slug,
             invocation_kind="task",
@@ -1948,6 +1958,9 @@ class Orchestrator:
             host_request,
             launch_spec=launch_spec,
             launch_body=_launch_body,
+            prelaunch_wrapper=(
+                _prelaunch_wrapper if self._host_supervisor.probe().backend != "passthrough" else None
+            ),
             pre_launch_validator=_pre_launch_validator,
             # Only the bounded completion-recovery checker is repeated after
             # prepare. Ordinary task integrity validation keeps its existing

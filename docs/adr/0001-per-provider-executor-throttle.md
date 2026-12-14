@@ -22,8 +22,8 @@ are per-account-per-provider, so bursts walked straight into 429s — the
 TASK-110/136/151/163/194 retry storms were all transient 429 session-limit
 failures.
 
-Both surfaces converge on a single synchronous chokepoint reached on a real OS
-thread in both cases:
+Originally both surfaces converged on a single synchronous call on an OS
+thread.
 
 - **Task path:** queue worker thread → `Orchestrator._run_agent` →
   `executor.run()` → **`executors._run_command`**.
@@ -33,22 +33,30 @@ thread in both cases:
 
 ## Decision
 
-Introduce a **process-wide, per-provider throttle** (`runtime/orchestrator/throttle.py`,
-class `ProviderThrottle`) and insert it at the single chokepoint
-`executors._run_command`. Keyed by provider string (`claude | codex | opencode |
+Use a **process-wide, per-provider throttle** (`runtime/orchestrator/throttle.py`,
+class `ProviderThrottle`). Keyed by provider string (`claude | codex | opencode |
 pi | ...`), it holds three gates:
 
 1. **Ceiling** — a lazily-created `threading.BoundedSemaphore(ceiling)`. A
    `threading.BoundedSemaphore` is the one primitive that gates both the task
    path and the thread path with no async/sync impedance, because both land on
-   OS threads at `_run_command`.
+   OS threads.
 2. **Spacing** — a per-provider `Lock` + last-launch monotonic stamp; sleeps the
    residual minimum inter-launch interval before stamping the new launch.
 3. **Reactive 429 retry** — a backoff schedule. On a detected rate limit the
    launch **releases its slot**, sleeps `backoff[attempt]`, re-acquires, and
    retries.
 
-Launch flow inside `_run_command`:
+For contained tasks (THR-433) and threads (#1307), the supervisor calls the
+producer's `prelaunch_wrapper` after preparation and cancel registration.
+`run_contained` acquires the slot and applies spacing before final commitment
+and spawn. Otherwise a burst can leave Claude waiting for stdin past its
+three-second limit. The executor reuses that admission through communication,
+and the slot releases after cleanup. The supervisor alone tracks retries and
+re-admits each eligible 429 with a fresh handle. Passthrough still acquires
+inside the executor before self-launch, with supervisor-owned retries.
+
+For direct launches, `_run_command` still owns the full loop.
 
 ```
 acquire provider slot                       # ── per-provider CEILING (blocks if saturated)
