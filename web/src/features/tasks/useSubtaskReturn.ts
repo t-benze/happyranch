@@ -48,8 +48,8 @@ export function useSubtaskReturn(scope: string): {
   }, [key, saved]);
   useEffect(() => {
     if (!saved || !root || cancelled.current) return undefined;
-    // Restore once, when the list is ready: the opened link is rendered again and nothing above it is still
-    // loading (run list, run histories). There is no time cutoff; the wait ends when the user interacts with
+    // Restore once, when the list is ready: the opened link is rendered again and nothing in it is still
+    // loading (ordinary rows from recall, run list, run histories). There is no time cutoff; the wait ends when the user interacts with
     // the page or navigates away (unmount), so a late restore never moves content the user is already using.
     let done = false;
     const stop = (): void => {
@@ -62,7 +62,8 @@ export function useSubtaskReturn(scope: string): {
       if (cancelled.current) { stop(); return; }
       const list = root.querySelector('[data-subtasks]');
       const link = list ? [...list.querySelectorAll<HTMLAnchorElement>('a[href]')].find((a) => a.getAttribute('href') === saved.href) : undefined;
-      if (!list || !link || list.querySelector('[data-run-state="loading"], [data-subtasks-loading]')) return;
+      // `data-subtasks-loading` on the list itself marks rows that are still pending (recall, classification).
+      if (!list || !link || list.matches('[data-subtasks-loading]') || list.querySelector('[data-run-state="loading"], [data-subtasks-loading]')) return;
       stop();
       cancelled.current = true; // restored: never restore again for this Back
       root.scrollTop = saved.top;

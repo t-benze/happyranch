@@ -1020,6 +1020,9 @@ export function TaskDetailPage(): JSX.Element {
   const runsState: RunsState = workflowData ? workflowQuery.refreshFailed ? sourceRuns.length ? 'stale' : 'fail' : 'ok'
     : runsFailed ? 'fail' : 'loading';
   const subtasksWithRuns = !(runsState === 'ok' && sourceRuns.length === 0);
+  // The ordinary rows come from recall (and the presentation that classifies them): while either is still
+  // pending the list is incomplete, so a Back restore waits for it to resolve or fail.
+  const subtaskRowsPending = (recall.data === undefined && !recall.isError) || (chainQuery.data === undefined && !chainQuery.isError);
   const recallNode = validRecall && isAuthorityV2Refusal
     ? {
         ...validRecall,
@@ -1270,7 +1273,7 @@ export function TaskDetailPage(): JSX.Element {
             {!validRecall && <RecallFallback recall={recall} loadingKey="tasks.detail.subtasks.loading" className="mt-6" />}
             {validRecall && !subtasksWithRuns && <ExecutionSubtasks recall={validRecall} />}
             {subtasksWithRuns && (
-              <div data-subtasks onClickCapture={subtaskReturn.onClickCapture}>
+              <div data-subtasks data-subtasks-loading={subtaskRowsPending ? '' : undefined} onClickCapture={subtaskReturn.onClickCapture}>
                 <TaskSubtasks
                   scope={subtaskScope}
                   base={`/orgs/${slug}`}

@@ -346,7 +346,9 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   });
   await steps('limit','F2: refused return shows the requested destination, not started, with no successor',async()=>{
     g.set('limit');const page=await open(`tasks/${g.source}`);
-    await waitTrue(page,contains(L('taskRuns.heldLimit')),'limit hold');
+    // Wait on the hold facts the row renders now (P1 cause + per-destination counter) and require them.
+    const limitHeld=`${has(group('RUN-42'),L('seqwf.v2.cause.revisionLimitExhausted'))} && ${has(group('RUN-42'),L('taskRuns.returnsUsed',{node:L('taskRuns.roleDeveloper'),used:2,limit:2}))}`;
+    check('limit hold rendered (cause and return counter)',await waitTrue(page,limitHeld,'limit hold'),true);
     const requested=L('taskRuns.returnRequested',{node:L('taskRuns.roleDeveloper')});
     check('sixth visit shows requested destination',await evaluate(page,`(r=>r.length===6 && ${has('r[5]',requested)})(${rows('RUN-42')})`),true);
     check('per-destination counter and cancel-only copy',await evaluate(page,`${has(group('RUN-42'),L('taskRuns.returnsUsed',{node:L('taskRuns.roleDeveloper'),used:2,limit:2}))} && !${has(group('RUN-42'),L('taskRuns.recovery'))}`),true);
@@ -379,7 +381,7 @@ async function runV4FixCases(h,{f:g,selected,actualLocale,width,open,shot,contai
   });
   await steps('no-recovery','F6: hold guidance is cancel-only when no recovery allowance remains',async()=>{
     g.set('no-recovery');const page=await open(`tasks/${g.source}`);
-    await waitTrue(page,contains(L('taskRuns.heldTimeout',{node:L('taskRuns.roleQA')})),'timeout hold');
+    check('timeout hold rendered (P1 cause)',await waitTrue(page,has(group('RUN-42'),L('seqwf.v2.cause.taskTimedOutWithoutResult')),'timeout hold'),true);
     check('no retry/rebrief/reassign promise',await evaluate(page,`!${has(group('RUN-42'),L('taskRuns.recovery'))} && ${has(group('RUN-42'),L('taskRuns.recoveryExhausted',{agent:'\u0000'}).split('\u0000')[0])}`),true);
     await evaluate(page,`${group('RUN-42')}.scrollIntoView({block:'start'})`);await shot(page,'v4-no-recovery');await closePage(page);
     g.set('held');const ok=await open(`tasks/${g.source}`);

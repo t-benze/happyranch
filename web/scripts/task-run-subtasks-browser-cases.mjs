@@ -12,7 +12,7 @@ export function createSubtasksFixture(seed, org) {
   const roles = ['developer', 'reviewer', 'qa', 'final_manager'];
   const agents = ['frontend_engineer', 'code_reviewer', 'qa_engineer', 'engineering_manager'];
   const declared = { ...definition, nodes: nodes.map((id, i) => ({ ...definition.nodes[0], id, role: roles[i] })) };
-  let tasks = new Map(), details = [], mode = 'ok', variant = {}, heldReplies = [], detailMode = 'ok', parentDelay = 0;
+  let tasks = new Map(), details = [], mode = 'ok', variant = {}, heldReplies = [], detailMode = 'ok', parentDelay = 0, recallDelay = 0;
   const task = (id, parent, agent, status, brief, extra = {}) => ({ task_id: id, parent_task_id: parent, assigned_agent: agent, status, brief, team: 'engineering',
     block_kind: null, created_at: '2026-12-13T02:00:00+00:00', updated_at: '2026-12-14T01:20:00+00:00', closed_at: null, cancelled_at: null,
     revisit_of_task_id: null, session_timeout_seconds: null, ...extra });
@@ -75,6 +75,8 @@ export function createSubtasksFixture(seed, org) {
       const source = 'TASK-21679';
       tasks.set(source, task(source, null, 'engineering_manager', 'in_progress', 'Workflows v4 · desktop design'));
       tasks.set('TASK-9000', task('TASK-9000', source, 'technical_writer', 'completed', 'Check editor copy'));
+      // Extra ordinary subtasks recorded before the Track and the runs (a long list above the run rows).
+      for (let i = 0; i < (v.siblings ?? 0); i++) tasks.set(`TASK-${9010 + i}`, task(`TASK-${9010 + i}`, source, 'technical_writer', 'completed', `Copy check ${i + 1}`));
       // Historical Track (THR-358 fan-out carrier) as recorded: Step 2 REQUEST_CHANGES failed the carrier; QA never created.
       tasks.set('TASK-21745', task('TASK-21745', source, 'frontend_engineer', 'failed', 'P5 ROUND 2 CONTINUATION (THR-424 v4 Workflow UX, root TASK-21679)',
         { track: { planned_agents: ['frontend_engineer', 'code_reviewer', 'qa_engineer'], step_index: 1, plan_source: 'active_chain' } }));
@@ -136,6 +138,8 @@ export function createSubtasksFixture(seed, org) {
     setRead(value) { mode = value; },
     /** Delays the initiating task's own GET (classification) by `ms`, e.g. for a cold Back. */
     setParentDelay(ms) { parentDelay = ms; },
+    /** Delays only the initiating task's /recall read (its ordinary rows and Tracks) by `ms`. */
+    setRecallDelay(ms) { recallDelay = ms; },
     /** Drives only RUN-88's own history read ('ok' | 'network'); the run list stays readable. */
     setDetailRead(value) { detailMode = value; },
     release() { mode = 'ok'; heldReplies.splice(0).forEach(f => f()); },
@@ -143,6 +147,11 @@ export function createSubtasksFixture(seed, org) {
       if (parentDelay && leaf === 'tasks/TASK-21679') {
         const ms = parentDelay;
         setTimeout(() => { const keep = parentDelay; parentDelay = 0; try { fixture.handle(req, res, leaf); } finally { parentDelay = keep; } }, ms);
+        return true;
+      }
+      if (recallDelay && leaf === 'tasks/TASK-21679/recall') {
+        const ms = recallDelay;
+        setTimeout(() => { const keep = recallDelay; recallDelay = 0; try { fixture.handle(req, res, leaf); } finally { recallDelay = keep; } }, ms);
         return true;
       }
       const json = (status, body) => { res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
@@ -525,6 +534,68 @@ export async function runSubtasksCases(h, { org, fixture: f, selected }) {
     check('cold Back: link where it was (±40px)', Math.abs(await evaluate(page, `${visitLink}.getBoundingClientRect().top`) - linkY) <= 40, true);
     await shot(page, 'cold-back');
     await closePage(page);
+  });
+
+  await step('hit-areas', 'Expand all runs, each run disclosure and run ID link have 44px-tall hit areas (web/ARCHITECTURE.md 44px controls)', async () => {
+    f.set(); const page = await open('tasks/TASK-21679');
+    await waitTrue(page, `Boolean(${toggle('RUN-88')}) && Boolean(${toggle('RUN-89')})`, 'run rows');
+    const expandAll = `[...${list}.querySelectorAll('button')].find(b=>b.textContent.trim()===${quote(L('taskRuns.expandAllRuns'))})`;
+    const ready = await waitTrue(page, `Boolean(${expandAll})`, 'Expand all runs');
+    check('Expand all runs present', ready, true);
+    const targets = [['Expand all runs', expandAll]];
+    for (const run of ['RUN-88', 'RUN-89']) targets.push([`${run} disclosure`, toggle(run)], [`${run} ID link`, `${runBox(run)}.querySelector(${quote(`a[aria-label="${L('taskRuns.view')} ${run}"]`)})`]);
+    for (const [name, el] of targets) {
+      await evaluate(page, `${el}.scrollIntoView({block:'center'}); true`); await pause(100);
+      // Box height plus real hit-testing 2px inside its top and bottom edges (the box is not covered by a neighbour).
+      const m = await evaluate(page, `(()=>{const e=${el};if(!e)return null;const r=e.getBoundingClientRect(),x=r.left+r.width/2,hit=y=>{const t=document.elementFromPoint(x,y);return !!t&&(t===e||e.contains(t));};return {h:Math.round(r.height*10)/10,top:hit(r.top+2),bottom:hit(r.bottom-2)};})()`);
+      check(`${name}: present and 44px tall (height ${m?.h})`, !!m && m.h >= 43.5, true);
+      check(`${name}: whole box hit-testable`, !!m && m.top && m.bottom, true);
+    }
+    await evaluate(page, scrollTop); await pause(150); await shot(page, 'hit-areas');
+    await closePage(page);
+  });
+
+  await step('cold-back-recall', 'Cold Back with 14 extra subtasks above the runs and only the parent /recall delayed 950 ms: the restore waits for the ordinary rows; the focused link stays where it was', async () => {
+    for (const [run, visit] of [['RUN-88', 'TASK-8801'], ['RUN-89', 'TASK-8904']]) {
+      f.set({ siblings: 14 });
+      const page = await openPage(`${base}/orgs/${org}/tasks/TASK-21679?run=${run}`, { width, height: 900, init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme','light');` });
+      const visitLink = `[...(${runBox(run)}?.querySelectorAll('a') ?? [])].find(a=>a.textContent.includes(${quote(visit)}))`;
+      const track = `document.querySelector('[aria-controls="track-steps-TASK-21745"]')`;
+      const scroller = `document.querySelector('main .overflow-y-auto')`;
+      await waitTrue(page, `${expanded(run)}==='true' && Boolean(${track})`, `${run} open`);
+      check(`${run}: 14 extra subtasks listed above the runs`, await evaluate(page, `new Set([...${list}.querySelectorAll('a[href]')].map(a=>a.getAttribute('href')).filter(h=>/\\/tasks\\/TASK-90[12]\\d$/.test(h))).size`), 14);
+      await pause(300);
+      // Scroll only the page's own scroll surface, as a user does (scrollIntoView would also scroll its ancestors).
+      await evaluate(page, `(()=>{const sc=${scroller},r=${visitLink}.getBoundingClientRect(),s=sc.getBoundingClientRect();sc.scrollTop+=r.top-s.top-sc.clientHeight/2;return true;})()`);
+      await pause(150);
+      const scrolled = await evaluate(page, `${scroller}.scrollTop`);
+      const linkY = await evaluate(page, `${visitLink}.getBoundingClientRect().top`);
+      check(`${run}: scrolled away from the top before opening`, scrolled > 300, true);
+      await clickSrc(page, visitLink);
+      await waitTrue(page, `location.pathname.endsWith('/tasks/${visit}')`, 'visit task opened');
+      await pause(300);
+      await evaluate(page, `location.reload(); true`);
+      await pause(1000);
+      await waitTrue(page, `location.pathname.endsWith('/tasks/${visit}') && document.readyState==='complete'`, 'child reloaded');
+      f.setRecallDelay(950);
+      await evaluate(page, `history.back(); true`);
+      await waitTrue(page, `location.pathname.endsWith('/tasks/TASK-21679')`, 'back');
+      await waitTrue(page, `Boolean(${visitLink})`, 'run link mounted');
+      // Stimulus presence: the run link is back while recall (ordinary rows, Track) is still pending.
+      check(`${run}: recall still pending when the run link mounted`, await evaluate(page, `!${track} && document.activeElement!==${visitLink}`), true);
+      const ready = await waitTrue(page, `Boolean(${track}) && document.activeElement===${visitLink}`, 'Track rows and restored focus');
+      f.setRecallDelay(0);
+      check(`${run}: restored after the Track rows appeared`, ready, true);
+      await pause(750);
+      check(`${run}: focus on the opened link`, await evaluate(page, `document.activeElement===${visitLink}`), true);
+      const finalTop = await evaluate(page, `${scroller}.scrollTop`);
+      const finalY = await evaluate(page, `${visitLink}.getBoundingClientRect().top`);
+      check(`${run}: final scrollTop restored (±40px; saved ${scrolled}, final ${finalTop})`, Math.abs(finalTop - scrolled) <= 40, true);
+      check(`${run}: focused link at its saved position (±40px; saved ${Math.round(linkY)}, final ${Math.round(finalY)})`, Math.abs(finalY - linkY) <= 40, true);
+      check(`${run}: focused link inside the viewport`, await evaluate(page, `(()=>{const r=${visitLink}.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight;})()`), true);
+      await shot(page, `cold-back-recall-${run.toLowerCase()}`);
+      await closePage(page);
+    }
   });
 
   await step('single-run', 'Single run, no other children: Subtasks stays and the run opens by default', async () => {

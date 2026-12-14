@@ -37,10 +37,13 @@ row state is kept per initiating task in session storage: one run opens by defau
 start collapsed unless a deep link (`/tasks/<id>?run=RUN-N`, display ID or run ID)
 names one, which opens it, scrolls it into view and focuses its toggle. Expand all
 runs / Collapse all runs acts only on run rows whose history loaded and never on
-Tracks. Opening a task link changes no toggle; Back restores the open run rows and
+Tracks. Expand all runs, each run's disclosure and its run ID link have 44px-tall hit
+areas (negative margins keep the row layout compact). Opening a task link changes no toggle; Back restores the open run rows and
 the Track disclosures (both kept per task in session storage), then the scroll
 position and focus on the opened link. That restore waits until the list is ready
-(the link is rendered and nothing above it is loading), with no time cutoff; user
+(the link is rendered and nothing in the list is still loading: the run list, run
+histories, and the ordinary rows from recall and their classification until those
+reads resolve or fail), with no time cutoff; user
 interaction (pointer, key, wheel, touch) or navigating away cancels a pending restore,
 from the Back onward. On a cold Back (for example after reloading the child) the page
 first shows a classification skeleton; the restore binds to the real scroll surface
