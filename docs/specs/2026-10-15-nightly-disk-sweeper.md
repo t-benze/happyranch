@@ -439,16 +439,19 @@ Every admission, including permission repair and the one Git retry, requires:
 
 * Existing authoritative task record assigned to the actual workspace owner;
   a complete acyclic `parent_task_id` walk to a real NULL-parent structural root;
-  both owner and root exactly completed/failed/cancelled/superseded. Missing,
-  conflicting, escalated, active or unknown facts retain. Revisit names are not
+  the owner and normally the root exactly completed/failed/cancelled/superseded.
+  Only [Phase1 task directories](#phase1-task-temporary-roots) may have a known
+  open root under Founder THR-407 seq68 item 2. Missing, conflicting or unknown
+  ownership still retains. An active or escalated owner always retains. Revisit names are not
   parentage. Recorded `session_start.workspace` must consistently match the
   literal workspace. A task-like directory name alone proves no ownership.
-* Complete native jobs-table inspection, no pending/queued/running job anywhere
-  in that structural root's task scope. Recognized finished jobs exactly
+* Complete native jobs-table inspection. Except for the open-root rule below,
+  no pending/queued/running job may belong to the structural root's task scope.
+  Recognized finished jobs exactly
   completed/failed/rejected are skipped BEFORE owner-lineage lookup, including
   orphaned historical owners. Unknown status retains; every active job must have
-  complete structural lineage. An active job in the candidate's structural root
-  retains; known unrelated active roots do not block. Missing evidence is not an
+  complete structural lineage. For an open root, check owner jobs and path
+  references across the org instead of vetoing every same-root job. Missing evidence is not an
   empty job set. Applies to both phases and refreshed Git repair/retry gates;
   stored rows are never repaired or archived.
 * General OS-process usage is **not checked** under Founder seq117. Seq445 adds
@@ -774,6 +777,33 @@ in force.
 
 ## Phase1: task temporary roots
 
+**Founder THR-407 seq68 item 2.** At inventory and every fresh admission,
+including the final check before removal, only a directory at
+`<workspace>/.happyranch/task-tmp/TASK-<digits>` with a terminal owner may
+qualify while its structural root is pending, in progress or escalated.
+
+* The owner's timezone-aware `completed_at` must be at least six hours old.
+  A missing, invalid or naive timestamp retains with `unknown_task_end_time`.
+  A younger task retains with `task_ended_under_6_hours`.
+* An unfinished owner job retains with `active_job:<status>`. Any unfinished
+  job in the org retains with `job_names_scratch:<job>` if `script_text`,
+  `cwd_hint` or `cwd_resolved` contains the literal candidate ID, ignoring
+  ASCII case. No left delimiter is required. Only a following ASCII digit
+  extends the ID. For example, `-CTASK-2`, `-C TASK-2` and `../task-2/payload`
+  match `TASK-2`, while `TASK-20` and `TASK-21` do not. This covers pending
+  hints before resolution, absolute paths and paths relative to any job
+  working directory. The check can retain unrelated text matches. It never
+  executes scripts or expands shell expressions.
+  An unrelated job under the same root does not block removal.
+* Any nonterminal task in the org whose brief contains the literal absolute
+  path or `task-tmp/<TASK-ID>` retains with `named_by_live_task:<task>`.
+  The `task-tmp/<TASK-ID>` substring check ignores ASCII case.
+
+Terminal roots keep the existing lineage-wide job veto without the six-hour
+floor or new reference checks. Direct socket leaves, worktrees and output
+keep their own rules. Workspace evidence, manifests, registered-worktree
+protection, recursive one-hour age, containment and deadlines still apply.
+
 Founder THR307 seq388/389 adds producer-side compensation before session start.
 An ordinary native task attempt tracks its exclusive scratch-root mkdir and pins
 that directory's identity. If preparation or launch exits before the existing
@@ -793,8 +823,8 @@ artifacts**. The existing strict bounded manifest validator supplies additional
 classification/root evidence; it is never sole deletion authority. Missing or
 invalid manifest retains. Sibling manifests/locks are not candidates or repaired.
 Under Founder THR307 seq194 item2 approving seq193, nested Git repositories
-and `.git` files/directories are disposable scratch content after BOTH task and
-structural root have ended and all other gates pass. Unix sockets and FIFOs
+and `.git` files/directories are disposable scratch content once the applicable
+Phase1 ownership and all other gates pass. Unix sockets and FIFOs
 retain their disposable behavior. Founder THR307 seq405 adds one exception:
 on both recursive admission snapshots, including the repeated pre-mutation
 admission, a non-root regular file literally named `.git` is read no-follow,
@@ -1265,6 +1295,12 @@ Seven actual on-night records of attributable results, retained/unknown/eligible
 
 ## Finite disposable verification
 
+For THR-407, run `PYTHONDONTWRITEBYTECODE=1 .venv/bin/python scripts/verify_disk_sweeper.py --cases 85`
+under the actual task TMPDIR. This exercises the six-hour cutoff, cwd-relative
+scripts, attached and spaced options, unresolved hints, mixed-case job and
+brief references, distinct task IDs, a late brief before removal and
+terminal-root controls.
+
 ROOT13983's registration-isolation correction extends the existing real-Git driver
 with C19-R/L/E/U/P, C20-U and C21-N/T/P. R runs first within c19: the actual census
 observes Git's pending index.lock, the original reader reaches that exact inode,
@@ -1594,9 +1630,9 @@ schema digest remain; this cleanup grants no live operation or residue repair.
 
 ## Agent lifecycle awareness under seq117
 
-Both bundled start-task and workspace-cleanup guidance warn that nightly runtime
-sweeping may remove task scratch and eligible worktrees after the owner task and
-structural root end. Agents stop and reap task-owned processes before successful
+Nightly sweeping may remove eligible task scratch six hours after the owner
+ends even while the structural root is open (THR-407). Once both end, ordinary
+scratch and worktree rules apply. Agents stop and reap task-owned processes before successful
 completion, settle owned jobs and do not depend on those folders afterward. A
 genuine authorized native job wait uses existing blocked/wait callbacks, never
 fake completion. Durable output stays protected; only the reserved late-phase

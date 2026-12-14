@@ -2617,13 +2617,21 @@ batch budget. No cursor/rotation or candidate count cap. Unknown eligibility and
 unreached scope retain; the owned worker process group is stopped on deadline or
 shutdown. `output/` and durable scratch manifest/lock siblings stay excluded.
 
-Actual task AND structural root must each be completed/failed/cancelled/superseded.
-Recognized finished jobs completed/failed/rejected are skipped before owner-lineage
-lookup; active jobs still require valid lineage and retain their structural root.
-Unknown job status/active lineage retains.
+The owner must be completed, failed, cancelled or superseded. Normally its
+structural root must also have ended and have no unfinished lineage job.
+Only [Phase1 task directories](../specs/2026-10-15-nightly-disk-sweeper.md#phase1-task-temporary-roots)
+may qualify under an open root (THR-407 seq68 item 2). The owner's recorded
+completion must be timezone-aware and at least six hours old. Unfinished
+owner jobs still veto removal. So does any unfinished job in the org whose
+script or working directory contains the literal task ID, ignoring ASCII case.
+No left delimiter is required and only a following ASCII digit extends the ID.
+Live briefs naming the scratch path also veto removal across the org, ignoring
+ASCII case in `task-tmp/<TASK-ID>`.
+Completed, failed and rejected jobs skip lineage lookup. Unknown job status
+or unresolved active lineage retains.
 Under Founder THR307 seq194 item2, nested Git repositories and `.git` files/
 directories, Unix sockets and FIFOs inside admitted task scratch are disposable
-after both task and structural root end, with the Founder THR307 seq405 exception:
+under either Phase1 ownership rule. Under Founder THR307 seq405,
 a registered linked-worktree checkout (or an unreadable, oversized or changed
 regular `.git` file) retains its scratch root with
 `registered_worktree_in_scratch:<absolute .git path>`, naming the exact gitfile
