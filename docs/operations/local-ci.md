@@ -391,7 +391,7 @@ The existing `--pr2-layout=plans` keeper also captures the actual bounded
 cancellation-headroom cursor and checks its `workflow_seq_headroom_runs` index.
 It measures identical query answers and VM/byte counts across 100, 1,000 and
 10,000 query-only finished rows. This is query evidence; the real-writer
-`--pr2-run=acceptance-notifications` case owns the 100,000 notification operations.
+`--pr2-run=acceptance-notifications` case covers up to 10,000 finished runs.
 
 `--pr2-layout=plans` also inspects SQLite's actual event INSERT program: the
 run-to-last-event and visit-to-predecessor-event foreign keys must use their
@@ -428,10 +428,20 @@ with zero org-H acquisitions; compatibility retains its H-growth oracle. `--pr2-
 tasks, results and audits independently at0/50/500 using the same six-operation
 flat-cost keeper.
 
-`--pr2-run=acceptance-notifications-smoke` uses real start/finish/delivery/receipt
-writers for100 notifications. `--pr2-run=acceptance-notifications` continues
-through100/1000/10000/100000 and must run as a durable job. It retains three old
-unconsumed notifications while consuming later ones, then measures actual
+Run `--pr2-run=acceptance-notifications` as a durable job and capture both
+output streams in full. It uses real writers at 100, 1,000 and 10,000 finished
+runs. The 100-run checkpoint replaces the separate smoke case. The founder
+approved the reduction in THR-427 msg11 because 100,000 real runs would take
+an estimated 11.5 hours against a two-hour cap.
+The option D follow-up for `--pr2-baseline=notifications` is handled separately.
+
+An unrelated completed task keeps generated task IDs five digits wide so their
+serialized length stays constant. For each operation, `consumed`, `traversed`
+and `accepted_rows` must match exactly across sizes. The range of `sql_steps`
+must be at most 10,000.
+
+The fixture retains three old unconsumed notifications while consuming later
+ones, then measures actual
 delivery, default mixed-run page consumption and done checks at every size,
 including the all-consumed state. No cloned history or query-only corpus enters
 these operations. The fixture's current-session observations stay synthetic;

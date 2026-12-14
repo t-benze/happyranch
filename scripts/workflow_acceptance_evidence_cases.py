@@ -106,13 +106,20 @@ def _ordinary(ns: dict[str, Any]) -> None:
         'unrelated_ordinary_audits': (0, 50, 500)})
 
 
-def _notifications(ns: dict[str, Any], *, smoke: bool) -> None:
+def _notifications(ns: dict[str, Any]) -> None:
+    from runtime.models import TaskRecord
     from scripts.workflow_run_baseline import _batch, _finish, _measure
     from runtime.workflows.sequential_initiator import observe_dependencies
-    sizes = (100,) if smoke else (100, 1000, 10000, 100000)
+    # THR-427 msg11: 100,000 real runs would take an estimated 11.5 hours
+    # against a two-hour cap. The first checkpoint covers the former smoke case.
+    sizes = (100, 1000, 10000)
     records, pending, count = [], set(), 0
     with ns['s5fixture'](admitted=False, recoveries=2) as f:
         _anchor(f)
+        # Two task IDs per run stay five digits wide through TASK-30000.
+        # Otherwise a wider ID adds a byte at every occurrence in the evidence.
+        f.db.insert_task(TaskRecord(id='TASK-10000', assigned_agent='s3_manager', team='engineering',
+            task_type='task', status='completed', brief='Notification task ID width anchor'))
         f.confidence_through = 0  # This seed appends AUTOINCREMENT results in order.
 
         def equal_pending() -> None:
@@ -215,5 +222,5 @@ def run_acceptance_cases(ns: dict[str, Any], selected: str) -> None:
     elif selected == 'acceptance-ordinary':
         _ordinary(ns)
     else:
-        assert selected in ('acceptance-notifications', 'acceptance-notifications-smoke')
-        _notifications(ns, smoke=selected.endswith('-smoke'))
+        assert selected == 'acceptance-notifications'
+        _notifications(ns)
