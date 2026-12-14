@@ -567,6 +567,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
         check('remount keeps the original', await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(command.operation_key)})`, 'remount'), true);
         await evaluate(page, 'location.reload()');
         check('reload keeps the original', await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(command.operation_key)})`, 'reload'), true);
+        await waitTrue(page, `Boolean(${section('current')})`, 'Coding current view');
         const codingBefore = await evaluate(page, `${section('current')}.textContent`);
         f.setLookup('ok');
         await clickSrc(page, `${originalPanel}.querySelector('button')`);
