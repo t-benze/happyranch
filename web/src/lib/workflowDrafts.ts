@@ -124,6 +124,8 @@ function validate(journal: Journal, org: string) {
 /** The draft revision (or its absence) and the create aliases a Delete confirmation of `identity` covers. */
 export interface RetireCoverage { discards: string | null; unsaved: boolean; aliases: string[] }
 function coverageOf(journal: Journal, identity: string): RetireCoverage {
+  check(journal.entries[identity]?.pending?.action !== 'setup', 'workflow_setup_pending');
+  available(journal, identity);
   const draft = journal.entries[identity]?.draft;
   return { discards: draft?.revision ?? null, unsaved: !!draft?.document,
     aliases: Object.keys(journal.aliases).filter(alias => journal.aliases[alias] === identity).sort() };
@@ -351,12 +353,12 @@ export class WorkflowDrafts {
     return this.resolve(target, claim, await lookup(claim.key));
   }
 
-  private release(key: string, claim: Claim) {
+  private release(key: string, claim: SaveClaim | SetupClaim | RetireClaim) {
     forget(claim); // a definite refusal: nothing of this claim was applied
     return this.access(true, j => {
       const entry = j.entries[key];
-      if (entry?.pending?.owner !== claim.owner || entry.pending.key !== claim.key
-        || entry.pending.digest !== claim.digest) return;
+      if (entry?.pending?.action !== claim.action || entry.pending.owner !== claim.owner
+        || entry.pending.key !== claim.key || entry.pending.digest !== claim.digest) return false;
       // Absence alone could mean storage loss. Publish positive evidence
       // atomically with the matching release, never on a late reply.
       if (entry.pending.action === 'setup') {
@@ -368,6 +370,7 @@ export class WorkflowDrafts {
       }
       delete entry.pending;
       if (!entry.draft) delete j.entries[key];
+      return true;
     });
   }
 
@@ -419,11 +422,11 @@ export class WorkflowDrafts {
   /**
    * What a Delete confirmation of `identity` covers, read before it is offered: the exact local
    * draft revision it would discard (null: none) and every create draft key aliased to it. Throws
-   * `workflow_draft_locked` (nothing may be offered) while anything for it, or an unresolved first
-   * save that might become it, is pending. The caller must hold the editor lock of every alias.
+   * `workflow_setup_pending` for Setup, or `workflow_draft_locked` while a save or unresolved first
+   * save that might become it is pending. The caller must hold the editor lock of every alias.
    */
   async retireCoverage(identity: string): Promise<RetireCoverage> {
-    return this.access(false, j => { available(j, identity); return coverageOf(j, identity); });
+    return this.access(false, j => coverageOf(j, identity));
   }
 
   /** Throws `workflow_retire_pending` while an unresolved Delete covers `key` (an identity or a create alias). */
@@ -437,12 +440,14 @@ export class WorkflowDrafts {
    * verified storage, or while anything for this workflow (or an unresolved first save) is
    * pending, nothing is sent. An unresolved Delete of it (`workflow_retire_pending`) or a recorded
    * verified retirement of `definition_id` (`workflow_retire_confirmed`) refuses before any key is
-   * minted, so one definition never gets a second retire operation key. A definite refusal releases the claim; any other failure keeps it,
+   * minted. A definite refusal releases the claim. Any other failure keeps it,
    * and only `recoverRetire` (the original operation) can settle it.
    */
   async retire(target: { identity: string; version: number; definition_digest: string; definition_id: string; name?: string },
     covered: RetireCoverage,
-    send: (body: AuthorRetire) => Promise<RetirementReceipt>): Promise<{ claim: RetireClaim; receipt?: RetirementReceipt; error?: unknown }> {
+    send: (body: AuthorRetire) => Promise<RetirementReceipt>,
+    classifyRefusal: (error: unknown) => string | undefined,
+  ): Promise<{ claim: RetireClaim; receipt?: RetirementReceipt; refusal?: string; error?: unknown }> {
     const claim = await this.access(true, async j => {
       const key = target.identity;
       check(custom(this.org, key) || key === CODING);
@@ -451,7 +456,6 @@ export class WorkflowDrafts {
       // this browser recorded, refuses before anything is sent and before a key exists.
       WorkflowDrafts.refuseRetirePending(j, key);
       check(!j.confirmedRetirements?.includes(target.definition_id), 'workflow_retire_confirmed');
-      available(j, key);
       // Revalidated in the same critical section that writes the claim: if the draft revision or the
       // aliases changed since the confirmation was offered (for example a first save in another tab
       // resolved into this workflow), nothing is sent and a fresh confirmation is required.
@@ -472,11 +476,12 @@ export class WorkflowDrafts {
     try {
       receipt = await send(claim.command);
     } catch (error) {
-      const { status, code } = (error ?? {}) as { status?: number; code?: string };
-      if ((status === 409 && ['base_version_stale', 'retired', 'preset_read_only'].includes(code ?? ''))
-        || (status === 404 && code === 'workflow_not_found') || (status === 422 && code === 'invalid_request')) {
-        // If the journal can't record the release, the claim stays and the outcome is reported as unverified.
-        try { await this.release(target.identity, claim); } catch (released) { return { claim, error: released }; }
+      // Only the PUT can prove a refusal. Publish it to the UI only after verified readback.
+      const refusal = classifyRefusal(error);
+      if (refusal) {
+        try {
+          if (await this.release(target.identity, claim)) return { claim, refusal };
+        } catch (storageError) { return { claim, error: storageError }; }
       }
       return { claim, error };
     }

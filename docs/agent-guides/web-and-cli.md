@@ -7427,9 +7427,26 @@ no API change.
   unresolved claim for that workflow, the list trash icon and the detail Delete
   button are check-only like the banner: they bind the displayed claim at click
   time, before any await, and open Check status for it.
-  A definite refusal (409 `base_version_stale`, `retired`, `preset_read_only`,
-  404 `workflow_not_found`, 422 `invalid_request`) releases the claim;
-  `base_version_stale` says the workflow changed and offers Back to Workflows.
+- The 32 recent retirement IDs are a redirect shortcut. Before offering a
+  new confirmation, while holding the editor locks and outside the journal
+  lock, the browser reads the active detail directly from the server. It
+  requires the same identity, definition ID, digest and version, with the
+  retire action still available. A failed read (including 404) or a mismatch
+  creates no key and sends no PUT. Closing the notice refreshes the view.
+  An unresolved Coding admission change blocks removal and points to Settings
+  → Organization → Workflow setup → Check original operation. An unresolved
+  save still points to Workflows.
+- Definite retire PUT refusals are 409 `base_version_stale`, `retired`,
+  `preset_read_only` or `org_secret_content_refused`, 404 `workflow_not_found`,
+  413 `request_too_large` and 422 `invalid_request`. Typed native pre-forward
+  refusals also qualify: 429 `too_many_requests`, 503 `busy`, `no_target`,
+  `target_starting`, `target_unreachable` or `incompatible`, a not-sent
+  target change or a typed remote read-only refusal. A stale target or
+  generic error alone proves nothing. Only a matching action, owner, key
+  and request digest allow release. After verified journal readback the
+  dialog shows the reason and keeps the draft. `base_version_stale` offers
+  Back to Workflows. `retired` says the workflow was already removed and
+  refreshes the view on close without claiming this request succeeded.
   Any other outcome is uncertain: the dialog offers only Check status, which
   GETs the ORIGINAL operation (the claim this dialog sent, or the journal's
   claim adopted after a reload) and settles only on a receipt verified against

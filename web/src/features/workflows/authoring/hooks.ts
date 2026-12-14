@@ -600,13 +600,24 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
         if (!(await h.add(alias))) { release(); if (live.current) setPhase({ kind: 'busy' }); return; }
       }
       if (!live.current) { h.end(); return; }
+      // A stale tab can outlive the journal's 32 recent redirects. Require a fresh active head
+      // under the editor lock, outside the journal lock. Never join a cached or in-flight read.
+      const current = await authorDetailQuery(slug, w.definition_id).queryFn({}).catch(() => null);
+      if (!live.current) { h.end(); return; }
+      if (!current || current.identity !== w.identity || current.definition_id !== w.definition_id
+        || current.version !== w.version || current.definition_digest !== w.definition_digest
+        || !Array.isArray(current.actions) || !current.actions.includes('retire')) {
+        release();
+        setPhase({ kind: 'notSent', code: 'workflow_retire_unavailable' });
+        return;
+      }
       coverage.current = covered;
       setPhase({ kind: 'confirm', unsaved: covered.unsaved });
     } catch (error) {
       release();
       if (live.current) setPhase({ kind: 'notSent', code: errorCode(error) });
     } finally { busy.current = false; }
-  }, [slug, w.identity, w.definition_id, bind, release, done]);
+  }, [slug, w.identity, w.definition_id, w.version, w.definition_digest, bind, release, done]);
 
   /**
    * Check status from an unconfirmed banner or recovery row: a check-only path, never the confirmation.
@@ -630,18 +641,13 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     setPhase({ kind: 'sending' });
     try {
       const result = await retireAuthorWorkflow(slug, { ...w, name }, covered);
-      bind(result.claim);
       if (result.receipt) { done(); return; }
-      if (!live.current) return;
-      const error = result.error;
-      const code = errorCode(error);
-      if (error instanceof ApiError && ((error.status === 409 && ['base_version_stale', 'retired', 'preset_read_only'].includes(code))
-        || (error.status === 404 && code === 'workflow_not_found') || (error.status === 422 && code === 'invalid_request'))) {
-        bind(null);
-        setPhase({ kind: 'refused', code });
+      if (result.refusal) {
+        if (live.current) setPhase({ kind: 'refused', code: result.refusal });
         return;
       }
-      setPhase({ kind: 'uncertain' });
+      bind(result.claim);
+      if (live.current) setPhase({ kind: 'uncertain' });
     } catch (error) {
       // Thrown only before the request could leave: the journal refused or couldn't store the claim.
       // Browser storage itself failed (quota, denied access): reported as unavailable storage.
@@ -678,7 +684,11 @@ export function useRetire(slug: string, w: RetireTarget, name: string, adopted?:
     if (busy.current) return;
     release();
     setPhase({ kind: 'closed' });
-  }, [release]);
+    if ((phase.kind === 'notSent' && phase.code === 'workflow_retire_unavailable')
+      || (phase.kind === 'refused' && phase.code === 'retired')) {
+      void qc.invalidateQueries({ queryKey: ['workflow-authoring', slug] });
+    }
+  }, [release, phase, qc, slug]);
 
   // An unresolved claim this flow sent or adopted: the page shows it after the dialog closes
   // (storage events only arrive from other tabs).

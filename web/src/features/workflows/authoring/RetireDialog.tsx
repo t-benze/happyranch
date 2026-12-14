@@ -49,7 +49,19 @@ export function PendingRetireBanner({ flow, claim }: { flow: RetireFlow; claim?:
 const NOT_SENT: Record<string, MessageKey> = {
   workflow_storage_unavailable: 'wfa.retire.storage', workflow_storage_unverified: 'wfa.retire.storage',
   workflow_local_changes_lost: 'wfa.storage.lost', workflow_draft_locked: 'wfa.retire.locked',
+  workflow_setup_pending: 'wfa.retire.setupPending', workflow_retire_unavailable: 'wfa.retire.unavailable',
   workflow_retire_changed: 'wfa.retire.changed', workflow_retire_pending: 'wfa.retire.alreadyPending',
+};
+
+const REFUSED: Record<string, MessageKey> = {
+  base_version_stale: 'wfa.retire.stale', retired: 'wfa.retire.retired',
+  preset_read_only: 'wfa.retire.readOnly', workflow_not_found: 'wfa.notFound',
+  invalid_request: 'wfa.retire.invalid', request_too_large: 'wfa.retire.large',
+  org_secret_content_refused: 'wfa.retire.secret', remote_read_only: 'wfa.retire.remote',
+  too_many_requests: 'nativeNotice.throttled.title', busy: 'nativeNotice.busy.title',
+  no_target: 'recovery.noTarget.title', target_starting: 'recovery.targetStarting.title',
+  target_unreachable: 'recovery.targetUnreachable.title', incompatible: 'recovery.incompatible.unknown.title',
+  target_changed: 'recovery.targetChanged.title',
 };
 
 export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; preset: boolean; name: string; slug: string }): JSX.Element {
@@ -81,7 +93,7 @@ export function RetireDialog({ flow, preset, name, slug }: { flow: RetireFlow; p
               {phase.lookup === 'absent' && <p role="status">{t('wfa.checkAbsent')}</p>}
               {phase.lookup === 'error' && <p role="alert">{t('wfa.retire.checkError')} <span className="font-mono text-xs">{phase.detail}</span></p>}
             </>}
-            {phase.kind === 'refused' && <p role="alert">{t(phase.code === 'base_version_stale' ? 'wfa.retire.stale' : 'wfa.retire.refused')} <span className="font-mono text-xs">{phase.code}</span></p>}
+            {phase.kind === 'refused' && <p role="alert">{t(REFUSED[phase.code] ?? 'wfa.retire.refused')} <span className="font-mono text-xs">{phase.code}</span></p>}
             {phase.kind === 'notSent' && <p role="alert">{t(NOT_SENT[phase.code] ?? 'wfa.retire.notSent')} <span className="font-mono text-xs">{phase.code}</span></p>}
           </div>
         </DialogDescription>

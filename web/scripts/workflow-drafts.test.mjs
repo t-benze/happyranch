@@ -135,3 +135,47 @@ test('Setup publishes only the matching settlement and a late original cannot re
   assert.deepEqual(journal.settledSetup, { owner, key, digest });
   await assert.rejects(observer.setup(setup, assert.fail), /locked/);
 });
+
+const retireTarget = { identity, version: 1, definition_digest: 'a'.repeat(64), definition_id: 'seq-definition-' + hash(['a'.repeat(64)]) };
+
+test('Delete distinguishes a pending Coding admission at opening and confirmation', async () => {
+  const journal = fixture(), coding = 'release/happyranch/coding';
+  const covered = await journal.retireCoverage(coding);
+  const command = { ...setup, format: 'workflow-sequential-admission@1', definition: { identity: coding }, admission: 'Disabled' };
+  await assert.rejects(journal.setup(command, async () => { throw new Error('lost'); }), /lost/);
+  await assert.rejects(journal.retireCoverage(coding), /workflow_setup_pending/);
+  await assert.rejects(journal.retire({ ...retireTarget, identity: coding }, covered, assert.fail, assert.fail), /workflow_setup_pending/);
+  assert.deepEqual((await journal.read()).entries[coding].pending.command, command);
+});
+
+for (const mode of ['released', 'quota', 'replacement']) {
+  test('Delete refusal preserves the draft and requires a verified matching release: ' + mode, async () => {
+    const journal = fixture(), peer = new WorkflowDrafts(org);
+    const { draft } = await journal.open(doc('R'), mark, identity, 1);
+    const edited = await journal.edit(identity, draft.revision, doc('unsaved'), mark);
+    const covered = await journal.retireCoverage(identity);
+    const error = new Error('pre-forward refusal');
+    const sent = Promise.withResolvers(), reply = Promise.withResolvers();
+    const result = journal.retire(retireTarget, covered, body => { sent.resolve(body); return reply.promise; },
+      reason => reason === error ? 'busy' : undefined);
+    const body = await sent.promise;
+    const original = (await peer.read()).entries[identity].pending;
+    assert.equal(original.key, body.operation_key);
+    if (mode === 'quota') localStorage.setItem = () => { throw new Error('quota'); };
+    if (mode === 'replacement') {
+      // A different owner now holds the entry when the old reply arrives.
+      const record = await peer.read();
+      record.entries[identity].pending.owner = 'b'.repeat(32);
+      const sorted = value => Array.isArray(value) ? value.map(sorted) : value && typeof value === 'object'
+        ? Object.fromEntries(Object.keys(value).sort().map(k => [k, sorted(value[k])])) : value;
+      localStorage.setItem('workflow-drafts:1:founder:' + org, JSON.stringify({ journal: record, digest: hash(sorted(record)) }));
+    }
+    const before = (await peer.read()).entries[identity].pending;
+    reply.reject(error);
+    const outcome = await result;
+    const entry = (await peer.read()).entries[identity];
+    assert.deepEqual(entry.draft, edited);
+    assert.deepEqual(entry.pending, mode === 'released' ? undefined : before);
+    assert.equal(outcome.refusal, mode === 'released' ? 'busy' : undefined);
+  });
+}
