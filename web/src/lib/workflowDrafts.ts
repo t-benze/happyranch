@@ -116,16 +116,33 @@ const beforeSend = new WeakSet<object>();
 export const refusedBeforeSend = (error: unknown): boolean => typeof error === 'object' && error !== null && beforeSend.has(error);
 
 /**
- * The unresolved save claim each editor on this page is bound to, by journal slot and the key
- * the editor saves under: the claim it sent, or the journal's pending claim it adopted (opened
- * after a reload). Check save status looks up and settles ONLY that original operation, even if
- * the journal later holds a different (newer) claim, so it can never query, clear or report
- * another revision. The outcome is proven by a verified receipt, never inferred from the claim's
- * absence. Page memory only.
+ * The unresolved save claim ONE mounted editor is bound to: the claim it sent, or the journal's
+ * pending claim it adopted when it opened (for example after a reload). Check save status looks
+ * up and settles ONLY that original operation, even if the journal later holds a different
+ * (newer) claim, so it can never query, clear or report another revision. The outcome is proven
+ * by a verified receipt, never inferred from the claim's absence. Page memory only.
+ *
+ * A binding lives exactly as long as its editor: each fresh open makes a new one (adopting the
+ * journal's CURRENT claim), and an earlier editor's binding is never inherited. An attempt keeps
+ * the binding it started with, so a live attempt is never rebound.
  */
-const sentClaims = new Map<string, SaveClaim>();
+export class EditorBinding {
+  /** @internal */ claim?: SaveClaim;
+  private readonly slots = new Set<string>();
+  /** @internal */ constructor(private readonly storageKey: string) {}
+  /** Also answers for `key` (a create draft's identity once its first save confirmed). */
+  cover(key: string) {
+    const slot = this.storageKey + ' ' + key;
+    this.slots.add(slot);
+    bindings.set(slot, this);
+  }
+  /** While the editor is mounted, its slots resolve to this binding. */
+  attach() { for (const slot of this.slots) bindings.set(slot, this); }
+  detach() { for (const slot of this.slots) if (bindings.get(slot) === this) bindings.delete(slot); }
+}
+const bindings = new Map<string, EditorBinding>();
 const forget = (claim: Claim) => {
-  for (const [slot, sent] of sentClaims) if (sent.key === claim.key) sentClaims.delete(slot);
+  for (const binding of bindings.values()) if (binding.claim?.key === claim.key) delete binding.claim;
 };
 
 /** One short, origin-local critical section per change. Never wait for HTTP here. */
@@ -173,17 +190,29 @@ export class WorkflowDrafts {
 
   read() { return this.access(false, j => j); }
 
+  /** A fresh binding for a newly opened editor of `key`, replacing any earlier editor's. */
+  bind(key: string) {
+    const binding = new EditorBinding(this.storageKey);
+    binding.cover(key);
+    return binding;
+  }
+
+  /** The mounted editor's binding for `key`, or a transient one when no editor is mounted. */
+  private binding(key: string) {
+    return bindings.get(this.storageKey + ' ' + key) ?? new EditorBinding(this.storageKey);
+  }
+
   /**
    * Journal custody for `key`: whether any claim is pending there, its operation key, and the
-   * original save claim this page is bound to. With no bound claim yet, binds to the journal's
+   * original save claim the mounted editor is bound to. With no bound claim yet, binds to the journal's
    * pending save claim (adopting it as this editor's original). Never rebinds a bound claim.
    */
   async custody(key: string): Promise<{ pending: boolean; pendingKey?: string; bound?: string }> {
+    const binding = this.binding(key);
     const journal = await this.read();
     const pending = journal.entries[journal.aliases[key] ?? key]?.pending;
-    const slot = this.storageKey + ' ' + key;
-    if (pending?.action === 'save' && !sentClaims.has(slot)) sentClaims.set(slot, pending);
-    return { pending: !!pending, pendingKey: pending?.key, bound: sentClaims.get(slot)?.key };
+    if (pending?.action === 'save' && !binding.claim) binding.claim = pending;
+    return { pending: !!pending, pendingKey: pending?.key, bound: binding.claim?.key };
   }
 
   open(document: WorkflowDocument, highWater: string, identity?: string, version = 0) {
@@ -234,6 +263,8 @@ export class WorkflowDrafts {
   }
 
   async save(key: string, revision: string, send: (body: AuthorSave) => Promise<AuthorReceipt>) {
+    // The editor that pressed Save, captured now: a later editor's binding is never this attempt's.
+    const binding = this.binding(key);
     const { pending, body, target } = await this.access(true, async j => {
       // Always save under the journal's verified alias: once a first save confirmed (in any
       // tab), the draft and its CAS base live under the identity, as edit() already follows.
@@ -252,7 +283,7 @@ export class WorkflowDrafts {
       if (typeof error === 'object' && error !== null) beforeSend.add(error);
       throw error;
     });
-    sentClaims.set(this.storageKey + ' ' + key, pending);
+    binding.claim = pending;
     let receipt: AuthorReceipt;
     try {
       receipt = await send(body);
@@ -269,17 +300,17 @@ export class WorkflowDrafts {
   }
 
   /**
-   * Check save status: reads the ORIGINAL operation this page's editor is bound to (see
-   * `sentClaims`), binding to the journal's pending claim only when nothing is bound yet.
+   * Check save status: reads the ORIGINAL operation the mounted editor is bound to (see
+   * `EditorBinding`), binding to the journal's pending claim only when nothing is bound yet.
    * A newer claim in the journal is never queried or cleared here. Never resends.
    */
   async recover(key: string, lookup: (operation: string) => Promise<AuthorReceipt>) {
+    const binding = this.binding(key);
     const journal = await this.read();
     const target = journal.aliases[key] ?? key;
-    const slot = this.storageKey + ' ' + key;
     const pending = journal.entries[target]?.pending;
-    if (pending?.action === 'save' && !sentClaims.has(slot)) sentClaims.set(slot, pending);
-    const claim = sentClaims.get(slot);
+    if (pending?.action === 'save' && !binding.claim) binding.claim = pending;
+    const claim = binding.claim;
     check(claim, 'workflow_original_required');
     return this.resolve(target, claim, await lookup(claim.key));
   }

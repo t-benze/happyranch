@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Link, Navigate, useBlocker, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, matchPath, useBlocker, useNavigate, useParams } from 'react-router-dom';
 import { ApiError } from '@/lib/api';
 import { ArrowDown, ArrowRight, ArrowUp, Plus, Trash2, TriangleAlert, X } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
@@ -40,23 +40,30 @@ export function WorkflowEditRoute(): JSX.Element {
   const name = useWorkflowName();
   const [load, setLoad] = useState<DraftLoad | { error: string } | { busy: true } | null>(null);
   const detail = q.data;
-  const opening = useRef(false);
+  // The hold this route last opened a draft for: a detail refetch never reopens (a reopen would
+  // rebind the mounted editor's original operation), only a new hold (a new identity) does.
+  const openedFor = useRef<EditorHold | null>(null);
+  const alive = useRef(true);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   // Rule 6: one editor per workflow identity per browser, held for this route's lifetime.
   const lock = useEditorLock(slug, detail?.origin === 'org' && detail.actions.includes('edit') ? detail.identity : null);
   const hold = lock.hold;
   useEffect(() => {
     // Open the journal draft once, only while holding the editor lock. Later refetches (after a
     // save this definition ID may be superseded and read 404) never reopen or unmount a mounted editor.
-    if (opening.current || !hold || !detail || detail.origin !== 'org' || !detail.actions.includes('edit')) return;
-    opening.current = true;
-    let live = true;
+    if (!hold || openedFor.current === hold || !detail || detail.origin !== 'org' || !detail.actions.includes('edit')) return;
+    openedFor.current = hold;
+    const current = () => alive.current && openedFor.current === hold;
     openExisting(slug, detail).then(async v => {
       // A create draft whose first save produced this identity edits the same journal entry.
       const ok = await holdAliases(slug, hold, detail.identity);
       if (!ok) hold.end();
-      if (live) setLoad(ok ? v : { busy: true });
-    }).catch(e => { if (live) setLoad({ error: errorCode(e) }); });
-    return () => { live = false; opening.current = false; };
+      if (current()) setLoad(ok ? v : { busy: true });
+    }).catch(e => {
+      // A failed open is terminal for this route: no editor exists, so the lock is released now.
+      hold.end();
+      if (current()) setLoad({ error: errorCode(e) });
+    });
   }, [slug, detail, hold]);
   if (load && !('error' in load) && !('busy' in load) && detail && hold) return <WorkflowEditor key={load.key} slug={slug} load={load} title={name(detail)} definitionId={definitionId} hold={hold} />;
   // A 404 here is usually a version a later save replaced (possibly this browser's own
@@ -150,9 +157,14 @@ function CreateDraft({ slug, draftKey, gate }: { slug: string; draftKey: string;
     let live = true;
     openCreate(slug, draftKey).then(async v => {
       const ok = !v || !('aliased' in v) || !v.aliased || await hold.add(v.key);
-      if (!ok) hold.end();
+      // Only an editor keeps the lock. "This draft was saved", a missing draft or a peer-held
+      // alias are terminal panels with no editor, so another tab can edit that workflow.
+      if (!ok || !v || 'saved' in v) hold.end();
       if (live) setLoad(ok ? v : { busy: true });
-    }).catch(e => { if (live) setLoad({ error: errorCode(e) }); });
+    }).catch(e => {
+      hold.end();
+      if (live) setLoad({ error: errorCode(e) });
+    });
     return () => { live = false; };
   }, [slug, draftKey, hold]);
   if (lock.state === 'unavailable') return <OpenError code="workflow_storage_unavailable" />;
@@ -205,6 +217,12 @@ const storageMessage = (code: string): MessageKey =>
       : code === 'workflow_draft_locked' ? 'wfa.storage.locked' : 'wfa.storage.unavailable';
 
 // ---- editor ----------------------------------------------------------------
+
+/** Decodes each segment as the router does before matching, so an encoded spelling of the same ID matches too. */
+const routerPath = (pathname: string): string => pathname.split('/').map(segment => {
+  try { return decodeURIComponent(segment).replaceAll('/', '%2F'); } catch { return segment; }
+}).join('/');
+const ORIGINAL_ROUTES = ['/orgs/:slug/workflows/w/:definitionId', '/orgs/:slug/workflows/w/:definitionId/edit'];
 
 const ALWAYS: CreateGateState = { writable: true, retry: () => undefined, fresh: () => true };
 
@@ -327,8 +345,12 @@ function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS, hold }
   if (saved || unresolved || (phase.kind === 'refused' && phase.code === 'base_version_stale')) supersedable.current = true;
   const superseded = supersedable.current;
   const listPath = `/orgs/${slug}/workflows`;
-  const original = definitionId ? detailPath(slug, definitionId) : null;
-  const toOriginal = (pathname: string) => !!original && supersedable.current && (pathname === original || pathname === original + '/edit');
+  // Matched the way the router matches it (trailing slash, case, percent-encoding), by org and definition ID.
+  const toOriginal = (pathname: string) => !!definitionId && supersedable.current
+    && ORIGINAL_ROUTES.some(pattern => {
+      const m = matchPath(pattern, routerPath(pathname));
+      return !!m && m.params.slug === slug && m.params.definitionId === definitionId;
+    });
   const toOriginalRef = useRef(toOriginal);
   toOriginalRef.current = toOriginal;
   const dirtyRef = useRef(custody.dirty);
@@ -381,7 +403,14 @@ function WorkflowEditor({ slug, load, title, definitionId, gate = ALWAYS, hold }
     // History back/forward to the possibly superseded original goes to the list instead.
     const redirect = toOriginalRef.current(next.pathname);
     const dest = redirect ? listPath : next.pathname + next.search + next.hash;
-    const proceed = redirect ? () => { blockerRef.current.reset?.(); navigate(listPath); } : () => blockerRef.current.proceed?.();
+    // The confirmed exit does not depend on this blocker surviving: if a later attempt replaced it
+    // (for example a second click while the discard ran), the exit still goes to `dest`.
+    const proceed = () => {
+      const b = blockerRef.current;
+      if (!redirect && b.state === 'blocked' && b.location.key === next.key) { b.proceed(); return; }
+      b.reset?.();
+      navigate(dest);
+    };
     const reset = () => blockerRef.current.reset?.();
     if (!(unresolvedRef.current ? localOnlyNow() : dirtyRef.current)) { go(proceed); return; }
     setConfirm(unresolvedRef.current

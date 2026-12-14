@@ -12,7 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ApiError } from '@/lib/api';
 import { authorDetailQuery, authorListQuery, recoverAuthorWorkflow, saveAuthorWorkflow, useAuthorWorkflow, useAuthorWorkflows, type AuthorDetail } from '@/hooks/workflowAuthoring';
-import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type WorkflowDocument } from '@/lib/workflowDrafts';
+import { WorkflowDrafts, refusedBeforeSend, type AuthorReceipt, type EditorBinding, type WorkflowDocument } from '@/lib/workflowDrafts';
 import { fromDocument, mapServerIssues, toDocument, type EditorState, type Issue, type ServerIssue } from './model';
 
 export { useAuthorWorkflow, useAuthorWorkflows };
@@ -43,16 +43,20 @@ export interface DraftLoad {
   restored: boolean;
   /** A create draft whose first save already confirmed; it now edits that identity. */
   aliased?: boolean;
+  /** This open's original-operation binding (fresh per open; released when the editor unmounts). */
+  binding: EditorBinding;
 }
 
 /** Opens (or reopens) the journal draft for an existing identity. */
 export async function openExisting(slug: string, detail: Extract<AuthorDetail, { origin: 'org' }>): Promise<DraftLoad> {
   const drafts = new WorkflowDrafts(slug);
   const { key, draft } = await drafts.open(detail.document, detail.high_water, detail.identity, detail.version);
-  // Binds this editor to the journal's pending claim (if any) as its original operation.
+  // A fresh binding: this editor adopts the journal's CURRENT pending claim (if any) as its
+  // original operation, never a claim an earlier editor on this page was bound to.
+  const binding = drafts.bind(key);
   const { pending } = await drafts.custody(key);
   const doc = draft.document as WorkflowDocument | undefined;
-  return { key, revision: draft.revision, pending, restored: !!doc,
+  return { key, binding, revision: draft.revision, pending, restored: !!doc,
     state: fromDocument(doc ?? detail.document, draft.highWater) };
 }
 
@@ -75,9 +79,10 @@ export async function openCreate(slug: string, key: string): Promise<DraftLoad |
   const entry = journal.entries[identity ?? key];
   if (identity && !entry?.draft?.document) return { saved: identity };
   if (!entry?.draft?.document) return null;
-  // Binds this editor to the journal's pending claim (if any) as its original operation.
+  // A fresh binding, adopting the journal's current pending claim (if any) as the original operation.
+  const binding = drafts.bind(identity ?? key);
   if (entry.pending) await drafts.custody(identity ?? key);
-  return { key: identity ?? key, revision: entry.draft.revision, pending: !!entry.pending, restored: !!identity, aliased: !!identity,
+  return { key: identity ?? key, binding, revision: entry.draft.revision, pending: !!entry.pending, restored: !!identity, aliased: !!identity,
     state: fromDocument(entry.draft.document, entry.draft.highWater) };
 }
 
@@ -273,6 +278,9 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
   // An unedited existing-identity draft holds no document yet; Save stores it first.
   const docStored = useRef(initial.restored || !initial.key.startsWith('org/'));
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  // The original-operation binding answers for this editor's keys only while it is mounted.
+  const binding = initial.binding;
+  useEffect(() => { binding.attach(); return () => binding.detach(); }, [binding]);
 
   const persist = useCallback((next: EditorState) => {
     latest.current = next;
@@ -317,7 +325,11 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     attempt.current += 1;
     // Settled by a lookup while the reply is still out: that late reply can no longer settle.
     busy.current = false;
-    if (result.receipt.identity !== keyRef.current) { keyRef.current = result.receipt.identity; setKey(result.receipt.identity); }
+    if (result.receipt.identity !== keyRef.current) {
+      keyRef.current = result.receipt.identity;
+      binding.cover(result.receipt.identity);
+      setKey(result.receipt.identity);
+    }
     setPhase({ kind: 'idle' });
     setServerIssues([]);
     // The journal only knows what it stored. A local edit it never stored keeps this editor dirty.
@@ -331,7 +343,7 @@ export function useDraftCustody(slug: string, initial: DraftLoad, onSaved: (resu
     onSaved({ receipt: result.receipt, dirty, generation: at });
     // A different claim still pending in the journal keeps Save locked (bound as the next original).
     void refreshRef.current();
-  }, [qc, slug, onSaved, unstored]);
+  }, [qc, slug, onSaved, unstored, binding]);
 
   /**
    * Re-reads journal custody (storage events from another tab, or after a failure). When the

@@ -7230,9 +7230,15 @@ localStorage journal above). The editor's data access lives in
   before it opens the journal draft, and holds it until the editor actually
   unmounts (leaving, navigation, closing the tab); it is released only after
   the editor's queued journal writes finish. An edit route also takes the lock
-  of every create draft key aliased to its identity, and a create draft whose
-  first save confirmed also takes its identity's lock, so both names of one
-  journal entry are covered. A tab that cannot get a lock shows the saved
+  of every create draft key aliased to its identity, and reopening a create
+  draft whose first save already confirmed also takes its identity's lock. A
+  create editor whose first save confirms while it stays mounted keeps only
+  its draft lock; an edit route for that identity still needs the aliased draft
+  key's lock, so it shows read-only. Either way both names of one journal entry
+  are covered. Only a mounted editor keeps a lock: a route that ends in a
+  terminal panel instead ("This draft was saved", a missing draft, an open
+  error, or a peer-held alias) releases it at once, so another tab can edit
+  that workflow. A tab that cannot get a lock shows the saved
   definition read-only (a create draft shows only the panel) with "This
   workflow is open for editing in another tab" and Back to Workflows: no
   take-over and no field, Save, Check save status, Cancel or Discard. To edit
@@ -7274,7 +7280,9 @@ localStorage journal above). The editor's data access lives in
   unresolved saves are tagged), with no lookup in between, and a browser
   Back/Forward transition to that definition ID (its detail or edit URL) is
   redirected to the list (after the usual discard/leave confirmation when edits
-  would be lost). None reaches a 404 or a superseded version. The confirmed
+  would be lost). That check matches the routed org and definition ID the way
+  the router does (a trailing slash, letter case of fixed segments or a
+  percent-encoded spelling of the same URL is the same original). None reaches a 404 or a superseded version. The confirmed
   identity is tracked the moment a receipt is verified, so this also holds
   while a clean save's landing read is still running. Leaving keeps the
   pending operation and the original CAS base.
@@ -7303,7 +7311,10 @@ localStorage journal above). The editor's data access lives in
   can never match) also offers an explicit "Leave without local edits": only
   that choice leaves, it keeps the journal's newer copy, and the discard
   comparison itself is unchanged. With rule 6 no second editor can make this
-  revision stale; the choice remains as a fallback. Every confirmation dialog
+  revision stale; the choice remains as a fallback. A confirmed exit keeps its
+  destination independently of the router blocker: if another navigation was
+  attempted (and held) while the discard ran, the editor still completes the
+  confirmed exit. Every confirmation dialog
   returns focus to the control that opened it (captured before the form
   freezes) on Escape or Keep editing.
 - Under an unresolved save, leaving (Cancel, breadcrumb, sidebar) never
@@ -7324,7 +7335,11 @@ localStorage journal above). The editor's data access lives in
   `/workflows/new/:draftKey` may reopen a draft whose first save committed.
 - Original operation: each unresolved attempt is bound, in page memory only, to
   its own original claim: the claim this editor sent, or the journal's pending
-  claim it adopted when it opened (for example after a reload). Check save
+  claim it adopted when it opened (for example after a reload). The binding
+  belongs to one mounted editor: every fresh open (including reopening the
+  same workflow from the list without a reload) adopts the journal's CURRENT
+  claim, and never a claim an earlier editor on the page was bound to. A live
+  attempt is never rebound, and a detail refetch never reopens the editor. Check save
   status and a storage-event refresh look up and settle only that original
   operation. A different (newer) claim in the journal is never queried, cleared
   or reported as saved; it keeps Save locked and becomes the next bound claim
