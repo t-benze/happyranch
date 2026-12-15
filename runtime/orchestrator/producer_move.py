@@ -14,12 +14,15 @@ import time
 from datetime import datetime, timezone
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from runtime.infrastructure.producer_admission import ProducerAdmissionStore, ProducerLifecycle, native_owner_uncommitted, NativeWriterLifecycle, NativeWriterStore
 from runtime.infrastructure.thread_admission import ThreadAttempt
 from runtime.infrastructure.team_move_store import MoveRequest, _decode
 from runtime.orchestrator.team_move import DeferredTeamMove, PermanentAgentIdentity
+
+if TYPE_CHECKING:
+    from runtime.orchestrator.executors import ExecutorResult
 
 logger = logging.getLogger(__name__)
 
@@ -147,12 +150,39 @@ def native_writer(db, *, publisher, agents=(), teams=(), durable=True, settlemen
                 admission.writer_epoch += 1
 
 
+class ProducerAdapterCheck:
+    """Keep a refused wake, schedule or dream on its existing executor failure path."""
+
+    def __init__(self, verify: Callable[[], str | None], session_id: str | None) -> None:
+        self.verify = verify
+        self.session_id = session_id
+        self.failure: ExecutorResult | None = None
+
+    def __call__(self) -> None:
+        from runtime.orchestrator.executors import ExecutorResult
+        from runtime.platform.session_backend import PrelaunchRefused
+
+        try:
+            error = self.verify()
+        except OSError:
+            error = "adapter verification failed"
+        if error is not None:
+            # The supervisor abandons without a launch payload. Retain the
+            # original failure so a schedule still advances out of FIRING.
+            self.failure = ExecutorResult(
+                success=False, duration_seconds=0, session_id=self.session_id or "",
+                error=error, failure_category="pre_launch",
+            )
+            raise PrelaunchRefused(error)
+
+
 class ProducerPreparation:
     def __init__(self, admission, state):
         self.admission, self.state = admission, state
         self.identity = PermanentAgentIdentity(state.org_slug, state.agent_id)
         self.owner_live = True
         self.last_spec = None
+        self.adapter_check: ProducerAdapterCheck | None = None
         self.secret_snapshot = None
         self.executor = self.model = None
         self.attempt_open = False
@@ -260,6 +290,10 @@ class ProducerPreparation:
         from runtime.org_secrets.session import refresh_session_spec
         self.before_fifo()
         self.last_spec = refresh_session_spec(self.last_spec, self)
+        # The supervisor calls this directly instead of __call__. Recheck
+        # after provider admission, outside the preparation and commit locks.
+        if self.adapter_check is not None:
+            self.adapter_check()
         return self.last_spec if self.commit(ctx) else None
 
     def __call__(self):

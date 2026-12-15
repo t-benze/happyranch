@@ -14,7 +14,7 @@ that transitions the row.
 from __future__ import annotations
 
 from runtime.orchestrator.team_move import DeferredTeamMove
-from runtime.orchestrator.producer_move import producer_preparation_effects
+from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
 
 import asyncio
 import time
@@ -36,6 +36,7 @@ from runtime.orchestrator.host_supervisor import (
     AdmissionRequest,
     HostSessionSupervisor,
     LaunchResult,
+    SessionOutcome,
     TerminalReason,
 )
 from runtime.orchestrator.org_config import (
@@ -330,8 +331,7 @@ async def _run_wake(
         # ── THR-207 supervised wiring: the wake session runs through the
         # daemon-wide HostSessionSupervisor (admission lease, atomic ownership
         # at grant, real backend launch into containment, opaque cancellation,
-        # containment cleanup before exactly-once lease release). The executor
-        # and its per-provider throttle stay inside the launch body unchanged.
+        # containment cleanup before exactly-once lease release).
         spec_builder = getattr(executor, "build_launch_spec", None)
         if spec_builder is None:
             # Fail closed: no contained-launch seam — mirror the task
@@ -401,9 +401,19 @@ async def _run_wake(
                 payload=res,
             )
 
-        outcome = await loop.run_in_executor(
-            None,
-            lambda: host_supervisor.run(
+        def _prelaunch_wrapper(launch: Callable[[], SessionOutcome]) -> SessionOutcome:
+            from runtime.orchestrator.throttle import get_throttle
+
+            # Already lowercased for built-ins and passed verbatim to custom adapters.
+            return get_throttle().run_contained(executor_name, launch, None)
+
+        def _run_supervised() -> tuple[SessionOutcome, ProducerAdapterCheck | None]:
+            contained = host_supervisor.probe().backend != "passthrough"
+            verify = getattr(executor, "verify_launch_ready", None) if contained else None
+            adapter_check = ProducerAdapterCheck(verify, session_id) if verify is not None else None
+            if _move_owner is not None and adapter_check is not None:
+                _move_owner.adapter_check = adapter_check
+            outcome = host_supervisor.run(
                 AdmissionRequest(
                     org=org_state.slug,
                     invocation_kind="wake",
@@ -416,10 +426,13 @@ async def _run_wake(
                 ),
                 launch_spec=launch_spec,
                 launch_body=_launch_body,
+                prelaunch_wrapper=_prelaunch_wrapper if contained else None,
                 pre_launch_validator=_pre_launch_validator,
-                final_prelaunch_validator=_move_owner,
-            ),
-        )
+                final_prelaunch_validator=_move_owner or adapter_check,
+            )
+            return outcome, adapter_check
+
+        outcome, adapter_check = await loop.run_in_executor(None, _run_supervised)
         if outcome.terminal_reason in (TerminalReason.SHUTDOWN, TerminalReason.CANCELLED):
             # Daemon drain / cancellation interrupted the invocation: leave the
             # RUNNING row for daemon-restart recovery
@@ -427,7 +440,11 @@ async def _run_wake(
             # semantics when a worker was cancelled mid-run.
             return
         launch = outcome.payload
-        if launch is None:
+        if launch is not None:
+            result = launch.payload
+        elif adapter_check is not None and adapter_check.failure is not None:
+            result = adapter_check.failure
+        else:
             # Pre-launch terminal winner (validator failure / prepare or spawn
             # failure): nothing ran — fail closed with the durable first-wins
             # reason, mirroring the materialization-failure path.
@@ -442,7 +459,6 @@ async def _run_wake(
                 work_hour_id, record.agent_name, reason=reason,
             )
             return
-        result = launch.payload
 
     from runtime.skills.usage import observe_skill_use
 

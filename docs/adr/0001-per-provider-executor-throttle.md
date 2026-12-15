@@ -47,8 +47,9 @@ pi | ...`), it holds three gates:
    launch **releases its slot**, sleeps `backoff[attempt]`, re-acquires, and
    retries.
 
-For contained tasks (THR-433) and threads (#1307), the supervisor calls the
-producer's `prelaunch_wrapper` after preparation and cancel registration.
+For contained task, wake, schedule and dream sessions (THR-433) and thread
+replies (#1307), the supervisor calls the producer's `prelaunch_wrapper`
+after preparation and cancel registration.
 `run_contained` acquires the slot and applies spacing before final commitment
 and spawn. Otherwise a burst can leave Claude waiting for stdin past its
 three-second limit. The executor reuses that admission through communication,
@@ -132,7 +133,8 @@ and **no** row-shape change (precedent: `revisit_of`,
 | `executor_rate_limit_backoff` | each 429 backoff handled by the throttle. Contained supervisor retries do not emit this event. | `{provider, attempt, backoff_seconds}` |
 
 `task_id` carries the task id or `THR-` thread id exactly as the other
-thread-scoped audit rows do.
+thread-scoped audit rows do. Wake, schedule and dream runners supply no
+throttle callback and emit neither action.
 
 ## Chosen schedule (config keys, all new — within authority)
 
