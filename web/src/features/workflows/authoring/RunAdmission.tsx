@@ -9,7 +9,7 @@
  * Settings → Organization (per org and identity), so they survive navigation and locale
  * changes, and Check original operation is the same read-only recovery (THR-436).
  * The admission state shown is the CURRENT matching read only: known retirement takes priority, then
- * read errors; a failed refresh or a different head never claims Allowed/Disabled, and a confirmed
+ * read errors; nothing about admission (and no Allow) shows until the parent's journal snapshot is ready; a failed refresh or a different head never claims Allowed/Disabled, and a confirmed
  * receipt is kept as history, never as current state below a newer read.
  */
 import { useEffect, useRef } from 'react';
@@ -20,7 +20,7 @@ import { useSequentialSetupSettings, useSequentialSettingsActions, useSequential
 import type { AuthorDetail } from '@/hooks/workflowAuthoring';
 import { ApiError } from '@/lib/api';
 import { OriginalOperation, actionsReleased, checkOriginal, conflictFloor, useSetupMemory, withCommit } from '@/shared/workflows/SequentialSetup';
-import { errorCode, usePendingSaves, wasRetired } from './hooks';
+import { errorCode, wasRetired, type PendingSaves } from './hooks';
 import { Banner } from './parts';
 
 const CONFLICT = new Set(['sequential_settings_generation_stale', 'sequential_settings_operation_conflict']);
@@ -28,14 +28,14 @@ const RETIRED = 'sequential_definition_retired';
 /** The pinned head is no longer the active head: the read basis is obsolete until re-read. */
 const HEAD_CHANGED = 'sequential_definition_conflict';
 
-export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
+/** `journal` is the detail page's own snapshot (the same read that shows a pending Delete), never a second read. */
+export function RunAdmission({ d, journal }: { d: AuthorDetail; journal: PendingSaves }): JSX.Element | null {
   const { t } = useTranslation();
   const { slug = '' } = useParams();
   const settings = useSequentialSetupSettings(d.identity);
   const actions = useSequentialSettingsActions();
   const orgFence = useSequentialSettingsFence();
   const [memory, update] = useSetupMemory(slug, d.identity);
-  const journal = usePendingSaves(slug);
 
   const fence = orgFence && orgFence.command.definition.identity === d.identity ? orgFence : null;
   const otherFence = orgFence && !fence ? orgFence : null;
@@ -57,7 +57,9 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   const viaReceipt = !!current && pinMatches && !!committed && committed.generation > current.generation
     && committed.snapshot.definition.definition_digest === d.definition_digest;
   const state = viaReceipt ? committed : pinMatches ? current : null;
-  const allowedNow = fresh && state?.snapshot.admission === 'Allowed';
+  // Until the journal snapshot is read, a verified retirement from another tab may be unknown: hold.
+  const ready = journal.ready;
+  const allowedNow = ready && fresh && state?.snapshot.admission === 'Allowed';
 
   // A refused CAS basis is adopted only by an explicit Founder action from a qualifying read:
   // newer than the refused generation for a stale conflict, never below the known commit.
@@ -72,8 +74,9 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   // Known retirement (this identity's definite refusal, a Delete confirmed on this page, or a Delete of
   // this exact definition ID another tab confirmed with a verified receipt in this browser's journal)
   // is final: it takes precedence over any admission state, since settings keep the last row after
-  // retirement. A bare 404 is never retirement.
-  const retired = outcome.kind === 'refused' && outcome.code === RETIRED || wasRetired(slug, d.definition_id)
+  // retirement. A claim the journal refused under its lock for that retirement (notSent, no PUT) is the
+  // same knowledge. A bare 404 is never retirement.
+  const retired = (outcome.kind === 'refused' || outcome.kind === 'notSent') && outcome.code === RETIRED || wasRetired(slug, d.definition_id)
     || journal.retiredDefinitions.has(d.definition_id);
 
   const adopt = async () => {
@@ -92,7 +95,7 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   if (d.origin !== 'org') return null;
 
   // Gate on a CURRENT read: success, fresh, this exact head, Disabled, no conflict, no obsolete basis and no org send outstanding.
-  const canAllow = fresh && pinMatches && !viaReceipt && current?.snapshot.admission === 'Disabled' && !orgFence && !conflict && !retired && !headChanged;
+  const canAllow = ready && fresh && pinMatches && !viaReceipt && current?.snapshot.admission === 'Disabled' && !orgFence && !conflict && !retired && !headChanged;
   // Re-reads after a changed-head refusal; only a read that settles after it re-qualifies the basis.
   const rereadHead = async (held: typeof outcome) => {
     const result = await settings.refetch() as { status?: string } | undefined;
@@ -110,7 +113,9 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
     } catch (error) {
       if (error instanceof Error && error.message === 'sequential_settings_send_in_progress') return;
       const code = errorCode(error);
-      // Not sent: a refused local claim, or the shell's pre-forward 429 (code too_many_requests). Never resent.
+      // Not sent: a refused local claim, the shell's pre-forward 429 (code too_many_requests), or a claim the
+      // journal refused under its lock because this definition's Delete is verified (code sequential_definition_retired,
+      // shown as known retirement). Never resent.
       if (error instanceof Error && error.message === 'sequential_settings_not_sent') {
         const reason = (error as { code?: unknown }).code;
         update(m => ({ ...m, outcome: typeof reason === 'string' ? { kind: 'notSent', code: reason } : { kind: 'notSent' } }));
@@ -128,7 +133,7 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
 
   // A definite refusal is obsolete once this head reads Allowed (or the original was confirmed);
   // retirement and a changed head have their own banners.
-  const failure = !uncertain && !allowedNow && !retired && !headChanged && (outcome.kind === 'refused' || outcome.kind === 'notSent') ? outcome : null;
+  const failure = ready && !uncertain && !allowedNow && !retired && !headChanged && (outcome.kind === 'refused' || outcome.kind === 'notSent') ? outcome : null;
   const receipt = (outcome.kind === 'saved' || outcome.kind === 'confirmed') && !uncertain ? outcome.receipt : null;
   const refresh = <Button size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('workflows.refresh')}</Button>;
   const otherNote = otherFence?.phase === 'conflict' ? 'wfa.runs.otherConflict' : otherFence?.phase === 'sending' ? 'wfa.runs.otherSending' : 'wfa.runs.otherPending';
@@ -142,8 +147,10 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
     </Banner>}
     {retired ? <Banner tone="bad" role="alert">
       <strong>{t('wfa.runs.retiredTitle')}</strong> {t('wfa.runs.retiredBody')}
-      {outcome.kind === 'refused' && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{outcome.code}</span>}
+      {(outcome.kind === 'refused' || outcome.kind === 'notSent') && outcome.code && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{outcome.code}</span>}
     </Banner>
+      // Admission presentation and Allow wait for the journal snapshot (existing checking state).
+      : !ready ? <p role="status" aria-busy="true" className="text-text-muted mb-4 text-body-sm">{t('wfa.runs.loading')}</p>
       : settings.isError ? <Banner tone="bad" role="alert" stack action={<Button size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('wfa.retry')}</Button>}>
         <strong>{t('wfa.runs.readError')}</strong> <span className="text-text-muted font-mono text-xs wrap-anywhere">{errorCode(settings.error)}</span>
       </Banner>
@@ -173,7 +180,7 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
     {!retired && allowedNow && (conflict || outcome.kind === 'superseded') && <Banner tone="info" role="status">
       <strong>{t('wfa.runs.supersededTitle')}</strong> {t('wfa.runs.supersededBody')}
     </Banner>}
-    {conflict && !allowedNow && !uncertain && !sending && <Banner tone="bad" role="alert" stack action={<div className="flex flex-wrap gap-2 sm:justify-end">
+    {ready && conflict && !allowedNow && !uncertain && !sending && <Banner tone="bad" role="alert" stack action={<div className="flex flex-wrap gap-2 sm:justify-end">
       <Button size="sm" variant="outline" onClick={() => void adopt()} aria-disabled={!adoptable} className="aria-disabled:opacity-50">{t('seqwf.setup.adopt')}</Button>
       {!adoptable && refresh}</div>}>
       <strong>{t('wfa.runs.failedTitle')}</strong> {adoptable && current ? t('wfa.runs.conflictReady', { generation: current.generation }) : t('wfa.runs.conflictWaiting', { generation: adoptFloor - 1 })}

@@ -305,7 +305,9 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
       if (error instanceof Error && error.message === 'sequential_settings_send_in_progress') return;
       const code = errCode(error) ?? '';
       if (error instanceof Error && error.message === 'sequential_settings_not_sent') {
-        update(m => ({ ...m, outcome: { kind: 'notSent' } }));
+        // Keep the provider's not-sent reason (for example the shell's pre-forward too_many_requests).
+        const reason = (error as { code?: unknown }).code;
+        update(m => ({ ...m, outcome: typeof reason === 'string' ? { kind: 'notSent', code: reason } : { kind: 'notSent' } }));
       } else if (CONFLICT.has(code)) {
         update(m => ({ ...m, lookup: null, outcome: { kind: 'conflict', code, rejected } }));
         void settings.refetch();
@@ -399,7 +401,8 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
     </section>}
 
     {memory.outcome.kind === 'notSent' && <div role="alert" className="border-danger bg-danger-soft rounded-lg border px-4 py-3 text-sm">
-      {t('seqwf.setup.notSent')}
+      {t(memory.outcome.code === 'too_many_requests' ? 'seqwf.setup.notSentThrottled' : 'seqwf.setup.notSent')}
+      {memory.outcome.code && <p className="text-text-muted mt-1 font-mono text-xs">{memory.outcome.code}</p>}
     </div>}
 
     {!fence && memory.outcome.kind === 'refused' && <div role="alert" className="border-danger bg-danger-soft rounded-lg border px-4 py-3 text-sm">

@@ -544,6 +544,10 @@ export class WorkflowDrafts {
         check(pending.action === 'setup' && pending.digest === digest, 'workflow_original_required');
         return pending;
       }
+      // A Delete of this exact definition confirmed with a verified receipt (any tab) is known
+      // retirement: refuse a fresh claim under the lock, so nothing is sent. Lookups are unaffected.
+      check(!j.confirmedRetirements?.includes('seq-definition-' + await hash([command.definition.definition_digest])),
+        'sequential_definition_retired');
       available(j, key);
       check(!Object.values(j.entries).some(e => e.pending?.action === 'setup'), 'workflow_draft_locked');
       const pending: SetupClaim = { action: 'setup', command, key: command.operation_key, digest, owner: id() };

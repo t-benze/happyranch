@@ -255,6 +255,10 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
           if (!claimed.claim) {
             // A refused local claim never dispatched this command.
             await releaseOwn(store, slug, sending, null);
+            // Refused under the journal lock for a verified retirement of this definition: known retirement.
+            if (error instanceof Error && error.message === 'sequential_definition_retired') {
+              throw Object.assign(new Error('sequential_settings_not_sent'), { code: 'sequential_definition_retired' });
+            }
             throw new Error('sequential_settings_not_sent');
           }
           const code = (error as { code?: string } | null)?.code;

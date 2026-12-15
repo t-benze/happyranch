@@ -339,6 +339,7 @@ export const en = {
   "seqwf.setup.conflictWaiting": "Not saved. The saved configuration has moved past generation {generation}, but no newer configuration has been read yet. Your draft is kept below and saving stays locked until a newer read arrives.",
   "seqwf.setup.adoptWaitingHelp": "Refresh to read the newer configuration; you can continue only from a generation newer than {generation}.",
   "seqwf.setup.notSent": "Nothing was sent. We couldn’t verify the lock in browser storage. Check site storage permissions and any pending changes in other tabs.",
+  "seqwf.setup.notSentThrottled": "The request wasn’t sent because HappyRanch had too many requests in progress. Nothing changed; try again.",
   "seqwf.setup.refused": "Not applied (HTTP {status}). Nothing changed; review the code below and try again.",
   "seqwf.setup.defaults": "Default agents",
   "seqwf.setup.defaultsHint": "{count} distinct agents",

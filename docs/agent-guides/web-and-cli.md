@@ -7347,8 +7347,10 @@ the shell's pre-forward refusal of that exact PUT, so it is settled as not sent
 (PR #2178 round 4): the journal releases that operation's claim, the provider
 reconciles the journal and releases the org lock, and the view shows "Runs
 weren't allowed" with "The request wasn't sent. Nothing changed" and the code
-`too_many_requests`. Settings → Organization shares this provider settlement and
-shows its existing not-sent message. It is never resent automatically. The daemon itself never
+`too_many_requests`. Settings → Organization shares this provider settlement,
+keeps that reason and shows "The request wasn't sent because HappyRanch had too
+many requests in progress. Nothing changed; try again." with the code (PR #2178
+round 5); it no longer reports a browser-storage lock failure for it. It is never resent automatically. The daemon itself never
 answers `too_many_requests`, so only the shell's pre-forward throttle is
 classified this way; other 5xx and transport failures stay uncertain, and a
 lookup miss still proves nothing.
@@ -7359,7 +7361,15 @@ further Allow. Known retirement (that refusal, a Delete this page confirmed,
 or a Delete of this exact definition ID that another tab of this browser
 confirmed with a verified receipt, recorded in the journal's confirmed
 retirements) takes precedence over both admission states and over a read error,
-even on an already loaded detail (PR #2178 round 4): retirement
+even on an already loaded detail (PR #2178 round 4). The view takes the pending
+Delete and the confirmed retirements from ONE journal snapshot, the detail
+page's own read; the run panel never starts a second, independent read. Until
+that snapshot has been read the view shows only "Checking whether new runs are
+allowed…" and offers no Allow (PR #2178 round 5). Under the journal lock, a
+fresh admission (or settings) claim for a definition ID in the confirmed
+retirements is refused before any PUT and settles as known retirement ("This
+workflow was deleted", code `sequential_definition_retired`, nothing sent), so
+a click queued before the retirement landed never sends. Retirement
 only appends a tombstone and settings keep returning the last row, so a later
 read showing a retained Allowed row never brings back "New runs are allowed". A
 retirement lookup 404 never releases anything. `sequential_definition_conflict`
