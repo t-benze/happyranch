@@ -10,6 +10,7 @@ import { errorCode, isSetupUnavailable, useCreateAdmission, usePendingSaves, use
 import { summaryOf } from './model';
 import { Banner, PresetTag, SetupUnavailable, Tag, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
+import { CreatedBy } from './CreatedBy';
 import { RetireButton, RetireDialog, UnlistedRetires } from './RetireDialog';
 
 export const detailPath = (slug: string, id: string): string => `/orgs/${slug}/workflows/w/${encodeURIComponent(id)}`;
@@ -76,6 +77,7 @@ function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slu
       <div className="text-text-secondary text-caption">
         {t('wfa.nodeCount', { count: w.node_count })} · {t(summaryOf(w.node_count, w.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath')}
       </div>
+      <CreatedBy w={w} slug={slug} />
       <div className="text-text-primary truncate text-body-sm"><span className="sr-only">{t('wfa.nodesSr')} </span>
         {shown.map((n, i) => <span key={i}>{i > 0 && <span aria-hidden="true" className="text-text-muted mx-1.5">·</span>}{n}</span>)}
         {names.length > 4 && <span className="text-text-secondary font-semibold"> {t('wfa.more', { count: names.length - 4 })}</span>}

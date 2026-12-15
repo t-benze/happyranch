@@ -7248,7 +7248,8 @@ and the action to continue from the current configuration.
 
 ## Workflows tab editor (THR-424 v4)
 
-The Workflows tab is list / view / create / edit / delete only. It has no Runs or
+The Workflows tab is list / view / create / edit / delete only, plus Allow runs
+on a Disabled org workflow's view (below). It has no Runs or
 Setup sub-tabs, no preview step, no mobile layout and no agent assignment.
 Delete (Remove from organization for Coding) is described at the end of this
 section.
@@ -7279,6 +7280,27 @@ The separate manager-create endpoint is CLI-only. Read-only rendering is driven 
 the server's `actions`. Release presets (Coding, Draft → Review) are read-only
 with a preset-specific "Shipped preset" banner. An org workflow without `edit`
 shows a read-only banner and no Edit link.
+
+Created by and Allow runs (THR-424 v4 item 3). List and detail reads carry
+`created_by` from the verified version-1 receipt. For an agent-created org
+workflow the list row and the detail header show "Created by <agent> · <TASK-n>":
+the agent's current Name · ID (the shared `IdentityName`) and a link to the
+creating task, so same-named workflows can be told apart. Founder-created
+workflows and presets show nothing extra. The org workflow detail view (not the
+list, and not while a Delete from this browser is unconfirmed) reads the
+existing settings view (`GET /workflows/sequential/views/v2/settings`) for its
+identity and shows "New runs are disabled" or "New runs are allowed". When
+Disabled, the Founder gets an "Allow runs" button. It is enabled only on a
+current read (loaded, not refreshing, settings pinned to this exact head) with no
+other settings send outstanding in the org. It sends the existing
+`workflow-sequential-admission@1` command (Allowed) to
+`PUT /workflows/sequential/settings/admission` with the read generation and
+definition pin, through the same provider fence and journal as Settings →
+Organization. On a confirmed receipt the view reads Allowed and the button
+disappears. A conflict, refusal or not-sent result shows a "Runs weren't
+allowed" error with its code and claims nothing. An unconfirmed send shows "Allow
+runs isn't confirmed" with "Check original operation", which reads only the
+original request. There is no Disable here, and Coding stays read-only.
 
 First creation (EM ruling, THR-424 round 3, binding): the authoring list route
 is Founder-only on the server (a non-founder read is refused 401/403), so a
