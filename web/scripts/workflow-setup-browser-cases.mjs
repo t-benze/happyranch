@@ -456,6 +456,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('conflict visible', await waitTrue(page, text(label('conflict')), 'conflict'), true);
       await waitTrue(page, `!(${locked('adopt')})`, 'adopt enabled');
       f.setMutation('ok'); await fire(page, 'adopt');
+      // Continue completes after the provider's reconciling journal read (TASK-21952).
+      check('Continue unlocks Coding (no pending claim)', await waitTrue(page, `!(${locked('disable')})`, 'Disable enabled'), true);
       const [next] = await mutation(page, 'disable');
       check('explicit adoption continues from the newer read', next?.body.expected_generation, 4);
       check('exactly the two deliberate Coding PUTs', puts(from).map(r => r.body.definition.identity), [CODING, CODING]);
@@ -577,7 +579,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
         check('before reload: stored claim keeps its owner, key and digest', await storedClaim(), claim);
         await evaluate(page, 'location.reload()');
         check('reload keeps the original', await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(command.operation_key)})`, 'reload'), true);
-        await waitTrue(page, `Boolean(${section('current')})`, 'Coding current view');
+        await waitTrue(page, `Boolean(${section('current')}) && !(${text(tr('en','seqwf.loading'))})`, 'Coding current view');
         const codingBefore = await evaluate(page, `${section('current')}.textContent`);
         f.setLookup('ok');
         await clickSrc(page, `${originalPanel}.querySelector('button')`);
@@ -1082,6 +1084,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('other action cannot escape conflict', puts(from).length, 0);
       check('original conflict action retained',await evaluate(page,text(rows[0].body.operation_key)),true);
       f.setMutation('ok'); await fire(page, 'adopt');
+      // Continue completes after the provider's reconciling journal read (TASK-21952).
+      check('Continue unlocks the other action', await waitTrue(page, `!(${locked(first === 'allow' ? 'disable' : 'allow')})`, 'other action enabled'), true);
       const next = await mutation(page, first === 'allow' ? 'disable' : 'allow');
       check('explicit adoption uses independently read CAS', next[0]?.body.expected_generation, 4);
       // An own receipt (g5) must outrank a later current read returning old g2.
