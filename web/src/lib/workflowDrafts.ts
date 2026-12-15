@@ -522,16 +522,22 @@ export class WorkflowDrafts {
     return r;
   }
 
-  /** The Setup API validates the entire receipt before resolving this promise. */
-  async setup(command: SetupCommand, operation: () => Promise<SetupReceipt>, lookup = false) {
+  /**
+   * The Setup API validates the entire receipt before resolving this promise. `operation`
+   * receives the stored claim (send) or the claim the lookup is bound to. A lookup releases
+   * only the journal claim of the `original` owner the caller froze; a claim with the same
+   * key but another owner is never adopted or released here.
+   */
+  async setup(command: SetupCommand, operation: (claim: Claim) => Promise<SetupReceipt>, lookup = false,
+    original?: Pick<Claim, 'owner' | 'digest'>) {
     const key = command.definition.identity;
     const claim = await this.access(!lookup, async j => {
       const digest = await hash(command);
       if (lookup) {
         const pending = j.entries[key]?.pending;
-        // A different tab may already have settled the original. Its GET
-        // can still resolve our in-memory fence, but owns no durable release.
-        if (!pending || pending.key !== command.operation_key) return {
+        // A different tab may already have settled the original, or a different owner holds
+        // its key. Its GET can still resolve our in-memory fence, but owns no durable release.
+        if (!pending || pending.key !== command.operation_key || original && (pending.owner !== original.owner || original.digest !== digest)) return {
           action: 'setup' as const, command, key: command.operation_key, digest, owner: '',
         };
         check(pending.action === 'setup' && pending.digest === digest, 'workflow_original_required');
@@ -544,7 +550,7 @@ export class WorkflowDrafts {
       return pending;
     });
     try {
-      const saved = await operation();
+      const saved = await operation(claim);
       check(saved.org_slug === this.org && saved.operation_key === claim.key && await hash(saved.command) === claim.digest,
         'workflow_receipt_mismatch');
       if (claim.owner) await this.release(key, claim);

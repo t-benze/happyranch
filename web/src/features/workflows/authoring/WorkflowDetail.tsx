@@ -8,7 +8,7 @@ import { ApiError } from '@/lib/api';
 import type { AuthorDetail } from '@/hooks/workflowAuthoring';
 import { errorCode, isSetupUnavailable, useAuthorWorkflow, usePendingSaves, useRetire, wasRetired, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
-import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, SetupUnavailable, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
+import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, SetupUnavailable, isWithdrawnPreset, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
 import { CreatedBy } from './CreatedBy';
 import { PendingRetireBanner, RetireButton, RetireDialog, RetireRecoveryDetail } from './RetireDialog';
@@ -23,7 +23,9 @@ export function WorkflowDetail(): JSX.Element {
   const journal = usePendingSaves(slug);
   // A workflow this page confirmed deleted: its detail URL (for example browser Back) lands on the list.
   if (wasRetired(slug, definitionId)) return <Navigate replace to={`/orgs/${slug}/workflows`} />;
-  const missing = q.isError && q.error instanceof ApiError && q.error.status === 404;
+  // A withdrawn preset (from an older server or a cached read) gets the existing Not found state.
+  const withdrawn = q.isSuccess && isWithdrawnPreset(q.data);
+  const missing = withdrawn || q.isError && q.error instanceof ApiError && q.error.status === 404;
   if (missing) {
     // A 404 alone proves nothing. Only this browser's persisted, verified Delete receipt redirects; an
     // unresolved Delete of this definition offers Check status (its original request); anything else is Not found.
@@ -33,7 +35,7 @@ export function WorkflowDetail(): JSX.Element {
     if (claim) return <RetireRecoveryDetail slug={slug} claim={claim} />;
   }
   if (q.isPending) return <><Breadcrumbs current={t('wfa.loadingShort')} /><p aria-busy="true" className="text-text-muted">{t('wfa.detailLoading')}</p></>;
-  if (q.isError) {
+  if (q.isError || withdrawn) {
     return <><Breadcrumbs current={missing ? t('wfa.notFoundCrumb') : t('wfa.detailErrorCrumb')} />
       <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
         {isSetupUnavailable(q.error) ? <SetupUnavailable heading="h1" code={errorCode(q.error)} onCheck={() => void q.refetch()} />
@@ -80,7 +82,7 @@ function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDet
       actions={(editable || retirable) && <>{retirable && <RetireButton flow={retire} preset={preset} name={title} claim={shownClaim} />}{editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>}</>} />
     {pendingRetire && <PendingRetireBanner flow={retire} claim={shownClaim} />}
     {retirable && <RetireDialog flow={retire} preset={preset} name={title} slug={slug} />}
-    {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t(d.identity === 'release/happyranch/draft-review' ? 'wfa.presetBannerDraftReview' : 'wfa.presetBanner')}</Banner>}
+    {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t('wfa.presetBanner')}</Banner>}
     {d.origin === 'org' && !openElsewhere && !pendingRetire && <RunAdmission key={d.definition_id} d={d} />}
     {d.origin === 'org' && !canEdit && !openElsewhere && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
     {!nodes ? <p role="alert">{t('seqwf.defUnparsed')}</p>

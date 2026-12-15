@@ -8,7 +8,7 @@ import type { AuthorSummary } from '@/hooks/workflowAuthoring';
 import type { RetireClaim } from '@/lib/workflowDrafts';
 import { errorCode, isSetupUnavailable, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
-import { Banner, PresetTag, SetupUnavailable, Tag, usePresetNodeName, useWorkflowName } from './parts';
+import { Banner, PresetTag, SetupUnavailable, Tag, isWithdrawnPreset, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
 import { CreatedBy } from './CreatedBy';
 import { RetireButton, RetireDialog, UnlistedRetires } from './RetireDialog';
@@ -26,7 +26,8 @@ export function WorkflowList(): JSX.Element {
   const pending = usePendingSaves(slug);
   const flash = useLocation().state as SavedFlash | null;
   // A row this page confirmed deleted never comes back from a list read that was already in flight.
-  const rows = q.isSuccess ? withoutRetired(slug, q.data) : [];
+  // A withdrawn preset from an older server or cached read is never offered (no row, link or edit).
+  const rows = q.isSuccess ? withoutRetired(slug, q.data).filter(w => !isWithdrawnPreset(w)) : [];
   // Unresolved Deletes whose workflow isn't listed (a committed Delete hides it): recovery by the
   // persisted claim alone. While the list is loading, nothing is known yet; when it fails, all of them.
   const listed = new Set(rows.map(w => w.identity));

@@ -294,7 +294,7 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
-Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Workflow setup (Settings → Organization since THR-424 v4; the old Workflows → Setup URL redirects there) offers a Coding | Draft → Review choice (`?workflow=draft-review`; absent = Coding) with Allow/Disable and read-only limits; cap Save stays API-only and no browser Start is added.
+Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Since THR-436 PR 3 the web no longer offers it: Workflow setup (Settings → Organization) sets up Coding only, an old `?workflow=draft-review` link lands on that default view without a write or cross-target action, and the Workflows tab omits the preset (its bookmarked detail and `/edit` URLs show the existing Not found). An older browser's unresolved Draft Setup claim keeps a read-only original-operation lookup (below). The server still packages and admits the preset until PR 4; the API procedure above is unchanged in this PR and no browser Start is added.
 
 ## Multipart uploads in the native app scheme
 
@@ -6538,9 +6538,10 @@ admission. Save never starts work and preserves current admission (first Save in
 Disabled); Disable affects only fresh admission and preserves already-admitted runs'
 immutable pins. No repository, start, retry, reassign or merge control is mounted.
 Public Start@2 admission/continuation supports Coding and Draft→Review through
-genuine task completion; Draft Allow/Disable is in Settings → Organization workflow setup
-(Draft → Review choice) and cap Save uses the
-[Founder API procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration).
+genuine task completion; since THR-436 PR 3 the web offers no Draft → Review Setup
+(Coding only), and Draft Allow/Disable and cap Save remain the
+[Founder API procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration)
+until PR 4 withdraws the preset.
 See the [Start@2 contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation)
 and [R2 setup/admission contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
 One Save freezes one key/body (`useSequentialSettingsFence`);
@@ -7239,9 +7240,34 @@ journal records settlement of the same owner, operation key and command
 digest. A matching original receipt or a definite precommit refusal records
 that settlement with the release. The journal keeps the latest 32 Setup
 settlements so a tab returning from another page can match an earlier claim even
-after another operation settles. A newer pending claim still blocks both
-presets. Missing, evicted or corrupt evidence leaves the lock in place.
+after another operation settles. A newer pending claim still blocks every Setup
+action in the org (the lock is org-wide, whatever identity the claim names).
+Missing, evicted or corrupt evidence leaves the lock in place.
+
+A claim whose identity has no form on the page (THR-436 PR 3: an older
+browser's Draft → Review command, or Coding while it is not listed) shows a
+read-only "Check original operation" panel above the form, bound to the frozen
+org, identity, command kind, operation key, owner and digest. It only GETs that
+operation's original-kind lookup and never sends a PUT. A matching receipt
+releases only that claim, is filed under the claim's own identity (never the
+Coding form's receipt, generation floor or current-settings cache) and is shown
+as a confirmation notice. A lookup miss, foreign or mismatched receipt, error,
+access refusal, corrupt storage or a late/superseded response keeps the lock.
+Any lookup (panel or form) durably releases only the journal claim of the owner
+it froze at import or at its own send; another owner holding the same key and
+digest is neither adopted nor released. A confirmed original never unlocks on
+its own: the same step re-reads the journal and imports its current pending
+claim (for example a newer Coding claim whose tab's settlements evicted the
+original's proof), so the controls stay locked until that claim's own receipt.
+Unreadable storage keeps the original.
 The sender still has to resolve its own conflict explicitly.
+A tab ignores storage updates while it holds its own send or conflict, so it
+gives that ownership up only through the same reconciling read: a late own
+success or definite refusal, and an explicit "Continue from current
+configuration", import any claim another tab left pending meanwhile (for
+example an older browser's Draft claim) before a control unlocks. Adoption
+still needs the explicit click and its generation floor; unreadable storage
+keeps the conflict, and a newer fence is never replaced.
 After a new send or lookup, an older lookup's receipt or error cannot
 replace the newer result. A conflict retains the rejected operation key
 and the action to continue from the current configuration.
@@ -7260,25 +7286,27 @@ section.
 | `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. Delete / Remove from organization when `actions` include `retire`. |
 | `/orgs/:slug/workflows/w/:definitionId/edit` | Editor (org documents with `edit` in `actions`); anything else redirects to the view. |
 | `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. Both routes mount only when creating is permitted (below); otherwise a "Creating workflows isn't available" panel, with Retry after a failed list read. |
-| `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query (`?workflow=draft-review`). |
+| `/orgs/:slug/workflows/setup` | Redirects to `/orgs/:slug/settings/organization#workflow-setup`, keeping the query. Setup no longer reads `?workflow=` (THR-436 PR 3); an old `?workflow=draft-review` lands on the default Coding view. |
 | `/orgs/:slug/workflows/runs` | Redirects to `/orgs/:slug/workflows`. Run detail `workflows/runs/:runId` and `workflows/definitions/:definitionId` stay. |
 
-`/orgs/:slug/settings/coding` also redirects to Settings → Organization.
-Setup (Coding | Draft → Review choice, Allow/Disable new runs, read-only
-limits and the setup status card) now renders in Settings → Organization
-under "Workflow setup". Its behavior, locks and recovery are unchanged.
+`/orgs/:slug/settings/coding` also redirects to Settings → Organization, keeping the query.
+Setup (Coding Allow/Disable new runs, read-only limits, the setup status card
+and the read-only original-operation panel) renders in Settings → Organization
+under "Workflow setup". There is no workflow choice since THR-436 PR 3.
 In the desktop app both old URLs are Settings dialog requests for the
 Organization page: `/settings/coding` maps to Organization, and
 `/workflows/setup` opens that page over the Workflows list as a stable Main
-page, carrying its query (the selected preset) and the `#workflow-setup`
+page, carrying its query (unread by Setup) and the `#workflow-setup`
 anchor. Main never returns to the redirect URL itself. Inside the dialog,
-Setup mounts under the Main `/orgs/:slug` route it reads its slug and
-`?workflow=` from.
+Setup mounts under the Main `/orgs/:slug` route it reads its slug from.
 
 Browser authoring and authoring reads require the Founder bearer.
 The separate manager-create endpoint is CLI-only. Read-only rendering is driven by
-the server's `actions`. Release presets (Coding, Draft → Review) are read-only
-with a preset-specific "Shipped preset" banner. An org workflow without `edit`
+the server's `actions`. Release presets (Coding) are read-only with the
+"Shipped preset" banner. A withdrawn preset (Draft → Review, THR-436) that an
+older server or cached read still returns is never shown: no list row, link,
+banner or Edit, and its detail URL renders the existing Not found state. A
+same-name org workflow is unaffected. An org workflow without `edit`
 shows a read-only banner and no Edit link.
 
 Created by and Allow runs (THR-424 v4 item 3). List and detail reads carry
@@ -7306,8 +7334,9 @@ First creation (EM ruling, THR-424 round 3, binding): the authoring list route
 is Founder-only on the server (a non-founder read is refused 401/403), so a
 FRESH successful list read made while the page is mounted is itself the create
 grant, including an empty or preset-only org. Item `actions` never grant or
-veto create (presets never carry `edit`; Coding's `actions` are `[view, retire]`,
-Draft → Review's `[view]`). Cached success from an
+veto create (presets never carry `edit`; Coding's `actions` are `[view, retire]`).
+A fresh successful read that lists only a withdrawn preset still grants create
+(the list shows its empty state). Cached success from an
 earlier page never grants it: the New workflow button and the create routes
 wait for this mount's own read to finish, and `/workflows/new` re-checks the
 query state at the moment it would allocate a draft key. A pending or failed
@@ -7490,7 +7519,7 @@ The list row (trash icon named for the workflow) and the detail page (Delete
 button before Edit workflow) offer Delete only when the server's `actions`
 include `retire` (founder-only on the server; every other reader keeps the
 read-only view). Coding reads "Remove from organization" and keeps no Edit;
-Draft → Review has no `retire` and shows neither. The tab that shows a workflow
+A withdrawn preset (Draft → Review) is not listed or shown at all. The tab that shows a workflow
 read-only because another tab holds its editor lock has no Delete. The client is
 the existing `retireAuthorWorkflow` / `getAuthorOperation` in
 `lib/api/workflowSequential.ts` (`org-workflow-retire@1`: `operation_key`,
