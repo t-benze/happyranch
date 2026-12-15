@@ -20,6 +20,7 @@ import {
   type SetupPin, type SequentialLimits, type GenericSequentialLimits,
 } from '@/hooks/workflows';
 import { ApiError } from '@/lib/api';
+import type { MessageKey } from '@/lib/i18n';
 import { parseSetupDefinition } from '@/lib/workflowSequentialView';
 import { isAccessRefusal } from '@/shared/workflows/SequentialTaskBanner';
 import { ReadState, StaleNotice } from './SequentialCommon';
@@ -32,7 +33,7 @@ type Settings = Receipt['original'];
 type Pin = SetupPin;
 type Limits = SequentialLimits | GenericSequentialLimits;
 
-type Outcome =
+export type Outcome =
   | { kind: 'none' }
   | { kind: 'notSent' }
   | { kind: 'saved'; receipt: Receipt }
@@ -40,14 +41,14 @@ type Outcome =
   /** `rejected` is the expected_generation the server refused; adoption needs a read past it. */
   | { kind: 'conflict'; code: string; rejected: number }
   | { kind: 'refused'; status: number; code: string };
-type Lookup = { kind: 'reading' } | { kind: 'absent' } | { kind: 'error'; detail: string };
+export type Lookup = { kind: 'reading' } | { kind: 'absent' } | { kind: 'error'; detail: string };
 /**
  * The newest generation this form knows was committed (its own admission receipt or
  * confirmed original lookup). It is a generation floor: a current read older
  * than it never lowers admission CAS, and it is never written into the read cache.
  */
 interface Committed { identity: string; settings: Settings }
-interface Memory { outcome: Outcome; lookup: { key: string; state: Lookup } | null; committed: Committed | null }
+export interface Memory { outcome: Outcome; lookup: { key: string; state: Lookup } | null; committed: Committed | null }
 
 /** Per-QueryClient, per-org-and-identity setup memory: survives pane unmount and org
  * switches, never persisted. */
@@ -62,7 +63,7 @@ function memoryCell(qc: QueryClient, slug: string, identity: string) {
 }
 /** `update` is bound to this identity's cell, so a late result of a command is filed
  * under the identity it was sent for, never under the workflow on screen. */
-function useSetupMemory(slug: string, identity: string): [Memory, (change: (m: Memory) => Memory) => void] {
+export function useSetupMemory(slug: string, identity: string): [Memory, (change: (m: Memory) => Memory) => void] {
   const cell = memoryCell(useQueryClient(), slug, identity);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
   useEffect(() => { cell.listeners.add(rerender); return () => { cell.listeners.delete(rerender); }; }, [cell]);
@@ -116,7 +117,7 @@ const NOTICE = '';
  * one operation; it never sends a PUT. Only a matching receipt releases the claim, and the
  * receipt is filed under the claim's own identity.
  */
-function OriginalOperation({ slug, fence }: { slug: string; fence: Fence }): JSX.Element {
+export function OriginalOperation({ slug, fence, note = 'seqwf.setup.originalElsewhere' }: { slug: string; fence: Fence; note?: MessageKey }): JSX.Element {
   const { t } = useTranslation();
   const actions = useSequentialSettingsActions();
   const identity = fence.command.definition.identity;
@@ -129,8 +130,8 @@ function OriginalOperation({ slug, fence }: { slug: string; fence: Fence }): JSX
   const check = () => checkOriginal(actions, fence, lookup, update, identity, receipt => notice(m => ({ ...m, outcome: { kind: 'confirmed', receipt } })));
   return <section role="alert" aria-labelledby="seqwf-setup-original" className="border-attention bg-attention-soft rounded-lg border px-4 py-3 text-sm">
     <h2 id="seqwf-setup-original" className="text-text-primary font-medium">{t(fence.phase === 'sending' ? 'seqwf.setup.sending' : fence.phase === 'conflict' ? 'seqwf.setup.conflict' : 'seqwf.setup.uncertain')}</h2>
-    <p className="mt-1">{t('seqwf.setup.otherLocked', { action, workflow })}</p>
-    <p className="mt-1">{t('seqwf.setup.originalElsewhere')}</p>
+    <p className="mt-1 wrap-anywhere">{t('seqwf.setup.otherLocked', { action, workflow })}</p>
+    <p className="mt-1">{t(note)}</p>
     <div className="mt-3 min-w-0"><p className="text-text-muted text-xs uppercase">{t('seqwf.setup.originalOperation')}</p>
       <p className="mt-2">{action}</p>
       <p className="text-text-muted mt-1 text-xs wrap-anywhere">{t('seqwf.setup.expectedGeneration', { generation: fence.command.expected_generation })}</p></div>
@@ -164,7 +165,7 @@ function OriginalNotice({ slug }: { slug: string }): JSX.Element | null {
  * may settle it while the GET is pending; a send or another lookup replaces the token, even
  * across remounts. A matching receipt is filed under `identity` (the command's own).
  */
-async function checkOriginal(actions: Actions, fence: Fence | null, lookup: Lookup | null, update: (change: (m: Memory) => Memory) => void,
+export async function checkOriginal(actions: Actions, fence: Fence | null, lookup: Lookup | null, update: (change: (m: Memory) => Memory) => void,
   identity: string, onConfirmed?: (receipt: Receipt) => void) {
   if (!fence || fence.phase !== 'uncertain' || lookup?.kind === 'reading') return;
   const key = fence.command.operation_key;
@@ -369,7 +370,7 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
  * Records an own committed receipt without lowering the known generation.
  * The current read cache stays separate.
  */
-function withCommit(m: Memory, identity: string, outcome: Extract<Outcome, { kind: 'saved' | 'confirmed' }>): Memory {
+export function withCommit(m: Memory, identity: string, outcome: Extract<Outcome, { kind: 'saved' | 'confirmed' }>): Memory {
   const committed = newer(m.committed, identity, outcome.receipt.original);
   return { ...m, outcome, committed };
 }
@@ -380,9 +381,9 @@ function newer(prev: Committed | null, identity: string, settings: Settings): Co
 }
 
 /** A definite refusal the provider already released (no fence remains). */
-function actionsReleased(code: string): boolean {
+export function actionsReleased(code: string): boolean {
   return ['sequential_settings_request_invalid', 'sequential_settings_format_retired', 'sequential_definition_not_found', 'sequential_definition_conflict',
-    'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied'].includes(code);
+    'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied', 'sequential_definition_retired'].includes(code);
 }
 
 function LimitsLine({ limits }: { limits: Limits }): JSX.Element {

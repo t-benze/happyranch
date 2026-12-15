@@ -560,7 +560,7 @@ export class WorkflowDrafts {
       if (!lookup && code && ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
         'sequential_settings_operation_conflict', 'sequential_definition_not_found', 'sequential_definition_conflict',
         'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required',
-        'sequential_authority_denied'].includes(code)) await this.release(key, claim);
+        'sequential_authority_denied', 'sequential_definition_retired'].includes(code)) await this.release(key, claim);
       throw error;
     }
   }

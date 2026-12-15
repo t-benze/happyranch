@@ -4,8 +4,10 @@ import { Pencil, Plus } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
+import { useSequentialSettingsFence } from '@/hooks/workflows';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
 import type { RetireClaim } from '@/lib/workflowDrafts';
+import { OriginalOperation } from '@/shared/workflows/SequentialSetup';
 import { errorCode, isSetupUnavailable, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, PresetTag, SetupUnavailable, Tag, isWithdrawnPreset, usePresetNodeName, useWorkflowName } from './parts';
@@ -32,6 +34,10 @@ export function WorkflowList(): JSX.Element {
   // persisted claim alone. While the list is loading, nothing is known yet; when it fails, all of them.
   const listed = new Set(rows.map(w => w.identity));
   const unlisted = q.isSuccess || q.isError ? pending.retireClaims.filter(c => !listed.has(c.command.identity)) : [];
+  // An unconfirmed org workflow run setting (Allow runs from a detail view) keeps its read-only
+  // original-only Check here, even after that workflow is gone (THR-436 recovery, shared memory).
+  const runFence = useSequentialSettingsFence();
+  const runOriginal = runFence?.phase === 'uncertain' && runFence.command.definition.identity.startsWith('org/') ? runFence : null;
   return <div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}
@@ -40,6 +46,7 @@ export function WorkflowList(): JSX.Element {
     {flash?.retired !== undefined && <Banner tone="ok"><span className="wrap-anywhere">{t(flash.retiredPreset ? 'wfa.retire.flashPreset' : 'wfa.retire.flash', { name: flash.retired })}</span></Banner>}
     <PendingCreates slug={slug} creates={pending.creates} />
     <UnlistedRetires slug={slug} claims={unlisted} />
+    {runOriginal && <div className="mb-4"><OriginalOperation key={runOriginal.command.operation_key} slug={slug} fence={runOriginal} note="wfa.runs.originalNote" /></div>}
     {q.isPending ? <div aria-busy="true" className="border-border-default bg-surface-raised rounded-lg border p-6 text-center"><p className="text-text-muted">{t('wfa.listLoading')}</p></div>
       : q.isError ? <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
         {isSetupUnavailable(q.error) ? <SetupUnavailable code={errorCode(q.error)} onCheck={() => void q.refetch()} />

@@ -259,7 +259,9 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
           const code = (error as { code?: string } | null)?.code;
           const definite = ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
             'sequential_settings_operation_conflict', 'sequential_definition_not_found',
-            'sequential_definition_conflict', 'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied'];
+            'sequential_definition_conflict', 'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied',
+            // A retired identity refuses before any publication (definite): settle it, never leave it uncertain.
+            'sequential_definition_retired'];
           if (code === 'sequential_settings_generation_stale' || code === 'sequential_settings_operation_conflict') setFence(store, slug, { command, phase: 'conflict' });
           else if (code && definite.includes(code)) await releaseOwn(store, slug, sending, null);
           else setFence(store, slug, { command, phase: 'uncertain', claim: claimed.claim });
