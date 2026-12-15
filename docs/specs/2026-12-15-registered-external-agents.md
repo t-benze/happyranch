@@ -776,7 +776,8 @@ project folder can block a reply, in this thread or any other.
 command use the daemon's record. None needs anything saved locally.
 
 - `sh hr-agent result THR-n:g <name>` asks `GET …/operations/{op}` and prints
-  `committed` with the original result, `closed`, or `not committed`. "Not
+  `committed` with the recorded result, `closed`, or `not committed`.
+  `committed` says the name is used, not whose content holds it. "Not
   committed" describes that moment only; a request may still be on its way.
   It is never proof that nothing will land, and it never permits sending the
   content under another name. The safe next step after it is still the same
@@ -805,6 +806,26 @@ command use the daemon's record. None needs anything saved locally.
   grant may hold 100 closed names; past that, close answers 429 and the name
   stays open. Nothing else is blocked.
 
+**What counts as proof that this content landed.** Only one thing: an answer
+to a request that carried **this name and this content**, that is, the printed
+result of the post or upload, or the same command answered `"repeat": true`.
+Everything else is weaker and must not be reported as delivery of this
+content:
+
+- `committed` from `result` or `abandon`, or a row in `operations`, proves
+  that the name is used. Those requests carry the name and no content, so
+  they cannot say whose content holds it. Another chat in the folder may have
+  used the same name for something else.
+- Matching text in the thread proves that such text is visible. It may be an
+  earlier reply with the same words, or carry other files: a read shows
+  attachment names and sizes, not which uploads they are.
+- No answer, a negative readback and an empty list prove nothing.
+
+When the app has only the weaker kind, it says what it saw, keeps the outcome
+unknown, and either runs the original command again unchanged (which does
+give proof, one way or the other) or stops and asks the user. It never
+reports success, and never sends a correction, on the weaker kind alone.
+
 **Replacing an uncertain attempt.** The app sent something under name K, got
 no printed result, and now wants to send different content in its place. Only
 one answer makes that safe: `closed` for K under this grant, from `abandon`,
@@ -814,9 +835,9 @@ or 409 `operation_closed` from a repeat. What the app does depends on what
 | Answer for K | Meaning | Next step |
 | --- | --- | --- |
 | `closed` (or `operation_closed`) | K can never commit | send the new content under a new name |
-| `committed`, with the original result | the first content is already in the thread (or the file is uploaded) | tell the user it landed. A correction is a separate, deliberate follow-up message under a new name, written as a correction, not a silent replacement |
+| `committed`, with the recorded result | K is used. Something is recorded under it; the answer does not say whether it is this chat's content | run the original command again, unchanged. `"repeat": true`: this content landed; say so, and send any change as a separate, deliberate follow-up under a new name, written as a correction. `operation_mismatch`: other content holds K (a conflict with another chat); this chat's content did not land and can never land under K, so say that and send what is wanted under a new name. If the original command can no longer be run unchanged: say only that K was used, claim no delivery, send no correction, stop and ask the user |
 | 429 (100 names closed) | K is still open and may yet commit | do not send a replacement. Run the original command again unchanged to settle it, or stop and report the outcome as unknown |
-| no answer, or exit 3 or 4 | the close may not have arrived; K may yet commit | run `abandon` again (it is safe to repeat). Until it answers `closed` or `committed`, do not send a replacement |
+| no answer, or exit 3 or 4 | unknown: the close may have taken effect, may have found a committed row, or may never have arrived | run `abandon` again (it is safe to repeat, and answers `closed` again if the first one took effect). Until it answers `closed` or `committed`, do not send a replacement and do not describe K as open or closed |
 
 A `not committed` readback is not on the list: it never permits a
 replacement. Two cases need no settling, because nothing uncertain exists: a
@@ -834,13 +855,17 @@ For a post:
 1. Run `operations` through every page (follow the cursor to the end; the
    first page can be filled by newer closed names) and read the thread from
    the grant's start for the text itself.
-2. If the text is in the thread, it landed. Report that and send nothing.
-3. If it is not found, the outcome is unknown, not negative. The app sends
-   nothing by itself. It tells the user that an earlier reply may or may not
-   still arrive and asks whether to send it again as a separate reply. Only
-   that explicit choice, made after the check, permits a send under a new
-   name. If the earlier one does arrive too, the thread shows the text twice,
-   attributed and visible; the user accepted that when choosing.
+2. Whatever the search shows, the outcome stays unknown and the app sends
+   nothing by itself. Without the name it cannot get proof (see "What counts
+   as proof"): matching text may be an earlier reply with the same words, or
+   the same caption with other files, and a missing text may still arrive.
+3. It tells the user what it found: either "a reply with this text is in the
+   thread at message N, which may or may not be the one just attempted", or
+   "no such reply is in the thread yet; the earlier one may still arrive".
+   It asks whether to send again as a separate reply. Only that explicit
+   choice, made after the check, permits a send under a new name. If the
+   earlier one does arrive too, the thread shows the text twice, attributed
+   and visible; the user accepted that when choosing.
 
 For an upload (slice 5) the list alone does not identify a file: two uploads
 can share a display name and size and hold different bytes, and the list
@@ -853,12 +878,13 @@ shows no content. A listed row is a **candidate**, never a result.
    with what is recorded: `"repeat": true` with that attachment ID proves
    the candidate holds exactly this file, and only then may the ID be
    attached. `operation_mismatch` means it holds something else: skip that
-   candidate and send nothing under a new name because of it. An answer of
-   `"repeat": false` means that name was no longer recorded and this run
-   uploaded the file now; the ID it prints is for exactly this file and may
-   be used. This works at
-   the full allowance, because a repeat is answered before any allowance is
-   counted, and it shows no content or digest to anyone.
+   candidate. (This is the one place a mismatch does not mean "use a new
+   name": the app is testing a listed name, not sending new content.) An
+   answer of `"repeat": false` is not a confirmation of the listed ID: it is
+   a new upload made by this run, and the ID it prints, which is for exactly
+   this file, is the one to use. Confirmation works at the full allowance,
+   because a repeat is answered before any allowance is counted, and it
+   shows no content or digest to anyone.
 3. If no candidate is confirmed, the app attaches none of them. It may upload
    the file under a new name: an unattached upload is not visible in the
    thread, counts only against this grant's allowance and is cleaned up with
@@ -869,8 +895,8 @@ The ordinary check at publication is unchanged: a post may attach only its
 own grant's unattached uploads.
 
 What remains, by choice: when the user explicitly chooses to send again after
-a search that found nothing, and the forgotten request then lands, the text
-appears twice. Both posts are attributed, visible to the founder and counted
+a search that could not settle it, and the forgotten request has landed or
+then lands, the text appears twice. Both posts are attributed, visible to the founder and counted
 against the grant's limits, and neither gives access the grant did not have.
 The helper's send time limits (30 seconds for a post, 120 seconds for an
 upload, via `curl --max-time`) only bound how long one helper run can hang;
@@ -879,7 +905,9 @@ they are not evidence that an earlier command cannot still start.
 **Two chats in one folder.** They share the identity and may hold the same
 grant. If they pick different names they are independent. If they pick the
 same name for different content, the second gets `operation_mismatch` and
-chooses another name. If they pick the same name for the same content, the
+chooses another name. A chat that lost its answer learns which content won
+only by running its own command again unchanged (`"repeat": true` or
+`operation_mismatch`), never from `committed` alone. If they pick the same name for the same content, the
 daemon treats it as one operation: the content is in the thread once, and the
 second chat sees `"repeat": true`, which the helper prints as "already
 recorded earlier under this name". For an upload both chats then hold the same
@@ -1001,15 +1029,21 @@ Contract:
 - Exit 1 from a post or an upload means that request wrote nothing. The
   helper names the reason and the next step: wait and run the same command
   again (rate limit, allowance), use a new name (`operation_mismatch`,
-  `operation_closed`, or a size or content refusal), or stop (401, 403,
-  404). It adds that a rate-limit or allowance refusal does not settle an
+  `operation_closed`, or a size or content refusal; except that a mismatch
+  while confirming a listed upload means only "not this one", section 7.8),
+  or stop (401, 403, 404). It adds that a rate-limit or allowance refusal does not settle an
   earlier unanswered send under the same name (section 7.8).
-- `abandon` prints exactly one of `closed`, `committed` with the original
-  result, or "not closed, still open" (429, or no answer with exit 3 or 4).
-  Only `closed` is followed by "you may now send different content under a
-  new name".
+- `abandon` prints exactly one of four things: `closed`; `committed` with
+  the recorded result, followed by "the name is used; run the original
+  command again unchanged to learn whether it holds your content"; "not
+  closed, still open" for a 429 only (exit 1); or, when no answer arrived
+  (exit 3 or 4), "unknown: the close may or may not have taken effect; run
+  abandon again". Only `closed` is followed by "you may now send different
+  content under a new name". `result` adds the same line after `committed`.
 - A post or an upload answered with `"repeat": true` exits 0 and prints
-  "already recorded earlier under this name" with the original result.
+  "already recorded earlier under this name" with the original result. That,
+  or a first printed result, is the only output that says this content
+  landed.
 - Every post and upload send has a fixed time limit (30 and 120 seconds). It
   bounds one helper run; it proves nothing about an earlier command.
 - The helper never prints, logs or echoes the login, and never passes it as an
@@ -1045,13 +1079,19 @@ markers). It says, in a few lines:
 - to send different content in place of an attempt that printed no result,
   first run `sh hr-agent abandon THR-n:g <name>` and send the new content
   under a new name only if it answers `closed`. If it answers `committed`,
-  the first one landed: say so, and send any correction as a separate
-  follow-up. Any other answer: do not replace it; run the original command
-  again or stop;
-- if you no longer know the name you used, do not send it again by yourself.
-  Run `sh hr-agent operations THR-n:g` to the last page and read the thread.
-  If the reply is there, it landed. If not, tell the user it may still
-  arrive and ask whether to send it again as a separate reply;
+  the name is used but maybe not by your content: run the original command
+  again unchanged. "Already recorded" means yours landed; say so, and send
+  any correction as a separate follow-up. A mismatch means another chat used
+  the name and yours did not land; send under a new name. Any other answer:
+  do not replace it; run the original command again or stop;
+- only a printed result or "already recorded" for your own command means
+  your reply landed. Similar text in the thread, or `committed` for a name,
+  is not proof;
+- if you no longer know the name you used, do not send it again by yourself
+  and do not say it landed. Run `sh hr-agent operations THR-n:g` to the last
+  page and read the thread, tell the user what you found (a reply with the
+  same text may be an older one; a missing reply may still arrive) and ask
+  whether to send it again as a separate reply;
 - an upload ID found in `operations` is only a candidate: confirm it by
   running the same upload with that name and the same file, and attach it
   only if the answer is "already recorded" with that ID;
@@ -1255,10 +1295,10 @@ the whole slice (build, review, QA, rework).
 | # | Slice | Contains | Effort | Complexity |
 | --- | --- | --- | --- | --- |
 | 1 | Identity, registration and the setup helper | all five tables; counter; founder registration routes with their TS mirrors, snapshot and classification; the external gate; `GET /helper` with `register` and `whoami`, the folder-against-helper check and the "login not recognised" wording; `/register`, `/me/confirm`, `/me`; the prompt text; note blocks; lapse sweep; registration audit rows and the `task_id` reader check; TLA+ model of registration (interrupted redemption, interrupted confirmation, resume) with TLC evidence; contract docs; restart QA; end-to-end setup run with Claude Code CLI and Codex CLI against a disposable daemon | 5 | 6 |
-| 2 | Grants and text | invite with request key, cancel, revoke, remove with the previewed-list check, each with TS mirror, snapshot and classification; `/grants`, `/join`, read, post under a named grant; thread references in every helper command; per-grant post ledger with operation names and content digests, the closed-name list, the operations list, readback and close routes, the required `--op` name on `post`, helper `result`, `operations` and `abandon`, and the repeat-the-same-command rule of section 7.8 (no helper-side records); lifted post logic; shared seat cap on both invite paths; archive and expiry endings; `external:` speaker in prompts, transcripts and the bundled thread skill; helper `invitations`, `threads`, `join`, `read`, `post`; TLA+ seat model extended for replacement grants, stale join and post (including a command approved after its invite was replaced), a post whose answer was lost (same name repeated while the first request is still in flight, two helpers sending one name at once, same name with changed content, a first request that arrives after a close, close refused at the cap, a replacement attempted after each close answer, and a forgotten request that commits after an empty list), and removal fan-out, with TLC evidence; end-to-end thread A / thread B run with both CLIs | 6 | 7 |
+| 2 | Grants and text | invite with request key, cancel, revoke, remove with the previewed-list check, each with TS mirror, snapshot and classification; `/grants`, `/join`, read, post under a named grant; thread references in every helper command; per-grant post ledger with operation names and content digests, the closed-name list, the operations list, readback and close routes, the required `--op` name on `post`, helper `result`, `operations` and `abandon`, and the repeat-the-same-command rule of section 7.8 (no helper-side records); lifted post logic; shared seat cap on both invite paths; archive and expiry endings; `external:` speaker in prompts, transcripts and the bundled thread skill; helper `invitations`, `threads`, `join`, `read`, `post`; TLA+ seat model extended for replacement grants, stale join and post (including a command approved after its invite was replaced), a post whose answer was lost (same name repeated while the first request is still in flight, two helpers sending one name at once, same name with changed content, a first request that arrives after a close, close refused at the cap, a replacement attempted after each close answer, a forgotten request that commits after an empty list, an earlier reply with the same text standing in for a later attempt that never arrived, two chats using one name for different content where the loser then closes or repeats, and a close that commits while its answer is lost), and removal fan-out, with TLC evidence; end-to-end thread A / thread B run with both CLIs | 6 | 7 |
 | 3 | Web | External agents list, Register, Remove, invite dialog tab, rail group, transcript labels and chips; warnings and previews; flag; `en` and `zh-CN`. Uses the mirrors from slices 1 and 2 | 5 | 5 |
 | 4 | Keep-listening wait (separable) | `/wait`, helper `wait`, the listening state, TS field for it | 3 | 4 |
-| 5 | Files (separable) | upload, fetch, post attachments, per-grant upload ledger with operation names and content digests (a changed file under a used name is refused or is what the answer describes, section 7.8) and the row-life rule of section 7.6 (ledger row retired with the private row; cleanup journal carries grant and attachment), allowances, cleanup by grant, helper `upload` and `fetch`, attachment refs in the read projection | 4 | 5 |
+| 5 | Files (separable) | upload, fetch, post attachments, per-grant upload ledger with operation names and content digests (a changed file under a used name is refused or is what the answer describes, and the same caption posted with different ordered attachments is never reported as delivered without a repeat, section 7.8) and the row-life rule of section 7.6 (ledger row retired with the private row; cleanup journal carries grant and attachment), allowances, cleanup by grant, helper `upload` and `fetch`, attachment refs in the read projection | 4 | 5 |
 | 6 | Retirement (founder-gated, two PRs) | section 12 | 4 | 4 |
 
 Order: 1, 2, 3, then 4 and 5 in either order, then the founder hands-on check
@@ -1379,10 +1419,20 @@ fresh chat found the helper by itself; whether the wait finished.
   readback permits a fresh send. Replacing an uncertain attempt needs a
   confirmed `closed` answer for its name; a listed upload is a candidate
   until a same-name, same-file repeat confirms it.
-- What remains, by choice: an app that has lost the name it used and cannot
-  find the text in the thread stops and asks the user. If the user then
-  chooses to send again and the forgotten request also lands, the text
-  appears twice, attributed and visible. The helper's send time limits are
+- After round 10 one evidence rule replaced the case-by-case claims: only a
+  printed result or a `"repeat": true` answer for the same name and content
+  proves that this content landed. `committed` for a name, a listed row and
+  matching text in the thread do not. An unanswered close is reported as
+  unknown, not as still open.
+- Open points named for the slice-2 model and TLC work, not settled here: how
+  the search behaves when it is interrupted by approvals, expiry, moving
+  pages or the app's own limits (it must stay unknown); the exact helper
+  wording for each unknown outcome. For slice 5: posts with the same caption
+  and different ordered attachments.
+- What remains, by choice: an app that has lost the name it used cannot prove
+  delivery, so it stops and asks the user. If the user then chooses to send
+  again and the forgotten request also landed or lands, the text appears
+  twice, attributed and visible. The helper's send time limits are
   starting values and bound one helper run only.
 - Two chats that choose the same name for the same content are treated as
   one operation. Names that include the time make this unlikely.
