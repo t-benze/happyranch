@@ -1,5 +1,7 @@
 # U3s venue-only sequential start enablement — SB-1 (a)
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 > A0 home-isolation amendment (TASK-16235, THR-327 seq383): the persistent
 > live-home list in the fence below retains the realpaths of
 > `<passwd-home>/.happyranch` and `<passwd-home>/.happyranch-release`, and now adds

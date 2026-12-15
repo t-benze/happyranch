@@ -1,5 +1,7 @@
 # Sequential Coding U7: common transport and agent initiation
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 > THR-336 msg472 current precedence: Setup has only Allow/Disable and no Save
 > prerequisite or role editor. Settings@2 contain definition, limits and admission
 > plus format; API-only Save@2 sets caps. Save@1 PUT refuses409

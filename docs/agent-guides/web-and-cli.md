@@ -294,7 +294,12 @@ settlement, initiator-owned hold recovery and source-never-auto-completes semant
 [the current contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation) owns details.
 Discovery/composition remain read-only; no UI or thread/wake/dream authority is added.
 
-Draft → Review is supported as `release/happyranch/draft-review@1` on generic ABI@2. Use the same compose@2 member selector, exact settings pin and plural callback. [The complete Founder API Save/Allow/Disable procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration) owns configuration and original-operation recovery. Since THR-436 PR 3 the web no longer offers it: Workflow setup (Settings → Organization) sets up Coding only, an old `?workflow=draft-review` link lands on that default view without a write or cross-target action, and the Workflows tab omits the preset (its bookmarked detail and `/edit` URLs show the existing Not found). An older browser's unresolved Draft Setup claim keeps a read-only original-operation lookup (below). The server still packages and admits the preset until PR 4; the API procedure above is unchanged in this PR and no browser Start is added.
+[Draft → Review was withdrawn](contracts/reusable-workflows.md#withdrawn-preset-history).
+An old `?workflow=draft-review` link opens default Coding Setup with no write.
+Bookmarked authoring detail and edit URLs show Not found. An unresolved
+older Setup command retains read-only original-operation lookup. Explicit
+selection or fresh start returns 409 `sequential_release_unavailable`.
+New Save@2, Allow and Disable return 409 `sequential_definition_conflict`.
 
 ## Multipart uploads in the native app scheme
 
@@ -6508,10 +6513,9 @@ U8b (below) adds Setup/Save custody and the Settings → Coding pointer (removed
 
 ## U8b Workflows Setup and Settings → Coding redirect (TASK-15605)
 
-PR3 D36: `views/v2/definitions` lists installed release catalog identities Coding
-v2/v3 and Draft v1, separately from current settings, with no paging or new response
+D36 `views/v2/definitions` lists installed Coding v2/v3 separately from current settings, with no paging or new response
 fields. Synthetic registered definitions are excluded. Historical `/definitions`
-retains Coding ABI@1 content. PR4 owns the browser workflow selector. Setup's closed
+retains Coding ABI@1 content. Setup's closed
 settings/receipt shapes, pins, limits and exact 404 `sequential_settings_not_found`
 remain unchanged. On eligible pending-layout orgs, GET validates only the shown
 catalog/definition or current setting/receipt; Save/recovery validates original
@@ -6537,11 +6541,9 @@ separate Founder-authenticated Allow new runs / Disable new runs controls for fr
 admission. Save never starts work and preserves current admission (first Save initializes
 Disabled); Disable affects only fresh admission and preserves already-admitted runs'
 immutable pins. No repository, start, retry, reassign or merge control is mounted.
-Public Start@2 admission/continuation supports Coding and Draft→Review through
-genuine task completion; since THR-436 PR 3 the web offers no Draft → Review Setup
-(Coding only), and Draft Allow/Disable and cap Save remain the
-[Founder API procedure](contracts/reusable-workflows.md#founder-api-only-draft-configuration)
-until PR 4 withdraws the preset.
+Public Start@2 uses genuine task completion. Setup offers Coding only.
+[Withdrawal](contracts/reusable-workflows.md#withdrawn-preset-history) preserves
+authorized by-ID reads and original operation recovery.
 See the [Start@2 contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation)
 and [R2 setup/admission contract](contracts/reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission).
 One Save freezes one key/body (`useSequentialSettingsFence`);

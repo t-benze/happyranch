@@ -67,17 +67,16 @@ entry's `selector`, exact `pin`, `registered`, `settings.generation` and
 `assignments: explicit-required`; every role has `role`, `required: true`,
 `requirement`, `responsibilities` and `eligible_agent_ids`. Settings discovery
 contains only `id`, `generation` and `snapshot_digest`, with no preselected agent.
-Discovery reserves nothing and grants no install, setup or Allow authority. Check the current responses for org workflows and these possible presets.
+Discovery reserves nothing and grants no install, setup or Allow authority. Check the current responses for org workflows and Coding.
 
 | Selector | Roles and responsibility |
 | --- | --- |
 | `release/happyranch/coding@3` | `developer` makes the scoped change; `reviewer` independently reviews; `qa` independently verifies; `final_manager` checks evidence and performs its authorized guarded merge. |
-| `release/happyranch/draft-review@1` | `author` drafts the addressed document; independent `reviewer` approves or returns correction findings. |
 
 Eligibility requires active executable agents in the source team: workers must
 be registered workers; Final must be its registered executable team manager.
-Respect every `independent_of` edge. Coding needs four distinct agents; Draft
-needs two distinct workers. Eligibility is rechecked at admission and recovery.
+Respect every `independent_of` edge. Coding needs four distinct agents.
+Eligibility is rechecked at admission and recovery.
 
 Choose a permanent agent ID explicitly for **every** declared role at launch.
 Never fill a missing role from a bundle, org setting or a previous run. Use the
@@ -276,10 +275,13 @@ second merge is authorized. These reports are agent evidence, not engine
 verification of external truth.
 
 Coding correction edges return to develop and retire downstream selections;
-new heads require new independent review/QA. For Draft, author returns `produced`
-with the document or BLOCK. Reviewer returns `APPROVE` / `REQUEST_CHANGES` with a
-bounded JSON assessment, or BLOCK; include the selected document reference and
-digest, findings, evidence and limits. Draft's `REVISE` is undeclared and Holds.
+new heads require new independent review/QA.
+
+For an already admitted historical document run, follow the pinned node brief.
+The author returns `produced` with the document or BLOCK. The reviewer returns
+`APPROVE` or `REQUEST_CHANGES` with a bounded JSON assessment, or BLOCK.
+Include the selected reference and digest, findings, evidence and limits.
+Use callback findings for corrections. Undeclared `REVISE` holds the visit.
 
 ## Handle initiator wakes and finish the wider task
 

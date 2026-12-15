@@ -112,7 +112,7 @@ Positive rows in those operational families refuse as
 `workflow_document_data_unsupported`; they are never treated as empty or drained.
 Canonical dormant DDL, schema markers, cutover history, generic source byte/digest
 and foreign-key checks, current ownership and the sequential readers remain.
-The supported Draft → Review bundle uses the current sequential engine.
+For admitted sequential runs see [withdrawn preset history](#withdrawn-preset-history).
 
 Mixed cancellation no longer mounts the retired Coding or document inner
 writers. The selected closure must contain only ordinary or current sequential
@@ -136,7 +136,7 @@ migration, settings, admission or execution authority.
 
 The retired offline storage runbook and Coding v1 packaged resource are removed.
 Dormant stored seed bytes, SQL tables, original rows/rowids and admitted-run pins
-remain untouched. Current packages retain Coding v2/v3 and Draft → Review v1;
+remain untouched. The packaged definitions are Coding v2 and v3.
 C22 (now selected as `--sequential=hashes`) owns their fixed resource hashes plus both retained example hashes.
 
 Only the positively fresh POST `/orgs` owner creates final-v2 storage and performs
@@ -257,27 +257,36 @@ DROP, live rewrite or destructive migration is authorized. Admission controls an
 [backout/drain](../../operations/sequential-coding-cutover.md) keep their existing
 owners and operating-authority requirements.
 
-## R2 unit (c): supported Draft → Review bundle
+## Withdrawn preset history
 
-`release/happyranch/draft-review@1` is a supported bundled definition on generic
-ABI@2, alongside Coding@3. The literal release catalog and qualified registrar
-append only its immutable definition. Registration creates no settings, roles,
-Allowed admission, tasks or runs. Agent start and result procedure is in the
-[workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md).
-The unsuffixed Start@1 remains frozen. Both bundles use the same generic admission, control and continuation.
+THR-436 withdraws Draft → Review (`release/happyranch/draft-review@1`,
+engine 2, ABI @2). No package ships or registers it. Fresh Setup, authoring,
+Start@2 and prompts omit it. Authoring detail returns 404 `workflow_not_found`.
+Explicit start selection and fresh completion return 409
+`sequential_release_unavailable`, including a stale composition or one member
+of a mixed batch. The entire request refuses before any allocation or
+notification consumption. A prior result without admission grants no right
+to start. New Save@2, Allow and Disable return 409
+`sequential_definition_conflict` even for a retained Allowed generation.
+
+The registrar leaves installed records alone. No synthetic Disable, migration
+or retirement row occurs. Authorized Setup by ID, original settings, operation
+and run reads, exact committed replays and already admitted work retain their
+original facts. Keep unresolved operations bound to the original key and body.
+Coordinate all writers before relying on withdrawal. An older writer with
+the package can admit work again from retained Allowed settings.
 
 History authenticates Draft v1 from the stored canonical definition and the
 fixed pin in `sequential_release.py`. The identity and version, ABI pins,
 2,470 canonical bytes and 2,471 source bytes including one LF must match the
 pinned digests. The canonical definition ID stays reserved even if an older
-installation stored the exact pin under another ID. The live entry and the
-historical pin represent one reservation. A conflict fails closed without
-rewriting the installed rows.
+installation stored the exact pin under another ID. A conflict fails closed
+without rewriting the installed rows.
 
 Run views use that verified pin for the Draft and Review titles and choices.
 The legacy Coding transport, journal and local Final continue to reject its
 digest independently of discovery. These reads and checks need no package
-lookup. Fresh registration, discovery and admission still use the live bundle.
+lookup. The following behavior applies only to admitted historical runs.
 
 The graph has two mutually independent worker roles, `author` and `reviewer`.
 `draft` emits an addressed immutable UTF-8 `document` (at most 1,048,576 bytes),
@@ -291,8 +300,8 @@ Document quality and the review's claims/evidence are agent responsibilities.
 The engine verifies bytes, selections, declared outcomes and native settlement.
 
 Authored root limits are 16 visits, 4096 events and 2 recoveries; each node has 2
-revisions, 3 attempts and 1 recovery. Settings and per-run requests may only lower
-these bounds. Two returns are possible under authored bounds; the third meets
+revisions, 3 attempts and 1 recovery. Original settings and run limits may
+be lower. Two returns are possible under authored bounds. A third meets
 both revision and attempt exhaustion. A lower draft revision limit 1 holds on
 the second return before attempts 3. Retry/rebrief/reassign/cancel never reset
 original limits or spent history. A run return, including the last run, never
@@ -300,16 +309,14 @@ completes its source or releases an ordinary chain/fanout parent. The source's
 later genuine done after all dependencies drain owns completion. Only the
 recorded initiator wakes; no Founder thread notification is added.
 
-Raw discovery includes unavailable entries: unregistered →
-`sequential_definition_not_registered`; registered unsaved →
-`sequential_settings_absent`; first Save/Disabled →
-`sequential_settings_disabled`. Valid Saved+Allowed entries are eligible;
-a required role with no eligible source-team candidates reports
-`sequential_assignments_unavailable`. Unavailable Draft metadata does not hide
-eligible Coding. Composition is advisory; fresh callback admission rechecks
-latest settings and assignments atomically. Committed replay preserves original
-receipts/pins before later Disable checks. Neither recovery nor new runs renew
-wider-goal allowances.
+### Shared admission and reader limits
+
+For eligible releases, discovery can report `sequential_definition_not_registered`,
+`sequential_settings_absent`, `sequential_settings_disabled` or
+`sequential_assignments_unavailable`. Composition is advisory. Fresh admission
+rechecks latest settings and assignments atomically. Committed replay preserves
+original receipts and pins before later eligibility checks. Neither recovery
+nor new runs renew wider-goal allowances.
 
 Native decision parsing uses the supplied reader ledger's original traversal
 allowance: 65536 for the sequential reader and 32768 for Coding authority.
@@ -325,22 +332,9 @@ applies to admission, reopen and cancellation readers; parsers never replenish
 it. The 8192 candidate, 16 MiB retained-byte and 1 MiB value bounds, sequential
 65536-step ceiling, and all pinned run limits are unchanged.
 
-### Draft admission boundary
-
-Draft uses the same formal settings/admission ABI described in R2 unit (a)
-below. Agent/task/CLI session proof confers no Founder setup entitlement;
-source delivery performs no live operation. Agents discover Allow/Disable and
-exact generation/snapshot_digest pins using the
-[workflows skill](../../../runtime/skills/bundled/workflows/SKILL.md#discover-and-compose-a-start).
-Original operation key/body, CAS, immutable receipt and uncertainty rules remain
-with the settings owner; no role defaults fill a fresh launch.
-
-This bundle uses sequential addressed documents, separate from the retired
-old document-review lane. Its activation/return/stage/claim fences and removed
-human sign/stage transports stay retired. Historical resources and admitted
-@1/@2 pins/readers/bytes remain unchanged. Source-resource checks do not prove
-installed wheel/frozen availability, genuine provider behavior, review quality,
-live Setup/Allow, external merge truth or the separately authorized pilot.
+The earlier document-review service stays retired, including human signing,
+staging and claim transports. Source checks alone cannot prove installed
+wheel contents, provider behavior, review quality or live operation.
 
 
 ## R2 unit (b): Start@2 admission and continuation
@@ -386,7 +380,7 @@ The existing CLI start-compose accepts explicit workflow-sequential-start-compos
 and 1–8 workflows with selector/settings, stable key, request/inputs, complete
 `role_overrides`, step overrides and explicit lower_limits. Each definition role
 requires exactly one explicit eligible permanent principal. Coding needs four
-distinct principals; Draft needs both author and reviewer. Composer checks candidate
+distinct principals. Composer checks candidate
 membership and independence; fresh capture and the final writer recheck current
 eligibility. Saved bindings and bundled agents never fill roles. Absent, empty or
 partial role arrays return HTTP409 `sequential_assignment_role_required` through
@@ -437,14 +431,14 @@ finitely before allocation; no DDL or overloaded fields are introduced.
 
 @1 raw discovery/composer/decision bytes and source-terminal semantics stay frozen.
 Save never starts work; Disable is fresh-only; old fresh Coding transports remain
-refused. Draft→Review is supplied by unit(c) above. UI actions, offline script changes, live operations,
+refused. UI actions, offline script changes, live operations,
 pilot and then/fanout retirement remain outside this delivery. See the
 [existing venue and cases](../../operations/local-ci.md#start2-public-admission-and-continuation-cases).
 
 ## R2 unit (a): saved defaults and new-run admission
 
 THR-336 msg472: settings contain no role bindings. The Setup catalog now includes
-installed Coding v2/v3 and Draft v1. The browser Setup offers Coding only with
+installed Coding v2/v3. The browser Setup offers Coding only with
 Allow/Disable and read-only limits (THR-436 PR 3 removed the Draft → Review choice;
 an older browser's unresolved Draft claim keeps a read-only original-operation
 lookup, see the [web guide](../web-and-cli.md#workflows-tab-editor-thr-424-v4)); every Start@2 initiator
@@ -520,7 +514,7 @@ original bytes, not the current projection. Role-bearing replay requests refuse4
 
 Disable affects only NEW starts: latest Disabled and stale former Allowed pins
 refuse at fresh admission. Already-admitted runs retain their immutable settings,
-assignments and original replay/readability. Unit(a) supplies setup; units(b)/(c) above supply public Start@2 admission/continuation and Draft→Review registration. `scripts/setup_sequential_coding.py` is unchanged:
+assignments and original replay/readability. Unit (b) covers Start@2. `scripts/setup_sequential_coding.py` is unchanged.
 fresh offline admission still refuses `sequential_coding_registration_only`;
 original operator records stay in their separate namespace. Deployment/restart,
 live setup/Allow and the actual four-role pilot remain founder-reserved.
@@ -586,7 +580,7 @@ native writer safety remain unchanged.
 
 Eligible Setup GETs read only the requested definition, or the installed release
 catalog definitions, or the indexed current setting and its own receipt/definition.
-The separate unpaged Setup list contains Coding v2/v3 and Draft v1, excluding
+The separate unpaged Setup list contains Coding v2/v3, excluding
 arbitrary synthetic registrations; historical `/definitions` stays Coding on ABI@1.
 `SettingsView`, `GenericSettingsView`, receipt `original`, pins, limits and 404
 `sequential_settings_not_found` keep their existing closed shapes.
@@ -1127,7 +1121,7 @@ counter, outbox, control or actor-result consumption is committed. The run stays
 Held and cancellable. Cancel then the source's later genuine done remains the
 supported exit after an exhausted correction retires those inputs. Current-input
 retries retain their original bytes; reducer invalidation and renderer staleness
-checks remain unchanged. This applies to Coding v3 and Draft → Review alike.
+checks remain unchanged. The same checks apply to admitted historical runs.
 
 S4b's @2 acceptance writer must pass the original persisted count as
 `storage_event_count` to `reduce_generic_result`, independent of result counters.
@@ -1488,9 +1482,9 @@ See the [A2 contract](../../specs/2026-11-14-automatic-workflow-setup.md#a2-fres
 Existing-org storage bootstrap remains A4; source delivery grants no live setup.
 
 P01 advisory `workflow-setup-status@1` observes complete current final layout,
-marker 2 and the exact Coding@2/@3 plus Draft→Review@1 catalog pins in one
+marker 2 and the two exact Coding@2/@3 package pins with matching stored rows in one
 read-only snapshot under the org fence and identity/close bookends. Settings
-need not exist. Historical upgrade evidence is untouched and does not determine
+and the historical Draft row are optional. Historical upgrade evidence is untouched and does not determine
 readiness; `attempt_time`/`backup_path` remain null without projected proof.
 The route's original one-second deadline reaches reference/preset/identity work;
 ordinary layout callers keep five seconds and the original 32768/65536 caps.
@@ -1865,8 +1859,9 @@ strips or normalizes saved bytes. Coding release v2 is separate
 bundled data at `runtime/workflows/builtin_templates/coding.v2.json`, explicitly
 included in wheel packaging. U9a adds the package reader/selector below; inert
 U9b setup adds explicit offline registration; atomic U9b now attaches reviewed-v2
-public Coding selection and old-fresh refusal together. The three
-other files live only in documentation as **noncatalog** examples.
+public Coding selection and old-fresh refusal together. Three examples live
+only in documentation. Both ABI @1 document fixtures are superseded evidence
+at their original paths, separate from the withdrawn ABI @2 release.
 
 Historical `templates.py`, `release_templates.py`, `coding.v1.json` and
 `the retired old Coding progression provider` remain byte-identical. U1 changed no storage/schema,
@@ -1910,7 +1905,7 @@ A display name never selects a package. The release tuple, canonical ID
 and digest each reserve the full package pin, including source hash and
 ABI. Existing exact package bytes at a compatible alternate ID remain
 readable. A reserved-ID occupant or author link on a release refuses.
-The three reviewed package entries and both interpreter versions stay fixed.
+Coding v2/v3 remain packaged. The historical pin stays reserved independently.
 The original @1 grammar, explicit launch roles and source task ownership
 stay unchanged. Completing a run never completes its source task.
 
@@ -2101,7 +2096,7 @@ match a definition in both directions, its original settings and receipt,
 and the previous version and settings generation where applicable. No index
 survives the read. Save continues to use selected validation on eligible storage.
 
-The supported example with three package entries, short labels and
+The original measurement with three package entries, short labels and
 responsibilities, no runs and no intervening Setup changes is **128 Saves
 per definition and 160 total per org** (128 plus 32 on a second definition).
 The org allowance is shared. This covers both one node with one path and

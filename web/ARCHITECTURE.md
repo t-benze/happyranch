@@ -83,9 +83,11 @@ original admitted definition is unavailable. No run control is mounted.
 through `useSequentialSettingsActions` / `useSequentialSettingsFence` provider
 custody. Admission receipts and lookup outcomes stay in per-QueryClient memory
 per org and definition identity (never persisted). Setup shows Coding only and picks
-its latest version; there is no workflow choice and `?workflow=` is not read (THR-436
-PR 3 withdrew Draft → Review, so an old `?workflow=draft-review` link lands on the
-default view). The provider keeps one send fence per org. A fence whose identity has no
+its latest version. There is no workflow choice and `?workflow=` is ignored.
+After withdrawal an old `?workflow=draft-review` link opens the default view.
+Fresh Setup writes for the withdrawn preset return definitive 409
+`sequential_definition_conflict`. The provider keeps one send fence per org.
+A fence whose identity has no
 form here (an older browser's Draft → Review claim, or Coding while unlisted) locks the
 form and shows a read-only "Check original operation" panel that only GETs that
 original's lookup; a matching receipt releases only its claim and is filed under the

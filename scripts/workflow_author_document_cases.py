@@ -330,10 +330,8 @@ async def publication(ns: dict, f: Any) -> None:
     assert detail['high_water'] == C[2:] and detail['resolved'][0]['choices'][0]['destination'] == B
     page = await request(f, PATH+'workflows')
     presets = [r for r in page['workflows'] if r['origin'] == 'release']
-    assert sorted(r['identity'] for r in presets) == [ns['CODING'], ns['DR_IDENTITY']]
-    assert all(
-        r['actions'] == (['view', 'retire'] if r['identity'] == 'release/happyranch/coding' else ['view'])
-        for r in presets)
+    assert sorted(r['identity'] for r in presets) == [ns['CODING']]
+    assert presets[0]['actions'] == ['view', 'retire']
     items = page['workflows']
     while page['next_after']:
         page = await request(f, PATH+'workflows?after='+page['next_after'])

@@ -452,8 +452,8 @@ export function DesktopSettingsRoute(): JSX.Element {
 /**
  * Desktop element for the retired `/orgs/:slug/workflows/setup[?workflow=…]`: open the
  * Settings dialog at Organization (which hosts workflow Setup) over a stable Main page,
- * the Workflows list. The query (selected preset) and the Setup anchor travel with that
- * Main URL, which the dialog's Setup reads. Main never lands back on this URL, so the
+ * the Workflows list. The Main URL preserves the query and the Setup anchor.
+ * Setup ignores the old preset query. Main never lands back on this URL, so the
  * Settings route cannot bounce between the two.
  */
 export function DesktopWorkflowSetupRoute(): JSX.Element {

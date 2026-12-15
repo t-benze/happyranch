@@ -328,7 +328,7 @@ def build_capabilities_prompt(
     if workflow_start_v2_discovery and not self_only:
         sections.extend([
             "@2 admission supported for your own ordinary manager task and its owned wait set.",
-            "To find the supported generic catalog, page CLI GET /api/v1/orgs/ORG/workflows/sequential/start-context/v2?session_id=SID&index=1 with &after=next_after until null. Check exact &definition=identity@version without index for active presets or org workflows. Never assume Coding@3 or Draft→Review@1 is available. Use one eligible worker per org node and different workers on each return pair.",
+            "To find the supported generic catalog, page CLI GET /api/v1/orgs/ORG/workflows/sequential/start-context/v2?session_id=SID&index=1 with &after=next_after until null. Check exact &definition=identity@version without index for active presets or org workflows. Never assume Coding@3 is available. Use one eligible worker per org node and different workers on each return pair.",
             "The same read-only start-compose command accepts explicit format workflow-sequential-start-compose@2 and 1–8 workflows.",
             "Supply role_overrides with exactly one explicit eligible permanent principal for every definition role; discovery says explicit-required and lists eligible_agent_ids, with no preselection.",
             "Saved bindings and bundled defaults never fill a missing role; empty/partial/absent role arrays refuse sequential_assignment_role_required (409), with zero batch allocation.",

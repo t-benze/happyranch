@@ -5162,7 +5162,7 @@ See the [bounds, proof sources and shutdown contract](contracts/jobs-and-cleanup
 
 ### Current engine-2 visit jobs
 
-Current Coding v3 and Draft-to-Review engine-2/@2 visits support authorized jobs
+Eligible live engine-2/@2 visits, including admitted historical runs, support authorized jobs
 and a separate native blocked wait. Final node results still omit job waits,
 decisions and manager assessment. The native continuation preserves the same
 task/visit/run/principal and frozen inputs while rotating its SID; no business

@@ -1,5 +1,7 @@
 # Jobs — Design Spec
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 ## Automatic job admission — THR309seq1
 
 Obtain any required content authorization in an existing thread BEFORE job

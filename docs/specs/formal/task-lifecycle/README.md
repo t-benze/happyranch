@@ -1,5 +1,7 @@
 # Task lifecycle: bounded TLA+ pilot
 
+> **THR-436 update.** Current [preset availability and retained history](../../../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 THR-386 bounded pilot (TASK-18026 / TASK-18023), updated for the founder-approved
 revisit dedupe repair (TASK-18273 / TASK-18272). Source mapping was rechecked at
 `774c91572` on 2026-11-21. This models the repair in this branch; it is not a proof

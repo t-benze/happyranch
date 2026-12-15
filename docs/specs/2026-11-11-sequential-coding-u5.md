@@ -1,5 +1,7 @@
 # Sequential Coding U5: current evidence and local Final capability
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 THR-336 cleanup B removes the old Coding start/callback/progression mounts.
 Historical old Coding lane descriptions below grant no operation. Current
 sequential repository/Final transports, original pins, native settlement and

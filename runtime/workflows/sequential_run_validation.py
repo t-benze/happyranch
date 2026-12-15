@@ -210,6 +210,9 @@ def _pins(conn: sqlite3.Connection, metadata: dict, *, org_slug: str, definition
     """Fresh admission alone requires the latest settings generation."""
     compiled, setting, snapshot = _original_pins(conn, metadata, org_slug=org_slug,
         definition_id=definition_id, settings_id=settings_id, budget=budget)
+    from runtime.workflows.sequential_release import SequentialReleaseUnavailable, is_withdrawn_preset
+    if is_withdrawn_preset(compiled.pin):
+        raise SequentialReleaseUnavailable('sequential_release_unavailable')
     identity = compiled.pin.identity
     if identity.startswith('org/'):
         from runtime.workflows.sequential_authoring import active_head

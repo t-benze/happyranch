@@ -1,5 +1,7 @@
 # U3b selected admission validator and inert first activation
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 Append-only source design pointer, TASK-14635 → TASK-14633 → ROOT TASK-14563.
 Founder THR336 msg85 approves TASK14461 plan revision3 SOURCE; msg95 continues.
 TASK14630 revision2 sections2/3/5 control the selected validator and supersede

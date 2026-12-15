@@ -1,5 +1,7 @@
 # Sequential engine U3c — inert lifecycle source
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 The separate inactive S4a @2 hold/control source is described in
 [reusable workflow contracts](../agent-guides/contracts/reusable-workflows.md#s4a-held-and-controls-2-inactive-consumer).
 This U3c record continues to describe unchanged @1 bytes and lifecycle.

@@ -109,9 +109,6 @@ EXPECTED_REGISTERED_DEFINITIONS = (
     ('release/happyranch/coding', 3,
      'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36',
      '65b1045adf4f204f918a70a281b5a3c8cae7eaa7d9b603a3e7f3bd6242581dae'),
-    ('release/happyranch/draft-review', 1,
-     '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
-     'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65'),
 )
 CODING = 'release/happyranch/coding'
 DR_SELECTOR = 'release/happyranch/draft-review@1'
@@ -133,7 +130,7 @@ SEQUENTIAL_CASES = (
 pin_history_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--pin-history='):
     pin_history_case = sys.argv[1].split('=', 1)[1]
-    assert pin_history_case in ('fresh', 'upgrade', 'views', 'replay', 'pins', 'links', 'legacy', 'capture', 'sweep')
+    assert pin_history_case in ('fresh', 'upgrade', 'views', 'replay', 'pins', 'links', 'legacy', 'capture', 'sweep', 'cutover', 'settings', 'writers', 'mixed')
     sys.argv[1:] = ['--assignments']
 sequential_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--sequential='):
@@ -2030,7 +2027,7 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
                     assert before[0] == after[0]
                     assert all(after[1][table] == rows for table, rows in before[1].items() if table != 'workflow_seq_definitions'), 'no_setup_effect: registrar changed another table'
                     assert {p: p.read_bytes() for p in (root/'org').rglob('*') if p.is_file()} == files, 'no_setup_effect: metadata/roles changed'
-                    assert conn.total_changes-changes == 3, 'no_setup_effect: expected exactly Coding v2/v3 and Draft v1 definition INSERTs'
+                    assert conn.total_changes-changes == 2, 'no_setup_effect: expected exactly Coding v2/v3 definition INSERTs'
                     registration.append((before, after))
                 with patch.object(builtin.SequentialBuiltinStore, 'ensure_registered', observe_register if s8a_case or not sys.argv[1:] else original_register):
                     org = OrgState.load(slug='scratch', root=root, settings=Settings())
@@ -2131,7 +2128,6 @@ if sys.argv[1:] in ([], ['--bundled-catalog'], ['--start-context'], ['--start-co
                         (directory / 'second.json').write_bytes(raw)
                         (directory / 'coding.v2.json').write_bytes(Path('runtime/workflows/builtin_templates/coding.v2.json').read_bytes())
                         (directory / 'coding.v3.json').write_bytes(Path('runtime/workflows/builtin_templates/coding.v3.json').read_bytes())
-                        (directory / 'draft-review.v1.json').write_bytes(Path('runtime/workflows/builtin_templates/draft-review.v1.json').read_bytes())
                         entry = SimpleNamespace(package='runtime', resource=('workflows', 'builtin_templates', 'second.json'),
                             size=len(raw), pin=second.pin)
                         manifest = dict(original_manifest)
@@ -10249,10 +10245,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert setup_no_work(f) == no_work, 'B27 Save/Allow allocated work'
                     response = await read()
                     context = response.json()
-                    assert [d['selector'] for d in context['definitions']] == ['release/happyranch/coding@3','release/happyranch/draft-review@1'], 'real generic catalog membership drifted'
-                    selected, = [d for d in context['definitions'] if d['selector']=='release/happyranch/coding@3']
-                    draft, = [d for d in context['definitions'] if d['selector']=='release/happyranch/draft-review@1']
-                    assert draft['registered'] and draft['admission']=='Disabled' and draft['unavailable_cause']=='sequential_settings_absent'
+                    selected, = context['definitions']
+                    assert selected['selector'] == CODING + '@3', 'real generic catalog membership drifted'
                     assert context['format'] == 'workflow-sequential-start-context@2' and context['max_runs'] == 8
                     assert context['source_semantics'] == 'initiator-continues'
                     assert context['availability'] == 'admission-supported' and context['unavailable_cause'] is None, 'C1 supported admission not advertised'
@@ -11390,7 +11384,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert f.conn.execute('SELECT count(*) FROM workflow_seq_runs').fetchone()[0] == 0
                 before, changes = tuple(f.conn.iterdump()), f.conn.total_changes
                 for path, versions in (('/workflows/sequential/definitions', {2}),
-                        ('/workflows/sequential/views/v2/definitions', {1, 2, 3})):
+                        ('/workflows/sequential/views/v2/definitions', {2, 3})):
                     initial = (await setup_request(f, 'GET', path)).json()
                     assert initial['storage'] == 'storage readable', (path, initial)
                     assert {d['pin']['version'] for d in initial['definitions']} == versions
@@ -11408,7 +11402,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             definitions = definitions_response.json()
             if os.environ.get('WORKFLOW_SETUP_LIST_OUTPUT'):
                 Path(os.environ['WORKFLOW_SETUP_LIST_OUTPUT']).write_bytes(definitions_response.content)
-            assert {d['pin']['version'] for d in definitions['definitions']} == {1,2,3}, 'D36 Setup catalog dropped a registered release'
+            assert {d['pin']['version'] for d in definitions['definitions']} == {2,3}, 'D36 Setup catalog must contain only Coding v2 and v3'
             assert (await setup_request(f, 'GET', current_path)).json() == saved['original']
             assert json.loads(f.conn.execute('SELECT snapshot_bytes FROM workflow_seq_settings WHERE id=?', (saved['original']['id'],)).fetchone()[0]) == saved['original']['snapshot']
             if case == 'first_save':
@@ -13739,7 +13733,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 assert {p.name:p.read_bytes() for p in attempt.directory.iterdir()} == records
         print('PASS S8b', case, 'original rows/receipts preserved; no live operation', flush=True)
 
-    # THR-336 R2(c): real released resources and registrar, private ASGI/native
+    # Real released resources and registrar, private ASGI/native
     # callbacks. The only fabricated native facts are positive closure receipts;
     # no provider is launched and no catalog/engine/receipt answer is replaced.
     from contextlib import asynccontextmanager
@@ -13747,21 +13741,11 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.workflows.sequential_release import generic_start_catalog
         return {c.pin.identity: c for c in generic_start_catalog()}
 
-    def dr_save(key='draft-save', generation=0, *, revisions=2):
-        compiled = dr_catalog()[DR_IDENTITY]
-        return dict(format='workflow-sequential-settings-put@2', operation_key=key, expected_generation=generation,
-            definition=compiled.pin.model_dump(mode='json'),
-            limits=dict(max_visits=16,max_events=4096,max_recoveries=2,node_revisions=dict(draft=revisions,review=2)))
-
     def dr_inventory(f):
         return tuple(f.conn.iterdump()), dict(f.db._v2_live_attempt_owners), tuple(s6queue(f))
 
-    def dr_fixture(*, configured=True):
-        # The original pin-history capture and shipped-preset checks use both releases.
-        return seq_fixture(configured=configured, shipped=True)
-
     @asynccontextmanager
-    async def seq_fixture(*, configured=True, shipped=False, launch=False, admitted=None):
+    async def seq_fixture(*, configured=True, launch=False, admitted=None, cutover=None):
         import httpx
         from runtime.daemon.app import create_app
         from runtime.daemon.state import DaemonState
@@ -13769,8 +13753,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         from runtime.orchestrator.host_supervisor import HostSessionSupervisor, canary_policy
         from runtime.platform.passthrough_backend import PassthroughBackend
         from runtime.runtime import port_file
-        with s3_fixture(released=True, snapshot=admitted) as f:
-            if admitted is None:
+        with s3_fixture(released=True, snapshot=admitted or cutover) as f:
+            if admitted is cutover is None:
                 f.db.insert_thread(ThreadRecord(id='THR-draft',subject='Private real-bundle source'))
                 f.db.insert_task(TaskRecord(id='s5-parent',assigned_agent='s3_manager',team='engineering',
                     task_type='task',status='in_progress',block_kind='delegated',brief='Wider bounded goal'))
@@ -13788,14 +13772,19 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             (home/'daemon.token').write_text('synthetic-setup-founder')
             port_file().write_text('43210')
             f.catalog = dr_catalog()
-            f.primary = DR_IDENTITY if shipped else CODING
-            if admitted is not None:
+            f.primary = CODING
+            if cutover is not None:
+                f.org.sessions.set_active(f.source.id, f.source.assigned_agent, f.source.current_session_id, org_slug='scratch')
+                f.settings = {row['definition_identity']: dict(snapshot=json.loads(row['snapshot_bytes']), **dict(row))
+                    for row in f.conn.execute('SELECT * FROM workflow_seq_settings ORDER BY generation')}
+            if admitted is not None or cutover is not None:
                 from scripts.workflow_pin_history_cases import proof
                 from runtime.workflows.sequential_definition import compile_generic_definition
                 row, = f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=?', (DR_IDENTITY,))
                 proof(globals(), row)
                 f.catalog[DR_IDENTITY] = compile_generic_definition(row['definition_bytes'], source_digest=DR_SOURCE)
                 f.primary = DR_IDENTITY
+            if admitted is not None:
                 run, = f.conn.execute('SELECT * FROM workflow_seq_runs')
                 assert (run['state'], run['progress']) == ('running', 'queued')
                 assert json.loads(run['start_bytes'])['definition'] == f.catalog[DR_IDENTITY].pin.model_dump(mode='json')
@@ -13815,22 +13804,17 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     if f.conn.execute('SELECT 1 FROM workflow_seq_source_wait_sets WHERE source_task_id=?',(f.source.id,)).fetchone():
                         s5page(f,value,write=True)
                 f.sid=sid
-                if admitted is None:
+                if admitted is cutover is None:
                     await sid('draft-initial')
                 try:
-                    if configured and admitted is None:
-                        f.coding_save=setup_command(f,'coding-save')
-                        f.settings={};f.operation_receipts={}
-                        if shipped:
-                            f.draft_save = dr_save()
-                        for body in ((f.draft_save, f.coding_save) if shipped else (f.coding_save,)):
-                            response=await setup_put(f,body)
-                            f.operation_receipts[body['operation_key']]=response.content
-                            assert response.json()['original']['generation']==1
-                            assert response.json()['original']['snapshot']['admission']=='Disabled'
-                            allowed=await setup_put(f,setup_admission(body,body['operation_key']+'-allow',1))
-                            f.settings[body['definition']['identity']]=allowed.json()['original']
-                            f.operation_receipts[body['operation_key']+'-allow']=allowed.content
+                    if configured and admitted is cutover is None:
+                        f.coding_save = setup_command(f, 'coding-save')
+                        response = await setup_put(f, f.coding_save)
+                        assert response.json()['original']['generation'] == 1
+                        assert response.json()['original']['snapshot']['admission'] == 'Disabled'
+                        allowed = await setup_put(f, setup_admission(f.coding_save, 'coding-save-allow', 1))
+                        f.settings = {CODING: allowed.json()['original']}
+                        f.operation_receipts = {'coding-save': response.content, 'coding-save-allow': allowed.content}
                     if launch:
                         from runtime.orchestrator.executor_binary_registry import set_binary, validate_binary
                         # DaemonState normally attaches this same tracker at
@@ -13868,7 +13852,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         if code: assert response.json()['detail']['code']==code,response.text
         return response
 
-    async def dr_compose(f, identities=None, *, error=None, count=None, overrides=None):
+    async def dr_compose(f, identities=None, *, error=None, count=None, overrides=None, old_context=None):
         import httpx
         from cli.main import build_parser
         if identities is None: identities = (f.primary,)
@@ -13890,6 +13874,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         loop=asyncio.get_running_loop();real=httpx.Client;out,err=io.StringIO(),io.StringIO()
         def transport(request):
             assert request.method=='GET' and 'authorization' not in request.headers
+            if old_context is not None:
+                assert set(request.url.params.get_list('definitions')) == {d['selector'] for d in old_context['definitions']}
+                return httpx.Response(200, content=s4bytes(old_context))
             response=asyncio.run_coroutine_threadsafe(f.client.send(request),loop).result(timeout=10)
             return httpx.Response(response.status_code,content=response.content,headers=response.headers)
         def invoke():
@@ -13912,7 +13899,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
 
     async def dr_post(f, decision, *, status=200, code=None, body=None, consume=True):
         payload=body or dict(session_id=f.source.current_session_id,agent='s3_manager',status='completed',confidence=80,
-            output_summary='Private released Draft boundary',decision=decision)
+            output_summary='Private sequential boundary',decision=decision)
         before=dr_inventory(f)
         response=await f.client.post('/api/v1/orgs/scratch/tasks/'+f.source.id+'/completion',headers=f.auth,json=payload)
         assert response.status_code==status,(status,response.status_code,response.text)
@@ -14760,12 +14747,15 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     print('caller ledger',ledger.__name__,start,'admitted' if admitted else 'refused',budget.traversed,ceiling,flush=True)
             return
         if case=='package':
-            catalog=dr_catalog();assert set(catalog)=={'release/happyranch/coding',DR_IDENTITY}
-            c=catalog[DR_IDENTITY];entry=release.STAGED_GENERIC[(DR_IDENTITY,1)]
-            raw=release.resources.files('runtime').joinpath(*entry.resource).read_bytes()
-            assert entry.size==2471 and len(raw)==entry.size and raw[-1:]==b'\n' and raw[-2:-1]!=b'\n'
+            from scripts.workflow_cutover_cases import checkpoint
+            assert set(dr_catalog()) == {CODING}
+            assert not release.resources.files('runtime').joinpath('workflows', 'builtin_templates', 'draft-review.v1.json').is_file()
+            async with seq_fixture(cutover=checkpoint('unsaved')) as f:
+                c = f.catalog[DR_IDENTITY]
+            raw = c.raw + b'\n'
+            assert len(c.raw) == 2470 and len(raw) == 2471 and not c.raw.endswith(b'\n')
             assert hashlib.sha256(raw).hexdigest()==DR_SOURCE and hashlib.sha256(raw[:-1]).hexdigest()==DR_DIGEST
-            assert c.raw==raw[:-1] and c.pin.source_digest==DR_SOURCE and c.pin.definition_digest==DR_DIGEST
+            assert c.pin.source_digest==DR_SOURCE and c.pin.definition_digest==DR_DIGEST
             assert all(getattr(c.pin,k)==f'workflow-sequential-{k}@2' for k in ('compiler','validator','interpreter','capabilities'))
             d=json.loads(c.raw)
             assert d['identity']==DR_IDENTITY and d['version']==1 and d['format']=='workflow-sequential-definition@2'
@@ -14779,40 +14769,40 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             assert d['nodes'][1]['outcomes']['REQUEST_CHANGES']==dict(action='next',node='draft',consume_counter='node_revisions',invalidate_dependents=True)
             assert d['limits']==dict(max_visits=16,max_events=4096,max_recoveries=2)
             assert all(n['limits']==dict(revisions=2,attempts=3,recoveries=1) for n in d['nodes'])
-            assert len(preset_catalog())==3
+            assert len(preset_catalog())==2
             return
         if case=='conflicts':
-            entry=release.STAGED_GENERIC[(DR_IDENTITY,1)]
+            entry=release.STAGED_GENERIC[(CODING,3)]
             for change,code in [(dict(size=entry.size+1),'sequential_release_corrupt'),
                     (dict(pin=entry.pin.model_copy(update={'source_digest':'0'*64})),'sequential_release_corrupt'),
                     (dict(pin=entry.pin.model_copy(update={'compiler':'workflow-sequential-compiler@1'})),'sequential_release_corrupt'),
-                    (dict(resource=('workflows','builtin_templates','missing-draft.json')),'sequential_release_unavailable')]:
+                    (dict(resource=('workflows','builtin_templates','missing-coding.json')),'sequential_release_unavailable')]:
                 altered=replace(entry,**change)
-                with patch.dict(release.STAGED_GENERIC,{(DR_IDENTITY,1):altered}):
+                with patch.dict(release.STAGED_GENERIC,{(CODING,3):altered}):
                     try: release.select_staged_release(altered.pin)
                     except release.SequentialReleaseUnavailable as exc: assert exc.code==code,(exc.code,code)
                     else: raise AssertionError('corrupt release accepted')
-            assert release.generic_start_catalog(DR_SELECTOR)[0].pin==entry.pin
-            async with dr_fixture(configured=False) as f:
+            assert release.generic_start_catalog(CODING+'@3')[0].pin==entry.pin
+            async with seq_fixture(configured=False) as f:
                 # Conflict is a negative-only private row mutation, never repair.
-                dr_corrupt_definition(f,'UPDATE workflow_seq_definitions SET source_digest=? WHERE identity=?',('0'*64,DR_IDENTITY))
+                dr_corrupt_definition(f,'UPDATE workflow_seq_definitions SET source_digest=? WHERE identity=? AND version=3',('0'*64,CODING))
                 before=tuple(f.conn.iterdump())
                 try: SequentialBuiltinStore(f.org).ensure_registered()
                 except ValueError as exc: assert str(exc)=='sequential_coding_definition_conflict',str(exc)
                 else: raise AssertionError('conflicting definition repaired')
                 assert tuple(f.conn.iterdump())==before
-                dr_corrupt_definition(f,'UPDATE workflow_seq_definitions SET source_digest=? WHERE identity=?',(DR_SOURCE,DR_IDENTITY))
+                dr_corrupt_definition(f,'UPDATE workflow_seq_definitions SET source_digest=? WHERE identity=? AND version=3',(entry.pin.source_digest,CODING))
                 SequentialBuiltinStore(f.org).ensure_registered()
             return
         if case=='hashes':
             hashes={
                 'docs/agent-guides/contracts/reusable-workflows-examples/draft-review-v1.json':'9bd833e0ea0f474ef1bcdc5d291603d508320747a4699e9cdb3286e8b5c97800',
                 'docs/agent-guides/contracts/reusable-workflows-examples/draft-review-v2-data-variation.json':'f3906d2a17efdda13bf7776e74a9b9c26c0b8d1e6e57913edc99ba74985d3713',
-                'runtime/workflows/builtin_templates/draft-review.v1.json':'7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
                 'runtime/workflows/builtin_templates/coding.v2.json':'5039e9eb60a03f8de110b40123a123d25962fbff48c39af5271a0666d679d065',
                 'runtime/workflows/builtin_templates/coding.v3.json':'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36'}
             assert all(hashlib.sha256(Path(p).read_bytes()).hexdigest()==h for p,h in hashes.items())
-            print('hashes five fixed supported-resource/example hashes; raw base/head exporters + cmp REQUIRED separately',flush=True)
+            assert not Path('runtime/workflows/builtin_templates/draft-review.v1.json').exists()
+            print('hashes four fixed supported-resource/example hashes; raw base/head exporters + cmp REQUIRED separately',flush=True)
             return
         if case in ('addressed_output', 'returned_findings', 'exhaustion', 'prompts'):
             for revisions in ((2, 1) if case == 'exhaustion' else (2,)):
@@ -14876,13 +14866,13 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 else:
                     await sequential_native_case(f, case)
             return
-        async with dr_fixture(configured=case not in ('registration','discovery','eligibility','setup','invalid_settings','setup_list','setup_procedure')) as f:
+        async with seq_fixture(configured=case not in ('registration','discovery','eligibility','setup','invalid_settings','setup_list','setup_procedure')) as f:
             if case=='registration':
                 rows=tuple(tuple(r) for r in f.conn.execute('SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions ORDER BY identity,version'))
                 assert rows==tuple(sorted(EXPECTED_REGISTERED_DEFINITIONS))
                 assert not f.conn.execute('SELECT 1 FROM workflow_seq_settings').fetchone()
                 assert not f.conn.execute('SELECT 1 FROM workflow_seq_runs').fetchone()
-                dr_corrupt_definition(f,'DELETE FROM workflow_seq_definitions WHERE identity=?',(DR_IDENTITY,))
+                dr_corrupt_definition(f,'DELETE FROM workflow_seq_definitions WHERE identity=? AND version=3',(CODING,))
                 work=setup_no_work(f);changes=f.conn.total_changes
                 SequentialBuiltinStore(f.org).ensure_registered()
                 assert f.conn.total_changes-changes==1 and setup_no_work(f)==work
@@ -14892,40 +14882,37 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 read_sequential_history(f.conn,expected_org_slug='scratch');assert not f.conn.execute('PRAGMA foreign_key_check').fetchall()
             elif case in ('discovery','eligibility'):
                 f.settings={}
-                # Configure Coding first: Draft unavailability cannot hide it.
-                coding=setup_command(f,'matrix-coding');await setup_put(f,coding)
-                f.settings['release/happyranch/coding']=(await setup_put(f,setup_admission(coding,'matrix-coding-allow',1))).json()['original']
                 async def matrix(cause,generation=None,admission='Disabled',registered=True):
                     response=await dr_read(f)
                     entries={x['selector']:x for x in response.json()['definitions']}
-                    assert set(entries)=={DR_SELECTOR,'release/happyranch/coding@3'}
-                    d=entries[DR_SELECTOR];assert d['registered']==registered and d['admission']==admission and d['unavailable_cause']==cause,d
-                    assert entries['release/happyranch/coding@3']['unavailable_cause'] is None
+                    assert set(entries) == {CODING+'@3'}
+                    d = entries[CODING+'@3']
+                    assert d['registered']==registered and d['admission']==admission and d['unavailable_cause']==cause,d
                     assert (d['settings'] is None)==(generation is None)
                     if generation is not None:
-                        assert d['settings']['generation']==generation and d['pin']==dr_save()['definition']
+                        assert d['settings']['generation']==generation and d['pin']==setup_command(f,'matrix-save')['definition']
                         assert 'defaults' not in d and set(d['settings'])=={'id','generation','snapshot_digest'}
-                        assert d['limits']==dr_save()['limits']
-                    exact=await dr_read(f,selector=DR_SELECTOR);assert exact.json()['definitions']==[d]
+                        assert d['limits']==setup_command(f,'matrix-save')['limits']
+                    exact=await dr_read(f,selector=CODING+'@3');assert exact.json()['definitions']==[d]
                     assert [x['selector'] for x in entries.values() if x['unavailable_cause'] is None]==(
-                        ['release/happyranch/coding@3',DR_SELECTOR] if cause is None else ['release/happyranch/coding@3'])
+                        [CODING+'@3'] if cause is None else [])
                     return d
                 # Negative row absence preserves actual package/catalog.
-                original=dict(f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=?',(DR_IDENTITY,)).fetchone())
-                dr_corrupt_definition(f,'DELETE FROM workflow_seq_definitions WHERE identity=?',(DR_IDENTITY,))
+                original=dict(f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=? AND version=3',(CODING,)).fetchone())
+                dr_corrupt_definition(f,'DELETE FROM workflow_seq_definitions WHERE identity=? AND version=3',(CODING,))
                 await matrix('sequential_definition_not_registered',registered=False)
-                f.settings[DR_IDENTITY]=dict(generation=1,snapshot_digest='0'*64,snapshot=dict(limits=dr_save()['limits']))
+                f.settings[CODING]=dict(generation=1,snapshot_digest='0'*64,snapshot=dict(limits=setup_command(f,'matrix-save')['limits']))
                 await dr_compose(f,error='sequential_settings_conflict')
-                direct=dict(format='workflow-sequential-start@2',operation_key='unset-direct',definition=dr_save()['definition'],
-                    settings=dict(generation=1,snapshot_digest='0'*64),request='Private request',inputs=[],role_overrides=[],step_overrides=[],lower_limits=dr_save()['limits'])
+                direct=dict(format='workflow-sequential-start@2',operation_key='unset-direct',definition=setup_command(f,'matrix-save')['definition'],
+                    settings=dict(generation=1,snapshot_digest='0'*64),request='Private request',inputs=[],role_overrides=[],step_overrides=[],lower_limits=setup_command(f,'matrix-save')['limits'])
                 # Missing definition/settings rows use the existing selection
                 # unavailable refusal, before the later pin-conflict check.
                 await dr_post(f,dict(action='workflow_start',workflows=[direct]),status=409,code='sequential_start_unavailable')
                 SequentialBuiltinStore(f.org).ensure_registered();await matrix('sequential_settings_absent')
                 await dr_compose(f,error='sequential_settings_conflict')
                 await dr_post(f,dict(action='workflow_start',workflows=[direct]),status=409,code='sequential_start_unavailable')
-                assert dict(f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=?',(DR_IDENTITY,)).fetchone())==original
-                save=dr_save();saved=(await setup_put(f,save)).json()['original'];f.settings[DR_IDENTITY]=saved
+                assert dict(f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE identity=? AND version=3',(CODING,)).fetchone())==original
+                save=setup_command(f,'matrix-save');saved=(await setup_put(f,save)).json()['original'];f.settings[CODING]=saved
                 await matrix('sequential_settings_disabled',1)
                 await dr_compose(f,error='sequential_settings_disabled')
                 # Copied valid command reaches native writer with Disabled settings.
@@ -14933,26 +14920,24 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     settings={k:saved[k] for k in ('generation','snapshot_digest')},request='Private request',inputs=[],role_overrides=[],step_overrides=[],lower_limits=save['limits'])
                 response=await dr_post(f,dict(action='workflow_start',workflows=[direct]),status=409)
                 assert 'sequential_admission_pin_conflict' in response.text,response.text
-                allowed=(await setup_put(f,setup_admission(save,'matrix-allow',1))).json()['original'];f.settings[DR_IDENTITY]=allowed
+                allowed=(await setup_put(f,setup_admission(save,'matrix-allow',1))).json()['original'];f.settings[CODING]=allowed
                 await matrix(None,2,'Allowed');composed=await dr_compose(f)
                 disabled=(await setup_put(f,setup_admission(save,'matrix-disable',2,'Disabled'))).json()['original']
-                f.settings[DR_IDENTITY]=disabled;await matrix('sequential_settings_disabled',3)
+                f.settings[CODING]=disabled;await matrix('sequential_settings_disabled',3)
                 response=await dr_post(f,composed,status=409);assert any(c in response.text for c in ('settings_conflict','settings_generation','settings_disabled','admission_pin_conflict')),response.text
                 # Setup never stores role inputs; fresh eligibility remains at Start.
-                await setup_put(f,dict(dr_save('matrix-cross',3),bindings=[dict(role='author',principal='s3_other')]),expected=422,code='sequential_settings_request_invalid')
-                f.settings[DR_IDENTITY]=(await setup_put(f,setup_admission(save,'matrix-reallow',3))).json()['original']
+                await setup_put(f,dict(setup_command(f,'matrix-cross',3),bindings=[dict(role='developer',principal='s3_other')]),expected=422,code='sequential_settings_request_invalid')
+                f.settings[CODING]=(await setup_put(f,setup_admission(save,'matrix-reallow',3))).json()['original']
                 await matrix(None,4,'Allowed')
                 await dr_compose(f)
-                await dr_compose(f,overrides=dict(role_overrides=[dict(role='author',principal='s3_other'),
-                    dict(role='reviewer',principal='s3_review')]),error='sequential_assignment_role_ineligible')
-                for selector in (DR_IDENTITY+'@2','release/unknown/workflow@1'):
+                await dr_compose(f,overrides=dict(role_overrides=[dict(role='developer',principal='s3_other'),
+                    *s3_role_inputs(('reviewer','qa','final_manager'))]),error='sequential_assignment_role_ineligible')
+                for selector in (DR_SELECTOR,DR_IDENTITY+'@2','release/unknown/workflow@1'):
                     await dr_read(f,selector=selector,status=409,code='sequential_release_unavailable')
                 await dr_read(f,params=[('session_id',f.source.current_session_id),('definition',DR_SELECTOR),('definition',DR_SELECTOR)],status=422,code='sequential_start_context_invalid')
             elif case in ('setup','setup_procedure'):
-                coding=setup_command(f,'procedure-coding');await setup_put(f,coding)
-                coding_before=(await setup_put(f,setup_admission(coding,'procedure-coding-allow',1))).json()['original']
-                body=dr_save();work=setup_no_work(f)
-                path='/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fdraft-review'
+                body=setup_command(f,'matrix-save');work=setup_no_work(f)
+                path='/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fcoding'
                 initial=await setup_request(f,'GET',path,expected=404,code='sequential_settings_not_found')
                 receipts=[]
                 for command,lookup in [(body,'/workflows/sequential/settings/v2/operations?operation_key='),
@@ -14964,26 +14949,25 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     assert (await setup_request(f,'GET',path)).json()==receipt
                     assert set(receipt['snapshot'])=={'format','definition','limits','admission'} and receipt['snapshot']['definition']==body['definition']
                     assert setup_no_work(f)==work
-                    assert (await setup_request(f,'GET','/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fcoding')).json()==coding_before
                 assert [(r['generation'],r['snapshot']['admission']) for r in receipts]==[(1,'Disabled'),(2,'Allowed'),(3,'Disabled')]
                 # A later Save preserves Allowed independently from Disable.
                 await setup_put(f,setup_admission(body,'again-allow',3))
-                later=(await setup_put(f,dr_save('later-save',4))).json()['original'];assert later['snapshot']['admission']=='Allowed'
+                later=(await setup_put(f,setup_command(f,'later-save',4))).json()['original'];assert later['snapshot']['admission']=='Allowed'
                 print(case,'documented Save/lookup/read/Allow/lookup/read/Disable/lookup/read HTTP200; generations1/2/3; zero work',flush=True)
             elif case=='invalid_settings':
-                first=dr_save()
+                first=setup_command(f,'matrix-save')
                 await setup_put(f,first)
                 for label,edit,status,code in [
                     ('bindings-empty',lambda x:x.update(bindings=[]),422,'sequential_settings_request_invalid'),
-                    ('bindings-full',lambda x:x.update(bindings=[dict(role='author',principal='s3_author')]),422,'sequential_settings_request_invalid'),
+                    ('bindings-full',lambda x:x.update(bindings=[dict(role='developer',principal='s3_author')]),422,'sequential_settings_request_invalid'),
                     ('pin',lambda x:x['definition'].update(definition_digest='0'*64),409,'sequential_definition_conflict'),
                     ('abi',lambda x:x['definition'].update(compiler='workflow-sequential-compiler@1'),422,'sequential_settings_request_invalid'),
                     ('root',lambda x:x['limits'].update(max_visits=17),422,'sequential_settings_limits_invalid'),
-                    ('node',lambda x:x['limits']['node_revisions'].update(draft=3),422,'sequential_settings_limits_invalid')]:
+                    ('node',lambda x:x['limits']['node_revisions'].update(develop=3),422,'sequential_settings_limits_invalid')]:
                     value=deepcopy(first);value.update(operation_key='bad-'+label,expected_generation=1);edit(value)
                     before=tuple(f.conn.iterdump());await setup_put(f,value,expected=status,code=code);assert tuple(f.conn.iterdump())==before
                 before=tuple(f.conn.iterdump())
-                await setup_put(f,dr_save('stale',0),expected=409,code='sequential_settings_generation_stale')
+                await setup_put(f,setup_command(f,'stale',0),expected=409,code='sequential_settings_generation_stale')
                 await setup_put(f,dict(first,limits=dict(first['limits'],max_events=100)),expected=409,code='sequential_settings_operation_conflict')
                 assert tuple(f.conn.iterdump())==before
             elif case=='audience':
@@ -15002,27 +14986,31 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 await start2_cases('audience')
                 print('audience mapped keeper start2=audience: thread/wake/dream/recovery/carrier/visit/foreign guards',flush=True)
             elif case=='compose':
-                one=await dr_compose(f,overrides=dict(role_overrides=[dict(role='author',principal='s3_alt'),dict(role='reviewer',principal='s3_review')],
-                    step_overrides=[dict(node='draft',model=None,reasoning_effort=None)]))
-                assert len(one['workflows'])==1 and one['workflows'][0]['step_overrides'][0]==dict(node='draft',model=None,reasoning_effort=None)
-                mixed=await dr_compose(f,(DR_IDENTITY,'release/happyranch/coding'))
-                assert [w['definition'] for w in mixed['workflows']]==[f.catalog[i].pin.model_dump(mode='json') for i in (DR_IDENTITY,'release/happyranch/coding')]
-                assert all('model' not in w['step_overrides'] for w in mixed['workflows'])
+                roles = s3_role_inputs(('developer', 'reviewer', 'qa', 'final_manager'))
+                roles[0]['principal'], roles[2]['principal'] = 's3_alt', 's3_author'
+                step = dict(node='develop', model=None, reasoning_effort=None)
+                one = await dr_compose(f, overrides=dict(role_overrides=roles, step_overrides=[step]))
+                assert len(one['workflows']) == 1 and one['workflows'][0]['step_overrides'] == [step]
+                pair = await mixed_pair(f)
+                mixed = await dr_compose(f, pair)
+                assert [w['definition'] for w in mixed['workflows']] == [f.catalog[i].pin.model_dump(mode='json') for i in pair]
+                assert all(w['step_overrides'] == [] for w in mixed['workflows'])
             elif case=='assignments':
                 decision=await dr_compose(f)
                 for shape in ('empty','omitted','partial'):
                     bad=deepcopy(decision)
                     if shape=='omitted': del bad['workflows'][0]['role_overrides']
-                    else: bad['workflows'][0]['role_overrides']=[] if shape=='empty' else [dict(role='author',principal='s3_author')]
+                    else: bad['workflows'][0]['role_overrides']=[] if shape=='empty' else [dict(role='developer',principal='s3_author')]
                     await dr_post(f,bad,status=409,code='sequential_assignment_role_required')
                 for principal,cause in (('s3_review','independence'),('s3_other','team_scope'),
                         ('s3_manager','role_ineligible'),('missing','principal_unavailable')):
                     bad=deepcopy(decision)
-                    bad['workflows'][0]['role_overrides']=[dict(role='author',principal=principal),dict(role='reviewer',principal='s3_review')]
+                    bad['workflows'][0]['role_overrides']=[dict(role='developer',principal=principal),*s3_role_inputs(('reviewer','qa','final_manager'))]
                     await dr_post(f,bad,status=409,code='sequential_assignment_'+cause)
                 bad=deepcopy(decision);bad['workflows'][0]['role_overrides']=[dict(role='unknown',principal='s3_alt')]
                 await dr_post(f,bad,status=409,code='sequential_assignment_role_key')
-                decision['workflows'][0]['role_overrides']=[dict(role='author',principal='s3_alt'),dict(role='reviewer',principal='s3_review')]
+                decision['workflows'][0]['role_overrides']=[dict(role='developer',principal='s3_alt'),*s3_role_inputs(('reviewer','qa','final_manager'))]
+                decision['workflows'][0]['role_overrides'][2]['principal']='s3_author'
                 runs=await dr_start(f,decision=decision)
                 assert f.db.get_task(f.ids.visit_task_id).assigned_agent=='s3_alt'
                 await dr_finish(f,runs[0]['id']);await dr_done(f)
@@ -15030,20 +15018,18 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 await sequential_native_case(f,case)
             elif case=='setup_list':
                 coding=setup_command(f,'list-coding');await setup_put(f,coding)
-                coding_current=(await setup_put(f,setup_admission(coding,'list-coding-allow',1))).json()['original']
+                await setup_put(f,setup_admission(coding,'list-coding-allow',1))
                 before=[(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')]
                 definitions=json.loads(before[0])['definitions']
-                assert sorted((d['pin']['identity'],d['pin']['version']) for d in definitions)==[('release/happyranch/coding',2),('release/happyranch/coding',3),('release/happyranch/draft-review',1)],definitions
+                assert sorted((d['pin']['identity'],d['pin']['version']) for d in definitions)==[('release/happyranch/coding',2),('release/happyranch/coding',3)],definitions
                 for d in definitions:
                     stored=dict(f.conn.execute('SELECT * FROM workflow_seq_definitions WHERE id=?',(d['id'],)).fetchone())
                     assert stored['definition_digest']==d['pin']['definition_digest'],(stored,d)
-                for body in (dr_save(),setup_admission(dr_save(),'draft-allow',1),setup_admission(dr_save(),'draft-disable',2,'Disabled')):
+                for body in (setup_command(f,'list-save',2),setup_admission(coding,'list-disable',3,'Disabled'),setup_admission(coding,'list-reallow',4)):
                     await setup_put(f,body)
                     assert [(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')]==before,('setup_list list changed',before,[(await setup_request(f,'GET',p)).content for p in ('/workflows/sequential/views/v2/definitions','/workflows/sequential/definitions')])
                 output=os.environ.get('WORKFLOW_DRAFT_SETUP_LIST_OUTPUT')
                 if output: Path(output).write_bytes(before[0])
-                # Existing exporter uses actual registered second entry, never a
-                # hand-written filtered response. Caller may inspect its JSON.
                 await setup_case('first_save')
             else: raise AssertionError('unimplemented sequential case '+case)
 
@@ -15052,18 +15038,23 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
         if case in ('batch', 'mixed_return', 'ledgers'):
             identities = await mixed_pair(f)
         if case == 'settings_isolation':
-            identities = (DR_IDENTITY, CODING)
+            identities = await mixed_pair(f)
+            sibling = identities[0]
+            assert sibling.startswith('org/')
+            initial = f.settings[sibling]['snapshot']
+            save = dict(format='workflow-sequential-settings-put@2', operation_key='sibling-save',
+                        expected_generation=2, definition=initial['definition'], limits=initial['limits'])
             coding_before=(await setup_request(f,'GET','/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fcoding')).content
-            await setup_put(f,dr_save('draft-advance',2))
-            await setup_put(f,setup_admission(f.draft_save,'draft-early-disable',3,'Disabled'))
+            await setup_put(f,save)
+            await setup_put(f,setup_admission(save,'draft-early-disable',3,'Disabled'))
             assert (await setup_request(f,'GET','/workflows/sequential/views/v2/settings?definition_identity=release%2Fhappyranch%2Fcoding')).content==coding_before
             await setup_put(f,dict(f.coding_save,expected_generation=2,operation_key='coding-advance'))
-            await setup_put(f,setup_admission(f.draft_save,'draft-reallow',4))
+            await setup_put(f,setup_admission(save,'draft-reallow',4))
             await setup_put(f,dict(f.coding_save,expected_generation=3,operation_key='coding-equal-four'))
             await setup_put(f,dict(f.coding_save,expected_generation=4,operation_key='coding-equal-five'))
             before=tuple(f.conn.iterdump())
-            await setup_put(f,dr_save('draft-stale',2),expected=409,code='sequential_settings_generation_stale')
-            await setup_put(f,dict(f.coding_save,operation_key='draft-save',expected_generation=3),expected=409,code='sequential_settings_operation_conflict')
+            await setup_put(f,dict(save,operation_key='sibling-stale'),expected=409,code='sequential_settings_generation_stale')
+            await setup_put(f,dict(f.coding_save,operation_key='sibling-save',expected_generation=3),expected=409,code='sequential_settings_operation_conflict')
             assert tuple(f.conn.iterdump())==before
             for identity in identities:
                 f.settings[identity]=(await setup_request(f,'GET','/workflows/sequential/views/v2/settings?definition_identity='+identity)).json()
@@ -15214,7 +15205,8 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             if case=='prompts':
                 await f.sid('draft-prompt')
                 prompt=_build_agent_prompt(f.org.orchestrator,f.db.get_task(f.source.id),'s3_manager')
-                assert 'supported generic catalog' in prompt and 'Draft→Review@1' in prompt
+                assert 'supported generic catalog' in prompt and 'Coding@3' in prompt
+                assert 'Draft→Review' not in prompt and DR_IDENTITY not in prompt
                 worker=_build_agent_prompt(f.org.orchestrator,f.db.get_task(review['task_id']),review['principal'])
                 assert 'for your own ordinary manager task' not in worker
                 assert 'workflow-sequential-callback@2' in brief
@@ -15261,7 +15253,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
             stale=deepcopy(decision);stale['workflows'][0]['operation_key']='fresh-stale-pin'
             await dr_post(f,stale,status=409,code='workflow_seq_settings_generation_stale')
         if case=='settings_isolation':
-            await setup_put(f,setup_admission(f.draft_save,'draft-disabled',5,'Disabled'))
+            await setup_put(f,setup_admission(save,'draft-disabled',5,'Disabled'))
         for r in runs: await dr_finish(f,r['id'])
         for r in runs:
             current=s4row(f,'workflow_seq_runs',r['id'])
@@ -17153,11 +17145,6 @@ if sys.argv[1:] in ([], ['--fresh-catalog']):
                                  'ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36',
                                  '65b1045adf4f204f918a70a281b5a3c8cae7eaa7d9b603a3e7f3bd6242581dae',
                                  'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
-                                 'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2'),
-                                ('release/happyranch/draft-review', 1,
-                                 '7e89d8ce22c1b7a8e462911fabce17845f67b298a7288b81c94b02831c7afcf2',
-                                 'f56b57b3ef688a2e1130cf970c98757033bcb2230dc2885e633f1e43ac7c1a65',
-                                 'workflow-sequential-compiler@2', 'workflow-sequential-validator@2',
                                  'workflow-sequential-interpreter@2', 'workflow-sequential-capabilities@2')]
                             assert [tuple(row) for row in conn.execute('SELECT identity,version,source_digest,definition_digest,compiler_pin,validator_pin,interpreter_pin,capability_pin FROM workflow_seq_definitions ORDER BY identity,version')] == expected_pins
                             compiled = read_coding_release()
@@ -17941,16 +17928,22 @@ if sys.argv[1:] in ([], ['--setup-status']):
                     for _, ddl in triggers:
                         c.execute(ddl)
                     c.commit()
-                    definition = tuple(c.execute("SELECT * FROM workflow_seq_definitions WHERE identity='release/happyranch/draft-review'").fetchone())
+                    definition = tuple(c.execute("SELECT * FROM workflow_seq_definitions WHERE identity='release/happyranch/coding' AND version=3").fetchone())
                     for name, _ in triggers:
                         c.execute('DROP TRIGGER "'+name+'"')
-                    c.execute("DELETE FROM workflow_seq_definitions WHERE identity='release/happyranch/draft-review'")
+                    c.execute("DELETE FROM workflow_seq_definitions WHERE identity='release/happyranch/coding' AND version=3")
                     for _, ddl in triggers:
                         c.execute(ddl)
                     c.commit()
                     await current_status('installed_unverified')
                     c.execute('INSERT INTO workflow_seq_definitions VALUES ('+','.join('?' for _ in definition)+')', definition)
                     c.commit()
+                    await current_status('installed_verified')
+                    from scripts.workflow_cutover_cases import installed_definition
+                    retained = installed_definition()
+                    c.execute('INSERT INTO workflow_seq_definitions VALUES ('+','.join('?' for _ in retained)+')', retained)
+                    c.commit()
+                    await current_status('installed_verified')
                     c.execute('DELETE FROM workflow_seq_schema_versions'); c.commit()
                     await current_status('unknown')
                     c.execute('INSERT INTO workflow_seq_schema_versions VALUES (2)'); c.commit()

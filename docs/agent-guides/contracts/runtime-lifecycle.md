@@ -204,7 +204,7 @@ Positively fresh org creation retains O_EXCL/no-follow file ownership, pristine
 native-state proof (including the exact shared-artifact singleton), transaction
 rollback/original close and full target integrity. It now selects schema2 and
 its ownership2 binding view directly. Registration remains definition-only for
-Coding@2/@3 and Draft→Review@1; it creates no settings, Allow or runs.
+Coding@2/@3. It creates no settings, Allow or runs.
 
 Advisory setup status observes current complete final layout, marker and exact
 reviewed preset pins under an org fence and one read-only snapshot. Settings
@@ -2216,7 +2216,7 @@ attachment preparation effects. Deterministic refusal at that boundary appends
 no admission-journal entry. No absence-of-PID or telemetry inference supplies
 this property: the preparation owner has not been created by this control flow.
 
-Engine-v2 Coding/Draft→Review visits enter the existing business Held state on
+Engine-v2 visits, including retained bindings, enter the existing business Held state on
 three original pre-preparation refusal receipts. The held event and recorded
 initiator notification commit together. This bounds publication, not native
 cleanup: these audit receipts never authorize journal settlement. Existing
