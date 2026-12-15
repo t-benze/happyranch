@@ -1,5 +1,10 @@
 # A desktop app joins a thread as a guest (THR-362)
 
+> Superseded By: docs/specs/2026-12-15-registered-external-agents.md, for how an
+> external app is set up and invited (proposed, not built). The guest seats
+> described here remain the shipped behaviour until that design's retirement
+> slice is separately approved.
+
 Status: **Approved by the founder (THR-362 msg56, decisions 1–16); slices 1–3
 merged (slice 1 PR #1867; slice 2 PR #1878; guest read fix #1891; slice 3 PR #1933).
 Slice 4 (web) is PR #1931 (TASK-19745); independent exact-head review/QA and merge
