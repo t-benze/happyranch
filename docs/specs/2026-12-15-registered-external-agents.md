@@ -332,6 +332,19 @@ uncertain result before retrying, replacing or cancelling).
   create with a new key and a name that a live identity already holds is
   refused with 409 `name_taken` and makes nothing. A deliberate new
   registration comes from a newly opened dialog with a new key.
+- **A refusal settles one attempt, not the key.** `name_taken` says that the
+  attempt the daemon just answered made nothing. It stores nothing about the
+  key. An earlier attempt with the same key that got no answer may still be on
+  its way, and it can succeed later if the name has become free by then (for
+  example the other setup was cancelled). So after any unanswered create, a
+  `name_taken` answer to a repeat does **not** resolve the key, and the dialog
+  does not say that the request made nothing. The key is spent only by the
+  create that uses it: once an identity exists under the key, every other
+  attempt with that key, early or late, under any name, makes nothing and
+  returns that identity. A repeat with the same key and a **different name**
+  is allowed for exactly this reason. Whichever attempt lands first takes the
+  key, and the dialog shows the identity that was actually made, with the
+  name it actually has.
 - **A dialog finds its own request by its key, never by name.** A founder-only
   read, `GET …/external-agents/by-create-key/{create_key}` (section 9.1),
   returns the identity that key created, with the same safe fields, or 404
@@ -344,11 +357,16 @@ uncertain result before retrying, replacing or cancelling).
 - **An unresolved key is kept.** Until its create is resolved, the dialog
   keeps the key in the browser tab's session storage, so a reload of that tab
   reopens the dialog on "Checking…" with the same key. The key is dropped
-  only when the lookup or a repeat returns an identity, or a repeat is refused
-  with a definite 409 `name_taken`. If the tab is closed first, a create that
-  lands afterwards shows on the list as an ordinary **Setup pending** row. It
-  shares nothing, its code was never shown to anyone, and it lapses in 10
-  minutes unless she cancels it sooner.
+  only when the lookup or a repeat returns an identity, or when she closes the
+  dialog herself after being told what that means. A `name_taken` refusal
+  drops the key only when no create with that key was ever left unanswered,
+  that is, when the refused attempt was the first and only one. If the dialog
+  or the tab is closed with the key unresolved, a create that lands afterwards
+  shows on the list as an ordinary **Setup pending** row. It shares nothing,
+  its code was never shown to anyone, and it lapses in 10 minutes unless she
+  cancels it sooner. The dialog says this before it closes: "An earlier
+  attempt may still arrive. If it does, it appears in the list as Setup
+  pending and you can cancel it there."
 - **The prompt is returned once, by the request that created the code.** No
   read and no repeat returns it. The daemon keeps only its SHA-256.
 - **Replace and Cancel carry the setup revision.** Each identity has a
@@ -371,7 +389,7 @@ uncertain result before retrying, replacing or cancelling).
 
 | What the founder lost | What she sees | What she does |
 | --- | --- | --- |
-| The answer to **Create prompt** | "No answer. Checking…" The dialog looks up its own key. It never sends a create with a new key while this one is unresolved. | **Found:** the dialog now holds that identity's ID and revision. If it is `pending` and inside its deadline: "A setup code was made but could not be shown", with **New prompt** (Replace at that revision) or **Cancel**. Any other state is shown as it is, with the next step from section 4.4. **`not_seen`:** "HappyRanch has not received this request yet." **Try again** resends the same key. The repeat either creates the identity and shows the prompt, returns the identity an earlier attempt made (no prompt; continue as Found), or is refused with `name_taken`, which is a definite "this request made nothing". |
+| The answer to **Create prompt** | "No answer. Checking…" The dialog looks up its own key. It never sends a create with a new key while this one is unresolved. | **Found:** the dialog now holds that identity's ID and revision. If it is `pending` and inside its deadline: "This dialog's request made a setup, but its prompt could not be shown here" (the lookup cannot tell whether another tab has since replaced the code or shown a newer prompt, and the dialog does not say either way), with **New prompt** (Replace at that revision) or **Cancel**. Any other state is shown as it is, with the next step from section 4.4. **`not_seen`:** "HappyRanch has not received this request yet." **Try again** resends the same key. The repeat either creates the identity and shows the prompt, returns the identity an earlier attempt made (no prompt; continue as Found), or is refused with `name_taken`. That refusal covers the repeat only. The dialog keeps the key and says: "That name is in use by another setup. This attempt made nothing. An earlier attempt has not arrived and may still do so." She can **Check again** (the keyed lookup), **change the name and try again** (same key, so an earlier attempt that lands later makes nothing and returns the identity the new attempt made; if the earlier one lands first, the dialog continues as Found under the earlier name), or **Close**, which drops the key with the notice in the rule above. A `name_taken` answer to the very first attempt, with nothing unanswered before it, is the only case shown as a definite "nothing was made". |
 | The answer to **New prompt / Replace** | "No answer. The result is unknown. Any prompt copied before this request may no longer work." The dialog reads this identity by ID and shows its current state, revision and deadline. | Only if it is `pending` and inside its deadline: **New prompt** resends Replace **with the revision of the unanswered request**. If that succeeds, the fresh prompt is shown and the unanswered request can no longer take effect. If it answers `setup_changed`, something already moved the setup on (the unanswered request, or another tab). The dialog shows the current record and says "This setup changed. A prompt from before the change no longer works." She then chooses again from what is shown: New prompt at the current revision, Cancel, or close. Nothing is rotated or cancelled at a newer revision without that fresh choice. Claimed, registered and ended records follow section 4.4. |
 | The answer to **Cancel** | "No answer. The result is unknown." The dialog reads this identity by ID. | Ended: nothing more to do. Still `pending`: **Cancel** again with the revision of the unanswered request; `setup_changed` is handled as in the row above. |
 | The page (reload or closed tab while pending) | The list row shows **Setup pending**, the deadline, **New prompt** and **Cancel**. The earlier prompt is not shown again. A tab that reloads with an unresolved create first finishes the lookup above. | Continue with a prompt she already copied, or New prompt, or Cancel. Each is her own fresh choice on the row as it is shown, sent at the revision just read. |
@@ -479,8 +497,10 @@ External agents list row and on each external seat in the thread rail
 > register a new project. An old prompt cannot be reused, and HappyRanch never
 > switches to another identity or to your own login.
 
-The last two sentences are the same on every row; the action named follows
-the row's state. A registered or finishing-setup row says Remove, which is the
+Only the final sentence (an old prompt cannot be reused, and HappyRanch never
+switches to another identity or to your own login) is the same on every row.
+The sentences about Remove apply to registered and finishing-setup rows only;
+the action named on other rows follows the row's state. A registered or finishing-setup row says Remove, which is the
 ordinary Remove with its preview (section 6.3). A **Setup pending** row has no
 Remove and no saved login yet; its help says "Paste the prompt you copied into
 the right folder, or use **New prompt** or **Cancel**." An ended row says
@@ -541,7 +561,9 @@ through the note file and needs no address, code, prompt or setup.
 Rules:
 
 - **From now on** records `read_from_seq` as the thread's last sequence at
-  confirmation plus one, so messages sent after confirmation and before join
+  confirmation plus one. The confirmation instant and that last sequence are
+  read inside the same write transaction, on the first try and on any retry
+  (section 7.5), so messages sent after confirmation and before join
   are readable. Whole history records 0. The recorded cutoff is shown on the
   seat and applies to pages, counts, previews and reply references.
 - A pending grant allows no read and no post.
@@ -722,10 +744,18 @@ grant. So:
   a grant in this thread, live or ended, with that same `expires_ms` (for
   example a 7-day invite and a later 24-hour invite that end at the same
   millisecond), the transaction writes nothing and is rolled back. The route
-  then reads the clock again outside the write lock, at least one millisecond
-  later, and runs the whole transaction afresh with that later confirmation
-  instant: invite-key replay, seat count, scope and the from-now-on cutoff are
-  all rechecked there. Each try can only collide with a grant that already
+  then waits outside the write lock until the clock has moved on by at least
+  one millisecond, and runs the whole transaction afresh. The wait only lets
+  time pass: no value read outside the lock is used. Each try takes the write
+  lock first and then, inside that one transaction, reads the clock for the
+  confirmation instant and reads the thread's last sequence for the
+  from-now-on cutoff, so the recorded confirmation time, the cutoff and the
+  deadline all come from the same serialized view. A message committed while
+  the route was waiting is therefore before confirmation, and one committed
+  after the transaction is after it; no message sent after the recorded
+  confirmation can fall below the cutoff. Invite-key replay, the live
+  identity and thread, seat count, scope and stamp uniqueness are all
+  rechecked in that same transaction. Each try can only collide with a grant that already
   ends at that exact millisecond, so a second try is rare; after five the
   route answers 503 `try_again` and has created nothing. A grant's access
   therefore always lasts exactly the approved lifetime from its recorded
@@ -1269,7 +1299,7 @@ the same PR as the route (Web Contract), whether or not a screen uses it yet.
 | `GET /api/v1/orgs/{slug}/external-agents` | list: ID, name, state, setup revision and deadline, ended cause, times, last contact, live grants. Never a request key, code or prompt |
 | `GET …/external-agents/{agent_id}` | one identity, same fields; used to re-read after a lost Replace or Cancel answer (section 4.5) |
 | `GET …/external-agents/by-create-key/{create_key}` | the identity that this create request made, same safe fields, never a prompt; 404 `not_seen` if no create with that key has landed (section 4.5) |
-| `POST /api/v1/orgs/{slug}/external-agents` | start registration: `name`, `create_key`; returns the prompt once. The key is checked before the name. A repeated key creates nothing and returns the existing identity's safe fields, never a prompt; a new key with a live identity's name is 409 `name_taken` (section 4.5) |
+| `POST /api/v1/orgs/{slug}/external-agents` | start registration: `name`, `create_key`; returns the prompt once. The key is checked before the name. A repeated key creates nothing and returns the existing identity's safe fields, never a prompt; a new key with a live identity's name is 409 `name_taken`, which refuses that attempt only and stores nothing about the key; the same key may be sent again, also with a different name (section 4.5) |
 | `POST …/external-agents/{agent_id}/replace-code` | new code and deadline while `pending`; body carries `setup_rev`; 409 `setup_changed` if it is not current or the deadline has passed (section 4.5) |
 | `POST …/external-agents/{agent_id}/cancel` | cancel while `pending`; body carries `setup_rev`; 409 `setup_changed` if it is not current; no effect if already cancelled |
 | `POST …/external-agents/{agent_id}/remove` | remove; body carries the previewed live grant numbers; 409 `grants_changed` if they no longer match (section 6.3) |
