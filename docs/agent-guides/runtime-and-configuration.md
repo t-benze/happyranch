@@ -1794,20 +1794,19 @@ Slug resolution for per-org commands: explicit `--org <slug>` > `HAPPYRANCH_ORG_
 
 ## Executor Throttle
 
-A process-wide, **per-provider** throttle (`runtime/orchestrator/throttle.py`, issue #85) limits concurrency and spaces launches across task and thread workers without resizing either pool. The supervisor and executors share the throttle. Claude delegates to `executors._run_command`. Custom adapters own separate self-launch, communication, parsing and throttle code in `CustomAdapterExecutor.run`, so common-helper evidence does not cover the custom body. See [ADR 0001](../adr/0001-per-provider-executor-throttle.md).
+A process-wide, **per-provider** throttle (`runtime/orchestrator/throttle.py`, issue #85) limits concurrency and spaces launches across task, thread, wake, schedule and dream workers. The supervisor and executors share the throttle. Claude delegates to `executors._run_command`. Custom adapters own separate self-launch, communication, parsing and throttle code in `CustomAdapterExecutor.run`, so common-helper evidence does not cover the custom body. See [ADR 0001](../adr/0001-per-provider-executor-throttle.md).
 
-Contained tasks and threads acquire their provider slot and honor spacing after
+Each contained attempt acquires its provider slot and honors spacing after
 backend preparation and cancel-control registration, before final validation,
 commitment and `backend.launch`. Threads also revalidate with `before_fifo()`.
-The supervisor already owns task retry bookkeeping. The executor reuses the
+The supervisor owns retry bookkeeping. The executor reuses the
 admission without another throttle wait between spawn and stdin. The slot stays held
 through backend cleanup and releases on every return, failure or typed deferral,
-before supervisor-owned 429 backoff/re-admission with a fresh handle. Terminal
-winners during admission are rechecked before final validation and launch;
-`on_started` remains after bind. This does not make filesystem/audit I/O or OS
+before supervisor-owned 429 backoff/re-admission with a fresh handle. The
+supervisor checks for cancellation or shutdown again before final validation
+and launch. `on_started` remains after bind. This does not make filesystem/audit I/O or OS
 scheduling a hard stdin timing guarantee. Honest passthrough and direct self-launch
-retain their executor-owned throttle and existing retry semantics. Other contained
-producers retain their existing wiring.
+retain their executor-owned throttle and existing retry semantics.
 
 Keyed by provider string (`claude | codex | opencode | pi | ...`), so saturating one provider never blocks another:
 

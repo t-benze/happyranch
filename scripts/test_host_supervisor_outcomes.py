@@ -380,6 +380,166 @@ def test_contained_task_refuses_adapter_changed_during_spacing(
     slot.release()
 
 
+@pytest.mark.parametrize('kind', ['wake', 'schedule', 'dream'])
+@pytest.mark.parametrize('case', ['claude-retry', 'adapter-after-429', 'adapter-plain', 'cancel'])
+def test_contained_producer_admission(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, case: str,
+) -> None:
+    import asyncio
+    import hashlib
+    from datetime import datetime, timezone
+    from unittest.mock import AsyncMock
+
+    from runtime.daemon import dream_runner, schedule_runner, wake_runner
+    from runtime.models import DreamRecord, ScheduleRecord, WorkHourRecord
+    from runtime.orchestrator import executor_registry, executors
+    from runtime.orchestrator.producer_move import ProducerMoveAdmission
+    from runtime.orchestrator.throttle import ProviderThrottle
+    from runtime.org_secrets import output
+    from runtime.org_secrets.matching import Snapshot
+    from runtime.platform.session_backend import CapabilityReport, PendingHandle, Receipt, RunningHandle
+
+    now = datetime.now(timezone.utc)
+    org = SimpleNamespace(root=tmp_path, slug='synthetic', db=db, teams_lock=asyncio.Lock())
+    # Publish the disposable org's empty snapshot so its stored reasons are readable.
+    monkeypatch.setitem(output._PUBLISHED, tmp_path.resolve(), Snapshot(0, 'available', ()))
+    settings = SimpleNamespace(project_root=tmp_path, session_timeout_seconds=5,
+                               claude_cli_path='synthetic', permission_mode='default')
+    if kind == 'wake':
+        module, runner = wake_runner, wake_runner._run_wake
+        field, source, read = 'work_hour_id', 'WORKHOUR-001', db.work_hours.get
+        db.work_hours.insert(WorkHourRecord(id=source, agent_name='worker', local_date='2026-12-15',
+                                           slot='09:00', mode='windowed', scheduled_for=now))
+    elif kind == 'schedule':
+        module, runner = schedule_runner, schedule_runner._run_schedule
+        field, source, read = 'schedule_id', 'SCH-001', db.schedules.get
+        db.schedules.insert(ScheduleRecord(id=source, agent_name='worker', kind='one_shot', fire_at=now,
+                                           normalized_brief='work', source_instruction='work', status='firing'))
+    else:
+        module, runner = dream_runner, dream_runner._run_dream
+        field, source, read = 'dream_id', 'DREAM-001', db.get_dream
+        db.insert_dream(DreamRecord(id=source, agent_name='worker', local_date='2026-12-15',
+                                    scheduled_for=now, window_end=now))
+    move = SimpleNamespace(store=SimpleNamespace(db=db, org_slug=org.slug), gate=threading.RLock(),
+                           _teams_reader=lambda: SimpleNamespace(all_agents=lambda: {'worker'}))
+    owner = None if case == 'adapter-plain' else ProducerMoveAdmission(move).reserve(kind, source)
+
+    custom = case.startswith('adapter')
+    provider = 'synthetic' if custom else 'claude'
+    registry = executor_registry.ExecutorRegistry()
+    monkeypatch.setattr(executor_registry, '_registry', registry)
+    if custom:
+        child = tmp_path / 'adapter'
+        child.write_bytes(b'approved')
+        child.chmod(0o700)
+        registry.register_custom_profile(executor_registry.ExecutorProfile(
+            name='Synthetic', kind='custom', command_adapter_id='custom-adapter:synthetic'))
+        binding = dict(executable=str(child), hash=hashlib.sha256(child.read_bytes()).hexdigest(),
+                       version='1', contract_version=1)
+        monkeypatch.setattr(executor_registry.ExecutorRegistry, '_resolve_custom_adapter_eligibility', lambda _: binding)
+    agent = SimpleNamespace(executor=provider.title(), model=None, reasoning_effort=None,
+                            role='worker', team='engineering', system_prompt='')
+    monkeypatch.setattr(module, 'load_agent', lambda *_: agent)
+    monkeypatch.setattr(module, 'refresh_session_instructions', lambda *a, **kw: None)
+    monkeypatch.setattr(module, 'materialize_workspace_skills', lambda *a, **kw: [])
+    monkeypatch.setattr(module, 'refresh_workspace_repos_async', AsyncMock(return_value=[]))
+    monkeypatch.setattr(module, f'build_{kind}_prompt', lambda **kw: 'synthetic prompt')
+    monkeypatch.setattr(executors, '_resolve_binary', lambda _: 'synthetic')
+    monkeypatch.setattr(executors, '_callee_env', lambda **kw: {})
+    monkeypatch.setattr(executors, '_session_preamble', lambda *a, **kw: '')
+    events = []
+    monkeypatch.setattr(module, 'validate_workspace_skills_integrity', lambda *a, **kw: events.append('validate'))
+
+    def spacing(seconds: float) -> None:
+        events.append(seconds)
+        if case == 'cancel':
+            backend.request.cancellation.cancel()
+        elif custom and (case == 'adapter-plain' or events.count(seconds) == 2):
+            child.write_bytes(b'changed')
+
+    # Seed spacing. A second slot makes a nested wait observable without hanging.
+    throttle = ProviderThrottle(ceiling_default=2, spacing_seconds=1.5, monotonic=lambda: 0.0, sleep=spacing)
+    throttle.run(provider, lambda: None)
+    slot = throttle._semaphore_for(provider)
+    acquire = slot.acquire
+
+    def observe_acquire(*args: Any, **kwargs: Any) -> bool:
+        acquired = acquire(*args, **kwargs)
+        if acquired:
+            events.append('slot')
+        return acquired
+
+    monkeypatch.setattr(slot, 'acquire', observe_acquire)
+    monkeypatch.setattr('runtime.orchestrator.throttle.get_throttle', lambda: throttle)
+
+    class Process:
+        def __init__(self, pid: int) -> None:
+            self.pid = pid
+            self.returncode = 1 if pid == 101 and not custom else 0
+
+        def communicate(self, *, input: str, timeout: float) -> tuple[str, str]:
+            events.append(('stdin', self.pid, json.loads(input)['prompt'] if custom else input))
+            if custom:
+                return json.dumps(dict(success=False, rate_limited=True, duration_seconds=0, returncode=1,
+                    session_id=json.loads(input)['invocation']['invocation_id'], stdout_tail='', stderr_tail='',
+                    adapter_metadata=dict(adapter='synthetic', adapter_version='1', contract_version=1))), ''
+            return ('', '429 rate limit') if self.returncode else ('{}', '')
+
+    class Backend(PassthroughBackend):
+        def probe(self) -> CapabilityReport:
+            return replace(super().probe(), backend='synthetic')
+
+        def prepare(self, request: AdmissionRequest, policy: Any) -> PendingHandle:
+            self.request = request
+            events.append('prepare')
+            return super().prepare(request, policy)
+
+        def launch(self, pending: PendingHandle, spec: LaunchSpec) -> RunningHandle:
+            events.append('launch')
+            process = Process(100 + events.count('launch'))
+            return replace(super().launch(pending, spec), root_pid=process.pid, process=process)
+
+        def finish(self, *args: Any, **kwargs: Any) -> Receipt:
+            events.append('finish')
+            return replace(super().finish(*args, **kwargs), backend='synthetic')
+
+        def abandon(self, pending: PendingHandle) -> None:
+            events.append('abandon')
+            super().abandon(pending)
+
+    backend = Backend()
+    supervisor = build_default_host_supervisor(backend=backend, max_retry_attempts=1, backoff_seconds=(0,))
+    asyncio.run(runner(org_state=org, settings=settings, host_supervisor=supervisor, _move_owner=owner,
+                       **{field: source}))
+    admission = ['validate', 'prepare', 'slot', 1.5]
+    expected = ['validate']  # initial workspace materialization
+    if case in ('claude-retry', 'adapter-after-429'):
+        expected += [*admission, 'launch', ('stdin', 101, 'synthetic prompt'), 'finish']
+    if case == 'claude-retry':
+        expected += [*admission, 'launch', ('stdin', 102, 'synthetic prompt'), 'finish']
+    else:
+        expected += [*admission, 'abandon']
+    assert events == expected
+    assert supervisor.active_count() == 0
+    assert acquire(blocking=False) and acquire(blocking=False)
+    slot.release()
+    slot.release()
+    if owner is not None:
+        assert owner.state.boundary == 'host'
+        assert len(owner.state.attempts) == expected.count('launch')
+        assert all(attempt.launched and attempt.settled for attempt in owner.state.attempts)
+        owner.finish()
+    record = read(source)
+    if case == 'cancel':
+        assert record.status == ('firing' if kind == 'schedule' else 'running')
+    else:
+        assert record.status == 'failed'
+        if custom:
+            assert 'hash mismatch' in record.error
+        else:
+            assert record.error == 'no_callback'
+
+
 @pytest.mark.parametrize('executor_kind', ['generic', 'custom'])
 def test_passthrough_executor_preserves_on_started(db, tmp_path, monkeypatch, executor_kind):
     import hashlib

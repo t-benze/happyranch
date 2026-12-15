@@ -14,7 +14,7 @@ that transitions the row.
 from __future__ import annotations
 
 from runtime.orchestrator.team_move import DeferredTeamMove
-from runtime.orchestrator.producer_move import producer_preparation_effects
+from runtime.orchestrator.producer_move import ProducerAdapterCheck, producer_preparation_effects
 
 import asyncio
 import time
@@ -34,6 +34,8 @@ from runtime.orchestrator.host_supervisor import (
     AdmissionRequest,
     HostSessionSupervisor,
     LaunchResult,
+    SessionOutcome,
+    TerminalReason,
 )
 from runtime.orchestrator.org_config import (
     OrgConfig,
@@ -171,12 +173,10 @@ async def _run_schedule(
     ``completed`` (one-shot → fired, weekly → re-armed); if the session returns
     without calling it, the row is failed (``no_callback``) or timed out.
 
-    THR-207 real-caller wiring: the fire runs through the daemon-wide
-    ``HostSessionSupervisor`` (``host_supervisor`` is REQUIRED — schedule is
-    the single wired producer). The supervisor owns admission, the atomic
+    Schedule fires require the daemon-wide ``HostSessionSupervisor`` (THR-207).
+    The supervisor owns admission, the atomic
     first-wins terminal protocol, bounded receipt publication, and exactly-once
-    lease release; the executor and its per-provider throttle stay inside the
-    launch body unchanged."""
+    lease release. Contained attempts acquire provider capacity before spawn."""
     store = org_state.db.schedules
     record = store.get(schedule_id)
     if record is None or record.status != ScheduleStatus.FIRING:
@@ -354,11 +354,8 @@ async def _run_schedule(
 
     # ── THR-207 real-caller wiring: schedule fires run through the daemon-
     # wide HostSessionSupervisor (admission + atomic terminal protocol + lease
-    # release). The executor + per-provider throttle stay inside the launch
-    # body; a terminal winner that refuses launch (daemon shutdown drained at/
-    # after grant, cancellation) yields a payload-less outcome and the row is
-    # left FIRING for daemon-restart recovery — identical to the pre-wiring
-    # behavior when a shutdown cancelled the worker mid-run. ──
+    # release). Shutdown or cancellation before launch leaves the row FIRING
+    # for daemon-restart recovery. ──
     if host_supervisor is None:
         raise RuntimeError(
             "run_schedule requires the daemon-wide HostSessionSupervisor "
@@ -432,9 +429,19 @@ async def _run_schedule(
             payload=result,
         )
 
-    outcome = await loop.run_in_executor(
-        None,
-        lambda: host_supervisor.run(
+    def _prelaunch_wrapper(launch: Callable[[], SessionOutcome]) -> SessionOutcome:
+        from runtime.orchestrator.throttle import get_throttle
+
+        # Already lowercased for built-ins and passed verbatim to custom adapters.
+        return get_throttle().run_contained(executor_name, launch, None)
+
+    def _run_supervised() -> tuple[SessionOutcome, ProducerAdapterCheck | None]:
+        contained = host_supervisor.probe().backend != "passthrough"
+        verify = getattr(executor, "verify_launch_ready", None) if contained else None
+        adapter_check = ProducerAdapterCheck(verify, session_id) if verify is not None else None
+        if _move_owner is not None and adapter_check is not None:
+            _move_owner.adapter_check = adapter_check
+        outcome = host_supervisor.run(
             AdmissionRequest(
                 org=org_state.slug,
                 invocation_kind="schedule",
@@ -447,19 +454,28 @@ async def _run_schedule(
             ),
             launch_spec=launch_spec,
             launch_body=_launch_body,
+            prelaunch_wrapper=_prelaunch_wrapper if contained else None,
             pre_launch_validator=_pre_launch_validator,
-            final_prelaunch_validator=_move_owner,
-        ),
-    )
+            final_prelaunch_validator=_move_owner or adapter_check,
+        )
+        return outcome, adapter_check
+
+    outcome, adapter_check = await loop.run_in_executor(None, _run_supervised)
     # ``outcome.payload`` is the launch body's LaunchResult; its own
     # ``payload`` is the executor's ExecutorResult. A pre-launch terminal
     # winner (SHUTDOWN/CANCELLED) leaves ``outcome.payload`` None: nothing
     # ran, so no executor result exists and the row is left FIRING for
     # daemon-restart recovery.
     launch = outcome.payload
-    if launch is None:
+    if launch is not None:
+        result = launch.payload
+    elif (
+        outcome.terminal_reason == TerminalReason.FAILURE
+        and adapter_check is not None and adapter_check.failure is not None
+    ):
+        result = adapter_check.failure
+    else:
         return
-    result = launch.payload
     if getattr(result, "token_usage", None) is not None:
         org_state.db.insert_session_token_usage(
             task_id=None,

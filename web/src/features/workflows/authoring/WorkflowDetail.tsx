@@ -6,9 +6,9 @@ import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import { ApiError } from '@/lib/api';
 import type { AuthorDetail } from '@/hooks/workflowAuthoring';
-import { errorCode, useAuthorWorkflow, usePendingSaves, useRetire, wasRetired, type SavedFlash } from './hooks';
+import { errorCode, isSetupUnavailable, useAuthorWorkflow, usePendingSaves, useRetire, wasRetired, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
-import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, isWithdrawnPreset, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
+import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, SetupUnavailable, isWithdrawnPreset, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
 import { PendingRetireBanner, RetireButton, RetireDialog, RetireRecoveryDetail } from './RetireDialog';
 
@@ -36,10 +36,11 @@ export function WorkflowDetail(): JSX.Element {
   if (q.isError || withdrawn) {
     return <><Breadcrumbs current={missing ? t('wfa.notFoundCrumb') : t('wfa.detailErrorCrumb')} />
       <div role="alert" className="border-border-default bg-surface-raised flex max-w-290 flex-col items-start gap-2 rounded-lg border p-6">
-        <h1 className="font-display text-text-primary text-lg">{missing ? t('wfa.notFound') : t('wfa.detailError')}</h1>
-        <p className="text-text-muted text-sm">{missing ? t('wfa.notFoundBody') : <span className="font-mono text-xs">{errorCode(q.error)}</span>}</p>
-        {missing ? <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
-          : <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button>}
+        {isSetupUnavailable(q.error) ? <SetupUnavailable heading="h1" code={errorCode(q.error)} onCheck={() => void q.refetch()} />
+          : <><h1 className="font-display text-text-primary text-lg">{missing ? t('wfa.notFound') : t('wfa.detailError')}</h1>
+            <p className="text-text-muted text-sm">{missing ? t('wfa.notFoundBody') : <span className="font-mono text-xs">{errorCode(q.error)}</span>}</p>
+            {missing ? <Button asChild variant="outline"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>
+              : <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button>}</>}
       </div></>;
   }
   return <Loaded d={q.data} slug={slug} flash={flash} title={name(q.data)} />;

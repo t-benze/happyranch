@@ -1,16 +1,17 @@
 # Host-Resource Concurrency: Capability-Based Session Supervisor
 
-> **Contained launch ordering (#1307 threads, THR-433 tasks).** After the existing
-> ownership/integrity/prepare/cancel-register/ownership gates, tasks and threads
-> on a real backend acquire provider capacity and honor spacing before final
-> validation, commitment and spawn. Threads also run `before_fifo()`. An attempt-scoped
-> throttle binding lets the executor communicate without repeating those gates
+> **Contained launch ordering (#1307, THR-433).** After the existing
+> ownership/integrity/prepare/cancel-register/ownership gates, task, thread,
+> wake, schedule and dream sessions on a real backend acquire provider
+> capacity and honor spacing before final validation, commitment and spawn.
+> Threads also run `before_fifo()`. An attempt-scoped throttle binding
+> lets the executor communicate without repeating those gates
 > after spawn. Capacity spans backend cleanup and releases on abandon, veto,
 > failure and success, before supervisor-owned 429 sleep/re-admission. A terminal
 > winner observed after admission or caller-owned commitment abandons pending
-> containment without launching; commitment-to-bind races retain the existing
-> first-wins containment protocol. Passthrough/direct self-launch and other
-> producers retain their throttle wiring. No schema, lifecycle writer/row shape,
+> containment without launching. Commitment-to-bind races retain the existing
+> first-wins containment protocol. Passthrough and direct self-launch retain
+> their throttle wiring. No schema, lifecycle writer/row shape,
 > TaskStatus, permission or callback contract changes. Historical slice wiring
 > descriptions below retain their original scope.
 

@@ -6,9 +6,9 @@ import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
 import type { RetireClaim } from '@/lib/workflowDrafts';
-import { errorCode, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
+import { errorCode, isSetupUnavailable, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
-import { Banner, PresetTag, Tag, isWithdrawnPreset, usePresetNodeName, useWorkflowName } from './parts';
+import { Banner, PresetTag, SetupUnavailable, Tag, isWithdrawnPreset, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
 import { RetireButton, RetireDialog, UnlistedRetires } from './RetireDialog';
 
@@ -41,10 +41,11 @@ export function WorkflowList(): JSX.Element {
     <UnlistedRetires slug={slug} claims={unlisted} />
     {q.isPending ? <div aria-busy="true" className="border-border-default bg-surface-raised rounded-lg border p-6 text-center"><p className="text-text-muted">{t('wfa.listLoading')}</p></div>
       : q.isError ? <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
-        <h2 className="font-display text-text-primary text-lg">{t('wfa.listError')}</h2>
-        <p className="text-text-muted text-sm">{t('wfa.listErrorBody')}</p>
-        <p className="text-text-muted font-mono text-xs">{errorCode(q.error)}</p>
-        <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button>
+        {isSetupUnavailable(q.error) ? <SetupUnavailable code={errorCode(q.error)} onCheck={() => void q.refetch()} />
+          : <><h2 className="font-display text-text-primary text-lg">{t('wfa.listError')}</h2>
+            <p className="text-text-muted text-sm">{t('wfa.listErrorBody')}</p>
+            <p className="text-text-muted font-mono text-xs">{errorCode(q.error)}</p>
+            <Button variant="outline" onClick={() => void q.refetch()}>{t('wfa.retry')}</Button></>}
       </div>
       : !rows.length ? <div className="border-border-default bg-surface-raised rounded-lg border p-6 text-center">
         <h2 className="font-display text-text-primary text-lg">{t('wfa.listEmpty')}</h2>
