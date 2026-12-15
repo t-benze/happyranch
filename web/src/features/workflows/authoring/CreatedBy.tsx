@@ -15,6 +15,6 @@ export function CreatedBy({ w, slug, className }: { w: Pick<AuthorSummary, 'crea
   return <span className={className ?? 'text-text-secondary text-caption wrap-anywhere'}>
     {t('wfa.createdBy')} <IdentityName canonicalId={by.agent_id} className="text-text-primary font-medium wrap-anywhere" />
     <span aria-hidden="true" className="text-text-muted mx-1.5">·</span>
-    <Link className="text-id-task font-mono hover:underline" to={`/orgs/${slug}/tasks/${encodeURIComponent(by.task_id)}`}>{by.task_id}</Link>
+    <Link className="text-id-task font-mono whitespace-nowrap hover:underline" to={`/orgs/${slug}/tasks/${encodeURIComponent(by.task_id)}`}>{by.task_id}</Link>
   </span>;
 }
