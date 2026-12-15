@@ -1131,13 +1131,15 @@ stale ready snapshot. Orgs with no dependency on the profile are untouched.
 path type (exists, regular file, executable) and SHA-256 immediately before
 EACH ``Popen``. The check is inside the per-attempt launch closure, so a
 throttle retry after a rate-limited response re-verifies the artifact.
-For contained tasks, each attempt checks the adapter and its declared
-dependencies before backend preparation and again after provider admission,
-before launch commitment. A failed second check abandons the prepared handle
-and releases capacity without spawning the adapter.
-Hash mismatch, removal, non-regular, or non-executable → launch fails closed
-with an actionable error: Reconnect guidance for direct-connect adapters (see
-Upgrade/reconnect above), re-registration/approval wording for legacy adapters.
+Contained task, wake, schedule and dream attempts check the adapter and its
+declared dependencies after provider admission and before launch commitment.
+Tasks also check before backend preparation. A failed final check abandons
+the prepared handle and releases capacity without spawning the adapter.
+The task orchestrator reports a generic `session failure before launch`.
+Wake, schedule and dream runners retain the executor's failure handling.
+For a hash mismatch, removal, non-regular file or missing execute permission,
+the verifier recommends reconnecting direct-connect adapters (see
+Upgrade/reconnect above) or re-registering and approving legacy adapters.
 
 **Mandatory v1 AdapterOutput:** custom-adapter profiles require a valid v1
 ``AdapterOutput`` JSON object. Rejected: missing, malformed, non-object,
@@ -1430,14 +1432,17 @@ historical process ownership. No permission, sandbox or credential rule changes.
 
 Built-in executors use `executors._run_command` to acquire or reuse the **per-provider throttle** (`runtime/orchestrator/throttle.py`, issue #85). It provides a `threading.BoundedSemaphore` ceiling per provider string, an inter-launch spacing gate, and slot-releasing 429 backoff. Each executor passes its own `provider` string (the profile name — `"claude"`, `"codex"`, `"opencode"`, `"pi"`, or a custom profile name) and an optional `on_throttle_event` audit callback. The throttle never touches the permission surface — it is purely a launch-timing wrapper. See [runtime-and-configuration.md → Executor Throttle](./runtime-and-configuration.md#executor-throttle) and `docs/adr/0001-per-provider-executor-throttle.md`.
 
-For contained tasks and threads, the supervisor's per-attempt prelaunch wrapper
-runs the throttle before final validation, commitment and spawn. The built-in
-and custom-adapter executors reuse that slot without waiting again before stdin.
+For contained task, thread, wake, schedule and dream sessions, the supervisor's
+per-attempt prelaunch wrapper runs the throttle before final validation,
+commitment and spawn. Built-in executors and custom adapters reuse that slot
+without waiting again before stdin.
 Task admission uses the built-in executor's canonical key or the custom adapter's
-supplied profile name. Thread `before_fifo()` checks also precede spawn.
-All abandon/veto/exception paths release it, as does completed containment cleanup,
-before supervisor-owned 429 backoff. Passthrough and direct self-launch keep the
-existing executor-owned throttle; other contained producers keep their wiring.
+supplied profile name. Wake, schedule and dream use the same lowercased name
+they pass to the executor factory, including the existing Claude fallback for
+an unregistered provider. Thread `before_fifo()` checks also precede spawn.
+The slot releases on abandonment, veto, exception or completed cleanup,
+before supervisor-owned 429 backoff. Passthrough and direct self-launch keep
+the existing executor-owned throttle.
 The ownership/integrity/prepare/register/final-validation/commit/launch/bind order,
 unsigned/native callback boundaries and lifecycle audit payloads remain intact.
 
