@@ -6,6 +6,7 @@ from contextlib import closing, redirect_stdout
 from copy import deepcopy
 from hashlib import sha256
 import io
+from itertools import product
 import json
 import os
 import sqlite3
@@ -22,7 +23,7 @@ from runtime.workflows import sequential_authoring as owner
 from runtime.workflows.sequential_author_document import translate
 from runtime.workflows.sequential_history import _bytes, read_sequential_layout
 from runtime.workflows.sequential_logical_audit import AUTHOR_DOMAINS, check_page, initial_position
-from scripts.workflow_author_document_cases import BASE, PATH, admission, graph, request, settings
+from scripts.workflow_author_document_cases import BASE, PATH, admission, graph, request, settings, size_document
 from scripts.workflow_authoring_cases import A, B, C, ORG, check_history, historical, refused, retire, save, snapshot
 from scripts.workflow_pending_layout_cases import _classic_fixture
 from scripts.workflow_terminal_source_cases import initialize_f_coding
@@ -224,10 +225,13 @@ async def publication(ns: dict, f: Any) -> None:
     print('PASS Disabled refusal, independent same name, Founder ownership, one return and completion')
 
 
-async def retired_page(ns: dict, f: Any, creator: str) -> None:
-    doc = graph(16, 7)
-    for node in doc['nodes']:
-        node['responsibilities'] = 'x' * 4096
+async def retired_page(ns: dict, f: Any, creator: str, compiled_size: int | None) -> None:
+    if compiled_size is None:
+        doc = graph(16, 7)
+        for node in doc['nodes']:
+            node['responsibilities'] = 'x' * 4096
+    else:
+        doc = size_document('compiled', compiled_size)
     saved = []
     for number in (1, 2):
         body = dict(save(number), document=doc)
@@ -270,16 +274,17 @@ async def run_case(ns: dict) -> None:
                 failures.append(exc)
     for layout, installer in (('pending', ns['initialize_fresh_org_database']), ('classic F', initialize_f_coding)):
         with patch.dict(ns, initialize_fresh_org_database=installer):
-            for creator in ('founder', 'manager'):
+            for creator, compiled_size in product(('founder', 'manager'), (None, 130575)):
+                label = f'retired_page {layout} {creator} {compiled_size or "full responsibilities"}'
                 async with ns['seq_fixture']() as f:
                     if installer is initialize_f_coding:
                         with f.db.workflow_schema_transaction() as conn:
                             _execute_ddl(conn, AUTHOR_DDL)
                     try:
-                        await retired_page(ns, f, creator)
-                        print('PASS retired_page', layout, creator)
+                        await retired_page(ns, f, creator, compiled_size)
+                        print('PASS', label)
                     except AssertionError as exc:
-                        exc.add_note(f'retired_page {layout} {creator}')
+                        exc.add_note(label)
                         failures.append(exc)
     if failures:
         raise ExceptionGroup('manager creation', failures)

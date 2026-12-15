@@ -56,6 +56,7 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
     result = dict(identity=identity, version=version, definition_id=row['id'],
                   definition_digest=row['definition_digest'], source_digest=row['source_digest'],
                   name=graph['description'], node_count=len(graph['nodes']))
+    retired = _engine_rows(conn, 'workflow_seq_retirements', budget, 'org_slug=? AND identity=?', (slug, identity))
     link = None
     if preset:
         # _check authenticates both literal package hashes via reserved_pin.
@@ -66,9 +67,12 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
         if detail:
             result['definition'] = graph
     elif identity.startswith('org/'):
-        link = _one(conn, 'workflow_seq_author_versions', budget,
+        # The retirement audit verifies the saved document. Only visible heads need a copy for display.
+        links = _engine_rows(conn, 'workflow_seq_author_versions', budget,
             'rowid=(SELECT rowid FROM workflow_seq_author_versions WHERE org_slug=? AND identity=? '
-            'ORDER BY version DESC LIMIT 1)', (slug, identity))
+            'ORDER BY version DESC LIMIT 1)', (slug, identity), omit=('document_bytes',) if retired else ())
+        _require(len(links) == 1, 'author_link_conflict')
+        link = links[0]
         if link['version'] != version and detail:
             return None
         current = current_settings(conn, slug, identity, budget)
@@ -76,7 +80,6 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
                  and current[0]['definition_id'] == row['id'], 'author_settings_conflict')
     else:
         return None
-    retired = _engine_rows(conn, 'workflow_seq_retirements', budget, 'org_slug=? AND identity=?', (slug, identity))
     if retired:
         audit_record(conn, slug, 'retirements', retired[0], budget)
         return None
