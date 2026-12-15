@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS external_agent_grants (
     created_at TEXT NOT NULL,
     joined_at TEXT,
     expires_at TEXT NOT NULL,
+    expires_ms INTEGER NOT NULL,               -- the same instant as whole Unix milliseconds; the deadline stamp, section 7.5
     ended_at TEXT,
     last_seen_at TEXT,
     last_read_seq INTEGER NOT NULL DEFAULT 0
@@ -191,8 +192,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_invite_key
     ON external_agent_grants(agent_id, thread_id, invite_key);
 -- The deadline doubles as the reference the app names a grant by (section 7.5),
 -- so one identity never has two grants in one thread with the same deadline.
+-- The index is on the integer, so two spellings of one instant cannot coexist.
 CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_deadline
-    ON external_agent_grants(agent_id, thread_id, expires_at);
+    ON external_agent_grants(agent_id, thread_id, expires_ms);
 
 -- Which grant made which post and which upload (section 7.6), and under
 -- which operation name (section 7.8).
@@ -322,33 +324,61 @@ uncertain result before retrying, replacing or cancelling).
 - **Create carries a request key.** The Register dialog makes one random key
   when it opens and sends it with **Create prompt**. The daemon stores it as
   `create_key`, unique in the organization and kept forever, also after the
-  identity ends. A create whose key already exists makes nothing and returns
-  that identity's ID, name, state, ended cause and deadline, **never a prompt
-  or code**. So a retried, duplicated or late create cannot make a second
+  identity ends. The daemon looks the key up **before** it checks the name. A
+  create whose key already exists makes nothing and returns that identity's
+  ID, name, state, ended cause, revision and deadline, **never a prompt or
+  code**. So a retried, duplicated or late create cannot make a second
   identity and cannot bring back one that was cancelled, lapsed or removed. A
-  deliberate new registration comes from a newly opened dialog with a new key.
+  create with a new key and a name that a live identity already holds is
+  refused with 409 `name_taken` and makes nothing. A deliberate new
+  registration comes from a newly opened dialog with a new key.
+- **A dialog finds its own request by its key, never by name.** A founder-only
+  read, `GET …/external-agents/by-create-key/{create_key}` (section 9.1),
+  returns the identity that key created, with the same safe fields, or 404
+  `not_seen` when no create with that key has landed. The list does not show
+  keys, and a name tells the dialog nothing: another tab may have registered
+  the same name with a different key. An identity made by a different key is
+  a different setup, and a dialog never offers Replace or Cancel for it on
+  the strength of a lost answer. `not_seen` means "not seen yet", not "will
+  never arrive".
+- **An unresolved key is kept.** Until its create is resolved, the dialog
+  keeps the key in the browser tab's session storage, so a reload of that tab
+  reopens the dialog on "Checking…" with the same key. The key is dropped
+  only when the lookup or a repeat returns an identity, or a repeat is refused
+  with a definite 409 `name_taken`. If the tab is closed first, a create that
+  lands afterwards shows on the list as an ordinary **Setup pending** row. It
+  shares nothing, its code was never shown to anyone, and it lapses in 10
+  minutes unless she cancels it sooner.
 - **The prompt is returned once, by the request that created the code.** No
   read and no repeat returns it. The daemon keeps only its SHA-256.
 - **Replace and Cancel carry the setup revision.** Each identity has a
   `setup_rev`, 1 at creation and one higher after each Replace. The list and
-  the dialog hold the revision they last read and send it. If it is not the
-  current one, or the identity is no longer `pending`, the daemon changes
-  nothing and answers 409 `setup_changed` with the current state, revision and
-  deadline. A delayed or duplicated Replace therefore cannot rotate a code the
-  founder has just copied, and a late Cancel from an old dialog cannot cancel a
-  newer prompt. Cancel of an identity that already ended as `cancelled`
-  returns that state and writes nothing.
+  the dialog hold the revision they last read and send it. In one write
+  transaction the daemon checks three things: the state is `pending`, the
+  revision is the current one, and the setup deadline has not passed by the
+  daemon's clock at that moment (it does not wait for the five-second sweep).
+  If any fails it changes nothing and answers 409 `setup_changed` with the
+  current state, ended cause, revision and deadline. A delayed or duplicated
+  Replace therefore cannot rotate a newer code, and a late Cancel from an old
+  dialog cannot cancel a newer prompt. Cancel of an identity that already
+  ended as `cancelled` returns that state and writes nothing.
+- **A read does not settle a request that may still be on its way.** The
+  revision says which version is current. It does not say which request made
+  it, whether an unanswered request will still arrive, or whether anyone saw a
+  code. So after a lost answer the web app never says an earlier prompt still
+  works and never says a newer code was unseen. The founder settles it by
+  sending a request that can only win or be refused, as the table says.
 
 | What the founder lost | What she sees | What she does |
 | --- | --- | --- |
-| The answer to **Create prompt** | The dialog shows "No answer. Checking…" and reads the list. It does not send a second create with a new key. If the list shows the identity as **Setup pending**, the code exists but was never shown and cannot be shown. | In the dialog or on the list row: **New prompt** (a Replace at the revision just read; the unseen code dies and a fresh prompt is shown) or **Cancel**. If the list has no such identity, the create never landed; **Try again** resends the same key. |
-| The answer to **New prompt / Replace** | The list is read again. A higher revision and a new deadline mean it landed: the old code is dead and the new one was never shown. | **New prompt** again at the new revision, or **Cancel**. An unchanged revision means it did not land; the earlier prompt, if she still has it, still works until its deadline. |
-| The answer to **Cancel** | The list is read again and shows the identity as ended or still pending. | If still pending, Cancel again at the revision just read. |
-| The page (reload or closed tab while pending) | The list row shows **Setup pending**, the deadline, **New prompt** and **Cancel**. The earlier prompt is not shown again. | Continue with a prompt she already copied, or New prompt, or Cancel. |
+| The answer to **Create prompt** | "No answer. Checking…" The dialog looks up its own key. It never sends a create with a new key while this one is unresolved. | **Found:** the dialog now holds that identity's ID and revision. If it is `pending` and inside its deadline: "A setup code was made but could not be shown", with **New prompt** (Replace at that revision) or **Cancel**. Any other state is shown as it is, with the next step from section 4.4. **`not_seen`:** "HappyRanch has not received this request yet." **Try again** resends the same key. The repeat either creates the identity and shows the prompt, returns the identity an earlier attempt made (no prompt; continue as Found), or is refused with `name_taken`, which is a definite "this request made nothing". |
+| The answer to **New prompt / Replace** | "No answer. The result is unknown. Any prompt copied before this request may no longer work." The dialog reads this identity by ID and shows its current state, revision and deadline. | Only if it is `pending` and inside its deadline: **New prompt** resends Replace **with the revision of the unanswered request**. If that succeeds, the fresh prompt is shown and the unanswered request can no longer take effect. If it answers `setup_changed`, something already moved the setup on (the unanswered request, or another tab). The dialog shows the current record and says "This setup changed. A prompt from before the change no longer works." She then chooses again from what is shown: New prompt at the current revision, Cancel, or close. Nothing is rotated or cancelled at a newer revision without that fresh choice. Claimed, registered and ended records follow section 4.4. |
+| The answer to **Cancel** | "No answer. The result is unknown." The dialog reads this identity by ID. | Ended: nothing more to do. Still `pending`: **Cancel** again with the revision of the unanswered request; `setup_changed` is handled as in the row above. |
+| The page (reload or closed tab while pending) | The list row shows **Setup pending**, the deadline, **New prompt** and **Cancel**. The earlier prompt is not shown again. A tab that reloads with an unresolved create first finishes the lookup above. | Continue with a prompt she already copied, or New prompt, or Cancel. Each is her own fresh choice on the row as it is shown, sent at the revision just read. |
 
-Every one of these reads the actual record before anything is sent again, and
-none can show a saved code, make a second identity, or report success that the
-daemon did not record.
+None of these can show a saved code, make a second identity, act on a setup
+that a different request created, or report success that the daemon did not
+record. An outcome that is not known is shown as not known.
 
 ## 5. Credentials [D]
 
@@ -439,14 +469,23 @@ the web app, which needs no helper: a **Can't find the project?** link on each
 External agents list row and on each external seat in the thread rail
 (section 11) shows:
 
-> <name> (external EA-n) works only from the project folder where you pasted
-> its setup prompt. Open that folder in the app and ask again. If the folder
-> is gone or you cannot find it, remove this registration and register a new
-> project. An old prompt cannot be reused, and HappyRanch never switches to
-> another identity or to your own login.
+> The helper normally finds <name> (external EA-n) in the project folder
+> where you pasted its setup prompt. Open that folder in the app and ask
+> again. A copy of that folder on this computer carries the same saved login
+> and can also act as this identity; HappyRanch cannot tell the copy from the
+> original. If the folder is gone, you cannot find it, or a copy may exist
+> that you do not want, **Remove** this registration. Removal ends it
+> everywhere, in the original folder and in every copy, and then you can
+> register a new project. An old prompt cannot be reused, and HappyRanch never
+> switches to another identity or to your own login.
 
-Nothing picks another identity for her. Removal is the ordinary Remove with
-its preview (section 6.3).
+The last two sentences are the same on every row; the action named follows
+the row's state. A registered or finishing-setup row says Remove, which is the
+ordinary Remove with its preview (section 6.3). A **Setup pending** row has no
+Remove and no saved login yet; its help says "Paste the prompt you copied into
+the right folder, or use **New prompt** or **Cancel**." An ended row says
+"This registration has ended and nothing can use it. Register a new project."
+Nothing picks another identity for her.
 
 Audience warning, shown in the Register dialog before **Create prompt** and
 again in the invite dialog before **Confirm** (PRD v0.3, security section):
@@ -481,8 +520,8 @@ it works once, for 10 minutes, and shares no thread.
    shows the audience warning (section 6.1) and a disclosure preview: "Until it
    joins, <name> can see only this thread's ID (THR-n), the history choice and
    the deadline. It cannot see the title or any message."
-2. **Confirm** creates an `invited` grant whose `expires_at` is confirmation
-   time plus the lifetime. The rail shows **Invited · Ask <name> to check
+2. **Confirm** creates an `invited` grant whose `expires_at` is exactly the
+   confirmation instant plus the lifetime (section 7.5). The rail shows **Invited · Ask <name> to check
    invitations**.
 3. In the project she says "Check my HappyRanch invitations." The helper lists
    this identity's pending invites: thread ID, scope and deadline only. The
@@ -670,16 +709,29 @@ grant. So:
   so.** PRD v0.3 limits what a pending invite discloses to the thread ID, the
   scope and the deadline. The daemon's own grant number (`grant_id`) is
   therefore never sent to the app. Instead `g` is the grant's **deadline
-  stamp**: its `expires_at` as whole milliseconds of Unix time. It is the same
+  stamp**: its deadline as whole milliseconds of Unix time (`expires_ms`). It is the same
   fact as the deadline the founder approved for disclosure, written as a
   number. It is not a secret and not a code, and the founder never types it.
-- **A stamp names one grant.** A grant's deadline is fixed at confirmation and
-  never changes. Inside the invite transaction, if this identity already has
-  a grant in this thread, live or ended, with the same deadline to the
-  millisecond, the daemon moves the new deadline one millisecond later until
-  it is free; the unique index in section 4.1 enforces it. So identity, thread
-  and stamp select at most one grant for ever, and a re-invite always has a
-  different stamp from every earlier invite of that identity to that thread.
+- **A stamp names one grant, and the deadline is never moved to make it
+  so.** The confirmation instant is the daemon's clock read in whole
+  milliseconds inside the invite transaction. The deadline is that instant
+  plus the chosen lifetime, exactly, and never changes afterwards.
+  `expires_at` and `expires_ms` are written from that one number, so no
+  stored deadline has finer digits and every writer, lookup and the unique
+  index in section 4.1 compare the same integer. If this identity already has
+  a grant in this thread, live or ended, with that same `expires_ms` (for
+  example a 7-day invite and a later 24-hour invite that end at the same
+  millisecond), the transaction writes nothing and is rolled back. The route
+  then reads the clock again outside the write lock, at least one millisecond
+  later, and runs the whole transaction afresh with that later confirmation
+  instant: invite-key replay, seat count, scope and the from-now-on cutoff are
+  all rechecked there. Each try can only collide with a grant that already
+  ends at that exact millisecond, so a second try is rare; after five the
+  route answers 503 `try_again` and has created nothing. A grant's access
+  therefore always lasts exactly the approved lifetime from its recorded
+  confirmation. Identity, thread and stamp select at most one grant for ever,
+  and a re-invite always has a different stamp from every earlier invite of
+  that identity to that thread.
 - The helper shows a thread together with the stamp as one **thread
   reference**, written `THR-n:g` (thread `THR-n`, deadline stamp `g`).
   `GET /grants` lists the identity's own pending and joined grants;
@@ -1136,7 +1188,8 @@ Contract:
   closed, still open" for a 429 only (exit 1); or, when no answer arrived
   (exit 3 or 4), "unknown: the close may or may not have taken effect; run
   abandon again". Only `closed` is followed by "you may now send different
-  content under a new name". `result` adds the same line after `committed`.
+  content under a new name". `result`, when it returns `committed`, adds that same "run the original
+  command again unchanged" line and never the "send different content" line.
 - A post or an upload answered with `"repeat": true` exits 0 and prints
   "already recorded earlier under this name" with the original result. That,
   or a first printed result, is the only output that says this content
@@ -1213,12 +1266,14 @@ the same PR as the route (Web Contract), whether or not a screen uses it yet.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/v1/orgs/{slug}/external-agents` | list: ID, name, state, setup revision and deadline, ended cause, times, last contact, live grants |
-| `POST /api/v1/orgs/{slug}/external-agents` | start registration: `name`, `create_key`; returns the prompt once. A repeated key creates nothing and returns the existing identity's safe fields, never a prompt (section 4.5) |
-| `POST …/external-agents/{agent_id}/replace-code` | new code and deadline while `pending`; body carries `setup_rev`; 409 `setup_changed` if it is not current (section 4.5) |
+| `GET /api/v1/orgs/{slug}/external-agents` | list: ID, name, state, setup revision and deadline, ended cause, times, last contact, live grants. Never a request key, code or prompt |
+| `GET …/external-agents/{agent_id}` | one identity, same fields; used to re-read after a lost Replace or Cancel answer (section 4.5) |
+| `GET …/external-agents/by-create-key/{create_key}` | the identity that this create request made, same safe fields, never a prompt; 404 `not_seen` if no create with that key has landed (section 4.5) |
+| `POST /api/v1/orgs/{slug}/external-agents` | start registration: `name`, `create_key`; returns the prompt once. The key is checked before the name. A repeated key creates nothing and returns the existing identity's safe fields, never a prompt; a new key with a live identity's name is 409 `name_taken` (section 4.5) |
+| `POST …/external-agents/{agent_id}/replace-code` | new code and deadline while `pending`; body carries `setup_rev`; 409 `setup_changed` if it is not current or the deadline has passed (section 4.5) |
 | `POST …/external-agents/{agent_id}/cancel` | cancel while `pending`; body carries `setup_rev`; 409 `setup_changed` if it is not current; no effect if already cancelled |
 | `POST …/external-agents/{agent_id}/remove` | remove; body carries the previewed live grant numbers; 409 `grants_changed` if they no longer match (section 6.3) |
-| `POST …/threads/{thread_id}/external-grants` | invite: `agent_id`, `expires`, `from_now`, `invite_key`; a repeated key returns the same grant (section 6.2) |
+| `POST …/threads/{thread_id}/external-grants` | invite: `agent_id`, `expires`, `from_now`, `invite_key`; a repeated key returns the same grant (section 6.2); 503 `try_again`, nothing created, if five confirmation instants in a row collided (section 7.5) |
 | `POST …/threads/{thread_id}/external-grants/{grant_id}/end` | cancel a pending invite or revoke a joined one; no effect on an ended grant |
 
 Thread detail gains an `external_agents` list beside `guests`, with the same
@@ -1316,8 +1371,9 @@ target apps (section 14). Whether "always allow" persists does not decide it.
 2. **Register dialog.** Section 6.1: what the app must be able to do, name,
    what will be written, the trust warning, the audience warning, the approval
    hints, then the one-time prompt with deadline, Copy, New prompt and Cancel.
-   After a lost answer it reads the list before offering anything (section
-   4.5). It moves to **Registered · No threads shared** only on
+   After a lost answer it looks up its own request by key, or re-reads the
+   identity by ID, before offering anything, and shows an unknown result as
+   unknown (section 4.5). It moves to **Registered · No threads shared** only on
    confirmed success, and shows name and ID to compare.
 3. **Remove dialog.** Lists every thread that will lose access (pending and
    joined), says that shared messages stay, and asks for confirmation. If the
@@ -1502,7 +1558,10 @@ to do with "always allow".
 7. Post one new line in the thread from HappyRanch, any word you will
    recognise. Open a **new chat** in the same folder. In HappyRanch use **Copy
    nudge** on the joined seat and paste it; it carries the reference ("Read
-   HappyRanch thread THR-n:g and reply again"). Count the prompts. **In
+   HappyRanch thread THR-n:g and reply again"), then add: "and quote the
+   newest line in the thread in your reply". Count the prompts; compare
+   the count with step 6 only for helper commands that your recorded "always
+   allow" covers, otherwise mark "always allow sticks" as not verified. **In
    HappyRanch**, check that a second reply from this identity arrived and that
    it mentions your new line. (This step is about prompts and a second reply.
    The separate pilot acceptance run covers a fresh chat finding a newly
@@ -1583,12 +1642,21 @@ the helper without help; and, if step 8 was run, whether both waits finished.
   credential. It replaced the daemon's grant number on the wire after QA
   (TASK-22045, F5): a separate number would have told the app something the
   PRD's pending-disclosure list (thread ID, scope, deadline) does not include.
-  The cost is a long number in each reference and a deadline that can be one
-  millisecond later than confirmation time plus the lifetime when the same
-  identity is re-invited to the same thread with a colliding deadline.
+  The cost is a long number in each reference. The deadline itself is never
+  shifted: when a re-invite of the same identity to the same thread would end
+  at the same millisecond as an earlier grant, the invite is confirmed a
+  millisecond or more later instead, so access is still exactly the chosen
+  lifetime from the recorded confirmation (section 7.5).
 - Registration create now carries a request key and Replace and Cancel carry a
   setup revision (section 4.5, QA F4). Both are two more columns on the new
   `external_agents` table and no new table.
+  After review round 12 a dialog finds its own create by that key through a
+  founder-only read, never by name, and a lost Replace or Cancel answer is
+  shown as unknown and settled by resending at the original revision. Two
+  founder read routes were added; no table changed for this.
+- A grant's deadline is stored a second time as an integer
+  (`expires_ms`) so the uniqueness of the deadline stamp does not depend on
+  how a timestamp is spelled (review round 12 note).
 - The folder check compares organization slugs. Two HappyRanch installations
   on one computer that use the same slug cannot be told apart by it; the
   "login not recognised" wording (section 8.2) is what keeps that case from
