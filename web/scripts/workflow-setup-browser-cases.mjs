@@ -1,6 +1,8 @@
 import { createTaskRunGroupingFixture, runTaskRunGroupingCases } from './task-run-grouping-browser-cases.mjs';
 import { runWorkflowViewCases } from './workflow-views-browser-cases.mjs';
 import { createSubtasksFixture, runSubtasksCases } from './task-run-subtasks-browser-cases.mjs';
+import { createRunHistoryFixture, runRunHistoryCases } from './task-run-history-browser-cases.mjs';
+import { journalKey, sha, canonical, hex32, oldClaimJournal, setupClaim, journalRecord, settlementProofs } from './setup-journal-seed.mjs';
 /** Unit (a) cases in the existing ordinary-build CDP/screenshot venue.
  * Synthetic HTTP responses are stimuli for the shipping parser/client/provider.
  * This fixture does not implement a send fence, CAS, authentication or SQLite.
@@ -11,7 +13,10 @@ const quote = JSON.stringify;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const OTHER = 'workflow-other';
 export const CODING = 'release/happyranch/coding';
+/** Withdrawn from Setup and authoring (THR-436 PR 3). The fixture still serves it the way an
+ * older (three-pin) server does, so each case can prove the web never offers it. */
 export const DRAFT = 'release/happyranch/draft-review';
+const CUSTOM = org => `org/${org}/${'c'.repeat(32)}`;
 
 export function createWorkflowSetupFixture(seed, baseAgent, org) {
   // Independent baseline databases reuse IDs; namespace only the browser copy.
@@ -19,7 +24,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
   seed.history?.forEach((detail, index) => { detail.run.id += `-history-${index + 1}`; });
   // Settings are keyed by org AND workflow identity. `active` is the workflow a
   // case drives; view/setCurrent/current default to it.
-  let current, definitionMode, readMode, mutationMode, lookupMode, active = CODING;
+  let current, definitionMode, readMode, mutationMode, lookupMode, authoringMode, active = CODING;
   let held = [], heldLookups = [], heldReads = [], originals = new Map();
   const json = (res, status, body) => {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
@@ -50,9 +55,50 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       limits: copy(seed.legacy_command.limits), admission: 'Disabled' } });
   const grouping = createTaskRunGroupingFixture(seed, org);
   const subtasks = createSubtasksFixture(seed, org);
+  const history = createRunHistoryFixture(seed, org);
+  // Controlled response data only (no validity/CAS/fence decision): the receipt an
+  // older server returned for `command`, recorded as the committed original.
+  const commit = (slug, command) => {
+    const admission = command.format === 'workflow-sequential-admission@1';
+    const generic = command.definition.compiler.endsWith('@2');
+    const identity = command.definition.identity;
+    const original = copy(current[slug][identity] || (identity === DRAFT ? { ...view(0, 'Disabled', DRAFT), id: 'browser-draft-first' } : seed.first_admission.original));
+    original.format = `workflow-sequential-settings-view@${generic ? 2 : 1}`;
+    original.generation = command.expected_generation + 1;
+    original.id = `browser-settings-${original.generation}`;
+    original.snapshot.format = `workflow-sequential-settings-storage@${generic ? 2 : 1}`;
+    original.snapshot.definition = copy(command.definition);
+    if (admission) original.snapshot.admission = command.admission;
+    else original.snapshot.limits = copy(command.limits);
+    const receipt = { format: admission ? 'workflow-sequential-admission-receipt@1' : `workflow-sequential-settings-receipt@${generic ? 2 : 1}`,
+      org_slug: slug, operation_key: command.operation_key, command: copy(command),
+      receipt: { format: 'workflow-sequential-settings-receipt-storage@1', operation_id: `browser-operation-${original.generation}`,
+        settings_id: original.id, generation: original.generation, snapshot_digest: original.snapshot_digest }, original };
+    originals.set(command.operation_key, copy(receipt)); current[slug][identity] = copy(original);
+    return receipt;
+  };
+  // Old three-pin authoring rows: Coding and Draft presets plus a same-name org workflow.
+  const authoring = () => {
+    const def = identity => seed.definitions.definitions.filter(d => d.pin.identity === identity).sort((a, b) => b.pin.version - a.pin.version)[0];
+    const preset = (identity, name) => { const d = def(identity); const nodes = JSON.parse(d.definition_json).nodes.map(n => n.id);
+      return { identity, version: d.pin.version, definition_id: d.id, definition_digest: d.pin.definition_digest, source_digest: d.pin.source_digest,
+        origin: 'release', actions: ['view'], name, node_count: nodes.length, node_names: nodes, path_count: nodes.length }; };
+    const document = { format: 'org-workflow@1', name: 'Draft → Review', nodes: [
+      { key: '0000000000000001', name: 'Write the brief', responsibilities: 'Write it.', paths: [{ label: 'Ready', to: { kind: 'auto' } }] },
+      { key: '0000000000000002', name: 'Check the brief', responsibilities: 'Check it.', paths: [{ label: 'Approve', to: { kind: 'complete' } }] }] };
+    const custom = { identity: CUSTOM(org), version: 1, definition_id: 'seq-definition-' + 'c'.repeat(64), definition_digest: 'c'.repeat(64), source_digest: 'c'.repeat(64),
+      origin: 'org', actions: ['view', 'edit'], name: document.name, node_count: 2, node_names: document.nodes.map(n => n.name), path_count: 2 };
+    const coding = preset(CODING, 'Coding'), draft = preset(DRAFT, 'Draft → Review');
+    return { coding, draft, custom, details: {
+      [coding.definition_id]: { ...coding, definition: JSON.parse(def(CODING).definition_json) },
+      [draft.definition_id]: { ...draft, definition: JSON.parse(def(DRAFT).definition_json) },
+      [custom.definition_id]: { ...custom, document, high_water: '0000000000000002', resolved: [] } } };
+  };
   const fixture = {
-    seed, grouping, subtasks,
-    reset({ state = 'Disabled', definitions = 'mixed', read = 'ok', workflow = CODING, other = 'Disabled' } = {}) {
+    seed, grouping, subtasks, history,
+    authoring,
+    reset({ state = 'Disabled', definitions = 'mixed', read = 'ok', workflow = CODING, other = 'Disabled', authoringList = 'three-pin' } = {}) {
+      history.active = false; authoringMode = authoringList;
       held = []; heldLookups = []; heldReads = []; originals = new Map(); active = workflow;
       const otherId = workflow === CODING ? DRAFT : CODING;
       // `other` seeds the same org's other workflow; OTHER org starts Disabled for both.
@@ -60,6 +106,9 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
         [otherId]: other === 'none' ? null : view(1, other, otherId) }, [OTHER]: { [CODING]: view(1, 'Disabled', CODING), [DRAFT]: view(1, 'Disabled', DRAFT) } };
       definitionMode = definitions; readMode = read; mutationMode = 'ok'; lookupMode = 'ok';
     },
+    /** An original an older web sent and an older server committed, before this page existed. */
+    seedOriginal(command, slug = org) { return copy(commit(slug, command)); },
+    setAuthoring(mode) { authoringMode = mode; },
     setMutation(mode) { mutationMode = mode; },
     setLookup(mode) { lookupMode = mode; },
     setRead(mode) { readMode = mode; },
@@ -83,6 +132,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       if (!match || ![org, OTHER].includes(match[1])) return false;
       const [, slug, leaf] = match;
       if (subtasks.active && subtasks.handle(req, res, leaf)) return true;
+      if (history.active && history.handle(req, res, leaf)) return true;
       if (grouping.active && grouping.handle(req, res, leaf)) return true;
       if (leaf === 'jobs' || leaf === 'jobs/') { json(res, 200, {jobs:[], next_cursor:null}); return true; }
       if (leaf === 'agents') { json(res, 200, { agents: seed.agents.map(agent => ({ ...baseAgent, ...agent })) }); return true; }
@@ -122,6 +172,17 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
           definition_json:JSON.stringify({...JSON.parse(definition.definition_json),identity:pagingRun.definition.identity,version:pagingRun.definition.version}),request:'Synthetic cursor run detail',inputs:[],assignments:[],controls:[],native_cancellations:[],visits:[],outputs:[]}); return true;
       }
       if (!leaf.startsWith('workflows/sequential/')) return false;
+      if (leaf.startsWith('workflows/sequential/authoring/v1/workflows')) {
+        if (req.method !== 'GET') return false;
+        const a = authoring();
+        if (authoringMode === 'error') { fail(res, 503, 'synthetic_read_error'); return true; }
+        if (authoringMode === 'denied') { fail(res, 403, 'synthetic_denied'); return true; }
+        if (authoringMode === 'loading') return 'hang';
+        const id = decodeURIComponent(leaf.split('/')[5] ?? '');
+        if (id) { const d = a.details[id]; if (d && !(authoringMode === 'two-pin' && d.identity === DRAFT)) json(res, 200, d); else fail(res, 404, 'workflow_not_found'); return true; }
+        const rows = authoringMode === 'draft-only' ? [a.draft] : authoringMode === 'two-pin' ? [a.coding, a.custom] : [a.coding, a.draft, a.custom];
+        json(res, 200, { workflows: rows, next_after: null }); return true;
+      }
       if (leaf.endsWith('/definitions')) {
         if (definitionMode === 'loading') return 'hang';
         if (definitionMode === 'denied') { fail(res, 403, 'synthetic_denied'); return true; }
@@ -130,7 +191,14 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
         if (definitionMode === 'reverse') data.definitions.reverse();
         if (definitionMode === 'legacy') data.definitions = data.definitions.filter(d => d.pin.version === 2);
         if (definitionMode === 'empty') data.definitions = [];
-        if (definitionMode === 'no-draft') data.definitions = data.definitions.filter(d => d.pin.identity !== DRAFT);
+        // `two-pin` simulates the PR 4 server (Draft omitted); `mixed`/`reverse` are the current three-pin responses.
+        if (definitionMode === 'two-pin') data.definitions = data.definitions.filter(d => d.pin.identity !== DRAFT);
+        if (definitionMode === 'no-coding') data.definitions = data.definitions.filter(d => d.pin.identity !== CODING);
+        if (definitionMode === 'custom-only') {
+          const base = data.definitions.find(d => d.pin.identity === CODING && d.pin.compiler.endsWith('@2'));
+          data.definitions = [{ ...base, id: 'seq-definition-' + 'c'.repeat(64), pin: { ...base.pin, identity: CUSTOM(slug), version: 1, definition_digest: 'c'.repeat(64) },
+            definition_json: JSON.stringify({ ...JSON.parse(base.definition_json), identity: CUSTOM(slug), version: 1 }) }];
+        }
         // Corrupt the latest definition of the workflow under test (Coding: v3, as before).
         if (definitionMode === 'malformed') data.definitions.find(d => d.pin.identity === active && d.pin.version === latestPin(active).version).definition_json = '{"format":"unsupported"}';
         json(res, 200, data); return true;
@@ -157,6 +225,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
         const mode = lookupMode;
         const finish = () => {
           if (mode === 'absent' || !original) return fail(res, 404, 'sequential_settings_operation_not_found');
+          if (mode === 'denied') return fail(res, 403, 'synthetic_denied');
           if (mode === 'error') return fail(res, 503, 'synthetic_lookup_error');
           if (mode === 'foreign') original.org_slug = OTHER;
           if (mode === 'key') original.operation_key = 'wrong-key';
@@ -181,22 +250,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
             if (mode === 'refused') return fail(res, 422, 'sequential_definition_conflict');
             // Controlled response data only. No validity/CAS/fence decision is
             // made here; commands are asserted independently in the case below.
-            const admission = command.format === 'workflow-sequential-admission@1';
-            const generic = command.definition.compiler.endsWith('@2');
-            const identity = command.definition.identity;
-            const original = copy(current[slug][identity] || (identity === DRAFT ? { ...view(0, 'Disabled', DRAFT), id: 'browser-draft-first' } : seed.first_admission.original));
-            original.format = `workflow-sequential-settings-view@${generic ? 2 : 1}`;
-            original.generation = command.expected_generation + 1;
-            original.id = `browser-settings-${original.generation}`;
-            original.snapshot.format = `workflow-sequential-settings-storage@${generic ? 2 : 1}`;
-            original.snapshot.definition = copy(command.definition);
-            if (admission) original.snapshot.admission = command.admission;
-            else original.snapshot.limits = copy(command.limits);
-            const receipt = { format: admission ? 'workflow-sequential-admission-receipt@1' : `workflow-sequential-settings-receipt@${generic ? 2 : 1}`,
-              org_slug: slug, operation_key: command.operation_key, command: copy(command),
-              receipt: { format: 'workflow-sequential-settings-receipt-storage@1', operation_id: `browser-operation-${original.generation}`,
-                settings_id: original.id, generation: original.generation, snapshot_digest: original.snapshot_digest }, original };
-            originals.set(command.operation_key, copy(receipt)); current[slug][identity] = copy(original);
+            const receipt = commit(slug, command);
             if (mode === 'lost') { res.destroy(); return; }
             json(res, 200, mode === 'malformed' ? { ...receipt, receipt: { ...receipt.receipt, generation: -1 } } : receipt);
           };
@@ -227,13 +281,11 @@ const section = id => `document.querySelector('[aria-labelledby="seqwf-setup-${i
 
 export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'all' }) {
   const { openPage, closePage, evaluate, waitTrue, clickSrc, capture, check, endCase, cdp, ledger, base, tr, seedLocale, crossTabSwitch } = h;
-  // PR 4: the A00.2/W01–W05 admission cases run once per workflow. Coding keeps its
-  // original case IDs, screenshot names and bare URL; Draft → Review prefixes `DR-`
-  // and opens `?workflow=draft-review`.
-  const WFS = [{ identity: CODING, prefix: '', query: '' }, { identity: DRAFT, prefix: 'DR-', query: '?workflow=draft-review' }];
-  let wf = WFS[0];
-  const beginCase = (id, description) => h.beginCase(wf.prefix + id, description);
-  const want = id => selected === 'all' || selected.split(',').includes(wf.prefix + id);
+  // THR-436 PR 3: Draft → Review left Setup. A00.2/W01–W05 run for Coding only; the
+  // retired DR-A00.2/DR-W01–W05 IDs have no alias (D01–D08 and W13 are their successors).
+  const wf = { identity: CODING, query: '' };
+  const { beginCase } = h;
+  const want = id => selected === 'all' || selected.split(',').includes(id);
   const puts = from => ledger.slice(from).filter(r => r.method === 'PUT' && r.path.includes('/workflows/sequential/settings'));
   const featureReads = from => ledger.slice(from).filter(r => r.path.includes('/workflows/sequential/'));
   const label = (key, locale = 'en') => tr(locale, `seqwf.setup.${key}`);
@@ -243,14 +295,13 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   const text = value => `document.body.textContent.includes(${quote(value)})`;
   async function open(options = {}, { locale = 'en', theme = 'light', width = 1440, workflow = wf } = {}) {
     f.reset({ ...options, workflow: workflow.identity });
-    const page = await openPage(`${base}/orgs/${org}/settings/organization${workflow.query}`, { width, height: width === 390 ? 844 : 900,
-      init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme', ${quote(theme)});` });
-    const hasForm = !['loading','empty','malformed','error','denied'].includes(options.definitions)
-      && !(options.definitions === 'no-draft' && workflow.identity === DRAFT);
+    const page = await openPage(`${base}/orgs/${org}/${options.route ?? `settings/organization${workflow.query}`}`, { width, height: width === 390 ? 844 : 900,
+      init: `${seedLocale(locale)}\nlocalStorage.setItem('happyranch.theme', ${quote(theme)});${options.init ?? ''}` });
+    const hasForm = !['loading','empty','malformed','error','denied','no-coding','custom-only'].includes(options.definitions) && !options.noForm;
     await waitTrue(page, hasForm ? `Boolean(${section('admission')})` : `Boolean(document.querySelector('main'))`, 'setup mounted');
     if (hasForm) await waitTrue(page, `!(${text(tr(locale,'seqwf.loading'))})`, 'settings settled');
     // PR 4: every form case first proves which workflow's definition is on screen.
-    if (hasForm && !['legacy'].includes(options.state)) check('workflow under test is shown', await evaluate(page, `${section('current')}.textContent.includes(${quote(workflow.identity)})`), true);
+    if (hasForm && !['legacy'].includes(options.state)) check('Coding definition is shown', await evaluate(page, `${section('current')}.textContent.includes(${quote(workflow.identity)})`), true);
     return page;
   }
   async function fire(page, key, locale = 'en') {
@@ -273,199 +324,576 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     await pause(250);
   }
   async function shot(page, name, meta = {}) {
-    name = (wf.prefix ? 'draft-review-' : '') + name;
     const path = `${name}.png`;
     check('screenshot path is unique', screenshotPaths.has(path), false);
     screenshotPaths.add(path);
     await capture(page, name, { scope: 'ordinary-dist/shipping-provider/synthetic-api', ...meta });
   }
 
-  const workflowButton = (key, locale = 'en') => BUTTON(label(key, locale));
-  const settingsReads = (from, identity) => ledger.slice(from).filter(r => r.path.endsWith('/views/v2/settings') && r.identity === identity);
-  async function chooseWorkflow(page, key, locale = 'en') {
-    await clickSrc(page, workflowButton(key, locale));
-    const draft = key === 'workflowDraftReview';
-    await waitTrue(page, `new URLSearchParams(location.search).get('workflow') === ${quote(draft ? 'draft-review' : null)}`, 'workflow choice in URL');
-    await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr(locale,'seqwf.loading'))})`, 'chosen workflow settled');
-    await pause(150);
-  }
-  /** PR 4 new cases: two workflows on one page, one per-org send lock. */
-  async function runWorkflowChoiceCases() {
-    const draftWf = WFS[1], codingWf = WFS[0];
-    if (want('D01')) for (const locale of ['en','zh-CN']) {
-      beginCase(`D01-${locale}`, 'Draft first visit shows the Draft definition limits, then first Allow pins Draft v1');
-      const from = ledger.length;
-      const page = await open({ state: 'none', other: 'Allowed' }, { locale, workflow: draftWf });
-      check('Draft not set up', await evaluate(page, text(tr(locale,'seqwf.setup.notConfigured'))), true);
-      check('definition limits heading', await evaluate(page, text(tr(locale,'seqwf.setup.definitionLimits'))), true);
-      check('definition limits incl. per-step revisions', await evaluate(page, text(tr(locale,'seqwf.setup.genericLimits',{visits:16,events:4096,recoveries:2,revisions:'draft: 2, review: 2'}))), true);
-      check('Coding Allowed state does not leak into Draft', await evaluate(page, `!(${section('current')}.textContent.includes(${quote(tr(locale,'seqwf.setup.admissionAllowed'))}))`), true);
-      check('only Draft settings read', [settingsReads(from, DRAFT).length > 0, settingsReads(from, CODING).length], [true, 0]);
-      const rows = await mutation(page, 'allow', locale);
-      check('Draft first Allow body', [rows.length, rows[0]?.body.definition, rows[0]?.body.expected_generation, rows[0]?.body.admission], [1, f.pin(DRAFT), 0, 'Allowed']);
-      check('Coding settings untouched', f.current(org, CODING).generation, 1);
+  /** The exact wire bodies the pre-PR 3 web sent for Draft → Review (exported Draft v1 pin and limits). */
+  const oldDraftCommand = (kind, n = 1) => {
+    const pin = f.pin(DRAFT);
+    if (kind === 'admission') return { format: 'workflow-sequential-admission@1', operation_key: `sequential-admission:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      expected_generation: 1, definition: pin, admission: 'Allowed' };
+    const draft = JSON.parse(f.seed.definitions.definitions.find(d => d.pin.identity === DRAFT).definition_json);
+    return { ...copy(f.seed.saved.command), operation_key: `sequential-settings:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+      expected_generation: 1, definition: pin, limits: { ...draft.limits, node_revisions: Object.fromEntries(draft.nodes.map(node => [node.id, node.limits.revisions])) } };
+  };
+  // The pre-PR 3 web stored oldClaimJournal() (setup-journal-seed.mjs) before that send.
+  const seedJournal = (slug, record) => `localStorage.setItem(${quote(journalKey(slug))}, ${quote(record)});`;
+  /** Seeds `record` on the first document of the tab only: a reload keeps what the app stored since. */
+  const seedJournalOnce = (slug, record) => `if (!sessionStorage.getItem('seeded-journal')) { sessionStorage.setItem('seeded-journal', '1'); ${seedJournal(slug, record)} }`;
+  /** Delays only this page's delivery of the real response to one operation lookup (Chrome may serialize identical GETs across tabs). */
+  const holdLookup = (page, key) => evaluate(page, `(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      if (new URL(response.url).searchParams.get('operation_key') === ${quote(key)}) {
+        window.heldOriginal = true;
+        await new Promise(resolve => { window.releaseOriginal = resolve; });
+      }
+      return response;
+    };
+  })()`);
+  const storedJournal = async page => JSON.parse(await evaluate(page, `localStorage.getItem(${quote(journalKey(org))})`)).journal;
+  const setupBox = `document.getElementById('workflow-setup')`;
+  const originalPanel = `document.querySelector('[aria-labelledby="seqwf-setup-original"]')`;
+  const draftWords = locale => [tr(locale, 'taskRuns.draftName'), 'Draft → Review', '起草 → 评审'];
+  const noDraftIn = (scope, locale) => `!(${scope}) || !${quote(draftWords(locale))}.some(w => (${scope}).textContent.includes(w))`;
+  const draftRequests = from => ledger.slice(from).filter(r => (r.path + (r.search ?? '')).includes('draft-review') || r.identity === DRAFT);
+  const writes = from => ledger.slice(from).filter(r => r.method !== 'GET');
+  const opReads = from => ledger.slice(from).filter(r => r.method === 'GET' && r.path.endsWith('/operations'));
+  const viewportOf = width => `${width}x${width === 390 ? 844 : 900}`;
+
+  /** THR-436 PR 3: successors of the retired Draft → Review choice cases (old D01–D08 and DR-*). */
+  async function runPresetWithdrawalCases() {
+    if (want('D01')) {
+      for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
+        beginCase(`D01-landing-${locale}-${width}`, '?workflow=draft-review lands on default Coding Setup with no write and no Draft fetch');
+        const from = ledger.length;
+        const page = await open({ route: 'settings/organization?workflow=draft-review#workflow-setup' }, { locale, width });
+        check('no workflow choice control', await evaluate(page, `!${setupBox}.querySelector('[role=radiogroup]')`), true);
+        check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
+        check('Coding admission offered', await evaluate(page, `Boolean(${button('allow', locale)})`), true);
+        check('anchor kept', await evaluate(page, 'location.hash'), '#workflow-setup');
+        await pause(300);
+        check('zero writes', writes(from), []);
+        check('no Draft-specific request', draftRequests(from), []);
+        check('no operation lookup', opReads(from), []);
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await evaluate(page, `${setupBox}.scrollIntoView({block:'start'})`);
+        await shot(page, `withdrawn-landing-${locale}-${width}`, { locale, viewport: viewportOf(width), state: '?workflow=draft-review landing' });
+        const switchFrom = ledger.length;
+        await crossTabSwitch(page, locale === 'en' ? 'zh-CN' : 'en', { background: true });
+        await crossTabSwitch(page, locale, { background: true });
+        check('locale change sends no feature request', featureReads(switchFrom), []);
+        await closePage(page); endCase();
+      }
+      beginCase('D01-routes', 'legacy /workflows/setup, /settings/coding and reload/back land without bounce or write');
+      let from = ledger.length;
+      let page = await open({ route: 'workflows/setup?workflow=draft-review&keep=1' });
+      check('legacy route lands on Organization, query and anchor carried', await evaluate(page, 'location.pathname + location.search + location.hash'),
+        `/orgs/${org}/settings/organization?workflow=draft-review&keep=1#workflow-setup`);
+      await evaluate(page, 'location.reload()'); await pause(300);
+      await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr('en','seqwf.loading'))})`, 'reloaded');
+      check('reload keeps default Setup', await evaluate(page, `${section('current')}.textContent.includes(${quote(CODING)}) && ${noDraftIn(setupBox, 'en')}`), true);
+      const at = await evaluate(page, 'location.href');
+      await pause(500);
+      check('no bounce', await evaluate(page, 'location.href'), at);
+      await closePage(page);
+      page = await open({ route: 'settings/coding?workflow=draft-review&keep=1' });
+      check('/settings/coding lands on Organization Setup, query and anchor carried', await evaluate(page, 'location.pathname + location.search + location.hash'),
+        `/orgs/${org}/settings/organization?workflow=draft-review&keep=1#workflow-setup`);
+      await evaluate(page, 'history.back()'); await pause(400);
+      check('Back does not return to a redirecting URL', await evaluate(page, '!location.pathname.endsWith("/settings/coding")'), true);
+      await closePage(page);
+      check('zero writes across routes', writes(from), []);
+      check('no Draft-specific request across routes', draftRequests(from), []);
+      endCase();
+      for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
+        beginCase(`D01-desktop-${locale}-${width}`, 'desktop Settings dialog opened from the retired URL shows default Setup');
+        from = ledger.length;
+        page = await open({ route: 'workflows/setup?workflow=draft-review', noForm: true, init: `\nwindow.happyranchConnection = {call: async () => '{}', on: () => () => {}};` }, { locale, width });
+        check('desktop Settings pane open', await waitTrue(page, `Boolean(document.querySelector('[data-testid="desktop-settings-pane"]'))`, 'pane'), true);
+        check('Setup in the dialog', await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr(locale,'seqwf.loading'))})`, 'dialog setup'), true);
+        check('Main lands on Workflows with carried query and anchor', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/workflows?workflow=draft-review#workflow-setup`);
+        check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
+        await pause(300);
+        check('zero writes', writes(from), []);
+        check('no Draft-specific request', draftRequests(from), []);
+        await shot(page, `withdrawn-desktop-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'desktop dialog landing' });
+        await closePage(page); endCase();
+      }
+      beginCase('D01-action', 'a later deliberate action from the old link targets only Coding');
+      page = await open({ route: 'settings/organization?workflow=draft-review' });
+      const rows = await mutation(page, 'allow');
+      check('one Coding PUT', rows.map(r => [r.body.definition.identity, r.body.definition.version, r.path.endsWith('/settings/admission')]), [[CODING, f.pin(CODING).version, true]]);
+      check('Draft settings untouched', f.current(org, DRAFT).generation, 1);
       await closePage(page); endCase();
     }
     if (want('D02')) {
-      beginCase('D02', 'Coding unknown result locks Draft with a notice; confirmed only on Coding');
-      const page = await open({ state: 'Disabled' }, { workflow: codingWf }); f.setMutation('lost');
-      const original = (await mutation(page, 'allow'))[0];
-      await waitTrue(page, `Boolean(document.getElementById('seqwf-setup-uncertain'))`, 'Coding uncertain');
-      await chooseWorkflow(page, 'workflowDraftReview');
-      check('Draft shows other-workflow lock', await waitTrue(page, text(tr('en','seqwf.setup.otherLocked',{action:label('allow'),workflow:label('workflowCoding')})), 'other lock'), true);
-      check('Coding panel and key stay off Draft', await evaluate(page, `!document.getElementById('seqwf-setup-uncertain') && !(${text(original.body.operation_key)})`), true);
-      check('Draft controls locked', await evaluate(page, `(${locked('allow')}) && (${locked('disable')})`), true);
+      beginCase('D02', 'an orphaned Draft claim locks the org; Coding conflict adoption keeps its floor after release');
+      const command = oldDraftCommand('admission', 2);
+      const { record } = oldClaimJournal(org, command);
+      f.reset({});
+      const page = await open({ init: seedJournal(org, record) });
+      f.seedOriginal(command); // after open(): open() resets the fixture
+      check('original panel shown', await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(command.operation_key)})`, 'panel'), true);
+      check('Coding controls locked', await evaluate(page, `(${locked('allow')}) && (${locked('disable')})`), true);
       let from = ledger.length;
-      await evaluate(page, `${button('allow')}.click(); ${button('disable')}.click()`); await pause(150);
-      check('Draft sends nothing while Coding unresolved', puts(from).length, 0);
-      await shot(page, 'draft-review-locked-by-coding-check-en-1440', { locale: 'en', viewport: '1440x900', state: 'locked by Coding' });
-      await clickSrc(page, BUTTON(tr('en','seqwf.setup.otherOpen',{workflow:label('workflowCoding')})));
-      await waitTrue(page, `!new URLSearchParams(location.search).has('workflow')`, 'Open Coding');
-      check('Coding still holds its original', await waitTrue(page, text(original.body.operation_key), 'Coding original'), true);
-      f.setLookup('ok'); await fire(page, 'check');
-      check('Coding confirmed on Coding', await waitTrue(page, text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'Coding receipt'), true);
+      await evaluate(page, `${button('allow')}.click(); ${button('disable')}.click()`);
+      await evaluate(page, `${button('allow')}.focus()`);
+      for (const type of ['keyDown','keyUp']) await cdp.send('Input.dispatchKeyEvent', { type, key:'Enter', code:'Enter', windowsVirtualKeyCode:13, nativeVirtualKeyCode:13, ...(type==='keyDown'?{text:'\r'}:{}) }, page.sessionId);
+      await pause(150);
+      check('pointer/keyboard/programmatic activation sends nothing', puts(from).length, 0);
+      check('no Coding uncertain panel or Check on the form', await evaluate(page, `!document.getElementById('seqwf-setup-uncertain')`), true);
+      await fire(page, 'check');
+      check('exact original releases the lock', await waitTrue(page, `!${originalPanel} && !(${locked('allow')})`, 'released'), true);
+      f.setMutation('stale'); f.setCurrent(f.view(4, 'Allowed', CODING), org, CODING);
       from = ledger.length;
-      await chooseWorkflow(page, 'workflowDraftReview');
-      check('Draft unlocked with no Coding receipt', await evaluate(page, `!(${text(tr('en','seqwf.setup.admissionConfirmed',{generation:2}))}) && !(${text(original.body.operation_key)}) && !(${locked('allow')})`), true);
-      check('switching sent no write', puts(from).length, 0);
+      const [stale] = await mutation(page, 'allow');
+      check('Coding Allow after release uses the Coding basis', [stale?.body.definition.identity, stale?.body.expected_generation], [CODING, 1]);
+      check('conflict visible', await waitTrue(page, text(label('conflict')), 'conflict'), true);
+      await waitTrue(page, `!(${locked('adopt')})`, 'adopt enabled');
+      f.setMutation('ok'); await fire(page, 'adopt');
+      // Continue completes after the provider's reconciling journal read (TASK-21952).
+      check('Continue unlocks Coding (no pending claim)', await waitTrue(page, `!(${locked('disable')})`, 'Disable enabled'), true);
+      const [next] = await mutation(page, 'disable');
+      check('explicit adoption continues from the newer read', next?.body.expected_generation, 4);
+      check('exactly the two deliberate Coding PUTs', puts(from).map(r => r.body.definition.identity), [CODING, CODING]);
       await closePage(page); endCase();
     }
     if (want('D03')) {
-      beginCase('D03', 'Coding conflict is seen from Draft only as a lock; adopting on Coding unlocks Draft');
-      const page = await open({ state: 'Disabled' }, { workflow: codingWf }); f.setMutation('stale');
-      f.setCurrent(f.view(4, 'Allowed', CODING), org, CODING);
-      await mutation(page, 'allow');
-      await waitTrue(page, text(label('conflict')), 'Coding conflict');
-      await chooseWorkflow(page, 'workflowDraftReview');
-      check('Draft shows other-workflow lock', await waitTrue(page, text(tr('en','seqwf.setup.otherLocked',{action:label('allow'),workflow:label('workflowCoding')})), 'other lock'), true);
-      check('no conflict panel on Draft', await evaluate(page, `!(${text(label('conflict'))})`), true);
-      check('Draft controls locked', await evaluate(page, `(${locked('allow')}) && (${locked('disable')})`), true);
-      await clickSrc(page, BUTTON(tr('en','seqwf.setup.otherOpen',{workflow:label('workflowCoding')})));
-      await waitTrue(page, text(label('conflict')), 'back on Coding conflict');
-      await waitTrue(page, `!(${locked('adopt')})`, 'Continue enabled after newer read');
-      f.setMutation('ok'); await fire(page, 'adopt');
-      await waitTrue(page, `!(${text(label('conflict'))})`, 'conflict adopted');
-      await chooseWorkflow(page, 'workflowDraftReview');
-      check('Draft unlocked after adoption', await evaluate(page, `!(${text(tr('en','seqwf.setup.otherLocked',{action:label('allow'),workflow:label('workflowCoding')}))}) && !(${locked('allow')})`), true);
-      await closePage(page); endCase();
+      for (const [definitions, expected] of [['mixed','form'],['reverse','form'],['two-pin','form'],['stale','form'],['no-coding','notInstalled'],['custom-only','notInstalled'],
+        ['empty','seqwf.definitionsEmpty'],['malformed','seqwf.defUnparsed'],['loading','seqwf.loading'],['denied','seqwf.denied'],['error','seqwf.error']]) {
+        beginCase(`D03-${definitions}`, 'no Draft choice, label or fetch for old three-pin, simulated two-pin, stale, missing Coding, custom-only, empty and failed reads');
+        const from = ledger.length;
+        const page = await open({ definitions: definitions === 'stale' ? 'mixed' : definitions, noForm: expected !== 'form' });
+        if (definitions === 'stale') {
+          // Cached three-pin data, then a foreground refresh returning the simulated two-pin list.
+          f.reset({ definitions: 'two-pin' });
+          await crossTabSwitch(page, 'en');
+          await pause(300);
+          check('refetched the definitions', ledger.slice(from).filter(r => r.path.endsWith('/views/v2/definitions')).length >= 2, true);
+        }
+        const key = expected === 'notInstalled' ? 'seqwf.setup.notInstalled' : expected;
+        if (expected === 'form') check('Coding form', await evaluate(page, `Boolean(${button('allow')})`), true);
+        else check('state text', await waitTrue(page, text(tr('en', key, { workflow: tr('en', 'seqwf.setup.workflowCoding') })), 'state'), true);
+        if (expected !== 'form') check('no admission controls', await evaluate(page, `!${section('admission')}`), true);
+        check('no Draft label or choice', await evaluate(page, `${noDraftIn(setupBox, 'en')} && !${setupBox}?.querySelector('[role=radiogroup]')`), true);
+        await pause(200);
+        check('zero writes', writes(from), []);
+        check('no Draft-specific request', draftRequests(from), []);
+        await closePage(page); endCase();
+      }
     }
     if (want('D04')) {
-      beginCase('D04', 'switching workflow or language sends no write and keeps the choice');
-      const page = await open({ state: 'Allowed', other: 'Disabled' }, { workflow: codingWf });
-      const from = ledger.length;
-      await chooseWorkflow(page, 'workflowDraftReview');
-      check('Draft state shown', await evaluate(page, `${section('current')}.textContent.includes(${quote(tr('en','seqwf.setup.admissionDisabled'))})`), true);
-      await crossTabSwitch(page, 'zh-CN', { background: true });
-      check('choice kept across locale', await evaluate(page, `new URLSearchParams(location.search).get('workflow')`), 'draft-review');
-      await chooseWorkflow(page, 'workflowCoding', 'zh-CN');
-      check('Coding state shown in zh-CN', await evaluate(page, `${section('current')}.textContent.includes(${quote(tr('zh-CN','seqwf.setup.admissionAllowed'))})`), true);
-      await crossTabSwitch(page, 'en', { background: true });
-      check('no write from switching', puts(from).length, 0);
-      await closePage(page); endCase();
+      const workflowsUrl = `${base}/orgs/${org}/workflows`;
+      const a = f.authoring();
+      for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
+        beginCase(`D04-list-${locale}-${width}`, 'authoring list from an old three-pin read omits Draft; same-name org workflow and Coding stay; fresh read grants Create');
+        f.reset({ authoringList: 'three-pin' });
+        // An unrelated local editor draft (an unsaved create) must survive untouched.
+        const draftJournal = (() => { const journal = { format: 1, org, principal: 'founder', aliases: {}, entries: { [hex32('create')]: { draft: { revision: hex32('rev'), base: 0, highWater: '0000000000000001',
+          document: { format: 'org-workflow@1', name: 'Unsaved local draft', nodes: [] } } } } };
+          return JSON.stringify({ journal, digest: sha(canonical(journal)) }); })();
+        const from = ledger.length;
+        const page = await openPage(workflowsUrl, { width, height: width === 390 ? 844 : 900, init: `${seedLocale(locale)}\n${seedJournal(org, draftJournal)}` });
+        const list = `document.querySelector('main ul[aria-label]')`;
+        check('list mounted', await waitTrue(page, `Boolean(${list})`, 'list'), true);
+        check('no Draft preset row or link', await evaluate(page, `![...document.querySelectorAll('main a')].some(l => l.href.includes(${quote(encodeURIComponent(a.draft.definition_id))}) || l.href.includes(${quote(a.draft.definition_id)}))
+          && ![...${list}.children].some(li => li.textContent.includes(${quote(tr(locale, 'wfa.preset'))}) && !li.textContent.includes(${quote(tr(locale, 'seqwf.setup.workflowCoding'))}))`), true);
+        check('Coding preset and same-name org workflow listed', await evaluate(page, `${list}.children.length === 2 && ${list}.textContent.includes(${quote(tr(locale,'seqwf.setup.workflowCoding'))}) && ${list}.textContent.includes('Write the brief')`), true);
+        check('fresh read grants Create', await waitTrue(page, `Boolean(${BUTTON(tr(locale, 'wfa.new'))})`, 'create'), true);
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await shot(page, `withdrawn-authoring-list-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'old three-pin authoring list' });
+        check('local editor draft untouched', await evaluate(page, `localStorage.getItem(${quote(journalKey(org))})`), draftJournal);
+        check('zero writes', writes(from), []);
+        await closePage(page); endCase();
+
+        beginCase(`D04-detail-${locale}-${width}`, 'bookmarked Draft detail and /edit render the existing Not found; org detail is unaffected');
+        const detailFrom = ledger.length;
+        let detail = await openPage(`${workflowsUrl}/w/${encodeURIComponent(a.draft.definition_id)}`, { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
+        check('Not found shown', await waitTrue(detail, text(tr(locale, 'wfa.notFound')), 'not found'), true);
+        check('no preset banner, nodes or edit', await evaluate(detail, `!(${text(tr(locale, 'wfa.presetBannerTitle'))}) && !document.querySelector('main ol') && !${BUTTON(tr(locale, 'wfa.editWorkflow'))}`), true);
+        await shot(detail, `withdrawn-authoring-detail-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'bookmarked Draft detail' });
+        await closePage(detail);
+        detail = await openPage(`${workflowsUrl}/w/${encodeURIComponent(a.draft.definition_id)}/edit`, { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
+        check('/edit redirects to detail and Not found', await waitTrue(detail, `location.pathname === ${quote(`/orgs/${org}/workflows/w/${a.draft.definition_id}`)} && ${text(tr(locale, 'wfa.notFound'))}`, 'edit redirect'), true);
+        await closePage(detail);
+        detail = await openPage(`${workflowsUrl}/w/${encodeURIComponent(a.custom.definition_id)}`, { width, height: width === 390 ? 844 : 900, init: seedLocale(locale) });
+        check('same-name org workflow detail keeps its own nodes', await waitTrue(detail, `${text('Write the brief')} && ${text('Check the brief')}`, 'org detail'), true);
+        await closePage(detail);
+        check('zero writes', writes(detailFrom), []);
+        endCase();
+      }
+      for (const mode of ['draft-only', 'two-pin', 'error', 'denied', 'loading']) {
+        beginCase(`D04-grant-${mode}`, 'Create needs a fresh successful list read; failed, refused or pending reads grant nothing');
+        f.reset({ authoringList: mode });
+        const from = ledger.length;
+        const page = await openPage(workflowsUrl, { init: seedLocale('en') });
+        await pause(600);
+        const success = ['draft-only', 'two-pin'].includes(mode);
+        check('Create offered', await waitTrue(page, `${success ? '' : '!'}Boolean(${BUTTON(tr('en', 'wfa.new'))})`, 'grant', 3000), true);
+        if (mode === 'draft-only') check('only Draft listed → empty state', await evaluate(page, text(tr('en', 'wfa.listEmpty'))), true);
+        check('no Draft row', await evaluate(page, `![...document.querySelectorAll('main a')].some(l => l.href.includes(${quote(a.draft.definition_id)}))`), true);
+        check('zero writes', writes(from), []);
+        await closePage(page); endCase();
+      }
     }
     if (want('D05')) {
-      beginCase('D05', 'Draft missing from the list shows not installed; Coding unaffected');
-      const page = await open({ definitions: 'no-draft' }, { workflow: draftWf });
-      check('not installed text', await waitTrue(page, text(tr('en','seqwf.setup.notInstalled',{workflow:label('workflowDraftReview')})), 'not installed'), true);
-      check('no admission controls', await evaluate(page, `!${section('admission')} && !${button('allow')}`), true);
-      await shot(page, 'draft-review-not-installed-check-en-1440', { locale: 'en', viewport: '1440x900', state: 'not installed' });
-      await chooseWorkflow(page, 'workflowCoding');
-      check('Coding still offers admission', await evaluate(page, `Boolean(${button('allow')})`), true);
+      for (const kind of ['admission', 'save']) {
+        beginCase(`D05-${kind}`, 'orphaned Draft claim: exact original-only lookup; misses, mismatches and refusals keep custody; a match releases only its claim');
+        const command = oldDraftCommand(kind, kind === 'admission' ? 5 : 6);
+        const { record, claim } = oldClaimJournal(org, command);
+        const from = ledger.length;
+        // Seeded on the tab's first document only, so the reload below reads what is stored, not a fresh seed.
+        const page = await open({ init: seedJournalOnce(org, record) });
+        f.seedOriginal(command); // after open(): open() resets the fixture
+        const storedClaim = async () => (await storedJournal(page)).entries[DRAFT]?.pending ?? null;
+        check('panel shows the frozen original', await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(command.operation_key)})
+          && ${originalPanel}.textContent.includes(${quote(DRAFT)}) && ${originalPanel}.textContent.includes(${quote(tr('en','seqwf.setup.expectedGeneration',{generation:1}))})`, 'panel'), true);
+        check('panel names the original action', await evaluate(page, `${originalPanel}.textContent.includes(${quote(label(kind === 'admission' ? 'allow' : 'save'))})`), true);
+        check('nothing read before Check', opReads(from), []);
+        for (const mode of ['absent','error','foreign','key','kind','pin','body','metadata','limits']) {
+          f.setLookup(mode);
+          const at = ledger.length;
+          await clickSrc(page, `${originalPanel}.querySelector('button')`);
+          await waitTrue(page, `${originalPanel}?.querySelector('button') && ${originalPanel}.querySelector('button').getAttribute('aria-disabled') !== 'true'`, 'lookup finished'); await pause(150);
+          check(`${mode} keeps custody`, await evaluate(page, `Boolean(${originalPanel}) && (${locked('allow')})`), true);
+          const reads = opReads(at);
+          check(`${mode}: one GET of the original kind and key`, reads.map(r => [r.path.endsWith(kind === 'admission' ? '/settings/admission/operations' : '/settings/v2/operations'), new URLSearchParams(r.search).get('operation_key')]), [[true, command.operation_key]]);
+          check(`${mode}: stored claim keeps its owner, key and digest`, await storedClaim(), claim);
+        }
+        // An access refusal fences the org's reads (shared admission policy): custody stays, nothing is sent.
+        f.setLookup('denied');
+        await clickSrc(page, `${originalPanel}.querySelector('button')`);
+        await pause(400);
+        check('denied lookup: original kept or access refused, never released', await evaluate(page, `Boolean(${originalPanel}) || ${text(tr('en','seqwf.denied'))}`), true);
+        check('denied lookup sends nothing', puts(from).length, 0);
+        check('denied: stored claim keeps its owner, key and digest', await storedClaim(), claim);
+        await navigate(page, OTHER);
+        check('other org is independent', await waitTrue(page, `!${originalPanel} && !(${locked('allow')})`, 'other org'), true);
+        await navigate(page, org);
+        check('remount keeps the original', await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(command.operation_key)})`, 'remount'), true);
+        check('before reload: stored claim keeps its owner, key and digest', await storedClaim(), claim);
+        await evaluate(page, 'location.reload()');
+        check('reload keeps the original', await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(command.operation_key)})`, 'reload'), true);
+        await waitTrue(page, `Boolean(${section('current')}) && !(${text(tr('en','seqwf.loading'))})`, 'Coding current view');
+        const codingBefore = await evaluate(page, `${section('current')}.textContent`);
+        f.setLookup('ok');
+        await clickSrc(page, `${originalPanel}.querySelector('button')`);
+        check('match releases the lock', await waitTrue(page, `!${originalPanel} && !(${locked('allow')})`, 'released'), true);
+        const notice = `document.querySelector('[aria-labelledby="seqwf-setup-original-receipt"]')`;
+        check('receipt filed with its own identity, outside the Coding form', await evaluate(page, `Boolean(${notice}) && ${notice}.textContent.includes(${quote(DRAFT)}) && !document.getElementById('seqwf-setup-receipt')`), true);
+        check('Coding current view unchanged', await evaluate(page, `${section('current')}.textContent`), codingBefore);
+        const journal = JSON.parse(await evaluate(page, `localStorage.getItem(${quote(journalKey(org))})`)).journal;
+        check('journal: claim released with its exact settlement', [journal.entries[DRAFT] ?? null, journal.settledSetup], [null, { owner: claim.owner, key: claim.key, digest: claim.digest }]);
+        check('zero writes during recovery', writes(from), []);
+        await shot(page, `withdrawn-original-confirmed-${kind}`, { locale: 'en', viewport: '1440x900', state: 'original confirmed' });
+        const [next] = await mutation(page, 'allow');
+        check('subsequent Coding use sends one Coding command at the Coding basis', [next?.body.definition.identity, next?.body.expected_generation], [CODING, 1]);
+        await closePage(page); endCase();
+      }
+      beginCase('D05-corrupt', 'corrupt storage cannot unlock: nothing is sent');
+      const command = oldDraftCommand('admission', 7);
+      f.reset({});
+      const page = await open({ init: `localStorage.setItem(${quote(journalKey(org))}, 'broken');` });
+      f.seedOriginal(command); // after open(): open() resets the fixture
+      const from = ledger.length;
+      await fire(page, 'allow');
+      check('no-send alert', await waitTrue(page, text(tr('en','seqwf.setup.notSent')), 'not sent'), true);
+      check('zero PUTs', puts(from).length, 0);
+      check('journal untouched', await evaluate(page, `localStorage.getItem(${quote(journalKey(org))})`), 'broken');
+      await evaluate(page, `localStorage.removeItem(${quote(journalKey(org))})`);
       await closePage(page); endCase();
     }
-    if (want('D07')) for (const [locale, width] of [['en',1440],['en',390],['zh-CN',1440]]) {
-      const viewport = `${width}x${width === 390 ? 844 : 900}`;
-      beginCase(`D07-refused-${locale}-${width}`, 'Draft definite refusal is shown on Draft and releases the controls');
-      let page = await open({ state: 'Disabled' }, { locale, width, workflow: draftWf }); f.setMutation('refused');
-      await mutation(page, 'allow', locale);
-      check('refusal shown', await waitTrue(page, text(tr(locale,'seqwf.setup.refused',{status:422})), 'refused'), true);
-      check('controls released', await evaluate(page, `!(${locked('allow', locale)})`), true);
-      await evaluate(page, `document.querySelector('[role="alert"]')?.scrollIntoView({block:'center'})`);
-      await shot(page, `draft-review-refused-${locale}-${width}`, { locale, viewport, state: 'refused' });
-      await closePage(page); endCase();
-      beginCase(`D07-locked-${locale}-${width}`, 'Draft locked by an unresolved Coding operation');
-      page = await open({ state: 'Disabled' }, { locale, width, workflow: codingWf }); f.setMutation('lost');
-      await mutation(page, 'allow', locale);
-      await waitTrue(page, `Boolean(document.getElementById('seqwf-setup-uncertain'))`, 'Coding uncertain');
-      await chooseWorkflow(page, 'workflowDraftReview', locale);
-      check('lock notice', await waitTrue(page, text(tr(locale,'seqwf.setup.otherLocked',{action:label('allow',locale),workflow:label('workflowCoding',locale)})), 'lock'), true);
-      check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
-      await shot(page, `draft-review-locked-by-coding-${locale}-${width}`, { locale, viewport, state: 'locked by Coding' });
-      // Closing the tab leaves durable ownership behind. Resolve the lost
-      // response before the next fixture replaces the original receipt.
-      await chooseWorkflow(page, 'workflowCoding', locale);
-      await fire(page, 'check', locale);
-      check('original confirmed before fixture reset', await waitTrue(page,
-        text(tr(locale,'seqwf.setup.admissionConfirmed',{generation:2})), 'Coding receipt'), true);
-      await closePage(page); endCase();
-      beginCase(`D07-not-installed-${locale}-${width}`, 'Draft not installed');
-      page = await open({ definitions: 'no-draft' }, { locale, width, workflow: draftWf });
-      check('not installed', await waitTrue(page, text(tr(locale,'seqwf.setup.notInstalled',{workflow:label('workflowDraftReview',locale)})), 'not installed'), true);
-      check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
-      await shot(page, `draft-review-not-installed-${locale}-${width}`, { locale, viewport, state: 'not installed' });
-      await closePage(page); endCase();
+    if (want('D06')) {
+      beginCase('D06', 'a late original receipt after another tab settled it neither relocks nor enters the Coding form');
+      const from = ledger.length;
+      const command = oldDraftCommand('admission', 8);
+      const { record } = oldClaimJournal(org, command);
+      const owner = await open({ init: seedJournal(org, record) }), observer = await open();
+      f.seedOriginal(command); // after open(): open() resets the fixture
+      await waitTrue(observer, `Boolean(${originalPanel})`, 'observer imports claim');
+      await holdLookup(observer, command.operation_key);
+      await clickSrc(observer, `${originalPanel}.querySelector('button')`);
+      check('observer original withheld', await waitTrue(observer, 'window.heldOriginal === true', 'held'), true);
+      await clickSrc(owner, `${originalPanel}.querySelector('button')`);
+      check('owner settles', await waitTrue(owner, `!${originalPanel}`, 'owner released'), true);
+      check('observer released by journal settlement', await waitTrue(observer, `!${originalPanel} && !(${locked('allow')})`, 'observer released', 3000), true);
+      await evaluate(observer, 'window.releaseOriginal()'); await pause(300);
+      check('late receipt does not relock or show any receipt', await evaluate(observer, `!${originalPanel} && !(${locked('allow')}) && !document.getElementById('seqwf-setup-receipt') && !document.querySelector('[aria-labelledby="seqwf-setup-original-receipt"]')`), true);
+      check('exactly the two original GETs (owner, observer)', opReads(from).map(r => new URLSearchParams(r.search).get('operation_key')), [command.operation_key, command.operation_key]);
+      check('zero writes', writes(from), []);
+      await closePage(observer); await closePage(owner); endCase();
+
+      // Review fix (PR #2170): the observer's imported claim A outlives its settlement proof
+      // (32 later settlements evict it) while a newer Coding claim B is pending. A confirmed A
+      // must hand the lock to B before any control unlocks; only B's own receipt releases it.
+      // The journal end state (A settled, 32 newer proofs, B pending) is seeded directly; the
+      // Node journal test drives the same history through the shipping writer.
+      const codingClaim = n => ({ format: 'workflow-sequential-admission@1', operation_key: `sequential-admission:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+        expected_generation: 1, definition: f.pin(CODING), admission: 'Allowed' });
+      const evicted = claim => journalRecord(org, { claims: claim ? [setupClaim(claim)] : [], settled: settlementProofs(32) });
+      const handedToB = async (page, a, b, label, locale, width) => {
+        const handed = await waitTrue(page, `!${originalPanel} && document.querySelector('[aria-labelledby="seqwf-setup-uncertain"]')?.textContent.includes(${quote(b.operation_key)})`, 'B imported', 3000);
+        check(`${label}: confirmed A hands the lock to pending B`, handed, true);
+        check(`${label}: Coding controls stay locked`, await evaluate(page, `(${locked('allow', locale)}) && (${locked('disable', locale)})`), true);
+        check(`${label}: A's receipt is filed under its own identity`, await evaluate(page, `document.querySelector('[aria-labelledby="seqwf-setup-original-receipt"]')?.textContent.includes(${quote(a.operation_key)}) ?? false`), true);
+        // Soft probe: without B's panel there is no Check to press; record the failure and continue.
+        if (!handed) { check(`${label}: B's Check offered`, false, true); return; }
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await evaluate(page, `document.querySelector('[aria-labelledby="seqwf-setup-original-receipt"]').scrollIntoView({block:'start'})`);
+        await shot(page, `recovery-evicted-${label}-handed-${locale}-${width}`, { locale, viewport: viewportOf(width), state: 'A confirmed; lock handed to pending Coding claim B' });
+        await fire(page, 'check', locale);
+        check(`${label}: only B's own receipt releases the Coding form`, await waitTrue(page, `!document.getElementById('seqwf-setup-uncertain') && !(${locked('disable', locale)})`, 'B released', 3000), true);
+        check(`${label}: B released with its own settlement`, (await storedJournal(page)).entries[CODING] ?? null, null);
+      };
+      const variants = [[false, 'en', 1440], [true, 'en', 1440], [true, 'zh-CN', 390], [true, 'en', 390], [true, 'zh-CN', 1440]];
+      for (const [i, [late, locale, width]] of variants.entries()) {
+        beginCase(late ? `D06-evicted-late-${locale}-${width}` : 'D06-evicted-remount', late
+          ? 'a late original receipt arriving after its proof was evicted and a newer Coding claim is pending imports that claim before unlocking'
+          : 'an observer that left Setup with an imported claim whose proof was evicted reconciles a newer pending Coding claim on Check');
+        const start = ledger.length;
+        const a = oldDraftCommand('admission', 11 + 2 * i), b = codingClaim(12 + 2 * i);
+        const { record: recordA } = oldClaimJournal(org, a);
+        const observer = await open({ init: seedJournalOnce(org, recordA) }, { locale, width });
+        f.seedOriginal(a); f.seedOriginal(b); // after open(): open() resets the fixture
+        check('observer imports A', await waitTrue(observer, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(a.operation_key)})`, 'A imported'), true);
+        if (!late) {
+          await navigate(observer, org, 'away');
+          check('observer left Setup', await waitTrue(observer, `!${section('admission')}`, 'left Setup'), true);
+          await evaluate(observer, `localStorage.setItem(${quote(journalKey(org))}, ${quote(evicted(b))})`);
+          await navigate(observer, org);
+          check('remount retains A without its proof; Coding locked', await waitTrue(observer, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(a.operation_key)}) && (${locked('allow', locale)})`, 'A retained'), true);
+          await clickSrc(observer, `${originalPanel}.querySelector('button')`);
+        } else {
+          await holdLookup(observer, a.operation_key);
+          await clickSrc(observer, `${originalPanel}.querySelector('button')`);
+          check('A lookup withheld', await waitTrue(observer, 'window.heldOriginal === true', 'held'), true);
+          // Another tab writes the evicted history and the pending B while A's GET is outstanding.
+          const peer = await openPage(`${base}/orgs/${org}/settings/preferences`, { init: seedLocale(locale) });
+          await evaluate(peer, `localStorage.setItem(${quote(journalKey(org))}, ${quote(evicted(b))})`);
+          await closePage(peer); await pause(300);
+          check('A kept while its receipt is outstanding', await evaluate(observer, `Boolean(${originalPanel}) && (${locked('allow', locale)})`), true);
+          await evaluate(observer, 'window.releaseOriginal()');
+        }
+        await handedToB(observer, a, b, late ? 'late' : 'remount', locale, width);
+        check('GETs: A once, then B once', opReads(start).map(r => new URLSearchParams(r.search).get('operation_key')), [a.operation_key, b.operation_key]);
+        check('zero writes', writes(start), []);
+        if (late && locale === 'en' && width === 1440) await shot(observer, 'recovery-evicted-late-confirmed', { locale, viewport: viewportOf(width), state: 'A confirmed late, B released' });
+        await closePage(observer); endCase();
+      }
+
+      {
+        beginCase('D06-owner', 'a lookup never adopts or releases a different owner holding the same key and digest');
+        const start = ledger.length;
+        const a = oldDraftCommand('admission', 31);
+        const { record: recordA, claim: frozen } = oldClaimJournal(org, a);
+        const observer = await open({ init: seedJournalOnce(org, recordA) });
+        f.seedOriginal(a);
+        check('observer imports A', await waitTrue(observer, `Boolean(${originalPanel})`, 'A imported'), true);
+        const replacement = setupClaim(a, 'e'.repeat(32));
+        const peer = await openPage(`${base}/orgs/${org}/settings/preferences`, { init: seedLocale('en') });
+        await evaluate(peer, `localStorage.setItem(${quote(journalKey(org))}, ${quote(journalRecord(org, { claims: [replacement] }))})`);
+        await closePage(peer); await pause(300);
+        await clickSrc(observer, `${originalPanel}.querySelector('button')`);
+        check('replacement owner is not released by the frozen owner\'s lookup', await waitTrue(observer, `Boolean(${originalPanel}) && ${originalPanel}.querySelector('button')?.getAttribute('aria-disabled') !== 'true'`, 'lookup done', 3000)
+          && (await storedJournal(observer)).entries[DRAFT]?.pending, replacement);
+        check('no settlement published for either owner', (await storedJournal(observer)).settledSetup ?? null, null);
+        const stays = await evaluate(observer, `Boolean(${originalPanel}) && (${locked('allow')})`);
+        check('lock stays (now held by the replacement)', stays, true);
+        // Soft probe: the old head released the replacement, so there is no Check left to press.
+        if (stays) await clickSrc(observer, `${originalPanel}.querySelector('button')`);
+        check('the replacement\'s own lookup releases it', await waitTrue(observer, `!${originalPanel} && !(${locked('allow')})`, 'released', 3000), true);
+        check('settlement names the replacement owner, never the frozen one', (await storedJournal(observer)).settledSetup, { owner: replacement.owner, key: replacement.key, digest: replacement.digest });
+        check('frozen owner differs', frozen.owner !== replacement.owner, true);
+        check('zero writes', writes(start), []);
+        await closePage(observer); endCase();
+      }
+    }
+    if (want('D07')) {
+      for (const locale of ['en','zh-CN']) for (const width of [1440,390]) {
+        const viewport = viewportOf(width);
+        beginCase(`D07-original-${locale}-${width}`, 'localized original-operation recovery states');
+        const command = oldDraftCommand('admission', 9);
+        const { record } = oldClaimJournal(org, command);
+        f.reset({});
+        let page = await open({ init: seedJournal(org, record) }, { locale, width });
+        f.seedOriginal(command); // after open(): open() resets the fixture
+        check('localized panel', await waitTrue(page, `Boolean(${originalPanel}) && ${text(tr(locale,'seqwf.setup.originalElsewhere'))}`, 'panel'), true);
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await evaluate(page, `${originalPanel}.scrollIntoView({block:'start'})`);
+        await shot(page, `withdrawn-original-uncertain-${locale}-${width}`, { locale, viewport, state: 'orphaned original uncertain' });
+        for (const [mode, key] of [['absent','seqwf.setup.lookupAbsent'],['error','seqwf.setup.lookupError']]) {
+          f.setLookup(mode);
+          await clickSrc(page, `${originalPanel}.querySelector('button')`);
+          check(`${mode} localized`, await waitTrue(page, text(tr(locale, key)), mode), true);
+          await shot(page, `withdrawn-original-${mode}-${locale}-${width}`, { locale, viewport, state: `lookup ${mode}` });
+        }
+        f.setLookup('ok');
+        await clickSrc(page, `${originalPanel}.querySelector('button')`);
+        check('confirmed localized', await waitTrue(page, text(tr(locale, 'seqwf.setup.admissionConfirmed', { generation: 2 })), 'confirmed'), true);
+        await shot(page, `withdrawn-original-confirmed-${locale}-${width}`, { locale, viewport, state: 'original confirmed' });
+        await closePage(page); endCase();
+        beginCase(`D07-refused-${locale}-${width}`, 'Coding definite refusal is shown and releases the controls');
+        page = await open({ state: 'Disabled' }, { locale, width }); f.setMutation('refused');
+        await mutation(page, 'allow', locale);
+        check('refusal shown', await waitTrue(page, text(tr(locale,'seqwf.setup.refused',{status:422})), 'refused'), true);
+        check('controls released', await evaluate(page, `!(${locked('allow', locale)})`), true);
+        await evaluate(page, `document.querySelector('[role="alert"]')?.scrollIntoView({block:'center'})`);
+        await shot(page, `coding-refused-${locale}-${width}`, { locale, viewport, state: 'refused' });
+        await closePage(page); endCase();
+        beginCase(`D07-unavailable-${locale}-${width}`, 'Coding missing from the list shows not installed and no controls');
+        page = await open({ definitions: 'no-coding' }, { locale, width });
+        check('not installed', await waitTrue(page, text(tr(locale,'seqwf.setup.notInstalled',{workflow:label('workflowCoding',locale)})), 'not installed'), true);
+        check('no admission controls', await evaluate(page, `!${section('admission')}`), true);
+        check('no horizontal overflow', await evaluate(page,'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await shot(page, `coding-not-installed-${locale}-${width}`, { locale, viewport, state: 'not installed' });
+        await closePage(page); endCase();
+      }
     }
     if (want('D08')) {
       beginCase('D08', 'an observer releases a pending Coding claim only after its owner receives a definite refusal');
       const sender = await open(), observer = await open();
-      const journal = quote('workflow-drafts:1:founder:' + org);
+      const journal = quote(journalKey(org));
       f.setMutation('hold-stale');
       const from = ledger.length;
       const [put] = await mutation(sender, 'allow');
       check('one pending PUT', f.heldCount(), 1);
       check('other tab imports original', await waitTrue(observer, text(put.body.operation_key), 'original key'), true);
-      await chooseWorkflow(observer, 'workflowDraftReview');
-      check('other preset also blocked', await evaluate(observer, locked('allow')), true);
+      check('observer blocked', await evaluate(observer, locked('allow')), true);
       const claim = await evaluate(sender, `localStorage.getItem(${journal})`);
       await evaluate(sender, `localStorage.removeItem(${journal})`);
-      await chooseWorkflow(observer, 'workflowCoding');
-      check('missing journal cannot resolve the original', await evaluate(observer, text(put.body.operation_key)), true);
+      await navigate(observer, org, 'away'); await navigate(observer, org);
+      check('missing journal cannot resolve the original', await waitTrue(observer, text(put.body.operation_key), 'still imported'), true);
       await evaluate(sender, `localStorage.setItem(${journal}, 'broken')`);
-      await chooseWorkflow(observer, 'workflowDraftReview');
-      check('corruption keeps both presets blocked', await evaluate(observer, locked('allow')), true);
+      await navigate(observer, org, 'away'); await navigate(observer, org);
+      check('corruption keeps the org blocked', await evaluate(observer, locked('allow')), true);
       await evaluate(sender, `localStorage.setItem(${journal}, ${quote(claim)})`);
       f.release();
       check('sender keeps local conflict', await waitTrue(sender, text(label('conflict')), 'local conflict'), true);
-      check('observer can Allow Draft after refusal', await waitTrue(observer, `!(${locked('allow')})`, 'Draft unlocked', 3000), true);
-      await chooseWorkflow(observer, 'workflowCoding');
-      check('observer can Allow Coding', await evaluate(observer, `!(${locked('allow')})`), true);
+      check('observer can Allow Coding after refusal', await waitTrue(observer, `!(${locked('allow')})`, 'Coding unlocked', 3000), true);
       check('no automatic replay', puts(from).length, 1);
       f.setMutation('ok');
       check('deliberate observer Allow dispatches once', (await mutation(observer, 'allow')).length, 1);
       check('sender still requires adoption', await evaluate(sender, text(label('conflict'))), true);
       await closePage(observer); await closePage(sender); endCase();
 
-      beginCase('D08-remount', 'an observer away on Runs can use both presets after two settlements');
+      beginCase('D08-remount', 'an observer away from Setup can use Coding after two settlements, and an orphaned claim settled elsewhere releases on remount');
       const owner = await open(), away = await open();
       const start = ledger.length;
       f.setMutation('hold-stale');
       const [allow] = await mutation(owner, 'allow');
-      check('observer imports generation 1 Allow', await waitTrue(away,
-        `${text(allow.body.operation_key)} && (${locked('allow')})`, 'imported Allow'), true);
-      await navigate(away, org, 'runs');
+      check('observer imports generation 1 Allow', await waitTrue(away, `${text(allow.body.operation_key)} && (${locked('allow')})`, 'imported Allow'), true);
+      await navigate(away, org, 'away');
       check('observer unmounted Setup', await waitTrue(away, `!${section('admission')}`, 'left Setup'), true);
       f.setCurrent(f.view(2, 'Allowed'));
       f.release();
-      check('sender can adopt generation 2 after refusal', await waitTrue(owner,
-        `${text(allow.body.operation_key)} && !(${locked('adopt')})`, 'adopt generation 2'), true);
+      check('sender can adopt generation 2 after refusal', await waitTrue(owner, `${text(allow.body.operation_key)} && !(${locked('adopt')})`, 'adopt generation 2'), true);
       await fire(owner, 'adopt');
       check('sender can Disable after adoption', await waitTrue(owner, `!(${locked('disable')})`, 'Disable enabled'), true);
       f.setMutation('ok');
       await mutation(owner, 'disable');
-      check('sender confirms generation 3', await waitTrue(owner,
-        text(tr('en','seqwf.setup.admissionConfirmed',{generation:3})), 'generation 3 receipt'), true);
+      check('sender confirms generation 3', await waitTrue(owner, text(tr('en','seqwf.setup.admissionConfirmed',{generation:3})), 'generation 3 receipt'), true);
       await navigate(away, org);
-      check('observer reads generation 3', await waitTrue(away,
-        text(tr('en','seqwf.setup.generation',{generation:3, digest:f.current().snapshot_digest.slice(0,12) + '…'})), 'current generation'), true);
-      check('Coding usable on remount', await waitTrue(away,
-        `!${text(allow.body.operation_key)} && !(${locked('allow')})`, 'Coding unlocked', 3000), true);
+      check('observer reads generation 3', await waitTrue(away, text(tr('en','seqwf.setup.generation',{generation:3, digest:f.current().snapshot_digest.slice(0,12) + '…'})), 'current generation'), true);
+      check('Coding usable on remount', await waitTrue(away, `!${text(allow.body.operation_key)} && !(${locked('allow')})`, 'Coding unlocked', 3000), true);
       await shot(away, 'remounted-coding');
-      await chooseWorkflow(away, 'workflowDraftReview');
-      check('Draft usable after both settlements', await evaluate(away, `!(${locked('allow')})`), true);
-      await shot(away, 'remounted-draft');
-      check('only the two deliberate Coding PUTs', puts(start).map(({ body }) =>
-        [body.definition.identity, body.admission, body.expected_generation]), [[CODING, 'Allowed', 1], [CODING, 'Disabled', 2]]);
+      check('only the two deliberate Coding PUTs', puts(start).map(({ body }) => [body.definition.identity, body.admission, body.expected_generation]), [[CODING, 'Allowed', 1], [CODING, 'Disabled', 2]]);
+      // Orphaned Draft claim: settled by the owner tab while the observer is away.
+      const command = oldDraftCommand('admission', 10);
+      const { record } = oldClaimJournal(org, command);
+      f.seedOriginal(command);
+      await navigate(away, org, 'away');
+      await evaluate(away, `localStorage.setItem(${quote(journalKey(org))}, ${quote(record)})`);
+      check('owner imports the orphaned claim', await waitTrue(owner, `Boolean(${originalPanel})`, 'owner panel'), true);
+      await navigate(away, org);
+      check('observer imports the orphaned claim', await waitTrue(away, `Boolean(${originalPanel})`, 'observer panel'), true);
+      await navigate(away, org, 'away');
+      await clickSrc(owner, `${originalPanel}.querySelector('button')`);
+      check('owner releases', await waitTrue(owner, `!${originalPanel}`, 'owner released'), true);
+      await navigate(away, org);
+      check('observer released on remount', await waitTrue(away, `!${originalPanel} && !(${locked('allow')})`, 'observer released', 3000), true);
+      check('no Draft write', puts(start).filter(r => r.body.definition.identity === DRAFT), []);
       await closePage(away); await closePage(owner); endCase();
+
+      // TASK-21952: a tab holding its own Coding send or conflict ignores storage updates, so an
+      // older tab can leave Draft claim B pending meanwhile. Releasing that local ownership (explicit
+      // Continue, or a late success after a peer confirmed A by lookup) must import B first.
+      /** Another (older) tab adds pending Draft claim `b` to the journal as it stands now. */
+      const leavePending = async (page, b, locale) => {
+        const journal = await storedJournal(page);
+        (journal.entries[DRAFT] ??= {}).pending = setupClaim(b);
+        // The peer keeps the case's locale: the locale preference is shared across tabs.
+        const peer = await openPage(`${base}/orgs/${org}/settings/preferences`, { init: seedLocale(locale) });
+        await evaluate(peer, `localStorage.setItem(${quote(journalKey(org))}, ${quote(JSON.stringify({ journal, digest: sha(canonical(journal)) }))})`);
+        await closePage(peer); await pause(300);
+      };
+      const handedB = async (page, b, label, locale, width, shotName) => {
+        const shown = await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(b.operation_key)})`, 'B panel', 1500);
+        check(`${label}: B's original-operation panel visible immediately`, shown, true);
+        check(`${label}: Coding controls locked`, await evaluate(page, `(${locked('allow', locale)}) && (${locked('disable', locale)})`), true);
+        check(`${label}: no Coding conflict or uncertain panel left`, await evaluate(page, `!document.getElementById('seqwf-setup-uncertain') && !${text(tr(locale, 'seqwf.setup.adopt'))}`), true);
+        const from = ledger.length;
+        await evaluate(page, `${button('allow', locale)}?.click(); ${button('disable', locale)}?.click()`); await pause(200);
+        check(`${label}: Coding activation sends nothing while B is pending`, puts(from).length, 0);
+        // Soft probe: without B's panel there is no Check to press; record the failure and continue.
+        if (!shown) { check(`${label}: B's Check offered`, false, true); return; }
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await evaluate(page, `${originalPanel}.scrollIntoView({block:'start'})`);
+        await shot(page, `${shotName}-${locale}-${width}`, { locale, viewport: viewportOf(width), state: `${label}: Coding released, pending Draft claim B imported` });
+        await clickSrc(page, `${originalPanel}.querySelector('button')`);
+        check(`${label}: only B's original lookup releases it`, await waitTrue(page, `!${originalPanel} && !(${locked('disable', locale)})`, 'B released', 3000), true);
+        check(`${label}: B released with its own settlement`, (await storedJournal(page)).entries[DRAFT] ?? null, null);
+      };
+      for (const [i, [locale, width]] of [['en', 1440], ['en', 390], ['zh-CN', 1440], ['zh-CN', 390]].entries()) {
+        beginCase(`D08-continue-${locale}-${width}`, 'explicit Continue after a Coding conflict imports a Draft claim left pending while the conflict was held');
+        let start = ledger.length;
+        let b = oldDraftCommand('admission', 41 + 2 * i);
+        // The browser profile is shared across cases: start from an empty journal.
+        const clean = { init: `localStorage.removeItem(${quote(journalKey(org))});` };
+        let sender = await open(clean, { locale, width });
+        check('journal starts empty', await evaluate(sender, `localStorage.getItem(${quote(journalKey(org))})`), null);
+        f.seedOriginal(b); // after open(): open() resets the fixture
+        f.setMutation('hold-stale');
+        const [a] = await mutation(sender, 'allow', locale);
+        f.setCurrent(f.view(2, 'Allowed'));
+        f.release();
+        check('A refused definitely: conflict held', await waitTrue(sender, text(tr(locale, 'seqwf.setup.conflict')), 'conflict'), true);
+        check('A\'s journal entry released', (await storedJournal(sender)).entries[CODING] ?? null, null);
+        await leavePending(sender, b, locale);
+        check('conflict ignores the storage update', await evaluate(sender, `!${originalPanel}`), true);
+        await waitTrue(sender, `!(${locked('adopt', locale)})`, 'Continue enabled');
+        await fire(sender, 'adopt', locale);
+        await handedB(sender, b, 'continue', locale, width, 'recovery-continue-handed');
+        check('PUTs: A once, no resend', puts(start).map(r => r.body.operation_key), [a?.body.operation_key]);
+        check('GETs: B once', opReads(start).map(r => new URLSearchParams(r.search).get('operation_key')), [b.operation_key]);
+        await closePage(sender); endCase();
+
+        beginCase(`D08-late-success-${locale}-${width}`, 'a delayed own success after a peer confirmed A by lookup imports a Draft claim left pending meanwhile');
+        start = ledger.length;
+        b = oldDraftCommand('admission', 42 + 2 * i);
+        sender = await open(clean, { locale, width });
+        const peer = await open(clean, { locale, width });
+        check('journal starts empty', await evaluate(sender, `localStorage.getItem(${quote(journalKey(org))})`), null);
+        f.seedOriginal(b);
+        f.setMutation('hold');
+        const [late] = await mutation(sender, 'allow', locale);
+        check('peer imports A', await waitTrue(peer, text(late.body.operation_key), 'A imported'), true);
+        f.seedOriginal(late.body); // the server committed A; only the sender's response is delayed
+        await fire(peer, 'check', locale);
+        check('peer confirms A by lookup', await waitTrue(peer, `!document.getElementById('seqwf-setup-uncertain') && ${text(tr(locale, 'seqwf.setup.admissionConfirmed', { generation: 2 }))}`, 'peer released A'), true);
+        await leavePending(sender, b, locale);
+        check('sender still sending A', await evaluate(sender, `${text(late.body.operation_key)} && (${locked('allow', locale)})`), true);
+        f.release();
+        check('A\'s success receipt filed', await waitTrue(sender, text(tr(locale, 'seqwf.setup.admissionConfirmed', { generation: 2 })), 'A saved'), true);
+        await handedB(sender, b, 'late success', locale, width, 'recovery-late-success-handed');
+        check('PUTs: A once, no resend', puts(start).map(r => r.body.operation_key), [late.body.operation_key]);
+        check('GETs: A by the peer, then B', opReads(start).map(r => new URLSearchParams(r.search).get('operation_key')), [late.body.operation_key, b.operation_key]);
+        await closePage(peer); await closePage(sender); endCase();
+      }
     }
     if (want('D10')) {
       beginCase('D10', 'a delayed original receipt cannot hide a newer conflict or its adoption action');
@@ -493,12 +921,10 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       await fire(observer, 'check');
       check('observer original withheld', await waitTrue(observer, 'window.heldGeneration === 2', 'generation 2 held'), true);
       await fire(sender, 'check');
-      check('owner confirms generation 2', await waitTrue(sender,
-        text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'owner receipt'), true);
+      check('owner confirms generation 2', await waitTrue(sender, text(tr('en','seqwf.setup.admissionConfirmed',{generation:2})), 'owner receipt'), true);
       check('imported fence released', await waitTrue(observer, `!${text(allow.body.operation_key)}`, 'imported fence released'), true);
       // Remount to read the committed generation while the observer GET is still pending.
-      await chooseWorkflow(observer, 'workflowDraftReview');
-      await chooseWorkflow(observer, 'workflowCoding');
+      await navigate(observer, org, 'away'); await navigate(observer, org);
       await waitTrue(observer, `!(${locked('disable')})`, 'Disable enabled');
       f.setMutation('hold-stale');
       const [disable] = await mutation(observer, 'disable');
@@ -517,9 +943,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('no implicit retry', puts(from).length, 2);
       if (preserved) {
         await fire(observer, 'adopt');
-        check('explicit adoption unlocks Coding', await waitTrue(observer, `!(${locked('disable')})`, 'Coding unlocked'), true);
-        await chooseWorkflow(observer, 'workflowDraftReview');
-        check('explicit adoption unlocks Draft without sending', [await evaluate(observer, locked('allow')), puts(from).length], [false, 2]);
+        check('explicit adoption unlocks Coding without sending', [await waitTrue(observer, `!(${locked('disable')})`, 'Coding unlocked'), puts(from).length], [true, 2]);
       }
       await closePage(observer); await closePage(sender); endCase();
     }
@@ -557,31 +981,20 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('Allow dispatches once with working storage', (await mutation(page, 'allow')).length, 1);
       await closePage(page); endCase();
     }
-    if (want('D06')) {
-      beginCase('D06', 'a Draft result that lands while Coding is shown is filed under Draft');
-      const page = await open({ state: 'Disabled' }, { workflow: draftWf }); f.setMutation('hold');
-      const original = (await mutation(page, 'allow'))[0];
-      await chooseWorkflow(page, 'workflowCoding');
-      check('Coding shows Draft lock', await evaluate(page, text(tr('en','seqwf.setup.otherLocked',{action:label('allow'),workflow:label('workflowDraftReview')}))), true);
-      f.release(); await pause(300);
-      check('Draft receipt not shown on Coding', await evaluate(page, `!(${text(original.body.operation_key)}) && !(${text(tr('en','seqwf.setup.admissionConfirmed',{generation:2}))})`), true);
-      await chooseWorkflow(page, 'workflowDraftReview');
-      check('Draft receipt filed under Draft', await waitTrue(page, text(original.body.operation_key), 'Draft receipt'), true);
-      await closePage(page); endCase();
-    }
   }
 
   if (selected.startsWith('W08')) await runWorkflowViewCases(h, { org, fixture: f, selected });
   // THR-424 P8: workflow runs inside the task's Subtasks list.
   if (selected.startsWith('W12')) { await runSubtasksCases(h, { org, fixture: f.subtasks, selected }); return; }
   if (selected.startsWith('W09') || selected.startsWith('W10') || selected.startsWith('W11')) { await runTaskRunGroupingCases(h, { org, fixture: f, selected }); return; }
-  for (wf of WFS) {
+  // THR-436 PR 3: retained Draft → Review history (successor of the DR-W06 history view).
+  if (selected.startsWith('W13')) { await runRunHistoryCases(h, { org, fixture: f, selected }); return; }
   if (want('A00.2')) {
     for (const definitions of ['mixed','reverse']) {
       beginCase(`A00.2-${definitions}`, 'latest Coding pin is selected without role editing or ABI fallback');
       const page = await open({ state: 'none', definitions });
       const rows = await mutation(page, 'allow');
-      check('latest released pin', rows[0]?.body.definition, wf.identity === CODING ? f.seed.saved.command.definition : f.pin(DRAFT));
+      check('latest released pin', rows[0]?.body.definition, f.seed.saved.command.definition);
       check('admission route only', rows[0]?.path.endsWith('/settings/admission'), true);
       await closePage(page); endCase();
     }
@@ -615,8 +1028,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     check('Setup Allow/Disable add no agent roster read', ledger.slice(mounted).filter(r=>r.path.endsWith('/agents')), []);
     await closePage(page); endCase();
     }
-    // Draft → Review has one released version, so an older saved version cannot exist (N/A).
-    if (wf.identity === CODING) {
+    {
     beginCase('W01-legacy','different saved definition requires cap review');
     const legacy = await open({state:'legacy'}), before = ledger.length;
     await fire(legacy,'allow');
@@ -672,6 +1084,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('other action cannot escape conflict', puts(from).length, 0);
       check('original conflict action retained',await evaluate(page,text(rows[0].body.operation_key)),true);
       f.setMutation('ok'); await fire(page, 'adopt');
+      // Continue completes after the provider's reconciling journal read (TASK-21952).
+      check('Continue unlocks the other action', await waitTrue(page, `!(${locked(first === 'allow' ? 'disable' : 'allow')})`, 'other action enabled'), true);
       const next = await mutation(page, first === 'allow' ? 'disable' : 'allow');
       check('explicit adoption uses independently read CAS', next[0]?.body.expected_generation, 4);
       // An own receipt (g5) must outrank a later current read returning old g2.
@@ -840,9 +1254,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     await closePage(page); endCase();
     }
   }
-  }
-  wf = WFS[0];
-  await runWorkflowChoiceCases();
+  await runPresetWithdrawalCases();
   if (want('W06')) {
     beginCase('W06-history-fixture', 'baseline-produced finished run exports are available');
     check('baseline history exports present',f.seed.history?.length,4);
@@ -930,6 +1342,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   if (selected === 'W07') check('real cancel POST exercised', ledger.some(r => r.method === 'POST' && r.path.endsWith('/cancel')), true);
   else if (selected === 'W06') check('real run detail GET exercised',ledger.some(r=>r.method==='GET'&&r.path.includes('/views/v2/runs/')),true);
   else if (selected.startsWith('W08')) check('real task paged reads and no workflow mutations',ledger.some(r=>r.path.endsWith('/sequential-workflows')&&r.search.includes('cursor='))&&!ledger.some(r=>r.method!=='GET'&&r.path.includes('/workflows/')),true);
+  // Read-only selections (landing, absence, authoring) assert reads and zero writes; action cases still require a PUT.
+  else if (selected.split(',').every(id => /^D0[346]/.test(id))) check('real workflow reads exercised and zero writes',ledger.some(r=>r.method==='GET'&&r.path.includes('/workflows/sequential/'))&&!ledger.some(r=>r.method!=='GET'),true);
   else check('real setup GET and mutation paths exercised',ledger.some(r=>r.path.endsWith('/views/v2/definitions'))&&ledger.some(r=>r.method==='PUT'),true);
   endCase();
 }

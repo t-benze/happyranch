@@ -716,7 +716,8 @@ export interface SequentialSettingsFence {
 export interface SequentialSettingsActions {
   save: (command: Sequential.SetupSaveCommand) => Promise<Sequential.SetupReceipt>;
   admission: (command: Sequential.SequentialAdmissionCommand) => Promise<Sequential.SetupReceipt>;
-  adoptConflict: (key: string) => void;
+  /** Resolves true once the conflict is released (after a journal reconcile), false if it is kept. */
+  adoptConflict: (key: string) => Promise<boolean>;
   readOperation: (key: string) => Promise<Sequential.SetupReceipt>;
 }
 

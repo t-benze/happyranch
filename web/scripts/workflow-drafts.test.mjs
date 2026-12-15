@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { WorkflowDrafts } from '../src/lib/workflowDrafts.ts';
+import { journalKey, oldClaimJournal, setupClaim, journalRecord } from './setup-journal-seed.mjs';
 
 const org = 'scratch', identity = 'org/scratch/' + '1'.repeat(32);
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -179,3 +180,89 @@ for (const mode of ['released', 'quota', 'replacement']) {
     assert.equal(outcome.refusal, mode === 'released' ? 'busy' : undefined);
   });
 }
+
+// THR-436 PR 3: Draft → Review left Setup. An older claim for it is still a Setup claim of this org.
+const draftCommand = { format: 'workflow-sequential-admission@1', operation_key: 'sequential-admission:draft',
+  expected_generation: 1, definition: { identity: 'release/happyranch/draft-review', version: 1 }, admission: 'Allowed' };
+const codingCommand = { ...draftCommand, operation_key: 'sequential-admission:coding', definition: { identity: 'release/happyranch/coding', version: 3 } };
+const canonicalOf = value => Array.isArray(value) ? value.map(canonicalOf) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort().map(k => [k, canonicalOf(value[k])])) : value;
+
+test('A claim for a withdrawn preset keeps the org Setup lock; only its exact original receipt releases it', async () => {
+  const j = fixture(), tab = new WorkflowDrafts(org);
+  await assert.rejects(j.setup(draftCommand, async () => { throw new Error('lost'); }), /lost/);
+  const claim = (await tab.read()).entries[draftCommand.definition.identity].pending;
+  let sends = 0;
+  await assert.rejects(tab.setup(codingCommand, () => { sends++; }), /locked/);
+  assert.equal(sends, 0);
+  // A lookup miss, a foreign org or a different command never releases the claim.
+  await assert.rejects(tab.setup(draftCommand, async () => { throw Object.assign(new Error('absent'), { code: 'sequential_settings_operation_not_found' }); }, true), /absent/);
+  await assert.rejects(tab.setup(draftCommand, async () => ({ org_slug: 'other', operation_key: draftCommand.operation_key, command: draftCommand }), true), /mismatch/);
+  await assert.rejects(tab.setup(draftCommand, async () => ({ org_slug: org, operation_key: draftCommand.operation_key, command: { ...draftCommand, admission: 'Disabled' } }), true), /mismatch/);
+  // A definitive refusal code is not a lookup outcome either.
+  await assert.rejects(tab.setup(draftCommand, async () => { throw Object.assign(new Error('refused'), { code: 'sequential_definition_conflict' }); }, true), /refused/);
+  assert.deepEqual((await tab.read()).entries[draftCommand.definition.identity].pending, claim);
+  await tab.setup(draftCommand, async () => ({ org_slug: org, operation_key: draftCommand.operation_key, command: draftCommand }), true);
+  const journal = await tab.read();
+  assert.equal(journal.entries[draftCommand.definition.identity], undefined);
+  assert.deepEqual(journal.settledSetup, { owner: claim.owner, key: claim.key, digest: claim.digest });
+  await tab.setup(codingCommand, async () => ({ org_slug: org, operation_key: codingCommand.operation_key, command: codingCommand }));
+  assert.equal((await tab.read()).entries[codingCommand.definition.identity], undefined);
+});
+
+test('The browser cases seed the withdrawn-preset claim in the exact format the journal writer produces', async () => {
+  const j = fixture();
+  await assert.rejects(j.setup(draftCommand, async () => { throw new Error('lost'); }), /lost/);
+  const written = JSON.parse(localStorage.getItem(journalKey(org)));
+  const { owner } = written.journal.entries[draftCommand.definition.identity].pending;
+  // The browser cases consume this same helper (setup-journal-seed.mjs), so drift there fails here.
+  assert.deepEqual(canonicalOf(written), canonicalOf(JSON.parse(oldClaimJournal(org, draftCommand, owner).record)));
+});
+
+const receiptOf = command => ({ org_slug: org, operation_key: command.operation_key, command });
+const lost = async () => { throw new Error('lost'); };
+
+test('A lookup releases only the owner it froze: a replacement owner with the same key and digest is neither adopted nor released', async () => {
+  const j = fixture(), observer = new WorkflowDrafts(org);
+  await assert.rejects(j.setup(draftCommand, lost), /lost/);
+  const frozen = (await observer.read()).entries[draftCommand.definition.identity].pending;
+  const replacement = setupClaim(draftCommand, 'e'.repeat(32));
+  assert.equal(replacement.digest, frozen.digest);
+  localStorage.setItem(journalKey(org), journalRecord(org, { claims: [replacement] }));
+  let bound;
+  assert.deepEqual(await observer.setup(draftCommand, async claim => { bound = claim; return receiptOf(draftCommand); }, true, frozen), receiptOf(draftCommand));
+  const kept = await observer.read();
+  assert.deepEqual(kept.entries[draftCommand.definition.identity]?.pending, replacement, 'the replacement claim stays pending');
+  assert.equal(kept.settledSetup, undefined);
+  assert.equal(bound?.owner, '', 'the lookup binds no durable owner');
+  // The replacement's own frozen owner settles it, and the proof names that owner.
+  await observer.setup(draftCommand, async () => receiptOf(draftCommand), true, replacement);
+  const settled = await observer.read();
+  assert.equal(settled.entries[draftCommand.definition.identity], undefined);
+  assert.deepEqual(settled.settledSetup, { owner: replacement.owner, key: replacement.key, digest: replacement.digest });
+});
+
+test('After 32 later settlements evict its proof, a frozen original lookup returns its receipt without touching a newer pending claim', async () => {
+  const j = fixture(), observer = new WorkflowDrafts(org), peer = new WorkflowDrafts(org);
+  await assert.rejects(j.setup(draftCommand, lost), /lost/);
+  const frozen = (await observer.read()).entries[draftCommand.definition.identity].pending;
+  await peer.setup(draftCommand, async () => receiptOf(draftCommand), true, frozen);
+  for (let n = 0; n < 32; n++) {
+    const next = { ...codingCommand, operation_key: `sequential-admission:settled-${n}` };
+    await peer.setup(next, async () => receiptOf(next));
+  }
+  const b = { ...codingCommand, operation_key: 'sequential-admission:pending-b' };
+  await assert.rejects(peer.setup(b, lost), /lost/);
+  const journal = await observer.read();
+  const proofs = [journal.settledSetup, ...journal.earlierSetupSettlements];
+  assert.equal(proofs.length, 32);
+  assert.ok(!proofs.some(proof => proof.key === frozen.key));
+  const pendingB = journal.entries[codingCommand.definition.identity].pending;
+  assert.equal(pendingB.key, b.operation_key);
+  assert.deepEqual(await observer.setup(draftCommand, async () => receiptOf(draftCommand), true, frozen), receiptOf(draftCommand));
+  // B stays pending and keeps the org lock: only B's own original may release it.
+  assert.deepEqual((await observer.read()).entries[codingCommand.definition.identity].pending, pendingB);
+  await assert.rejects(observer.setup({ ...codingCommand, operation_key: 'sequential-admission:new' }, assert.fail), /locked/);
+  await observer.setup(b, async () => receiptOf(b), true, pendingB);
+  assert.equal((await observer.read()).entries[codingCommand.definition.identity], undefined);
+});

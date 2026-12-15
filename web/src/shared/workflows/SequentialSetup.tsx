@@ -1,15 +1,16 @@
-/** Admission-only Setup for each named release workflow (Coding, Draft → Review),
- * chosen by `?workflow=` (absent = Coding). The provider fences one original
- * action/key per org; page memory is per org AND workflow, and a result is filed
- * under the identity of the command that was sent.
+/** Admission-only Setup for the Coding release workflow. Draft → Review was withdrawn
+ * (THR-436): there is no workflow choice, and any old `?workflow=` value lands on this
+ * default view without being read. The provider fences one original action/key per
+ * org; page memory is per org AND definition identity, and a result is filed under
+ * the identity of the command that was sent. A retained claim for an identity this
+ * page does not show (for example an older Draft → Review command) offers only a
+ * read-only lookup of that original operation.
  * Receipts and lookup state survive navigation and locale changes;
  * current reads never replace an uncertain original or lower a known commit.
  */
 import { useEffect, useReducer } from 'react';
-import { useSearchParams } from 'react-router-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Button } from '@/design-system/primitives/Button';
-import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { useTranslation } from '@/hooks/i18n';
 import {
   useSequentialSetupDefinitions,
@@ -25,6 +26,7 @@ import { ReadState, StaleNotice } from './SequentialCommon';
 import { reviewDiagnostic } from './workflowDiagnostics';
 
 type Actions = ReturnType<typeof useSequentialSettingsActions>;
+type Fence = NonNullable<ReturnType<typeof useSequentialSettingsFence>>;
 type Receipt = Awaited<ReturnType<Actions['admission']>>;
 type Settings = Receipt['original'];
 type Pin = SetupPin;
@@ -47,8 +49,8 @@ type Lookup = { kind: 'reading' } | { kind: 'absent' } | { kind: 'error'; detail
 interface Committed { identity: string; settings: Settings }
 interface Memory { outcome: Outcome; lookup: { key: string; state: Lookup } | null; committed: Committed | null }
 
-/** Per-QueryClient, per-org-and-workflow setup memory: survives pane unmount, org and
- * workflow switches, never persisted. */
+/** Per-QueryClient, per-org-and-identity setup memory: survives pane unmount and org
+ * switches, never persisted. */
 const memories = new WeakMap<QueryClient, Map<string, { value: Memory; listeners: Set<() => void> }>>();
 function memoryCell(qc: QueryClient, slug: string, identity: string) {
   let byOrg = memories.get(qc);
@@ -58,8 +60,8 @@ function memoryCell(qc: QueryClient, slug: string, identity: string) {
   if (!cell) { cell = { value: { outcome: { kind: 'none' }, lookup: null, committed: null }, listeners: new Set() }; byOrg.set(key, cell); }
   return cell;
 }
-/** `update` is bound to this workflow's cell, so a late result of a command sent
- * from here is filed here even after the user switched workflow. */
+/** `update` is bound to this identity's cell, so a late result of a command is filed
+ * under the identity it was sent for, never under the workflow on screen. */
 function useSetupMemory(slug: string, identity: string): [Memory, (change: (m: Memory) => Memory) => void] {
   const cell = memoryCell(useQueryClient(), slug, identity);
   const [, rerender] = useReducer((n: number) => n + 1, 0);
@@ -76,54 +78,127 @@ const errCode = (error: unknown): string | null => (error as { code?: string | n
 const isNotSaved = (error: unknown): boolean => error instanceof ApiError && error.status === 404 && error.code === 'sequential_settings_not_found';
 const shortDigest = (digest: string): string => `${digest.slice(0, 12)}…`;
 
-/** The release workflows this page has names for; any other listed identity is not shown. */
-const WORKFLOWS = [
-  { value: 'coding', identity: 'release/happyranch/coding', label: 'seqwf.setup.workflowCoding' },
-  { value: 'draft-review', identity: 'release/happyranch/draft-review', label: 'seqwf.setup.workflowDraftReview' },
-] as const;
-type Workflow = typeof WORKFLOWS[number];
-const workflowOf = (value: string | null): Workflow => WORKFLOWS.find(w => w.value === value) ?? WORKFLOWS[0];
+/** The one release workflow this page sets up; any other listed identity is not shown. */
+const CODING = { identity: 'release/happyranch/coding', label: 'seqwf.setup.workflowCoding' } as const;
 
 export function SequentialSetup({ slug }: { slug: string }): JSX.Element {
   const { t } = useTranslation();
   const defs = useSequentialSetupDefinitions();
-  const [params, setParams] = useSearchParams();
-  const workflow = workflowOf(params.get('workflow'));
-  // Coding keeps the bare URL so existing links and redirects stay valid.
-  const choose = (value: string) => setParams(prev => {
-    const next = new URLSearchParams(prev);
-    if (value === 'coding') next.delete('workflow'); else next.set('workflow', value);
-    return next;
-  });
+  const orgFence = useSequentialSettingsFence();
   return <div className="flex flex-col gap-4">
-    <SegmentedControl className="self-start" aria-label={t('seqwf.setup.workflowAria')} value={workflow.value} onValueChange={choose}
-      options={WORKFLOWS.map(w => ({ value: w.value, label: t(w.label) }))} />
     <ReadState q={defs}>{() => {
       const data = defs.data!;
       if (data.storage !== 'storage readable') return <div className="border-border-default rounded-md border p-4" role="status"><p className="font-medium">{t('seqwf.unavailable')}</p><p className="text-text-muted mt-1 text-sm">{t('seqwf.unavailableBody')}</p></div>;
-      // Latest version of the chosen workflow only, never the highest across workflows.
-      const latest = data.definitions.filter(d => d.pin.identity === workflow.identity).sort((a, b) => b.pin.version - a.pin.version)[0];
-      if (!latest) return data.definitions.length ? <p role="status" className="text-text-muted">{t('seqwf.setup.notInstalled', { workflow: t(workflow.label) })}</p>
-        : <p className="text-text-muted">{t('seqwf.definitionsEmpty')}</p>;
-      const def = parseSetupDefinition(latest.definition_json);
-      if (!def || def.identity !== latest.pin.identity || def.version !== latest.pin.version
-        || ('max_recoveries' in def.limits) !== (latest.pin.compiler === 'workflow-sequential-compiler@2')) return <p role="alert">{t('seqwf.defUnparsed')}</p>;
-      return <SetupForm key={JSON.stringify([slug, latest.id])} slug={slug} pin={latest.pin} definitionLimits={def.limits} onOpen={choose} />;
+      // Latest Coding version only, never the highest across workflows.
+      const latest = data.definitions.filter(d => d.pin.identity === CODING.identity).sort((a, b) => b.pin.version - a.pin.version)[0];
+      // A claim for an identity without a form here (withdrawn, unlisted or missing today)
+      // keeps its own original-only lookup; it is never retargeted to the form below.
+      const original = orgFence && orgFence.command.definition.identity !== latest?.pin.identity ? orgFence : null;
+      const def = latest ? parseSetupDefinition(latest.definition_json) : null;
+      return <>
+        {original ? <OriginalOperation key={original.command.operation_key} slug={slug} fence={original} /> : <OriginalNotice slug={slug} />}
+        {!latest ? data.definitions.length ? <p role="status" className="text-text-muted">{t('seqwf.setup.notInstalled', { workflow: t(CODING.label) })}</p>
+          : <p className="text-text-muted">{t('seqwf.definitionsEmpty')}</p>
+          : !def || def.identity !== latest.pin.identity || def.version !== latest.pin.version
+            || ('max_recoveries' in def.limits) !== (latest.pin.compiler === 'workflow-sequential-compiler@2') ? <p role="alert">{t('seqwf.defUnparsed')}</p>
+            : <SetupForm key={JSON.stringify([slug, latest.id])} slug={slug} pin={latest.pin} definitionLimits={def.limits} />}
+      </>;
     }}</ReadState>
   </div>;
 }
 
-function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin: Pin; definitionLimits: Limits; onOpen: (workflow: string) => void }): JSX.Element {
+/** Org-scoped record of the last original operation confirmed from the panel below (never Coding's form memory). */
+const NOTICE = '';
+
+/**
+ * Read-only recovery for an org Setup claim whose identity has no form on this page.
+ * It shows the frozen original (identity, kind, key, CAS basis) and only ever reads that
+ * one operation; it never sends a PUT. Only a matching receipt releases the claim, and the
+ * receipt is filed under the claim's own identity.
+ */
+function OriginalOperation({ slug, fence }: { slug: string; fence: Fence }): JSX.Element {
+  const { t } = useTranslation();
+  const actions = useSequentialSettingsActions();
+  const identity = fence.command.definition.identity;
+  const [memory, update] = useSetupMemory(slug, identity);
+  const [, notice] = useSetupMemory(slug, NOTICE);
+  const lookup = memory.lookup?.key === fence.command.operation_key ? memory.lookup.state : null;
+  const action = fence.command.format === 'workflow-sequential-admission@1'
+    ? t(fence.command.admission === 'Allowed' ? 'seqwf.setup.allow' : 'seqwf.setup.disable') : t('seqwf.setup.save');
+  const workflow = t('seqwf.versionLink', { identity, version: fence.command.definition.version });
+  const check = () => checkOriginal(actions, fence, lookup, update, identity, receipt => notice(m => ({ ...m, outcome: { kind: 'confirmed', receipt } })));
+  return <section role="alert" aria-labelledby="seqwf-setup-original" className="border-attention bg-attention-soft rounded-lg border px-4 py-3 text-sm">
+    <h2 id="seqwf-setup-original" className="text-text-primary font-medium">{t(fence.phase === 'sending' ? 'seqwf.setup.sending' : fence.phase === 'conflict' ? 'seqwf.setup.conflict' : 'seqwf.setup.uncertain')}</h2>
+    <p className="mt-1">{t('seqwf.setup.otherLocked', { action, workflow })}</p>
+    <p className="mt-1">{t('seqwf.setup.originalElsewhere')}</p>
+    <div className="mt-3 min-w-0"><p className="text-text-muted text-xs uppercase">{t('seqwf.setup.originalOperation')}</p>
+      <p className="mt-2">{action}</p>
+      <p className="text-text-muted mt-1 text-xs wrap-anywhere">{t('seqwf.setup.expectedGeneration', { generation: fence.command.expected_generation })}</p></div>
+    <p className="text-text-muted mt-2 font-mono text-xs break-all">{fence.command.operation_key}</p>
+    {lookup?.kind === 'absent' && <p className="mt-2">{t('seqwf.setup.lookupAbsent')}</p>}
+    {lookup?.kind === 'error' && <p className="mt-2">{t('seqwf.setup.lookupError')} <span className="text-text-muted font-mono text-xs wrap-anywhere">{lookup.detail}</span></p>}
+    {fence.phase === 'uncertain' && <div className="mt-3 flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="outline" onClick={() => void check()} aria-disabled={lookup?.kind === 'reading'} className="aria-disabled:opacity-50">
+        {t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>
+      <span className="text-text-muted text-xs">{t('seqwf.setup.checkHelp')}</span>
+    </div>}
+  </section>;
+}
+
+/** The receipt of an original confirmed by the panel above, after its claim was released. */
+function OriginalNotice({ slug }: { slug: string }): JSX.Element | null {
+  const { t } = useTranslation();
+  const [memory] = useSetupMemory(slug, NOTICE);
+  if (memory.outcome.kind !== 'confirmed') return null;
+  const { receipt } = memory.outcome;
+  return <section role="status" aria-labelledby="seqwf-setup-original-receipt" className="border-tier-green bg-tier-green-tint rounded-lg border px-4 py-3 text-sm">
+    <h2 id="seqwf-setup-original-receipt" className="text-text-primary font-medium">{t(receipt.command.format === 'workflow-sequential-admission@1' ? 'seqwf.setup.admissionConfirmed' : 'seqwf.setup.confirmed', { generation: receipt.original.generation })}</h2>
+    <p className="text-text-muted mt-1 text-xs wrap-anywhere">{t('seqwf.versionLink', { identity: receipt.command.definition.identity, version: receipt.command.definition.version })}</p>
+    <p className="mt-1">{t('seqwf.setup.noRunCreated')}</p>
+    <p className="text-text-muted mt-2 font-mono text-xs break-all">{receipt.operation_key}</p>
+  </section>;
+}
+
+/**
+ * Check original operation: a read-only lookup of the fenced original only. A different tab
+ * may settle it while the GET is pending; a send or another lookup replaces the token, even
+ * across remounts. A matching receipt is filed under `identity` (the command's own).
+ */
+async function checkOriginal(actions: Actions, fence: Fence | null, lookup: Lookup | null, update: (change: (m: Memory) => Memory) => void,
+  identity: string, onConfirmed?: (receipt: Receipt) => void) {
+  if (!fence || fence.phase !== 'uncertain' || lookup?.kind === 'reading') return;
+  const key = fence.command.operation_key;
+  const reading = { key, state: { kind: 'reading' } } as const;
+  update(m => ({ ...m, lookup: reading }));
+  try {
+    const receipt = await actions.readOperation(key);
+    let filed = false;
+    update(m => {
+      if (m.lookup !== reading) return m;
+      filed = true;
+      return { ...withCommit(m, identity, { kind: 'confirmed', receipt }), lookup: null };
+    });
+    if (filed) onConfirmed?.(receipt);
+  } catch (error) {
+    const absent = error instanceof ApiError && error.status === 404 && error.code === 'sequential_settings_operation_not_found';
+    update(m => {
+      if (m.lookup !== reading) return m;
+      if (error instanceof Error && error.message === 'sequential_settings_original_required') return { ...m, lookup: null };
+      return { ...m, lookup: { key, state: absent ? { kind: 'absent' } : { kind: 'error', detail: reviewDiagnostic(error) } } };
+    });
+  }
+}
+
+function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; definitionLimits: Limits }): JSX.Element {
   const { t } = useTranslation();
   const settings = useSequentialSetupSettings(pin.identity);
   const actions = useSequentialSettingsActions();
   const orgFence = useSequentialSettingsFence();
   const [memory, update] = useSetupMemory(slug, pin.identity);
-  // The send lock stays one per org. A fence held by another workflow's command only
-  // locks this page; its panels, receipt and recovery stay on that workflow's page.
+  // The send lock stays one per org. A fence held by another identity's command only
+  // locks this form; its read-only original lookup is shown above the form.
   const fence = orgFence && orgFence.command.definition.identity === pin.identity ? orgFence : null;
   const otherFence = orgFence && !fence ? orgFence : null;
-  const otherWorkflow = otherFence ? WORKFLOWS.find(w => w.identity === otherFence.command.definition.identity) ?? null : null;
 
   const notSaved = settings.isError && isNotSaved(settings.error);
   const current: Settings | null = notSaved ? null : settings.data ?? null;
@@ -149,10 +224,12 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
   const adoptFloor = memory.outcome.kind !== 'conflict' ? Infinity
     : Math.max(committed?.generation ?? 0, memory.outcome.code === 'sequential_settings_generation_stale' ? memory.outcome.rejected + 1 : memory.outcome.rejected);
   const adoptable = !locked && !!current && current.generation >= adoptFloor;
-  const adopt = () => {
+  const adopt = async () => {
     if (!adoptable || !current) return;
-    if (fence?.phase === 'conflict') actions.adoptConflict(fence.command.operation_key);
-    update(m => ({ ...m, outcome: { kind: 'none' } }));
+    const outcome = memory.outcome;
+    // The provider reconciles the journal before releasing the conflict; a kept conflict keeps this outcome.
+    if (fence?.phase === 'conflict' && !await actions.adoptConflict(fence.command.operation_key)) return;
+    update(m => m.outcome === outcome ? { ...m, outcome: { kind: 'none' } } : m);
   };
   const controlBlocked = !!otherFence || locked || conflictPending || !currentKnown || settings.isError && !notSaved
     || !!baseline && baseline.snapshot.definition.definition_digest !== pin.definition_digest;
@@ -184,34 +261,9 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
       // Anything else: the provider kept the fence as `uncertain`.
     }
   };
-  const check = async () => {
-    if (!fence || fence.phase !== 'uncertain' || lookup?.kind === 'reading') return;
-    const key = fence.command.operation_key;
-    // A different tab may settle this operation while its GET is pending.
-    // A send or another lookup replaces the token, even across remounts.
-    const reading = { key, state: { kind: 'reading' } } as const;
-    update(m => ({ ...m, lookup: reading }));
-    try {
-      const receipt = await actions.readOperation(key);
-      update(m => m.lookup !== reading ? m : { ...withCommit(m, pin.identity, { kind: 'confirmed', receipt }), lookup: null });
-    } catch (error) {
-      const absent = error instanceof ApiError && error.status === 404 && error.code === 'sequential_settings_operation_not_found';
-      update(m => {
-        if (m.lookup !== reading) return m;
-        if (error instanceof Error && error.message === 'sequential_settings_original_required') return { ...m, lookup: null };
-        return { ...m, lookup: { key, state: absent ? { kind: 'absent' } : { kind: 'error', detail: reviewDiagnostic(error) } } };
-      });
-    }
-  };
-
-  const otherAction = otherFence ? (otherFence.command.format === 'workflow-sequential-admission@1'
-    ? t(otherFence.command.admission === 'Allowed' ? 'seqwf.setup.allow' : 'seqwf.setup.disable') : t('seqwf.setup.save')) : '';
+  const check = () => checkOriginal(actions, fence, lookup, update, pin.identity);
 
   return <div className="flex flex-col gap-4">
-    {otherFence && <section role="status" className="border-attention bg-attention-soft rounded-lg border px-4 py-3 text-sm">
-      <p className="text-text-primary font-medium">{t('seqwf.setup.otherLocked', { action: otherAction, workflow: otherWorkflow ? t(otherWorkflow.label) : otherFence.command.definition.identity })}</p>
-      {otherWorkflow && <Button className="mt-3" size="sm" variant="outline" onClick={() => onOpen(otherWorkflow.value)}>{t('seqwf.setup.otherOpen', { workflow: t(otherWorkflow.label) })}</Button>}
-    </section>}
     {settings.refreshFailed && <StaleNotice error={settings.refreshError} refetch={settings.refetch} />}
 
     {/* Effective saved configuration (current read), or Last confirmed while uncertain. */}
@@ -286,7 +338,7 @@ function SetupForm({ slug, pin, definitionLimits, onOpen }: { slug: string; pin:
       <p className="text-text-muted mt-1 font-mono text-xs">{memory.outcome.code}</p>
       {fence?.phase === 'conflict' && <p className="text-text-muted mt-1 text-xs wrap-anywhere">{t('seqwf.setup.expectedGeneration', { generation: fence.command.expected_generation })} · {fence.command.operation_key}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={adopt} aria-disabled={!adoptable} className="aria-disabled:opacity-50">{t('seqwf.setup.adopt')}</Button>
+        <Button size="sm" variant="outline" onClick={() => void adopt()} aria-disabled={!adoptable} className="aria-disabled:opacity-50">{t('seqwf.setup.adopt')}</Button>
         {!adoptable && <Button size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('workflows.refresh')}</Button>}
         <span className="text-text-muted text-xs">{adoptable ? t(admissionAction ? 'seqwf.setup.admissionAdoptHelp' : 'seqwf.setup.adoptHelp', { action: admissionAction ?? '' }) : t('seqwf.setup.adoptWaitingHelp', { generation: adoptFloor - 1 })}</span>
       </div>
