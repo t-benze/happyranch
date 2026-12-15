@@ -21,6 +21,11 @@ export { useAuthorWorkflow, useAuthorWorkflows };
 export const errorCode = (error: unknown): string =>
   error instanceof ApiError ? (error.code ?? `http_${error.status}`) : error instanceof Error ? error.message : 'unknown_error';
 
+/** Server refusals meaning authoring storage isn't set up on this org yet (an operator step, not a transient read failure). */
+const SETUP_UNAVAILABLE_CODES = new Set(['migration_required']);
+export const isSetupUnavailable = (error: unknown): boolean =>
+  error instanceof ApiError && SETUP_UNAVAILABLE_CODES.has(error.code ?? '');
+
 // ---------------------------------------------------------------------------
 
 export type SavePhase =
