@@ -12,18 +12,21 @@
  * a failed refresh or a different head never claims Allowed/Disabled, and a confirmed
  * receipt is kept as history, never as current state below a newer read.
  */
+import { useEffect, useRef } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import { useSequentialSetupSettings, useSequentialSettingsActions, useSequentialSettingsFence } from '@/hooks/workflows';
 import type { AuthorDetail } from '@/hooks/workflowAuthoring';
 import { ApiError } from '@/lib/api';
-import { OriginalOperation, actionsReleased, checkOriginal, useSetupMemory, withCommit } from '@/shared/workflows/SequentialSetup';
-import { errorCode } from './hooks';
+import { OriginalOperation, actionsReleased, checkOriginal, conflictFloor, useSetupMemory, withCommit } from '@/shared/workflows/SequentialSetup';
+import { errorCode, wasRetired } from './hooks';
 import { Banner } from './parts';
 
 const CONFLICT = new Set(['sequential_settings_generation_stale', 'sequential_settings_operation_conflict']);
 const RETIRED = 'sequential_definition_retired';
+/** The pinned head is no longer the active head: the read basis is obsolete until re-read. */
+const HEAD_CHANGED = 'sequential_definition_conflict';
 
 export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   const { t } = useTranslation();
@@ -44,6 +47,8 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   // Only a successful, fresh (not refreshing, not retained after a failed refresh) read is current.
   const current = !settings.isError && !settings.refreshFailed ? settings.data ?? null : null;
   const fresh = !!current && !settings.isFetching;
+  // A changed-head refusal invalidates the read it was sent from until a read made after it settles.
+  const headChanged = outcome.kind === 'refused' && outcome.code === HEAD_CHANGED && !outcome.reread;
   const readPin = current?.snapshot.definition;
   const pinMatches = !!readPin && readPin.identity === d.identity && readPin.version === d.version && readPin.definition_digest === d.definition_digest;
   // A confirmed receipt newer than the matching current read (its cache is still catching up) is
@@ -51,22 +56,44 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   const viaReceipt = !!current && pinMatches && !!committed && committed.generation > current.generation
     && committed.snapshot.definition.definition_digest === d.definition_digest;
   const state = viaReceipt ? committed : pinMatches ? current : null;
-  const allowedNow = state?.snapshot.admission === 'Allowed';
+  const allowedNow = fresh && state?.snapshot.admission === 'Allowed';
 
   // A refused CAS basis is adopted only by an explicit Founder action from a qualifying read:
   // newer than the refused generation for a stale conflict, never below the known commit.
   const conflict = outcome.kind === 'conflict' ? { code: outcome.code, rejected: outcome.rejected }
     : fence?.phase === 'conflict' ? { code: 'sequential_settings_operation_conflict', rejected: fence.command.expected_generation } : null;
-  const adoptFloor = !conflict ? Infinity
-    : Math.max(committed?.generation ?? 0, conflict.code === 'sequential_settings_generation_stale' ? conflict.rejected + 1 : conflict.rejected);
+  const adoptFloor = conflictFloor(outcome, fence, committed);
   const adoptable = !!conflict && !uncertain && !sending && fresh && pinMatches && !!current && current.generation >= adoptFloor;
+  // A peer applied Allowed first: nothing is left to continue, so the conflict is settled through
+  // the provider's journal reconciliation (no write is adopted) and reported neutrally.
+  const peerAllowed = adoptable && allowedNow;
 
-  // A definite retirement refusal is final for this identity: Allow is never offered again.
-  const retired = outcome.kind === 'refused' && outcome.code === RETIRED;
+  // Known retirement (this identity's definite refusal, or a Delete confirmed on this page) is final:
+  // it takes precedence over any admission state, since settings keep the last row after retirement.
+  const retired = outcome.kind === 'refused' && outcome.code === RETIRED || wasRetired(slug, d.definition_id);
+
+  const adopt = async () => {
+    if (!adoptable || !conflict) return;
+    const held = outcome;
+    // The provider reconciles the journal before releasing the conflict; a kept conflict keeps this outcome.
+    if (fence?.phase === 'conflict' && !await actions.adoptConflict(fence.command.operation_key)) return;
+    update(m => m.outcome === held ? { ...m, outcome: peerAllowed ? { kind: 'superseded', code: conflict.code } : { kind: 'none' } } : m);
+  };
+  const settling = useRef(false);
+  useEffect(() => {
+    if (!peerAllowed || settling.current) return;
+    settling.current = true;
+    void adopt().finally(() => { settling.current = false; });
+  });
   if (d.origin !== 'org') return null;
 
-  // Gate on a CURRENT read: success, fresh, this exact head, Disabled, no conflict and no org send outstanding.
-  const canAllow = fresh && pinMatches && !viaReceipt && current?.snapshot.admission === 'Disabled' && !orgFence && !conflict && !retired;
+  // Gate on a CURRENT read: success, fresh, this exact head, Disabled, no conflict, no obsolete basis and no org send outstanding.
+  const canAllow = fresh && pinMatches && !viaReceipt && current?.snapshot.admission === 'Disabled' && !orgFence && !conflict && !retired && !headChanged;
+  // Re-reads after a changed-head refusal; only a read that settles after it re-qualifies the basis.
+  const rereadHead = async (held: typeof outcome) => {
+    const result = await settings.refetch() as { status?: string } | undefined;
+    if (result?.status === 'success') update(m => m.outcome === held && held.kind === 'refused' ? { ...m, outcome: { ...held, reread: true } } : m);
+  };
   const allow = async () => {
     if (!canAllow || !current) return;
     update(m => ({ ...m, outcome: { kind: 'none' }, lookup: null }));
@@ -81,57 +108,71 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
       const code = errorCode(error);
       if (error instanceof Error && error.message === 'sequential_settings_not_sent') update(m => ({ ...m, outcome: { kind: 'notSent' } }));
       else if (CONFLICT.has(code)) { update(m => ({ ...m, lookup: null, outcome: { kind: 'conflict', code, rejected: command.expected_generation } })); void settings.refetch(); }
-      else if (error instanceof ApiError && actionsReleased(code)) update(m => ({ ...m, outcome: { kind: 'refused', status: error.status, code } }));
+      else if (error instanceof ApiError && actionsReleased(code)) {
+        const held = { kind: 'refused' as const, status: error.status, code };
+        update(m => ({ ...m, outcome: held }));
+        if (code === HEAD_CHANGED) void rereadHead(held);
+      }
       // Anything else (5xx, lost transport, unverifiable reply) is uncertain: the provider keeps the original.
     }
   };
-  const adopt = async () => {
-    if (!adoptable || !conflict) return;
-    const held = outcome;
-    // The provider reconciles the journal before releasing the conflict; a kept conflict keeps this outcome.
-    if (fence?.phase === 'conflict' && !await actions.adoptConflict(fence.command.operation_key)) return;
-    update(m => m.outcome === held ? { ...m, outcome: { kind: 'none' } } : m);
-  };
   const check = () => checkOriginal(actions, uncertain, lookup, update, d.identity);
 
-  // A definite refusal is obsolete once this head reads Allowed (or the original was confirmed).
-  const failure = !uncertain && !allowedNow && (outcome.kind === 'refused' || outcome.kind === 'notSent') ? outcome : null;
+  // A definite refusal is obsolete once this head reads Allowed (or the original was confirmed);
+  // retirement and a changed head have their own banners.
+  const failure = !uncertain && !allowedNow && !retired && !headChanged && (outcome.kind === 'refused' || outcome.kind === 'notSent') ? outcome : null;
   const receipt = (outcome.kind === 'saved' || outcome.kind === 'confirmed') && !uncertain ? outcome.receipt : null;
   const refresh = <Button size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('workflows.refresh')}</Button>;
+  const otherNote = otherFence?.phase === 'conflict' ? 'wfa.runs.otherConflict' : otherFence?.phase === 'sending' ? 'wfa.runs.otherSending' : 'wfa.runs.otherPending';
 
   return <>
-    {uncertain && <Banner tone="warn" role="alert" action={<Button size="sm" variant="outline" onClick={() => void check()} aria-disabled={lookup?.kind === 'reading'} className="aria-disabled:opacity-50">{t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>}>
+    {uncertain && <Banner tone="warn" role="alert" stack action={<Button size="sm" variant="outline" onClick={() => void check()} aria-disabled={lookup?.kind === 'reading'} className="aria-disabled:opacity-50">{t(lookup?.kind === 'reading' ? 'seqwf.setup.checking' : 'seqwf.setup.check')}</Button>}>
       <strong>{t('wfa.runs.uncertainTitle')}</strong> {t('wfa.runs.uncertainBody')}
       <span className="text-text-muted mt-1 block font-mono text-xs break-all">{uncertain.command.operation_key}</span>
       {lookup?.kind === 'absent' && <span className="mt-1 block">{t('seqwf.setup.lookupAbsent')}</span>}
       {lookup?.kind === 'error' && <span className="mt-1 block">{t('seqwf.setup.lookupError')} <span className="text-text-muted font-mono text-xs wrap-anywhere">{lookup.detail}</span></span>}
     </Banner>}
-    {settings.isError ? <Banner tone="bad" role="alert" action={<Button size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('wfa.retry')}</Button>}>
-      <strong>{t('wfa.runs.readError')}</strong> <span className="text-text-muted font-mono text-xs wrap-anywhere">{errorCode(settings.error)}</span>
+    {retired ? <Banner tone="bad" role="alert">
+      <strong>{t('wfa.runs.retiredTitle')}</strong> {t('wfa.runs.retiredBody')}
+      {outcome.kind === 'refused' && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{outcome.code}</span>}
     </Banner>
-      : uncertain ? null
-        : settings.refreshFailed ? <Banner tone="warn" role="status" action={refresh}>
-          <strong>{t('wfa.runs.staleTitle')}</strong> {t('wfa.runs.staleBody')}
-          <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{errorCode(settings.refreshError)}</span>
-        </Banner>
-          : !current ? <p role="status" aria-busy="true" className="text-text-muted mb-4 text-body-sm">{t('wfa.runs.loading')}</p>
-            : !pinMatches ? <Banner tone="warn" role="status" action={refresh}>
-              <strong>{t('wfa.runs.changedTitle')}</strong> {t('wfa.runs.changedBody', { current: readPin?.version ?? '?', shown: d.version })}
-              <Link className="mt-1 block w-fit underline" to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link>
+      : settings.isError ? <Banner tone="bad" role="alert" stack action={<Button size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('wfa.retry')}</Button>}>
+        <strong>{t('wfa.runs.readError')}</strong> <span className="text-text-muted font-mono text-xs wrap-anywhere">{errorCode(settings.error)}</span>
+      </Banner>
+        : uncertain ? null
+          : headChanged ? <Banner tone="warn" role="alert" stack busy={settings.isFetching}
+            action={<Button size="sm" variant="outline" onClick={() => void rereadHead(outcome)} aria-disabled={settings.isFetching} className="aria-disabled:opacity-50">{t('workflows.refresh')}</Button>}>
+            <strong>{t('wfa.runs.changedTitle')}</strong> {t('wfa.runs.headChangedBody')}
+            <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{HEAD_CHANGED}</span>
+            <Link className="mt-1 block w-fit underline" to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link>
+          </Banner>
+            : settings.refreshFailed && !settings.isFetching ? <Banner tone="warn" role="status" stack action={refresh}>
+              <strong>{t('wfa.runs.staleTitle')}</strong> {t('wfa.runs.staleBody')}
+              <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{errorCode(settings.refreshError)}</span>
             </Banner>
-              : allowedNow ? <Banner tone="ok"><strong>{t('wfa.runs.allowedTitle')}</strong> {t('wfa.runs.allowedBody')}</Banner>
-                : <Banner tone="warn" action={!conflict && !retired && <Button size="sm" onClick={() => void allow()} aria-disabled={!canAllow} className="aria-disabled:opacity-50">{t(sending ? 'wfa.runs.allowing' : 'wfa.runs.allow')}</Button>}>
-                  <strong>{t('wfa.runs.disabledTitle')}</strong> {t('wfa.runs.disabledBody')}
-                  {otherFence && <span className="mt-1 block">{t('wfa.runs.otherPending')}</span>}
-                </Banner>}
-    {conflict && !uncertain && !sending && <Banner tone="bad" role="alert" action={<div className="flex flex-wrap justify-end gap-2">
+              // While any read is in flight the previous state is not current: show checking only.
+              : !current || settings.isFetching ? <p role="status" aria-busy="true" className="text-text-muted mb-4 text-body-sm">{t('wfa.runs.loading')}</p>
+                : !pinMatches ? <Banner tone="warn" role="status" stack action={refresh}>
+                  <strong>{t('wfa.runs.changedTitle')}</strong> {t('wfa.runs.changedBody', { current: readPin?.version ?? '?', shown: d.version })}
+                  <Link className="mt-1 block w-fit underline" to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link>
+                </Banner>
+                  : allowedNow ? <Banner tone="ok"><strong>{t('wfa.runs.allowedTitle')}</strong> {t('wfa.runs.allowedBody')}</Banner>
+                    : <Banner tone="warn" stack action={!conflict && <Button size="sm" onClick={() => void allow()} aria-disabled={!canAllow} className="aria-disabled:opacity-50">{t(sending ? 'wfa.runs.allowing' : 'wfa.runs.allow')}</Button>}>
+                      <strong>{t('wfa.runs.disabledTitle')}</strong> {t('wfa.runs.disabledBody')}
+                      {otherFence && <span className="mt-1 block">{t(otherNote)}</span>}
+                    </Banner>}
+    {/* The failed attempt is reported apart from current admission and never contradicts it. */}
+    {!retired && allowedNow && (conflict || outcome.kind === 'superseded') && <Banner tone="info" role="status">
+      <strong>{t('wfa.runs.supersededTitle')}</strong> {t('wfa.runs.supersededBody')}
+    </Banner>}
+    {conflict && !allowedNow && !uncertain && !sending && <Banner tone="bad" role="alert" stack action={<div className="flex flex-wrap gap-2 sm:justify-end">
       <Button size="sm" variant="outline" onClick={() => void adopt()} aria-disabled={!adoptable} className="aria-disabled:opacity-50">{t('seqwf.setup.adopt')}</Button>
       {!adoptable && refresh}</div>}>
       <strong>{t('wfa.runs.failedTitle')}</strong> {adoptable && current ? t('wfa.runs.conflictReady', { generation: current.generation }) : t('wfa.runs.conflictWaiting', { generation: adoptFloor - 1 })}
       <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{conflict.code}</span>
     </Banner>}
     {failure && <Banner tone="bad" role="alert">
-      <strong>{t('wfa.runs.failedTitle')}</strong> {t(failure.kind === 'notSent' ? 'wfa.runs.notSentBody' : failure.code === RETIRED ? 'wfa.runs.retiredBody' : 'wfa.runs.refusedBody')}
+      <strong>{t('wfa.runs.failedTitle')}</strong> {t(failure.kind === 'notSent' ? 'wfa.runs.notSentBody' : 'wfa.runs.refusedBody')}
       {failure.kind === 'refused' && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{failure.code}</span>}
     </Banner>}
     {receipt && <p role="status" className="text-text-muted mb-4 text-body-sm wrap-anywhere">{t('seqwf.setup.admissionConfirmed', { generation: receipt.original.generation })}</p>}

@@ -7321,7 +7321,9 @@ identity. Outcomes, original-operation lookups and confirmed receipts share the
 Settings → Organization Setup memory for that org and identity, so they survive
 navigation and locale changes (PR #2178 round 2). The view claims "New runs are
 disabled" or "New runs are allowed" only from a current, successful read whose
-settings pin matches this exact head (identity, version and digest). A read
+settings pin matches this exact head (identity, version and digest). While any
+settings read is in flight it shows only "Checking whether new runs are
+allowed…", never the previous state (PR #2178 round 3). A read
 error (including an access-fenced read) takes priority over everything else and
 shows the code with Retry. A failed network refresh shows "Run settings may be
 out of date" with Refresh and claims neither state. Settings pinned to a
@@ -7340,9 +7342,19 @@ button disappears.
 Only a definite refusal shows "Runs weren't allowed" with its code: a request
 the browser never sent, or a precommit refusal the provider releases.
 `sequential_definition_retired` (the workflow was deleted elsewhere before
-publication) is such a refusal. The provider and journal release its claim and
-the view reports that the workflow was deleted, with no further Allow. A
-retirement lookup 404 never releases anything. Any other failure (5xx, lost
+publication) is such a refusal. The provider and journal release its claim (the
+org lock is released) and the view shows "This workflow was deleted", with no
+further Allow. Known retirement (that refusal, or a Delete this page confirmed)
+takes precedence over both admission states and over a read error: retirement
+only appends a tombstone and settings keep returning the last row, so a later
+read showing a retained Allowed row never brings back "New runs are allowed". A
+retirement lookup 404 never releases anything. `sequential_definition_conflict`
+(the shown head is no longer the active head) invalidates the read it was sent
+from at once: Allow locks and the view shows "This workflow has changed" with
+Refresh and a link to Workflows. Allow can be sent again only after a settings
+read made after that refusal settles with a pin matching this head, so two
+clicks never send two PUTs on the same obsolete basis without a read between
+them. Any other failure (5xx, lost
 transport, unverifiable reply) is uncertain. It shows "Allow runs isn't
 confirmed" with the operation key and "Check original operation", which reads
 only that original request and never resends. A matching receipt clears the
@@ -7350,21 +7362,36 @@ lock and any earlier failure, and the view then reads Allowed. A missing or
 mismatched original stays locked. A refusal is never shown beside a current
 Allowed read.
 
-A stale CAS conflict (`sequential_settings_generation_stale`, or an operation
-conflict) is never adopted automatically. The rejected key and action stay held
-across navigation, and Allow stays locked. The view asks for Refresh until a
-fresh matching read is newer than the refused generation (and not below a known
-commit). Only then is "Continue from current configuration" enabled. That
+A CAS conflict (`sequential_settings_generation_stale` or
+`sequential_settings_operation_conflict`) is never adopted automatically. The
+rejected key and action stay held across navigation, and Allow stays locked. The
+view asks for Refresh until a fresh matching read qualifies: for
+`generation_stale` it must be strictly newer than the refused expected
+generation; for `operation_conflict` it may be at that generation or newer; in
+both cases it is never below a known commit (the same rule as the Setup form
+above). Only then is "Continue from current configuration" enabled. That
 explicit Founder action releases the conflict, after the provider reconciles the
-journal, and Allow becomes available again on the current read.
+journal, and Allow becomes available again on the current read. If the
+qualifying read already shows Allowed (another change was applied first),
+nothing is left to continue: the view settles the conflict through the same
+journal reconciliation without adopting any write, shows "New runs are allowed",
+and reports the failed attempt separately and neutrally ("Another change was
+applied first"), never as "Runs weren't allowed" beside the Allowed state.
 
-Recovery is reachable without the original detail. While another org run
-setting is unresolved, every other org workflow's detail locks Allow and shows
-the same read-only original-operation panel as Settings → Organization (THR-436).
-The Workflows list shows that panel for an uncertain org-workflow Allow, also
-after its workflow was deleted. Check original operation there reads only the
-original key, and the confirmation is filed under that workflow's identity.
-There is no Disable here, and Coding stays read-only.
+Recovery is reachable without the original detail, with phase-specific
+instructions. While another org run setting is outstanding, every other org
+workflow's detail locks Allow and shows the same original-operation panel as
+Settings → Organization (THR-436). For genuine uncertainty it offers only Check
+original operation, which reads only the original key; the confirmation is
+filed under that workflow's identity, and a missing or mismatched original stays
+locked. For a refused conflict it says the request was refused and offers
+"Continue from current configuration" from a qualifying read of that identity's
+settings (same rule as above), which releases the lock only after the provider
+reconciles the journal; nothing is sent. While a request is being sent it says
+so. The Workflows list shows that panel for an uncertain or conflicted
+org-workflow run setting, also after its workflow was deleted, so another
+workflow is never locked until a full reload. There is no Disable here, and
+Coding stays read-only.
 
 First creation (EM ruling, THR-424 round 3, binding): the authoring list route
 is Founder-only on the server (a non-founder read is refused 401/403), so a

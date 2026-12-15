@@ -45,16 +45,22 @@ export function EntryTag({ small }: { small?: boolean }): JSX.Element {
   return <Tag>{!small && <LogIn aria-hidden="true" className="size-3" />}{t('wfa.entry')}</Tag>;
 }
 
-export function Banner({ tone, children, action, role = 'status', id }: { tone: 'ok' | 'info' | 'warn' | 'bad'; children: ReactNode; action?: ReactNode; role?: 'status' | 'alert' | 'note'; id?: string }): JSX.Element {
+/** `stack` puts the action below the text on narrow screens, so a wide action never squeezes the text. */
+export function Banner({ tone, children, action, role = 'status', id, stack = false, busy }: { tone: 'ok' | 'info' | 'warn' | 'bad'; children: ReactNode; action?: ReactNode; role?: 'status' | 'alert' | 'note'; id?: string; stack?: boolean; busy?: boolean }): JSX.Element {
   const Icon = tone === 'ok' ? CircleCheckBig : tone === 'info' ? Info : TriangleAlert;
-  return <div id={id} role={role} className={cn('mb-4 flex items-start gap-2.5 rounded-md border px-3.5 py-3 text-body-sm',
+  return <div id={id} role={role} aria-busy={busy} className={cn('mb-4 flex items-start gap-2.5 rounded-md border px-3.5 py-3 text-body-sm',
     tone === 'ok' && 'bg-accent-soft text-accent-text border-accent-default/30',
     tone === 'info' && 'bg-info-soft text-text-primary border-info/25',
     tone === 'warn' && 'bg-attention-soft text-text-primary border-attention/35',
     tone === 'bad' && 'bg-danger-soft text-text-primary border-danger/30')}>
     <Icon aria-hidden="true" className={cn('mt-0.5 size-4 shrink-0', tone === 'info' && 'text-info', tone === 'warn' && 'text-attention-text', tone === 'bad' && 'text-danger')} />
-    <div className="min-w-0 flex-1">{children}</div>
-    {action && <div className="shrink-0">{action}</div>}
+    {stack ? <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-start sm:gap-2.5">
+      <div className="min-w-0 sm:flex-1">{children}</div>
+      {action && <div className="min-w-0 sm:shrink-0">{action}</div>}
+    </div> : <>
+      <div className="min-w-0 flex-1">{children}</div>
+      {action && <div className="shrink-0">{action}</div>}
+    </>}
   </div>;
 }
 

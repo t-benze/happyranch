@@ -35,9 +35,10 @@ export function WorkflowList(): JSX.Element {
   const listed = new Set(rows.map(w => w.identity));
   const unlisted = q.isSuccess || q.isError ? pending.retireClaims.filter(c => !listed.has(c.command.identity)) : [];
   // An unconfirmed org workflow run setting (Allow runs from a detail view) keeps its read-only
-  // original-only Check here, even after that workflow is gone (THR-436 recovery, shared memory).
+  // original-only Check here, and a refused conflict its explicit release from a qualifying read,
+  // even after that workflow is gone (THR-436 recovery, shared memory).
   const runFence = useSequentialSettingsFence();
-  const runOriginal = runFence?.phase === 'uncertain' && runFence.command.definition.identity.startsWith('org/') ? runFence : null;
+  const runOriginal = (runFence?.phase === 'uncertain' || runFence?.phase === 'conflict') && runFence.command.definition.identity.startsWith('org/') ? runFence : null;
   return <div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}
