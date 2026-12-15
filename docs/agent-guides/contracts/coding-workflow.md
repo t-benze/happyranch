@@ -164,9 +164,11 @@ QA and genuine live Final duties remain agent-owned. @1 bytes remain frozen.
 ## R2 unit (a): saved defaults and new-run admission
 
 In Settings → Organization, the Founder can Allow or Disable Coding v3 without
-picking roles or saving first (THR-436 PR 3 removed the browser Draft → Review v1
-choice; an older browser's unresolved Draft claim keeps a read-only original-operation
-lookup there, and its API procedure is unchanged until PR 4). The former org routes
+picking roles or saving first ([Draft → Review was withdrawn](reusable-workflows.md#withdrawn-preset-history).
+An older browser's unresolved Draft Setup claim retains read-only original-operation
+lookup. Fresh Draft Save@2, Allow and Disable return 409
+`sequential_definition_conflict`. Explicit selection or a fresh start returns
+409 `sequential_release_unavailable`). The former org routes
 `/workflows/setup` and `/settings/coding` redirect there. First admission uses
 definition ceilings. Later admission preserves org caps. Optional role-free API Save sets caps and preserves admission.
 Disable affects only new starts. Pending/uncertain operations retain original
