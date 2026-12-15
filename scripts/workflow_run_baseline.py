@@ -443,6 +443,59 @@ def _cap(ns: dict[str, Any]) -> None:
                 assert result['code'] == 'workflow_seq_read_bytes_exhausted', result
 
 
+def _pending_filters(ns: dict[str, Any], f: Any) -> dict[str, dict]:
+    """Observe both real predicates on the writer template, before adding bulk rows."""
+    from runtime.workflows import sequential_run_validation as validation
+    from runtime.workflows.sequential_initiator import observe_dependencies
+
+    # Both snapshot_delivery and pending_runs go through _read_selected.
+    # Forward every call and keep only the WHERE clause and bindings.
+    with patch.object(validation, '_pending_rows', wraps=validation._pending_rows) as reads:
+        ns['s5page'](f, f.source.current_session_id, write=True)
+        delivery, = reads.call_args_list
+        reads.reset_mock()
+        with f.db.coherent_read_view() as conn:
+            dependencies = observe_dependencies(conn, f.db, f.source.id)
+            assert dependencies and dependencies['pending']
+        done, = reads.call_args_list
+    return dict(delivery_candidates=delivery.kwargs, done_pending=done.kwargs)
+
+
+def _pending_queries(f: Any, filters: dict[str, dict], state: str, size: int,
+                     expected: list[str]) -> list[dict]:
+    from runtime.workflows.sequential_history import _sql_budget
+    from runtime.workflows.sequential_run_validation import _read_selected
+    from runtime.workflows.sequential_source_history import session_mode
+    from scripts.workflow_pending_layout_cases import _keys
+
+    records = []
+    with f.db.coherent_read_view() as conn:
+        # Check the whole trigger-maintained work list outside the page meter.
+        assert _keys(conn, 'workflow_seq_pending') == {(f.source.id, key) for key in expected}
+        layout_budget = _ReadBudget()
+        with _sql_budget(conn, layout_budget):
+            metadata, narrow = session_mode(conn, layout_budget)
+        assert narrow, 'expected the pending layout'
+
+        def read_pending(predicate: dict) -> None:
+            budget = _ReadBudget()
+            with _sql_budget(conn, budget):
+                rows = _read_selected(conn, metadata, 'workflow_seq_pending', budget, **predicate)
+            keys = [item['notification_id'] for item in rows]
+            assert keys == expected[:32], (state, size, keys, expected[:32])
+
+        for operation, predicate in filters.items():
+            row = _measure('pending_notifications_query', size, f'{operation}_{state}_QUERY_ONLY',
+                lambda: read_pending(predicate), provenance='QUERY ONLY: pending projection via inbox/consumption '
+                    'triggers, real reader predicate, SQL-valid bulk rows without replay-certified history')
+            assert row['status'] == 'returned', row
+            records.append(row)
+            _emit(dict(kind='query_provenance', dimension=row['dimension'], size=size,
+                operation=row['operation'], provenance=row['provenance'], expected_page=expected[:32],
+                pending_count=len(expected), flat_assertion_committed=True))
+    return records
+
+
 def _notifications(ns: dict[str, Any], *, smoke: bool = False) -> None:
     """Separate real source-session writes from explicitly query-only scale.
 
@@ -453,6 +506,7 @@ def _notifications(ns: dict[str, Any], *, smoke: bool = False) -> None:
     from runtime.workflows.sequential_history import _sql_budget
     from runtime.workflows.coding_authority_history import _bounded_rows
     from runtime.workflows.sequential_initiator import _rows
+    from scripts.workflow_acceptance_evidence_cases import _flat
 
     # Measure the real writers until their actual source-history ceiling. Each
     # run finishes before another starts. No gate or allowance is changed.
@@ -528,22 +582,35 @@ def _notifications(ns: dict[str, Any], *, smoke: bool = False) -> None:
             provenance='real writers; synthetic current-session observations, no host launch'))
 
     sizes = (100,) if smoke else (100, 1000, 10000, 100000)
+    pending_sizes = () if smoke or ns['pr2_classic'] else (1000, 10000)
+    records = []
     for size in sizes:
-        for sparse in (False, True):
+        states = ('all_consumed', 'sparse')
+        if size in pending_sizes:
+            states += ('backlog',)
+        for state in states:
             with ns['s5fixture'](admitted=False, recoveries=2) as f:
                 _batch(ns, f, 'query-template')
                 _finish(ns, f)
                 ns['s5newsession'](f, 'baseline-query-template')
                 f.source = f.db.get_task(f.source.id)
-                ns['s5page'](f, f.source.current_session_id, write=True)
+                if size in pending_sizes:
+                    filters = _pending_filters(ns, f)
+                else:
+                    ns['s5page'](f, f.source.current_session_id, write=True)
                 ns['s5consume'](f, f.source.current_session_id, dict(action='workflow_wait'), lambda: dict(wait=True))
                 inbox = dict(f.conn.execute('SELECT * FROM workflow_seq_inbox').fetchone())
                 event = dict(f.conn.execute('SELECT * FROM workflow_seq_events WHERE id=?', (inbox['event_id'],)).fetchone())
                 run = dict(f.conn.execute('SELECT * FROM workflow_seq_runs WHERE id=?', (inbox['run_id'],)).fetchone())
                 receipt_id = f.conn.execute('SELECT id FROM workflow_seq_consumption_receipts').fetchone()[0]
-                # Include the one real-writer notification in the stated size.
-                pending = set((0, size // 2, size - 2)) if sparse else set()
-                bulk_count = size - 1
+                # History sizes include the consumed template. Backlog sizes
+                # count pending keys only, in addition to that template.
+                if state == 'backlog':
+                    pending = range(size)
+                    bulk_count = size
+                else:
+                    pending = (0, size // 2, size - 2) if state == 'sparse' else ()
+                    bulk_count = size - 1
 
                 def insert(table: str, value: dict[str, Any]) -> None:
                     # Identifiers are fixed test-side names, never user input.
@@ -590,13 +657,18 @@ def _notifications(ns: dict[str, Any], *, smoke: bool = False) -> None:
                 f.conn.commit()
                 assert not list(f.conn.execute('PRAGMA foreign_key_check'))
                 assert f.conn.execute('PRAGMA integrity_check').fetchone()[0] == 'ok'
-                expected = ['baseline-query-wake-%06d' % index for index in sorted(pending)]
+                expected = ['baseline-query-wake-%06d' % index for index in pending]
+
+                if size in pending_sizes:
+                    records.extend(_pending_queries(f, filters, state, size, expected))
+                    if state == 'backlog':
+                        continue
 
                 def query(delivery: bool) -> None:
                     budget = _ReadBudget()
                     with _sql_budget(f.conn, budget):
                         if delivery:
-                            # Same candidate acquisition as snapshot_delivery;
+                            # Compatibility branch of snapshot_delivery;
                             # no delivery INSERT or full-source replay is run.
                             rows = list(_bounded_rows(f.conn, 'workflow_seq_inbox', ('notification_id',),
                                 (('text',),), budget,
@@ -617,14 +689,18 @@ def _notifications(ns: dict[str, Any], *, smoke: bool = False) -> None:
                         assert observed == expected, (observed, expected)
 
                 for delivery in (True, False):
-                    row = _measure('sparse_notifications_query' if sparse else 'all_consumed_notifications_query',
+                    row = _measure(f'{state}_notifications_query',
                         size, 'delivery_candidates_QUERY_ONLY' if delivery else 'done_pending_QUERY_ONLY',
                         lambda: query(delivery), provenance=(
-                            'QUERY ONLY: bulk SQL-CHECK/PK/UNIQUE/FK-valid corpus from real-writer '
+                            'QUERY ONLY: compatibility inbox measurement, bulk SQL-CHECK/PK/UNIQUE/FK-valid corpus from real-writer '
                             'template; histories/receipts NOT replay-certified; no business operation called'))
                     _emit(dict(kind='query_provenance', dimension=row['dimension'], size=size,
                         operation=row['operation'], provenance=row['provenance'],
-                        expected_pending=expected, consumed_history=size - len(pending)))
+                        expected_pending=expected, consumed_history=size - len(pending), flat_assertion_committed=False))
+    if pending_sizes:
+        assert len(records) == 2 * 3 * len(pending_sizes)
+        _flat(records)
+        print('PASS PR2 pending notification query flat cost', pending_sizes, flush=True)
 
 
 def run_baseline(ns: dict[str, Any], selected: str) -> None:
@@ -635,7 +711,9 @@ def run_baseline(ns: dict[str, Any], selected: str) -> None:
                protocol='one process, no concurrent private writer; new private org per dimension/size; '
                         'fixture-warm connection and OS cache; database restored between operations; '
                         'wall time descriptive only; no warmed-result or authority bypass',
-               status='measurement only; no flat-cost assertion'))
+               status=('flat cost asserted for pending notification queries only'
+                       if selected == 'notifications' and not ns['pr2_classic']
+                       else 'measurement only; no flat-cost assertion')))
     if selected in ('smoke', 'matrix'):
         _matrix(ns, smoke=selected == 'smoke')
     elif selected == 'cap':

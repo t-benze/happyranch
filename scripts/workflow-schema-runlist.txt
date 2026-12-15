@@ -143,7 +143,7 @@ full --pr2-classic --s7a=views_compatibility
 # The eligible cap case admits the fourth run. Only classic asserts refusal.
 full --pr2-classic --pr2-baseline=cap
 
-# Measurement, private copy or original-writer fixture generation only.
+# On-demand measurements, pending notification checks and private fixtures.
 on-demand --pin-history=capture
 on-demand --pr2-baseline=matrix
 on-demand --pr2-baseline=meters
