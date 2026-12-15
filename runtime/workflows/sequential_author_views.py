@@ -73,6 +73,15 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
         current = current_settings(conn, slug, identity, budget)
         _require(link['definition_id'] == row['id'] and len(current) == 1
                  and current[0]['definition_id'] == row['id'], 'author_settings_conflict')
+        # The creator belongs to version one, including after a Founder edit.
+        first = link if version == 1 else _one(conn, 'workflow_seq_author_versions', budget,
+            'org_slug=? AND identity=? AND version=1', (slug, identity))
+        original = _operation(conn, slug, first['operation_key'], budget, first['principal'])
+        _require(original is not None and original[1]['definition_id'] == first['definition_id']
+                 and original[1]['action'] == 'save', 'author_link_conflict')
+        creator = original[1].get('provenance')
+        result['created_by'] = (dict(kind='agent', agent_id=creator['agent_id'], task_id=creator['task_id'])
+                                if creator else dict(kind='founder'))
         doc = _json(link['document_bytes'], 98304)
         result.update(origin='org', actions=['view', 'edit'], node_names=[n['name'].strip() for n in doc['nodes']],
                       path_count=sum(len(n['paths']) for n in doc['nodes']))

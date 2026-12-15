@@ -5933,6 +5933,30 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/workflows/sequential/authoring/v1/agent/create": {
+      "PUT": {
+        "params": [
+          [
+            "session_id",
+            "query"
+          ],
+          [
+            "slug",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "401",
+          "403",
+          "404",
+          "409",
+          "413",
+          "422",
+          "503"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/workflows/sequential/authoring/v1/operations": {
       "GET": {
         "params": [

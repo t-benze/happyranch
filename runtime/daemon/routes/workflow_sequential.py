@@ -1,4 +1,4 @@
-"""Sequential Founder projections and settings; no agent transport."""
+"""Sequential Founder projections and settings, plus manager-only creation."""
 from __future__ import annotations
 
 import sqlite3
@@ -337,6 +337,7 @@ async def cancel_close_status(request: Request, response: Response, org: OrgDep,
 
 
 # Body ownership stays with the streaming parser, including malformed media.
+agent_author = APIRouter(prefix='/workflows/sequential/authoring/v1', tags=['workflow-authoring'])
 author = APIRouter(prefix='/workflows/sequential/authoring/v1', tags=['workflow-authoring'],
                    responses={**_RESPONSES, 503: {'description': 'Content store unavailable'}})
 
@@ -355,7 +356,20 @@ async def _author(request: Request, response: Response, org: OrgDep, kind: str, 
 
     response.headers['Cache-Control'] = 'no-store'
     query = list(request.query_params.multi_items())
-    if kind == 'list' and query:
+    provenance = None
+    if kind == 'create':
+        if 'authorization' in request.headers:
+            raise HTTPException(401, detail={'code': 'bearer_not_accepted'})
+        if query != [('session_id', key)]:
+            raise HTTPException(422, detail={'code': 'invalid_request'})
+        context = org.sessions.get_context_by_session(key)
+        if context is None:
+            raise HTTPException(403, detail={'code': 'unknown_session'})
+        slug, task_id, agent = context
+        if slug != org.slug:
+            raise HTTPException(403, detail={'code': 'cross_org_session'})
+        provenance = dict(agent_id=agent, task_id=task_id, session_id=key)
+    elif kind == 'list' and query:
         key = query[0][1]
         if query != [('after', key)] or not _owner(org.slug, key):
             raise HTTPException(422, detail={'code': 'invalid_request'})
@@ -364,7 +378,7 @@ async def _author(request: Request, response: Response, org: OrgDep, kind: str, 
             raise HTTPException(422, detail={'code': 'invalid_request'})
     elif query:
         raise HTTPException(422, detail={'code': 'invalid_request'})
-    mutation = kind in ('save', 'retire')
+    mutation = kind in ('create', 'save', 'retire')
     raw = bytearray()
     async for chunk in request.stream():
         if not mutation and chunk:
@@ -374,14 +388,18 @@ async def _author(request: Request, response: Response, org: OrgDep, kind: str, 
         raw.extend(chunk)
     if mutation:
         try:
-            command = _command(bytes(raw))
+            command = _command(bytes(raw), create_only=kind == 'create')
             if (request.headers.get('content-type', '').split(';', 1)[0].strip().lower() != 'application/json'
-                    or command['format'] != (_SAVE if kind == 'save' else _RETIRE)):
+                    or command['format'] != (_RETIRE if kind == 'retire' else _SAVE)):
                 raise ValueError
-        except (ValueError, TypeError, RecursionError):
+        except (ValueError, TypeError, RecursionError) as exc:
+            if isinstance(exc, HistoryRefusal) and exc.code == 'agent_create_only':
+                raise HTTPException(403, detail={'code': exc.code}) from None
             raise HTTPException(422, detail={'code': 'invalid_request'}) from None
     try:
         revalidate()
+        if kind == 'create':
+            return await author_operation(org, bytes(raw), translate, revalidate, provenance=provenance)
         if mutation:
             return await author_operation(org, bytes(raw), translate, revalidate)
         return await read_authoring(org, kind, key, revalidate)
@@ -408,6 +426,16 @@ async def _author(request: Request, response: Response, org: OrgDep, kind: str, 
         raise HTTPException(409, detail={'code': 'sequential_authority_unverified'}) from None
     except (sqlite3.Error, ValueError, TypeError, KeyError, IndexError, RecursionError):
         raise HTTPException(409, detail={'code': 'sequential_history_unverified'}) from None
+
+
+@agent_author.put('/agent/create', responses={
+    **_RESPONSES, 401: {'description': 'Authorization header refused'},
+    403: {'description': 'Current ordinary team-manager task session and create command required'},
+    413: {'description': 'Request exceeds 131072 bytes'}, 503: {'description': 'Content store unavailable'}},
+    openapi_extra={'requestBody': {'required': True, 'content': {'application/json': {
+        'schema': {'type': 'object', 'description': 'Canonical org-workflow-save@1 with null identity and base 0'}}}}})
+async def create_agent_workflow(request: Request, response: Response, org: OrgDep, session_id: str) -> dict:
+    return await _author(request, response, org, 'create', session_id)
 
 
 @author.get('/workflows')

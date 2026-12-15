@@ -149,10 +149,28 @@ valid and readable without migration.
 
 ## Founder authoring and return findings
 
-Only the Founder can save or retire an org workflow or retire Coding.
-Use the exact Allowed org selector, never infer authority from a name.
-The same name can refer to a new Disabled identity. Edits and retirement
-leave existing runs on their launch pins. Never use a task SID to author.
+A team manager with an active, current, non-recovery task session can
+create a new org workflow. Use your own SID and an absolute file path.
+
+```bash
+happyranch workflows authoring create --org ORG --session-id SID --from-file /absolute/create.json --json
+```
+
+Send canonical `org-workflow-save@1` JSON with `identity: null`,
+`base_version: 0`, independent fresh 32-lowercase-hex `operation_key` and
+`submitted_revision`, and an `org-workflow@1` document. Use sorted keys,
+compact UTF-8 and no trailing newline. Omit return limits. Each return
+destination gets two revisions. Never supply actor fields or a bearer.
+Keep the original bytes and `org-workflow-receipt@2`. If the outcome is
+uncertain, only the same manager can recover it by repeating the exact
+command bytes and key from a current eligible session.
+
+Every new identity starts Disabled, even under an existing name.
+Only the Founder can Allow or Disable runs, edit or retire an org
+workflow, or retire Coding. Coding stays read-only. Use the exact
+Allowed selector at launch. Edits and retirement leave existing runs
+on their launch pins.
+
 At a custom return limit the initiating manager may only cancel. A
 confirmed crash or timeout holds the visit. Keep unknown work outstanding.
 After all dependencies drain, the initiator must still issue genuine done.
