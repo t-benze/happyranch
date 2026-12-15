@@ -1,4 +1,5 @@
 import type { AuthorRetire, RetirementReceipt, SetupCommand, SetupReceipt } from './api/workflowSequential';
+import { ThrottledError } from './api/client';
 
 export type Destination = { kind: 'node'; key: string } | { kind: 'auto' | 'complete' };
 export interface WorkflowDocument {
@@ -561,6 +562,9 @@ export class WorkflowDrafts {
         'sequential_settings_operation_conflict', 'sequential_definition_not_found', 'sequential_definition_conflict',
         'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required',
         'sequential_authority_denied', 'sequential_definition_retired'].includes(code)) await this.release(key, claim);
+      // The desktop shell's pre-forward 429 too_many_requests (the client's ThrottledError) proves
+      // this PUT never left the app: settle the claim as not sent. Its lookup keeps every miss uncertain.
+      else if (!lookup && error instanceof ThrottledError) await this.release(key, claim);
       throw error;
     }
   }

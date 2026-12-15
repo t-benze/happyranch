@@ -35,7 +35,8 @@ type Limits = SequentialLimits | GenericSequentialLimits;
 
 export type Outcome =
   | { kind: 'none' }
-  | { kind: 'notSent' }
+  /** `code`: the transport's proof of not sending (org Allow runs shows it), e.g. too_many_requests. */
+  | { kind: 'notSent'; code?: string }
   | { kind: 'saved'; receipt: Receipt }
   | { kind: 'confirmed'; receipt: Receipt }
   /** `rejected` is the expected_generation the server refused; adoption needs a read past it. */

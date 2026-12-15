@@ -7323,9 +7323,10 @@ navigation and locale changes (PR #2178 round 2). The view claims "New runs are
 disabled" or "New runs are allowed" only from a current, successful read whose
 settings pin matches this exact head (identity, version and digest). While any
 settings read is in flight it shows only "Checking whether new runs are
-allowed…", never the previous state (PR #2178 round 3). A read
-error (including an access-fenced read) takes priority over everything else and
-shows the code with Retry. A failed network refresh shows "Run settings may be
+allowed…", never the previous state (PR #2178 round 3). Known retirement
+(below) takes priority over everything else; after it, a read error (including
+an access-fenced read) takes priority over every other state and shows the code
+with Retry. A failed network refresh shows "Run settings may be
 out of date" with Refresh and claims neither state. Settings pinned to a
 different version show "This workflow has changed" with Refresh and a link back
 to Workflows. A confirmed receipt is shown as history ("Admission confirmed at
@@ -7340,12 +7341,25 @@ Settings → Organization. On a confirmed receipt the view reads Allowed and the
 button disappears.
 
 Only a definite refusal shows "Runs weren't allowed" with its code: a request
-the browser never sent, or a precommit refusal the provider releases.
+the browser never sent, or a precommit refusal the provider releases. A desktop
+`429 {"detail":{"code":"too_many_requests"}}` (the client's `ThrottledError`) is
+the shell's pre-forward refusal of that exact PUT, so it is settled as not sent
+(PR #2178 round 4): the journal releases that operation's claim, the provider
+reconciles the journal and releases the org lock, and the view shows "Runs
+weren't allowed" with "The request wasn't sent. Nothing changed" and the code
+`too_many_requests`. Settings → Organization shares this provider settlement and
+shows its existing not-sent message. It is never resent automatically. The daemon itself never
+answers `too_many_requests`, so only the shell's pre-forward throttle is
+classified this way; other 5xx and transport failures stay uncertain, and a
+lookup miss still proves nothing.
 `sequential_definition_retired` (the workflow was deleted elsewhere before
 publication) is such a refusal. The provider and journal release its claim (the
 org lock is released) and the view shows "This workflow was deleted", with no
-further Allow. Known retirement (that refusal, or a Delete this page confirmed)
-takes precedence over both admission states and over a read error: retirement
+further Allow. Known retirement (that refusal, a Delete this page confirmed,
+or a Delete of this exact definition ID that another tab of this browser
+confirmed with a verified receipt, recorded in the journal's confirmed
+retirements) takes precedence over both admission states and over a read error,
+even on an already loaded detail (PR #2178 round 4): retirement
 only appends a tombstone and settings keep returning the last row, so a later
 read showing a retained Allowed row never brings back "New runs are allowed". A
 retirement lookup 404 never releases anything. `sequential_definition_conflict`

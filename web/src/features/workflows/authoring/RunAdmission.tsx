@@ -8,8 +8,8 @@
  * Outcomes, lookups and confirmed receipts live in the Setup memory shared with
  * Settings → Organization (per org and identity), so they survive navigation and locale
  * changes, and Check original operation is the same read-only recovery (THR-436).
- * The admission state shown is the CURRENT matching read only: read errors take priority,
- * a failed refresh or a different head never claims Allowed/Disabled, and a confirmed
+ * The admission state shown is the CURRENT matching read only: known retirement takes priority, then
+ * read errors; a failed refresh or a different head never claims Allowed/Disabled, and a confirmed
  * receipt is kept as history, never as current state below a newer read.
  */
 import { useEffect, useRef } from 'react';
@@ -20,7 +20,7 @@ import { useSequentialSetupSettings, useSequentialSettingsActions, useSequential
 import type { AuthorDetail } from '@/hooks/workflowAuthoring';
 import { ApiError } from '@/lib/api';
 import { OriginalOperation, actionsReleased, checkOriginal, conflictFloor, useSetupMemory, withCommit } from '@/shared/workflows/SequentialSetup';
-import { errorCode, wasRetired } from './hooks';
+import { errorCode, usePendingSaves, wasRetired } from './hooks';
 import { Banner } from './parts';
 
 const CONFLICT = new Set(['sequential_settings_generation_stale', 'sequential_settings_operation_conflict']);
@@ -35,6 +35,7 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   const actions = useSequentialSettingsActions();
   const orgFence = useSequentialSettingsFence();
   const [memory, update] = useSetupMemory(slug, d.identity);
+  const journal = usePendingSaves(slug);
 
   const fence = orgFence && orgFence.command.definition.identity === d.identity ? orgFence : null;
   const otherFence = orgFence && !fence ? orgFence : null;
@@ -68,9 +69,12 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
   // the provider's journal reconciliation (no write is adopted) and reported neutrally.
   const peerAllowed = adoptable && allowedNow;
 
-  // Known retirement (this identity's definite refusal, or a Delete confirmed on this page) is final:
-  // it takes precedence over any admission state, since settings keep the last row after retirement.
-  const retired = outcome.kind === 'refused' && outcome.code === RETIRED || wasRetired(slug, d.definition_id);
+  // Known retirement (this identity's definite refusal, a Delete confirmed on this page, or a Delete of
+  // this exact definition ID another tab confirmed with a verified receipt in this browser's journal)
+  // is final: it takes precedence over any admission state, since settings keep the last row after
+  // retirement. A bare 404 is never retirement.
+  const retired = outcome.kind === 'refused' && outcome.code === RETIRED || wasRetired(slug, d.definition_id)
+    || journal.retiredDefinitions.has(d.definition_id);
 
   const adopt = async () => {
     if (!adoptable || !conflict) return;
@@ -106,7 +110,11 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
     } catch (error) {
       if (error instanceof Error && error.message === 'sequential_settings_send_in_progress') return;
       const code = errorCode(error);
-      if (error instanceof Error && error.message === 'sequential_settings_not_sent') update(m => ({ ...m, outcome: { kind: 'notSent' } }));
+      // Not sent: a refused local claim, or the shell's pre-forward 429 (code too_many_requests). Never resent.
+      if (error instanceof Error && error.message === 'sequential_settings_not_sent') {
+        const reason = (error as { code?: unknown }).code;
+        update(m => ({ ...m, outcome: typeof reason === 'string' ? { kind: 'notSent', code: reason } : { kind: 'notSent' } }));
+      }
       else if (CONFLICT.has(code)) { update(m => ({ ...m, lookup: null, outcome: { kind: 'conflict', code, rejected: command.expected_generation } })); void settings.refetch(); }
       else if (error instanceof ApiError && actionsReleased(code)) {
         const held = { kind: 'refused' as const, status: error.status, code };
@@ -173,7 +181,7 @@ export function RunAdmission({ d }: { d: AuthorDetail }): JSX.Element | null {
     </Banner>}
     {failure && <Banner tone="bad" role="alert">
       <strong>{t('wfa.runs.failedTitle')}</strong> {t(failure.kind === 'notSent' ? 'wfa.runs.notSentBody' : 'wfa.runs.refusedBody')}
-      {failure.kind === 'refused' && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{failure.code}</span>}
+      {failure.code && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{failure.code}</span>}
     </Banner>}
     {receipt && <p role="status" className="text-text-muted mb-4 text-body-sm wrap-anywhere">{t('seqwf.setup.admissionConfirmed', { generation: receipt.original.generation })}</p>}
     {otherFence && <div className="mb-4"><OriginalOperation key={otherFence.command.operation_key} slug={slug} fence={otherFence} note="wfa.runs.originalNote" /></div>}
