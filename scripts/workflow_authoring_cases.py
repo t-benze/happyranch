@@ -530,7 +530,7 @@ def migration_rowids(ns):
 def migration(ns):
     from scripts import migrate_workflow_authoring as migrate
     with patch.dict(ns, initialize_fresh_org_database=_classic_fixture):
-        # Historical F with just the three shipped pins, and classic J with admitted runs.
+        # Historical F with just the two Coding pins, and classic J with admitted runs.
         for fixture in (ns['s3_fixture'](released=True, layout='F'), ns['s5fixture']()):
             with fixture as old:
                 old.db.insert_audit_log(old.source.id, old.source.assigned_agent, 'classic_fixture', {'preserve': True})

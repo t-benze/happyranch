@@ -19,10 +19,12 @@ from runtime.daemon.workflow_setup_status import _current_layout
 from runtime.infrastructure.db.tasks import RetryClaim
 from runtime.models import TaskRecord
 from runtime.workflows.sequential_assignments import AssignmentCapture, parse_assignment_start, resolve_assignments
+from runtime.workflows.sequential_definition import SequentialContractError
 from runtime.workflows.sequential_engine import admit_uncommitted, _prepare_generic_admission
 from runtime.workflows.sequential_history import _ReadBudget, _bytes, read_sequential_history
 from runtime.workflows.sequential_run_validation import _original_pins, _selected_layout
 from runtime.workflows.sequential_settings import AdmissionCommand, GenericSettingsCommand, _inspect
+from runtime.workflows.sequential_settlement import sweep_sequential
 from runtime.workflows.sequential_start import admit_batch_uncommitted, prepare_generic_batch, _policy
 from runtime.workflows.sequential_views import _project
 from scripts.workflow_author_document_cases import PATH, request
@@ -207,7 +209,6 @@ def inner(ns: dict, f: Any, decision: dict) -> None:
 
 
 async def writers(ns: dict) -> None:
-    from runtime.workflows.sequential_settlement import sweep_sequential
     stale = original()['decision']
     draft, coding = stale['workflows']
     supported = [dict(coding, operation_key=f'fresh-{i}') for i in range(8)]
@@ -229,6 +230,25 @@ async def writers(ns: dict) -> None:
 
 
 async def mixed(ns: dict) -> None:
+    async with ns['installed_run']() as f:
+        visit, _ = await ns['dr_visit'](f, f.admitted['id'], 'BLOCK', positive=False)
+        await f.sid('await-outer')
+        before = inventory(ns, f)
+        # The existing ASGI control path propagates the reducer refusal.
+        # Assert the exact cause and rollback separately from Start's wire code.
+        try:
+            await ns['dr_post'](f, dict(action='workflow_control', workflow=ns['s4command'](f, 'retry')))
+        except SequentialContractError as exc:
+            assert str(exc) == 'run_not_held'
+        else:
+            raise AssertionError('replaced an unsettled original visit')
+        assert inventory(ns, f) == before
+        ns['s4outer'](f, visit['id'])
+        await sweep_sequential(f.org, f.queue)
+        assert runs(f)[0]['state'] == 'held'
+        await ns['dr_post'](f, dict(action='workflow_control', workflow=ns['s4command'](f, 'retry')))
+        assert runs(f)[0]['recovery_count'] == 1
+        print('retry refused before original settlement and accepted after hold', flush=True)
     for first in (0, 1):
         async with ns['seq_fixture'](cutover=checkpoint('mixed')) as f:
             batch = runs(f)

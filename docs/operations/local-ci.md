@@ -815,8 +815,9 @@ one-second status reader, lists, direct reads, empty discovery and both CLI
 directions. `settings` checks 409 `sequential_definition_conflict` before
 and inside the writer. `writers` checks 409 `sequential_release_unavailable`,
 including positions 1, 4 and 8, a prior unadmitted result and preselected
-pins. `mixed` exercises held recovery, whole-batch rejection with a delivered
-notification and both original completion orders. The withdrawn
+pins. `mixed` checks that retry before outer closure refuses without writes
+and succeeds after settlement. It also exercises whole-batch rejection with
+a delivered notification and both original completion orders. The withdrawn
 `--draft-review` flag exits before dispatch, including with a case name.
 
 `scripts/fixtures/workflow-pin-history.json.xz` contains compressed JSON with
