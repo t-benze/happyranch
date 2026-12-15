@@ -546,7 +546,8 @@ export class WorkflowDrafts {
       }
       // A Delete of this exact definition confirmed with a verified receipt (any tab) is known
       // retirement: refuse a fresh claim under the lock, so nothing is sent. Lookups are unaffected.
-      check(!j.confirmedRetirements?.includes('seq-definition-' + await hash([command.definition.definition_digest])),
+      const retired = j.confirmedRetirements ?? [], pinned = command.definition.definition_digest;
+      check(!retired.length || typeof pinned !== 'string' || !retired.includes('seq-definition-' + await hash([pinned])),
         'sequential_definition_retired');
       available(j, key);
       check(!Object.values(j.entries).some(e => e.pending?.action === 'setup'), 'workflow_draft_locked');
