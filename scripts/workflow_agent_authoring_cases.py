@@ -25,6 +25,7 @@ from runtime.workflows.sequential_logical_audit import AUTHOR_DOMAINS, check_pag
 from scripts.workflow_author_document_cases import BASE, PATH, admission, graph, request, settings
 from scripts.workflow_authoring_cases import A, B, C, ORG, check_history, historical, refused, retire, save, snapshot
 from scripts.workflow_pending_layout_cases import _classic_fixture
+from scripts.workflow_terminal_source_cases import initialize_f_coding
 
 CREATE = BASE + PATH + 'agent/create'
 
@@ -223,6 +224,22 @@ async def publication(ns: dict, f: Any) -> None:
     print('PASS Disabled refusal, independent same name, Founder ownership, one return and completion')
 
 
+async def retired_page(ns: dict, f: Any, creator: str) -> None:
+    doc = graph(16, 7)
+    for node in doc['nodes']:
+        node['responsibilities'] = 'x' * 4096
+    saved = []
+    for number in (1, 2):
+        body = dict(save(number), document=doc)
+        saved.append(await create(f, body) if creator == 'manager' else await request(f, PATH+'save', body))
+    assert saved[0]['identity'] != saved[1]['identity']
+    for number, receipt in enumerate(saved, 51):
+        await request(f, PATH+'retire', retire(receipt, number))
+    page = await request(f, PATH+'workflows')
+    assert sorted(item['identity'] for item in page['workflows']) == [ns['CODING'], ns['DR_IDENTITY']]
+    assert page['next_after'] is None
+
+
 def old_layout(ns: dict) -> None:
     legacy = AUTHOR_DDL.replace(
         " OR (substr(principal,1,6)='agent:' AND length(principal) BETWEEN 7 AND 70\n"
@@ -251,5 +268,18 @@ async def run_case(ns: dict) -> None:
             except AssertionError as exc:
                 exc.add_note(case.__name__)
                 failures.append(exc)
+    for layout, installer in (('pending', ns['initialize_fresh_org_database']), ('classic F', initialize_f_coding)):
+        with patch.dict(ns, initialize_fresh_org_database=installer):
+            for creator in ('founder', 'manager'):
+                async with ns['seq_fixture']() as f:
+                    if installer is initialize_f_coding:
+                        with f.db.workflow_schema_transaction() as conn:
+                            _execute_ddl(conn, AUTHOR_DDL)
+                    try:
+                        await retired_page(ns, f, creator)
+                        print('PASS retired_page', layout, creator)
+                    except AssertionError as exc:
+                        exc.add_note(f'retired_page {layout} {creator}')
+                        failures.append(exc)
     if failures:
         raise ExceptionGroup('manager creation', failures)

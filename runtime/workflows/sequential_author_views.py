@@ -56,6 +56,7 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
     result = dict(identity=identity, version=version, definition_id=row['id'],
                   definition_digest=row['definition_digest'], source_digest=row['source_digest'],
                   name=graph['description'], node_count=len(graph['nodes']))
+    link = None
     if preset:
         # _check authenticates both literal package hashes via reserved_pin.
         # Do not read package files while holding the publisher lock.
@@ -73,6 +74,13 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
         current = current_settings(conn, slug, identity, budget)
         _require(link['definition_id'] == row['id'] and len(current) == 1
                  and current[0]['definition_id'] == row['id'], 'author_settings_conflict')
+    else:
+        return None
+    retired = _engine_rows(conn, 'workflow_seq_retirements', budget, 'org_slug=? AND identity=?', (slug, identity))
+    if retired:
+        audit_record(conn, slug, 'retirements', retired[0], budget)
+        return None
+    if link is not None:
         # The creator belongs to version one, including after a Founder edit.
         first = link if version == 1 else _one(conn, 'workflow_seq_author_versions', budget,
             'org_slug=? AND identity=? AND version=1', (slug, identity))
@@ -88,12 +96,6 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
         if detail:
             result.update(document=doc, high_water=link['high_water'],
                           resolved=[_json(n['responsibilities'][1].encode(), 16384) for n in graph['nodes']])
-    else:
-        return None
-    retired = _engine_rows(conn, 'workflow_seq_retirements', budget, 'org_slug=? AND identity=?', (slug, identity))
-    if retired:
-        audit_record(conn, slug, 'retirements', retired[0], budget)
-        return None
     if identity.startswith('org/') or identity == 'release/happyranch/coding':
         result['actions'].append('retire')
     return result
