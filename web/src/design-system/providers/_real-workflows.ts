@@ -183,6 +183,20 @@ function setFence(store: SequentialSendStore, slug: string, value: SetupFence | 
   if (value) store.fences.set(slug, value); else store.fences.delete(slug);
   store.listeners.forEach(listener => listener());
 }
+/**
+ * Gives up this tab's own send or conflict ownership `mine` only together with a reconciled
+ * journal read. While `mine` was held, storage updates were ignored, so another tab may have
+ * left a pending claim meanwhile; it is imported in the same step and no control unlocks over
+ * it. A newer fence than `mine` is kept. Unreadable storage leaves `unreadable` (every send
+ * independently requires verified storage). Returns whether `mine` was replaced.
+ */
+async function releaseOwn(store: SequentialSendStore, slug: string, mine: SetupFence, unreadable: SetupFence | null): Promise<boolean> {
+  let next: SetupFence | null;
+  try { next = importedFence((await new WorkflowDrafts(slug).read()).entries); } catch { next = unreadable; }
+  if (store.fences.get(slug) !== mine || next === mine) return false;
+  setFence(store, slug, next);
+  return true;
+}
 function useSequentialSettingsFence(): SequentialSettingsFence | null {
   const { slug = '' } = useParams();
   const store = sendStore(useQueryClient());
@@ -221,39 +235,47 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
     const mutate = async (draft: workflowSequential.SetupCommand) => {
         if (!slug || store.fences.has(slug)) throw new Error('sequential_settings_send_in_progress');
         const command = workflowSequential.freezeSequentialSettingsCommand(draft);
-        setFence(store, slug, { command, phase: 'sending' });
+        const sending: SetupFence = { command, phase: 'sending' };
+        setFence(store, slug, sending);
         const claimed: { claim?: ClaimOwner } = {};
         try {
           const saved = await new WorkflowDrafts(slug).setup(command, ({ owner, digest }) => {
             claimed.claim = { owner, digest };
             return admittedSequentialRead(qc, slug, () => false, () => workflowSequential.putSequentialSetup(slug, command));
           });
-          // A receipt is original history, never current settings cache data.
-          setFence(store, slug, null);
+          // A receipt is original history, never current settings cache data. A peer may have
+          // confirmed this command by lookup while the response was delayed and another tab may
+          // then have left a pending claim: reconcile before the send ownership is released.
+          await releaseOwn(store, slug, sending, null);
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'settings'] });
           void qc.invalidateQueries({ queryKey: ['workflow-sequential', slug, 'setup-settings'] });
           return saved;
         } catch (error) {
           if (!claimed.claim) {
             // A refused local claim never dispatched this command.
-            setFence(store, slug, null);
+            await releaseOwn(store, slug, sending, null);
             throw new Error('sequential_settings_not_sent');
           }
           const code = (error as { code?: string } | null)?.code;
           const definite = ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
             'sequential_settings_operation_conflict', 'sequential_definition_not_found',
             'sequential_definition_conflict', 'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied'];
-          setFence(store, slug, code === 'sequential_settings_generation_stale' || code === 'sequential_settings_operation_conflict'
-            ? { command, phase: 'conflict' } : code && definite.includes(code) ? null : { command, phase: 'uncertain', claim: claimed.claim });
+          if (code === 'sequential_settings_generation_stale' || code === 'sequential_settings_operation_conflict') setFence(store, slug, { command, phase: 'conflict' });
+          else if (code && definite.includes(code)) await releaseOwn(store, slug, sending, null);
+          else setFence(store, slug, { command, phase: 'uncertain', claim: claimed.claim });
           throw error;
         }
       };
     return {
       save: mutate,
       admission: mutate,
-      adoptConflict: (key: string) => {
+      adoptConflict: async (key: string) => {
+        // Explicit adoption only. Storage updates were ignored while the conflict was held, so
+        // the journal is reconciled first: a claim another tab left pending meanwhile is imported
+        // instead of unlocking. Unreadable storage keeps the conflict.
         const fence = store.fences.get(slug);
-        if (fence?.phase === 'conflict' && fence.command.operation_key === key) setFence(store, slug, null);
+        if (fence?.phase !== 'conflict' || fence.command.operation_key !== key) return false;
+        return releaseOwn(store, slug, fence, fence);
       },
       readOperation: async (key: string) => {
         // Same admission policy as the shared sequential reads (AC11): a 403/404

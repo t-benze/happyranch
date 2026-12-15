@@ -224,10 +224,12 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
   const adoptFloor = memory.outcome.kind !== 'conflict' ? Infinity
     : Math.max(committed?.generation ?? 0, memory.outcome.code === 'sequential_settings_generation_stale' ? memory.outcome.rejected + 1 : memory.outcome.rejected);
   const adoptable = !locked && !!current && current.generation >= adoptFloor;
-  const adopt = () => {
+  const adopt = async () => {
     if (!adoptable || !current) return;
-    if (fence?.phase === 'conflict') actions.adoptConflict(fence.command.operation_key);
-    update(m => ({ ...m, outcome: { kind: 'none' } }));
+    const outcome = memory.outcome;
+    // The provider reconciles the journal before releasing the conflict; a kept conflict keeps this outcome.
+    if (fence?.phase === 'conflict' && !await actions.adoptConflict(fence.command.operation_key)) return;
+    update(m => m.outcome === outcome ? { ...m, outcome: { kind: 'none' } } : m);
   };
   const controlBlocked = !!otherFence || locked || conflictPending || !currentKnown || settings.isError && !notSaved
     || !!baseline && baseline.snapshot.definition.definition_digest !== pin.definition_digest;
@@ -336,7 +338,7 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
       <p className="text-text-muted mt-1 font-mono text-xs">{memory.outcome.code}</p>
       {fence?.phase === 'conflict' && <p className="text-text-muted mt-1 text-xs wrap-anywhere">{t('seqwf.setup.expectedGeneration', { generation: fence.command.expected_generation })} · {fence.command.operation_key}</p>}
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <Button size="sm" variant="outline" onClick={adopt} aria-disabled={!adoptable} className="aria-disabled:opacity-50">{t('seqwf.setup.adopt')}</Button>
+        <Button size="sm" variant="outline" onClick={() => void adopt()} aria-disabled={!adoptable} className="aria-disabled:opacity-50">{t('seqwf.setup.adopt')}</Button>
         {!adoptable && <Button size="sm" variant="outline" onClick={() => void settings.refetch()}>{t('workflows.refresh')}</Button>}
         <span className="text-text-muted text-xs">{adoptable ? t(admissionAction ? 'seqwf.setup.admissionAdoptHelp' : 'seqwf.setup.adoptHelp', { action: admissionAction ?? '' }) : t('seqwf.setup.adoptWaitingHelp', { generation: adoptFloor - 1 })}</span>
       </div>

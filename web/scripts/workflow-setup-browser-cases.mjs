@@ -416,7 +416,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
         page = await open({ route: 'workflows/setup?workflow=draft-review', noForm: true, init: `\nwindow.happyranchConnection = {call: async () => '{}', on: () => () => {}};` }, { locale, width });
         check('desktop Settings pane open', await waitTrue(page, `Boolean(document.querySelector('[data-testid="desktop-settings-pane"]'))`, 'pane'), true);
         check('Setup in the dialog', await waitTrue(page, `Boolean(${section('admission')}) && !(${text(tr(locale,'seqwf.loading'))})`, 'dialog setup'), true);
-        check('Main lands on Workflows with carried query', await evaluate(page, 'location.pathname'), `/orgs/${org}/workflows`);
+        check('Main lands on Workflows with carried query and anchor', await evaluate(page, 'location.pathname + location.search + location.hash'), `/orgs/${org}/workflows?workflow=draft-review#workflow-setup`);
         check('no Draft label in Setup', await evaluate(page, noDraftIn(setupBox, locale)), true);
         await pause(300);
         check('zero writes', writes(from), []);
@@ -816,6 +816,82 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
       check('observer released on remount', await waitTrue(away, `!${originalPanel} && !(${locked('allow')})`, 'observer released', 3000), true);
       check('no Draft write', puts(start).filter(r => r.body.definition.identity === DRAFT), []);
       await closePage(away); await closePage(owner); endCase();
+
+      // TASK-21952: a tab holding its own Coding send or conflict ignores storage updates, so an
+      // older tab can leave Draft claim B pending meanwhile. Releasing that local ownership (explicit
+      // Continue, or a late success after a peer confirmed A by lookup) must import B first.
+      /** Another (older) tab adds pending Draft claim `b` to the journal as it stands now. */
+      const leavePending = async (page, b, locale) => {
+        const journal = await storedJournal(page);
+        (journal.entries[DRAFT] ??= {}).pending = setupClaim(b);
+        // The peer keeps the case's locale: the locale preference is shared across tabs.
+        const peer = await openPage(`${base}/orgs/${org}/settings/preferences`, { init: seedLocale(locale) });
+        await evaluate(peer, `localStorage.setItem(${quote(journalKey(org))}, ${quote(JSON.stringify({ journal, digest: sha(canonical(journal)) }))})`);
+        await closePage(peer); await pause(300);
+      };
+      const handedB = async (page, b, label, locale, width, shotName) => {
+        const shown = await waitTrue(page, `Boolean(${originalPanel}) && ${originalPanel}.textContent.includes(${quote(b.operation_key)})`, 'B panel', 1500);
+        check(`${label}: B's original-operation panel visible immediately`, shown, true);
+        check(`${label}: Coding controls locked`, await evaluate(page, `(${locked('allow', locale)}) && (${locked('disable', locale)})`), true);
+        check(`${label}: no Coding conflict or uncertain panel left`, await evaluate(page, `!document.getElementById('seqwf-setup-uncertain') && !${text(tr(locale, 'seqwf.setup.adopt'))}`), true);
+        const from = ledger.length;
+        await evaluate(page, `${button('allow', locale)}?.click(); ${button('disable', locale)}?.click()`); await pause(200);
+        check(`${label}: Coding activation sends nothing while B is pending`, puts(from).length, 0);
+        // Soft probe: without B's panel there is no Check to press; record the failure and continue.
+        if (!shown) { check(`${label}: B's Check offered`, false, true); return; }
+        check('no horizontal overflow', await evaluate(page, 'document.documentElement.scrollWidth <= innerWidth + 1'), true);
+        await evaluate(page, `${originalPanel}.scrollIntoView({block:'start'})`);
+        await shot(page, `${shotName}-${locale}-${width}`, { locale, viewport: viewportOf(width), state: `${label}: Coding released, pending Draft claim B imported` });
+        await clickSrc(page, `${originalPanel}.querySelector('button')`);
+        check(`${label}: only B's original lookup releases it`, await waitTrue(page, `!${originalPanel} && !(${locked('disable', locale)})`, 'B released', 3000), true);
+        check(`${label}: B released with its own settlement`, (await storedJournal(page)).entries[DRAFT] ?? null, null);
+      };
+      for (const [i, [locale, width]] of [['en', 1440], ['en', 390], ['zh-CN', 1440], ['zh-CN', 390]].entries()) {
+        beginCase(`D08-continue-${locale}-${width}`, 'explicit Continue after a Coding conflict imports a Draft claim left pending while the conflict was held');
+        let start = ledger.length;
+        let b = oldDraftCommand('admission', 41 + 2 * i);
+        // The browser profile is shared across cases: start from an empty journal.
+        const clean = { init: `localStorage.removeItem(${quote(journalKey(org))});` };
+        let sender = await open(clean, { locale, width });
+        check('journal starts empty', await evaluate(sender, `localStorage.getItem(${quote(journalKey(org))})`), null);
+        f.seedOriginal(b); // after open(): open() resets the fixture
+        f.setMutation('hold-stale');
+        const [a] = await mutation(sender, 'allow', locale);
+        f.setCurrent(f.view(2, 'Allowed'));
+        f.release();
+        check('A refused definitely: conflict held', await waitTrue(sender, text(tr(locale, 'seqwf.setup.conflict')), 'conflict'), true);
+        check('A\'s journal entry released', (await storedJournal(sender)).entries[CODING] ?? null, null);
+        await leavePending(sender, b, locale);
+        check('conflict ignores the storage update', await evaluate(sender, `!${originalPanel}`), true);
+        await waitTrue(sender, `!(${locked('adopt', locale)})`, 'Continue enabled');
+        await fire(sender, 'adopt', locale);
+        await handedB(sender, b, 'continue', locale, width, 'recovery-continue-handed');
+        check('PUTs: A once, no resend', puts(start).map(r => r.body.operation_key), [a?.body.operation_key]);
+        check('GETs: B once', opReads(start).map(r => new URLSearchParams(r.search).get('operation_key')), [b.operation_key]);
+        await closePage(sender); endCase();
+
+        beginCase(`D08-late-success-${locale}-${width}`, 'a delayed own success after a peer confirmed A by lookup imports a Draft claim left pending meanwhile');
+        start = ledger.length;
+        b = oldDraftCommand('admission', 42 + 2 * i);
+        sender = await open(clean, { locale, width });
+        const peer = await open(clean, { locale, width });
+        check('journal starts empty', await evaluate(sender, `localStorage.getItem(${quote(journalKey(org))})`), null);
+        f.seedOriginal(b);
+        f.setMutation('hold');
+        const [late] = await mutation(sender, 'allow', locale);
+        check('peer imports A', await waitTrue(peer, text(late.body.operation_key), 'A imported'), true);
+        f.seedOriginal(late.body); // the server committed A; only the sender's response is delayed
+        await fire(peer, 'check', locale);
+        check('peer confirms A by lookup', await waitTrue(peer, `!document.getElementById('seqwf-setup-uncertain') && ${text(tr(locale, 'seqwf.setup.admissionConfirmed', { generation: 2 }))}`, 'peer released A'), true);
+        await leavePending(sender, b, locale);
+        check('sender still sending A', await evaluate(sender, `${text(late.body.operation_key)} && (${locked('allow', locale)})`), true);
+        f.release();
+        check('A\'s success receipt filed', await waitTrue(sender, text(tr(locale, 'seqwf.setup.admissionConfirmed', { generation: 2 })), 'A saved'), true);
+        await handedB(sender, b, 'late success', locale, width, 'recovery-late-success-handed');
+        check('PUTs: A once, no resend', puts(start).map(r => r.body.operation_key), [late.body.operation_key]);
+        check('GETs: A by the peer, then B', opReads(start).map(r => new URLSearchParams(r.search).get('operation_key')), [late.body.operation_key, b.operation_key]);
+        await closePage(peer); await closePage(sender); endCase();
+      }
     }
     if (want('D10')) {
       beginCase('D10', 'a delayed original receipt cannot hide a newer conflict or its adoption action');

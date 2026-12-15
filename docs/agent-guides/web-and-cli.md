@@ -7237,6 +7237,13 @@ claim (for example a newer Coding claim whose tab's settlements evicted the
 original's proof), so the controls stay locked until that claim's own receipt.
 Unreadable storage keeps the original.
 The sender still has to resolve its own conflict explicitly.
+A tab ignores storage updates while it holds its own send or conflict, so it
+gives that ownership up only through the same reconciling read: a late own
+success or definite refusal, and an explicit "Continue from current
+configuration", import any claim another tab left pending meanwhile (for
+example an older browser's Draft claim) before a control unlocks. Adoption
+still needs the explicit click and its generation floor; unreadable storage
+keeps the conflict, and a newer fence is never replaced.
 After a new send or lookup, an older lookup's receipt or error cannot
 replace the newer result. A conflict retains the rejected operation key
 and the action to continue from the current configuration.
