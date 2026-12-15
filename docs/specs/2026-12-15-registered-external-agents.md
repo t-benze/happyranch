@@ -334,7 +334,7 @@ The helper creates these in the folder where the prompt was pasted:
 | `.happyranch/auth` | 0600 | one line: `Authorization: Bearer hrext_…` |
 | `.happyranch/origin` | 0600 | the org slug this folder was set up for, written before the code is redeemed; no secret (section 8.2) |
 | `.happyranch/identity` | 0600 | org slug, `EA-n`, name, daemon address; no secret |
-| `.happyranch/ops/` | 0700 | one folder per grant (`THR-n.g/`), holding one small file `<key>.op` per post or upload under that grant that is not yet finished: its request key, operation kind, thread reference, time saved, the SHA-256 of the request body and, for a post, the exact request body (text and ordered attachment IDs), or, for an upload, the file path, size and display name (section 7.8); no secret; removed only on an answer from the daemon, as section 7.8 defines |
+| `.happyranch/ops/` | 0700 | one folder per grant (`THR-n.g/`), holding one small file `<key>.op` per post or upload under that grant that is not yet finished: its request key, operation kind, thread reference, time saved, the SHA-256 of the request body and, for a post, the exact request body (text and ordered attachment IDs), or, for an upload, the file path, size and display name (section 7.8); no secret; removed only on an answer from the daemon, as section 7.8 defines. Beside them, one small receipt `<key>.done` per finished operation: key, kind, thread reference, times, content digest, outcome and result, with no text, path or file name (section 7.8) |
 | `.happyranch/.gitignore` | 0644 | `*`, so the folder is never committed |
 | `AGENTS.md`, `CLAUDE.md` | 0644 | a marked HappyRanch block (section 8.3) |
 | `happyranch-files/` | 0700 | files fetched from threads (slice 5 only) |
@@ -699,9 +699,15 @@ request key while a request carrying it could still commit.
 (128 bits) and fixes the content:
 
 - For a post it builds the exact JSON request body (the text and the attachment
-  IDs in the order given) and takes its SHA-256.
+  IDs in the order given) and takes its SHA-256. It also takes the SHA-256 of
+  the text alone, exactly as given in `--file` or `--text`: the content
+  digest.
 - For an upload it takes the SHA-256 and size of the file and fixes the display
-  name.
+  name. The file's SHA-256 is its content digest.
+
+The content digest is what lets a chat that lost its output find its own
+operation again without the key (`finished --of`, below). It is saved in the
+record.
 
 The digest uses whichever of `sha256sum`, `shasum` or `openssl` is present; if
 none is, post and upload stop with a usage error before anything is saved or
@@ -731,7 +737,7 @@ operation. A readback for a key that already has a saved record (`resume`) is
 never treated as "nothing was submitted".
 
 **Saving, then sending.** After that answer the helper writes the record: key,
-operation kind, thread reference, time, digest and, for a post, the body
+operation kind, thread reference, time, the body digest, the content digest and, for a post, the body
 itself, or, for an upload, the path, size and display name. Records for one
 grant live in that grant's own folder, `.happyranch/ops/THR-n.g/`. The record
 is written as `<key>.new` and renamed to `<key>.op`. If the rename fails, the
@@ -778,8 +784,9 @@ key in `X-HR-Op` and the digest in `X-HR-Body-SHA256`.
   unknown, which is the safe side.
 
 **When an operation is finished.** Only an answer from the daemon about that
-key finishes a saved operation. The helper removes the saved file, by its
-exact key name, and tells the app the outcome, only in these cases:
+key finishes a saved operation. The helper then does three things, always in
+this order: it writes a receipt, it removes the saved file by its exact key
+name, and it tells the app the outcome. It does so only in these cases:
 
 | What the daemon answered | Outcome |
 | --- | --- |
@@ -787,6 +794,33 @@ exact key name, and tells the app the outcome, only in these cases:
 | readback or close answered `committed` | done; the original result is printed |
 | close or readback answered `closed`, or a send was refused with 409 `operation_closed` | did not happen and never will; the app may start afresh, which makes a new key |
 | `--forget` got 403 `access_ended` for the saved reference (Housekeeping) | the grant ended; the record is cleared and the outcome was never learned |
+
+**The receipt.** A finished operation always leaves a receipt,
+`<key>.done`, in the same grant folder. The receipt is what keeps the key and
+the outcome findable in this folder after the saved file is gone, whichever
+chat finished the operation and whether or not anything was printed.
+
+- It holds the request key, `post` or `upload`, the thread reference, the time
+  saved, the time finished, the content digest, the outcome (`committed`,
+  `closed`, or `ended, outcome never learned`) and, when committed, the result
+  (message sequence or upload ID). It holds no message text, no file path or
+  name and never the login.
+- It is created exclusively: the helper writes a private temporary file and
+  hard-links it to `<key>.done`, which fails if a receipt is already there.
+  The first receipt stays; a later finisher leaves it alone. The daemon gives
+  one outcome per key (committed once, or closed), so two finishers can differ
+  only when the grant ended in between, and then the earlier, more informative
+  receipt is the one kept.
+- It is in place before the saved file is removed. So at every moment a
+  saved, sent key has a saved file, a receipt, or both in this folder. A
+  saved file whose receipt exists is finished: `pending` does not list it,
+  and `resume` or `abandon` on it prints the receipt, removes the saved file
+  and sends nothing.
+- If the helper stops after the daemon's answer and before the receipt, the
+  saved file is still there and the operation is still listed by `pending`;
+  `resume` gets the same answer again.
+- A receipt is never permission to send or close anything. No command sends
+  content or closes a key from a receipt.
 
 Everything else leaves the operation **unknown** and the saved file in place.
 The helper never works out by itself that a sent key is dead:
@@ -808,8 +842,8 @@ helper was interrupted before it could print anything, gets the keys back.
 
 - It first deletes every leftover `.new` file (never sent).
 - For each saved operation it prints one line: the request key, `post` or
-  `upload`, the thread reference, when it was saved, and the exact `resume`
-  and `abandon` commands for that key.
+  `upload`, the thread reference, when it was saved, and the exact `resume`,
+  `abandon` and `result` commands for that key.
 - It prints nothing else from the record: no message text, no file path or
   name, no digest, and never the login.
 - It sends nothing to the daemon and never repeats, closes or deletes a saved
@@ -818,11 +852,47 @@ helper was interrupted before it could print anything, gets the keys back.
 The request key is not a secret by itself: it does nothing without the login
 and the grant it was made under, and the helper already prints it on exit 4.
 
+**Finding the finished operations again.** `sh hr-agent finished THR-n:g`
+lists the receipts of that grant, newest first (20 unless `--all`). It is how
+a chat gets its key and its result back when its helper was stopped before
+printing anything and another chat, or the helper itself, had already
+finished the operation, so that `pending` no longer shows it.
+
+- For each receipt it prints one line: the request key, `post` or `upload`,
+  when it was saved, when it was finished, the content digest, the outcome
+  and, when committed, the result.
+- `sh hr-agent finished THR-n:g --of <path>` prints only the receipts whose
+  content digest equals the SHA-256 of that file: the reply file that was
+  posted, or the file that was uploaded. That is how the caller picks out its
+  own operation with nothing but the command it ran. For a `--text` post the
+  app puts the same line in a file first. This form needs a digest program.
+- Two operations with the same content have the same digest. If any receipt
+  shown for that content says `committed`, that content is in the thread (or
+  that upload ID is usable) and the app does not send it again. Which chat's
+  request it was does not change what the app should do.
+- Without `--clear` (Housekeeping below) it sends nothing to the daemon,
+  changes nothing, and works whether or not the daemon is running, at any
+  limit and after the grant ended.
+- `--of` looks through all of the grant's receipts, not only the newest 20,
+  and must be given the file unchanged. If the file may have been edited
+  since, the app uses `finished THR-n:g` without `--of` and goes by kind and
+  time; if it still cannot tell, it does not send again and says so.
+
+A chat that lost its output therefore has a fixed order to follow, and every
+step is read-only: `pending` (the operation is still unfinished: use the
+commands it prints), then `finished THR-n:g --of <path>` (it is finished: use
+the outcome shown). If neither lists it for the unchanged file while the
+grant is live, the record was never saved, so
+nothing was submitted and the command can be run again: the saved file is
+written before anything is sent and a receipt is written before the saved
+file is removed, so a sent key is always in one of the two lists, short of
+files deleted by hand.
+
 **The two recovery commands.** The helper never runs either by itself; the app
 or the founder does. Both find the record by its exact key. If no record has
-that key, the command sends nothing and says that no record is saved here, so
-the operation was finished in another chat, and that `result` (below) shows
-how it ended.
+that key, the command sends nothing. If a receipt has that key it prints the
+receipt's outcome and result. If there is neither, it says that no record is
+saved here and that `result` (below) asks the daemon how it ended.
 
 - `sh hr-agent resume <key>` asks the readback. If committed, it prints the
   result and removes the saved file. If closed, it says so and removes the
@@ -834,7 +904,9 @@ how it ended.
   digest program is available to check it, nothing is sent, the saved file
   stays and the helper prints both choices: put the original file back and
   resume, or abandon. A refused repeat keeps the saved file, prints the
-  refusal and prints the same two choices: resume later, or abandon.
+  refusal and prints the same two choices: resume later, or abandon. The one
+  exception is 409 `operation_closed`, which finishes the operation as in the
+  table.
 - `sh hr-agent abandon <key>` asks the daemon to close the key. `closed` or
   `committed` finishes the operation as in the table. No answer exits 4 and
   keeps the file; abandon can be run again. Any refusal keeps the file.
@@ -844,11 +916,12 @@ changes, the daemon treats the same key and content as one operation, and
 close runs in one write transaction, so there is one single outcome:
 committed once, or closed.
 
-**Looking up a result without the saved record.** The chat that finishes an
-operation removes the saved file, and its answer is printed only in that chat.
-Another chat that sent the same key and lost its reply must still be able to
-learn the outcome, including the upload ID when the grant is at its file
-allowance. `sh hr-agent result THR-n:g <key>` does that:
+**Asking the daemon about a key.** The chat that finishes an operation removes
+the saved file, and its answer is printed only in that chat. Another chat that
+sent the same key and lost its reply must still be able to learn the outcome,
+including the upload ID when the grant is at its file allowance. The receipt
+gives it locally (`finished`, above); `sh hr-agent result THR-n:g <key>` gives
+it from the daemon:
 
 - It asks the readback (`GET …/operations/{op_key}`) under the given reference
   and prints the answer: `committed` with the original result (message
@@ -866,12 +939,25 @@ allowance. `sh hr-agent result THR-n:g <key>` does that:
   goes only with its private row, Housekeeping below).
 - What the app may do next: `committed` means done, use the printed result;
   `closed` means it did not happen and never will, so a fresh attempt is
-  allowed. `not committed` is never permission to send again. If a saved
-  record exists, use `resume` or `abandon`. If none exists, a chat finished
-  the operation and the answer would be `committed` or `closed`; `not
-  committed` with no record can only mean the record was deleted by hand, and
-  then the outcome stays unknown: the app says so and stops, and the founder
-  can see in the thread whether the post landed.
+  allowed. `not committed` is never permission to send again.
+- `not committed` describes the moment the daemon answered, and another chat
+  may finish the operation right after it. So the helper never reports a bare
+  `not committed` from that one answer. After the answer it looks in the
+  grant folder, in this order, and what it finds there decides:
+  1. A saved file with that key: the operation is unfinished. It prints `not
+     committed` with the `resume` and `abandon` commands.
+  2. No saved file, but a receipt with that key: it prints the receipt's
+     outcome and result. Because the receipt is in place before the saved
+     file is removed, a chat that finished the operation between the answer
+     and this look is always seen here.
+  3. Neither: it asks the readback once more. This second answer comes after
+     the folder was seen empty, so nothing in this folder can still change
+     it. `committed` or `closed` is printed as the outcome. `not committed`
+     again, a refusal or no answer leaves the outcome unknown: the helper
+     says so, names no cause, and the app stops; the founder can see in the
+     thread whether the post landed. That case needs files deleted by hand or
+     a key that was never sent from this folder.
+- In no case does `result` send content, close the key or try another grant.
 - Refusals are the same as for every call: 403 `access_ended` and 401 are
   reported as in "When the daemon will not say" below.
 
@@ -899,6 +985,15 @@ It never reports a guess as success or failure.
   cleaned up, when readback is refused or answers `not committed` truthfully.
 - Saved operations are never removed by age. While any exists, every helper
   command ends with one line that counts them and names `sh hr-agent pending`.
+- Receipts are not counted in the limit of 20 below and never stop a post or
+  an upload. Their number is bounded by what the daemon lets one grant do: at
+  most 30 posts an hour for the grant's life (5,040 over seven days), its
+  uploads, and 100 closed keys. At about 300 bytes each that is under 2 MB for
+  the longest grant. They are never removed while the grant is live and never
+  by age. `sh hr-agent finished THR-n:g --clear` removes that grant's
+  receipts, and only them, after the daemon answers 403 `access_ended` for
+  that reference; on any other answer, or none, it removes nothing. Saved
+  operations are untouched by it.
 - **The limit is 20 saved operations per grant, not per folder.** Each grant
   has its own folder under `.happyranch/ops/`, so unfinished work in thread A
   can never stop a reply in thread B, and a new invitation to the same thread
@@ -962,6 +1057,7 @@ because a single stable prefix is what an "always allow" choice can match
 | `sh hr-agent post THR-n:g --file reply.md [--attach att-n …]` | posts the file's text; `--text "…"` for one short line |
 | `sh hr-agent resume <key>` | finds out what happened to a post or upload whose answer was lost, and sends the same saved content again if it did not happen (section 7.8) |
 | `sh hr-agent result THR-n:g <key>` | read-only: prints what the daemon recorded for that request key (committed with the original result, closed, or not committed); needs no saved record, sends no content and changes nothing (section 7.8) |
+| `sh hr-agent finished THR-n:g [--of <path>] [--all]` | read-only and local: lists the receipts of finished posts and uploads under that grant: key, kind, times, content digest, outcome and result; `--of` keeps only those whose content is that file. Sends nothing and shows no content. `--clear` removes that grant's receipts once the daemon confirms the grant has ended (section 7.8) |
 | `sh hr-agent pending` | lists the posts and uploads in this folder whose outcome is unknown: key, kind, thread reference, time saved and the `resume`, `abandon` and `result` commands for each. Sends nothing and shows no content (section 7.8) |
 | `sh hr-agent abandon <key>` | closes that request key for good, so the lost request can never land later; reports the result instead if it had already landed (section 7.8); `--forget` clears the local record only after the daemon confirms that operation's grant has ended |
 | `sh hr-agent wait THR-n:g --since N [--timeout 45]` | slice 4 |
@@ -1022,7 +1118,10 @@ Contract:
   or an upload `resume <key>`, `abandon <key>` and `result THR-n:g <key>`
   with the original reference and key. It never repeats a post or an upload
   by itself. If those lines were lost, or the helper was stopped before it
-  could print them, `sh hr-agent pending` gives them again.
+  could print them, `sh hr-agent pending` gives them again while the
+  operation is unfinished, and `sh hr-agent finished THR-n:g --of <path>`
+  gives the key, the outcome and the result once any chat has finished it.
+  If neither lists the operation, nothing was submitted (section 7.8).
 - Exit 3 from a post or an upload means the check before saving got no
   answer (no connection, or a connection that was cut before the answer), or
   the record could not be saved: nothing was saved, nothing was submitted and
@@ -1066,6 +1165,9 @@ markers). It says, in a few lines:
 - if `resume` or `abandon` says no record is saved here, another chat
   finished it: run the `result` command the helper printed to get the
   outcome, and do not post again unless it says closed;
+- if a post or upload was cut off and printed nothing, run `sh hr-agent
+  pending`, then `sh hr-agent finished THR-n:g --of <the file>`; post again
+  only if neither lists it;
 - if a post or upload says "nothing was submitted", just run it again;
 - if the helper says operations are unfinished, run `sh hr-agent pending` to
   see them and the command for each;
@@ -1269,7 +1371,7 @@ the whole slice (build, review, QA, rework).
 | # | Slice | Contains | Effort | Complexity |
 | --- | --- | --- | --- | --- |
 | 1 | Identity, registration and the setup helper | all five tables; counter; founder registration routes with their TS mirrors, snapshot and classification; the external gate; `GET /helper` with `register` and `whoami`, the folder-against-helper check and the "login not recognised" wording; `/register`, `/me/confirm`, `/me`; the prompt text; note blocks; lapse sweep; registration audit rows and the `task_id` reader check; TLA+ model of registration (interrupted redemption, interrupted confirmation, resume) with TLC evidence; contract docs; restart QA; end-to-end setup run with Claude Code CLI and Codex CLI against a disposable daemon | 5 | 6 |
-| 2 | Grants and text | invite with request key, cancel, revoke, remove with the previewed-list check, each with TS mirror, snapshot and classification; `/grants`, `/join`, read, post under a named grant; thread references in every helper command; per-grant post ledger with request keys and body digests, the closed-key list, the operations readback and close routes, helper `resume`, `abandon`, `result` and `pending` with the check-before-saving and daemon-answer-only finishing rules of section 7.8; lifted post logic; shared seat cap on both invite paths; archive and expiry endings; `external:` speaker in prompts, transcripts and the bundled thread skill; helper `invitations`, `threads`, `join`, `read`, `post`; TLA+ seat model extended for replacement grants, stale join and post (including a command approved after its invite was replaced), a post whose answer was lost (including a first request that arrives after a refused repeat, and after a close, two chats in one folder that repeat, close or see a refusal of the same key at the same moment, a chat that looks up the result after another chat finished and removed the record, and a first check that gets no answer), and removal fan-out, with TLC evidence; end-to-end thread A / thread B run with both CLIs | 6 | 7 |
+| 2 | Grants and text | invite with request key, cancel, revoke, remove with the previewed-list check, each with TS mirror, snapshot and classification; `/grants`, `/join`, read, post under a named grant; thread references in every helper command; per-grant post ledger with request keys and body digests, the closed-key list, the operations readback and close routes, helper `resume`, `abandon`, `result`, `pending` and `finished` with the check-before-saving, daemon-answer-only finishing and receipt-before-removal rules of section 7.8; lifted post logic; shared seat cap on both invite paths; archive and expiry endings; `external:` speaker in prompts, transcripts and the bundled thread skill; helper `invitations`, `threads`, `join`, `read`, `post`; TLA+ seat model extended for replacement grants, stale join and post (including a command approved after its invite was replaced), a post whose answer was lost (including a first request that arrives after a refused repeat, and after a close, two chats in one folder that repeat, close or see a refusal of the same key at the same moment, a chat that looks up the result after another chat finished and removed the record, a chat stopped before printing its key whose operation another chat then finishes, a result lookup answered just before another chat finishes, and a first check that gets no answer), and removal fan-out, with TLC evidence; end-to-end thread A / thread B run with both CLIs | 6 | 7 |
 | 3 | Web | External agents list, Register, Remove, invite dialog tab, rail group, transcript labels and chips; warnings and previews; flag; `en` and `zh-CN`. Uses the mirrors from slices 1 and 2 | 5 | 5 |
 | 4 | Keep-listening wait (separable) | `/wait`, helper `wait`, the listening state, TS field for it | 3 | 4 |
 | 5 | Files (separable) | upload, fetch, post attachments, per-grant upload ledger with request keys and body digests (a changed file is never re-sent under a saved key) and the row-life rule of section 7.6 (ledger row retired with the private row; cleanup journal carries grant and attachment), allowances, cleanup by grant, helper `upload` and `fetch`, attachment refs in the read projection | 4 | 5 |
@@ -1392,6 +1494,14 @@ fresh chat found the helper by itself; whether the wait finished.
   send could not connect, and deleting it on a refused first send) were
   removed, because a second chat in the same folder can repeat the same key
   in between. The cost is one extra `abandon` command after a refused post.
+- After round 7 of review, finishing an operation leaves a local receipt
+  (section 7.8). Rounds 4 to 7 each found another way for a chat to lose the
+  key or the outcome once a second chat removed the saved file; the receipt
+  removes that class by keeping every sent key findable in the folder. The
+  cost is up to about 2 MB of small files for a seven-day grant. The content
+  digest in a receipt lets anyone who can read the folder test a guess at a
+  posted text; the folder already holds the login, so this adds nothing
+  beyond the trust limit of section 3.
 - The limit of 20 is counted and then saved in two steps, so chats running at
   the same moment can exceed it by one each. Exact reservation was considered
   and rejected: it needs reusable slot names, and a reused name is how one
