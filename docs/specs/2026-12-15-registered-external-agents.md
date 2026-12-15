@@ -117,8 +117,8 @@ Rules that follow [D]:
 2. The external routes never accept the founder's login. A request carrying it
    is refused, so the helper cannot quietly fall back to it. This prevents
    accidents; it is not containment.
-3. The saved login stays out of chat, command lines, logs, audit rows and
-   support output. Only its SHA-256 is stored by the daemon.
+3. The saved login stays out of chat, command lines, logs, audit rows,
+   exports and support output. Only its SHA-256 is stored by the daemon.
 4. Copying or syncing the project folder copies the identity. The dialog and
    the helper both warn about this. One project, one identity.
 5. Nothing in this design edits an app's global configuration, writes a
@@ -148,6 +148,8 @@ rebuilding a live table, which this design avoids.
 CREATE TABLE IF NOT EXISTS external_agents (
     agent_id TEXT PRIMARY KEY,                 -- 'EA-n', never reused
     name TEXT NOT NULL,
+    create_key TEXT NOT NULL,                  -- founder request key, section 4.5
+    setup_rev INTEGER NOT NULL DEFAULT 1,      -- +1 on every Replace, section 4.5
     state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'registered', 'ended')),
     ended_cause TEXT CHECK (ended_cause IN ('cancelled', 'setup_lapsed', 'removed')),
     setup_sha256 TEXT,
@@ -163,6 +165,7 @@ CREATE TABLE IF NOT EXISTS external_agents (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_external_agents_token ON external_agents(token_sha256);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_external_agents_setup ON external_agents(setup_sha256);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_external_agents_create_key ON external_agents(create_key);
 
 CREATE TABLE IF NOT EXISTS external_agent_grants (
     grant_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -186,6 +189,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_live
 CREATE INDEX IF NOT EXISTS idx_external_grants_thread ON external_agent_grants(thread_id, state);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_invite_key
     ON external_agent_grants(agent_id, thread_id, invite_key);
+-- The deadline doubles as the reference the app names a grant by (section 7.5),
+-- so one identity never has two grants in one thread with the same deadline.
+CREATE UNIQUE INDEX IF NOT EXISTS idx_external_grants_deadline
+    ON external_agent_grants(agent_id, thread_id, expires_at);
 
 -- Which grant made which post and which upload (section 7.6), and under
 -- which operation name (section 7.8).
@@ -306,6 +313,43 @@ keeps the saved login, changes nothing else and says how to resume.
 The five-second thread-breaker tick that already sweeps guest lapse and expiry
 [V] also sweeps registration lapse and grant expiry.
 
+### 4.5 Lost or repeated founder requests during setup
+
+The table above starts at redemption. These rules cover the founder's own
+requests before it (PRD v0.3: no duplicate identity on retry; reconcile an
+uncertain result before retrying, replacing or cancelling).
+
+- **Create carries a request key.** The Register dialog makes one random key
+  when it opens and sends it with **Create prompt**. The daemon stores it as
+  `create_key`, unique in the organization and kept forever, also after the
+  identity ends. A create whose key already exists makes nothing and returns
+  that identity's ID, name, state, ended cause and deadline, **never a prompt
+  or code**. So a retried, duplicated or late create cannot make a second
+  identity and cannot bring back one that was cancelled, lapsed or removed. A
+  deliberate new registration comes from a newly opened dialog with a new key.
+- **The prompt is returned once, by the request that created the code.** No
+  read and no repeat returns it. The daemon keeps only its SHA-256.
+- **Replace and Cancel carry the setup revision.** Each identity has a
+  `setup_rev`, 1 at creation and one higher after each Replace. The list and
+  the dialog hold the revision they last read and send it. If it is not the
+  current one, or the identity is no longer `pending`, the daemon changes
+  nothing and answers 409 `setup_changed` with the current state, revision and
+  deadline. A delayed or duplicated Replace therefore cannot rotate a code the
+  founder has just copied, and a late Cancel from an old dialog cannot cancel a
+  newer prompt. Cancel of an identity that already ended as `cancelled`
+  returns that state and writes nothing.
+
+| What the founder lost | What she sees | What she does |
+| --- | --- | --- |
+| The answer to **Create prompt** | The dialog shows "No answer. Checking…" and reads the list. It does not send a second create with a new key. If the list shows the identity as **Setup pending**, the code exists but was never shown and cannot be shown. | In the dialog or on the list row: **New prompt** (a Replace at the revision just read; the unseen code dies and a fresh prompt is shown) or **Cancel**. If the list has no such identity, the create never landed; **Try again** resends the same key. |
+| The answer to **New prompt / Replace** | The list is read again. A higher revision and a new deadline mean it landed: the old code is dead and the new one was never shown. | **New prompt** again at the new revision, or **Cancel**. An unchanged revision means it did not land; the earlier prompt, if she still has it, still works until its deadline. |
+| The answer to **Cancel** | The list is read again and shows the identity as ended or still pending. | If still pending, Cancel again at the revision just read. |
+| The page (reload or closed tab while pending) | The list row shows **Setup pending**, the deadline, **New prompt** and **Cancel**. The earlier prompt is not shown again. | Continue with a prompt she already copied, or New prompt, or Cancel. |
+
+Every one of these reads the actual record before anything is sent again, and
+none can show a saved code, make a second identity, or report success that the
+daemon did not record.
+
 ## 5. Credentials [D]
 
 | Secret | Shape | Life | At rest in the daemon |
@@ -360,10 +404,12 @@ folder on the strength of one refused request.
 1. **External agents ▸ Register external agent** (also offered from an empty
    invite picker). The dialog shows the organization, that this works only on
    this computer, what will be written into the project folder (section 5.1),
-   the trust warning (section 3), the audience warning below and the approval
-   hints (section 10). She types a name.
+   the trust warning (section 3), the audience warning below, the approval
+   hints (section 10) and, before anything is created, **what the app must be
+   able to do** (below). She types a name.
 2. **Create prompt** creates the `pending` identity and shows the prompt once,
-   with its deadline, **Copy**, **Replace** and **Cancel**. The dialog explains
+   with its deadline, **Copy**, **Replace** (labelled **New prompt**) and
+   **Cancel**. A lost answer or a reload is handled as in section 4.5. The dialog explains
    that the chat may keep the prompt and that whoever redeems it first claims
    the identity. Copying does not change the state.
 3. She makes an empty, private, unsynced folder and opens it as a project in
@@ -371,8 +417,36 @@ folder on the strength of one refused request.
 4. She pastes once. The app may ask her to approve commands. The app reports
    the organization, name and `EA-n` it registered as. The dialog (and the
    External agents list) changes to **Registered · No threads shared** only
-   after the helper confirms. She compares name and ID in both places. On a
-   mismatch she removes the unexpected registration.
+   after the helper confirms. She compares organization, name and ID in both
+   places. On a mismatch she removes the unexpected registration.
+
+**What the app must be able to do**, shown in the Register dialog above the
+name field (PRD v0.3: explain modes that cannot work before setup):
+
+> This works only when the app, in the mode you use it, can do all four:
+> run shell commands on this computer; reach HappyRanch on this computer from
+> those commands; keep files it writes in the project folder; and show the
+> project's `AGENTS.md` or `CLAUDE.md` to a new chat. Chat-only modes, cloud
+> or remote sessions, and sandboxes that block local connections will not
+> work. If you are unsure, try it: a failed setup shares nothing and lapses in
+> 10 minutes.
+
+**If the project cannot be found later.** A registration lives in the one
+folder where its prompt was pasted. A different or empty folder has no helper,
+no note and no login, so nothing in that folder can explain this; the app will
+only say it knows nothing about HappyRanch. The explanation is therefore in
+the web app, which needs no helper: a **Can't find the project?** link on each
+External agents list row and on each external seat in the thread rail
+(section 11) shows:
+
+> <name> (external EA-n) works only from the project folder where you pasted
+> its setup prompt. Open that folder in the app and ask again. If the folder
+> is gone or you cannot find it, remove this registration and register a new
+> project. An old prompt cannot be reused, and HappyRanch never switches to
+> another identity or to your own login.
+
+Nothing picks another identity for her. Removal is the ordinary Remove with
+its preview (section 6.3).
 
 Audience warning, shown in the Register dialog before **Create prompt** and
 again in the invite dialog before **Confirm** (PRD v0.3, security section):
@@ -411,7 +485,9 @@ it works once, for 10 minutes, and shares no thread.
    time plus the lifetime. The rail shows **Invited · Ask <name> to check
    invitations**.
 3. In the project she says "Check my HappyRanch invitations." The helper lists
-   this identity's pending invites: thread reference, scope and deadline only.
+   this identity's pending invites: thread ID, scope and deadline only. The
+   thread reference it prints is made of the thread ID and that deadline and
+   nothing else (section 7.5).
    No title and no content before join. She says which thread to join if there
    are several.
 4. The app runs the join command the helper printed for that invite. The
@@ -431,7 +507,7 @@ Rules:
   seat and applies to pages, counts, previews and reply references.
 - A pending grant allows no read and no post.
 - At most one live grant per identity per thread. A re-invite after an ending is
-  a new grant with a new grant number. Resume of an archived thread restores
+  a new grant with its own deadline and so its own reference (section 7.5). Resume of an archived thread restores
   nothing.
 - The cap of three live seats per thread counts guest seats and external grants
   together. Both ways in enforce it: the guest invite and the external invite
@@ -486,8 +562,8 @@ external-app routes, never remotely allowed, like `/guests/mcp` today [V].
 | `POST /register` | setup code in JSON body | redeem; reply is the login header line as `text/plain`, no-store |
 | `POST /me/confirm` | login | marks the identity `registered` |
 | `GET /me` | login | org, `EA-n`, name, state; no secret |
-| `GET /grants` | login | this identity's own live grants. Pending: grant number, thread ID, scope, deadline. Joined: the same plus the read position. Nothing about any other thread, and no title or content |
-| `POST /threads/{thread_id}/join` | login + grant number in JSON body | that grant, `invited` to `joined` |
+| `GET /grants` | login | this identity's own live grants. Pending: thread ID, scope and deadline, the deadline to the millisecond; nothing else. Joined: the same plus the read position. The daemon's internal grant number is never sent to the app. Nothing about any other thread, and no title or content |
+| `POST /threads/{thread_id}/join` | login + the invite's deadline stamp in JSON body (section 7.5) | that grant, `invited` to `joined` |
 | `GET /threads/{thread_id}/messages` | login + grant | `since_seq`, `limit` (50 default, 200 max, 256 KiB page) |
 | `POST /threads/{thread_id}/messages` | login + grant | post text (and attachment IDs in slice 5) |
 | `GET /threads/{thread_id}/wait` | login + grant | slice 4: wait up to 50 seconds for newer messages |
@@ -498,7 +574,8 @@ external-app routes, never remotely allowed, like `/guests/mcp` today [V].
 | `POST /threads/{thread_id}/operations/{op}/close` | login + grant | closes that operation name for good if nothing was committed under it; otherwise answers with the committed result (section 7.8) |
 
 "login + grant" means the request also names the grant it is acting under, in
-an `X-HR-Grant` header (section 7.5). Post and upload also carry the operation name
+an `X-HR-Grant` header whose value is that grant's deadline stamp (section
+7.5). Post and upload also carry the operation name
 the app chose, in an `X-HR-Op` header (section 7.8).
 
 ### 7.2 The gate
@@ -589,27 +666,45 @@ belongs to. Without more, a slow join for a cancelled invite could join its
 replacement, and an old post delivered late could be published under a new
 grant. So:
 
-- Every grant has a number (`grant_id`). It is not a secret and not a code. The
-  founder never types it or needs to understand it.
-- The helper shows a thread together with its grant number as one **thread
-  reference**, written `THR-n:g` (thread `THR-n`, grant `g`). `GET /grants`
-  lists the identity's own pending and joined grants; `sh hr-agent
-  invitations` and `sh hr-agent threads` print them as references. Copy nudge
-  in the web app (section 11) also carries the reference.
+- **The app names a grant by its deadline, and is told nothing new to do
+  so.** PRD v0.3 limits what a pending invite discloses to the thread ID, the
+  scope and the deadline. The daemon's own grant number (`grant_id`) is
+  therefore never sent to the app. Instead `g` is the grant's **deadline
+  stamp**: its `expires_at` as whole milliseconds of Unix time. It is the same
+  fact as the deadline the founder approved for disclosure, written as a
+  number. It is not a secret and not a code, and the founder never types it.
+- **A stamp names one grant.** A grant's deadline is fixed at confirmation and
+  never changes. Inside the invite transaction, if this identity already has
+  a grant in this thread, live or ended, with the same deadline to the
+  millisecond, the daemon moves the new deadline one millisecond later until
+  it is free; the unique index in section 4.1 enforces it. So identity, thread
+  and stamp select at most one grant for ever, and a re-invite always has a
+  different stamp from every earlier invite of that identity to that thread.
+- The helper shows a thread together with the stamp as one **thread
+  reference**, written `THR-n:g` (thread `THR-n`, deadline stamp `g`).
+  `GET /grants` lists the identity's own pending and joined grants;
+  `sh hr-agent invitations` prints the pending ones and `sh hr-agent threads`
+  the joined ones, as references, each beside its deadline in ordinary
+  date-and-time form. Copy nudge in the web app (section 11) also carries the
+  reference for a joined seat; the founder routes return the stamp to the web
+  app for that purpose.
 - **Every helper command that acts on a thread takes the reference, never a
   bare thread ID.** The grant is therefore fixed in the text of the command
   before the app asks for approval or queues it. The helper sends exactly that
-  number. It keeps no file that maps a thread to a grant and never looks one
+  stamp. It keeps no file that maps a thread to a grant and never looks one
   up inside a join, read, post, wait, upload or fetch. A bare `THR-n` is a
   usage error that says "run sh hr-agent threads".
-- **Join** sends the grant number in its body. The daemon joins only that
-  grant, and only while it is `invited` and unexpired. A join for an ended
+- **Join** sends the stamp in its body. The daemon finds the grant by login,
+  thread and stamp and joins only that grant, and only while it is `invited` and unexpired. A join for an ended
   grant gets 403 even if a newer invite for the same thread is pending.
   Joining an already-joined grant returns the same answer again and writes
   nothing.
 - **Read, post, wait, upload and fetch** send it as `X-HR-Grant`. The daemon
-  requires that this grant belongs to this login and this thread and is
-  `joined` and unexpired. It never substitutes another grant.
+  finds the grant by login, thread and stamp and requires that it is `joined`
+  and unexpired. It never substitutes another grant. A stamp that matches no
+  grant of this identity in this thread is 404 `not_available` (section 7.3).
+  Inside the daemon everything is still keyed by `grant_id`: the ledgers,
+  counts, cleanup and the founder's Cancel, Revoke and Remove.
 - The check is repeated at the point of effect, not only at the door. A post
   rechecks the named grant inside the arrival transaction, immediately before
   the message is written and agents are woken. An upload rechecks inside its
@@ -617,11 +712,12 @@ grant. So:
 - So a command chosen under an old invitation can never act under its
   replacement, however long it waited: a join approved after the founder
   cancelled and re-invited, or a post queued in one chat while another chat
-  rejoined, carries the old number and gets 403. The app then lists
+  rejoined, carries the old stamp and gets 403. The app then lists
   invitations or threads again, which is a new request made now, and the
   founder's ordinary nudge is the fresh choice. No second code is involved.
-- A fresh chat has no reference yet. It runs `sh hr-agent threads` (or is
-  given one by Copy nudge). If a join reply was lost, the same command shows
+- A fresh chat has no reference yet. It runs `sh hr-agent invitations` for a
+  pending invite or `sh hr-agent threads` for a joined thread (or is given a
+  joined thread's reference by Copy nudge). If a join reply was lost, the same command shows
   whether the join took effect.
 
 ### 7.6 Counting and ownership per grant
@@ -1010,7 +1106,7 @@ nothing and reports that the folder cannot be verified.
    did not land, so confirm once more; if there is still no answer, exit 4.
 7. Print org, name and `EA-n`.
 
-The grant number in every thread command comes from the reference the app was
+The deadline stamp in every thread command comes from the reference the app was
 given, not from a lookup (section 7.5). If a join reply is lost,
 `sh hr-agent threads` shows whether it took effect.
 
@@ -1033,7 +1129,8 @@ Contract:
   while confirming a listed upload means only "not this one", section 7.8),
   or stop (401, 403, 404). It adds that a rate-limit or allowance refusal does not settle an
   earlier unanswered send under the same name (section 7.8).
-- `abandon` prints exactly one of four things: `closed`; `committed` with
+- `abandon`, once the access checks pass (a 401, 403 or 404 is reported as
+  in the bullet above), prints exactly one of four things: `closed`; `committed` with
   the recorded result, followed by "the name is used; run the original
   command again unchanged to learn whether it holds your content"; "not
   closed, still open" for a 429 only (exit 1); or, when no answer arrived
@@ -1103,7 +1200,8 @@ Both files are written because Codex reads `AGENTS.md` and Claude Code reads
 `AGENTS.md` [U]. Four separate things decide whether an app works, and each is
 checked per app before that app is listed as supported: it can run a shell
 command; that command can reach the daemon on loopback; files it writes in the
-project persist; and a fresh chat is shown the note.
+project persist; and a fresh chat is shown the note. The Register dialog tells
+the founder all four before she creates a prompt (section 6.1).
 
 ## 9. Routes for the founder, audit rows and agent prompts [D]
 
@@ -1115,10 +1213,10 @@ the same PR as the route (Web Contract), whether or not a screen uses it yet.
 
 | Route | Purpose |
 | --- | --- |
-| `GET /api/v1/orgs/{slug}/external-agents` | list: ID, name, state, ended cause, times, last contact, live grants |
-| `POST /api/v1/orgs/{slug}/external-agents` | start registration; returns the prompt once |
-| `POST …/external-agents/{agent_id}/replace-code` | new code and deadline while `pending` |
-| `POST …/external-agents/{agent_id}/cancel` | cancel while `pending` |
+| `GET /api/v1/orgs/{slug}/external-agents` | list: ID, name, state, setup revision and deadline, ended cause, times, last contact, live grants |
+| `POST /api/v1/orgs/{slug}/external-agents` | start registration: `name`, `create_key`; returns the prompt once. A repeated key creates nothing and returns the existing identity's safe fields, never a prompt (section 4.5) |
+| `POST …/external-agents/{agent_id}/replace-code` | new code and deadline while `pending`; body carries `setup_rev`; 409 `setup_changed` if it is not current (section 4.5) |
+| `POST …/external-agents/{agent_id}/cancel` | cancel while `pending`; body carries `setup_rev`; 409 `setup_changed` if it is not current; no effect if already cancelled |
 | `POST …/external-agents/{agent_id}/remove` | remove; body carries the previewed live grant numbers; 409 `grants_changed` if they no longer match (section 6.3) |
 | `POST …/threads/{thread_id}/external-grants` | invite: `agent_id`, `expires`, `from_now`, `invite_key`; a repeated key returns the same grant (section 6.2) |
 | `POST …/threads/{thread_id}/external-grants/{grant_id}/end` | cancel a pending invite or revoke a joined one; no effect on an ended grant |
@@ -1202,17 +1300,24 @@ cross-app support is claimed only after two different apps pass.
 ## 11. Web screens [D]
 
 All new strings ship in `en` and `zh-CN`. The whole feature sits behind a new
-build-time flag, `external_agents_ui`, off in production until the founder's
-hands-on check passes.
+build-time flag, `external_agents_ui`. It is fixed when the web app is built,
+so restarting the daemon does not change it. It stays off in production builds
+until the functional result of the founder's hands-on check is a pass in both
+target apps (section 14). Whether "always allow" persists does not decide it.
 
 1. **Settings ▸ Organization ▸ External agents.** A list: name with `EA-n`,
    state (Setup pending with deadline / Finishing setup / Registered / ended
    with cause), last contact as a time or **No confirmation yet**, live thread
-   count, and **Remove**. A **Register external agent** button. Empty state
+   count, and **Remove**. A row that is Setup pending offers **New prompt** and
+   **Cancel** instead of Remove (section 4.5), and never shows an earlier
+   prompt again. Every row has **Can't find the project?** (section 6.1). A
+   **Register external agent** button. Empty state
    explains the feature in two lines and offers the button.
-2. **Register dialog.** Section 6.1: name, what will be written, the trust
-   warning, the audience warning, the approval hints, then the one-time prompt with deadline, Copy,
-   Replace and Cancel. It moves to **Registered · No threads shared** only on
+2. **Register dialog.** Section 6.1: what the app must be able to do, name,
+   what will be written, the trust warning, the audience warning, the approval
+   hints, then the one-time prompt with deadline, Copy, New prompt and Cancel.
+   After a lost answer it reads the list before offering anything (section
+   4.5). It moves to **Registered · No threads shared** only on
    confirmed success, and shows name and ID to compare.
 3. **Remove dialog.** Lists every thread that will lose access (pending and
    joined), says that shared messages stay, and asks for confirmation. If the
@@ -1230,7 +1335,8 @@ hands-on check passes.
    to #n · m new", last contact, **Copy nudge** ("Check my HappyRanch
    invitations" while invited; once joined, the existing thread nudge with the
    thread reference in place of the bare thread ID),
-   **Cancel invite** or **Revoke**. The existing 10-second detail refresh while
+   **Cancel invite** or **Revoke**, and **Can't find the project?** (section
+   6.1). The existing 10-second detail refresh while
    a live seat exists covers these too [V].
 6. **Transcript.** `external:EA-n` messages show the label, an `external` badge
    and the existing guest avatar tone. The three system rows render as
@@ -1294,11 +1400,11 @@ the whole slice (build, review, QA, rework).
 
 | # | Slice | Contains | Effort | Complexity |
 | --- | --- | --- | --- | --- |
-| 1 | Identity, registration and the setup helper | all five tables; counter; founder registration routes with their TS mirrors, snapshot and classification; the external gate; `GET /helper` with `register` and `whoami`, the folder-against-helper check and the "login not recognised" wording; `/register`, `/me/confirm`, `/me`; the prompt text; note blocks; lapse sweep; registration audit rows and the `task_id` reader check; TLA+ model of registration (interrupted redemption, interrupted confirmation, resume) with TLC evidence; contract docs; restart QA; end-to-end setup run with Claude Code CLI and Codex CLI against a disposable daemon | 5 | 6 |
-| 2 | Grants and text | invite with request key, cancel, revoke, remove with the previewed-list check, each with TS mirror, snapshot and classification; `/grants`, `/join`, read, post under a named grant; thread references in every helper command; per-grant post ledger with operation names and content digests, the closed-name list, the operations list, readback and close routes, the required `--op` name on `post`, helper `result`, `operations` and `abandon`, and the repeat-the-same-command rule of section 7.8 (no helper-side records); lifted post logic; shared seat cap on both invite paths; archive and expiry endings; `external:` speaker in prompts, transcripts and the bundled thread skill; helper `invitations`, `threads`, `join`, `read`, `post`; TLA+ seat model extended for replacement grants, stale join and post (including a command approved after its invite was replaced), a post whose answer was lost (same name repeated while the first request is still in flight, two helpers sending one name at once, same name with changed content, a first request that arrives after a close, close refused at the cap, a replacement attempted after each close answer, a forgotten request that commits after an empty list, an earlier reply with the same text standing in for a later attempt that never arrived, two chats using one name for different content where the loser then closes or repeats, and a close that commits while its answer is lost), and removal fan-out, with TLC evidence; end-to-end thread A / thread B run with both CLIs | 6 | 7 |
-| 3 | Web | External agents list, Register, Remove, invite dialog tab, rail group, transcript labels and chips; warnings and previews; flag; `en` and `zh-CN`. Uses the mirrors from slices 1 and 2 | 5 | 5 |
+| 1 | Identity, registration and the setup helper | all five tables; counter; founder registration routes with their TS mirrors, snapshot and classification; the create request key and setup revision (section 4.5); the external gate; `GET /helper` with `register` and `whoami`, the folder-against-helper check and the "login not recognised" wording; `/register`, `/me/confirm`, `/me`; the prompt text; note blocks; lapse sweep; registration audit rows and the `task_id` reader check; TLA+ model of registration (lost, repeated and late create, Replace and Cancel; interrupted redemption, interrupted confirmation, resume) with TLC evidence; contract docs; restart QA; end-to-end setup run with Claude Code CLI and Codex CLI against a disposable daemon | 5 | 6 |
+| 2 | Grants and text | invite with request key, cancel, revoke, remove with the previewed-list check, each with TS mirror, snapshot and classification; `/grants`, `/join`, read, post under a named grant; thread references built from the deadline stamp in every helper command, with the one-stamp-one-grant rule (section 7.5); per-grant post ledger with operation names and content digests, the closed-name list, the operations list, readback and close routes, the required `--op` name on `post`, helper `result`, `operations` and `abandon`, and the repeat-the-same-command rule of section 7.8 (no helper-side records); lifted post logic; shared seat cap on both invite paths; archive and expiry endings; `external:` speaker in prompts, transcripts and the bundled thread skill; helper `invitations`, `threads`, `join`, `read`, `post`; TLA+ seat model extended for replacement grants, stale join and post (including a command approved after its invite was replaced), a post whose answer was lost (same name repeated while the first request is still in flight, two helpers sending one name at once, same name with changed content, a first request that arrives after a close, close refused at the cap, a replacement attempted after each close answer, a forgotten request that commits after an empty list, an earlier reply with the same text standing in for a later attempt that never arrived, two chats using one name for different content where the loser then closes or repeats, and a close that commits while its answer is lost), and removal fan-out, with TLC evidence; end-to-end thread A / thread B run with both CLIs | 6 | 7 |
+| 3 | Web | External agents list with pending-row New prompt and Cancel, Register (with the what-the-app-must-do text and lost-answer recovery), Remove, invite dialog tab, rail group, the Can't-find-the-project help, transcript labels and chips; warnings and previews; flag; `en` and `zh-CN`. Uses the mirrors from slices 1 and 2 | 5 | 5 |
 | 4 | Keep-listening wait (separable) | `/wait`, helper `wait`, the listening state, TS field for it | 3 | 4 |
-| 5 | Files (separable) | upload, fetch, post attachments, per-grant upload ledger with operation names and content digests (a changed file under a used name is refused or is what the answer describes, and the same caption posted with different ordered attachments is never reported as delivered without a repeat, section 7.8) and the row-life rule of section 7.6 (ledger row retired with the private row; cleanup journal carries grant and attachment), allowances, cleanup by grant, helper `upload` and `fetch`, attachment refs in the read projection | 4 | 5 |
+| 5 | Files (separable) | upload, fetch, post attachments, per-grant upload ledger with operation names and content digests (a changed file under a used name is refused or is what the answer describes, and the same caption posted with different ordered attachments is never reported as delivered, when the first result was lost, without a repeat, section 7.8) and the row-life rule of section 7.6 (ledger row retired with the private row; cleanup journal carries grant and attachment), allowances, cleanup by grant, helper `upload` and `fetch`, attachment refs in the read projection | 4 | 5 |
 | 6 | Retirement (founder-gated, two PRs) | section 12 | 4 | 4 |
 
 Order: 1, 2, 3, then 4 and 5 in either order, then the founder hands-on check
@@ -1334,49 +1440,119 @@ Rules for every slice:
 - Behaviour described in `docs/agent-guides/contracts/threads-and-naming.md`,
   `web-and-cli.md`, `features-and-invariants.md` and
   `remote-access-and-remote-jobs.md` changes in the same PR as the code.
-- No slice deploys or restarts the live daemon. Turning the feature on for the
-  founder is her action after the merge.
+- No slice deploys or restarts the live daemon or builds the web app for the
+  founder. Providing the local build for the hands-on check (section 14) is a
+  separate engineering task that needs her go-ahead, and turning the feature
+  on in production is her action.
 
 ## 14. Founder hands-on check (about 15 minutes)
 
-Purpose: learn whether "always allow" removes the repeated prompts in the two
-apps the pilot targets. It runs after slices 1–3 are merged and the founder has
-restarted her daemon with the local flag on. Its result changes only the hints
-in section 10 and which apps are listed as tested; it cannot block the design,
-because repeated approvals are acceptable for the pilot.
+It answers two separate questions for the two apps the pilot targets,
+interactive Claude Code and the Codex desktop app:
+
+- **Does it work?** Register, join, two replies and removal, each seen in
+  HappyRanch itself.
+- **Does a one-time "always allow" stop the repeated prompts?**
+
+Repeated approval prompts are acceptable for the pilot (PRD D3), so the second
+answer never fails the check. It only changes the hints in section 10.
+
+**Before the 15 minutes start.** Engineering prepares these, as a separate
+task after slices 1–3 merge, and only with the founder's go-ahead; nothing in
+this document builds or restarts anything.
+
+- A local web build with `external_agents_ui` turned on, served by a daemon
+  built from the same commit. The flag is fixed when the web app is built;
+  restarting the daemon on the ordinary build does not show the screen.
+  Engineering gives her the local address. She knows she has the right build
+  when **Settings ▸ Organization ▸ External agents** exists.
+- One open test thread, named by engineering, that holds nothing private and
+  has a free external seat (fewer than three guests and external agents).
+- Both apps installed and signed in on this computer, in the modes named above.
+- If any of these is missing, the check is **not run**. She reports which one
+  and stops; that is not a fail.
 
 Do the steps once with interactive Claude Code, then once with the Codex
-desktop app. Use a new empty folder and a new registration for each.
+desktop app. Use a new empty, private, unsynced folder and a new registration
+for each.
+
+Before step 1, note for this app: has this folder or this app been given any
+approval before, and is the app's automatic approval or automatic review
+turned on? Either one can make prompts disappear for a reason that has nothing
+to do with "always allow".
 
 1. In HappyRanch: Settings ▸ Organization ▸ External agents ▸ Register. Name it
-   "Check Claude" (then "Check Codex"). Copy the prompt.
+   "Check Claude" (then "Check Codex"). Create the prompt and copy it.
 2. Open the empty folder in the app. If the app asks whether to trust the
-   folder, say yes. Paste the prompt.
+   folder, say yes. Paste the prompt once.
 3. Count the approval prompts during setup. On the first request to run
-   `sh hr-agent`, pick the "always allow" or "don't ask again" choice if there
-   is one. Note its exact wording.
-4. Check that the app prints the same name and ID that HappyRanch shows, and
-   that HappyRanch shows **Registered · No threads shared**.
-5. Open any test thread, choose Invite external agent, pick the identity and
+   `sh hr-agent`, pick the "always allow" or "don't ask again" choice **only
+   if one is offered for this command in this folder**. Note its exact wording
+   and what it says it covers. If none is offered, approve once each time. Do
+   not pick a choice that allows everything.
+4. Check that the app prints the same organization, name and ID that
+   HappyRanch shows, and that HappyRanch shows **Registered · No threads
+   shared**. If they differ, remove that registration and stop.
+5. Open the test thread, choose Invite external agent, pick the identity and
    confirm with the defaults.
 6. In the same chat say: "Check my HappyRanch invitations, join, read the
-   thread and reply hello." Count the prompts.
-7. Open a **new chat** in the same folder. In HappyRanch use **Copy nudge** on
-   the joined seat and paste it; it carries the reference ("Read HappyRanch
-   thread THR-n:g and reply again"). Count the prompts. Zero means always
-   allow stuck. A new chat that is not given a reference gets one from
-   `sh hr-agent threads`. (This step checks prompts only. The separate pilot
-   acceptance run covers a fresh chat answering a newly invited thread B.)
-8. If the wait slice is built: say "Wait for new messages in that thread",
-   then post in the thread from HappyRanch after about 20 seconds. Did the app
-   see it without being asked again? Then let one wait run out (45 seconds).
-   Did it finish normally?
-9. In HappyRanch, Remove the registration. Ask the chat to read the thread
-   once more. It should be refused.
+   thread and reply hello." Count the prompts. **In HappyRanch**, check that
+   the seat shows joined and that a reply labelled with this name and ID is in
+   the thread.
+7. Post one new line in the thread from HappyRanch, any word you will
+   recognise. Open a **new chat** in the same folder. In HappyRanch use **Copy
+   nudge** on the joined seat and paste it; it carries the reference ("Read
+   HappyRanch thread THR-n:g and reply again"). Count the prompts. **In
+   HappyRanch**, check that a second reply from this identity arrived and that
+   it mentions your new line. (This step is about prompts and a second reply.
+   The separate pilot acceptance run covers a fresh chat finding a newly
+   invited thread B by itself.)
+8. Only if the wait slice is built: say "Wait for new messages in that
+   thread". When the seat shows listening, post in the thread from HappyRanch
+   after about 20 seconds. Did the app see it without being asked again? Then
+   ask it to wait once more and post nothing. Did it finish normally after
+   about 45 seconds?
+9. In HappyRanch, Remove the registration and confirm the preview. Ask the
+   chat to read the thread once more. The app must show that HappyRanch
+   refused. Silence, an answer from memory, or the app not trying is not a
+   refusal: ask it to run the read again.
 
-Report back, per app: prompts at setup, at first reply and in the fresh chat;
-whether an always-allow choice existed and what it was called; whether the
-fresh chat found the helper by itself; whether the wait finished.
+**Result 1, does it work (per app).**
+
+- **Pass**: step 4 matched; step 6 showed the joined seat and the first reply
+  in HappyRanch; step 7 showed the second reply with the new line; step 9
+  showed a real refusal. The number of prompts does not matter.
+- **Fail**: any of those was tried and came out wrong.
+- **Not verified**: a step could not be tried. Say which and why.
+
+**Result 2, does always allow stick (per app).** Compare only the fresh chat
+in step 7, and only when Result 1 is a pass, because a chat that never ran
+the helper also shows no prompts.
+
+- **Sticks**: she picked a choice scoped to this command or folder in step 3,
+  the fresh chat ran the helper with no prompt for it, and nothing noted
+  before step 1 explains that.
+- **Does not stick**: she picked such a choice and the fresh chat asked again
+  for the same command.
+- **Not verified**: no such choice was offered; or automatic approval, an
+  automatic review or an earlier approval was in effect; or it is unclear
+  which approval the app applied.
+
+**What each result decides.**
+
+- The production flag (section 11) may be turned on when Result 1 is a pass in
+  both apps. A fail is a defect: it is fixed and the steps are run again for
+  that app. A not-verified leaves the flag off until that step is tried.
+- Result 2 never blocks the flag or the design. "Sticks" lets section 10 state
+  the hint as tested for that app; anything else leaves the hint marked
+  untested and the product text unchanged ("never: no approval prompts").
+- Passing here is not the pilot acceptance run and does not by itself list an
+  app as supported (section 10).
+
+Report back, per app: Result 1 and Result 2; prompts at setup, at the first
+reply and in the fresh chat; whether an always-allow choice existed, its
+wording and scope; what was noted before step 1; whether the fresh chat found
+the helper without help; and, if step 8 was run, whether both waits finished.
 
 ## 15. Decisions that remain with the founder
 
@@ -1402,8 +1578,17 @@ fresh chat found the helper by itself; whether the wait finished.
   guest values and remain unmeasured. They are counted per grant (section
   7.6), so a re-invite starts a fresh allowance; an identity cycling invites
   to gain allowance needs the founder to confirm each one.
-- The grant number travels in the thread reference inside each command and in
-  a header. It is a precondition that stops stale requests, not a credential.
+- The deadline stamp travels in the thread reference inside each command and
+  in a header. It is a precondition that stops stale requests, not a
+  credential. It replaced the daemon's grant number on the wire after QA
+  (TASK-22045, F5): a separate number would have told the app something the
+  PRD's pending-disclosure list (thread ID, scope, deadline) does not include.
+  The cost is a long number in each reference and a deadline that can be one
+  millisecond later than confirmation time plus the lifetime when the same
+  identity is re-invited to the same thread with a colliding deadline.
+- Registration create now carries a request key and Replace and Cancel carry a
+  setup revision (section 4.5, QA F4). Both are two more columns on the new
+  `external_agents` table and no new table.
 - The folder check compares organization slugs. Two HappyRanch installations
   on one computer that use the same slug cannot be told apart by it; the
   "login not recognised" wording (section 8.2) is what keeps that case from
