@@ -114,8 +114,8 @@ def _selected_layout(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str,
                 expected.execute('CREATE TABLE tasks(id TEXT PRIMARY KEY,parent_task_id TEXT,created_at TEXT,status TEXT)')
                 expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
                 _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
-                if author_layout({row[1] for row in actual[0]}):
-                    _execute_ddl(expected, AUTHOR_DDL)
+            if (pending or coding) and author_layout({row[1] for row in actual[0]}):
+                _execute_ddl(expected, AUTHOR_DDL)
             reference = _selected_structure(expected, reference_budget)[0]
             budget.work(sum(len(part) for part in actual) + sum(len(part) for part in reference))
             _require(actual == reference, 'selected_layout_mismatch')

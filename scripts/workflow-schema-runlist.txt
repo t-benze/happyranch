@@ -1,5 +1,5 @@
 # Goal-end order, long groups first. Each full/conditional line is one argv.
-# 784 spellings (125 full, 1 conditional, 15 on-demand, 535 subsets, 108 aliases).
+# 785 spellings (125 full, 1 conditional, 15 on-demand, 536 subsets, 108 aliases).
 # Five additional classic pairs bring the plan to 130 processes (131 with --notifications).
 # Default (no arguments) is covered by its component groups, including every
 # visit job and the startup tail. Do not repeat the serial invocation.
@@ -339,7 +339,7 @@ subset --start2=all --start2=audit_sources_batch_missing,audit_sources_member_mi
 subset --start2=all --start2=audit_sources_member_orphan,audit_sources_native_decision
 subset --start2=all --start2=audit_sources_resume,audit_sources_singleton,audit_sources_wait_empty
 subset --start2=all --start2=audit_sources_wait_missing,audit_sources_wait_principal,audit_unavailable
-subset --start2=all --start2=author_abi,author_api,author_integrity,author_phase,batch,bounds
+subset --start2=all --start2=author_abi,author_agent,author_api,author_integrity,author_phase,batch,bounds
 subset --start2=all --start2=cancellation_tail,capacity,catalog,compose,crash_reopen,discovery
 subset --start2=all --start2=held_consume_start,member8,native_bounds,no-count,no-count-200,no_ui
 subset --start2=all --start2=ordinary_pause_history,overrides,p4_batch,p4_budget,p4_closure,p4_counters

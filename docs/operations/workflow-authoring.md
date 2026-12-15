@@ -5,59 +5,121 @@ Operating on a real org requires separate authorization for that org,
 a maintenance window, backup, stop, migration and restart. No startup
 upgrade or automatic rollback exists.
 
-## Preconditions
+## Eligible layouts
 
-1. Use code supporting the [authoring companion](../agent-guides/contracts/reusable-workflows.md#org-workflow-storage)
-   on every reader. The target must already have exact schema2, ownership2
-   and pending storage. An absent or classic org is ineligible. Existing
-   classic orgs stay on the classic layout and currently have no supported
-   upgrade path to pending. Fresh initialization creates the pending layout
-   with authoring storage already installed.
-2. Establish the registered active runtime and daemon home. Stop all writers
-   and maintain exclusion of starts, workers and other operators for the
-   entire procedure. Preserve lifecycle files and locks. Resolve recovery
-   data with an authorized SQLite checkpoint procedure before inspection.
-   A free lock alone cannot exclude future starts.
-3. Retain a protected, verified restorable backup and its digest. The apply
-   argument must name a separate, regular, single-link byte copy of the
-   stopped, checkpointed main file. Verify restoration on a separate copy.
-   Never copy a changing SQLite main file as a backup. Use absolute canonical
-   paths without symlinks. Keep backups outside the active runtime.
+Every reader must support the [authoring companion](../agent-guides/contracts/reusable-workflows.md#org-workflow-storage).
+The target must have exact sequential schema 2 and ownership 2, either
+classic with Coding or pending. Classic stays classic. This procedure adds
+none of the pending layout's objects and provides no upgrade to pending.
+Fresh orgs already include authoring on the pending layout. Absent, partial
+or altered workflow storage is ineligible.
 
-## Inspect and apply
+Use the installer and readers from the release with manager creation
+before applying to any org. The three authoring tables now accept
+`founder` or `agent:<id>` as principal. CHECK constraints restrict agents
+to Save, version 1, and reserve all retirements for the Founder. The
+exact-shape reader refuses the previous Founder-only DDL, even when
+empty. Stop and escalate if that layout exists. This procedure neither
+converts it nor migrates existing authoring rows.
 
-Set RUNTIME, ORG and BACKUP for the authorized copy. Use the same locked
-Python 3.14 environment and daemon home throughout.
+## Per-org procedure
+
+Run each step from the matching source checkout. Use the same locked Python
+3.14 environment and daemon home throughout. Set `RUNTIME` to the registered
+active runtime root, `ORG` to one authorized slug and `BACKUP_DIR` to a new
+private directory outside the runtime. Use absolute paths without symlinks.
+Repeat with a separate backup for each authorized org. Stop on any unexpected
+result and follow the recovery instructions below.
+
+### 1. Stop the daemon and all writers
+
+```sh
+scripts/daemon.sh stop --force
+scripts/daemon.sh status
+```
+
+Require a successful stop and `not running` from status (exit 1). Confirm
+the daemon PID and port files are absent. Preserve locks and exclude starts,
+workers and other operators until verification finishes. A free lock alone
+cannot exclude future starts. Resolve recovery data through an authorized
+SQLite checkpoint procedure before copying. Never discard sidecars.
+
+### 2. Back up the stopped, checkpointed database
+
+```sh
+DB="$RUNTIME/orgs/$ORG/happyranch.db"
+BACKUP="$BACKUP_DIR/happyranch.db"
+umask 077
+mkdir -m 700 "$BACKUP_DIR" &&
+  cp "$DB" "$BACKUP" &&
+  cmp "$DB" "$BACKUP" &&
+  shasum -a 256 "$DB" "$BACKUP"
+```
+
+Require a separate regular, single-link byte copy and matching digests.
+Record both hashes and verify restoration on a separate copy. Keep the
+original backup protected. Never copy a changing SQLite main file.
+
+### 3. Inspect, apply once and verify while stopped
 
 ```sh
 uv run --frozen --python 3.14 python scripts/migrate_workflow_authoring.py --runtime-root "$RUNTIME" --org "$ORG"
+```
+
+Require exit 0 and check the reported org. If the action is `verified`
+with `changed=false`, storage is already installed. Skip apply. If the
+action is `migration_required`, run the following command and require
+`migrated` with `changed=true` and exit 0.
+
+```sh
 uv run --frozen --python 3.14 python scripts/migrate_workflow_authoring.py --runtime-root "$RUNTIME" --org "$ORG" --apply --confirm-cooperative-offline --backup "$BACKUP"
+```
+
+Inspect again. Require exit 0, the same org, `verified` and `changed=false`.
+Reapplying to a verified org also returns this result without writing.
+
+```sh
 uv run --frozen --python 3.14 python scripts/migrate_workflow_authoring.py --runtime-root "$RUNTIME" --org "$ORG"
 ```
 
+### 4. Restart after verification
+
+Restart the daemon only after every org in the authorized window is verified.
+
+```sh
+scripts/daemon.sh start
+scripts/daemon.sh status
+```
+
+Confirm the daemon is running and the org's Workflows tab loads with the
+expected catalog. Escalate any startup or catalog discrepancy.
+
+## Checks and recovery
+
 The default immutable inspection creates no DB sidecars or org fence.
 It checks path, lifecycle, checkpoint, org identity, layout, marker,
-pending keys, integrity, FKs and complete compatible history. Check and apply
-refuse before writing if any definition occupies rowid -1 or if all rowids
-in a nonempty definitions table are negative. In the latter case, successive
+pending keys when present, integrity, foreign keys and complete compatible
+history. Check and apply refuse before writing if any definition occupies
+rowid -1 or if all rowids in a nonempty definitions table are negative.
+In the latter case, successive
 implicit inserts would eventually reach the reserved -1. An empty table or
 a nonnegative maximum avoids the reserved -1 during implicit allocation if
 -1 is free. This check gives no general allocation guarantee.
-The first result is `migration_required` or `verified`. Verified reapply
-performs no installation or write.
 
 Apply checks the backup, acquires exclusive org access and rechecks under
-BEGIN IMMEDIATE. It installs only the empty companion, its indexes and
-guards. A typed row digest including counts, original rowids and pending
-keys must agree before commit and after reopen. Expect `migrated` then
-`verified`. No preset, settings, run, task or role is allocated.
+BEGIN IMMEDIATE. It adds only the empty `workflow_seq_author_operations`,
+`workflow_seq_author_versions` and `workflow_seq_retirements` tables,
+the `workflow_seq_author_head` index and the authoring guard triggers.
+The digest of existing sequential and ownership rows includes counts,
+original rowids and any pending keys. It must match before commit and
+after reopen. No existing row, audit record or other schema object changes.
 
 On any failure keep the org stopped and preserve the DB, sidecars, lock
 observations and backup. A precommit error rolls the transaction back.
 After an interrupted commit, lost acknowledgment or failed reopen, use a
 fresh read-only inspection before considering any further action. A verified
-target needs no resend. An exact pending source still needs a separately
+target needs no resend. An eligible unmigrated source still needs a separately
 authorized decision to apply. Escalate any partial, damaged, inaccessible
 or uncertain state. Never drop guards, downgrade code, delete lock files,
 rewrite rows or restore automatically. Total removal of all companion
-evidence can look like old pending storage. Never serve a suspected copy.
+evidence can look like pre-authoring storage. Never serve a suspected copy.

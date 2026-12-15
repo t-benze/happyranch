@@ -1891,13 +1891,17 @@ full review and scoped QA precede manager guarded merge.
 ## Org workflow storage
 
 Fresh orgs include the authoring companion on pending schema2/ownership2.
-Existing databases retain their installed layout. Only the complete pending
-shape qualifies for the [offline migration](../../operations/workflow-authoring.md).
+Existing databases never gain authoring at boot. The [offline migration](../../operations/workflow-authoring.md)
+accepts exact schema2/ownership2 storage on either the classic layout with
+Coding or the pending layout. It adds only the three empty authoring tables,
+the `workflow_seq_author_head` index and the authoring guards. Existing rows
+and audit history stay intact. Classic keeps its complete history reads and
+limits, with no `workflow_seq_pending` table or pending indexes or triggers.
 Startup, selected readers and complete readers compare the appropriate
 literal schema. An altered table, trigger, index, temporary shadow or
 partial suffix refuses. The schema marker stays 2. With only a Coding
 retirement, losing every companion object including definitions guards
-can leave no evidence distinguishing the copy from old pending. Preserve
+can leave no evidence distinguishing the copy from its pre-authoring layout. Preserve
 backups and quarantine suspected damage.
 
 Only generic definitions and pins accept `org/<slug>/<32 lowercase hex>`.
@@ -1935,6 +1939,40 @@ choices (token, label, destination and name), and cancel_only_destination.
 Use the pinned data and actual visit path. On unverified history show
 Unavailable and Retry. Never substitute latest names or an empty count.
 
+### Team-manager creation
+
+A team manager can create a new org workflow from a current, active,
+non-recovery task session using the [CLI](../web-and-cli.md#team-manager-workflow-creation).
+The server verifies the attached org, active binding, task assignment,
+current session, task state and manager role again inside the writer.
+The task session supplies all provenance. An Authorization header is
+refused. Agent commands must use the same closed Save envelope and
+document validator as the Founder with null identity and base version 0.
+Each new operation mints an independent identity, even for an identical
+name. New runs stay Disabled until the Founder allows them. Only the
+Founder can edit, retire or change settings. Coding remains read-only.
+
+* Authoring principals are `founder` and `agent:<id>`, with the ID matching
+  `[a-z0-9_-]{1,64}`. The three authoring tables enforce Save only and
+  version 1 for agents, with Founder-only retirement. The former
+  Founder-only table shape fails exact comparison.
+* The immutable `org-workflow-receipt@2` has the same fields as the
+  Founder receipt with the agent principal and an additional `provenance`
+  object containing `agent_id`, `task_id` and `session_id`. The principal
+  must match the agent. Org list and detail read version one's verified
+  receipt even after edits. They expose `created_by` as `{"kind":"founder"}`
+  or `{"kind":"agent","agent_id":"manager","task_id":"TASK-123"}`.
+* The same transaction records one `workflow_agent_created` audit event
+  with the real task ID and agent ID. Its payload contains `identity`,
+  `version`, `definition_id`, `operation_key`, `session_id` and
+  `receipt_digest`. Rollback removes both records. An exact replay under
+  the same org, principal and key returns the original receipt with no
+  second event. Changed bytes conflict.
+* The internal agent settings key hashes the canonical array
+  `[org_slug, principal, operation_key]` with SHA-256 under `author-save/`.
+  The settings principal remains `founder`. Founder commands retain
+  `org-workflow-receipt@1` and the original two-element key derivation.
+
 ### Founder publication
 
 The [Founder API](../web-and-cli.md#founder-workflow-authoring) supports
@@ -1967,7 +2005,7 @@ identities through the same role-free limits and admission endpoints.
 * Generation 1 is Disabled with 64 visits, 4096 events and 4 recoveries.
   Each edit inherits admission and scalar ceilings from the latest verified
   generation. Keep explicit node caps only for surviving keys. Omission
-  remains omitted and an explicitly empty map remains empty. The internal
+  remains omitted and an explicitly empty map remains empty. The Founder’s internal
   settings key is `author-save/` plus SHA-256 of the canonical array
   [org slug, operation key]. Historical original-key replay precedes the
   reserved-prefix guard. Prefix alone proves no author linkage.

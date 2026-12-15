@@ -465,6 +465,21 @@ fresh `daemon.port` file as its readiness signal.
 
 To permanently deny an already-retired current-v2 custom skill without deleting its history or files, use `happyranch skills purge <skill-id> --org <org>`. The CLI asks you to type the exact slug; automation may pass `--typed-slug`. This is an irreversible logical purge (`physical_erasure=false`), and repeated calls return the existing tombstone. Removed tombstones are hidden from the ordinary Custom catalog and available in its explicit Removed view and by saved detail URL; their permanently reserved slugs cannot be recreated. Current policy is withdrawn by supersession while all rule history is retained. Downgrade alone leaves the record retired and invisible; the documented pre-purge-binary limitation requires both an operator downgrade and explicit restore of that exact record, while purge-aware restore refuses permanently.
 
+## Create an org workflow
+
+```bash
+happyranch workflows authoring create --org ORG --session-id SID --from-file /absolute/create.json --json
+```
+
+Team managers can create from an active, current, non-recovery task session.
+Supply an absolute path to canonical `org-workflow-save@1` JSON with
+`identity` set to null and `base_version` set to 0. Keep the returned
+`org-workflow-receipt@2`. If the reply is lost, the same manager can
+recover it with the identical file and operation key. Each new creation
+gets a separate identity and starts Disabled, even if its name matches
+another workflow. The Founder controls edits, retirement and Allow runs.
+See the [document grammar](https://github.com/t-benze/happyranch/blob/main/docs/agent-guides/contracts/reusable-workflows.md#document-grammar-and-diagnostics).
+
 ## Human-only sequential cancellation business close
 
 `happyranch sequential-cancel-close-never-launched --org ORG --from-file /absolute/command.json`

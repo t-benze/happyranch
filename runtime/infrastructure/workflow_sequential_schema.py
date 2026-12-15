@@ -465,7 +465,8 @@ def _author_guards() -> str:
 
 _AUTHOR_OWNER = """
   org_slug TEXT NOT NULL CHECK(length(org_slug) BETWEEN 1 AND 40 AND org_slug NOT GLOB '*[^a-z0-9-]*'),
-  principal TEXT NOT NULL CHECK(principal='founder'),
+  principal TEXT NOT NULL CHECK(principal='founder' OR (substr(principal,1,6)='agent:' AND length(principal) BETWEEN 7 AND 70
+    AND substr(principal,7) NOT GLOB '*[^a-z0-9_-]*')),
   operation_key TEXT NOT NULL CHECK(length(operation_key)=32 AND operation_key NOT GLOB '*[^a-f0-9]*'),
 """
 _AUTHOR_LINK = """
@@ -480,6 +481,7 @@ AUTHOR_DDL = f"""CREATE TABLE workflow_seq_author_operations (
   request_digest TEXT NOT NULL CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^a-f0-9]*'),
   receipt_bytes BLOB NOT NULL CHECK(length(receipt_bytes) BETWEEN 1 AND 131072),
   receipt_digest TEXT NOT NULL CHECK(length(receipt_digest)=64 AND receipt_digest NOT GLOB '*[^a-f0-9]*'),
+  CHECK(principal='founder' OR action='save'),
   PRIMARY KEY(org_slug,principal,operation_key), CHECK(rowid!=-1)
 ) STRICT;
 CREATE TABLE workflow_seq_author_versions (
@@ -495,6 +497,7 @@ CREATE TABLE workflow_seq_author_versions (
   compiler_revision INTEGER NOT NULL CHECK(compiler_revision=1),
   document_bytes BLOB NOT NULL CHECK(length(document_bytes) BETWEEN 1 AND 98304),
   document_digest TEXT NOT NULL CHECK(length(document_digest)=64 AND document_digest NOT GLOB '*[^a-f0-9]*'),
+  CHECK(principal='founder' OR version=1),
   PRIMARY KEY(org_slug,identity,version), CHECK(rowid!=-1),
   {_AUTHOR_LINK}
 ) STRICT;
@@ -505,6 +508,7 @@ CREATE TABLE workflow_seq_retirements (
   base_version INTEGER NOT NULL CHECK(base_version>0),
   definition_id TEXT NOT NULL REFERENCES workflow_seq_definitions(id),
   definition_digest TEXT NOT NULL CHECK(length(definition_digest)=64 AND definition_digest NOT GLOB '*[^a-f0-9]*'),
+  CHECK(principal='founder'),
   PRIMARY KEY(org_slug,identity), CHECK(rowid!=-1),
   {_AUTHOR_LINK}
 ) STRICT;

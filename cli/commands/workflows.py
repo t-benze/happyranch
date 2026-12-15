@@ -77,11 +77,47 @@ def cmd_workflow_cutover(args: argparse.Namespace) -> None:
         raise SystemExit(1)
 
 
+def cmd_workflow_create(args: argparse.Namespace) -> None:
+    from runtime.runtime import port_file
+
+    path = require_absolute_payload_path(args.from_file, kind="workflow-create")
+    try:
+        org = resolve_org_slug(args_org=args.org, available=[])
+        with Path(path).open("rb") as source:
+            raw = source.read(131073)
+        if len(raw) > 131072:
+            print("error: request_too_large", file=sys.stderr)
+            raise SystemExit(2)
+        port = port_file().read_text().strip()
+        if not port.isascii() or not port.isdecimal() or not 0 < int(port) <= 65535:
+            raise ValueError("daemon_port_unavailable")
+        with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False, timeout=30.0,
+                          headers={"X-HappyRanch-Surface": "cli", "Content-Type": "application/json"}) as client:
+            response = client.put(f"/api/v1/orgs/{org}/workflows/sequential/authoring/v1/agent/create",
+                                  params={"session_id": args.session_id}, content=raw)
+        if response.status_code != 200:
+            _print_error(response)
+        print(json.dumps(response.json(), ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+    except (OSError, ValueError, httpx.HTTPError):
+        print("error: workflow create unavailable. Preserve the original bytes and operation key.", file=sys.stderr)
+        raise SystemExit(2) from None
+
+
 def register(sub: argparse._SubParsersAction) -> None:
     from cli.commands.workflow_sequential_cancel_close import register as register_cancel_close
     register_cancel_close(sub)
     workflows = sub.add_parser("workflows", help="Current sequential workflows and retained cutover state")
     workflow_sub = workflows.add_subparsers(dest="workflows_command", required=True)
+    authoring = workflow_sub.add_parser('authoring', help='Team-manager workflow creation')
+    create_help = ('Create a new Disabled org workflow from a current team-manager task session. '
+                   'Only the Founder can edit, retire or Allow runs.')
+    create = authoring.add_subparsers(required=True).add_parser('create', help=create_help, description=create_help)
+    create.add_argument('--org', required=True)
+    create.add_argument('--session-id', required=True)
+    create.add_argument('--from-file', required=True, help='Absolute path to canonical org-workflow-save@1 JSON '
+                        'with identity null and base_version 0')
+    create.add_argument('--json', action='store_true', required=True)
+    create.set_defaults(func=cmd_workflow_create)
     from cli.commands.workflow_sequential_transport import cmd_workflow_sequential
     sequential_help = ('Compose Start@1 or eligible @2 preset and org runs. '
                        'Submit via completion. Founder authoring is HTTP-only.')

@@ -92,7 +92,7 @@ def native_history(closed_visit: tuple, monkeypatch: pytest.MonkeyPatch) -> tupl
     conn, run, visit, result_id = closed_visit
     # This storage fixture predates generic source wait sets. Isolate that
     # unrelated source gate; S4A exercises the complete genuine Held writer.
-    monkeypatch.setattr("runtime.workflows.sequential_initiator.source_owner", lambda *_: True)
+    monkeypatch.setattr("runtime.workflows.sequential_initiator.source_owner", lambda *_, **__: True)
     conn.execute("UPDATE tasks SET team='synthetic-team' WHERE id=?", (run["source_task_id"],))
     conn.execute("UPDATE tasks SET team='synthetic-team',task_type='subtask' WHERE id=?",
                  (run["carrier_task_id"],))

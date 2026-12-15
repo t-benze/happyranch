@@ -608,6 +608,7 @@ def create_app(state: DaemonState) -> FastAPI:
     app.include_router(workflow_cutover.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-cutover"])
     from runtime.daemon.routes import workflow_sequential
     app.include_router(workflow_sequential.router, prefix="/api/v1/orgs/{slug}", tags=["workflow-sequential"])
+    app.include_router(workflow_sequential.agent_author, prefix="/api/v1/orgs/{slug}")
     from runtime.daemon.routes import workflow_setup
     app.include_router(workflow_setup.router, prefix="/api/v1", tags=["workflow-setup"])
     from runtime.daemon.routes import workflow_sequential_tasks

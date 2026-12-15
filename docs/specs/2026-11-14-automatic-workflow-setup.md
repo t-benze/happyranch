@@ -48,8 +48,10 @@ schema2, with current definition-only bundled-preset registration.
 Fresh orgs also install the complete [authoring companion](../agent-guides/contracts/reusable-workflows.md#org-workflow-storage)
 on the pending layout. Existing absent, classic and pending orgs never gain
 these objects at startup. Only the [offline authoring procedure](../operations/workflow-authoring.md)
-can extend exact pending storage. Marker 2 and exactly three registered
-package pins remain the setup contract. Author versions are never presets.
+can extend exact schema2/ownership2 storage on classic orgs with Coding
+or on pending orgs. It preserves the installed layout. Marker 2 and exactly
+three registered package pins remain the setup contract. Author versions
+are never presets.
 
 PR2 stage 2A extends fresh schema2 with the exact pending-notification/index
 suffix described in the [current storage contract](../agent-guides/contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).

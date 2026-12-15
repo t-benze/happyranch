@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect a stopped pending org or explicitly install its authoring companion."""
+"""Inspect or install authoring storage on a stopped classic or pending org."""
 from __future__ import annotations
 
 import argparse
@@ -54,10 +54,11 @@ def _offline(runtime_root: Path) -> tuple:
     return snapshot, lock
 
 
-def _verify(conn: sqlite3.Connection, org: str) -> bool:
+def _verify(conn: sqlite3.Connection, org: str) -> None:
     layout = read_sequential_layout(conn)
     if not layout.sequential or layout.schema_version != 2 or layout.ownership != 2:
         raise ValueError('workflow_pending_requires_sequential_schema2')
+    _check(layout.pending or layout.coding, 'classic_coding_or_pending_required')
     if [tuple(row) for row in conn.execute('SELECT version FROM workflow_seq_schema_versions')] != [(2,)]:
         raise ValueError('workflow_pending_marker_invalid')
     # Preserve engine-1/retained compatibility; do not run the new engine's
@@ -76,7 +77,6 @@ def _verify(conn: sqlite3.Connection, org: str) -> bool:
         for left, right in ((actual, expected), (expected, actual)):
             if conn.execute(f'SELECT * FROM ({left}) EXCEPT SELECT * FROM ({right}) LIMIT 1').fetchone():
                 raise ValueError('workflow_pending_key_conflict')
-    return layout.pending
 
 
 def _check(condition, code):
@@ -91,7 +91,7 @@ def _hash(path):
 
 def _inspect(conn, path, org):
     identity = _coding_org_identity(conn, expected_org_slug=org, expected_path=str(path))
-    _check(_verify(conn, org), 'pending_required')
+    _verify(conn, org)
     _check(conn.execute('PRAGMA integrity_check').fetchall() == [('ok',)], 'integrity')
     _check(not conn.execute('SELECT 1 FROM workflow_seq_definitions WHERE rowid=-1').fetchone(), 'sentinel')
     # A negative maximum would eventually allocate the reserved -1 on append.
@@ -101,7 +101,7 @@ def _inspect(conn, path, org):
     # Compare the complete typed sequence, including original rowids. Pending
     # is WITHOUT ROWID and ordered by its exact composite key.
     digest = hashlib.sha256()
-    for table in (*sequential_tables(2, pending=True), 'workflow_task_ownership'):
+    for table in (*sequential_tables(2, pending=layout.pending), 'workflow_task_ownership'):
         projection, order = ('*', '1,2') if table == 'workflow_seq_pending' else ('rowid,*', 'rowid')
         count = 0
         for row in conn.execute(f'SELECT {projection} FROM {table} ORDER BY {order}'):
