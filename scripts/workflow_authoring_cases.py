@@ -460,6 +460,9 @@ def prepare_frozen_authoring(conn: sqlite3.Connection) -> None:
         ORDER BY name""").fetchall()
     if not schema:  # Original assignment exports predate authoring.
         return
+    if sha256(_bytes(schema)).hexdigest() == '0e0c89ad5543e54479738f2b172f1145cfbc7feb7a834e90b277de1409443a5f':
+        assert read_sequential_layout(conn).authoring  # PR4 capture, already current
+        return
     assert sha256(_bytes(schema)).hexdigest() == 'bd3d0a20cc96150829968bce8de7ac26f40bbf21169571772483d7a374f64f00'
     refused(lambda: read_sequential_layout(conn), 'workflow_seq_complete_layout_mismatch')
     for table in AUTHOR_TABLES:
@@ -568,7 +571,7 @@ def classic_migration(ns: dict, root: Path, home: Path, path: Path) -> None:
         layout = read_sequential_layout(conn)
     assert layout.coding and not layout.pending and not layout.authoring
     if layout.document == 'F':
-        assert rows['workflow_seq_definitions'][0] == 3
+        assert rows['workflow_seq_definitions'][0] == 2
     else:
         assert layout.document == 'J' and rows['workflow_seq_runs'][0] > 0
     assert rows['audit_log'][0] > 0

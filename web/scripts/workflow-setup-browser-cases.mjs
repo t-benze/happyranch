@@ -31,12 +31,19 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
     res.end(JSON.stringify(body));
   };
   const fail = (res, status, code) => json(res, status, { detail: { code } });
-  const latestPin = identity => copy(seed.definitions.definitions.filter(d => d.pin.identity === identity)
+  // Old-server and original-operation stimuli come from real retained history.
+  // Keep the current server's Setup export intact for two-pin reads.
+  const retained = seed.history?.find(d => d.run.definition.identity === DRAFT);
+  const draft = seed.definitions.definitions.find(d => d.pin.identity === DRAFT)
+    ?? (retained && { id: retained.run.definition_id, pin: retained.run.definition, definition_json: retained.definition_json });
+  const currentPins = seed.definitions.definitions.filter(d => d.pin.identity !== DRAFT);
+  const oldPins = draft ? [...currentPins, draft] : currentPins;
+  const latestPin = identity => copy(oldPins.filter(d => d.pin.identity === identity)
     .sort((a, b) => b.pin.version - a.pin.version)[0].pin);
   // Draft → Review baseline: the exported generic Coding view re-pinned to the
   // exported Draft v1 pin with that definition's limits (controlled stimulus).
   const draftLimits = () => {
-    const def = JSON.parse(seed.definitions.definitions.find(d => d.pin.identity === DRAFT).definition_json);
+    const def = JSON.parse(draft.definition_json);
     return { ...def.limits, node_revisions: Object.fromEntries(def.nodes.map(n => [n.id, n.limits.revisions])) };
   };
   const baseline = (identity = active) => {
@@ -79,7 +86,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
   };
   // Old three-pin authoring rows: Coding and Draft presets plus a same-name org workflow.
   const authoring = () => {
-    const def = identity => seed.definitions.definitions.filter(d => d.pin.identity === identity).sort((a, b) => b.pin.version - a.pin.version)[0];
+    const def = identity => oldPins.filter(d => d.pin.identity === identity).sort((a, b) => b.pin.version - a.pin.version)[0];
     const preset = (identity, name) => { const d = def(identity); const nodes = JSON.parse(d.definition_json).nodes.map(n => n.id);
       return { identity, version: d.pin.version, definition_id: d.id, definition_digest: d.pin.definition_digest, source_digest: d.pin.source_digest,
         origin: 'release', actions: ['view'], name, node_count: nodes.length, node_names: nodes, path_count: nodes.length }; };
@@ -95,7 +102,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       [custom.definition_id]: { ...custom, document, high_water: '0000000000000002', resolved: [] } } };
   };
   const fixture = {
-    seed, grouping, subtasks, history,
+    seed, grouping, subtasks, history, draftLimits,
     authoring,
     reset({ state = 'Disabled', definitions = 'mixed', read = 'ok', workflow = CODING, other = 'Disabled', authoringList = 'three-pin' } = {}) {
       history.active = false; authoringMode = authoringList;
@@ -103,7 +110,8 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
       const otherId = workflow === CODING ? DRAFT : CODING;
       // `other` seeds the same org's other workflow; OTHER org starts Disabled for both.
       current = { [org]: { [workflow]: state === 'none' ? null : state === 'legacy' ? legacy() : view(1, state, workflow),
-        [otherId]: other === 'none' ? null : view(1, other, otherId) }, [OTHER]: { [CODING]: view(1, 'Disabled', CODING), [DRAFT]: view(1, 'Disabled', DRAFT) } };
+        [otherId]: other === 'none' || !draft ? null : view(1, other, otherId) },
+        [OTHER]: { [CODING]: view(1, 'Disabled', CODING), [DRAFT]: draft ? view(1, 'Disabled', DRAFT) : null } };
       definitionMode = definitions; readMode = read; mutationMode = 'ok'; lookupMode = 'ok';
     },
     /** An original an older web sent and an older server committed, before this page existed. */
@@ -187,12 +195,12 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
         if (definitionMode === 'loading') return 'hang';
         if (definitionMode === 'denied') { fail(res, 403, 'synthetic_denied'); return true; }
         if (definitionMode === 'error') { fail(res, 503, 'synthetic_read_error'); return true; }
-        const data = copy(seed.definitions ?? { format: 'workflow-sequential-definitions-view@2', storage: 'storage readable', definitions: [] });
+        const data = copy(seed.definitions);
+        if (['mixed', 'reverse', 'no-coding'].includes(definitionMode)) data.definitions = copy(oldPins);
         if (definitionMode === 'reverse') data.definitions.reverse();
         if (definitionMode === 'legacy') data.definitions = data.definitions.filter(d => d.pin.version === 2);
         if (definitionMode === 'empty') data.definitions = [];
-        // `two-pin` simulates the PR 4 server (Draft omitted); `mixed`/`reverse` are the current three-pin responses.
-        if (definitionMode === 'two-pin') data.definitions = data.definitions.filter(d => d.pin.identity !== DRAFT);
+        if (definitionMode === 'two-pin') data.definitions = copy(currentPins);
         if (definitionMode === 'no-coding') data.definitions = data.definitions.filter(d => d.pin.identity !== CODING);
         if (definitionMode === 'custom-only') {
           const base = data.definitions.find(d => d.pin.identity === CODING && d.pin.compiler.endsWith('@2'));
@@ -283,6 +291,9 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   const { openPage, closePage, evaluate, waitTrue, clickSrc, capture, check, endCase, cdp, ledger, base, tr, seedLocale, crossTabSwitch } = h;
   // THR-436 PR 3: Draft → Review left Setup. A00.2/W01–W05 run for Coding only; the
   // retired DR-A00.2/DR-W01–W05 IDs have no alias (D01–D08 and W13 are their successors).
+  if (selected.split(',').some(id => id.trim().startsWith('DR-'))) {
+    throw new Error('retired workflow case, choose D01–D08 or W13');
+  }
   const wf = { identity: CODING, query: '' };
   const { beginCase } = h;
   const want = id => selected === 'all' || selected.split(',').includes(id);
@@ -335,9 +346,8 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     const pin = f.pin(DRAFT);
     if (kind === 'admission') return { format: 'workflow-sequential-admission@1', operation_key: `sequential-admission:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
       expected_generation: 1, definition: pin, admission: 'Allowed' };
-    const draft = JSON.parse(f.seed.definitions.definitions.find(d => d.pin.identity === DRAFT).definition_json);
     return { ...copy(f.seed.saved.command), operation_key: `sequential-settings:00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
-      expected_generation: 1, definition: pin, limits: { ...draft.limits, node_revisions: Object.fromEntries(draft.nodes.map(node => [node.id, node.limits.revisions])) } };
+      expected_generation: 1, definition: pin, limits: f.draftLimits() };
   };
   // The pre-PR 3 web stored oldClaimJournal() (setup-journal-seed.mjs) before that send.
   const seedJournal = (slug, record) => `localStorage.setItem(${quote(journalKey(slug))}, ${quote(record)});`;
@@ -466,11 +476,11 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     if (want('D03')) {
       for (const [definitions, expected] of [['mixed','form'],['reverse','form'],['two-pin','form'],['stale','form'],['no-coding','notInstalled'],['custom-only','notInstalled'],
         ['empty','seqwf.definitionsEmpty'],['malformed','seqwf.defUnparsed'],['loading','seqwf.loading'],['denied','seqwf.denied'],['error','seqwf.error']]) {
-        beginCase(`D03-${definitions}`, 'no Draft choice, label or fetch for old three-pin, simulated two-pin, stale, missing Coding, custom-only, empty and failed reads');
+        beginCase(`D03-${definitions}`, 'no Draft choice, label or fetch for old three-pin, current two-pin, stale, missing Coding, custom-only, empty and failed reads');
         const from = ledger.length;
         const page = await open({ definitions: definitions === 'stale' ? 'mixed' : definitions, noForm: expected !== 'form' });
         if (definitions === 'stale') {
-          // Cached three-pin data, then a foreground refresh returning the simulated two-pin list.
+          // Cached three-pin data, then a foreground refresh returning the current two-pin list.
           f.reset({ definitions: 'two-pin' });
           await crossTabSwitch(page, 'en');
           await pause(300);

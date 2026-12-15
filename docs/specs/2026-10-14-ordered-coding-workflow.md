@@ -1,5 +1,7 @@
 # Ordered coding workflow — agent-read contract
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 > Historical Coding v1 design. THR-336 cleanup B removes its operational
 > services, transports, semantic readers, resource loader and packaged v1 JSON.
 > Dormant stored seed bytes and SQL remain untouched. Current Coding v2/v3,

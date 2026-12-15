@@ -1,5 +1,7 @@
 # Founder-only never-launched cancelled-run close
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 > Status: implementation proposed; pending independent delivery gates
 > Current Source: docs/agent-guides/contracts/runtime-lifecycle.md
 > Notes: Human business close preserves original native cleanup contracts.

@@ -21,6 +21,7 @@ from runtime.workflows.sequential_history import (
     StorageSettings, GenericStorageSettings, _storage_settings, _generic_limits_value, _GENERIC_LIMITS_SCHEMA,
     _ReadBudget, _bytes, _decode, _parse, _sql_budget, read_sequential_history,
 )
+from runtime.workflows.sequential_release import is_withdrawn_preset
 from runtime.workflows.sequential_task_history import read_write_history
 from runtime.workflows.sequential_setup_history import current_settings, read_setup_history
 from runtime.workflows.sequential_coding_evidence import _current_authority
@@ -134,6 +135,9 @@ def _selection(conn: sqlite3.Connection, org: Any, command: SetupCommand, captur
                budget: _ReadBudget, *, scoped: bool = False) -> tuple[dict, Snapshot, int]:
     if command.operation_key.startswith('author-save/'):
         raise ProjectionRefusal('sequential_settings_operation_conflict')
+    # _inspect resolves original operations before either fresh selection.
+    if is_withdrawn_preset(command.definition):
+        raise ProjectionRefusal('sequential_definition_conflict')
     if (conn.execute("SELECT 1 FROM sqlite_schema WHERE name='workflow_seq_retirements'").fetchone()
             and conn.execute('SELECT 1 FROM workflow_seq_retirements WHERE org_slug=? AND identity=?',
                              (org.slug, command.definition.identity)).fetchone()):

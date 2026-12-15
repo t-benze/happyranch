@@ -1,5 +1,7 @@
 # Automatic workflow setup — incremental delivery
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 > THR-404 group 6: sequential settings writes/original replay and builtin catalog
 > registration originally authenticate selected definition/settings chains with zero run
 > roots. PR3 D36/D38 narrows eligible paths to original pins/receipts plus indexed

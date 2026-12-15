@@ -35,9 +35,10 @@ async def retirement(ns: dict, f: Any) -> None:
     selected = await request(f, PATH+'workflows')
     presets = {r['identity']: r for r in selected['workflows']}
     coding = presets['release/happyranch/coding']
-    assert coding['actions'] == ['view', 'retire'] and presets[ns['DR_IDENTITY']]['actions'] == ['view']
+    assert coding['actions'] == ['view', 'retire'] and set(presets) == {ns['CODING']}
     before = ns['dr_inventory'](f)
-    await request(f, PATH+'retire', retire(presets[ns['DR_IDENTITY']]), 409)
+    historical = dict(identity=ns['DR_IDENTITY'], version=1, definition_digest=ns['DR_DIGEST'])
+    await request(f, PATH+'retire', retire(historical), 409)
     await request(f, PATH+'retire', dict(retire(coding), definition_digest='0'*64), 409)
     assert ns['dr_inventory'](f) == before
     document = save()
@@ -547,9 +548,8 @@ async def large_discovery(ns: dict, f: Any, version: int, boundary: bool) -> Non
     selector = f'{identity}@{version}'
     page = (await ns['dr_read'](f, params={'session_id': sid, 'index': '1'})).json()
     entries = {item['selector']: item for item in page['entries']}
-    assert set(entries) == {'release/happyranch/coding@3', ns['DR_IDENTITY']+'@1', selector}
+    assert set(entries) == {'release/happyranch/coding@3', selector}
     assert entries['release/happyranch/coding@3']['name'] == 'Coding'
-    assert entries[ns['DR_IDENTITY']+'@1']['name'] == 'Draft → Review'
     assert page['next_after'] is None and entries[selector]['name'] == doc['name']
     assert entries[selector]['pin']['definition_digest'] == head['definition_digest']
     for param in ('definition', 'definitions'):
@@ -584,6 +584,7 @@ async def discovery(ns: dict, f: Any) -> None:
     found = []
     for _ in range(len(entries)):
         page = (await read(params=query)).json()
+        assert all(item['pin']['identity'] != ns['DR_IDENTITY'] for item in page['entries'])
         found.extend(item['selector'] for item in page['entries'] if item['pin']['identity'].startswith('org/'))
         if not page['next_after']:
             break

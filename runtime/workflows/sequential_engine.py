@@ -693,6 +693,11 @@ def _prepare_generic_admission(conn: sqlite3.Connection, db: Database, *, org_sl
     authority._validate_admission_uncommitted(conn, capture)
     command = _parse(start, parse_assignment_start, budget)
     _require(assignments.authority == capture and assignments.start_bytes == start, 'assignment_capture_conflict')
+    # A batch can supply already selected pins and skip _pins. This path
+    # is fresh only, after the single and batch replay branches.
+    from runtime.workflows.sequential_release import SequentialReleaseUnavailable, is_withdrawn_preset
+    if pins is not None and (is_withdrawn_preset(command.definition) or is_withdrawn_preset(pins[0].pin)):
+        raise SequentialReleaseUnavailable('sequential_release_unavailable')
     stored, setting, snapshot = (_generic_selection(conn, org_slug=org_slug, command=command, budget=budget)
         if pins is None else pins)
     _require(stored == compiled and setting == settings_row and snapshot.limits == original_limits,

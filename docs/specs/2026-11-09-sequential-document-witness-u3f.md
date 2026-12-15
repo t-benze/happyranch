@@ -1,5 +1,7 @@
 # U3f / U5a sequential document witnesses
 
+> **THR-436 update.** The ABI @1 document examples remain [historical fixtures](../agent-guides/contracts/reusable-workflows.md#bundled-data-and-acceptance-status-1). Their original witness contract is unchanged.
+
 S4b version boundary: generic definition@2 uses current generic assignment and
 declared recipient checks for selected inputs, with no document/Coding capability
 witness or domain supplement. Rendered node data excludes unaddressed output;

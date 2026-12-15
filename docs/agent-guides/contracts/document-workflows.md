@@ -1,6 +1,6 @@
 # Workflow foundation and document-review contracts
 
-The supported [Draft → Review sequential bundle](reusable-workflows.md#r2-unit-c-supported-draft--review-bundle) uses generic callback@2 and addressed immutable outputs, separately from the retired old lane below. It does not restore activation, human signing/staging or review claim/launch.
+[Withdrawn preset history](reusable-workflows.md#withdrawn-preset-history) covers admitted sequential callback@2 work and addressed outputs. It does not restore activation, signing, staging, claims or launches in the retired service.
 
 The caller-first library cleanup also removes the old Coding dispatcher class.
 Its native terminal observation encoder remains for current task and Pause
@@ -71,7 +71,6 @@ Positive rows in those operational families refuse as
 `workflow_document_data_unsupported`; they are never treated as empty or drained.
 Canonical dormant DDL, schema markers, cutover history, generic source byte/digest
 and foreign-key checks, current ownership and the sequential readers remain.
-The supported Draft → Review bundle uses the current sequential engine.
 
 ## Historical foundation and document-review contracts
 

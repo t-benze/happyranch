@@ -1,6 +1,6 @@
 # Goal-end order, long groups first. Each full/conditional line is one argv.
-# 785 spellings (125 full, 1 conditional, 15 on-demand, 536 subsets, 108 aliases).
-# Five additional classic pairs bring the plan to 130 processes (131 with --notifications).
+# 789 spellings (129 full, 1 conditional, 15 on-demand, 536 subsets, 108 aliases).
+# Five additional classic pairs bring the plan to 134 processes (135 with --notifications).
 # Default (no arguments) is covered by its component groups, including every
 # visit job and the startup tail. Do not repeat the serial invocation.
 # Include the conditional row only for notification, delivery or schema-validation changes.
@@ -49,6 +49,10 @@ full --setup-admission=legacy_golden
 
 # No standalone aggregate for these families.
 full --pin-history=fresh
+full --pin-history=cutover
+full --pin-history=settings
+full --pin-history=writers
+full --pin-history=mixed
 full --pin-history=legacy
 full --pin-history=links
 full --pin-history=pins

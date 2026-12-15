@@ -47,8 +47,7 @@ async def org_client(tmp_path: Path) -> AsyncIterator[OrgClient]:
             assert org.db.execute("PRAGMA foreign_key_check").fetchall() == []
             assert {tuple(row) for row in org.db.execute(
                 "SELECT identity,version FROM workflow_seq_definitions")} == {
-                    ("release/happyranch/coding", 2), ("release/happyranch/coding", 3),
-                    ("release/happyranch/draft-review", 1)}
+                    ("release/happyranch/coding", 2), ("release/happyranch/coding", 3)}
             assert org.db.execute("SELECT count(*) FROM workflow_seq_runs").fetchone()[0] == 0
             yield value
 

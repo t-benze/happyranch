@@ -1,5 +1,7 @@
 # Sequential Coding U9: release selection and atomic fresh-start cutover
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 THR-336 cleanup B disconnects the old Coding start decision, callback,
 progression, cancellation and rediscovery mounts. Singular starts accept only
 `workflow-sequential-start@1`; unsupported formats refuse before persisting a

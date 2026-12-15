@@ -62,26 +62,6 @@ def job_owner(f: Any) -> None:
     (f.root / 'workspaces' / f.agent).mkdir(parents=True, exist_ok=True)
 
 
-def park(ns: dict, f: Any) -> None:
-    from runtime.orchestrator.task_pause import _invocation
-
-    job_owner(f)
-    f.owner = f.dispatcher.queue_started(f.task_id)
-    inv = f.invocation = f.owner['invocation']
-    f.sid = inv.session_id
-    inv.publish_binding = lambda: f.org.sessions._set_active_locked(
-        f.task_id, f.agent, f.sid, org_slug=ORG, recovery=False)
-    assert inv.commit()
-    token = _invocation.set(inv)
-    try:
-        jid = ns['visit_job_submit'](f)['id']
-        ns['visit_job_report'](f, [jid])
-        ns['visit_job_close'](f)
-        assert f.db.get_task(f.task_id).block_kind == 'blocked_on_job'
-    finally:
-        _invocation.reset(token)
-
-
 async def responses(f: Any) -> dict:
     paths = set()
     for run in runs(f):
@@ -99,64 +79,6 @@ async def responses(f: Any) -> dict:
     return result
 
 
-async def capture(ns: dict) -> None:
-    """Run with original writers only. Never refresh expected data in reader cases."""
-    snapshots = {}
-
-    async def freeze(name: str) -> None:
-        run = runs(f)[0]
-        assert tuple(run[k] for k in ('state', 'progress', 'terminal_outcome')) == STATES[name], (
-            name, run['state'], run['progress'], run['terminal_outcome'])
-        assert not f.conn.in_transaction
-        views = await responses(f)
-        with tempfile.TemporaryDirectory() as scratch:
-            path = Path(scratch) / 'private.sqlite'
-            with closing(sqlite3.connect(path)) as dest:
-                f.conn.backup(dest)  # includes committed WAL and original rowids
-            raw = path.read_bytes()
-        snapshots[name] = dict(db=base64.b64encode(raw).decode(), digest=sha256(raw).hexdigest(),
-            views=views, callback=f.original_callback[1], commands=[f.draft_save,
-                ns['setup_admission'](f.draft_save, 'draft-save-allow', 1)],
-            receipts={k: v.decode() for k, v in f.operation_receipts.items()})
-        print(name, run['id'], snapshots[name]['digest'], flush=True)
-
-    async with ns['dr_fixture']() as f:
-        f.before_release = lambda: freeze('source')
-        run = (await ns['dr_start'](f))[0]['id']
-        await freeze('queued')
-        f.before_callback = lambda: freeze('bound')
-        await ns['dr_visit'](f, run, 'produced', positive=False)
-        await freeze('result')
-    async with ns['dr_fixture']() as f:
-        first, sibling = await ns['dr_start'](f, (DRAFT, CODING))
-        await ns['dr_visit'](f, first['id'], 'BLOCK', findings=['Await the original initiator'])
-        await ns['dr_visit'](f, sibling['id'], 'produced')
-        await freeze('held')
-    async with ns['dr_fixture']() as f:
-        await ns['dr_start'](f)
-        await asyncio.to_thread(park, ns, f)
-        await freeze('job')
-    async with ns['dr_fixture']() as f:
-        run = (await ns['dr_start'](f))[0]['id']
-        visit, _ = await ns['dr_visit'](f, run, 'BLOCK', findings=['Await closure'], positive=False)
-        await f.sid('draft-cancel-unknown')
-        ns['dr_select'](f, run)
-        await ns['dr_post'](f, dict(action='workflow_control', workflow=ns['s4command'](f, 'cancel')))
-        await freeze('cancelling')
-        from runtime.workflows.sequential_cancellation_tail import drain_source_cancellations
-        ns['s4outer'](f, visit['id'])
-        drain_source_cancellations(f.org, f.source.id)
-        await freeze('cancelled')
-    async with ns['dr_fixture']() as f:
-        run = (await ns['dr_start'](f))[0]['id']
-        await ns['dr_finish'](f, run)
-        await freeze('complete')
-    assert snapshots.keys() == STATES.keys()
-    raw = _bytes(dict(writer=WRITER, snapshots=snapshots))
-    print('fixture', sha256(raw).hexdigest())
-    Path(os.environ['WORKFLOW_PIN_CAPTURE']).write_bytes(lzma.compress(raw, preset=7))
-
-
 def fixtures() -> dict:
     raw = lzma.decompress(FIXTURE.read_bytes())
     assert sha256(raw).hexdigest() == '67990855da4fd471f4cd33720e91cb8fe2097c37e7f92d78b0e9b7df66514fd8'
@@ -167,14 +89,14 @@ def fixtures() -> dict:
 
 @contextmanager
 def isolated() -> Iterator[None]:
-    """In-place exclusion catches imported aliases. Trap actual calls, including old imports."""
+    """Check the real registry and imported aliases. Trap actual calls, including old imports."""
     from runtime.workflows import sequential_builtin, sequential_start_discovery
 
     attempted = []
     registry = release.STAGED_GENERIC
     assert registry is release.GENERIC_CATALOG is sequential_builtin.STAGED_GENERIC
     with patch.dict(registry):
-        registry.pop((DRAFT, 1), None)
+        assert (DRAFT, 1) not in registry
         refused(lambda: release.generic_start_catalog(DRAFT + '@1'), 'sequential_release_unavailable')
         monitoring = sys.monitoring
         tool = monitoring.PROFILER_ID
@@ -231,7 +153,7 @@ def restored(ns: dict, snapshot: dict) -> Iterator[Any]:
     raw = base64.b64decode(snapshot['db'])
     assert sha256(raw).hexdigest() == snapshot['digest']
     with patch.dict(release.STAGED_GENERIC):
-        release.STAGED_GENERIC.pop((DRAFT, 1), None)
+        assert (DRAFT, 1) not in release.STAGED_GENERIC
         with ns['s3_fixture'](released=True, snapshot=raw) as f:
             require_ready(f.db)
             if 'views' in snapshot:
@@ -304,45 +226,45 @@ def unchanged(ns: dict, f: Any) -> Iterator[None]:
 async def fresh(ns: dict) -> None:
     from runtime.workflows.sequential_builtin import SequentialBuiltinStore
 
-    async with ns['dr_fixture'](configured=False) as f:
+    async with ns['seq_fixture'](configured=False) as f:
         rows = f.conn.execute('SELECT identity,version,source_digest,definition_digest FROM '
                               'workflow_seq_definitions ORDER BY identity,version')
         assert tuple(map(tuple, rows)) == ns['EXPECTED_REGISTERED_DEFINITIONS']
         with unchanged(ns, f):
             SequentialBuiltinStore(f.org).ensure_registered()
         for path, pins in (('/workflows/sequential/definitions', {(CODING, 2)}),
-                           (VIEW + 'definitions', {(CODING, 2), (CODING, 3), (DRAFT, 1)})):
+                           (VIEW + 'definitions', {(CODING, 2), (CODING, 3)})):
             listed = (await ns['setup_request'](f, 'GET', path)).json()['definitions']
             assert {(d['pin']['identity'], d['pin']['version']) for d in listed} == pins
         f.settings = {}
-        for body in (ns['dr_save'](), ns['setup_command'](f, 'coding-save')):
-            identity = body['definition']['identity']
-            saved = f.settings[identity] = (await ns['setup_put'](f, body)).json()['original']
-            assert (saved['generation'], saved['snapshot']['admission']) == (1, 'Disabled')
-            if identity == DRAFT:
-                await ns['dr_compose'](f, error='sequential_settings_disabled')
-                direct = dict(format='workflow-sequential-start@2', operation_key='disabled-draft',
-                    definition=body['definition'], settings={k: saved[k] for k in ('generation', 'snapshot_digest')},
-                    request='Private request', inputs=[], step_overrides=[], lower_limits=body['limits'],
-                    role_overrides=[dict(role='author', principal='s3_author'), dict(role='reviewer', principal='s3_review')])
-                await ns['dr_post'](f, dict(action='workflow_start', workflows=[direct]), status=409,
-                                    code='sequential_admission_pin_conflict')
-            allow = ns['setup_admission'](body, body['operation_key'] + '-allow', 1)
-            allowed = f.settings[identity] = (await ns['setup_put'](f, allow)).json()['original']
-            assert (allowed['generation'], allowed['snapshot']['admission']) == (2, 'Allowed')
-        selectors = {CODING + '@3', DRAFT + '@1'}
+        body = ns['setup_command'](f, 'coding-save')
+        saved = f.settings[CODING] = (await ns['setup_put'](f, body)).json()['original']
+        assert (saved['generation'], saved['snapshot']['admission']) == (1, 'Disabled')
+        await ns['dr_compose'](f, error='sequential_settings_disabled')
+        direct = dict(format='workflow-sequential-start@2', operation_key='disabled-coding',
+            definition=body['definition'], settings={k: saved[k] for k in ('generation', 'snapshot_digest')},
+            request='Private request', inputs=[], step_overrides=[], lower_limits=body['limits'],
+            role_overrides=ns['s3_role_inputs'](('developer', 'reviewer', 'qa', 'final_manager')))
+        await ns['dr_post'](f, dict(action='workflow_start', workflows=[direct]), status=409,
+                            code='sequential_admission_pin_conflict')
+        allow = ns['setup_admission'](body, 'coding-save-allow', 1)
+        allowed = f.settings[CODING] = (await ns['setup_put'](f, allow)).json()['original']
+        assert (allowed['generation'], allowed['snapshot']['admission']) == (2, 'Allowed')
+        selectors = {CODING + '@3'}
         assert {d['selector'] for d in (await ns['dr_read'](f)).json()['definitions']} == selectors
         for selector in selectors:
             assert [d['selector'] for d in (await ns['dr_read'](f, selector=selector)).json()['definitions']] == [selector]
-        decision = await ns['dr_compose'](f, (DRAFT, CODING))
+        pair = await ns['mixed_pair'](f)
+        decision = await ns['dr_compose'](f, pair)
         bad = deepcopy(decision)
         del bad['workflows'][0]['role_overrides']
         await ns['dr_post'](f, bad, status=409, code='sequential_assignment_role_required')
-        batch = await ns['dr_start'](f, (DRAFT, CODING), decision=decision)
+        batch = await ns['dr_start'](f, pair, decision=decision)
         members = f.conn.execute('SELECT run_id,source_result_id FROM workflow_seq_source_memberships')
         assert set(map(tuple, members)) == {(r['id'], f.original_callback[0]['id']) for r in batch}
         assert len({r['id'] for r in batch}) == 2
-        for row, owners in zip(batch, (dict(author='s3_author', reviewer='s3_review'),
+        sibling = {role['role']: role['principal'] for role in f.custom_roles[pair[0]]}
+        for row, owners in zip(batch, (sibling,
                 dict(developer='s3_author', reviewer='s3_review', qa='s3_alt', final_manager='s3_manager')), strict=True):
             assert parse_generic_start(row['start_bytes']).settings.generation == 2
             roles = json.loads(row['assignment_snapshot_bytes'])['roles']
@@ -385,7 +307,10 @@ def legacy(ns: dict) -> None:
 
 async def run_case(ns: dict, case: str) -> None:
     if case == 'capture':
-        await capture(ns)
+        raise SystemExit('Historical writer required. See docs/operations/local-ci.md, Installed Draft history.')
+    elif case in ('cutover', 'settings', 'writers', 'mixed'):
+        from scripts.workflow_cutover_cases import run_cutover
+        await run_cutover(ns, case)
     elif case == 'legacy':
         legacy(ns)
     elif case == 'fresh':
@@ -583,7 +508,7 @@ async def other_titles(ns: dict) -> None:
     from runtime.workflows.sequential_author_document import translate
     from scripts.workflow_logical_audit_cases import _page
 
-    async with ns['dr_fixture']() as f:
+    async with ns['seq_fixture']() as f:
         cmd = save()
         doc = cmd['document']
         doc['name'] = 'Draft Review'
@@ -618,7 +543,8 @@ async def author_links(ns: dict) -> None:
     from scripts.workflow_run_write_cases import _damage
     from runtime.workflows.sequential_task_history import read_write_history
 
-    async with ns['dr_fixture'](configured=False) as f:
+    from scripts.workflow_cutover_cases import checkpoint
+    async with ns['seq_fixture'](cutover=checkpoint('unsaved')) as f:
         body = ns['setup_command'](f, 'only-coding')
         await ns['setup_put'](f, body)
         allow = ns['setup_admission'](body, 'coding-allowed', 1)
@@ -897,9 +823,11 @@ async def incomplete_membership(ns: dict) -> None:
     from runtime.workflows.sequential_start import prepare_generic_batch, admit_batch_uncommitted
     from scripts.workflow_run_write_cases import _damage
 
-    async with ns['dr_fixture']() as f:
-        batch = await ns['dr_start'](f, (DRAFT, CODING))
-        decision = _bytes(f.original_callback[2])
+    from scripts.workflow_cutover_cases import checkpoint, original
+    async with ns['seq_fixture'](cutover=checkpoint('mixed')) as f:
+        batch = runs(f)
+        assert len(batch) == 2 and all(row['visit_count'] == 1 for row in batch)
+        decision = _bytes(original()['decision'])
         source = RetryClaim.from_task(f.source, result_row_id=batch[0]['source_result_id'])
         del f.compiled, f.catalog
         with isolated():

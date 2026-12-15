@@ -1,5 +1,7 @@
 # Task blocked-by-job — Design Spec
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 ## Current retained-history authority eligibility (THR-328)
 
 Ordinary claim clears block_kind but deliberately retains blocked_on_job_ids for

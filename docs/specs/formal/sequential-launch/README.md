@@ -1,5 +1,7 @@
 # Sequential prompt and bind ordering
 
+> **THR-436 case names.** Run C27 with `--sequential=launch` and C29 with `--sequential=scratch`. The original evidence below retains its case numbers.
+
 The private schema-shell C27 case maps real queue/Dispatcher/run_step and
 SequentialDispatcher.dispatch to prompt construction, Render to
 `_generic_node_instruction`, and Commit to `TaskInvocation.commit` and

@@ -149,8 +149,7 @@ The Founder can permanently retire Coding for this org by its current
 installed v3 pin. Fresh @1 v2 and @2 v3 selection and allocation then
 refuse. An @1 callback already stored before retirement stays recorded
 even if allocation loses the race. Admitted runs, original controls and
-replays keep their pins. Draft → Review remains available subject to its
-own settings and cannot be retired. A custom workflow named Coding has
+replays keep their pins. The separate [withdrawal](reusable-workflows.md#withdrawn-preset-history) leaves this retirement set unchanged. A custom workflow named Coding has
 no Coding transport, repository capability or release identity.
 
 Workflow setup under Settings → Organization stores only caps and admission. The initiator supplies each fresh run's role selections separately.
@@ -179,7 +178,7 @@ actual pinned assignments. Historical @1 reads remain; Save@1 PUT refuses409
 The [setup/admission contract](reusable-workflows.md#r2-unit-a-saved-defaults-and-new-run-admission)
 owns routes, closed formats, refusal codes, recovery and fixture commands. Existing
 @1 bytes/readers remain unchanged. Public Start@2 admission is supported by unit
-(b) above; unit(c) adds the API-configured [Draft→Review bundle](reusable-workflows.md#r2-unit-c-supported-draft--review-bundle) through the same generic catalog. The offline script still refuses
+(b) above. The offline script still refuses
 fresh admission. Source delivery performs
 no live setup/Allow, deployment/restart or pilot.
 
@@ -2513,7 +2512,7 @@ live action; preserve original private receipts and unresolved ownership.
 TASK-14536 defines separate sequential persistence and standalone integrity
 readers. Historical stored Coding rows, pins and example bytes remain unchanged.
 Cleanup B retires old operational stage/revision readers and the packaged Coding
-v1 resource; current Coding v2/v3 and Draft → Review v1 resource bytes stay fixed.
+v1 resource. Coding v2/v3 resource bytes stay fixed.
 The new companion reference adds explicit v2 source/carrier/visit marks beside
 unchanged v1 kinds; no adoption or task producer is attached.
 Org/initiating-principal/start-key and retained source/result/start uniqueness,
@@ -2984,7 +2983,7 @@ instruction refusal therefore creates no Pause entry. Launch COMMIT still
 independently validates current authority, assignment, native ownership and
 cancellation; the frozen instruction grants no launch authority.
 
-For engine-v2 Coding and Draft→Review visits, three consecutive instruction
+For engine-v2 visits, including retained bindings, three consecutive instruction
 refusals produce Held/launch_refused through the existing business hold and
 recorded-initiator inbox. Original pre-preparation receipts in the bounded audit
 ledger authenticate this business cause; neither receipts nor Held settle a
@@ -3063,7 +3062,7 @@ See [U2 lifecycle](runtime-lifecycle.md#sequential-closed-visit-rediscovery-u2-h
 
 ### Current engine-2 visit jobs
 
-Current Coding v3 and Draft-to-Review engine-2/@2 visits support authorized jobs
+Eligible live engine-2/@2 visits, including admitted historical runs, support authorized jobs
 and a separate native blocked wait. Final node results still omit job waits,
 decisions and manager assessment. The native continuation preserves the same
 task/visit/run/principal and frozen inputs while rotating its SID; no business

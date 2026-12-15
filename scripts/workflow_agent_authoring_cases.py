@@ -240,7 +240,7 @@ async def retired_page(ns: dict, f: Any, creator: str, compiled_size: int | None
     for number, receipt in enumerate(saved, 51):
         await request(f, PATH+'retire', retire(receipt, number))
     page = await request(f, PATH+'workflows')
-    assert sorted(item['identity'] for item in page['workflows']) == [ns['CODING'], ns['DR_IDENTITY']]
+    assert sorted(item['identity'] for item in page['workflows']) == [ns['CODING']]
     assert page['next_after'] is None
 
 

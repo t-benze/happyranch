@@ -401,7 +401,7 @@ every role from the initiator and Setup stores no role bindings;
 Disable preserves admitted-run pins. Registration alone grants no role assignment,
 Allow, job or credential entitlement. Public Start@2 multi-run admission and
 continuation are supported by R2 unit (b) through genuine task completion;
-Draft→Review registration remains a later unit. The offline script still refuses
+the offline script still refuses
 fresh admission. Its generic node
 brief requires authorized repository/base/worktree preflight, independent
 exact-head review, same-head QA and genuine live Final with matching-head literal
@@ -409,7 +409,7 @@ checks and remote MERGED observation. Follow the generic callback@2 and bounded
 JSON report convention in start-task and that contract. Generic acceptance is
 not semantic/remote verification; semantic adherence/pilot is NOT RUN. Historical special Coding
 LOCAL finalize instructions apply only to actual old bindings, never to v3.
-Current engine-2/@2 Coding v3 and Draft-to-Review visits may submit jobs from
+Eligible engine-2/@2 visits, including admitted historical runs, may submit jobs from
 their actual admitted live session. Sources, carriers, retained @1 visits,
 terminal/Held/cancelling visits, and recovery-purpose invocations remain refused. Separately entitled ordinary legacy
 preparation/verification/publication jobs retain their rules; infer none here.

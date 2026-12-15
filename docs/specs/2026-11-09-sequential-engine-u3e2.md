@@ -1,5 +1,7 @@
 # Sequential engine U3e-2: bounded caller return consumer
 
+> **THR-436 update.** Current [preset availability and retained history](../agent-guides/contracts/reusable-workflows.md#withdrawn-preset-history) supersede any Draft → Review launch or registration guidance here. Original evidence is preserved.
+
 ## S5 version boundary
 
 S5 adds carrier-only generic @2 terminal closure and an immutable initiator inbox

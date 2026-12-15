@@ -28,9 +28,9 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
-The 785 spellings include 125 full selectors, 1 conditional selector,
+The 789 spellings include 129 full selectors, 1 conditional selector,
 15 on-demand selectors, 536 subsets and 108 aliases. Five additional classic
-pairs bring the default plan to 130 processes, or 131 with `--notifications`.
+pairs bring the default plan to 134 processes, or 135 with `--notifications`.
 
 The no-argument harness is a serial subset of this pass. Its cases run via
 their component selectors, including each visit job. `--startup-tail` includes
@@ -795,24 +795,37 @@ versions use the same project environment.
 
 ```bash
 for py in 3.12 3.14; do
-  for case in fresh upgrade sweep views replay pins links legacy; do
+  for case in fresh upgrade sweep views replay pins links legacy cutover settings writers mixed; do
     WORKFLOW_SCHEMA_PYTHON=$py bash scripts/test-workflow-schema-load.sh --pin-history=$case || exit 1
   done
 done
 ```
 
-`fresh` exercises registration, discovery, settings and mixed admission with
-the packages present. The history cases remove Draft from the shared registry
-and count and deny template opens and live selection calls during reads.
-`sweep` exercises private startup, rediscovery and settlement with synthetic
-host receipts. It does not restart a daemon or run a provider.
+`fresh` exercises the two Coding releases and mixed admission with an org
+workflow. Historical cases assert the withdrawn package is absent and trap
+template opens and live selection during reads. `sweep` exercises private
+startup, rediscovery and settlement with synthetic host receipts, without
+a live daemon restart or provider.
+
+`scripts/fixtures/workflow-cutover.json.xz` adds synthetic SQLite snapshots
+from `4765757aff0c389fb4bb13313bcedc0af538e62a`, the last three-pin writer,
+with its original Start@2 context and CLI decision. `cutover` repeats load
+and recovery for unsaved, Disabled, Allowed and mixed orgs, checks the
+one-second status reader, lists, direct reads, empty discovery and both CLI
+directions. `settings` checks 409 `sequential_definition_conflict` before
+and inside the writer. `writers` checks 409 `sequential_release_unavailable`,
+including positions 1, 4 and 8, a prior unadmitted result and preselected
+pins. `mixed` exercises held recovery, whole-batch rejection with a delivered
+notification and both original completion orders. The withdrawn
+`--draft-review` flag exits before dispatch, including with a case name.
 
 `scripts/fixtures/workflow-pin-history.json.xz` contains compressed JSON with
 SQLite backups, original commands, responses and receipts from synthetic orgs.
-The writer revision is `6ebe3d088c29066ecd23844009480717c66e036c`. To reproduce
-the capture, use only the schema harness and fixture helper changes with that
-revision's production code. Set `WORKFLOW_PIN_CAPTURE` to a new absolute scratch
-path and run `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pin-history=capture`.
+The writer revision is `6ebe3d088c29066ecd23844009480717c66e036c`. Reproduction
+requires that writer and the historical capture harness from PR #2163.
+Only there, set `WORKFLOW_PIN_CAPTURE` to a new absolute scratch path and run
+`WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pin-history=capture`.
+Current code refuses capture because it cannot admit that graph.
 The nine checkpoints include both sides of source release and both sides of
 the first visit callback. IDs and timestamps vary across captures. Reader
 runs verify the checked-in digest and restore disposable copies. For backups
@@ -856,17 +869,17 @@ stale-selection rejection at the reducer boundary, with zero persisted changes.
 
 | Cases | Observable boundary / retained keeper |
 | --- | --- |
-| package, registration, conflicts | Literal source resource/LF/size/SHA256/ABI/data contract, real qualified registration and zero-write repetition, corruption/conflict refusal. Source imports prove no installed-wheel/frozen availability. |
-| discovery, eligibility | Full real two-entry and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. Coding remains independently eligible. |
-| audience | Actual released Draft source audience refusals plus the existing full `--start2=audience` keeper (thread/wake/dream/recovery/foreign/native ownership), with no policy changes. |
-| setup, invalid_settings | Two-worker Founder setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
+| package, registration, conflicts | Coding resources and immutable historical pin, LF/size/SHA256/ABI/data contract, real qualified registration and zero-write repetition, corruption/conflict refusal. Source imports alone do not verify installed distributions. |
+| discovery, eligibility | Full and exact-selected v2 catalog, registration/unsaved/Disabled/Allowed/required-candidate matrix, composer and fresh callback refusal, advisory compose-then-Disable. |
+| audience | Coding source audience refusals and `--start2=audience` (thread/wake/dream/recovery/foreign/native ownership). |
+| setup, invalid_settings | Founder Coding setup, first Save Disabled, explicit admission, operation recovery and role/pin/bounds/CAS negatives. |
 | compose, assignments, admission, batch | Actual CLI compose@2, role/step overrides, authentic thread-origin native admission, mixed identities, second-member rollback and D33 atomic admission at widths four and eight with zero-write refusal on classic layouts. |
 | addressed_output, returned_findings, exhaustion | Addressed immutable document and private recipient, canonical review approval, attributed REQUEST_CHANGES/history/invalidation, authored two-return exhaustion and lower revision1 exhaustion before attempt3. Source later done owns parent release. |
 | callback_bounds | Actual callback parser/actor/SID negatives, native INTEGER result identity and reducer output-result/stale-selection negatives, exact1MiB document/48KiB JSON acceptance through settlement/progression, +1-byte refusal and undeclared REVISE hold. |
-| controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, real Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
+| controls, mixed_return, replay | BLOCK/timeout holds, genuine initiator controls and final return, Coding QA REVISE coexistence, both completion orders and ordinary chain/fanout barriers, later wait-set reuse, original replay after Save/Disable and private reopen. |
 | ledgers | Actual mixed resource/selection ledgers under unchanged caps and SQL/row/work/byte/deadline refusal, no DDL/version changes. Retain `--fresh-catalog=registration`, `--bootstrap-startup`, and `--start2=native_bounds` for startup/populated qualification. |
 | retired_routes | Fourteen retired document routes return 404, six removed CLI verbs fail parsing and retained history reads without writes. |
-| hashes | Five fixed supported bundle/example hashes (Coding v2/v3, Draft → Review v1 and both examples); old Coding v1 package ownership retires in P51. Raw base/head comparisons below are separate and mandatory; all does not invent a raw oracle. |
+| hashes | C22 pins Coding v2/v3 resources and both ABI @1 example hashes. `package` checks historical bytes. Raw base/head comparisons below are separate and mandatory. |
 | prompts, settings_isolation, setup_list, setup_procedure | Actual manager/worker and node briefs; two real identities' generations/CAS/global operation keys and admitted pins; unchanged Coding Setup list/export; exact documented Founder API sequence. |
 | launch | Real TaskQueue → Dispatcher → run_step → SequentialDispatcher → _run_agent → node_instruction → launch COMMIT → subprocess boundary. Only the provider `_run_command` is stubbed; the real scratch preparation and launch COMMIT must succeed. Set absolute `WORKFLOW_QUEUED_DB` to export the actual refused DB on first invocation, then restore it into a fresh private runtime on a later invocation; no live DB is used. |
 | render | Exact queued/null rendering, nine invalid state/identity tuples, and the existing bound-rendering keeper. No stored binding is fabricated for pre-bind rendering. |
@@ -909,8 +922,9 @@ response capture/export statements to its private source snapshot, with no
 production changes, before running the same deterministic fixture. Retain both
 source SHAs and export hashes. Never infer raw equivalence by reserialization.
 `WORKFLOW_SETUP_BROWSER_FIXTURE` continues exporting the real first_save response,
-now with the actual second generic definition registered. An export is not a
-browser run. (Historical: PR 4 of THR-424 added a Draft → Review selector with
+with Coding v2/v3. Compare those members against the base after omitting
+only the withdrawn entry. An export alone does not verify the browser.
+(Historical: PR 4 of THR-424 added a Draft → Review selector with
 `DR-…` reruns and D01–D06. THR-436 PR 3 removed that selector; see the
 workflow-setup browser runner notes below for the successor cases.)
 
@@ -1020,14 +1034,11 @@ refuses exactly `history_allowance_exhausted` with the full snapshot unchanged.
 
 
 
-`start_replay_cancel_boundary` is calibrated for registered Coding v2, staged
-Coding v3 and Draft Review v1 with complete explicit role assignments. At the
-former 268,551-byte lower tail, admission is 30,965 bytes short of its unchanged
-cancellation reservation. Reducing each tail by 2,904 document bytes (968 base64
-quanta / 30,976 history bytes) restores the boundary: the 265,647-byte lower tail
-consumes 50,300,405 bytes before its 16,808,448-byte reservation and leaves 11
-bytes; the next base64 quantum (265,650) refuses by 21 bytes (historical calibration
-with the three-pin sibling set; THR-436 PR 2 moved this case's fresh starts off Draft). The 285,232-byte
+`start_replay_cancel_boundary` uses per-run accounting. The old 265,647
+and 265,650 byte sibling tails are historical measurements. After two full
+1 MiB documents on the same run, a 584,187-byte tail permits a third retry
+at 67,108,861 charged bytes. At 584,188 bytes that retry refuses at 67,108,893.
+Cancellation remains available on both sides. The 285,232-byte
 upper tail now admits in both Held/cancelled phases under per-run accounting:
 443,681 bytes, 32 rows and 1,243 work exactly match the same fixed original
 batch with zero sibling payload history. A true zero-sibling start costs
@@ -1678,7 +1689,7 @@ terminal races and mixed-owner delivery/refusal. Mixed-owner delivery is isolate
 at its existing return boundary; these checks do not prove workflow history or
 native containment. The reused fixture creates final-v2 storage with the real
 fresh-org initializer before attachment and checks the complete layout, foreign
-keys, marker and all three current registered definitions. The subtree
+keys, marker and both current Coding definitions. The subtree
 checks retain native status/audit outcomes for point/cascade cancellation and
 cover a 513-task ordinary subtree for both modes. An unrelated damaged owner
 outside the walked subtree no longer refuses ordinary cancellation; the matching
@@ -2553,12 +2564,13 @@ member of `WORKFLOW_SETUP_BROWSER_FIXTURE` (`first_save`), and add the
 `WORKFLOW_SETUP_ADMISSION_FIXTURE` (`first_admission`) response as `first_admission`
 before passing PATH. THR-436 PR 3 removed the Draft → Review Setup choice and
 retired the `DR-A00.2`/`DR-W01`–`DR-W05` case IDs without alias. Their successors run
-against the same export (the three-pin list is the current server; `two-pin` is a
-simulated PR 4 list, labelled as such): D01 `?workflow=draft-review` landing on
+against the current two-pin export. Older three-pin and stale responses use
+the withdrawn definition from retained run history. A retired browser case
+fails before any case runs. D01 covers `?workflow=draft-review` landing on
 Settings → Organization, legacy `/workflows/setup`, `/settings/coding`, reload/back
 and the desktop Settings dialog (en/zh-CN × 390/1440) with zero writes and no Draft
 request, then a deliberate Coding-only action; D02 an orphaned Draft claim locks the
-org and Coding conflict adoption keeps its floor; D03 three-pin, simulated two-pin,
+org and Coding conflict adoption keeps its floor; D03 simulated three-pin, current two-pin,
 stale cached, missing Coding, custom-only, empty, malformed, loading, denied and error
 lists show no Draft; D04 authoring list/detail/`/edit` and the fresh-read Create grant;
 D05 original-only lookup of both old Draft command kinds (Allow and Save@2), every
@@ -4061,8 +4073,7 @@ ordinary starts are admitted with `missing_assessment` / `binding_mismatch`;
 workflow_start retains its admitted attempt and audit. They proceed like a
 valid start, whose carrier has no diagnostic. Three independent cases each
 use their own fresh source task/SID, check exact evidence and read-only replay,
-and finish the same traversal (Draft → Review historically; since THR-436 PR 2 it is
-Coding v3). Sequential visits still refuse
+and finish the same Coding v3 traversal. Sequential visits still refuse
 assessment field presence (including null) with HTTP400
 `manager_self_evaluation_not_available` and zero allocations. No assessment
 gate or other production change is introduced.
@@ -4098,7 +4109,7 @@ Artifacts are uploaded on failure too and retained seven days.
 | Cases | Actual boundary and explicit limits |
 | --- | --- |
 | E1 / E1-revision | Real source start, node callbacks, terminal return and ordinary-v2 source consumption; REQUEST_CHANGES returns attributed findings to a second develop visit and retires dependent selections before QA/Final. |
-| E2 retry/rebrief/reassign | Native blocked result preserved, one causal Held, genuine same-run initiating control linked to its native result/SID and active-v2 attempt, replacement and final return. Reassignment (of `develop` since THR-436 PR 2; Draft historically) has a distinct eligible worker. |
+| E2 retry/rebrief/reassign | Native blocked result preserved, one causal Held, genuine same-run initiating control linked to its native result/SID and active-v2 attempt, replacement and final return. Reassignment of `develop` uses a distinct eligible worker. |
 | E3 clean/refused | Actual process exits without an accepted callback, including a real malformed-CLI refusal; zero callback rows/output, one missing-callback Held/inbox. |
 | B3 policy / U1 visit assessment | Independent omitted, mismatched and valid ordinary starts retain exact carrier/attempt/audit and allocation-free replay, then finish identical traversal; supplied sequential assessment refuses HTTP400 without allocation. |
 | E4-O / E4-R | Manager Final under active policy, actual full launched prompt, authentic predecessor/Held/control lineage and authoritative read-only precedence over the unchanged authored merge duty. Rebrief supplement is checked on original prompt bytes; retry truthfully has no invented supplement. Each recovery/exhaustion subvariant has an independent run with unchanged Final recoveries:1. Ineligible alternate-manager reassignment must genuinely refuse without allocation; positive Final reassignment is then NOT RUN. No actual merge is attempted. |
@@ -5969,7 +5980,7 @@ Setup Save still accepts bindings until PR B; these cases concern fresh launch
 inputs. They use the same private venue and add no CI trigger or execution lane.
 
 `--start2=populated_long_batch` adds 18817 ordinary tasks and 33940 results,
-composes a mixed Draft/Coding batch with a 4096-byte request and requires the
+composes an org workflow and Coding with a 4096-byte request and requires the
 real callback's two runs, memberships and receipt. Its actual saved native
 decision must also parse after 16384 traversal units on the original Coding
 ledger without changing native rows. Malformed stored decisions still refuse.
@@ -6015,7 +6026,7 @@ Read/composer/callback refusal compare exact all-table inventories and queue
 counts; read requests also reject traced DML/DDL/COMMIT. Eight-member composition
 uses explicit partitions, including 131072 request bytes; exact262144/+1 CLI
 response bytes,32/33 notification IDs and deadline/row/work/byte/SQL exhaustion uses test-side bounded controls on existing ledgers. Catalog reuse is
-private reviewed-resource isolation, not Draft→Review registration or AC1 proof.
+private reviewed-resource isolation. This does not prove AC1.
 The 1–8 bound is syntax/composition only. Compatibility retains summed
 cancellation reservations; `capacity` keeps its four/eight-member zero-write
 refusals there. Eligible `capacity` now admits atomic batches of four and eight

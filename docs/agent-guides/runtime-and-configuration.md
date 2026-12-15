@@ -28,7 +28,6 @@ Positive rows in those operational families refuse as
 `workflow_document_data_unsupported`; they are never treated as empty or drained.
 Canonical dormant DDL, schema markers, cutover history, generic source byte/digest
 and foreign-key checks, current ownership and the sequential readers remain.
-The supported Draft → Review bundle uses the current sequential engine.
 
 Positively fresh POST `/orgs` creation initializes final schema2 directly through
 its distinct A2 owner; an existing DB never qualifies through that path. Startup
@@ -38,7 +37,7 @@ composition are read-only; B2+B3 now support atomic first/later multi-run admiss
 through an eligible manager's genuine own-task callback. Held/return events wake
 the initiator for retry/rebrief/step-local reassign/cancel; a run return never
 completes the source. Only its genuine final done after dependencies drain does.
-Draft→Review registration remains undelivered. See the
+See the [withdrawal boundary](contracts/reusable-workflows.md#withdrawn-preset-history) and the
 [Start@2 contract](contracts/reusable-workflows.md#r2-unit-b-start2-admission-and-continuation).
 The ordinary all-org load/listener gate remains <=10s, with unchanged 32M SQL,
 separate A/B/C limits and 5s complete readers. Startup diagnostics measure the
@@ -3681,7 +3680,7 @@ acceptance.
 
 Cleanup B removes the old Coding v1 resource and its exact wheel/Linux payload
 entries after all operational consumers retire. Dormant stored seed bytes remain
-unchanged. Current Coding v2/v3 and Draft → Review v1 resources, manifest hashes,
+unchanged. Coding v2/v3 resources, manifest hashes,
 registration and admitted-run pins remain with their current owners. See the
 [current bundled contract](contracts/reusable-workflows.md#retained-storage-and-preservation-after-cleanup-b).
 

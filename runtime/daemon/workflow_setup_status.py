@@ -263,9 +263,8 @@ def _current_layout(runtime_root: Path, slug: str, deadline: float) -> dict:
     try:
         before = _db_identity(root, deadline)
         catalog = preset_catalog()
-        if len(catalog) != 3 or {(entry.pin.identity, entry.pin.version) for entry in catalog} != {
-                ('release/happyranch/coding', 2), ('release/happyranch/coding', 3),
-                ('release/happyranch/draft-review', 1)}:
+        if len(catalog) != 2 or {(entry.pin.identity, entry.pin.version) for entry in catalog} != {
+                ('release/happyranch/coding', 2), ('release/happyranch/coding', 3)}:
             raise ValueError('preset_catalog_invalid')
         budget.check()
         conn = sqlite3.connect((root / 'happyranch.db').as_uri() + '?mode=ro',

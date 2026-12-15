@@ -51,7 +51,7 @@ class StagedGenericDefinition:
 
 
 # Stored pins have no package path or loader. Keep the Draft reservation
-# independent of discovery, even while the live entry shares its proof.
+# independent of discovery and fresh admission.
 _CODING_V3 = GenericDefinitionPin(identity='release/happyranch/coding', version=3,
     source_digest='ee1e8f6d3d8117c8c0f9b1b551c166e58944ae3ef137e89b68b30f6fd08f7c36',
     definition_digest='65b1045adf4f204f918a70a281b5a3c8cae7eaa7d9b603a3e7f3bd6242581dae',
@@ -64,6 +64,11 @@ _DRAFT_V1 = GenericDefinitionPin(identity='release/happyranch/draft-review', ver
     interpreter='workflow-sequential-interpreter@2', capabilities='workflow-sequential-capabilities@2')
 _DRAFT_BYTES = 2470
 _DRAFT_SOURCE_BYTES = 2471
+
+
+def is_withdrawn_preset(pin: DefinitionPin | GenericDefinitionPin) -> bool:
+    """Global withdrawal applies even on layouts without org retirements."""
+    return (pin.identity, pin.version) == (_DRAFT_V1.identity, _DRAFT_V1.version)
 
 
 def pinned_preset_name(pin: GenericDefinitionPin) -> str | None:
@@ -79,9 +84,6 @@ STAGED_GENERIC = {
     ('release/happyranch/coding', 3): StagedGenericDefinition(
         package='runtime', resource=('workflows', 'builtin_templates', 'coding.v3.json'), size=5327,
         pin=_CODING_V3),
-    ('release/happyranch/draft-review', 1): StagedGenericDefinition(
-        package='runtime', resource=('workflows', 'builtin_templates', 'draft-review.v1.json'), size=_DRAFT_SOURCE_BYTES,
-        pin=_DRAFT_V1),
 }
 
 
