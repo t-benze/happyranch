@@ -225,8 +225,10 @@ def validate_pause_schema(conn: sqlite3.Connection, *, org_slug: str | None = No
             wanted = reference.execute(f"PRAGMA {pragma}(task_pause_controls)").fetchall()
             if actual != wanted:
                 raise PauseControlError("pause_control_unavailable")
-    for row in conn.execute("SELECT * FROM task_pause_controls"):
-        d = dict(row)
+    cursor = conn.execute("SELECT * FROM task_pause_controls")
+    columns = [item[0] for item in cursor.description]
+    for row in cursor:
+        d = dict(zip(columns, row))
         root = conn.execute("SELECT parent_task_id FROM tasks WHERE id=?", (d["root_task_id"],)).fetchone()
         if (root is None or root[0] is not None or d["schema_version"] != 1
                 or d["held"] not in (0, 1) or type(d["generation"]) is not int
