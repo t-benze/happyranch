@@ -14,6 +14,14 @@ none of the pending layout's objects and provides no upgrade to pending.
 Fresh orgs already include authoring on the pending layout. Absent, partial
 or altered workflow storage is ineligible.
 
+Use the installer and readers from the release with manager creation
+before applying to any org. The three authoring tables now accept
+`founder` or `agent:<id>` as principal. CHECK constraints restrict agents
+to Save, version 1, and reserve all retirements for the Founder. The
+exact-shape reader refuses the previous Founder-only DDL, even when
+empty. Stop and escalate if that layout exists. This procedure neither
+converts it nor migrates existing authoring rows.
+
 ## Per-org procedure
 
 Run each step from the matching source checkout. Use the same locked Python

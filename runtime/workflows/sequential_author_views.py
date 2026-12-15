@@ -56,6 +56,8 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
     result = dict(identity=identity, version=version, definition_id=row['id'],
                   definition_digest=row['definition_digest'], source_digest=row['source_digest'],
                   name=graph['description'], node_count=len(graph['nodes']))
+    retired = _engine_rows(conn, 'workflow_seq_retirements', budget, 'org_slug=? AND identity=?', (slug, identity))
+    link = None
     if preset:
         # _check authenticates both literal package hashes via reserved_pin.
         # Do not read package files while holding the publisher lock.
@@ -65,26 +67,38 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
         if detail:
             result['definition'] = graph
     elif identity.startswith('org/'):
-        link = _one(conn, 'workflow_seq_author_versions', budget,
+        # The retirement audit verifies the saved document. Only visible heads need a copy for display.
+        links = _engine_rows(conn, 'workflow_seq_author_versions', budget,
             'rowid=(SELECT rowid FROM workflow_seq_author_versions WHERE org_slug=? AND identity=? '
-            'ORDER BY version DESC LIMIT 1)', (slug, identity))
+            'ORDER BY version DESC LIMIT 1)', (slug, identity), omit=('document_bytes',) if retired else ())
+        _require(len(links) == 1, 'author_link_conflict')
+        link = links[0]
         if link['version'] != version and detail:
             return None
         current = current_settings(conn, slug, identity, budget)
         _require(link['definition_id'] == row['id'] and len(current) == 1
                  and current[0]['definition_id'] == row['id'], 'author_settings_conflict')
+    else:
+        return None
+    if retired:
+        audit_record(conn, slug, 'retirements', retired[0], budget)
+        return None
+    if link is not None:
+        # The creator belongs to version one, including after a Founder edit.
+        first = link if version == 1 else _one(conn, 'workflow_seq_author_versions', budget,
+            'org_slug=? AND identity=? AND version=1', (slug, identity))
+        original = _operation(conn, slug, first['operation_key'], budget, first['principal'])
+        _require(original is not None and original[1]['definition_id'] == first['definition_id']
+                 and original[1]['action'] == 'save', 'author_link_conflict')
+        creator = original[1].get('provenance')
+        result['created_by'] = (dict(kind='agent', agent_id=creator['agent_id'], task_id=creator['task_id'])
+                                if creator else dict(kind='founder'))
         doc = _json(link['document_bytes'], 98304)
         result.update(origin='org', actions=['view', 'edit'], node_names=[n['name'].strip() for n in doc['nodes']],
                       path_count=sum(len(n['paths']) for n in doc['nodes']))
         if detail:
             result.update(document=doc, high_water=link['high_water'],
                           resolved=[_json(n['responsibilities'][1].encode(), 16384) for n in graph['nodes']])
-    else:
-        return None
-    retired = _engine_rows(conn, 'workflow_seq_retirements', budget, 'org_slug=? AND identity=?', (slug, identity))
-    if retired:
-        audit_record(conn, slug, 'retirements', retired[0], budget)
-        return None
     if identity.startswith('org/') or identity == 'release/happyranch/coding':
         result['actions'].append('retire')
     return result

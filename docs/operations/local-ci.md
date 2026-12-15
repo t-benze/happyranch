@@ -27,8 +27,8 @@ flag above. Use the original harness directly for `on-demand` work. Each
 enumerate accepted spellings, with comma-separated values for a common flag.
 Update classifications alongside selector changes and rerun `--check`.
 
-The 784 spellings include 125 full selectors, 1 conditional selector,
-15 on-demand selectors, 535 subsets and 108 aliases. Five additional classic
+The 785 spellings include 125 full selectors, 1 conditional selector,
+15 on-demand selectors, 536 subsets and 108 aliases. Five additional classic
 pairs bring the default plan to 130 processes, or 131 with `--notifications`.
 
 The no-argument harness is a serial subset of this pass. Its cases run via
@@ -803,7 +803,10 @@ revision's production code. Set `WORKFLOW_PIN_CAPTURE` to a new absolute scratch
 path and run `WORKFLOW_SCHEMA_PYTHON=3.12 bash scripts/test-workflow-schema-load.sh --pin-history=capture`.
 The nine checkpoints include both sides of source release and both sides of
 the first visit callback. IDs and timestamps vary across captures. Reader
-runs verify the checked-in digest and restore disposable copies.
+runs verify the checked-in digest and restore disposable copies. For backups
+with the original empty authoring tables, the fixture verifies their schema
+digest, old-layout refusal and zero rows before recreating only the authoring
+objects from current DDL. Frozen backups and original row comparisons stay intact.
 
 ## Sequential workflow cases
 
@@ -7248,6 +7251,10 @@ The [transaction model](../specs/formal/workflow-authoring/README.md) is
 review evidence. These cases add no required CI checks.
 
 ### Workflow authoring documents and original receipts
+
+Use `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --start2=author_agent`
+for team-manager creation, refusal and rollback, CLI delivery, receipt bytes,
+document parity, name isolation, admission and a run with one return.
 
 These focused isolated cases cover the compiler, HTTP, integrity and
 custom admission boundary respectively. Integrity covers 128 successive Saves

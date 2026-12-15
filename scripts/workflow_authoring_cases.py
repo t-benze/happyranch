@@ -452,6 +452,29 @@ def _snapshot(ns: dict[str, Any], path: Path) -> tuple:
         return ns['storage_snapshot'](conn)
 
 
+def prepare_frozen_authoring(conn: sqlite3.Connection) -> None:
+    """Only on the disposable copy of a digest-checked synthetic backup."""
+    schema = conn.execute("""SELECT name,sql FROM sqlite_schema WHERE tbl_name IN (
+        'workflow_seq_author_operations','workflow_seq_author_versions','workflow_seq_retirements')
+        OR name IN ('workflow_seq_definitions_no_replace','workflow_seq_definitions_no_sentinel')
+        ORDER BY name""").fetchall()
+    if not schema:  # Original assignment exports predate authoring.
+        return
+    assert sha256(_bytes(schema)).hexdigest() == 'bd3d0a20cc96150829968bce8de7ac26f40bbf21169571772483d7a374f64f00'
+    refused(lambda: read_sequential_layout(conn), 'workflow_seq_complete_layout_mismatch')
+    for table in AUTHOR_TABLES:
+        assert not conn.execute(f'SELECT 1 FROM {table} LIMIT 1').fetchone()
+    with conn:
+        conn.execute('BEGIN')
+        for table in reversed(AUTHOR_TABLES):
+            conn.execute(f'DROP TABLE {table}')
+        conn.execute('DROP TRIGGER workflow_seq_definitions_no_replace')
+        conn.execute('DROP TRIGGER workflow_seq_definitions_no_sentinel')
+        _execute_ddl(conn, AUTHOR_DDL)
+    assert read_sequential_layout(conn).authoring
+    print('PASS frozen empty authoring DDL refused, current fixture accepted')
+
+
 def migration_rowids(ns):
     from scripts.migrate_workflow_authoring import migrate
 
@@ -757,7 +780,7 @@ def routes(ns, f):
     try:
         paths = create_app(state).openapi()['paths']
         assert {path.split(base)[1] for path in paths if base in path} == {
-            'retire', 'save', 'operations', 'workflows', 'workflows/{definition_id}'}, 'S1b wrong author route set'
+            'agent/create', 'retire', 'save', 'operations', 'workflows', 'workflows/{definition_id}'}, 'S1b wrong author route set'
     finally:
         state.metrics_store.close()
         state.direct_connect_authority_store.close()

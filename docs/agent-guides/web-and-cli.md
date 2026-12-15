@@ -7161,11 +7161,35 @@ credentials and strictly parses the separate response. StartContextV2 and the
 composer parser are untouched. Cursors bind org/source/version/kind; an empty
 page with `has_unfinished=true` never authorizes done.
 
+## Team-manager workflow creation
+
+```bash
+happyranch workflows authoring create --org ORG --session-id SID --from-file /absolute/create.json --json
+```
+
+The CLI sends the exact file bytes once to
+`PUT /api/v1/orgs/{slug}/workflows/sequential/authoring/v1/agent/create?session_id=SID`.
+Use the canonical Save format below with null identity and base version 0.
+Only the current assigned team manager in an active, non-recovery task
+session may create. The server rejects an Authorization header with 401
+`bearer_not_accepted`, a worker with 403 `team_manager_required` and an
+edit, retirement, settings command or preset target with 403 `agent_create_only`.
+Validation errors match Founder Save. Every new identity starts Disabled.
+The Founder controls edits, retirement and Allow or Disable.
+
+On success retain the `org-workflow-receipt@2` and its original file.
+After transport uncertainty the same eligible manager may resubmit those
+exact bytes with the original key. A different body with that key returns
+409 `operation_conflict`. The [creation contract](contracts/reusable-workflows.md#team-manager-creation)
+describes verified provenance and the audit event.
+
 ## Founder workflow authoring
 
 Use the existing Founder bearer and attached org under
 `/api/v1/orgs/{slug}/workflows/sequential/authoring/v1`. Responses carry
-no-store. Only the Founder can save or retire. A manager discovers
+no-store. Only the Founder can use these five routes. Org list and
+detail entries include the original `created_by` without a session ID.
+A manager discovers
 active workflows separately through the CLI-only `start-context/v2`
 with session_id and index=1. Page with after, then replace index and after
 with one definition or one to eight distinct definitions parameters.
@@ -7250,8 +7274,8 @@ anchor. Main never returns to the redirect URL itself. Inside the dialog,
 Setup mounts under the Main `/orgs/:slug` route it reads its slug and
 `?workflow=` from.
 
-Release 1 has no non-founder read audience: authoring stays founder-only and
-the authoring routes are Founder-bearer only. Read-only rendering is driven by
+Browser authoring and authoring reads require the Founder bearer.
+The separate manager-create endpoint is CLI-only. Read-only rendering is driven by
 the server's `actions`. Release presets (Coding, Draft → Review) are read-only
 with a preset-specific "Shipped preset" banner. An org workflow without `edit`
 shows a read-only banner and no Edit link.

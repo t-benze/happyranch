@@ -144,7 +144,7 @@ if len(sys.argv) == 2 and sys.argv[1].startswith('--sequential='):
 AUDIT_CASES = ('audit', 'audit_attach', 'audit_partition', 'audit_partition_notification', 'audit_partition_rescan', 'audit_partition_sink', 'audit_retry_bound', 'audit_sources', 'audit_deliveries', 'audit_sources_resume', 'audit_sources_singleton', 'audit_ownership', 'audit_ownership_resume', 'audit_foreign', 'audit_compatibility', 'audit_pending', 'audit_rows', 'audit_cas', 'audit_checkpoint', 'audit_retry', 'audit_read_only', 'audit_unavailable', 'audit_cadence', 'audit_semantic', 'audit_semantic_resume', 'audit_auxiliary', 'audit_receipts', 'audit_receipts_resume', 'audit_settings', 'audit_settings_resume') + tuple('audit_sources_' + name for name in ('member_missing', 'member_orphan', 'wait_empty', 'wait_missing', 'wait_principal', 'batch_missing', 'batch_extra', 'native_decision')) + tuple('audit_deliveries_' + name for name in ('wake', 'orphan', 'membership', 'principal')) + tuple('audit_compatibility_' + name for name in ('engine1', 'retained_owner', 'workflow_coding_mappings', 'old_layout')) + tuple('audit_ownership_' + name for name in ('mark_missing', 'native_missing', 'org', 'owner', 'parent', 'principal', 'sid', 'hidden_binding')) + tuple('audit_settings_' + name for name in ('gap', 'operation_missing', 'operation_orphan', 'request', 'receipt', 'definition', 'org')) + tuple('audit_receipts_' + name for name in ('missing', 'extra', 'outside_page', 'substitution', 'identity', 'native', 'page', 'orphan')) + tuple('audit_semantic_' + name for name in ('projection', 'transition', 'hold', 'control', 'assignment', 'counter', 'output')) + tuple('audit_auxiliary_' + name for name in ('wake_missing', 'wake_extra', 'visit_notification_missing', 'visit_notification_extra', 'output_native', 'control_receipt'))
 START2_CASES = ('p4_legacy', 'p4_sizes', 'p4_counters', 'p4_source', 'p4_index', 'p4_damage', 'p4_edges', 'p4_explicit', 'p4_retire', 'p4_history', 'p4_limit', 'p4_budget', 'p4_max', 'p4_batch', 'p4_closure', 'author_api', 'author_abi', 'author_integrity', 'author_phase', 'no-count', 'no-count-200', 'audit', 'cancellation_tail', 'publication', 'source_continuation', 'staged_unavailable', 'discovery', 'audience', 'pins_settings', 'compose',
     'batch', 'member8', 'overrides', 'advisory', 'bounds', 'read_only', 'catalog', 'legacy_bytes', 'prompt', 'no_ui', 'admission', 'rollback', 'replay', 'recovery_retry', 'recovery_rebrief', 'recovery_reassign', 'recovery_cancel_held', 'recovery_cancel_pristine', 'recovery_cancel_launched', 'recovery_retry_chain', 'recovery_reassign_fanout', 'recovery_input_retired', 'capacity', 'settings_race', 'accounting', 'native_bounds', 'crash_reopen', 'pause_cancel', 'related_sources', 'populated_long_batch', 'ordinary_pause_history')
-START2_CASES += ('held_consume_start',)
+START2_CASES += ('held_consume_start', 'author_agent')
 start2_case = None
 if len(sys.argv) == 2 and sys.argv[1].startswith('--start2='):
     start2_case = sys.argv[1].split('=', 1)[1]
@@ -2354,7 +2354,9 @@ if sys.argv[1:] in ([], ['--assignments']):
             with patch.dict(os.environ, {'HAPPYRANCH_DAEMON_HOME': str(home)}):
                 if snapshot is not None:
                     OrgPaths(root).db_path.write_bytes(snapshot)
+                    from scripts.workflow_authoring_cases import prepare_frozen_authoring
                     with closing(sqlite3.connect(OrgPaths(root).db_path)) as reader:
+                        prepare_frozen_authoring(reader)
                         mirror, digest = reader.execute('SELECT snapshot_bytes,snapshot_digest FROM '
                             'workflow_publication_journals ORDER BY generation DESC LIMIT 1').fetchone()
                         assert hashlib.sha256(mirror).hexdigest() == digest
@@ -9938,6 +9940,10 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                         state.metrics_store.close();state.direct_connect_authority_store.close()
 
     async def start2_cases(case):
+        if case == 'author_agent':
+            from scripts.workflow_agent_authoring_cases import run_case
+            await run_case(globals())
+            return
         if case.startswith('p4_'):
             from scripts.workflow_custom_start_cases import run_case
             await run_case(globals(), case)
