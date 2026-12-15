@@ -1137,9 +1137,13 @@ Tasks also check before backend preparation. A failed final check abandons
 the prepared handle and releases capacity without spawning the adapter.
 The task orchestrator reports a generic `session failure before launch`.
 Wake, schedule and dream runners retain the executor's failure handling.
-For a hash mismatch, removal, non-regular file or missing execute permission,
-the verifier recommends reconnecting direct-connect adapters (see
-Upgrade/reconnect above) or re-registering and approving legacy adapters.
+If the wrapper is missing, is not a regular file or lacks execute permission,
+the verifier recommends re-registering the adapter regardless of origin.
+For a wrapper hash mismatch or a failed check on a declared dependency, it
+recommends reconnecting direct-connect adapters (see Upgrade/reconnect above).
+For legacy adapters, it recommends re-registration and re-approval if the
+wrapper hash differs. If a dependency check fails, it recommends resubmitting
+the legacy adapter with a valid or updated dependency for founder approval.
 
 **Mandatory v1 AdapterOutput:** custom-adapter profiles require a valid v1
 ``AdapterOutput`` JSON object. Rejected: missing, malformed, non-object,
