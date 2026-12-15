@@ -7369,7 +7369,14 @@ allowed…" and offers no Allow (PR #2178 round 5). Under the journal lock, a
 fresh admission (or settings) claim for a definition ID in the confirmed
 retirements is refused before any PUT and settles as known retirement ("This
 workflow was deleted", code `sequential_definition_retired`, nothing sent), so
-a click queued before the retirement landed never sends. Retirement
+a click queued before the retirement landed never sends. Settings →
+Organization settles that same lock-level refusal as known removal: "This
+workflow was removed. Nothing was sent or changed." with the code, never the
+browser-storage lock message, which is reserved for actual storage failures.
+The retirement banner shows a diagnostic code only when it is
+`sequential_definition_retired`; an earlier attempt's code (for example
+`too_many_requests`) is not shown beside a journal-only retirement (PR #2178
+round 6). Retirement
 only appends a tombstone and settings keep returning the last row, so a later
 read showing a retained Allowed row never brings back "New runs are allowed". A
 retirement lookup 404 never releases anything. `sequential_definition_conflict`

@@ -339,6 +339,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "seqwf.setup.adoptWaitingHelp": "请刷新以读取更新的配置；只能基于比代次 {generation} 更新的配置继续。",
   "seqwf.setup.notSent": "未发送请求。无法验证浏览器存储中的操作锁。请检查网站存储权限，以及其他标签页中是否有未完成的操作。",
   "seqwf.setup.notSentThrottled": "请求未发送，因为 HappyRanch 正在处理过多请求。未做任何更改；请重试。",
+  "seqwf.setup.notSentRetired": "此工作流已被移除。未发送任何请求，也未做任何更改。",
   "seqwf.setup.refused": "未执行（HTTP {status}）。配置未改变；请查看下方代码后重试。",
   "seqwf.setup.defaults": "默认智能体",
   "seqwf.setup.defaultsHint": "{count} 个互不相同的智能体",

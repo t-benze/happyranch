@@ -147,7 +147,7 @@ export function RunAdmission({ d, journal }: { d: AuthorDetail; journal: Pending
     </Banner>}
     {retired ? <Banner tone="bad" role="alert">
       <strong>{t('wfa.runs.retiredTitle')}</strong> {t('wfa.runs.retiredBody')}
-      {(outcome.kind === 'refused' || outcome.kind === 'notSent') && outcome.code && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{outcome.code}</span>}
+      {(outcome.kind === 'refused' || outcome.kind === 'notSent') && outcome.code === RETIRED && <span className="text-text-muted mt-1 block font-mono text-xs wrap-anywhere">{outcome.code}</span>}
     </Banner>
       // Admission presentation and Allow wait for the journal snapshot (existing checking state).
       : !ready ? <p role="status" aria-busy="true" className="text-text-muted mb-4 text-body-sm">{t('wfa.runs.loading')}</p>

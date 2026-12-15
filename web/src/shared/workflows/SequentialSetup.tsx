@@ -401,7 +401,10 @@ function SetupForm({ slug, pin, definitionLimits }: { slug: string; pin: Pin; de
     </section>}
 
     {memory.outcome.kind === 'notSent' && <div role="alert" className="border-danger bg-danger-soft rounded-lg border px-4 py-3 text-sm">
-      {t(memory.outcome.code === 'too_many_requests' ? 'seqwf.setup.notSentThrottled' : 'seqwf.setup.notSent')}
+      {/* The storage-lock message is reserved for actual storage failures; a lock-level refusal after a verified
+          Delete of this definition is known removal. */}
+      {t(memory.outcome.code === 'too_many_requests' ? 'seqwf.setup.notSentThrottled'
+        : memory.outcome.code === 'sequential_definition_retired' ? 'seqwf.setup.notSentRetired' : 'seqwf.setup.notSent')}
       {memory.outcome.code && <p className="text-text-muted mt-1 font-mono text-xs">{memory.outcome.code}</p>}
     </div>}
 
