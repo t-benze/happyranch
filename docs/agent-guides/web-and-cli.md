@@ -7255,7 +7255,7 @@ section.
 
 | Route | Surface |
 | --- | --- |
-| `/orgs/:slug/workflows` | List of active heads and shipped presets (name, preset tag, node count, paths). Loading, empty and error-with-Retry states; never an empty claim on error. |
+| `/orgs/:slug/workflows` | List of active heads and shipped presets (name, preset tag, node count, paths). Loading, empty and error-with-Retry states; never an empty claim on error. When the authoring read returns `migration_required`, the list and the read-only view instead show the "Workflows needs a server update" screen with a "Check again" button that refetches, and the raw code sits under a collapsed "Technical details"; other read failures keep the error-with-Retry state. On a detail 404, a confirmed retirement redirects to Workflows, an unconfirmed delete offers Check status, and otherwise the "This workflow no longer exists" panel offers Back to Workflows (see the retirement and recovery notes below). |
 | `/orgs/:slug/workflows/w/:definitionId` | Read-only view: numbered nodes, responsibilities, next paths and the built-in "Can't proceed" row. Delete / Remove from organization when `actions` include `retire`. |
 | `/orgs/:slug/workflows/w/:definitionId/edit` | Editor (org documents with `edit` in `actions`); anything else redirects to the view. |
 | `/orgs/:slug/workflows/new`, `workflows/new/:draftKey` | Create; the draft key keeps the same local draft on reopen. Both routes mount only when creating is permitted (below); otherwise a "Creating workflows isn't available" panel, with Retry after a failed list read. |

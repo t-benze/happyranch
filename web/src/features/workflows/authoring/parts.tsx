@@ -1,6 +1,7 @@
 /** Shared presentation for the Workflows list, detail and editor (THR-424 v4 layout). */
 import type { ReactNode } from 'react';
 import { ArrowRight, CircleCheck, Lock, Star, TriangleAlert, Undo2, LogIn, Info, CircleCheckBig } from 'lucide-react';
+import { Button } from '@/design-system/primitives/Button';
 import { useTranslation } from '@/hooks/i18n';
 import type { MessageKey } from '@/lib/i18n';
 import type { AuthorDetail, AuthorSummary } from '@/hooks/workflowAuthoring';
@@ -55,6 +56,23 @@ export function Banner({ tone, children, action, role = 'status', id }: { tone: 
     <div className="min-w-0 flex-1">{children}</div>
     {action && <div className="shrink-0">{action}</div>}
   </div>;
+}
+
+/**
+ * Authoring storage isn't set up on this server (THR-424 #86). Plain-language copy; the raw code
+ * sits under a collapsed Technical details. Callers keep their own card and heading level.
+ */
+export function SetupUnavailable({ code, onCheck, heading: Heading = 'h2' }: { code: string; onCheck: () => void; heading?: 'h1' | 'h2' }): JSX.Element {
+  const { t } = useTranslation();
+  return <>
+    <Heading className="font-display text-text-primary text-lg">{t('wfa.setupNeeded')}</Heading>
+    <p className="text-text-muted text-sm">{t('wfa.setupNeededBody')}</p>
+    <details>
+      <summary className="text-text-secondary text-body-sm cursor-pointer font-medium">{t('wfa.technicalDetails')}</summary>
+      <p className="text-text-muted mt-1 font-mono text-xs">{code}</p>
+    </details>
+    <Button variant="outline" onClick={onCheck}>{t('wfa.checkAgain')}</Button>
+  </>;
 }
 
 /** The engine adds "Can't proceed" (BLOCK → hold for the initiating manager) to every node. */
