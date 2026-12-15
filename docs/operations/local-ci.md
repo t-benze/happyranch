@@ -18,7 +18,8 @@ scripts/run-workflow-schema-suite.sh -j 6 --output "$TMPDIR/schema-pass"
 add `--notifications` to the list and execution commands for that same pass.
 It starts `--pr2-run=acceptance-notifications` alongside the other entries.
 Budget about 20 minutes normally or 70 minutes with that 10,000-run tier.
-These are estimates. The baseline notification measurements stay on demand.
+These are estimates. The [bulk notification checks](#pr-2-workflow-baseline-measurements)
+stay on demand.
 
 The runner checks the list against the harness parser before launch. Each
 `full` row is one invocation in scheduling order. `conditional` requires the
@@ -323,14 +324,25 @@ remain synthetic. It does not start a provider or daemon.
 done checks while finishing runs one at a time until the original writer
 refuses (or 100 finish). It also checks a two-run page, default whole-page
 consumption and unacknowledged redelivery to later synthetic current sessions.
-The separate 100 / 1,000 / 10,000 / 100,000 notification probes are **QUERY
-ONLY**: bulk rows satisfy canonical SQL checks, primary/unique keys and foreign
-keys, but their run histories and receipts are not replay-certified. No writer,
-startup or whole-history validator is called on those bulk rows. Their results
-measure the current delivery-candidate and done-pending queries, not the full
-operation. `--pr2-baseline=notifications-smoke` checks the same preparation at
-100 rows and up to three real completed runs. Full-source operations at larger
-sizes remain refused or unmeasured, as reported. No product gate is disabled.
+
+The on-demand bulk probes are **query only**. The rows satisfy SQL checks,
+primary and unique keys and foreign keys. Their histories and receipts lack
+replay certification. No business operation, startup or full-history validator
+runs on these rows.
+
+- On the current layout, option D captures the predicates and bindings used by
+  `snapshot_delivery` and `pending_runs` on a real writer fixture. It runs each
+  through the bounded reader on fresh bulk data. Inbox and consumption triggers
+  maintain `workflow_seq_pending`. At 1,000 and 10,000 pending keys it checks the
+  first 32 keys in order. At the same history sizes it also checks three sparse
+  keys and an empty page. Each query and state must match exactly on bytes,
+  work and rows, with a maximum spread of 10,000 charged SQL steps. Only these
+  probes report `flat_assertion_committed=true`.
+- The compatibility inbox anti-joins still report costs and refusals at
+  100, 1,000, 10,000 and 100,000 notifications with zero or three pending.
+  They have no flatness assertion. `--pr2-classic` has no pending projection.
+  `--pr2-baseline=notifications-smoke` keeps the 100-row compatibility probes
+  and up to three real completed runs.
 
 `settlement_candidate_page` is the original settlement discovery page;
 `publication_rediscovery` measures the actual continuation rediscovery call,
@@ -343,8 +355,8 @@ include cancellation reservations and the original progress handler's 1,000-step
 ticks; they are not an independent exact count of executed VM instructions.
 Aggregated totals can exceed one ledger's ceiling. Inputs use fresh private
 orgs per dimension/size and fixture-warm connections, with database restoration
-between operations. Wall time is descriptive. The measurement selectors do not
-assert flat cost yet; refusals and input-preparation failures are labelled.
+between operations. Wall time is descriptive. The pending queries must return
+successfully. Other measurements label refusals and input-preparation failures.
 An optional absolute `WORKFLOW_BASELINE_OUTPUT` ending in `.gz` saves the full
 meter records compressed while writing. Use a durable job for the full matrix.
 The baseline notification selector covers query measurements. The separate
@@ -484,7 +496,7 @@ both streams of `--pr2-run=acceptance-notifications` in full. It uses real
 writers at 100, 1,000 and 10,000 finished runs. The 100-run checkpoint replaces the separate smoke case. The founder
 approved the reduction in THR-427 msg11 because 100,000 real runs would take
 an estimated 11.5 hours against a two-hour cap.
-The option D follow-up for `--pr2-baseline=notifications` is handled separately.
+The [option D bulk probes](#pr-2-workflow-baseline-measurements) run separately on demand.
 
 An unrelated completed task keeps generated task IDs five digits wide so their
 serialized length stays constant. For each operation, `consumed`, `traversed`
