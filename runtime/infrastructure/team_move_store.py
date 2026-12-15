@@ -622,18 +622,18 @@ def _staging_history(conn, row, *, budget=MAX_SCAN_BYTES):
     if len(protocol) > 1:
         raise TeamMoveError("team_move_staging_protocol_ambiguous")
     if protocol:
-        raw = protocol[0]["payload"]
+        raw = protocol[0][2]
         if type(raw) is not str or len(raw.encode()) > 16384:
             raise TeamMoveError("team_move_staging_history_bound")
         payload = json.loads(raw, object_pairs_hook=_unique_object)
-        if (protocol[0]["agent"] != "founder" or not isinstance(payload, dict)
+        if (protocol[0][1] != "founder" or not isinstance(payload, dict)
                 or set(payload) != {"version", "request_digest", "owner_id", "state_revision"}
                 or type(payload["version"]) is not int or payload["version"] != 1
                 or payload["request_digest"] != row["request_digest"] or payload["owner_id"] not in owners):
             raise TeamMoveError("team_move_staging_protocol_unknown")
         previous = conn.execute("SELECT payload FROM audit_log WHERE task_id=? AND action='team_move_transition' AND id<? ORDER BY id DESC LIMIT 1",
-            ("config:team-move:" + row["operation_id"], protocol[0]["id"])).fetchone()
-        prior = None if previous is None else json.loads(previous["payload"], object_pairs_hook=_unique_object)
+            ("config:team-move:" + row["operation_id"], protocol[0][0])).fetchone()
+        prior = None if previous is None else json.loads(previous[0], object_pairs_hook=_unique_object)
         if (type(payload["state_revision"]) is not int or prior is None
                 or prior["phase"] != "canonical" or prior["state_revision"] != payload["state_revision"]):
             raise TeamMoveError("team_move_staging_protocol_transition_unknown")
@@ -643,9 +643,9 @@ def _staging_history(conn, row, *, budget=MAX_SCAN_BYTES):
     rows = conn.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? AND action='team_move_staging' ORDER BY id LIMIT ?",
         ("config:team-move:" + row["operation_id"], 577))
     for index, audit in enumerate(rows):
-        if not protocol or audit["id"] <= protocol[0]["id"]:
+        if not protocol or audit[0] <= protocol[0][0]:
             raise TeamMoveError("team_move_staging_protocol_missing")
-        raw = audit["payload"]
+        raw = audit[2]
         if type(raw) is not str or len(raw.encode()) > 16384:
             raise TeamMoveError("team_move_staging_history_bound")
         total += len(raw.encode())
@@ -653,7 +653,7 @@ def _staging_history(conn, row, *, budget=MAX_SCAN_BYTES):
             raise TeamMoveError("team_move_staging_history_bound")
         value = json.loads(raw, object_pairs_hook=_unique_object)
         fact = _decode(StagingFact, json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
-        if audit["agent"] != "founder" or fact.request_digest != row["request_digest"] or fact.owner_id not in owners:
+        if audit[1] != "founder" or fact.request_digest != row["request_digest"] or fact.owner_id not in owners:
             raise TeamMoveError("team_move_staging_owner_unknown")
         prior = stages.get(fact.stage_id)
         if prior is None:
