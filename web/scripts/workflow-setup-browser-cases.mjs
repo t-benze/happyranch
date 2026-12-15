@@ -104,7 +104,7 @@ export function createWorkflowSetupFixture(seed, baseAgent, org) {
   const fixture = {
     seed, grouping, subtasks, history, draftLimits,
     authoring,
-    reset({ state = 'Disabled', definitions = 'mixed', read = 'ok', workflow = CODING, other = 'Disabled', authoringList = 'three-pin' } = {}) {
+    reset({ state = 'Disabled', definitions = 'current', read = 'ok', workflow = CODING, other = 'Disabled', authoringList = 'three-pin' } = {}) {
       history.active = false; authoringMode = authoringList;
       held = []; heldLookups = []; heldReads = []; originals = new Map(); active = workflow;
       const otherId = workflow === CODING ? DRAFT : CODING;
@@ -1000,7 +1000,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   // THR-436 PR 3: retained Draft → Review history (successor of the DR-W06 history view).
   if (selected.startsWith('W13')) { await runRunHistoryCases(h, { org, fixture: f, selected }); return; }
   if (want('A00.2')) {
-    for (const definitions of ['mixed','reverse']) {
+    for (const definitions of ['current','mixed','reverse']) {
       beginCase(`A00.2-${definitions}`, 'latest Coding pin is selected without role editing or ABI fallback');
       const page = await open({ state: 'none', definitions });
       const rows = await mutation(page, 'allow');
@@ -1186,16 +1186,20 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
     check('fresh access still has original custody', await waitTrue(page, `Boolean(document.getElementById('seqwf-setup-uncertain'))`, 'custody after access return'), true);
     await closePage(page); endCase();
   }
+  // Each W05 scenario starts a new synthetic server with no original receipts.
+  // Match it with a fresh journal once per tab, preserving it across locale switches.
+  const localeJournal = seedJournalOnce(org, journalRecord(org));
   if (want('W05')) {
     for (const locale of ['en','zh-CN']) for (const theme of ['light','dark']) for (const width of [1440,390]) {
       for (const state of ['Disabled','Allowed','none','loading','empty','error','denied','pending','conflict','uncertain','lookup-absent','lookup-error','lookup-confirmed']) {
         beginCase(`W05-${locale}-${theme}-${width}-${state}`, 'localized setup state, control bounds and screenshot');
         const options = ['loading','empty','error','denied'].includes(state) ? { definitions: state } : { state: state === 'none' ? 'none' : state === 'Allowed' ? 'Allowed' : 'Disabled' };
-        const page = await open(options, { locale, theme, width });
+        const page = await open({ ...options, init: localeJournal }, { locale, theme, width });
         if (['pending','conflict','uncertain'].includes(state) || state.startsWith('lookup-')) {
           f.setMutation({pending:'hold',conflict:'stale',uncertain:'lost'}[state] || 'lost');
           if (state === 'conflict') f.setCurrent(f.view(4,'Allowed'));
-          await fire(page,'allow',locale);
+          const [sent] = await mutation(page,'allow',locale);
+          check('this scenario sent its own Coding Allow', [sent?.body?.definition.identity, sent?.body?.admission], [CODING, 'Allowed']);
           await waitTrue(page, text(tr(locale,state === 'pending' ? 'seqwf.setup.sending' : state === 'conflict' ? 'seqwf.setup.conflict' : 'seqwf.setup.uncertain')), 'requested action state');
           if (state.startsWith('lookup-')) {
             f.setLookup(state==='lookup-absent'?'absent':state==='lookup-error'?'error':'ok');
@@ -1241,7 +1245,7 @@ export async function runWorkflowSetupCases(h, { org, fixture: f, selected = 'al
   if (want('W05') || want('W05-switch')) {
     for (const theme of ['light','dark']) for (const width of [1440,390]) {
     beginCase(`W05-switch-${theme}-${width}`, 'locale preserves action focus and uncertain original without feature HTTP');
-    const page = await open({}, {theme,width}); f.setMutation('lost');
+    const page = await open({ init: localeJournal }, {theme,width}); f.setMutation('lost');
     const original=(await mutation(page,'allow'))[0];
     await waitTrue(page,`Boolean(document.getElementById('seqwf-setup-uncertain'))`,'uncertain');
     await evaluate(page,`(() => { window.__workflowControl=${button('check')}; ${button('check')}.focus(); window.__workflowFocus=document.activeElement; window.__workflowVisibility=[]; document.addEventListener('visibilitychange',()=>window.__workflowVisibility.push(document.visibilityState)); return true; })()`);

@@ -14963,7 +14963,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                     ('pin',lambda x:x['definition'].update(definition_digest='0'*64),409,'sequential_definition_conflict'),
                     ('abi',lambda x:x['definition'].update(compiler='workflow-sequential-compiler@1'),422,'sequential_settings_request_invalid'),
                     ('root',lambda x:x['limits'].update(max_visits=17),422,'sequential_settings_limits_invalid'),
-                    ('node',lambda x:x['limits']['node_revisions'].update(develop=99),422,'sequential_settings_limits_invalid')]:
+                    ('node',lambda x:x['limits']['node_revisions'].update(develop=3),422,'sequential_settings_limits_invalid')]:
                     value=deepcopy(first);value.update(operation_key='bad-'+label,expected_generation=1);edit(value)
                     before=tuple(f.conn.iterdump());await setup_put(f,value,expected=status,code=code);assert tuple(f.conn.iterdump())==before
                 before=tuple(f.conn.iterdump())
