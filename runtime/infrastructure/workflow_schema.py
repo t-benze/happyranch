@@ -875,7 +875,7 @@ def _canonical_sequential_layout(layout: str, *, coding_extension: bool,
             expected.execute('CREATE TABLE task_results(id INTEGER PRIMARY KEY,task_id TEXT,agent TEXT,session_id TEXT)')
             _execute_ddl(expected, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL)
         if authoring:
-            if not pending:
+            if ownership != 2 or not (pending or coding_extension):
                 raise ValueError("workflow_schema_layout_mismatch")
             _execute_ddl(expected, AUTHOR_DDL)
         return _layout(expected)

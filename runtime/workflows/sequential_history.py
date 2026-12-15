@@ -519,7 +519,8 @@ def prepare_layout_references() -> None:
                     (False, 0, False), (False, 1, False), (True, 0, False),
                     (True, 1, False), (True, 2, False), (True, 2, True),
                 ):
-                    for authoring in ((False, True) if pending else (False,)):
+                    supports_authoring = ownership == 2 and (pending or coding)
+                    for authoring in ((False, True) if supports_authoring else (False,)):
                         _literal_reference(SequentialLayout(document, coding, indexed, ownership,
                             sequential, 2 if sequential else 1, pending, authoring))
 
@@ -566,7 +567,7 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
             continue
         reference.step()
         layout = SequentialLayout(document, coding, indexed, ownership, sequential, schema_version, pending,
-                                  pending and author_layout(names))
+                                  ownership == 2 and (pending or coding) and author_layout(names))
         expected = _literal_reference(layout)
         expected.charge(reference)
         reference.work(sum(len(part) for part in actual) + sum(len(part) for part in expected.structure))

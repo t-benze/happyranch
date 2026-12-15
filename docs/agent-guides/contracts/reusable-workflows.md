@@ -1889,13 +1889,17 @@ full review and scoped QA precede manager guarded merge.
 ## Org workflow storage
 
 Fresh orgs include the authoring companion on pending schema2/ownership2.
-Existing databases retain their installed layout. Only the complete pending
-shape qualifies for the [offline migration](../../operations/workflow-authoring.md).
+Existing databases never gain authoring at boot. The [offline migration](../../operations/workflow-authoring.md)
+accepts exact schema2/ownership2 storage on either the classic layout with
+Coding or the pending layout. It adds only the three empty authoring tables,
+the `workflow_seq_author_head` index and the authoring guards. Existing rows
+and audit history stay intact. Classic keeps its complete history reads and
+limits, with no `workflow_seq_pending` table or pending indexes or triggers.
 Startup, selected readers and complete readers compare the appropriate
 literal schema. An altered table, trigger, index, temporary shadow or
 partial suffix refuses. The schema marker stays 2. With only a Coding
 retirement, losing every companion object including definitions guards
-can leave no evidence distinguishing the copy from old pending. Preserve
+can leave no evidence distinguishing the copy from its pre-authoring layout. Preserve
 backups and quarantine suspected damage.
 
 Only generic definitions and pins accept `org/<slug>/<32 lowercase hex>`.

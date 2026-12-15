@@ -19,7 +19,9 @@ from unittest.mock import patch
 
 from runtime.infrastructure.database import Database
 from runtime.infrastructure.workflow_schema import _execute_ddl, initialize_complete_org_schema
-from runtime.infrastructure.workflow_sequential_schema import AUTHOR_TABLES, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL
+from runtime.infrastructure.workflow_sequential_schema import (
+    AUTHOR_DDL, AUTHOR_TABLES, CANONICAL_WORKFLOW_SEQUENTIAL_PENDING_DDL,
+)
 from runtime.workflows import sequential_authoring as owner
 from runtime.workflows.sequential_builtin import SequentialBuiltinStore, inspect_definition, preset_catalog
 from runtime.workflows.sequential_contracts import DefinitionPin, GenericDefinitionPin
@@ -286,6 +288,8 @@ def historical(path, *, expected_org_slug):
 
 
 def layouts(ns, f):
+    from runtime.workflows.sequential_history import prepare_layout_references
+    prepare_layout_references()
     conn = f.conn
     layout = read_sequential_layout(conn)
     assert layout.authoring and layout.pending and layout.ownership == 2, 'I1a missing fresh authoring'
@@ -308,6 +312,10 @@ def layouts(ns, f):
                     'SELECT identity,version,source_digest,definition_digest FROM workflow_seq_definitions')}
                 assert not reopened.execute("SELECT 1 FROM sqlite_schema WHERE name GLOB 'workflow_seq_*_no_replace'").fetchone()
                 refused(lambda: publish(old, save()), 'migration_required')
+            if installer is _classic_fixture:
+                with old.db.workflow_schema_transaction() as classic:
+                    _execute_ddl(classic, AUTHOR_DDL)
+                classic_layout(old.conn)
     print('PASS I1a fresh, absent, classic and pre-author pending')
     for statements in (
             ['DROP TABLE workflow_seq_retirements'], ['DROP TRIGGER workflow_seq_definitions_no_replace'],
@@ -342,6 +350,25 @@ def layouts(ns, f):
             conn.execute(f'DROP TRIGGER workflow_seq_definitions_{guard}')
         assert not check_history(conn).layout.authoring
     print('PASS I2b partial, altered and shadow layouts refused, total-loss boundary demonstrated')
+
+
+def classic_layout(conn: sqlite3.Connection) -> None:
+    layout = read_sequential_layout(conn)
+    assert layout.sequential and layout.schema_version == layout.ownership == 2 and layout.coding
+    assert layout.authoring and not layout.pending
+    assert check_history(conn).layout == layout
+    assert set(AUTHOR_TABLES) <= _selected_layout(conn, _ReadBudget()).keys()
+    for sql in ('DROP TABLE workflow_seq_retirements',
+                'CREATE INDEX workflow_seq_extra ON workflow_seq_definitions(version)',
+                'CREATE TABLE workflow_seq_pending(dummy)'):
+        with rollback_damage(conn):
+            conn.execute(sql)
+            before = snapshot(conn)
+            refused(lambda: read_sequential_layout(conn), 'workflow_seq_complete_layout_mismatch')
+            refused(lambda: check_history(conn), 'workflow_seq_complete_layout_mismatch')
+            refused(lambda: _selected_layout(conn, _ReadBudget()), 'selected_layout_mismatch')
+            assert snapshot(conn) == before
+    print('PASS classic authoring exact layout, missing table, extra index and pending residue')
 
 
 def registration(ns):
@@ -476,6 +503,13 @@ def migration_rowids(ns):
 
 def migration(ns):
     from scripts import migrate_workflow_authoring as migrate
+    with patch.dict(ns, initialize_fresh_org_database=_classic_fixture):
+        # Historical F with just the three shipped pins, and classic J with admitted runs.
+        for fixture in (ns['s3_fixture'](released=True, layout='F'), ns['s5fixture']()):
+            with fixture as old:
+                old.db.insert_audit_log(old.source.id, old.source.assigned_agent, 'classic_fixture', {'preserve': True})
+                with _copy(old.conn) as (root, home, path):
+                    classic_migration(ns, root, home, path)
     with patch.dict(ns, initialize_fresh_org_database=historical), ns['s5fixture']() as old:
         ns['s7legacy'](old)
         with _copy(old.conn) as (ambiguous, _, source):
@@ -498,6 +532,61 @@ def migration(ns):
             assert all(after[1][k] == v for k, v in before[1].items())
         with _copy(old.conn) as (root, _, path):
             migration_faults(ns, old, root, path, migrate)
+
+
+def classic_migration(ns: dict, root: Path, home: Path, path: Path) -> None:
+    from scripts.migrate_workflow_authoring import migrate
+
+    backup = root / 'backup.db'
+    shutil.copyfile(path, backup)
+    options = dict(apply=True, confirm_cooperative_offline=True, backup=backup)
+    schema, rows = _snapshot(ns, path)
+    with closing(sqlite3.connect(path)) as conn:
+        layout = read_sequential_layout(conn)
+    assert layout.coding and not layout.pending and not layout.authoring
+    if layout.document == 'F':
+        assert rows['workflow_seq_definitions'][0] == 3
+    else:
+        assert layout.document == 'J' and rows['workflow_seq_runs'][0] > 0
+    assert rows['audit_log'][0] > 0
+    assert 'workflow_seq_pending' not in rows and not set(AUTHOR_TABLES).intersection(rows)
+    files = _files(root)
+    assert migrate(root, ORG)['action'] == 'migration_required'
+    (home / 'daemon.port').write_text('43210')
+    refused(lambda: migrate(root, ORG, **options), 'daemon_offline_port_present')
+    (home / 'daemon.port').unlink()
+    refused(lambda: migrate(root, ORG, apply=True, confirm_cooperative_offline=True), 'backup_required')
+    assert _files(root) == files
+    assert migrate(root, ORG, **options) == dict(org=ORG, action='migrated', changed=True)
+    installed, current = _snapshot(ns, path)
+    assert set(schema) <= set(installed)
+    assert current.keys() - rows.keys() == set(AUTHOR_TABLES)
+    assert all(current[table] == (0, ()) for table in AUTHOR_TABLES)
+    added = set(installed) - set(schema)
+    assert {name for kind, name, _, sql in added if kind == 'index' and sql} == {'workflow_seq_author_head'}
+    assert {name for _, name, table, _ in added if table not in AUTHOR_TABLES} == {
+        'workflow_seq_definitions_no_replace', 'workflow_seq_definitions_no_sentinel'}
+
+    def digests(data: dict) -> dict:
+        return {name: sha256(repr(data[name]).encode()).hexdigest() for name in sorted(rows)}
+
+    before, after = digests(rows), digests(current)
+    assert before == after and all(current[name] == rows[name] for name in rows)
+    for stage, values in (('before', before), ('after', after)):
+        print('classic', layout.document, stage, len(values), 'table digests SHA256', sha256(_bytes(values)).hexdigest(),
+              'audit_log', values['audit_log'])
+    files = _files(root)
+    for args in ({}, options):
+        assert migrate(root, ORG, **args) == dict(org=ORG, action='verified', changed=False)
+        assert _files(root) == files
+    with closing(sqlite3.connect(path)) as conn:
+        target = check_history(conn).layout
+        assert target.authoring and not target.pending and target.document == layout.document
+        conn.execute('DROP INDEX workflow_seq_author_head')
+    files = _files(root)
+    refused(lambda: migrate(root, ORG, **options), 'workflow_seq_complete_layout_mismatch')
+    assert _files(root) == files
+    print('PASS classic migration, verify, byte-identical reapply and damaged target refusal')
 
 
 def migration_faults(ns, old, root, path, migrate):

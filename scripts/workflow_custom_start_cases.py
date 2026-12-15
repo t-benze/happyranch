@@ -5,11 +5,16 @@ import asyncio
 import json
 from copy import deepcopy
 from typing import Any
+from unittest.mock import patch
 
+from runtime.infrastructure.workflow_schema import _execute_ddl
+from runtime.infrastructure.workflow_sequential_schema import AUTHOR_DDL
 from runtime.workflows.sequential_author_document import translate
 from runtime.workflows.sequential_history import _bytes
 from scripts.workflow_author_document_cases import PATH, admission, graph, request, settings, size_document
 from scripts.workflow_authoring_cases import A, B, C, check_history, refused, retire, save
+from scripts.workflow_pending_layout_cases import _classic_fixture
+from scripts.workflow_terminal_source_cases import initialize_f_coding
 
 
 async def add_sibling(ns: dict, f: Any) -> str:
@@ -80,6 +85,11 @@ async def retirement(ns: dict, f: Any) -> None:
 
 
 async def run_case(ns: dict, case: str) -> None:
+    if case == 'p4_history':
+        for installer in (initialize_f_coding, _classic_fixture):
+            with patch.dict(ns, initialize_fresh_org_database=installer):
+                async with ns['seq_fixture']() as f:
+                    await classic_return(ns, f)
     if case == 'p4_legacy':
         for admitted in (False, True):
             async with ns['seq_fixture'](configured=False) as f:
@@ -122,6 +132,39 @@ async def run_case(ns: dict, case: str) -> None:
         else:
             await exercise(ns, f, case)
     print('PASS', case)
+
+
+async def classic_return(ns: dict, f: Any) -> None:
+    with f.db.workflow_schema_transaction() as conn:
+        _execute_ddl(conn, AUTHOR_DDL)
+    document = dict(graph(3, 1), name='Release checks')
+    develop, review, qa = document['nodes']
+    develop['name'], review['name'], qa['name'] = 'Development', 'Review', 'QA'
+    review['paths'][0]['label'] = 'Approved'
+    review['paths'].append(dict(label='Changes requested', to=dict(kind='node', key=develop['key'])))
+    saved = await request(f, PATH+'save', dict(save(), document=document))
+    identity = saved['identity']
+    listed = {entry['identity']: entry for entry in (await request(f, PATH+'workflows'))['workflows']}
+    assert listed[identity]['definition_id'] == saved['definition_id'] and listed[ns['CODING']]['version'] == 3
+    f.catalog[identity] = translate(_bytes(document), identity, 1)
+    f.settings[identity] = await admission(ns, f, await settings(f, identity), 'classic-allow')
+    f.custom_roles = {identity: [dict(role='r_'+node['key'], principal=agent)
+        for node, agent in zip(document['nodes'], ('s3_author', 's3_review', 's3_alt'), strict=True)]}
+    run, = await ns['dr_start'](f, (identity,))
+    await ns['dr_visit'](f, run['id'], 'p1')
+    await ns['dr_visit'](f, run['id'], 'p2', findings=['Correct the report'])
+    await ns['dr_finish'](f, run['id'])
+    detail = await request(f, 'views/v2/runs/'+run['id'])
+    assert detail['run']['terminal_outcome'] == 'completed'
+    assert [v['node_id'] for v in detail['visits']] == [A, B, A, B, C]
+    assert detail['return_counters'] == [dict(node_id=A, used=1, limit=2)]
+    assert [p['label'] for p in detail['nodes'][1]['choices'][:2]] == ['Approved', 'Changes requested']
+    with ns['s5reopen'](f) as db:
+        history = check_history(db)
+        assert history.layout.authoring and not history.layout.pending and run['id'] in history.run_ids
+    await ns['dr_done'](f)
+    print('PASS classic', history.layout.document,
+          'authoring save, list, allow, start, Review return 1/2, QA completion and reopen')
 
 
 async def exercise(ns: dict, f: Any, case: str, cause: str | None = None, options: dict | None = None) -> None:
