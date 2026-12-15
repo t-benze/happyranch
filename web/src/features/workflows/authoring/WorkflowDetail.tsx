@@ -10,7 +10,9 @@ import { errorCode, isSetupUnavailable, useAuthorWorkflow, usePendingSaves, useR
 import { summaryOf } from './model';
 import { Banner, CantProceedRow, DestinationText, EntryTag, HoldText, NodeNumber, PresetTag, SetupUnavailable, isWithdrawnPreset, nodeLabelOf, useDetailNodes, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
+import { CreatedBy } from './CreatedBy';
 import { PendingRetireBanner, RetireButton, RetireDialog, RetireRecoveryDetail } from './RetireDialog';
+import { RunAdmission } from './RunAdmission';
 
 export function WorkflowDetail(): JSX.Element {
   const { slug = '', definitionId = '' } = useParams();
@@ -61,8 +63,11 @@ function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDet
   const retirable = !openElsewhere && d.actions.includes('retire');
   const preset = d.origin === 'release';
   const retire = useRetire(slug, d, title);
+  // ONE journal snapshot for this page: the pending Delete shown here and the retirement RunAdmission
+  // honours come from the same verified read (a remounted panel never starts its own, empty read).
+  const journal = usePendingSaves(slug);
   // The journal claim this page displays; the banner's Check status binds it at click time.
-  const shownClaim = usePendingSaves(slug).retireClaims.find(c => c.command.identity === d.identity);
+  const shownClaim = journal.retireClaims.find(c => c.command.identity === d.identity);
   const pendingRetire = (!!shownClaim || retire.unresolved) && retirable;
   // While a Delete from this browser is unconfirmed the editor can't open, so Edit is not offered.
   const canEdit = !openElsewhere && d.actions.includes('edit') && d.origin === 'org';
@@ -75,11 +80,13 @@ function Loaded({ d, slug, flash, title, openElsewhere = false }: { d: AuthorDet
     {openElsewhere && <Banner tone="warn" role="status" action={<Button asChild variant="outline" size="sm"><Link to={`/orgs/${slug}/workflows`}>{t('wfa.backToList')}</Link></Button>}>
       <strong>{t('wfa.lockedTitle')}</strong> {t('wfa.lockedBody')}</Banner>}
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={<><span className="wrap-anywhere">{title}</span>{d.origin === 'release' && <span className="ml-2 align-middle"><PresetTag /></span>}</>}
-      lede={t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
+      lede={<>{t('wfa.detailLede', { count: d.node_count, paths: t(summaryOf(d.node_count, d.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath') })}
+        <CreatedBy w={d} slug={slug} className="text-text-secondary text-body-sm mt-1 block wrap-anywhere" /></>}
       actions={(editable || retirable) && <>{retirable && <RetireButton flow={retire} preset={preset} name={title} claim={shownClaim} />}{editable && <Button asChild><Link to={`/orgs/${slug}/workflows/w/${encodeURIComponent(d.definition_id)}/edit`}><Pencil aria-hidden="true" />{t('wfa.editWorkflow')}</Link></Button>}</>} />
     {pendingRetire && <PendingRetireBanner flow={retire} claim={shownClaim} />}
     {retirable && <RetireDialog flow={retire} preset={preset} name={title} slug={slug} />}
     {d.origin === 'release' && <Banner tone="info" role="note"><strong>{t('wfa.presetBannerTitle')}</strong> {t('wfa.presetBanner')}</Banner>}
+    {d.origin === 'org' && !openElsewhere && !pendingRetire && <RunAdmission key={d.definition_id} d={d} journal={journal} />}
     {d.origin === 'org' && !canEdit && !openElsewhere && <Banner tone="info" role="note"><Lock aria-hidden="true" className="mr-1 inline size-3.5" />{t('wfa.readOnly')}</Banner>}
     {!nodes ? <p role="alert">{t('seqwf.defUnparsed')}</p>
       : <ol aria-label={t('wfa.nodesAria')} className="grid gap-3">{nodes.map((n, i) => <li key={n.key} className="border-border-default bg-surface-raised rounded-lg border px-4.5 py-4">

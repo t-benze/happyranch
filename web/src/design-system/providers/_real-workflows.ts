@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { WorkflowDrafts } from '@/lib/workflowDrafts';
 import { workflowSequential } from '@/lib/api';
+import { ThrottledError } from '@/lib/api/client';
 import type { WorkflowsApi, SequentialSettingsFence } from './DataContext';
 
 function status(error: unknown): number | undefined { return (error as { status?: number } | null)?.status; }
@@ -254,12 +255,24 @@ function useSequentialSettingsActions(): ReturnType<WorkflowsApi['useSequentialS
           if (!claimed.claim) {
             // A refused local claim never dispatched this command.
             await releaseOwn(store, slug, sending, null);
+            // Refused under the journal lock for a verified retirement of this definition: known retirement.
+            if (error instanceof Error && error.message === 'sequential_definition_retired') {
+              throw Object.assign(new Error('sequential_settings_not_sent'), { code: 'sequential_definition_retired' });
+            }
             throw new Error('sequential_settings_not_sent');
           }
           const code = (error as { code?: string } | null)?.code;
           const definite = ['sequential_settings_request_invalid', 'sequential_settings_generation_stale',
             'sequential_settings_operation_conflict', 'sequential_definition_not_found',
-            'sequential_definition_conflict', 'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied'];
+            'sequential_definition_conflict', 'sequential_settings_format_retired', 'sequential_settings_limits_invalid', 'sequential_settings_definition_required', 'sequential_authority_denied',
+            // A retired identity refuses before any publication (definite): settle it, never leave it uncertain.
+            'sequential_definition_retired'];
+          if (error instanceof ThrottledError) {
+            // The shell refused this exact PUT before forwarding (pre-forward 429): definitely not
+            // sent. The journal released its claim; reconcile it and release, never resend here.
+            await releaseOwn(store, slug, sending, null);
+            throw Object.assign(new Error('sequential_settings_not_sent'), { code: 'too_many_requests' });
+          }
           if (code === 'sequential_settings_generation_stale' || code === 'sequential_settings_operation_conflict') setFence(store, slug, { command, phase: 'conflict' });
           else if (code && definite.includes(code)) await releaseOwn(store, slug, sending, null);
           else setFence(store, slug, { command, phase: 'uncertain', claim: claimed.claim });

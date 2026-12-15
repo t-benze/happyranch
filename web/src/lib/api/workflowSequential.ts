@@ -336,7 +336,10 @@ export interface AuthorSummary {
   identity: string; version: number; definition_id: string; definition_digest: string; source_digest: string;
   origin: 'org' | 'release'; actions: ('view' | 'edit' | 'retire')[]; name: string; node_count: number;
   node_names: string[]; path_count: number;
+  /** Org workflows only (THR-424 item 3): who saved version 1, from the verified receipt. */
+  created_by?: AuthorCreator;
 }
+export type AuthorCreator = { kind: 'founder' } | { kind: 'agent'; agent_id: string; task_id: string };
 export type AuthorDetail = AuthorSummary & (
   { origin: 'org'; document: WorkflowDocument; high_water: string; resolved: Array<{
     name: string; attributed_finding_bytes: number; finding_cost: string;

@@ -4,12 +4,15 @@ import { Pencil, Plus } from 'lucide-react';
 import { Button } from '@/design-system/primitives/Button';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { useTranslation } from '@/hooks/i18n';
+import { useSequentialSettingsFence } from '@/hooks/workflows';
 import type { AuthorSummary } from '@/hooks/workflowAuthoring';
 import type { RetireClaim } from '@/lib/workflowDrafts';
+import { OriginalOperation } from '@/shared/workflows/SequentialSetup';
 import { errorCode, isSetupUnavailable, useCreateAdmission, usePendingSaves, useRetire, withoutRetired, type PendingCreate, type SavedFlash } from './hooks';
 import { summaryOf } from './model';
 import { Banner, PresetTag, SetupUnavailable, Tag, isWithdrawnPreset, usePresetNodeName, useWorkflowName } from './parts';
 import { Breadcrumbs } from './Breadcrumbs';
+import { CreatedBy } from './CreatedBy';
 import { RetireButton, RetireDialog, UnlistedRetires } from './RetireDialog';
 
 export const detailPath = (slug: string, id: string): string => `/orgs/${slug}/workflows/w/${encodeURIComponent(id)}`;
@@ -31,6 +34,11 @@ export function WorkflowList(): JSX.Element {
   // persisted claim alone. While the list is loading, nothing is known yet; when it fails, all of them.
   const listed = new Set(rows.map(w => w.identity));
   const unlisted = q.isSuccess || q.isError ? pending.retireClaims.filter(c => !listed.has(c.command.identity)) : [];
+  // An unconfirmed org workflow run setting (Allow runs from a detail view) keeps its read-only
+  // original-only Check here, and a refused conflict its explicit release from a qualifying read,
+  // even after that workflow is gone (THR-436 recovery, shared memory).
+  const runFence = useSequentialSettingsFence();
+  const runOriginal = (runFence?.phase === 'uncertain' || runFence?.phase === 'conflict') && runFence.command.definition.identity.startsWith('org/') ? runFence : null;
   return <div className="max-w-290">
     <Breadcrumbs />
     <PageTitle className="mt-2.5 mb-5 sm:items-end" title={t('seqwf.title')} lede={t('wfa.listLede')}
@@ -39,6 +47,7 @@ export function WorkflowList(): JSX.Element {
     {flash?.retired !== undefined && <Banner tone="ok"><span className="wrap-anywhere">{t(flash.retiredPreset ? 'wfa.retire.flashPreset' : 'wfa.retire.flash', { name: flash.retired })}</span></Banner>}
     <PendingCreates slug={slug} creates={pending.creates} />
     <UnlistedRetires slug={slug} claims={unlisted} />
+    {runOriginal && <div className="mb-4"><OriginalOperation key={runOriginal.command.operation_key} slug={slug} fence={runOriginal} note="wfa.runs.originalNote" /></div>}
     {q.isPending ? <div aria-busy="true" className="border-border-default bg-surface-raised rounded-lg border p-6 text-center"><p className="text-text-muted">{t('wfa.listLoading')}</p></div>
       : q.isError ? <div role="alert" className="border-border-default bg-surface-raised flex flex-col items-center gap-2 rounded-lg border p-6 text-center">
         {isSetupUnavailable(q.error) ? <SetupUnavailable code={errorCode(q.error)} onCheck={() => void q.refetch()} />
@@ -77,6 +86,7 @@ function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slu
       <div className="text-text-secondary text-caption">
         {t('wfa.nodeCount', { count: w.node_count })} · {t(summaryOf(w.node_count, w.path_count) === 'several' ? 'wfa.severalPaths' : 'wfa.onePath')}
       </div>
+      <CreatedBy w={w} slug={slug} />
       <div className="text-text-primary truncate text-body-sm"><span className="sr-only">{t('wfa.nodesSr')} </span>
         {shown.map((n, i) => <span key={i}>{i > 0 && <span aria-hidden="true" className="text-text-muted mx-1.5">·</span>}{n}</span>)}
         {names.length > 4 && <span className="text-text-secondary font-semibold"> {t('wfa.more', { count: names.length - 4 })}</span>}
