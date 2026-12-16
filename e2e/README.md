@@ -2756,9 +2756,9 @@ Live PID/start/PPID/argv/hash and actual /proc socket inode/FD/TCP tuple join th
 issuer to that request. Before Cancel, W then P each retain real goto/reload
 and actual200 detail/Recall tree reads. While each group is OPEN, its unique
 visible task-owned h1 supplies identity/status/qualifier within the ORIGINAL4s
-and group deadline. P requires own identity, `in_progress`, literal
+and group deadline. P requires own identity, `In progress`, literal
 `· Waiting on child work`, and sealed public in_progress/delegated with
-child_wait.state=waiting_children. W requires own identity, `in_progress`, no
+child_wait.state=waiting_children. W requires own identity, `In progress`, no
 waiting qualifier, and sealed public in_progress/null block_kind/null child_wait
 with parent_task_id=P. The independent aggregate checks these exported own
 headers and public/tree identities; sibling/Recall/chrome text cannot satisfy

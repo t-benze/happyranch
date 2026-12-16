@@ -1313,7 +1313,7 @@ class Browser:
                     ready()
                 else:
                     require(expected["task"]["status"] == "in_progress", "terminal-dom-readiness-required")
-                    expect(main.locator("h1").get_by_text("in_progress", exact=False).first).to_be_visible(timeout=self.controller.remaining(5)*1000)
+                    expect(main.locator("h1").get_by_text("In progress", exact=True)).to_be_visible(timeout=self.controller.remaining(5)*1000)
                     self.controller.remaining()
                     self.rendered(dict(surface='recall', org=org, task=task, node=dict(task_id=task,
                         brief=brief, status='in_progress', assigned_agent='case_manager',
@@ -2011,21 +2011,17 @@ class Browser:
             expect(heading.locator(":scope > span")).to_have_count(2, timeout=c.remaining(4)*1000)
             expect(identity).to_have_text(task, timeout=c.remaining(4)*1000)
             waiting = status == "in_progress" and expected["task"]["block_kind"] == "delegated"
-            qualifier = badge.locator(":scope > span:not([aria-hidden])")
-            expect(badge).to_have_text(re.compile(r"^" + re.escape(status)
-                                      + (r"\s*· Waiting on child work$" if waiting else r"$")),
-                                      timeout=c.remaining(4)*1000)
-            expect(qualifier).to_have_count(1 if waiting else 0, timeout=c.remaining(4)*1000)
-            if waiting:
-                expect(qualifier).to_have_text("· Waiting on child work", timeout=c.remaining(4)*1000)
-                expect(qualifier).to_be_visible(timeout=c.remaining(4)*1000)
+            label = {"in_progress": "In progress", "cancelled": "Cancelled", "completed": "Completed"}[status]
+            text = label + (" · Waiting on child work" if waiting else "")
+            expect(badge).to_have_text(text, timeout=c.remaining(4)*1000)
+            expect(badge.get_by_text(text, exact=True)).to_be_visible(timeout=c.remaining(4)*1000)
             expect(identity).to_be_visible(timeout=c.remaining(4)*1000)
             expect(badge).to_be_visible(timeout=c.remaining(4)*1000)
+            # The localized status and optional qualifier now share one visible label.
+            observed, separator, suffix = badge.inner_text(timeout=c.remaining(4)*1000).partition("·")
             header = dict(identity=identity.inner_text(timeout=c.remaining(4)*1000),
-                          status=badge.evaluate("el => [...el.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue).join('').trim()",
-                                                timeout=c.remaining(4)*1000),
-                          qualifier=qualifier.inner_text(timeout=c.remaining(4)*1000) if waiting else None)
-            require(header == dict(identity=task, status=status,
+                          status=observed.rstrip(), qualifier=separator + suffix if separator else None)
+            require(header == dict(identity=task, status=label,
                                    qualifier="· Waiting on child work" if waiting else None),
                     "E07 unique visible own header", header)
             self.controller.remaining()
@@ -2064,8 +2060,8 @@ class Browser:
         c = self.controller
         child_view = self.e07_detail(child,"in_progress", expected=expected[child])
         parent_view = self.e07_detail(parent,"in_progress", expected=expected[parent])
-        require(parent_view["header"] == dict(identity=parent, status="in_progress", qualifier="· Waiting on child work")
-                and child_view["header"] == dict(identity=child, status="in_progress", qualifier=None)
+        require(parent_view["header"] == dict(identity=parent, status="In progress", qualifier="· Waiting on child work")
+                and child_view["header"] == dict(identity=child, status="In progress", qualifier=None)
                 and parent_view["detail"]["task"]["task_id"] == parent
                 and parent_view["detail"]["task"]["status"] == "in_progress"
                 and parent_view["detail"]["task"]["block_kind"] == "delegated"
