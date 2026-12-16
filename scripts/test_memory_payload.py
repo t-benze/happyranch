@@ -3,14 +3,162 @@ from __future__ import annotations
 
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime, timedelta, timezone
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from cli.commands import learning
+from runtime.daemon.routes import agents
+from runtime.daemon.routes._org_dep import resolve_org
+from runtime.daemon.sessions import SessionTracker
+from runtime.infrastructure.database import Database
+from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+
+
+class MemoryGetTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (root / "org").mkdir()
+        self.store = MemoryStore(root / "workspaces/synthetic/memory")
+        self.store.root.mkdir(parents=True)
+        self.db = Database(root / "audit.db")
+        self.addCleanup(self.db.close)
+        org = SimpleNamespace(root=root, db=self.db, sessions=SessionTracker())
+        app = FastAPI()
+        app.include_router(agents.router, prefix="/api/v1/orgs/{slug}")
+        app.dependency_overrides[resolve_org] = lambda: org
+        self.enterContext(patch.dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(root)))
+        (root / "daemon.token").write_text("synthetic")
+        self.client = self.enterContext(TestClient(app, headers={"Authorization": "Bearer synthetic"}))
+        self.parser = argparse.ArgumentParser()
+        learning.register(self.parser.add_subparsers())
+
+    def add(self, n: int, **fields) -> None:
+        item = MemoryItem(f"MEM-{n:03}", f"note-{n}", "Title", "topic", f"Advice {n} 界\n\n", **fields)
+        self.store.write_entry(item, "synthetic")
+
+    def read(self, key: str, *flags: str) -> tuple[str, dict]:
+        args = self.parser.parse_args(["memory", "get", "--org", "synthetic",
+                                       "--agent", "synthetic", key, *flags])
+        responses = []
+        self.client.event_hooks["response"] = [responses.append]
+        with patch.object(learning, "_learning_client", return_value=self.client), redirect_stdout(io.StringIO()) as out:
+            args.func(args)
+        self.assertEqual(responses[-1].status_code, 200)
+        with self.subTest(requests=key):
+            self.assertEqual(len(responses), 1)
+        return out.getvalue(), responses[-1].json()
+
+    def test_status_before_body(self) -> None:
+        self.add(1, source_task="TASK-101")
+        self.add(2, source_task="DREAM-201")
+        self.add(3, lifecycle="evicted")
+        self.add(4)
+        self.store.promote("MEM-004", "current", "synthetic")
+        self.add(5, provenance="inherited", imported_at="2026-01-01", inherited_from={
+            "archive_id": "archive", "archive_version": 1, "archive_item_id": "item",
+            "source_id": "original", "source_dates": [
+                {"reference_id": "ref", "authored_at": None, "observed_at": None}],
+        })
+        self.add(6)
+        path = self.store.path_for("MEM-006", "note-6")
+        path.write_text(path.read_text().replace("lifecycle: valid\n", ""))
+        self.add(7, supersedes="LRN-002")
+        self.add(8, supersedes="MEM-007")
+        baseline = set("id slug title topic tags body source_task related_to supersedes promoted_to "
+                       "authored_by authored_at updated_by updated_at lifecycle provenance inherited_from "
+                       "imported_at salience last_verified age_days".split())
+        warning = "historical only, check current guidance before acting"
+        cases = [
+            ("valid", "reported source: TASK-101"),
+            ("superseded", warning),
+            ("evicted", warning),
+            ("promoted pointer", "pointer: read KB current for current content"),
+            ("valid", "provenance: inherited"),
+            ("unknown", "reported source: unknown"),
+        ]
+        for n, (status, cue) in enumerate(cases, 1):
+            mid = f"MEM-{n:03}"
+            body = self.store.path_for(mid, f"note-{n}").read_text().split("\n---\n\n")[1]
+            for key in (mid, f"LRN-{n:03}", f"note-{n}"):
+                with self.subTest(n=n, key=key):
+                    text, api = self.read(key)
+                    self.assertTrue(text.endswith(body + "\n"))
+                    header = text[:-len(body)-1]
+                    self.assertIn("status: " + status, header)
+                    self.assertIn(cue, header)
+                    self.assertEqual(api["status"], status)
+                    for field in ("status", "guidance", "reported_source", "replacement",
+                                  "inherited_from", "imported_at", "last_verified"):
+                        self.assertLess(list(api).index(field), list(api).index("body"))
+                    if n in (2, 3, 4):
+                        self.assertEqual(api["guidance"], cue)
+                    if n == 2:
+                        self.assertEqual(api["replacement"], "MEM-008")
+                        self.assertIn("replacement: MEM-008", header)
+                        self.assertIn("reported source: DREAM-201", header)
+                    if n == 5:
+                        self.assertIn("original", header)
+                        self.assertIn("imported_at:", header)
+                    self.assertEqual(api["body"].encode(), body.encode())
+                    self.assertTrue(baseline <= api.keys())
+                    self.assertEqual(json.loads(self.read(key, "--json")[0]), api)
+        rows = [r for r in self.db.get_audit_logs("AGENT-synthetic") if r["action"] == "memory_read"]
+        self.assertEqual(len(rows), 36)
+        self.assertTrue(all(set(row["payload"]) == {"id", "slug"} for row in rows))
+
+    def test_no_invented_replacement(self) -> None:
+        self.add(1, lifecycle="superseded")
+        for result in ("none found", "ambiguous"):
+            if result == "ambiguous":
+                self.add(2, supersedes="MEM-001")
+                self.add(3, supersedes="LRN-001")
+            for key in ("MEM-001", "LRN-001", "note-1"):
+                with self.subTest(result=result, key=key):
+                    text, api = self.read(key)
+                    self.assertEqual(api.get("replacement"), result)
+                    self.assertIn(f"replacement: {result}", text.split("Advice")[0])
+                    self.assertNotIn("MEM-002", text)
+                    self.assertNotIn("MEM-003", text)
+
+    def test_edit_clock_and_verification(self) -> None:
+        now = datetime.now(timezone.utc)
+        with patch("runtime.infrastructure.learnings_store.command_time", return_value=now - timedelta(days=30)):
+            self.add(1, last_verified=(now - timedelta(days=20)).isoformat())
+        text, api = self.read("MEM-001")
+        self.assertIn("edited 30 days ago", text)
+        self.assertFalse(api["verification_historical"])
+        with patch("runtime.infrastructure.learnings_store.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now - timedelta(days=10)
+            self.store.update_entry("MEM-001", MemoryItem("MEM-001", "note-1", "Title", "topic", "Edit"), "synthetic")
+        self.add(2, supersedes="MEM-001")
+        for state in ("superseded", "evicted", "valid"):
+            if state != "superseded":
+                self.store.set_lifecycle("MEM-001", state, agent="synthetic", reason="fixture")
+            text, api = self.read("LRN-001")
+            self.assertEqual(api["status"], state)
+            self.assertEqual(api["age_days"], 0)
+            self.assertEqual(api["last_verified_age_days"], 20)
+            self.assertTrue(api["verification_historical"])
+            self.assertIn("edited 10 days ago", text)
+            self.assertIn("historical, does not cover current text", text)
+        path = self.store.path_for("MEM-001", "note-1")
+        path.write_text("".join(line for line in path.read_text().splitlines(True)
+                                if not line.startswith("content_updated_at:")))
+        self.store.set_lifecycle("MEM-001", "evicted", agent="synthetic", reason="fixture")
+        text, api = self.read("note-1")
+        self.assertIsNone(api["content_updated_at"])
+        self.assertIn("last change (edit or status change): 0 days ago", text)
+        self.assertNotIn("edited ", text)
 
 
 class MemoryPayloadTests(unittest.TestCase):

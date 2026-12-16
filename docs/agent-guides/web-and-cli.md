@@ -6353,6 +6353,23 @@ must be absolute, valid bounded JSON without duplicate keys and match the served
 strict model. IDs, org and local file/body arguments are checked before daemon
 discovery. Keep the original submission key after transport uncertainty.
 
+For `GET /agents/{agent}/memory/entries/{id_or_slug}` and `happyranch memory get`,
+MEM IDs, legacy LRN aliases and slugs share the same read. With an explicit
+org, the CLI makes one GET. The response emits `body` last and preserves all
+old fields, including `lifecycle`, `source_task`, `updated_at` and `age_days`.
+Plain text and JSON put the following information first.
+
+- `status` is valid, superseded, evicted, promoted pointer or unknown when
+  lifecycle is missing. `guidance` warns on historical notes or names the KB
+  target. `reported_source` is a task or dream ID when recognizable, otherwise
+  null. It does not establish authorship or change audit attribution.
+- `replacement` is the single valid successor ID in this store, `none found`
+  or `ambiguous`. No second fetch or automatic substitution occurs.
+- `content_updated_at` and `edited_days_ago` track adds and updates. Missing
+  edit time leaves only last change (edit or status change). Compare
+  `last_verified` separately. `verification_historical` is true if verification
+  predates the edit and null when the dates cannot be compared.
+
 Memory HTTP get/list/search and `happyranch memory get|list|search` JSON/text
 present `provenance: inherited`, `inherited_from` and the separate `imported_at`.
 Source dates stay explicit null when unknown. Compatible daemon/CLI/UI readers

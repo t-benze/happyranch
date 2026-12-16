@@ -36,7 +36,13 @@ injection, and inherited environment is not stripped or isolated by this policy.
 ## Procedure
 
 1. Review the dream prompt and the recent window it provides.
-2. Identify durable private lessons for your own future work.
+2. Save only private knowledge you could not find again later, such as a
+   lesson, a founder preference or a trap. Never save task status, PR numbers,
+   merge results or progress. Task records and `happyranch recall` already
+   keep them. Treat a recalled note as a lead to verify against the current
+   source before relying on it. Superseded and evicted notes are historical.
+   Prefer updating an existing note over adding one. This callback can only
+   add lessons, so leave out duplicates.
 3. Identify possible org-wide KB candidates, but do not write KB entries directly.
 4. If founder attention is needed, prepare a short founder-visible thread body.
 5. Write KB candidate bodies to temporary markdown files.

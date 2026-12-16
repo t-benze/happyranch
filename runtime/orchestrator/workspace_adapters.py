@@ -1410,6 +1410,13 @@ def _memory_bootstrap_section(workspace: Path) -> list[str]:
     """
     flat = workspace / "learnings.md"
     memory_dir = workspace / "memory"
+    guidance = [
+        "Save only what you could not find again later, such as a lesson, founder preference or trap.",
+        "Never save task status, PR numbers, merge results or progress. Task records and recall keep them.",
+        "Prefer updating an existing note over adding one when possible.",
+        "Treat a recalled note as a lead to verify against the current source before relying on it.",
+        "Superseded and evicted notes are historical.",
+    ]
 
     if memory_dir.exists():
         from runtime.infrastructure.learnings_store import MemoryStore
@@ -1434,6 +1441,7 @@ def _memory_bootstrap_section(workspace: Path) -> list[str]:
             "  (full index on disk; full bodies via `happyranch memory get`)",
             "- `task_history.md` -- read-only, updated by orchestrator\n",
             "## Your Memory\n",
+            *guidance,
             "Bounded overview; use memory search for relevant recall.",
             "Directives (ID/title pointers; fetch bodies with memory get):",
         ]
@@ -1482,6 +1490,7 @@ def _memory_bootstrap_section(workspace: Path) -> list[str]:
             "- `learnings.md` -- your accumulated operational memory (legacy flat-file format)",
             "- `task_history.md` -- read-only, updated by orchestrator\n",
             "## Your Memory\n",
+            *guidance,
             "Read `learnings.md` on disk for your legacy operational memory.\n",
             "Append a new line via `happyranch memory --org <slug> --task-id <task_id> "
             '--session-id <session_id> --agent <you> --text "..."`.',
@@ -1492,6 +1501,7 @@ def _memory_bootstrap_section(workspace: Path) -> list[str]:
         "## Persistent Files\n",
         "- `memory/_index.md` -- index of your operational memory (empty)",
         "- `task_history.md` -- read-only, updated by orchestrator\n",
+        *guidance,
     ]
 
 

@@ -217,7 +217,12 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    do NOT emit for every file edit, grep, or trivial mid-step bookkeeping.
    Treat it like a status line, not a log.
 
-6. **Record mid-task memory (optional).** Whenever you discover something reusable for future tasks.
+6. **Record mid-task memory (optional).** Save only what you could not find
+   again later, such as a lesson, a founder preference or a trap. Never save
+   task status, PR numbers, merge results or progress. Task records and
+   `happyranch recall` already keep them. Prefer updating an existing note
+   over adding one. Treat a recalled note as a lead to verify against the
+   current source before relying on it. Superseded and evicted notes are historical.
 
    **Migrated workspaces (per-entry memory, `memory/` dir exists):** use your executor's file tool at an absolute writable task path, e.g. `<workspace>/output/<task_id>/mem-<slug>.yaml` (`slug`, `title`, `topic`, optional `tags`, `related_to`, `body`) and call:
 

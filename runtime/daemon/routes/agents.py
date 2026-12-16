@@ -3323,8 +3323,13 @@ async def get_learning(
     session_id: str | None = Query(None),
 ) -> dict:
     store = _workspace_memory_store(org, agent_name)
-    try:
+
+    def read() -> tuple[MemoryItem, str]:
         entry = store.read_entry(id_or_slug)
+        return entry, store.current_replacement(entry.id)
+
+    try:
+        entry, replacement = await asyncio.to_thread(read)
     except LearningNotFound:
         raise HTTPException(
             status_code=404,
@@ -3350,7 +3355,25 @@ async def get_learning(
         session_id=validated_session_id,
         task_id=validated_task_id,
     )
-    return _entry_to_dict(entry)
+    result = _entry_to_dict(entry)
+    body = result.pop("body")
+    guidance = []
+    if entry.lifecycle in ("superseded", "evicted"):
+        guidance.append("historical only, check current guidance before acting")
+    if entry.promoted_to:
+        guidance.append(f"pointer: read KB {entry.promoted_to} for current content")
+    source = entry.source_task
+    if not isinstance(source, str) or not re.fullmatch(r"(TASK|DREAM)-[0-9]{1,20}", source):
+        source = None
+    result.update(
+        status=entry.read_status,
+        guidance="\n".join(guidance) or None,
+        reported_source=source,
+        replacement=replacement,
+        **entry.edit_summary(),
+        body=body,
+    )
+    return result
 
 
 class LearningSearchBody(BaseModel):
