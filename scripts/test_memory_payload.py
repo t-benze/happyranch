@@ -609,6 +609,17 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
     def revision(self, n):
         return hashlib.sha256(self.store.path_for(f"MEM-{n:03}", f"note-{n}").read_bytes()).hexdigest()
 
+    @staticmethod
+    def malformed_history(original):
+        for scalar in ("!!int ''", "!!bool maybe", "!!int"):
+            yield scalar, original.replace(b"---\n", f"---\nsalience: {scalar}\n".encode(), 1)
+        yield "tag", original.replace(b"- preserved", br'- "\uD800"')
+        yield "title", re.sub(rb"(?m)^title: .*", lambda _: br'title: "\uD800"', original)
+        # Bodies are literal Markdown, so use the invalid UTF-8 bytes of the surrogate.
+        yield "body", original + b"\xed\xa0\x80"
+        yield "nested", original.replace(b"---\n", b'---\ninherited_from: {source_id: x, archive_id: a, '
+            b'archive_version: 1, archive_item_id: i, source_dates: [{reference_id: "\\uD800"}]}\n', 1)
+
     def proposal(self, n=1, kind="correct"):
         p = dict(kind=kind, target_id=f"MEM-{n:03}", revision=self.revision(n), evidence=["TASK-1"])
         if kind == "correct":
@@ -844,6 +855,70 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     await self.edit(body="Same second", salience=12 if change == "metadata" else 50)
                 await stale(did + ".1")
+
+    async def test_malformed_admission(self):
+        proposal = self.proposal()
+        path = self.store.path_for("MEM-001", "note-1")
+        original = path.read_bytes()
+        for shape, broken in self.malformed_history(original):
+            with self.subTest(shape=shape):
+                path.write_bytes(broken)
+                before = self.snapshot()
+                result = await self.complete([proposal], mixed=True, status=422)
+                self.assertEqual(result.json()["detail"]["code"], "unknown_target")
+                self.assertTrue(before == self.snapshot())
+        path.write_bytes(original)
+        await self.complete([proposal], mixed=True)
+        self.assertEqual((await self.review("show"))["status"], "pending")
+
+    async def test_malformed_apply(self):
+        number = 200
+        for kind, n in (("correct", 1), ("supersede", 1), ("supersede", 2), ("supersede", 3)):
+            path = self.note(n)
+            original = path.read_bytes()
+            for shape, broken in self.malformed_history(original):
+                with self.subTest(kind=kind, record=n, shape=shape):
+                    self.note(1)
+                    self.note(2)
+                    path.write_bytes(original)
+                    number += 1
+                    did = f"DRM-{number}"
+                    self.dream(did)
+                    await self.complete([self.proposal(kind=kind)], did)
+                    if n == 3:
+                        broken = broken.replace(b"---\n", b"---\nsupersedes: MEM-999\n", 1)
+                    path.write_bytes(broken)
+                    before = self.snapshot()
+                    result = await self.review("apply", did + ".1", status=409)
+                    code = "replacement_conflict" if n == 3 else "stale_revision"
+                    self.assertEqual(result["detail"]["code"], code)
+                    self.assertTrue(before == self.snapshot())
+                    self.assertEqual((await self.review("show", did + ".1"))["status"], "pending")
+                    if n == 3:
+                        direct = await self.client.get(self.api + "/agents/worker/memory/entries/MEM-001")
+                        self.assertEqual(direct.status_code, 200)
+                        self.assertEqual(direct.json()["replacement"], "ambiguous")
+                    path.write_bytes(original)
+                    self.assertEqual((await self.review("apply", did + ".1"))["status"], "applied")
+
+    async def test_index_encoding_preflight(self):
+        proposal = self.proposal()
+        await self.complete([proposal])
+        self.dream("DRM-002")
+        render = MemoryStore._index_content
+        for action in ("apply", "mixed"):
+            with self.subTest(action=action):
+                before = self.snapshot()
+                with patch.object(MemoryStore, "_index_content", lambda store, rows: render(store, rows) + "\ud800"):
+                    if action == "apply":
+                        error = await self.review("apply", status=422)
+                    else:
+                        error = (await self.complete([proposal], "DRM-002", mixed=True, status=422)).json()
+                self.assertEqual(error["detail"]["code"], "invalid_request")
+                self.assertTrue(before == self.snapshot())
+                self.assertEqual((await self.review("show"))["status"], "pending")
+        await self.complete([proposal], "DRM-002", mixed=True)
+        self.assertEqual((await self.review("apply"))["status"], "applied")
 
     async def test_waiting_writer(self):
         for n in (1, 2):
@@ -1082,11 +1157,14 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(before == self.snapshot() and not self.store.root.exists())
         path = self.ws / "learnings/MEM-002-note-2.md"
         original = path.read_bytes()
-        path.write_bytes(original.replace(b"- preserved", b"- 123"))
-        malformed = self.snapshot()
-        r = await self.complete([p], mixed=True, status=422)
-        self.assertEqual(r.json()["detail"]["code"], "invalid_memory_migration")
-        self.assertTrue(malformed == self.snapshot() and not self.store.root.exists())
+        for shape, broken in (("numeric tag", original.replace(b"- preserved", b"- 123")),
+                              *self.malformed_history(original)):
+            with self.subTest(shape=shape):
+                path.write_bytes(broken)
+                malformed = self.snapshot()
+                r = await self.complete([p], mixed=True, status=422)
+                self.assertEqual(r.json()["detail"]["code"], "invalid_memory_migration")
+                self.assertTrue(malformed == self.snapshot() and not self.store.root.exists())
         path.write_bytes(original)
         await self.complete([p], mixed=True)
         self.assertTrue(self.store.root.is_dir())
@@ -1247,33 +1325,47 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Invalid historical note", prompt)
 
     async def test_malformed_completion(self) -> None:
+        from scripts.test_agent_retirement import rows
         (self.org.root / "org/config.yaml").write_text(
             "memory_compaction:\n  enabled: true\n  auto_trigger_entry_count: 1\n")
-        for n, (old, new) in enumerate((
-            ("title: Title 3", "title: Title 3\nsalience: bad"),
-            ("title: Title 3", "title: bad: title"),
-            ("- preserved", "- 123"),
-            ("title: Title 3", "title: Title 3\nsalience: .inf"),
+        tables = ("threads", "thread_messages", "dream_kb_candidates")
+        path = self.note(3, "Broken history", when=self.end - timedelta(days=365))
+        old = path.read_bytes()
+        recent = self.note(3, "Broken history", when=self.end - timedelta(days=20)).read_bytes()
+        for n, (shape, original) in enumerate((
+            ("bad salience", old.replace(b"title: Title 3", b"title: Title 3\nsalience: bad")),
+            ("colon", old.replace(b"title: Title 3", b"title: bad: title")),
+            ("numeric tag", old.replace(b"- preserved", b"- 123")),
+            ("infinite", old.replace(b"title: Title 3", b"title: Title 3\nsalience: .inf")),
+            *self.malformed_history(recent),
         )):
             self.note(1)
-            path = self.note(3, "Broken history", when=self.end - timedelta(days=365))
-            path.write_text(path.read_text().replace(old, new))
-            original = path.read_bytes()
+            path.write_bytes(original)
             for reflect in (False, True):
-                with self.subTest(shape=new, reflection=reflect):
+                with self.subTest(shape=shape, reflection=reflect):
+                    candidate = self.note(4, when=self.end - timedelta(days=365), salience=1)
+                    untouched = candidate.read_bytes()
+                    counts = [len(rows(self.org, t)) for t in tables]
                     did = f"DRM-{100 + 2 * n + int(reflect)}"
                     payload = dict(summary="Quiet")
                     if reflect:
                         correction = self.proposal()
-                        payload.update(learnings=[dict(slug=f"fresh-{n}", title="Fresh", topic="new", body="Extra")],
-                                       memory_proposals=[correction, self.proposal(2, "retire")])
+                        payload = self.mixed()
+                        payload["learnings"][0]["slug"] = f"fresh-{n}"
+                        payload["memory_proposals"] = [correction, self.proposal(2, "retire")]
                     prompt = await self.prompt(did, completion=payload)
-                    self.assertIn("notes malformed 1", prompt)
+                    date = "2025-12-16" if n < 4 else "2026-11-26"
+                    self.assertIn(f"notes malformed 1 ({date}..{date})", prompt)
+                    self.assertIn("MEM-001", prompt)
+                    self.assertIn("MEM-002", prompt)
                     self.assertNotIn("Broken history", prompt)
                     dream = self.db.get_dream(did)
                     self.assertEqual((dream.status, dream.new_learnings_count), (DreamStatus.COMPLETED, int(reflect)))
                     self.assertIn("Quiet", Path(dream.transcript_path).read_text())
                     self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(candidate.read_bytes(), untouched)
+                    self.assertEqual([len(rows(self.org, t)) for t in tables],
+                                     [count + int(reflect) for count in counts])
                     pending = (await self.review())["proposals"]
                     if not reflect:
                         self.assertEqual(pending, [])
@@ -1287,6 +1379,8 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("MEM-003", index.read_text())
                     self.assertEqual((await self.review("apply", did + ".1"))["status"], "applied")
                     self.assertEqual(self.store.read_entry("MEM-001").body, correction["body"] + "\n")
+                    self.assertEqual(self.audits()[-1], ("memory_updated", dict(
+                        id="MEM-001", slug_changed=False, source="dream", dream_id=did)))
                     self.assertNotIn("MEM-003", index.read_text())
                     self.assertEqual((await self.review("dismiss", did + ".2"))["status"], "dismissed")
                     self.assertEqual(self.store.read_entry("MEM-002").lifecycle, "valid")

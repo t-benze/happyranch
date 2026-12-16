@@ -142,8 +142,11 @@ malformed sections as unknown, and distinguish these from inactive days.
 Include notes added or edited in the window and older matches on topic or
 search terms from task text. Each record carries the ID, lifecycle, body and
 a SHA-256 revision of exactly the bytes parsed, including metadata and line
-endings. Skip malformed historical notes individually during instruction
-refresh and prompt assembly. Report their count with known UTC date range
+endings. A historical note is malformed if YAML construction or metadata
+normalization fails, or if any retained string cannot be encoded as strict
+UTF-8. This includes escaped lone surrogates, even in nested metadata.
+Skip malformed historical notes individually during instruction refresh
+and prompt assembly. Report their count with known UTC date range
 and any unknown dates. For unparseable metadata use only readable top-level
 `authored_at` and `updated_at` timestamps in the frontmatter. Audit context is the
 latest 200 same-agent events in the window with time, action and scope.
@@ -152,7 +155,9 @@ Audit prose is excluded from task evidence.
 Completion and proposal apply omit malformed historical records from both
 index preflight and publication. Their files and allocated IDs stay intact.
 If omissions could hide protecting references, reflection writes skip inline
-compaction. Retained and intermediate indexes still require content admission.
+compaction. Before staging proposals or writing any notes, threads, messages,
+candidates or audits, check the rendered indexes through the final preview
+for UTF-8 encoding and content admission, even with no configured secrets.
 Legacy migration must rewrite every source, so malformed input returns 422
 `invalid_memory_migration` before staging or writing anything.
 
@@ -206,8 +211,9 @@ resolve both current snapshots, check protection first, then compare every
 revision before writing. A mismatch or an unparseable target or replacement
 returns 409 `stale_revision` without
 writes. A byte-identical restoration has the same revision. Preview the link
-through the target and successor chains. Refuse a cycle or ambiguous live
-replacement with 409 `replacement_conflict`, leaving the proposal pending
+through the target and successor chains. Refuse a cycle, an unreadable
+candidate edge or an ambiguous live replacement with 409
+`replacement_conflict`, leaving the proposal pending
 and both notes, index and audits unchanged. Use ordinary
 memory update and lifecycle writers, regenerate the index and emit existing
 AGENT-scoped audits with `source=dream` and `dream_id` only on applied

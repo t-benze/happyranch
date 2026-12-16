@@ -6,8 +6,6 @@ import json
 from pathlib import Path
 import re
 
-import yaml
-
 from runtime.infrastructure.learnings_store import MemoryStore, _compaction_timestamp
 from runtime.org_secrets.output import current_snapshot, mask
 from runtime.orchestrator.active_authority_policy import assert_no_reserved_team_policy_header
@@ -92,7 +90,8 @@ def _malformed_date(raw: bytes) -> date | None:
 
 
 def _notes(workspace, tasks, start, end):
-    store = MemoryStore(workspace / ("memory" if (workspace / "memory").exists() else "learnings"))
+    store = MemoryStore(workspace / ("memory" if (workspace / "memory").exists() else "learnings"),
+                        for_dream=True)
     terms = set()
     for _, task in tasks:
         for field in ("brief", "output_summary"):
@@ -112,15 +111,11 @@ def _notes(workspace, tasks, start, end):
             stamp = max((d for d in dates if d is not None), default=None)
             if stamp and stamp >= end:
                 continue
-            fields = (item.id, item.title, item.topic, item.lifecycle, item.provenance, *item.tags)
-            if not all(isinstance(value, str) for value in fields):
-                malformed.append(stamp.date() if stamp else None)
-                continue
             recent = stamp is not None and start <= stamp
             if recent:
                 topics.add(item.topic.lower())
             candidates.append((stamp, item, revision, recent))
-        except (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
+        except ValueError:
             malformed.append(_malformed_date(raw))
     notes = []
     for stamp, item, revision, recent in candidates:

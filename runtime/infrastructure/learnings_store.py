@@ -57,6 +57,21 @@ MAX_BODY_BYTES = 32 * 1024
 NOTE_PARSE_ERRORS = (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError)
 
 
+def _check_record_utf8(record: dict) -> None:
+    """YAML escapes can produce surrogates even when the source was valid UTF-8."""
+    pending: list[object] = [record]
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, str):
+            value.encode("utf-8")
+        elif isinstance(value, (dict, list, tuple, set)) and id(value) not in seen:
+            seen.add(id(value))  # YAML aliases can share or revisit a container.
+            pending.extend(value)
+            if isinstance(value, dict):
+                pending.extend(value.values())
+
+
 def _compaction_timestamp(value: object) -> datetime | None:
     """Read ISO strings or YAML dates as UTC; naive values mean UTC."""
     if isinstance(value, date):
@@ -653,7 +668,7 @@ class MemoryStore:
                 if "supersedes" not in text:
                     continue
                 item = self._parse(text)
-            except (OSError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
+            except (OSError, ValueError):
                 # An incomplete graph cannot establish uniqueness.
                 return "ambiguous"
             if isinstance(item.supersedes, str) and ID_RE.fullmatch(item.supersedes):
@@ -724,6 +739,20 @@ class MemoryStore:
         return f"---\n{fm_text}\n---\n\n{body}"
 
     def _parse(self, text: str) -> MemoryItem:
+        # SafeLoader constructors (including explicit scalar tags) can raise
+        # arbitrary exceptions. Limit this boundary to in-memory decoding.
+        try:
+            item = self._parse_record(text)
+            _check_record_utf8(vars(item))
+            return item
+        except InvalidLearningEntry:
+            raise
+        except Exception as exc:
+            # Ordinary writers must still fail on broken history. Only tolerant
+            # readers may omit these records, unlike missing frontmatter.
+            raise ValueError("Malformed memory record") from exc
+
+    def _parse_record(self, text: str) -> MemoryItem:
         if not text.startswith("---"):
             raise InvalidLearningEntry("missing_frontmatter", "no leading frontmatter")
         # Inline dashes belong to YAML values. Later delimiter lines belong to the body.
@@ -781,7 +810,7 @@ class MemoryStore:
         except InvalidLearningEntry:
             if self._for_dream and self._root.name == "learnings":
                 raise  # Migration must rewrite every source.
-        except (FileNotFoundError, *NOTE_PARSE_ERRORS):
+        except (FileNotFoundError, ValueError):
             if not (for_bootstrap or (self._for_dream and self._root.name == "memory")):
                 raise
         return None
@@ -923,7 +952,11 @@ class MemoryStore:
             summaries = [LearningSummary(**{key: getattr(item, key)
                 for key in LearningSummary.__dataclass_fields__})
                 for item in current.values() if item.lifecycle != 'evicted']
-            self._content(self._index_content(summaries))
+            rendered = self._index_content(summaries)
+            # Admission need not consume any bytes when no secrets are set.
+            # Exercise the writer's encoding before publishing any side effects.
+            rendered.encode("utf-8")
+            self._content(rendered)
 
         def check_compaction() -> None:
             if self._for_dream and not complete:
