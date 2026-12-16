@@ -154,7 +154,7 @@ async def test_session_spawn_instruction_refresh(tmp_path: Path, monkeypatch: py
     """Drive shipping producer prefixes; stop at skill preparation, never a provider."""
     from types import SimpleNamespace
     from runtime.daemon import dream_runner, schedule_runner, thread_runner, wake_runner
-    from runtime.models import ScheduleStatus, TaskRecord
+    from runtime.models import DreamStatus, ScheduleStatus, TaskRecord
     from runtime.orchestrator import orchestrator as task_runner
     from runtime.orchestrator.workspace_adapters import ClaudeWorkspaceAdapter
     from scripts.test_agent_retirement import fixture, seed_future
@@ -236,8 +236,20 @@ async def test_session_spawn_instruction_refresh(tmp_path: Path, monkeypatch: py
                     await schedule_runner.run_schedule(org_state=org, schedule_id="SCH-001", settings=org.settings)
                     error = org.db.schedules.get("SCH-001").error or ""
                 else:
+                    # Check the detailed exception at its source. The dream row
+                    # and audit must only expose a fixed diagnostic.
+                    refresh = dream_runner.refresh_session_instructions
+
+                    def observe_refresh(*args, **kwargs):
+                        nonlocal error
+                        try:
+                            refresh(*args, **kwargs)
+                        except RuntimeError as exc:
+                            error = str(exc)
+                            raise
+
+                    monkeypatch.setattr(dream_runner, "refresh_session_instructions", observe_refresh)
                     await dream_runner.run_dream(org_state=org, dream_id="DRM-001", settings=org.settings)
-                    error = org.db.get_dream("DRM-001").error or ""
         except Prepared:
             pass
         except RuntimeError as exc:
@@ -246,6 +258,12 @@ async def test_session_spawn_instruction_refresh(tmp_path: Path, monkeypatch: py
         assert permission_path.read_text() == '{"synthetic": "retained"}\n'
         if case in {"render-failure", "write-failure", "missing", "broken-link"}:
             assert not observed, "invalid/failed instruction refresh reached spawn preparation"
+            if context == "dream":
+                dream = org.db.get_dream("DRM-001")
+                assert dream.status == DreamStatus.FAILED and dream.ended_at is not None
+                assert dream.error == "materialization_failed"
+                assert [r["payload"] for r in org.db.get_audit_logs(dream.id)
+                        if r["action"] == "dream_failed"] == [{"reason": "materialization_failed"}]
             assert "instruction" in error.lower(), error
             if case in {"render-failure", "write-failure"}:
                 if case == "render-failure":

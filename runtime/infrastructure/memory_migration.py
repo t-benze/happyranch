@@ -17,6 +17,7 @@ historical ``log_learning_*`` audit rows are untouched by construction (§7.2(a)
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from pathlib import Path
@@ -25,8 +26,11 @@ from runtime.org_secrets.content import admit, command_scope
 
 from runtime.infrastructure.learnings_store import (
     CANONICAL_ID_PREFIX,
+    ID_RE,
+    InvalidLearningEntry,
     LEGACY_ID_PREFIX,
     MemoryStore,
+    SLUG_RE,
 )
 
 # Rewrite any standalone LRN-NNN token to MEM-NNN. The word boundaries keep
@@ -44,35 +48,53 @@ def _rewrite_entry_file(store: MemoryStore, text: str) -> tuple[str, str]:
     """Return (serialized_text, filename) for the migrated entry."""
     entry = store._parse(text)
     entry.id = _rewrite_ids(entry.id)
+    if not ID_RE.fullmatch(entry.id) or not isinstance(entry.slug, str) or not SLUG_RE.fullmatch(entry.slug):
+        raise InvalidLearningEntry("invalid_filename", "Invalid migration ID or slug")
     entry.related_to = [_rewrite_ids(r) for r in entry.related_to]
     if entry.supersedes:
         entry.supersedes = _rewrite_ids(entry.supersedes)
     entry.body = _rewrite_ids(entry.body)
-    return store._serialize(entry), f"{entry.id}-{entry.slug}.md"
+    return store._serialize(entry), store.path_for(entry.id, entry.slug).name
 
 
-def check_workspace_content(workspace: Path) -> None:
-    """Check a pending migration without mkdir, rename, copy or index writes."""
+def check_workspace_content(workspace: Path) -> list[Path] | None:
+    """Admit a pending migration and return its destination paths without writing."""
     if (workspace / 'memory').exists() or not (workspace / 'learnings').exists():
         return
     learnings_dir = workspace / 'learnings'
     # No mkdir/rename/copy occurs before the whole migration is admitted.
     # Parsing and rewriting use the same native parser as the actual migration.
     reader = MemoryStore(learnings_dir)
+    name_max = os.pathconf(workspace, "PC_NAME_MAX")
     proposed = []
+    # Reserve the regenerated index as well as carried files. Compare after
+    # rewriting LRN aliases, including on case-insensitive volumes.
+    names = {"_index.md"}
+    destinations = []
     for source in sorted(learnings_dir.iterdir()):
         if source.is_file() and source.name != '_index.md':
             if source.suffix == '.md' and source.name.startswith((CANONICAL_ID_PREFIX + '-', LEGACY_ID_PREFIX + '-')):
                 original = source.read_text()
                 rewritten, filename = _rewrite_entry_file(reader, original)
+                # _atomic_write uses a longer sibling name than the final .md
+                # file (stem, dot, eight mkstemp characters and .tmp).
+                temporary = Path(filename).stem + ".XXXXXXXX.tmp"
+                if name_max != -1 and len(os.fsencode(temporary)) > name_max:
+                    raise InvalidLearningEntry("invalid_filename", "Migration filename too long")
                 proposed.extend((reader._parse(original).__dict__, reader._parse(rewritten).__dict__, filename))
             else:
-                proposed.extend((source.name, source.read_bytes()))
+                filename = source.name
+                proposed.extend((filename, source.read_bytes()))
+            if filename.casefold() in names:
+                raise InvalidLearningEntry("invalid_filename", "Duplicate migration destination")
+            names.add(filename.casefold())
+            destinations.append(workspace / "memory" / filename)
     admit(workspace.parents[1], proposed)
-    summaries = reader.list_entries()
+    summaries = reader.list_entries(for_write=True)
     for summary in summaries:
         summary.id = _rewrite_ids(summary.id)
     admit(workspace.parents[1], reader._index_content(summaries))
+    return destinations
 
 
 @command_scope()

@@ -667,9 +667,11 @@ checks and launch. Bootstrap and executor switch are management operations,
 not extra session paths. The pair must already be canonical: a read-only check
 runs before rendering, so missing files, foreign links and broken workspaces
 still require explicit init. The existing task pair/refusal and profile marker
-checks remain in place after refresh. Render/publication failure refuses launch
-with an instruction-refresh diagnostic through the producer's existing failure
-path. Matching bytes preserve both file and link mtimes; changed bytes use the
+checks remain in place after refresh. Render or publication failure refuses launch
+through the producer's existing failure path. Dreams keep the detailed diagnostic
+only at refresh time. For both instruction and skill failures, the dream row and
+audit record only `materialization_failed`.
+Matching bytes preserve both file and link mtimes. Changed bytes use the
 existing preservation-copy and same-directory atomic replace writer.
 
 The process-local workspace RLock serializes the instruction writer's complete

@@ -253,6 +253,19 @@ def cmd_learning_reindex(args: argparse.Namespace) -> None:
     print("ok: reindexed")
 
 
+def cmd_memory_proposals(args: argparse.Namespace) -> None:
+    client = _learning_client()
+    path = f"/api/v1/orgs/{args.org}/agents/{args.agent}/memory/proposals"
+    if args.action != "list":
+        path += "/" + args.proposal_id
+    write = args.action in ("apply", "dismiss")
+    if write:
+        path += "/" + args.action
+    response = (client.post if write else client.get)(path, params={"session_id": args.session_id})
+    if _ok(response):
+        print(json.dumps(response.json(), ensure_ascii=False, indent=2))
+
+
 def cmd_memory_lifecycle(args: argparse.Namespace) -> None:
     """THR-032 P3a: transition a memory item's lifecycle."""
     client = _learning_client()
@@ -576,6 +589,18 @@ def _register_group(sub, name: str, *, deprecated: bool) -> None:
     pr.set_defaults(func=wrap(cmd_learning_reindex))
 
     # THR-032 P3a: lifecycle command
+    if not deprecated:
+        proposals = verb_sub.add_parser("proposals", help="Review private dream proposals")
+        actions = proposals.add_subparsers(dest="action", required=True)
+        for action in ("list", "show", "apply", "dismiss"):
+            command = actions.add_parser(action)
+            if action != "list":
+                command.add_argument("proposal_id")
+            command.add_argument("--org", required=True)
+            command.add_argument("--agent", required=True)
+            command.add_argument("--session-id", required=True)
+            command.set_defaults(func=cmd_memory_proposals)
+
     plc = verb_sub.add_parser("lifecycle", help="Transition a memory item's lifecycle")
     plc.add_argument("--org", required=False, default=argparse.SUPPRESS)
     plc.add_argument("--agent", required=True)

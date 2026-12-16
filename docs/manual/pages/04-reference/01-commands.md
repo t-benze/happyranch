@@ -204,6 +204,27 @@ happyranch memory reindex  --org <slug> --agent <you>
 
 Promotion is one-way: the body becomes a 2-line pointer stub and the entry locks against further edits — use `supersedes:` on a new entry to evolve a rule that has already been promoted. Workspaces that predate this layout still use a flat `learnings.md` (legacy `happyranch memory --agent X --text "..."` form); the founder dispatches a one-shot migration task per agent when ready.
 
+### Review private dream proposals
+
+Only the owner can use these commands during an active task session.
+Use the permanent agent ID. Inspect the proposed change and its cited
+tasks before choosing one of the two decisions.
+
+```bash
+happyranch memory proposals list --org <slug> --agent <you> --session-id <session>
+happyranch memory proposals show <proposal-id> --org <slug> --agent <you> --session-id <session>
+happyranch memory proposals apply <proposal-id> --org <slug> --agent <you> --session-id <session>
+happyranch memory proposals dismiss <proposal-id> --org <slug> --agent <you> --session-id <session>
+```
+
+List returns pending proposals in JSON. Show also works after a decision.
+A dream can suggest up to five corrections, replacements or retirements,
+each with completed task evidence. Dismiss leaves memory untouched.
+Apply checks both notes for a replacement. A changed revision returns
+409 and leaves the proposal pending. Review the current notes before
+deciding what to do. Directives and promoted pointers are protected.
+Retirement keeps the file for future reference.
+
 ## Threads
 
 Email-style multi-agent workchannels. Use threads when you need to involve

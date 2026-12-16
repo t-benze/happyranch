@@ -1,5 +1,14 @@
 # Agent Memory — Design
 
+> **THR-438 [Private dream proposals](2026-06-09-nightly-dreaming-design.md#private-owner-review).** An owner can
+> review up to five changes per dream with `memory proposals`. Pending
+> records live outside indexed notes. Only explicit apply updates a body,
+> links a replacement or evicts a retained file. Recheck both exact-byte
+> SHA-256 revisions and directive/KB locks before writes. Refuse a proposed
+> cycle or ambiguous replacement with 409 and leave it pending. Dream-applied
+> mutation audits add dream attribution. Search, ranking, startup digest
+> and its budgets are unchanged.
+
 > **Current digest ranking (THR-366 change set A, item 2).** This supersedes
 > the historical salience ranking below. The digest shares memory search's
 > whitespace tokenizer (terms of at least three characters, whole-query fallback

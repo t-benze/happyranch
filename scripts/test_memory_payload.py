@@ -5,10 +5,13 @@ import argparse
 import asyncio
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
+from functools import partial
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import re
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -23,7 +26,8 @@ from runtime.daemon.routes import agents
 from runtime.daemon.routes._org_dep import resolve_org
 from runtime.daemon.sessions import SessionTracker
 from runtime.infrastructure.database import Database
-from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
+from runtime.infrastructure.learnings_store import InvalidLearningEntry, MemoryItem, MemoryStore
 
 
 class MemoryGetTests(unittest.TestCase):
@@ -552,6 +556,1143 @@ class MemoryPayloadTests(unittest.TestCase):
                         self.assertEqual(code, 0)
                         write = client.post if verb == "add" else client.request
                         self.assertEqual(write.call_args.kwargs["json"], expected)
+
+
+class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
+    """Offline THR-438 replays with the production app and fresh per-test storage."""
+    api = "/api/v1/orgs/alpha"
+    end = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
+    private = "privatecorrection"
+
+    async def asyncSetUp(self):
+        from scripts.test_agent_retirement import fixture
+        from scripts.test_org_secrets import MemoryKeyring, OSKeyring
+        backend = MemoryKeyring()
+        self.enterContext(patch.object(OSKeyring, "read", lambda key: backend.read(key)))
+        self.enterContext(patch.object(OSKeyring, "create", lambda key: backend.create(key)))
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.org, self.client = await self.enterAsyncContext(fixture(self.tmp / "org"))
+        self.db = self.org.db
+        (self.org.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: false\n")
+        self.ws = self.org.root / "workspaces/worker"
+        (self.ws / "AGENTS.md").write_text("Synthetic role.\n")
+        (self.ws / "CLAUDE.md").symlink_to("AGENTS.md")
+        self.store = MemoryStore(self.ws / "memory")
+        for n, agent in enumerate(("worker", "other"), 1):
+            self.task(n, self.end - timedelta(minutes=1), agent)
+            self.db.insert_task(TaskRecord(id=f"TASK-{n + 110}", assigned_agent=agent,
+                status=TaskStatus.IN_PROGRESS, brief="Review", current_session_id=agent + "-session"))
+            self.org.sessions.set_active(f"TASK-{n + 110}", agent, agent + "-session", org_slug="alpha")
+        self.task(3, self.end, status=TaskStatus.IN_PROGRESS)
+        self.dream()
+        self.note(1)
+        self.note(2)
+        self.store.regenerate_index()
+
+    def task(self, n, when, owner="worker", status=TaskStatus.COMPLETED, brief="routing", note="Fact B"):
+        self.db.insert_task(TaskRecord(id=f"TASK-{n}", assigned_agent=owner, status=status,
+                                      brief=brief, note=note, completed_at=when))
+
+    def dream(self, did="DRM-001", owner="worker", **kwargs):
+        self.db.insert_dream(DreamRecord(id=did, agent_name=owner, local_date=(self.end - timedelta(days=int(did[-3:]) - 1)).date().isoformat(),
+            scheduled_for=self.end, window_end=self.end, status=kwargs.pop("status", DreamStatus.RUNNING),
+            **kwargs))
+
+    def note(self, n, body="Fact A", topic="routing", when=None, **kwargs):
+        stamp = (when or self.end - timedelta(hours=n)).isoformat()
+        item = MemoryItem(f"MEM-{n:03}", f"note-{n}", f"Title {n}", topic, body,
+                          updated_at=stamp, tags=["preserved"], **kwargs)
+        path = self.store.path_for(item.id, item.slug)
+        path.write_text(self.store._serialize(item))
+        return path
+
+    def revision(self, n):
+        return hashlib.sha256(self.store.path_for(f"MEM-{n:03}", f"note-{n}").read_bytes()).hexdigest()
+
+    @staticmethod
+    def malformed_history(original):
+        for scalar in ("!!int ''", "!!bool maybe", "!!int"):
+            yield scalar, original.replace(b"---\n", f"---\nsalience: {scalar}\n".encode(), 1)
+        yield "tag", original.replace(b"- preserved", br'- "\uD800"')
+        yield "title", re.sub(rb"(?m)^title: .*", lambda _: br'title: "\uD800"', original)
+        # Bodies are literal Markdown, so use the invalid UTF-8 bytes of the surrogate.
+        yield "body", original + b"\xed\xa0\x80"
+        yield "nested", original.replace(b"---\n", b'---\ninherited_from: {source_id: x, archive_id: a, '
+            b'archive_version: 1, archive_item_id: i, source_dates: [{reference_id: "\\uD800"}]}\n', 1)
+
+    def proposal(self, n=1, kind="correct"):
+        p = dict(kind=kind, target_id=f"MEM-{n:03}", revision=self.revision(n), evidence=["TASK-1"])
+        if kind == "correct":
+            p["body"] = self.private + " Fact B"
+        if kind == "supersede":
+            p.update(replacement_id="MEM-002", replacement_revision=self.revision(2))
+        return p
+
+    def snapshot(self):
+        from scripts.test_agent_retirement import files, rows
+        return ([files(self.org.root / d) for d in ("workspaces", "threads", "dreams")],
+                [rows(self.org, t) for t in ("threads", "thread_messages", "dreams",
+                                             "dream_kb_candidates", "audit_log")])
+
+    @staticmethod
+    def mixed():
+        return dict(summary="Quiet", learnings=[dict(slug="extra", title="Fresh", topic="new", body="Extra")],
+            founder_thread=dict(needed=True, subject="Review", body_markdown="Check"),
+            kb_candidates=[dict(slug="candidate", title="Shared", topic="new",
+                                rationale="Useful", body_markdown="Candidate")])
+
+    async def complete(self, proposals, did="DRM-001", mixed=False, status=200):
+        payload = self.mixed() if mixed else dict(summary="Quiet")
+        if proposals is not None:
+            payload["memory_proposals"] = proposals
+        r = await self.client.post(f"{self.api}/dreams/{did}/complete", json=payload)
+        self.assertEqual(r.status_code, status, r.text)
+        return r
+
+    async def review(self, action="list", pid="DRM-001.1", agent="worker", sid="worker-session", status=200):
+        url = f"{self.api}/agents/{agent}/memory/proposals"
+        if action != "list":
+            url += "/" + pid
+        write = action in ("apply", "dismiss")
+        r = await self.client.request("POST" if write else "GET", url + ("/" + action if write else ""),
+                                      params={"session_id": sid} if sid else {})
+        self.assertEqual(r.status_code, status, r.text)
+        return r.json()
+
+    async def cli(self, *argv, status=200):
+        from cli.commands import dreams
+        parser = argparse.ArgumentParser()
+        groups = parser.add_subparsers()
+        dreams.register(groups)
+        learning.register(groups)
+        loop = asyncio.get_running_loop()
+        responses = []
+        def request(method, path, **kwargs):
+            r = asyncio.run_coroutine_threadsafe(self.client.request(method, path, **kwargs), loop).result(8)
+            responses.append(r)
+            return r
+        transport = SimpleNamespace(get=partial(request, "GET"), post=partial(request, "POST"))
+        args = parser.parse_args([*argv, "--org", "alpha"])
+        with patch.object(learning.OpcClient, "from_env", return_value=transport), \
+                patch.object(learning, "_learning_client", return_value=transport), \
+                redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            if status == 200:
+                await asyncio.to_thread(args.func, args)
+            else:
+                with self.assertRaises(SystemExit) as raised:
+                    await asyncio.to_thread(args.func, args)
+                self.assertEqual(raised.exception.code, 1)
+                self.assertNotIn(self.private, out.getvalue() + err.getvalue())
+        self.assertEqual([r.status_code for r in responses], [status])
+        return out.getvalue()
+
+    def audits(self):
+        return [(r["action"], r["payload"]) for r in self.db.get_audit_logs("AGENT-worker")
+                if r["action"] in ("memory_updated", "memory_lifecycle_changed")]
+
+    async def prompt(self, did: str = "DRM-100", start: datetime | None = None,
+                     overflow: bool = False, failure: str | None = None,
+                     completion: dict | None = None) -> str | None:
+        from runtime.daemon import dream_runner
+        self.dream(did, status=DreamStatus.PENDING, window_start=start)
+        prompts = []
+        loop = asyncio.get_running_loop()
+        def capture(**kw):
+            prompts.append(kw["prompt"])
+            if completion is not None:
+                request = self.client.post(f"{self.api}/dreams/{did}/complete", json=completion)
+                response = asyncio.run_coroutine_threadsafe(request, loop).result(8)
+                self.assertEqual(response.status_code, 200, response.text)
+            return SimpleNamespace(success=True)
+        with patch("runtime.infrastructure.db.audit.datetime", wraps=datetime) as audit_clock, \
+                patch.object(dream_runner, "resolve_managed_skills_index",
+                          return_value="SKILLS" + ("界" * 22000 if overflow else "")):
+            audit_clock.now.return_value = self.end + timedelta(days=2)
+            await dream_runner.run_dream(org_state=self.org, dream_id=did, settings=self.org.settings,
+                executor_factory=lambda *_: SimpleNamespace(run=capture))
+        if overflow or failure:
+            reason = "dream_prompt_too_large" if overflow else failure
+            self.assertEqual(prompts, [])
+            dream = self.db.get_dream(did)
+            self.assertEqual((dream.status, dream.error), (DreamStatus.FAILED, reason))
+            self.assertIsNotNone(dream.ended_at)
+            self.assertEqual([r["payload"] for r in self.db.get_audit_logs(did)
+                              if r["action"] == "dream_failed"], [{"reason": reason}])
+            return
+        self.assertEqual(len(prompts), 1, self.db.get_dream(did).error)
+        self.assertLessEqual(len(prompts[0].encode()), 65536)
+        self.assertIn("SKILLS", prompts[0])
+        return prompts[0]
+
+    async def test_duplicate(self):
+        self.note(1, when=self.end - timedelta(days=3))
+        self.note(2, body="New duplicate")
+        prompt = await self.prompt()
+        p = self.proposal(kind="supersede")
+        for marker in ("TASK-1", "MEM-001", "MEM-002", "Fact A", "New duplicate",
+                       p["revision"], p["replacement_revision"]):
+            self.assertIn(marker, prompt)
+        before = self.snapshot()[0][0]
+        payload = self.tmp / "completion.json"
+        payload.write_text(json.dumps(dict(summary="Quiet", memory_proposals=[p])))
+        await self.cli("dreams", "complete", "--dream-id", "DRM-001", "--from-file", str(payload))
+        for key, value in before.items():
+            self.assertEqual(self.snapshot()[0][0][key], value)
+        self.assertEqual(len((await self.review())["proposals"]), 1)
+        row = await self.review("show")
+        self.assertEqual(row, dict(p, id="DRM-001.1", owner="worker", dream_id="DRM-001", status="pending"))
+        await self.review("apply")
+        store = MemoryStore(self.store.root)
+        old, replacement = store.read_with_replacement("MEM-001")
+        self.assertEqual((old.lifecycle, replacement), ("superseded", "MEM-002"))
+        self.assertEqual(store.read_entry(replacement).supersedes, old.id)
+        self.assertEqual(len(list(store.root.glob("MEM-*.md"))), 2)
+        self.assertIn("MEM-002", (store.root / "_index.md").read_text())
+        direct = await self.client.get(self.api + "/agents/worker/memory/entries/MEM-001")
+        self.assertEqual(direct.json()["replacement"], "MEM-002")
+        self.assertEqual([(a, b["id"], b["source"], b["dream_id"]) for a, b in self.audits()], [
+            ("memory_lifecycle_changed", "MEM-001", "dream", "DRM-001"),
+            ("memory_updated", "MEM-002", "dream", "DRM-001")])
+
+    async def test_successor_conflict(self) -> None:
+        self.note(3)
+        await self.edit(3, supersedes="MEM-002")
+        entries = self.api + "/agents/worker/memory/entries/"
+        restored = await self.client.patch(entries + "MEM-002/lifecycle",
+            json=dict(lifecycle="valid", reason="Restored"))
+        self.assertEqual(restored.status_code, 200, restored.text)
+        for did in ("DRM-001", "DRM-002"):
+            with self.subTest(dream=did):
+                if did == "DRM-002":
+                    # Only inactive/legacy states on the path back to the target.
+                    self.dream(did)
+                    self.note(2, lifecycle_recorded=True)
+                    self.note(3, supersedes="MEM-002", lifecycle="evicted")
+                    self.note(1, supersedes="MEM-003", lifecycle_recorded=False)
+                    self.store.regenerate_index()
+                await self.complete([self.proposal(kind="supersede")], did)
+                before = self.snapshot()
+                conflict = await self.review("apply", did + ".1", status=409)
+                self.assertEqual(conflict["detail"]["code"], "replacement_conflict")
+                self.assertTrue(before == self.snapshot())
+                self.assertEqual((await self.review("show", did + ".1"))["status"], "pending")
+                direct = await self.client.get(entries + "MEM-001")
+                self.assertEqual(direct.status_code, 200)
+                self.assertEqual(direct.json()["replacement"], "none found")
+
+    async def test_correct_retire_dismiss(self):
+        prompt = await self.prompt()
+        for marker in ("Fact A", "Fact B", "TASK-1", self.revision(1)):
+            self.assertIn(marker, prompt)
+        await self.complete([self.proposal(), self.proposal(2, "retire"), self.proposal(2, "retire")])
+        flags = ["--agent", "worker", "--session-id", "worker-session"]
+        async def run(action, n):
+            return json.loads(await self.cli("memory", "proposals", action, f"DRM-001.{n}", *flags))
+        shown = await run("show", 1)
+        self.assertEqual((shown["body"], shown["evidence"]), (self.private + " Fact B", ["TASK-1"]))
+        before = [p.read_bytes() for p in sorted(self.store.root.iterdir())]
+        await run("dismiss", 2)
+        self.assertEqual([p.read_bytes() for p in sorted(self.store.root.iterdir())], before)
+        self.assertEqual(self.audits(), [])
+        await run("apply", 1)
+        await run("apply", 3)
+        self.assertEqual(json.loads(await self.cli("memory", "proposals", "list", *flags))["proposals"], [])
+        fresh = MemoryStore(self.store.root)
+        note = fresh.read_entry("MEM-001")
+        self.assertEqual((note.id, note.tags, note.body), ("MEM-001", ["preserved"], shown["body"] + "\n"))
+        self.assertEqual(fresh.read_entry("MEM-002").lifecycle, "evicted")
+        self.assertNotIn("MEM-002", (fresh.root / "_index.md").read_text())
+        for n, status in enumerate(("applied", "dismissed", "applied"), 1):
+            self.assertEqual((await self.review("show", f"DRM-001.{n}"))["status"], status)
+            await self.review("apply", f"DRM-001.{n}", status=409)
+        self.assertEqual(self.audits(), [
+            ("memory_updated", dict(id="MEM-001", slug_changed=False, source="dream", dream_id="DRM-001")),
+            ("memory_lifecycle_changed", dict(id="MEM-002", from_lifecycle="valid", to_lifecycle="evicted",
+                                             reason="owner approved retirement", source="dream", dream_id="DRM-001"))])
+
+    async def edit(self, n=1, **fields):
+        body = dict(slug=f"note-{n}", title=f"Title {n}", topic="routing", body="Intervention", tags=["preserved"])
+        r = await self.client.put(f"{self.api}/agents/worker/memory/entries/MEM-{n:03}", json=body | fields)
+        self.assertEqual(r.status_code, 200, r.text)
+
+    async def test_stale(self):
+        prompt = await self.prompt()
+        p = self.proposal()
+        self.assertIn(p["revision"], prompt)
+        await self.edit()
+        await self.complete([p])
+        self.assertEqual((await self.review("show"))["revision"], p["revision"])
+        async def stale(pid):
+            before = self.snapshot()
+            self.assertEqual((await self.review("apply", pid, status=409))["detail"]["code"], "stale_revision")
+            self.assertTrue(self.snapshot() == before)
+        await stale("DRM-001.1")
+        self.dream("DRM-006")
+        await self.complete([self.proposal(kind="supersede")], "DRM-006")
+        for n in (1, 2):
+            with self.subTest(nonfinite_endpoint=n):
+                path = self.store.path_for(f"MEM-{n:03}", f"note-{n}")
+                original = path.read_bytes()
+                path.write_bytes(original.replace(b"---\n", b"---\nsalience: .inf\n", 1))
+                try:
+                    await stale("DRM-006.1")
+                    self.assertEqual((await self.review("show", "DRM-006.1"))["status"], "pending")
+                finally:
+                    path.write_bytes(original)
+        with patch("runtime.infrastructure.learnings_store.datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.end
+            await self.edit()
+            for i, change in enumerate(("body", "metadata", "replacement", "lifecycle"), 2):
+                did = f"DRM-{i:03}"
+                self.dream(did)
+                await self.complete([self.proposal(kind="supersede")], did)
+                if change == "lifecycle":
+                    r = await self.client.patch(self.api + "/agents/worker/memory/entries/MEM-001/lifecycle",
+                        json=dict(lifecycle="evicted", reason="Changed"))
+                    self.assertEqual(r.status_code, 200)
+                elif change == "replacement":
+                    await self.edit(2)
+                else:
+                    await self.edit(body="Same second", salience=12 if change == "metadata" else 50)
+                await stale(did + ".1")
+
+    async def test_malformed_admission(self):
+        proposal = self.proposal()
+        path = self.store.path_for("MEM-001", "note-1")
+        original = path.read_bytes()
+        for shape, broken in self.malformed_history(original):
+            with self.subTest(shape=shape):
+                path.write_bytes(broken)
+                before = self.snapshot()
+                result = await self.complete([proposal], mixed=True, status=422)
+                self.assertEqual(result.json()["detail"]["code"], "unknown_target")
+                self.assertTrue(before == self.snapshot())
+        path.write_bytes(original)
+        await self.complete([proposal], mixed=True)
+        self.assertEqual((await self.review("show"))["status"], "pending")
+
+    async def test_malformed_apply(self):
+        number = 200
+        for kind, n in (("correct", 1), ("supersede", 1), ("supersede", 2), ("supersede", 3)):
+            path = self.note(n)
+            original = path.read_bytes()
+            for shape, broken in self.malformed_history(original):
+                with self.subTest(kind=kind, record=n, shape=shape):
+                    self.note(1)
+                    self.note(2)
+                    path.write_bytes(original)
+                    number += 1
+                    did = f"DRM-{number}"
+                    self.dream(did)
+                    await self.complete([self.proposal(kind=kind)], did)
+                    if n == 3:
+                        broken = broken.replace(b"---\n", b"---\nsupersedes: MEM-999\n", 1)
+                    path.write_bytes(broken)
+                    before = self.snapshot()
+                    result = await self.review("apply", did + ".1", status=409)
+                    code = "replacement_conflict" if n == 3 else "stale_revision"
+                    self.assertEqual(result["detail"]["code"], code)
+                    self.assertTrue(before == self.snapshot())
+                    self.assertEqual((await self.review("show", did + ".1"))["status"], "pending")
+                    if n == 3:
+                        direct = await self.client.get(self.api + "/agents/worker/memory/entries/MEM-001")
+                        self.assertEqual(direct.status_code, 200)
+                        self.assertEqual(direct.json()["replacement"], "ambiguous")
+                    path.write_bytes(original)
+                    self.assertEqual((await self.review("apply", did + ".1"))["status"], "applied")
+
+    async def test_index_encoding_preflight(self):
+        proposal = self.proposal()
+        await self.complete([proposal])
+        self.dream("DRM-002")
+        render = MemoryStore._index_content
+        for action in ("apply", "mixed"):
+            with self.subTest(action=action):
+                before = self.snapshot()
+                with patch.object(MemoryStore, "_index_content", lambda store, rows: render(store, rows) + "\ud800"):
+                    if action == "apply":
+                        error = await self.review("apply", status=422)
+                    else:
+                        error = (await self.complete([proposal], "DRM-002", mixed=True, status=422)).json()
+                self.assertEqual(error["detail"]["code"], "invalid_request")
+                self.assertTrue(before == self.snapshot())
+                self.assertEqual((await self.review("show"))["status"], "pending")
+        await self.complete([proposal], "DRM-002", mixed=True)
+        self.assertEqual((await self.review("apply"))["status"], "applied")
+
+    async def test_waiting_writer(self):
+        for n in (1, 2):
+            did = f"DRM-{n:03}"
+            if n == 2:
+                self.dream(did)
+            await self.complete([self.proposal(kind="supersede")], did)
+            original = self.org.db_lock.acquire
+            queued = asyncio.Queue()
+            async def observe():
+                queued.put_nowait(True)
+                return await original()
+            async with asyncio.timeout(5):
+                async with self.org.db_lock:
+                    with patch.object(self.org.db_lock, "acquire", observe):
+                        writer = asyncio.create_task(self.edit(n))
+                        await queued.get()
+                        apply = asyncio.create_task(self.review("apply", did + ".1", status=409))
+                        await queued.get()
+                await writer
+                self.assertEqual((await apply)["detail"]["code"], "stale_revision")
+            self.assertEqual(len(self.audits()), n)
+            self.assertEqual(self.store.read_entry(f"MEM-{n:03}").body, "Intervention\n")
+            self.assertEqual((await self.review("show", did + ".1"))["status"], "pending")
+
+    async def test_decision_race(self):
+        await self.complete([self.proposal(), self.proposal(2)])
+        for n, other in enumerate(("apply", "dismiss"), 1):
+            pid = f"DRM-001.{n}"
+            url = self.api + "/agents/worker/memory/proposals/" + pid + "/"
+            count = len(self.audits())
+            results = await asyncio.gather(*(self.client.post(url + op, params={"session_id":"worker-session"})
+                                             for op in (other, "apply")))
+            self.assertEqual(sorted(r.status_code for r in results), [200, 409])
+            state = next(r.json()["status"] for r in results if r.status_code == 200)
+            self.assertEqual((await self.review("show", pid))["status"], state)
+            await self.review("apply", pid, status=409)
+            self.assertEqual(len(self.audits()), count + (state == "applied"))
+            self.assertEqual(self.private in self.store.read_entry(f"MEM-{n:03}").body, state == "applied")
+
+    async def test_protected(self):
+        for i, (n, key) in enumerate(((n, k) for k in ("directive", "kb") for n in (1, 2)), 1):
+            did = f"DRM-{i:03}"
+            if i > 1:
+                self.dream(did)
+            self.note(1)
+            self.note(2)
+            p = self.proposal(kind="supersede")
+            ordinary = self.store.path_for(f"MEM-{n:03}", f"note-{n}")
+            raw = ordinary.read_bytes()
+            if key == "directive":
+                self.note(n, provenance="directive")
+            else:
+                self.store.promote(f"MEM-{n:03}", "pointer", "worker")
+            protected = ordinary.read_bytes()
+            current = self.proposal(kind="supersede")
+            before = self.snapshot()
+            r = await self.complete([current], did, True, 422)
+            self.assertEqual(r.json()["detail"]["code"], "protected_memory")
+            self.assertTrue(before == self.snapshot())
+            ordinary.write_bytes(raw)
+            await self.complete([p, current], did)
+            ordinary.write_bytes(protected)
+            before = self.snapshot()
+            for j in (1, 2):
+                result = await self.review("apply", f"{did}.{j}", status=409)
+                self.assertEqual(result["detail"]["code"], "protected_memory")
+                self.assertTrue(before == self.snapshot())
+
+    async def test_compound(self):
+        from scripts.test_agent_retirement import rows
+        from scripts.test_org_secrets import store_for, operation
+        for n in range(3, 7):
+            self.note(n)
+        batch = [self.proposal(n) for n in range(1, 7)]
+        secrets = store_for(self.org.root)
+        marker = "synthetic-blocked-value"
+        secrets.mutate("create", "SYNTH_NAME", marker, operation())
+        cases = [("proposal_limit", batch), ("org_secret_content_refused", [batch[0], batch[1] | dict(body=marker)])]
+        for code, field, value in [
+            ("invalid_revision", "revision", None), ("invalid_revision", "revision", "old"),
+            ("invalid_target", "target_id", None), ("unknown_target", "target_id", "MEM-999"),
+            ("invalid_kind", "kind", "publish"), ("invalid_body", "body", None),
+            ("invalid_revision", "replacement_revision", None),
+            *(("invalid_evidence", "evidence", v) for v in (None, [], [" "], ["TASK-2"], ["TASK-3"], ["TASK-999"]))]:
+            last = self.proposal(3, "supersede") if field == "replacement_revision" else batch[1].copy()
+            if value is None:
+                last.pop(field)
+            else:
+                last[field] = value
+            cases.append((code, [batch[0], last]))
+        before = self.snapshot()
+        for code, items in cases:
+            r = await self.complete(items, mixed=True, status=409 if code.startswith("org_secret") else 422)
+            self.assertEqual(r.json()["detail"]["code"], code)
+            self.assertTrue(marker not in r.text and before == self.snapshot())
+        invalid = self.mixed()
+        invalid["memory_proposals"] = batch[:5]
+        invalid["learnings"][0]["slug"] = "bad slug"
+        r = await self.client.post(self.api + "/dreams/DRM-001/complete", json=invalid)
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(r.json()["detail"]["code"], "invalid_slug")
+        self.assertTrue(before == self.snapshot())
+        for value in ("Extra", "## new (1)"):
+            secrets.mutate("replace", "SYNTH_NAME", value, operation())
+            r = await self.complete(batch[:5], mixed=True, status=409)
+            self.assertEqual(r.json()["detail"]["code"], "org_secret_content_refused")
+            self.assertTrue(before == self.snapshot())
+        secrets.mutate("replace", "SYNTH_NAME", marker, operation())
+        await self.complete(batch[:5], mixed=True)
+        self.assertEqual(len((await self.review())["proposals"]), 5)
+        self.assertEqual([p["revision"] for p in batch], [self.revision(n) for n in range(1, 7)])
+        self.assertEqual([len(rows(self.org, t)) for t in ("threads", "thread_messages", "dream_kb_candidates")], [1, 1, 1])
+        self.assertEqual(self.db.get_dream("DRM-001").new_learnings_count, 1)
+        self.assertEqual(len(list(self.store.root.glob("MEM-*.md"))), 7)
+        after = self.snapshot()
+        await self.complete(batch[:5], mixed=True, status=400)
+        self.assertTrue(after == self.snapshot())
+
+    async def test_candidate_collision(self) -> None:
+        from runtime.models import DreamKbCandidate
+        from scripts.test_agent_retirement import rows
+        for n, retry in enumerate(([], None), 1):
+            did = f"DRM-{n:03}"
+            with self.subTest(dream=did):
+                payload = self.mixed()
+                payload["learnings"][0]["slug"] = f"extra-{n}"
+                candidate = payload["kb_candidates"][0]
+                if n == 1:
+                    payload["kb_candidates"].append(candidate.copy())
+                else:
+                    self.dream(did)
+                    self.db.insert_dream_kb_candidate(DreamKbCandidate(
+                        dream_id=did, agent_name="worker", status="rejected", **candidate))
+                before = self.snapshot()
+                payload["memory_proposals"] = [self.proposal()]
+                endpoint = f"{self.api}/dreams/{did}/complete"
+                result = await self.client.post(endpoint, json=payload)
+                self.assertEqual(result.status_code, 422, result.text)
+                self.assertEqual(result.json()["detail"]["code"], "duplicate_candidate_slug")
+                self.assertTrue(before == self.snapshot())
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
+                payload["kb_candidates"] = [candidate if n == 1 else dict(candidate, slug="unique")]
+                if retry is None:
+                    del payload["memory_proposals"]
+                else:
+                    payload["memory_proposals"] = retry
+                result = await self.client.post(endpoint, json=payload)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.COMPLETED)
+                self.assertEqual(len(rows(self.org, "threads")), n)
+                self.assertEqual(len(self.db.list_dream_kb_candidates(dream_id=did)), n)
+                self.assertEqual(len(list(self.store.root.glob("MEM-*.md"))), 2 + n)
+                self.assertEqual((await self.review())["proposals"], [])
+                await self.review("apply", did + ".1", status=404)
+
+    async def test_transcript_preflight(self) -> None:
+        from scripts.test_agent_retirement import rows
+        endpoint = self.api + "/dreams/DRM-001/complete"
+        payload = dict(self.mixed(), memory_proposals=[self.proposal()])
+        before = self.snapshot()
+        payload["summary"] = "界" * 175000
+        result = await self.client.post(endpoint, json=payload)
+        self.assertEqual(result.status_code, 422)
+        self.assertEqual(result.json()["detail"]["code"], "transcript_too_large")
+        self.assertTrue(before == self.snapshot())
+        self.assertFalse((self.ws / ".memory-proposals").exists())
+        self.assertEqual(self.db.get_dream("DRM-001").status, DreamStatus.RUNNING)
+
+        payload["summary"] = "Quiet"
+        result = await self.client.post(endpoint, json=payload)
+        self.assertEqual(result.status_code, 200, result.text)
+        dream = self.db.get_dream("DRM-001")
+        self.assertEqual(dream.status, DreamStatus.COMPLETED)
+        self.assertIn(dream.founder_thread_id, Path(dream.transcript_path).read_text())
+        for table in ("threads", "thread_messages", "dream_kb_candidates"):
+            self.assertEqual(len(rows(self.org, table)), 1)
+        self.assertEqual(len(list(self.store.root.glob("MEM-*.md"))), 3)
+        self.assertEqual(len((await self.review())["proposals"]), 1)
+
+    async def test_reflection_without_proposals(self) -> None:
+        payload = self.mixed()
+        payload["learnings"][0]["slug"] = "bad slug"
+        before = self.snapshot()
+        result = await self.client.post(self.api + "/dreams/DRM-001/complete", json=payload)
+        self.assertEqual(result.status_code, 422)
+        self.assertEqual(result.json()["detail"]["code"], "invalid_slug")
+        self.assertTrue(before == self.snapshot())
+
+    async def test_transcript_retry(self) -> None:
+        from runtime.infrastructure.dream_store import DreamStore
+        for n, retry in enumerate((None, []), 1):
+            did = f"DRM-{n:03}"
+            with self.subTest(retry=retry):
+                if n > 1:
+                    self.dream(did)
+                with patch.object(DreamStore, "write_transcript", side_effect=OSError("transcript failed")):
+                    with self.assertRaisesRegex(OSError, "transcript failed"):
+                        await self.complete([self.proposal()], did)
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
+                await self.review("show", did + ".1", status=404)
+                await self.complete(retry, did)
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.COMPLETED)
+                self.assertNotIn(did + ".1", [p["id"] for p in (await self.review())["proposals"]])
+                before = self.snapshot()
+                await self.review("apply", did + ".1", status=404)
+                self.assertTrue(before == self.snapshot())
+
+    async def test_legacy_completion(self):
+        # Raw captures from cbd2ab91 with a fixed memory clock and fresh IDs.
+        from scripts.test_agent_retirement import rows
+        with patch("runtime.org_secrets.content.datetime", wraps=datetime) as clock:
+            clock.now.return_value = self.end
+            response = await self.complete([], mixed=True)
+        self.assertFalse((self.ws / ".memory-proposals").exists())
+        self.assertEqual(response.content,
+            b'{"dream_id":"DRM-001","status":"completed","founder_thread_id":"THR-001"}')
+        for path, expected in (
+            (self.org.root / "dreams/DRM-001.md", "71029c0d73f5817c994f1cfb60c25712e9f2ab7735f38072bfc0dbc3515e8aad"),
+            (self.store.root / "MEM-003-extra.md", "3065f1e252d83c2cf8d5a4ef1901b30e74352b1244336498a95773742e567013"),
+            (self.store.root / "_index.md", "ab00e986daf95f8250c7b08c1106b8adce3e01d68c3de696895157e3904a8878"),
+        ):
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), expected)
+        self.assertEqual([len(rows(self.org, t)) for t in ("threads", "thread_messages", "dream_kb_candidates")], [1, 1, 1])
+        dream = self.db.get_dream("DRM-001")
+        self.assertEqual((dream.new_learnings_count, dream.kb_candidate_count), (1, 1))
+        self.assertEqual([r["action"] for r in self.db.get_audit_logs("DRM-001")],
+                         ["dream_founder_thread_created", "dream_completed"])
+
+    async def test_legacy_preflight(self) -> None:
+        await self.check_legacy_preflight("MEM")
+
+    async def test_lrn_preflight(self) -> None:
+        await self.check_legacy_preflight("LRN")
+
+    async def check_legacy_preflight(self, prefix: str) -> None:
+        from scripts.test_agent_retirement import rows
+
+        p = self.proposal()
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        if prefix == "LRN":
+            for source in legacy.glob("MEM-*.md"):
+                source.write_text(source.read_text().replace("id: MEM-", "id: LRN-"))
+                source.rename(legacy / source.name.replace("MEM-", "LRN-"))
+            p.update(target_id="LRN-001", revision=hashlib.sha256(
+                (legacy / "LRN-001-note-1.md").read_bytes()).hexdigest())
+        before = self.snapshot()
+        r = await self.complete([p] * 6, mixed=True, status=422)
+        self.assertEqual(r.json()["detail"]["code"], "proposal_limit")
+        self.assertTrue(before == self.snapshot() and not self.store.root.exists())
+        path = legacy / f"{prefix}-002-note-2.md"
+        original = path.read_bytes()
+        id_line = f"id: {prefix}-002".encode()
+        for shape, broken in (
+            ("numeric tag", original.replace(b"- preserved", b"- 123")),
+            *self.malformed_history(original),
+            ("NUL", original.replace(b"slug: note-2", br'slug: "note\0two"')),
+            ("separator", original.replace(b"slug: note-2", b"slug: note/two")),
+            ("backslash", original.replace(b"slug: note-2", br"slug: note\two")),
+            ("long slug", original.replace(b"slug: note-2", b"slug: " + b"x" * 65)),
+            ("ID separator", original.replace(id_line, b"id: MEM-002/sub")),
+            ("long temp name", original.replace(id_line, b"id: MEM-" + b"1" * 236)),
+        ):
+            with self.subTest(shape=shape):
+                self.assertNotEqual(broken, original)
+                path.write_bytes(broken)
+                malformed = self.snapshot()
+                r = await self.complete([p], mixed=True, status=422)
+                self.assertEqual(r.json()["detail"]["code"], "invalid_memory_migration")
+                self.assertTrue(malformed == self.snapshot() and not self.store.root.exists())
+        path.write_bytes(original)
+        threads = len(rows(self.org, "threads"))
+        await self.complete([p], mixed=True)
+        self.assertTrue(self.store.root.is_dir())
+        self.assertEqual(len(rows(self.org, "threads")), threads + 1)
+        for n, slug in enumerate(("note-1", "note-2", "extra"), 1):
+            mid = f"{prefix}-{n:03}" if n < 3 else "MEM-003"
+            response = await self.client.get(f"{self.api}/agents/worker/memory/entries/{mid}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual((response.json()["id"], response.json()["slug"]), (f"MEM-{n:03}", slug))
+
+    async def test_migration_destination_collision(self) -> None:
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        first = (legacy / "MEM-001-note-1.md").read_bytes()
+        alias = first.replace(b"id: MEM-", b"id: LRN-") + b"Only legacy copy\n"
+        (legacy / "LRN-001-note-1.md").write_bytes(alias)
+        before = self.snapshot()
+        response = await self.complete(None, status=422)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_memory_migration")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.store.root.exists())
+        self.assertFalse((self.ws / ".memory-proposals").exists())
+
+    async def test_migration_carried_name_collision(self) -> None:
+        proposal = self.proposal()
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        path = legacy / "MEM-002-note-2.md"
+        path.write_text(path.read_text().replace("slug: note-2", "slug: changed"))
+        (legacy / "mem-002-CHANGED.md").write_bytes(b"Only stray copy")
+        before = self.snapshot()
+        response = await self.complete([proposal], mixed=True, status=422)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_memory_migration")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.store.root.exists())
+        self.assertFalse((self.ws / ".memory-proposals").exists())
+
+    async def test_mem_reflection_conflict(self) -> None:
+        await self.check_migrated_slug("MEM", conflict=True)
+
+    async def test_lrn_reflection_conflict(self) -> None:
+        await self.check_migrated_slug("LRN", conflict=True)
+
+    async def test_mem_reflection_available(self) -> None:
+        await self.check_migrated_slug("MEM", conflict=False)
+
+    async def test_lrn_reflection_available(self) -> None:
+        await self.check_migrated_slug("LRN", conflict=False)
+
+    async def check_migrated_slug(self, prefix: str, *, conflict: bool) -> None:
+        from scripts.test_agent_retirement import rows
+
+        proposal = self.proposal()
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        path = legacy / "MEM-002-note-2.md"
+        path.write_text(path.read_text().replace("id: MEM-", f"id: {prefix}-"))
+        path = path.rename(legacy / f"{prefix}-002-note-2.md")
+        payload = self.mixed()
+        url = f"{self.api}/dreams/DRM-001/complete"
+        if conflict:
+            payload["memory_proposals"] = [proposal]
+            original = path.read_text()
+            for slug in ("extra", "prior-extra"):
+                path.write_text(original.replace("slug: note-2", f"slug: {slug}"))
+                before = self.snapshot()
+                response = await self.client.post(url, json=payload)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["detail"]["code"], "slug_exists")
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(self.store.root.exists())
+                self.assertFalse((self.ws / ".memory-proposals").exists())
+            payload["learnings"][0]["slug"] = "available"
+        else:
+            path.rename(legacy / f"{prefix}-002-extra.md")
+        response = await self.client.post(url, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(rows(self.org, "threads")), 1)
+        self.assertEqual([p.name for p in sorted(self.store.root.glob("MEM-*.md"))], [
+            "MEM-001-note-1.md",
+            "MEM-002-prior-extra.md" if conflict else "MEM-002-note-2.md",
+            "MEM-003-available.md" if conflict else "MEM-003-extra.md",
+        ])
+
+    async def test_save_failure(self):
+        batch = [self.proposal(), self.proposal(2)]
+        replace = os.replace
+        def fail(src, dest):
+            if Path(dest).parent.name == ".memory-proposals":
+                raise OSError("synthetic publication failure")
+            replace(src, dest)
+        before = self.snapshot()
+        with patch.object(os, "replace", fail):
+            r = await self.complete(batch, mixed=True, status=503)
+        self.assertTrue(before == self.snapshot())
+        self.assertEqual(r.json()["detail"]["code"], "proposal_save_failed")
+        self.assertEqual(self.db.get_dream("DRM-001").status, DreamStatus.RUNNING)
+        self.assertEqual((await self.review())["proposals"], [])
+        self.assertEqual(list((self.ws / ".memory-proposals").iterdir()), [])
+        await self.complete(batch, mixed=True)
+        self.assertEqual(len((await self.review())["proposals"]), 2)
+
+    async def test_cancel_mixed(self):
+        import threading
+        from runtime.daemon.routes import dreams
+        from scripts.test_agent_retirement import rows
+        payload = self.mixed()
+        payload["learnings"].append(dict(payload["learnings"][0], slug="second"))
+        payload["memory_proposals"] = [self.proposal()]
+        entered, release = threading.Event(), threading.Event()
+        write = MemoryStore.write_entry
+        def pause(store, item, agent):
+            entered.set()
+            self.assertTrue(release.wait(5) and self.org.db_lock.locked())
+            return write(store, item, agent)
+        with patch.object(MemoryStore, "write_entry", pause):
+            task = asyncio.create_task(dreams.complete_dream("alpha", "DRM-001",
+                dreams.DreamCompleteBody(**payload), self.org, None))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 4))
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertTrue(self.org.db_lock.locked() and not task.done())
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertEqual(self.db.get_dream("DRM-001").new_learnings_count, 2)
+        self.assertEqual(len((await self.review())["proposals"]), 1)
+        self.assertEqual(self.db.get_dream("DRM-001").status, DreamStatus.COMPLETED)
+        self.assertTrue((self.org.root / "dreams/DRM-001.md").is_file())
+        self.assertEqual(len(list(self.store.root.glob("MEM-*.md"))), 4)
+        self.assertEqual([len(rows(self.org, t)) for t in ("threads", "thread_messages", "dream_kb_candidates")], [1, 1, 1])
+        before = self.snapshot()
+        await self.complete([self.proposal()], mixed=True, status=400)
+        self.assertTrue(before == self.snapshot())
+
+    async def test_privacy(self):
+        await self.complete([self.proposal()], mixed=True)
+        self.dream("DRM-002", "other")
+        other = self.org.root / "workspaces/other/memory"
+        path = self.store.path_for("MEM-001", "note-1")
+        (other / path.name).write_bytes(path.read_bytes())
+        await self.complete([dict(self.proposal(), evidence=["TASK-2"], body="Other private")], "DRM-002")
+        before = self.snapshot()
+        for action in ("list", "show", "apply", "dismiss"):
+            key = [] if action == "list" else ["DRM-001.1"]
+            for sid in ("other-session", "expired-session"):
+                await self.cli("memory", "proposals", action, *key, "--agent", "worker", "--session-id", sid, status=403)
+            await self.review(action, sid=None, status=422)
+            if key:
+                await self.review(action, agent="other", sid="other-session", status=404)
+        view = await self.review(agent="other", sid="other-session")
+        self.assertTrue(self.private not in str(view) and len(view["proposals"]) == 1)
+        self.assertEqual((await self.review("show", "DRM-002.1", "other", "other-session"))["body"], "Other private")
+        for endpoint in ("/dreams", "/dreams/DRM-001", "/dreams/status"):
+            self.assertNotIn(self.private, (await self.client.get(self.api + endpoint)).text)
+        self.assertNotIn(self.private, str(before[0][1:]) + str(before[1]))
+        self.org.sessions.clear("TASK-111", "worker")
+        await self.review(status=403)
+        self.assertTrue(before == self.snapshot())
+
+    async def test_malformed_retrieval(self) -> None:
+        from runtime.orchestrator import orchestrator
+
+        class Prepared(Exception):
+            pass
+
+        runner = self.org.orchestrator
+        path = self.note(2, lifecycle="evicted", source_task="TASK-2")
+        original = path.read_bytes()
+        strict_cases = (
+            ("tag", original.replace(b"- preserved", br'- "\uD800"')),
+            ("source_task", original.replace(b"source_task: TASK-2", br'source_task: "\uDFFF"')),
+            ("constructor", original.replace(b"- preserved", b"- !!bool maybe")),
+            ("normalization", original.replace(b"---\n", b"---\nsalience: bad\n", 1)),
+        )
+        for field, broken in strict_cases:
+            self.assertNotEqual(original, broken)
+            path.write_bytes(broken)
+            with self.subTest(field=field, reader="strict"):
+                before = self.snapshot()
+                with self.assertRaises(InvalidLearningEntry):
+                    self.store.write_entry(MemoryItem("MEM-003", "extra", "Extra", "routing", "Body"), "worker")
+                with self.assertRaises(InvalidLearningEntry):
+                    self.store.compact(dry_run=False)
+                self.assertEqual(self.snapshot(), before)
+
+        active = self.note(2).read_bytes()
+        for field, broken in (
+            *strict_cases,
+            ("body bytes", original + b"\xed\xa0\x80"),
+            ("header bytes", active.replace(b"Title 2", b"\xff")),
+            ("numeric tag", active.replace(b"- preserved", b"- 123")),
+            ("scalar tags", active.replace(b"tags:\n- preserved", b"tags: preserved")),
+            ("mapping tags", active.replace(b"tags:\n- preserved", b"tags: {x: 1}")),
+            ("title", active.replace(b"title: Title 2", b"title: null")),
+            ("topic", active.replace(b"topic: routing", b"topic: [routing]")),
+            ("provenance", active.replace(b"---\n", b"---\nprovenance: {}\n", 1)),
+            ("updated_at", re.sub(rb"(?m)^updated_at: .*", b"updated_at: [1]", active)),
+        ):
+            self.assertNotIn(broken, (active, original))
+            path.write_bytes(broken)
+            with self.subTest(field=field, reader="task"):
+                with (
+                    patch.object(orchestrator, "resolve_managed_skills_index", side_effect=Prepared),
+                    patch.object(runner, "_observe_memory_collection", wraps=runner._observe_memory_collection) as seen,
+                    self.assertRaises(Prepared),
+                ):
+                    runner._run_agent_impl("TASK-3", "worker", "routing")
+                renders = [c.kwargs["render"] for c in seen.call_args_list if c.args == ("expectation",)]
+                self.assertEqual([render.digest_ids for render in renders], [("MEM-001",)])
+            with self.subTest(field=field, reader="list"):
+                r = await self.client.get(self.api + "/agents/worker/memory/entries/")
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual([row["id"] for row in r.json()["entries"]], ["MEM-001"])
+            with self.subTest(field=field, reader="search"):
+                r = await self.client.post(self.api + "/agents/worker/memory/entries/search",
+                                           json={"query": "routing"})
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual([hit["id"] for hit in r.json()["hits"]], ["MEM-001"])
+            self.assertEqual(path.read_bytes(), broken)
+        # Equal score, timestamp and title exercise both ID tie-breakers.
+        neighbor = self.store.path_for("MEM-001", "note-1").read_bytes()
+        for field, valid, expected in (
+            ("YAML date", re.sub(rb"(?m)^updated_at: .*", b"updated_at: 2026-12-15", active), "MEM-002"),
+            ("historical ID", neighbor.replace(b"id: MEM-001", b"id: 7"), 7),
+        ):
+            with self.subTest(field=field):
+                path.write_bytes(valid)
+                response = await self.client.post(self.api + "/agents/worker/memory/entries/search",
+                                                  json={"query": "routing"})
+                self.assertEqual(response.status_code, 200)
+                self.assertCountEqual([hit["id"] for hit in response.json()["hits"]], ["MEM-001", expected])
+
+    async def test_retrieval(self):
+        from runtime.infrastructure.audit_logger import AuditLogger
+        from runtime.orchestrator.workspace_adapters import _memory_bootstrap_section
+        def render():
+            store = MemoryStore(self.store.root)
+            return (store.search("routing"), store.search(self.private),
+                    store.render_memory_digest("routing"), _memory_bootstrap_section(self.ws))
+        before = render()
+        self.assertFalse(before[1])
+        await self.complete([self.proposal(), self.proposal(2, "retire"), self.proposal()])
+        self.assertEqual(render(), before)
+        await self.review("dismiss")
+        self.assertEqual(render(), before)
+        await self.edit()
+        self.assertEqual(self.audits(), [("memory_updated", {"id":"MEM-001", "slug_changed":False})])
+        log = AuditLogger(self.db)
+        observer = self.org.memory_collection
+        invocation = observer.begin("TASK-111", "worker", recovery=False)
+        observer.observe(invocation, "identity", session_id="worker-session", executor="claude",
+                         task_type="task", population="root", parent_task_id=None, parent_known=True,
+                         model=None, invocation_purpose="worker_execution")
+        log.log_session_start("TASK-111", "worker", "synthetic", session_id="worker-session", invocation_purpose="worker_execution")
+        observer.observe(invocation, "launched")
+        log.log_memory_digest_impression(agent="worker", task_id="TASK-111", session_id="worker-session",
+                                         digest_ids=["MEM-001"], budget=1500)
+        for verb, url, kwargs in [("GET", "entries/MEM-001", {}), ("POST", "entries/search", {"json":{"query":"routing"}})]:
+            r = await self.client.request(verb, self.api + "/agents/worker/memory/" + url,
+                                          params={"session_id":"worker-session"}, **kwargs)
+            self.assertEqual(r.status_code, 200, r.text)
+        self.note(3)
+        r = await self.client.patch(self.api + "/agents/worker/memory/entries/MEM-003/lifecycle",
+                                    json=dict(lifecycle="evicted", reason="Ordinary"))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.audits()[-1], ("memory_lifecycle_changed", dict(id="MEM-003",
+            from_lifecycle="valid", to_lifecycle="evicted", reason="Ordinary", source="manual")))
+        report = log.compute_memory_telemetry_report()
+        self.assertFalse(report["diagnostic_errors"])
+        self.assertEqual(sum(v["credited_searches"] for v in report["session_lifecycle"]["by_kind"].values()), 1)
+        self.assertEqual(report["read_counts"]["worker"]["MEM-001"]["operations"], 1)
+        self.dream("DRM-002")
+        await self.complete([self.proposal()], "DRM-002")
+        await self.review("apply", "DRM-002.1")
+        await self.review("apply", "DRM-001.2")
+        after = log.compute_memory_telemetry_report()
+        for key in ("read_counts", "diagnostic_errors", "by_session_kind"):
+            self.assertEqual(report[key], after[key])
+
+    async def test_sources(self):
+        start = self.end - timedelta(days=1)
+        tick = timedelta(microseconds=1)
+        for i, when in enumerate((start - tick, start, start + tick, self.end - tick, self.end, self.end + tick), 20):
+            self.task(i, when, brief="b" * 125 + f"full{i}", note="a" * 165 + f"summary{i}")
+        self.task(30, start, owner="other", note="FOREIGN")
+        self.task(31, start, status=TaskStatus.IN_PROGRESS, note="UNFINISHED")
+        (self.ws / "task_history.md").write_text("# Task History: worker\n\n"
+            "- **TASK-23** (2026-12-16, completed) — wrong\n  - Output: `raw.md`\n"
+            "- **TASK-21** (2026-12-15, completed) — " + "z" * 21000 + "\n")
+        (self.ws / "raw.md").write_text("TRANSCRIPT")
+        for did, bound in (("DRM-100", None), ("DRM-101", start.astimezone(timezone(timedelta(hours=8))))):
+            prompt = await self.prompt(did, bound)
+            self.assertEqual(re.findall(r"TASK-\d+", prompt), ["TASK-23", "TASK-1", "TASK-22", "TASK-21"])
+            for i in (21, 22, 23):
+                self.assertIn("b" * 125 + f"full{i}", prompt)
+                self.assertIn("a" * 165 + f"summary{i}", prompt)
+            for marker in ("wrong", "raw.md", "TRANSCRIPT", "FOREIGN", "UNFINISHED", "omitted"):
+                self.assertNotIn(marker, prompt)
+
+    async def test_malformed_note(self) -> None:
+        path = self.note(3, "Invalid historical note", "unrelated", self.end - timedelta(days=20))
+        path.write_text(path.read_text().replace("- preserved", "- 123"))
+        self.assertEqual(self.store.read_entry("MEM-003").tags, [123])
+        prompt = await self.prompt()
+        self.assertIn("notes malformed 1 (2026-11-26..2026-11-26)", prompt)
+        self.assertIn("MEM-001", prompt)
+        self.assertNotIn("MEM-003", prompt)
+        self.assertNotIn("Invalid historical note", prompt)
+
+    async def test_malformed_completion(self) -> None:
+        from scripts.test_agent_retirement import rows
+        (self.org.root / "org/config.yaml").write_text(
+            "memory_compaction:\n  enabled: true\n  auto_trigger_entry_count: 1\n")
+        tables = ("threads", "thread_messages", "dream_kb_candidates")
+        path = self.note(3, "Broken history", when=self.end - timedelta(days=365))
+        old = path.read_bytes()
+        recent = self.note(3, "Broken history", when=self.end - timedelta(days=20)).read_bytes()
+        for n, (shape, original) in enumerate((
+            ("bad salience", old.replace(b"title: Title 3", b"title: Title 3\nsalience: bad")),
+            ("colon", old.replace(b"title: Title 3", b"title: bad: title")),
+            ("numeric tag", old.replace(b"- preserved", b"- 123")),
+            ("infinite", old.replace(b"title: Title 3", b"title: Title 3\nsalience: .inf")),
+            *self.malformed_history(recent),
+        )):
+            self.note(1)
+            path.write_bytes(original)
+            for reflect in (False, True):
+                with self.subTest(shape=shape, reflection=reflect):
+                    candidate = self.note(4, when=self.end - timedelta(days=365), salience=1)
+                    untouched = candidate.read_bytes()
+                    counts = [len(rows(self.org, t)) for t in tables]
+                    did = f"DRM-{100 + 2 * n + int(reflect)}"
+                    payload = dict(summary="Quiet")
+                    if reflect:
+                        correction = self.proposal()
+                        payload = self.mixed()
+                        payload["learnings"][0]["slug"] = f"fresh-{n}"
+                        payload["memory_proposals"] = [correction, self.proposal(2, "retire")]
+                    prompt = await self.prompt(did, completion=payload)
+                    date = "2025-12-16" if n < 4 else "2026-11-26"
+                    self.assertIn(f"notes malformed 1 ({date}..{date})", prompt)
+                    self.assertIn("MEM-001", prompt)
+                    self.assertIn("MEM-002", prompt)
+                    self.assertNotIn("Broken history", prompt)
+                    dream = self.db.get_dream(did)
+                    self.assertEqual((dream.status, dream.new_learnings_count), (DreamStatus.COMPLETED, int(reflect)))
+                    self.assertIn("Quiet", Path(dream.transcript_path).read_text())
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(candidate.read_bytes(), untouched)
+                    self.assertEqual([len(rows(self.org, t)) for t in tables],
+                                     [count + int(reflect) for count in counts])
+                    pending = (await self.review())["proposals"]
+                    if not reflect:
+                        self.assertEqual(pending, [])
+                        continue
+                    self.assertEqual([p["id"] for p in pending], [did + ".1", did + ".2"])
+                    self.assertEqual((await self.review("show", did + ".1"))["status"], "pending")
+                    self.assertEqual(self.revision(1), correction["revision"])
+                    self.assertEqual(self.store.read_entry(f"fresh-{n}").body, "Extra\n")
+                    index = self.store.root / "_index.md"
+                    self.assertIn("Fresh", index.read_text())
+                    self.assertNotIn("MEM-003", index.read_text())
+                    self.assertEqual((await self.review("apply", did + ".1"))["status"], "applied")
+                    self.assertEqual(self.store.read_entry("MEM-001").body, correction["body"] + "\n")
+                    self.assertEqual(self.audits()[-1], ("memory_updated", dict(
+                        id="MEM-001", slug_changed=False, source="dream", dream_id=did)))
+                    self.assertNotIn("MEM-003", index.read_text())
+                    self.assertEqual((await self.review("dismiss", did + ".2"))["status"], "dismissed")
+                    self.assertEqual(self.store.read_entry("MEM-002").lifecycle, "valid")
+                    self.assertEqual((await self.review())["proposals"], [])
+                    self.assertEqual(path.read_bytes(), original)
+
+    async def assert_private_preparation(self, did: str) -> None:
+        from scripts.test_agent_retirement import rows
+        for table in ("dreams", "audit_log"):
+            self.assertNotIn(self.private, str(rows(self.org, table)))
+        for path in ("", "/status", "/" + did):
+            response = await self.client.get(self.api + "/dreams" + path)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(did, response.text)
+            self.assertNotIn(self.private, response.text)
+
+    async def test_malformed_instructions(self) -> None:
+        for n, field in enumerate(("title: Title 3\nsalience: ", "title: bad: ")):
+            with self.subTest(field=field):
+                did = f"DRM-{100 + n}"
+                path = self.note(3, self.private, when=self.end - timedelta(days=20))
+                path.write_text(path.read_text().replace("title: Title 3", field + self.private))
+                prompt = await self.prompt(did)
+                self.assertIn("notes malformed 1 (2026-11-26..2026-11-26)", prompt)
+                self.assertIn("MEM-001", prompt)
+                self.assertIn("MEM-002", prompt)
+                self.assertNotIn("MEM-003", prompt)
+                self.assertNotIn(self.private, prompt)
+                self.assertNotIn(self.private, (self.ws / "AGENTS.md").read_text())
+                await self.assert_private_preparation(did)
+
+    async def test_instruction_failure(self) -> None:
+        with patch("runtime.daemon.dream_runner.refresh_session_instructions",
+                   side_effect=RuntimeError(self.private)):
+            await self.prompt(failure="materialization_failed")
+        await self.assert_private_preparation("DRM-100")
+
+    async def test_prompt_refusal(self) -> None:
+        from runtime.orchestrator.active_authority_policy import RESERVED_TEAM_POLICY_HEADER
+        self.note(1, self.private + "\n" + RESERVED_TEAM_POLICY_HEADER)
+        await self.prompt(failure="dream_prompt_preparation_failed")
+        self.assertNotIn(self.private, str(self.db.get_audit_logs("DRM-100")))
+
+    async def test_related(self):
+        old = self.end - timedelta(days=20)
+        self.note(2, "Recent unrelated", "misc", authored_at=(self.end - timedelta(hours=2)).isoformat())
+        self.note(3, "Old edited", "archived", authored_at=old.isoformat(), lifecycle="superseded")
+        crlf = self.note(4, "Old related  \n\n", "misc", old)
+        crlf.write_bytes(crlf.read_bytes().replace(b"\n", b"\r\n"))
+        self.note(5, "Excluded", "no", old)
+        self.note(6, "Old by routing search", "other", old - timedelta(days=1))
+        foreign = MemoryItem("MEM-007", "note", "Title", "routing", "Foreign note",
+                             updated_at=(self.end - timedelta(hours=1)).isoformat())
+        (self.org.root / "workspaces/other/memory/MEM-007-note.md").write_text(self.store._serialize(foreign))
+        prompt = await self.prompt()
+        section = prompt.split("Memory notes:\n")[1].split("Recent audit:\n")[0]
+        records = [json.loads(line) for line in section.splitlines()]
+        self.assertEqual([r["id"] for r in records], ["MEM-001", "MEM-002", "MEM-003", "MEM-004", "MEM-006"])
+        for row, n, body in zip(records, (1, 2, 3, 4, 6),
+                                ("Fact A\n", "Recent unrelated\n", "Old edited\n",
+                                 "Old related  \n\n", "Old by routing search\n"), strict=True):
+            self.assertEqual(prompt.count(row["id"]), 1)
+            self.assertEqual(row["body"], body)
+            self.assertEqual(row["lifecycle"], "superseded" if n == 3 else "valid")
+            self.assertEqual(row["revision"], self.revision(n))
+        self.assertNotIn("Excluded", prompt)
+        self.assertNotIn("Foreign note", prompt)
+        self.assertNotIn("MEM-007", prompt)
+
+    async def test_omissions(self):
+        start = self.end - timedelta(days=7)
+        for day in (10, 11, 14):
+            self.task(day + 30, self.end.replace(day=day), brief="界" * 11000)
+        (self.ws / "task_history.md").write_text("# Task History: worker\n\n"
+            "- **TASK-40** (2026-12-10, completed) — old\n- malformed\n"
+            "- **TASK-44** (2026-12-14, completed) — recent\n- **TASK-1** (2026-12-16, completed) — today\n")
+        for n in range(201):
+            row = self.db.insert_audit_log("AGENT-worker", "worker", f"event-{n:03}")
+            self.db.execute("UPDATE audit_log SET timestamp=? WHERE id=?", (start.isoformat(), row))
+        self.db.commit()
+        prompt = await self.prompt(start=start)
+        for value in ("tasks omitted 2 (2026-12-10..2026-12-11)", "TASK-44", "TASK-1",
+                      "history gap 1 (2026-12-11..2026-12-11)", "history malformed 1 (unknown)",
+                      "audit omitted 1 (2026-12-09..2026-12-09)", "event-200"):
+            self.assertIn(value, prompt)
+        self.assertEqual(prompt.count("界"), 11000)
+        for value in ("TASK-40", "TASK-41", "event-000"):
+            self.assertNotIn(value, prompt)
+        await self.prompt("DRM-101", overflow=True)
+
+    async def test_exact_bytes(self):
+        from runtime.daemon.dream_runner import build_dream_prompt
+        from runtime.orchestrator.org_config import OrgConfig
+        def make():
+            return build_dream_prompt(org_slug="alpha", dream=self.db.get_dream("DRM-001"), workspace=self.ws,
+                task_history="", recent_audit=[], org_config=OrgConfig(), db=self.db,
+                managed_skills_index="SKILLS", repo_refresh_note="REFRESH", active_policy_section="POLICY")
+        def size(prompt):
+            return len(prompt[prompt.index("Memory notes:\n"):prompt.index("Recent audit:\n")].encode())
+        self.note(2, "界")
+        padding = 24576 - size(make())
+        self.note(2, "界" + "x" * padding)
+        exact = make()
+        self.assertEqual(size(exact), 24576)
+        self.assertIn("MEM-002", exact)
+        self.assertNotIn("notes omitted", exact)
+        self.note(2, "界" + "x" * (padding + 1))
+        prompt = make()
+        self.assertTrue("MEM-002" not in prompt and "notes omitted 1" in prompt and size(prompt) <= 24576)
+        self.assertIn("MEM-001", prompt)
+        self.note(2, "Small again")
+        self.task(50, self.end - timedelta(hours=2), note="界")
+        extra = 65536 - len(make().encode())
+        self.db.update_task("TASK-50", note="界" + "x" * extra)
+        exact = make()
+        self.assertEqual(len(exact.encode()), 65536)
+        self.assertIn("TASK-50", exact)
+        self.assertNotIn("omitted", exact)
+        self.db.update_task("TASK-50", note="界" + "x" * (extra + 1))
+        prompt = make()
+        self.assertLessEqual(len(prompt.encode()), 65536)
+        self.assertNotIn("TASK-50", prompt)
+        for marker in ("tasks omitted 1", "SKILLS", "REFRESH", "POLICY", "TASK-1"):
+            self.assertIn(marker, prompt)
+
+        # A single note too large even with the entire notes budget available.
+        self.db.update_task("TASK-50", note="Small again")
+        self.note(2, "Outside window", when=self.end)
+        self.note(1, "Oversized" + "界" * 22000)
+        prompt = make()
+        self.assertIn("Memory notes:\nnotes omitted 1 (2026-12-16..2026-12-16)\nRecent audit:", prompt)
+        self.assertNotIn("Oversized", prompt)
+        self.assertLessEqual(len(prompt.encode()), 65536)
 
 
 if __name__ == "__main__":

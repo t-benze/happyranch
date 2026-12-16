@@ -131,16 +131,110 @@ Each dream uses:
 - fallback `window_start`: 24 hours before `window_end` when there is no prior successful dream.
 - `window_end`: the dream row creation time.
 
-Inputs should include:
+Use UTC and include the start instant but exclude the end. A delayed launch
+keeps the stored window. Parse dates and IDs from the shortened history to
+identify gaps. The database supplies the authoritative completion times and
+the full brief and output summary (`tasks.note`) of completed same-owner
+tasks, including those missing from history. Never expand output paths or
+read raw transcripts. Report missing history records by count and date range,
+malformed sections as unknown, and distinguish these from inactive days.
 
-- the agent's normal bootstrap context
-- task history since `window_start`
-- audit rows involving the agent since `window_start`
-- learnings added or updated since `window_start`
-- recent talk/thread/task followups involving the agent when available
-- lightweight org/team context needed to interpret the window
+Include notes added or edited in the window and older matches on topic or
+search terms from task text. Each record carries the ID, lifecycle, body and
+a SHA-256 revision of exactly the bytes parsed, including metadata and line
+endings. A historical note is malformed if UTF-8 decoding of its header
+or body fails, if YAML construction or metadata
+normalization fails, or if any retained string cannot be encoded as strict
+UTF-8. This includes escaped lone surrogates, even in nested metadata.
+Skip malformed historical notes individually during instruction refresh
+and prompt assembly. Report their count with known UTC date range
+and any unknown dates. For unparseable metadata use only readable top-level
+`authored_at` and `updated_at` timestamps in the frontmatter. Audit context is the
+latest 200 same-agent events in the window with time, action and scope.
+Audit prose is excluded from task evidence.
 
-The prompt must state that this is private reflection, not a task. The agent should inspect patterns, contradictions, recurring friction, stale assumptions, and candidate improvements.
+Ordinary digest, bootstrap, list and search readers skip individual records
+with decoding errors or unusable scoring fields, including non-text titles,
+topics or tags. Preserve historical ID rendering and use comparable sort
+keys for mixed IDs and YAML dates. Strict writes and reference scans do
+not use this retrieval filter.
+
+Completion and proposal apply omit malformed historical records from both
+index preflight and publication. Their files and allocated IDs stay intact.
+If omissions could hide protecting references, reflection writes skip inline
+compaction. Before staging proposals or writing any notes, threads, messages,
+candidates or audits, check the rendered indexes through the final preview
+for UTF-8 encoding and content admission, even with no configured secrets.
+Legacy migration must rewrite every source. Preflight each rewritten ID and
+slug against the memory filename rules and check the filesystem name limit
+including the temporary name used for atomic writes. Require unique final
+filenames after prefix rewriting and case folding, including carried files
+and the regenerated index. Malformed sources, unusable names or collisions
+return 422 `invalid_memory_migration` before staging, creating `memory/` or
+writing any companions. Check reflection slugs against those final names
+and preceding reflections using the writer’s suffix matching rule. A
+conflict returns 422 `slug_exists` at the same boundary.
+
+Measure the assembled string passed to the executor in UTF-8 before any
+provider wrapping. The 65,536-byte limit includes names, instructions,
+skills, refresh text, active policy, headings, separators and all notices.
+Reserve room for each section's heading and omissions. Pack notes first
+(up to 24,576 bytes from the memory heading through its final newline),
+then tasks and finally audit events. Within each section keep the longest
+newest-first prefix of whole JSON lines. Count the omitted suffix and give
+its date range or unknown. If required framing cannot fit, fail with
+`dream_prompt_too_large` before launching. Other prompt preparation errors,
+including reserved policy markers in records, fail the dream before launch.
+Store and audit only `dream_prompt_preparation_failed` for those errors.
+Instruction or skill failures use `materialization_failed`, launch specification
+failures use `launch_spec_failed`, and supervised pre-launch failures retain
+the terminal reason. Never include exception text from preparation.
+Scheduling, valid startup output, ranking and budgets stay unchanged.
+
+## Private owner review
+
+The completion accepts optional `memory_proposals` with zero to five items.
+Omitted and empty are equivalent. Each requires `target_id`, `revision`
+(64 lowercase hex characters), and nonempty `evidence` containing IDs of
+completed tasks assigned to the owner in the window. Use exactly one kind.
+
+| Kind | Additional fields | Effect after explicit apply |
+| --- | --- | --- |
+| `correct` | Nonblank full `body` | Update the same note and preserve unrelated fields |
+| `supersede` | Existing `replacement_id` and `replacement_revision` | Link the successor to the target and mark the target superseded |
+| `retire` | None | Mark the target evicted and retain its file |
+
+The same secret check and compound preflight cover all items and companion
+writes. Under the writer lock, reject repeated KB candidate slugs within
+the request or already stored for this dream with 422 `duplicate_candidate_slug`
+before staging or composing. Reject six proposals with 422 `proposal_limit`.
+Reject a directive or promoted pointer at either end with `protected_memory`.
+Preserve submitted revisions
+even if already stale. A single atomic file replacement stages the batch
+under the owner's org workspace at `.memory-proposals/<dream_id>.json`.
+Expose only the batch from the successful request. A resubmission replaces
+an earlier stage or discards it for omitted or empty proposals before any
+companion writes. See the [retry model](formal/dream-completion/DreamCompletion.tla).
+The one-based position gives a stable ID such as `DREAM-001.1`.
+Keep proposals out of shared responses,
+transcripts, audit bodies, KB candidates, threads, indexes and startup.
+
+Only the owner's active task session can list pending rows, inspect a row,
+apply or dismiss. Dismissal changes only proposal state. Under `org.db_lock`
+resolve both current snapshots, check protection first, then compare every
+revision before writing. A mismatch or an unparseable target or replacement
+returns 409 `stale_revision` without
+writes. A byte-identical restoration has the same revision. Preview the link
+through the target and successor chains. Refuse a cycle, an unreadable
+candidate edge or an ambiguous live replacement with 409
+`replacement_conflict`, leaving the proposal pending
+and both notes, index and audits unchanged. Use ordinary
+memory update and lifecycle writers, regenerate the index and emit existing
+AGENT-scoped audits with `source=dream` and `dream_id` only on applied
+changes. Persist `applied` or `dismissed` under the same lock. Repeat decisions
+return 409. The lock provides serialization, without transactional rollback
+across files and SQLite. After an I/O failure inspect durable effects before
+retrying. These are application privacy boundaries on a shared OS account.
 
 ## Invocation Contract
 
@@ -193,14 +287,20 @@ Validation:
 
 ## Completion Effects
 
-On successful callback:
+Under the writer lock, validate the whole request before any writes, even
+when proposals are absent. The unmasked UTF-8 transcript includes YAML
+metadata, the prospective founder thread ID if needed, and two copies of
+the summary. Exceeding 1,048,576 bytes returns 422 `transcript_too_large`.
 
-1. Write the private dream transcript.
-2. Append structured per-agent learnings to the existing `learnings/` store. Use `source_task: DREAM-NNN` for provenance even though dreams are not tasks.
-3. Store KB candidates in `dream_kb_candidates`.
-4. If `founder_thread.needed=true`, create a thread addressed only to `@founder`.
-5. Mark the dream `completed`.
-6. Audit dream completion with counts and optional founder thread id.
+1. Stage this request's proposals or discard an earlier stage for an empty batch.
+2. If requested, compose the founder-only thread, opening message and thread audits.
+3. Migrate legacy learnings if needed, write reflections with the dream ID as `source_task` and refresh the memory index.
+4. Store KB candidates in `dream_kb_candidates`.
+5. Write the private dream transcript.
+6. Mark the dream `completed`, making the staged proposals visible to the owner.
+7. Audit founder thread creation if applicable, then completion with counts and optional thread ID.
+
+An I/O failure can leave earlier writes in place. Inspect those effects before retrying.
 
 The founder thread body should mention candidate ids/slugs and summarize why attention is needed. It must not add other agent recipients automatically. If another agent should be looped in, the thread can recommend that action to the founder.
 
@@ -232,7 +332,7 @@ Queue behavior:
 - Executor failure: mark `failed`, preserve error summary, do not advance the successful-dream window. When the executor produces a structured terminal result (e.g. Claude's ``--output-format json`` result envelope indicating session-limit or transport error), the classified terminal reason is used as the error summary instead of raw stderr; otherwise the pre-existing stderr-based error summary is preserved (THR-116).
 - Timeout: mark `timeout`, preserve timeout error, do not advance the successful-dream window.
 - Missing callback: mark `failed` or `timeout` using the same timeout boundary as invocation timeout.
-- Callback validation failure: mark `failed`, preserve validation error, do not write learnings or candidates.
+- Callback validation refusal leaves the dream running and writes no companion effects. Correct the request within the same invocation.
 - Daemon restart while running: startup recovery marks stale `running` dreams as `failed` with reason `daemon_restart`.
 - Duplicate scheduling: DB uniqueness on `(agent_name, local_date)` is authoritative.
 
@@ -304,7 +404,7 @@ KB candidate body files are read by the local CLI process from paths supplied in
 
 ## OpenAPI And Web Contract
 
-Every browser-callable route added for founder-facing dream list/show/candidate APIs must have a TypeScript mirror under `web/src/lib/api/` or be explicitly excluded with justification. OpenAPI snapshot changes must be intentional and regenerated through the existing contract test.
+Every browser-callable route added for founder-facing dream list/show/candidate APIs must have a TypeScript mirror under `web/src/lib/api/` or be explicitly excluded with justification. OpenAPI snapshot changes must be intentional and regenerated with `scripts/generate_openapi_snapshot.py --write` and verified with `--check`.
 
 Agent callback routes, if not browser-callable, should be treated like existing callback routes and documented accordingly.
 

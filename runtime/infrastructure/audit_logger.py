@@ -791,12 +791,14 @@ class AuditLogger:
         agent: str,
         id: str,
         slug_changed: bool,
+        dream_id: str | None = None,
     ) -> None:
         self._db.insert_audit_log(
             task_id=f"AGENT-{agent}",
             agent=agent,
             action="memory_updated",
-            payload={"id": id, "slug_changed": slug_changed},
+            payload={"id": id, "slug_changed": slug_changed,
+                     **({"source": "dream", "dream_id": dream_id} if dream_id else {})},
         )
 
     def log_memory_promoted(
@@ -1064,6 +1066,7 @@ class AuditLogger:
         to_lifecycle: str,
         reason: str,
         source: str = "manual",
+        dream_id: str | None = None,
     ) -> None:
         """THR-032 P3a: audit a lifecycle transition.
 
@@ -1081,6 +1084,7 @@ class AuditLogger:
                 "to_lifecycle": to_lifecycle,
                 "reason": reason,
                 "source": source,
+                **({"dream_id": dream_id} if dream_id else {}),
             },
         )
 

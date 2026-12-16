@@ -2448,6 +2448,9 @@ legacy `learnings.md` is also referenced on disk instead of inlined.
 Bootstrap regenerates a present index as well as a missing one. Historical
 malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
+The task digest, search and listings skip individual records that fail YAML
+construction, normalization or UTF-8 rendering. Ordinary writes and compaction
+still refuse these failures because an unreadable note can hide a reference.
 Prompt files are still rewritten by management/bootstrap, not per spawn; launch's read-only
 instruction-pair/readiness checks remain. Stale counts can persist until rewrite,
 but experiential title growth cannot displace later prompt instructions.
@@ -3337,6 +3340,35 @@ Traps:
 
 - Dreams are not `TaskRecord`s and must not appear in task metrics.
 - Dreams produce KB candidates, not KB entries.
+- [Private memory review](../specs/2026-06-09-nightly-dreaming-design.md#private-owner-review) uses
+  completed same-owner task evidence from the UTC half-open window and
+  related notes. The 65,536-byte prompt includes up to 24,576 note bytes.
+  No raw transcripts. At most five proposals share the whole completion's
+  content checks. Preflight duplicate candidate slugs, reflections, founder
+  addresses and the rendered transcript (1 MiB including both copies of
+  the summary) before staging or writing companions. Only the
+  successful request publishes proposals, so an empty retry publishes none.
+  Never auto-apply, delete or surface them in shared output.
+- Digest, bootstrap, list and search skip individual notes with invalid
+  UTF-8 in the header or body or unusable scoring metadata. Preserve
+  historical ID rendering and strict write and reference checks.
+- Skip historical notes that fail YAML construction, metadata normalization
+  or strict UTF-8 encoding of any retained string, including nested values.
+  Report dated omissions in the dream prompt. Completion and proposal apply
+  leave those files intact and omit them from index preview and publication.
+  Check the rendered index before mutations. Incomplete history prevents
+  inline compaction. Malformed migration sources and unusable or colliding
+  destination filenames return 422 `invalid_memory_migration` before staging.
+  Check reflection slugs against post-migration filenames using the writer’s
+  suffix matching rule. Conflicts return 422 `slug_exists` before any effects.
+  At apply, unreadable endpoints return 409 `stale_revision` and indeterminate
+  replacement graphs return 409 `replacement_conflict`. Keep preparation exception text
+  out of the dream row, failure audit and shared reads.
+- Only the active owner task session can decide. Apply rechecks protection
+  and both exact-byte revisions under the writer lock. It rejects cycles
+  and ambiguous replacements in the proposed chain. A conflict leaves
+  the proposal pending and emits no success audit. Directives and promoted
+  pointers are protected at admission and apply.
 - Startup catch-up runs at most today's missed dream; it does not replay every missed day.
 - Failed or timed-out dreams do not advance the next input window.
 
