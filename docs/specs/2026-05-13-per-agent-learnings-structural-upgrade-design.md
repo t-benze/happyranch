@@ -169,10 +169,14 @@ and dates first. A missing lifecycle remains valid for compatibility consumers
 but yields `status: unknown`. Superseded and evicted notes carry a historical
 warning. A promoted pointer directs readers to the named KB entry.
 
+Direct reads and replacement scans recognize `---` only on its own line.
 Follow incoming `supersedes` links within the same store, unifying MEM/LRN
-aliases. Return the single explicitly valid, unpromoted successor, including
-through retired intermediates. Return `none found` for zero candidates or
-`ambiguous` for competing candidates, a cycle or an incomplete scan.
+aliases. Each ID on the path, including the requested note's frontmatter ID,
+must resolve to its file alone across both prefixes. On conflict, retain the
+requested body and report `ambiguous`. Return the single explicitly valid,
+unpromoted successor, including through retired intermediates. Return
+`none found` for zero candidates or `ambiguous` for competing candidates,
+a cycle or an incomplete scan.
 
 Ordinary add/update stamp `content_updated_at` in UTC, even on a metadata
 update. Lifecycle changes and promotion preserve the stamp. Without a usable

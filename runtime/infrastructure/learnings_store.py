@@ -599,19 +599,27 @@ class MemoryStore:
         stamped._superseded_target_id = entry.supersedes if _superseded_prior else None
         return stamped
 
-    def read_entry(self, id_or_slug: str) -> MemoryItem:
+    def _entry_path(self, id_or_slug: str) -> Path:
         path = (
             self._find_by_id(id_or_slug) if ID_RE.match(id_or_slug)
             else self._find_by_slug(id_or_slug, exact=True)
         )
         if path is None:
             raise LearningNotFound(id_or_slug)
-        return self._parse(path.read_text())
+        return path
 
-    def current_replacement(self, entry_id: str) -> str:
+    def read_entry(self, id_or_slug: str) -> MemoryItem:
+        return self._parse(self._entry_path(id_or_slug).read_text())
+
+    def read_with_replacement(self, id_or_slug: str) -> tuple[MemoryItem, str]:
+        path = self._entry_path(id_or_slug)
+        entry = self._parse(path.read_text(), direct_read=True)
+        return entry, self.current_replacement(entry.id, path)
+
+    def current_replacement(self, entry_id: str, start_path: Path) -> str:
         """Follow incoming supersedes edges only, treating LRN and MEM as aliases."""
         if not isinstance(entry_id, str) or not ID_RE.fullmatch(entry_id):
-            return "none found"
+            return "ambiguous"
         successors: dict[str, list[tuple[str, str, Path]]] = {}
         unique_paths: dict[str, Path | None] = {}
         for path in self._entry_paths():
@@ -624,13 +632,15 @@ class MemoryStore:
                 text = path.read_text()
                 if "supersedes" not in text:
                     continue
-                item = self._parse(text)
+                item = self._parse(text, direct_read=True)
             except (OSError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
                 # An incomplete graph cannot establish uniqueness.
                 return "ambiguous"
             if isinstance(item.supersedes, str) and ID_RE.fullmatch(item.supersedes):
                 successors.setdefault(item.supersedes[4:], []).append((item.id, item.read_status, path))
 
+        if unique_paths.get(entry_id[4:]) != start_path:
+            return "ambiguous"
         pending = [entry_id[4:]]
         seen = set(pending)
         current = None
@@ -686,11 +696,13 @@ class MemoryStore:
         body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
         return f"---\n{fm_text}\n---\n\n{body}"
 
-    def _parse(self, text: str) -> MemoryItem:
+    def _parse(self, text: str, *, direct_read: bool = False) -> MemoryItem:
         if not text.startswith("---"):
             raise InvalidLearningEntry("missing_frontmatter", "no leading frontmatter")
-        parts = text.split("---", 2)
-        if len(parts) < 3:
+        # Inline dashes in a title are data. Limit the delimiter change to
+        # direct recall and its scan so bulk consumers retain their semantics.
+        parts = re.split(r"(?m)^---$", text, maxsplit=2) if direct_read else text.split("---", 2)
+        if len(parts) < 3 or parts[0]:
             raise InvalidLearningEntry("missing_frontmatter", "malformed frontmatter")
         fm = yaml.safe_load(parts[1]) or {}
         body = parts[2].lstrip("\n")

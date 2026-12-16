@@ -3324,12 +3324,8 @@ async def get_learning(
 ) -> dict:
     store = _workspace_memory_store(org, agent_name)
 
-    def read() -> tuple[MemoryItem, str]:
-        entry = store.read_entry(id_or_slug)
-        return entry, store.current_replacement(entry.id)
-
     try:
-        entry, replacement = await asyncio.to_thread(read)
+        entry, replacement = await asyncio.to_thread(store.read_with_replacement, id_or_slug)
     except LearningNotFound:
         raise HTTPException(
             status_code=404,

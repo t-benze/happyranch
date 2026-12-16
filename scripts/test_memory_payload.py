@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 import io
@@ -32,7 +33,7 @@ class MemoryGetTests(unittest.TestCase):
         self.store.root.mkdir(parents=True)
         self.db = Database(root / "audit.db")
         self.addCleanup(self.db.close)
-        org = SimpleNamespace(root=root, db=self.db, sessions=SessionTracker())
+        org = SimpleNamespace(root=root, db=self.db, sessions=SessionTracker(), db_lock=asyncio.Lock())
         app = FastAPI()
         app.include_router(agents.router, prefix="/api/v1/orgs/{slug}")
         app.dependency_overrides[resolve_org] = lambda: org
@@ -186,6 +187,50 @@ class MemoryGetTests(unittest.TestCase):
                 old.unlink()
         path.rename(self.store.path_for("LRN-002", "note-2"))
         self.assertEqual(self.read("MEM-001")[1]["replacement"], "MEM-003")
+
+    def test_posted_fork_with_inline_dashes(self) -> None:
+        titles = ("Original", "Correction", "Correction --- second opinion")
+        for n, title in enumerate(titles, 1):
+            response = self.client.post("/api/v1/orgs/synthetic/agents/synthetic/memory/entries/", json={
+                "slug": f"note-{n}", "title": title, "topic": "topic",
+                "body": f"Advice {n}\n---\nDetails\n",
+                "supersedes": "MEM-001" if n > 1 else None,
+            })
+            self.assertEqual(response.status_code, 201)
+            self.assertEqual(response.json()["id"], f"MEM-{n:03}")
+
+        for n, title in enumerate(titles, 1):
+            for key in (f"MEM-{n:03}", f"LRN-{n:03}", f"note-{n}"):
+                with self.subTest(key=key):
+                    text, api = self.read(key)
+                    self.assertEqual(api["body"], f"Advice {n}\n---\nDetails\n")
+                    self.assertEqual(api["title"], title)
+                    self.assertEqual(api["status"], "superseded" if n == 1 else "valid")
+                    if n == 1:
+                        self.assertEqual(api["replacement"], "ambiguous")
+                        self.assertIn("replacement: ambiguous", text)
+
+    def test_replacement_start_identity(self) -> None:
+        self.add(1, lifecycle="superseded")
+        self.add(2)
+        self.add(3, supersedes="MEM-002")
+        start = self.store.path_for("MEM-001", "note-1")
+        start.write_text(start.read_text().replace("id: MEM-001", "id: MEM-002"))
+        for key in ("MEM-001", "LRN-001", "note-1"):
+            with self.subTest(key=key):
+                text, api = self.read(key)
+                self.assertEqual(api["body"], "Advice 1 界\n\n")
+                self.assertEqual(api["replacement"], "ambiguous")
+                self.assertIn("replacement: ambiguous", text)
+
+        self.store.path_for("MEM-002", "note-2").rename(self.store.path_for("LRN-002", "note-2"))
+        for key in ("MEM-002", "LRN-002", "note-2"):
+            with self.subTest(key=key):
+                _, api = self.read(key)
+                self.assertEqual(api["body"], "Advice 2 界\n\n")
+                self.assertEqual(api["replacement"], "MEM-003")
+        self.store.path_for("MEM-002", "copy").write_text("---\nid: MEM-002\n---\n\nCopy\n")
+        self.assertEqual(self.read("note-2")[1]["replacement"], "ambiguous")
 
     def test_overflow_in_replacement_scan(self) -> None:
         self.add(1)
