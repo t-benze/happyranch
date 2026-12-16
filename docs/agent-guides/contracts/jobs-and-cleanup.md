@@ -749,15 +749,16 @@ recovery or directory-fsync/crash-atomic guarantee follows. Historical bytes rem
 historical, with missing new-contract proof explicit; never rebind or retry them.
 
 Submit repository batch jobs one at a time, only after the previous job is
-terminal, to avoid census database contention. Only frozen candidate recalls
-in preparation, runner candidate recalls, peer tasks, trigger audit and the
+terminal, to avoid census database contention. Only the preparation owner
+and frozen candidate recalls, runner candidate recalls, peer tasks, trigger audit and the
 observer's before/after acting-task recall get one retry after 300 ms.
 Require a fully captured CLI exit 1, empty stderr and a single HTTP 503 on stdout with sole detail `census_database_busy` or
 `census_database_deadline`. Only preparation candidate recalls and peer
 `--cleanup-census` reads also accept `cleanup_census_unavailable`. Keep
 both receipts on retry (preparation row `recall_attempts`, separate runner
-captures or observer `owner_attempts`). Only the last reply enters validation.
-A failed retry drops the frozen row without refill, refuses the candidate
+captures or preparation/observer `owner_attempts`). Only the last reply enters validation.
+A failed retry leaves owner preparation incomplete with an empty manifest,
+drops the frozen row without refill, refuses the candidate
 or leaves the observation incomplete. Capture uncertainty
 on either attempt halts. The [read model](../../specs/formal/workspace-cleanup/CensusRead.tla)
 covers each read independently of the outer batch.
@@ -891,7 +892,20 @@ owning and default branches plus repeated GitHub queries. Both passes
 together can spend 40 of the 180 candidate seconds on preservation, each
 inside its 45-second capture. The five-second snapshot and post-action
 caps, shorter caller deadlines and exit-2 `safety_deadline` refusal still apply.
-A successful command's residue is left for the owner's independent check.
+On Linux the direct command may succeed and close its pipes while an adopted
+transport child is still exiting. The helper waits up to 0.5 seconds within
+the remaining work deadline, without signalling. It requires zero exit status
+for each adopted child and a final `waitpid` result of `ECHILD`. Abnormal
+exit, remaining children or uncertain waits refuse. The owner still checks
+the process group independently.
+
+The shared recursive boundary caps serialized whole-worktree metadata at
+4 MiB. A typical 34,000-entry frontend tree needs about 3.4 MiB, leaving
+room for other receipts under the runner's independent 8 MiB native input
+limit. Cache snapshots and command output stay at 1 MiB each. Both the new
+and held snapshot must fit or the helper refuses with `snapshot_byte_cap`.
+Each of the two walks still covers every entry up to the 200000-entry
+limit, including dependency and build directories. Any mismatch refuses.
 
 **Completed workspace-cleanup runner groups (THR-407).** The batch reaps its
 runner before checking for residue. `killpg(..., 0)` alone also sees zombies;

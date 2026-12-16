@@ -496,6 +496,13 @@ That order, in both the initial and immediately-pre-action passes, is:
 15. `current-use-scan`
 16. `recursive-boundary`
 
+The shared helper allows up to 4 MiB of serialized metadata for a whole
+worktree and 1 MiB for a cache. Both the fresh and held snapshots must fit.
+Include every entry, including dependencies and build output. Two walks must
+agree and any held snapshot must match. Exceeding the byte limit refuses with
+`snapshot_byte_cap`. The 200000-entry and five-second bounds, 1 MiB command
+capture and 8 MiB aggregate native input limit still apply.
+
 For each candidate recall, peer tasks or trigger audit read, the runner may
 retry once after 300 ms. Only a checked CLI exit 1 with empty stderr and a
 single HTTP 503 error on stdout whose sole detail is `census_database_busy` or
@@ -656,6 +663,12 @@ original path/outcome/exclusion records, including parked and incomplete attempt
 See [local attempt and publication evidence](#local-attempt-and-publication-evidence).
 Never rebind or retry an old attempt, clear exclusions or infer an empty history
 from missing records; unavailable maintained history stops preparation.
+
+Before selecting candidates, preparation may retry the acting task's owner
+recall once after 300 ms under the runner's exact busy/deadline 503 rule.
+Keep both receipts in `preparation.json` under `owner_attempts` on retry.
+Only the final reply enters owner and marker validation. Failure leaves
+preparation incomplete with no manifest rows.
 
 Only explicit aware timestamp strings are accepted. Z, +00:00 and nonzero
 offsets compare as UTC instants; original strings remain in the receipts.
@@ -931,7 +944,11 @@ uses child subreaper adoption to kill and reap descendants. On macOS the
 helper records existing group members before launch, then snapshots the
 command tree before TERM, sends KILL to survivors and checks for live
 descendants even after adoption by launchd. Children stay in the caller's
-group throughout. The `preserved` work cap is 20 s per pass within the 45 s
+group throughout. After a successful command on Linux, allow up to 0.5 s
+within the remaining work deadline for adopted children to exit. Send no
+signals on success. Every adopted child must exit cleanly and `waitpid`
+must confirm no children remain. Abnormal exit, timeout or uncertainty
+refuses the command. The `preserved` work cap is 20 s per pass within the 45 s
 native capture. Snapshot and post-action retain 5 s. Shorter caller deadlines
 win and exhaustion still refuses with exit 2 (`safety_deadline`). Any live or
 unknown residue still halts the batch, including live processes left by

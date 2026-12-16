@@ -20,7 +20,7 @@ import tempfile
 from typing import Any
 
 CASES = ('T1', 'T2', 'T3', 'T4', 'O1', 'O2', 'O3', 'O4', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6',
-         'B7', 'B8', 'N1', 'J1', 'P1', 'R1', 'R2', 'R3')
+         'B7', 'B8', 'B9', 'N1', 'J1', 'P1', 'R1', 'R2', 'R3')
 MARKER = 'HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)'
 
 
@@ -666,6 +666,28 @@ def t4(w: Witness) -> None:
     busy = 'Error (503): {"detail":"census_database_busy"}'
     inventory = w.inventory([w.candidate('TASK-1')])
     for name, replies in (
+        ('owner-recover', [busy, None, None]),
+        ('owner-repeat', [busy, busy]),
+        ('owner-unavailable', [busy.replace('census_database_busy', 'cleanup_census_unavailable')]),
+    ):
+        w.replies['owner_errors'] = replies
+        w.sync()
+        receipt, report = w.prepare(inventory, name)
+        recovered = name == 'owner-recover'
+        w.check(receipt['exit_code'] == (0 if recovered else 2)
+                and report['state'] == ('prepared_nonempty' if recovered else 'incomplete')
+                and len(report['manifest']) == len(report['rows']) == int(recovered)
+                and not json.loads(w.reply.read_text())['owner_errors'], 'T4_' + name)
+        if len(replies) == 1:
+            w.check('owner_attempts' not in report, 'T4_owner_no_expanded_retry')
+        else:
+            first, second = report['owner_attempts']
+            gap = dt.datetime.fromisoformat(second['started_at']) - dt.datetime.fromisoformat(first['ended_at'])
+            w.check(gap >= dt.timedelta(milliseconds=300) and first['stdout'] == busy + '\n'
+                    and first['argv'] == second['argv'] == ['happyranch', 'recall', '--org', 'fixture', 'TASK-actor']
+                    and second['exit_code'] == int(not recovered)
+                    and (not recovered or report['receipts'][0] == second), 'T4_receipts_' + name)
+    for name, replies in (
         ('lookalike', [busy.replace('busy', 'busy_extra')]),
         ('recover', [busy, None]),
         ('repeat', [busy, busy]),
@@ -701,7 +723,14 @@ def b7(w: Witness) -> None:
         'git': r"""case "$1" in
   rev-parse) if [ "$2" = HEAD ]; then printf '%040d\n' 1; else echo task/TASK-1; fi ;;
   remote) echo https://github.com/example/fixture ;;
-  ls-remote) sleep 2.7; echo "$4" >> "$WITNESS_COUNT"; printf '%040d\t%s\n' 1 "$4" ;;
+  ls-remote)
+    if [ -n "$WITNESS_LAG" ]; then
+      (sleep "$WITNESS_LAG"; echo finished >> "$WITNESS_COUNT"; exit "$WITNESS_EXIT") >/dev/null 2>&1 &
+      echo $! >> "$WITNESS_COUNT"
+    else
+      sleep 2.7
+    fi
+    echo "$4" >> "$WITNESS_COUNT"; printf '%040d\t%s\n' 1 "$4" ;;
   cat-file|merge-base) exit 0 ;;
   *) exit 91 ;;
 esac""",
@@ -715,6 +744,66 @@ esac""",
     w.check(result['exit_code'] == 0 and json.loads(result['stdout']) == {'head': '1'.zfill(40), 'preserved': True}
             and w.counter.read_text().splitlines() == ['refs/heads/task/TASK-1'] * 2,
             'B7_both_slow_reads_preserved')
+    if sys.platform == 'linux':
+        import ctypes
+        w.check(ctypes.CDLL(None).prctl(36, 1, 0, 0, 0) == 0, 'B7_fixture_subreaper')
+        # A successful transport closes both pipes before its last child exits.
+        for lag, code in (('1', '0'), ('0.1', '0'), ('0.1', '7')):
+            w.counter.write_text('')
+            result = w.run([sys.executable, str(w.scripts / 'worktree_safety.py'), 'preserved',
+                            str(w.primary), str(w.primary), 'TASK-1'],
+                           env=dict(w.env, WITNESS_LAG=lag, WITNESS_EXIT=code))
+            adopted = []
+            try:
+                while True:
+                    adopted.append(os.waitpid(-1, 0)[0])
+            except ChildProcessError:
+                pass
+            lines = w.counter.read_text().splitlines()
+            children = [int(x) for x in lines if x.isdecimal()]
+            if lag == '1':
+                w.check(result['exit_code'] == 2 and json.loads(result['stdout'])['reason'] == 'unexpected_helper_residue'
+                        and len(children) == 1 and adopted == children, 'B7_live_residue_refused')
+            elif code != '0':
+                w.check(result['exit_code'] == 2 and json.loads(result['stdout'])['reason'] == 'unexpected_helper_residue'
+                        and lines.count('finished') == 1 and not adopted, 'B7_failed_child_refused')
+            else:
+                w.check(result['exit_code'] == 0 and json.loads(result['stdout'])['preserved'] is True
+                        and len(children) == lines.count('finished') == 2 and not adopted, 'B7_transient_children_reaped')
+
+
+def b9(w: Witness) -> None:
+    # Run 87 had about 34k rows, mostly web/node_modules, with 3.4 MiB metadata.
+    with tempfile.TemporaryDirectory(dir=w.root) as scratch:
+        tree = Path(scratch) / 'tree'
+        modules = tree / 'web/node_modules/fixture'
+        modules.mkdir(parents=True)
+        held = w.root / 'held.json'
+        argv = [sys.executable, str(w.scripts / 'worktree_safety.py'), 'snapshot',
+                str(tree), str(tree), str(w.primary), str(w.workspace)]
+        for index in range(34000):
+            (modules / f'component-{index:05d}.development.js').touch()
+        result = w.run([*argv, str(held)])
+        w.check(result['exit_code'] == 0 and 1 << 20 < held.stat().st_size <= 4 << 20
+                and len(json.loads(held.read_text())['tree']) == 34004, 'B9_complete_worktree')
+        w.check(w.run([*argv, str(held)])['exit_code'] == 0, 'B9_stable_recheck')
+        cache = w.root / 'cache.json'
+        result = w.run([*argv[:3], str(modules.parent), *argv[4:], str(cache)])
+        w.check(result['exit_code'] == 2 and json.loads(result['stdout'])['reason'] == 'snapshot_byte_cap'
+                and not cache.exists(), 'B9_cache_still_capped')
+        padded = w.root / 'padded.json'
+        padded.write_bytes(held.read_bytes().ljust((4 << 20) + 1))
+        result = w.run([*argv, str(padded)])
+        w.check(result['exit_code'] == 2 and json.loads(result['stdout'])['reason'] == 'snapshot_byte_cap',
+                'B9_oversized_held_refused')
+        (modules / 'changed').touch()
+        w.check(w.run([*argv, str(held)])['exit_code'] == 3, 'B9_dependency_drift')
+        for index in range(5000):
+            (modules / ('x' * 190 + str(index))).touch()
+        over = w.root / 'over.json'
+        result = w.run([*argv, str(over)])
+        w.check(result['exit_code'] == 2 and json.loads(result['stdout'])['reason'] == 'snapshot_byte_cap'
+                and not over.exists(), 'B9_over_cap_refused')
 
 
 def b8(w: Witness) -> None:

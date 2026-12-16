@@ -20,6 +20,8 @@ import tempfile
 import time
 
 OUTPUT_CAP = 1048576
+# Whole-tree metadata shares the runner's 8 MiB native evidence budget.
+WORKTREE_SNAPSHOT_CAP = 4 * 1024 * 1024
 SHA = re.compile(r"[0-9a-f]{40}")
 
 
@@ -37,22 +39,29 @@ def _reap_descendants(deadline, result):
     # The Popen child has been waited. Only signal our own unreaped children
     # (their PIDs cannot be reused). Killing one may reveal another generation.
     terminated = False
+    successful = result is not None and result.returncode == 0
     while True:
         try:
-            pid, _ = os.waitpid(-1, os.WNOHANG)
+            pid, status = os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:
+            if successful and time.monotonic() >= deadline:
+                raise RuntimeError("unexpected_helper_residue") from None
             if terminated and result is not None:
                 # Some nonzero codes (e.g. missing remote branch) carry data.
                 raise RuntimeError("incomplete_helper_command") from None
             return
+        if successful:
+            # Pipe EOF and direct-child exit can precede transport teardown.
+            # Never signal on success. Require clean exits and finally ECHILD.
+            if time.monotonic() >= deadline or (pid and status != 0):
+                raise RuntimeError("unexpected_helper_residue")
+            if not pid:
+                time.sleep(0.005)
+            continue
         if time.monotonic() >= deadline:
             raise TimeoutError("descendant_reap_deadline")
         if pid:
             continue
-        if result is not None and result.returncode == 0:
-            # A normally completed command with a live background process is
-            # anomalous. Leave that residue for the owner's existing halt.
-            raise RuntimeError("unexpected_helper_residue")
         for child in Path("/proc/thread-self/children").read_bytes().split():
             os.kill(int(child), signal.SIGKILL)
             terminated = True
@@ -198,6 +207,8 @@ class Budget:
                 process.kill()
                 process.wait(timeout=0.5)
             if sys.platform == "linux":
+                if result is not None and result.returncode == 0:
+                    reap_deadline = min(reap_deadline, self.deadline)
                 _reap_descendants(reap_deadline, result)
 
     def required(self, args, cwd):
@@ -377,19 +388,23 @@ def snapshot_tree(candidate, containing, primary, workspace, destination, budget
     second = snapshot()
     if first != second:
         raise SystemExit(2)
+    byte_cap = WORKTREE_SNAPSHOT_CAP if candidate == containing else OUTPUT_CAP
+    encoded = json.dumps(first, sort_keys=True).encode()
+    if len(encoded) > byte_cap:
+        raise RuntimeError("snapshot_byte_cap")
     if os.path.exists(destination):
-        with open(destination, encoding="utf-8") as handle:
-            if json.load(handle) != first:
+        with open(destination, "rb") as handle:
+            held = handle.read(byte_cap + 1)
+            if len(held) > byte_cap:
+                raise RuntimeError("snapshot_byte_cap")
+            if json.loads(held.decode()) != first:
                 raise SystemExit(3)
     else:
         parent = os.path.dirname(destination)
         fd, temporary = tempfile.mkstemp(prefix="tree-boundary-", dir=parent)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                encoded = json.dumps(first, sort_keys=True).encode()
-                if len(encoded) > OUTPUT_CAP:
-                    raise RuntimeError("snapshot_byte_cap")
-                handle.write(encoded.decode())
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(encoded)
             os.replace(temporary, destination)
         finally:
             if os.path.exists(temporary):
