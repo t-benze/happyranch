@@ -142,8 +142,10 @@ malformed sections as unknown, and distinguish these from inactive days.
 Include notes added or edited in the window and older matches on topic or
 search terms from task text. Each record carries the ID, lifecycle, body and
 a SHA-256 revision of exactly the bytes parsed, including metadata and line
-endings. Skip malformed historical notes individually and report their
-count with known date range and any unknown dates. Audit context is the
+endings. Skip malformed historical notes individually during instruction
+refresh and prompt assembly. Report their count with known UTC date range
+and any unknown dates. For unparseable metadata use only readable top-level
+`authored_at` and `updated_at` timestamps in the frontmatter. Audit context is the
 latest 200 same-agent events in the window with time, action and scope.
 Audit prose is excluded from task evidence.
 
@@ -158,7 +160,10 @@ its date range or unknown. If required framing cannot fit, fail with
 `dream_prompt_too_large` before launching. Other prompt preparation errors,
 including reserved policy markers in records, fail the dream before launch.
 Store and audit only `dream_prompt_preparation_failed` for those errors.
-Scheduling and startup stay unchanged.
+Instruction or skill failures use `materialization_failed`, launch specification
+failures use `launch_spec_failed`, and supervised pre-launch failures retain
+the terminal reason. Never include exception text from preparation.
+Scheduling, valid startup output, ranking and budgets stay unchanged.
 
 ## Private owner review
 
@@ -254,14 +259,20 @@ Validation:
 
 ## Completion Effects
 
-On successful callback:
+Under the writer lock, validate the whole request before any writes, even
+when proposals are absent. The unmasked UTF-8 transcript includes YAML
+metadata, the prospective founder thread ID if needed, and two copies of
+the summary. Exceeding 1,048,576 bytes returns 422 `transcript_too_large`.
 
-1. Write the private dream transcript.
-2. Append structured per-agent learnings to the existing `memory/` store. Use `source_task: DREAM-NNN` for provenance even though dreams are not tasks.
-3. Store KB candidates in `dream_kb_candidates`.
-4. If `founder_thread.needed=true`, create a thread addressed only to `@founder`.
-5. Mark the dream `completed`.
-6. Audit dream completion with counts and optional founder thread id.
+1. Stage this request's proposals or discard an earlier stage for an empty batch.
+2. If requested, compose the founder-only thread, opening message and thread audits.
+3. Migrate legacy learnings if needed, write reflections with the dream ID as `source_task` and refresh the memory index.
+4. Store KB candidates in `dream_kb_candidates`.
+5. Write the private dream transcript.
+6. Mark the dream `completed`, making the staged proposals visible to the owner.
+7. Audit founder thread creation if applicable, then completion with counts and optional thread ID.
+
+An I/O failure can leave earlier writes in place. Inspect those effects before retrying.
 
 The founder thread body should mention candidate ids/slugs and summarize why attention is needed. It must not add other agent recipients automatically. If another agent should be looped in, the thread can recommend that action to the founder.
 

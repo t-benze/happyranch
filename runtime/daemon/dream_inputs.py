@@ -81,6 +81,16 @@ def _records(db, owner, start, end):
     return eligible(tasks, "completed_at"), eligible(audit, "timestamp")
 
 
+def _malformed_date(raw: bytes) -> date | None:
+    """Recover only top-level ISO dates from the same broken frontmatter."""
+    parts = re.split(r"(?m)^---$", raw.decode("utf-8", errors="replace").replace("\r\n", "\n"), maxsplit=2)
+    if len(parts) != 3 or parts[0]:
+        return None
+    stamps = (_compaction_timestamp(value.strip().strip("'\""))
+              for value in re.findall(r"(?m)^(?:updated_at|authored_at):(.+)$", parts[1]))
+    return max((stamp.date() for stamp in stamps if stamp is not None), default=None)
+
+
 def _notes(workspace, tasks, start, end):
     store = MemoryStore(workspace / ("memory" if (workspace / "memory").exists() else "learnings"))
     terms = set()
@@ -91,9 +101,13 @@ def _notes(workspace, tasks, start, end):
     candidates = []
     malformed = []
     for path in store._entry_paths():
-        stamp = None
         try:
-            item, revision = store.read_revision(path)
+            raw = path.read_bytes()
+        except FileNotFoundError:
+            malformed.append(None)
+            continue
+        try:
+            item, revision = store.parse_revision(raw)
             dates = (_compaction_timestamp(item.updated_at), _compaction_timestamp(item.authored_at))
             stamp = max((d for d in dates if d is not None), default=None)
             if stamp and stamp >= end:
@@ -106,8 +120,8 @@ def _notes(workspace, tasks, start, end):
             if recent:
                 topics.add(item.topic.lower())
             candidates.append((stamp, item, revision, recent))
-        except (FileNotFoundError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
-            malformed.append(stamp.date() if stamp else None)
+        except (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
+            malformed.append(_malformed_date(raw))
     notes = []
     for stamp, item, revision, recent in candidates:
         if recent or item.topic.lower() in topics or store._term_match_score(item, terms):

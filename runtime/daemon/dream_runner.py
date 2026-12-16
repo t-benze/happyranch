@@ -263,16 +263,17 @@ async def _run_dream(
             )
     except DeferredTeamMove:
         raise
-    except Exception as e:
+    except Exception:
+        # Instruction refresh can raise with private YAML source in the message.
         org_state.db.update_dream(
             dream_id,
             status=DreamStatus.FAILED,
             ended_at=datetime.now(timezone.utc),
-            error=f"materialization_failed: {e}",
+            error="materialization_failed",
         )
         AuditLogger(org_state.db).log_dream_failed(
             dream_id, dream.agent_name,
-            reason=f"materialization_failed: {e}",
+            reason="materialization_failed",
         )
         return
 
@@ -400,15 +401,15 @@ async def _run_dream(
                 )
         except DeferredTeamMove:
             raise
-        except Exception as exc:
+        except Exception:
             org_state.db.update_dream(
                 dream_id,
                 status=DreamStatus.FAILED,
                 ended_at=datetime.now(timezone.utc),
-                error=f"launch_spec_failed: {exc}",
+                error="launch_spec_failed",
             )
             AuditLogger(org_state.db).log_dream_failed(
-                dream_id, dream.agent_name, reason=f"launch_spec_failed: {exc}",
+                dream_id, dream.agent_name, reason="launch_spec_failed",
             )
             return
 
@@ -489,8 +490,6 @@ async def _run_dream(
             # failure): nothing ran — fail closed with the durable first-wins
             # reason, mirroring the materialization-failure path.
             reason = f"session {outcome.terminal_reason.value} before launch"
-            if outcome.error:
-                reason = f"{reason}: {outcome.error}"
             org_state.db.update_dream(
                 dream_id,
                 status=DreamStatus.FAILED,

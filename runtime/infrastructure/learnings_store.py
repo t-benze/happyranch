@@ -616,9 +616,11 @@ class MemoryStore:
         return path
 
     def read_revision(self, path: Path) -> tuple[MemoryItem, str]:
+        return self.parse_revision(path.read_bytes())
+
+    def parse_revision(self, raw: bytes) -> tuple[MemoryItem, str]:
         """Parse and hash one snapshot, preserving line endings in the hash."""
         import hashlib
-        raw = path.read_bytes()
         return self._parse(raw.decode("utf-8").replace("\r\n", "\n")), hashlib.sha256(raw).hexdigest()
 
     def read_entry(self, id_or_slug: str) -> MemoryItem:
@@ -763,12 +765,22 @@ class MemoryStore:
         topic: Optional[str] = None,
         tag: Optional[str] = None,
         promoted: Optional[bool] = None,
+        *,
+        for_bootstrap: bool = False,
     ) -> list[LearningSummary]:
         out: list[LearningSummary] = []
         for path in self._entry_paths():
             try:
                 entry = self._parse(path.read_text())
             except InvalidLearningEntry:
+                continue
+            except (FileNotFoundError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
+                # A broken historical file must not suppress its neighbors in
+                # instructions. Keep ordinary list, migration and index reads strict.
+                if not for_bootstrap:
+                    raise
+                continue
+            if for_bootstrap and not (isinstance(entry.topic, str) and isinstance(entry.title, str)):
                 continue
             if topic is not None and entry.topic != topic:
                 continue

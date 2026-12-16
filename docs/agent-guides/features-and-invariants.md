@@ -3341,9 +3341,14 @@ Traps:
   completed same-owner task evidence from the UTC half-open window and
   related notes. The 65,536-byte prompt includes up to 24,576 note bytes.
   No raw transcripts. At most five proposals share the whole completion's
-  content checks. Reject duplicate candidate slugs before writing. Only the
+  content checks. Preflight duplicate candidate slugs, reflections, founder
+  addresses and the rendered transcript (1 MiB including both copies of
+  the summary) before staging or writing companions. Only the
   successful request publishes proposals, so an empty retry publishes none.
   Never auto-apply, delete or surface them in shared output.
+- Skip malformed historical notes during instruction refresh and report
+  dated omissions in the dream prompt. Keep preparation exception text
+  out of the dream row, failure audit and shared reads.
 - Only the active owner task session can decide. Apply rechecks protection
   and both exact-byte revisions under the writer lock. It rejects cycles
   and ambiguous replacements in the proposed chain. A conflict leaves

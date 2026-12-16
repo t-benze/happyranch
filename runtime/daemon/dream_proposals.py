@@ -55,6 +55,8 @@ def _resolve(store, proposal, *, applying):
 
 
 def prepare(db, dream, store, proposals, reflections):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", dream.id):
+        _reject("invalid_dream_id")
     if len(proposals) > 5:
         raise HTTPException(422, detail={"code": "proposal_limit", "maximum": 5})
     # check_batch covers content and intermediate indexes. Also check the
@@ -104,8 +106,6 @@ def prepare(db, dream, store, proposals, reflections):
 
 
 def save(store: MemoryStore, did: str, batch: list[dict]) -> None:
-    if not re.fullmatch(r"[A-Za-z0-9_-]+", did):
-        _reject("invalid_dream_id")
     path = store.root.parent / ".memory-proposals" / (did + ".json")
     try:
         if batch:

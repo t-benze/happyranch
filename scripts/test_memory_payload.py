@@ -982,6 +982,39 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.review())["proposals"], [])
                 await self.review("apply", did + ".1", status=404)
 
+    async def test_transcript_preflight(self) -> None:
+        from scripts.test_agent_retirement import rows
+        endpoint = self.api + "/dreams/DRM-001/complete"
+        payload = dict(self.mixed(), memory_proposals=[self.proposal()])
+        before = self.snapshot()
+        payload["summary"] = "界" * 175000
+        result = await self.client.post(endpoint, json=payload)
+        self.assertEqual(result.status_code, 422)
+        self.assertEqual(result.json()["detail"]["code"], "transcript_too_large")
+        self.assertTrue(before == self.snapshot())
+        self.assertFalse((self.ws / ".memory-proposals").exists())
+        self.assertEqual(self.db.get_dream("DRM-001").status, DreamStatus.RUNNING)
+
+        payload["summary"] = "Quiet"
+        result = await self.client.post(endpoint, json=payload)
+        self.assertEqual(result.status_code, 200, result.text)
+        dream = self.db.get_dream("DRM-001")
+        self.assertEqual(dream.status, DreamStatus.COMPLETED)
+        self.assertIn(dream.founder_thread_id, Path(dream.transcript_path).read_text())
+        for table in ("threads", "thread_messages", "dream_kb_candidates"):
+            self.assertEqual(len(rows(self.org, table)), 1)
+        self.assertEqual(len(list(self.store.root.glob("MEM-*.md"))), 3)
+        self.assertEqual(len((await self.review())["proposals"]), 1)
+
+    async def test_reflection_without_proposals(self) -> None:
+        payload = self.mixed()
+        payload["learnings"][0]["slug"] = "bad slug"
+        before = self.snapshot()
+        result = await self.client.post(self.api + "/dreams/DRM-001/complete", json=payload)
+        self.assertEqual(result.status_code, 422)
+        self.assertEqual(result.json()["detail"]["code"], "invalid_slug")
+        self.assertTrue(before == self.snapshot())
+
     async def test_transcript_retry(self) -> None:
         from runtime.infrastructure.dream_store import DreamStore
         for n, retry in enumerate((None, []), 1):
@@ -1186,6 +1219,37 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("MEM-001", prompt)
         self.assertNotIn("MEM-003", prompt)
         self.assertNotIn("Invalid historical note", prompt)
+
+    async def assert_private_preparation(self, did: str) -> None:
+        from scripts.test_agent_retirement import rows
+        for table in ("dreams", "audit_log"):
+            self.assertNotIn(self.private, str(rows(self.org, table)))
+        for path in ("", "/status", "/" + did):
+            response = await self.client.get(self.api + "/dreams" + path)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(did, response.text)
+            self.assertNotIn(self.private, response.text)
+
+    async def test_malformed_instructions(self) -> None:
+        for n, field in enumerate(("title: Title 3\nsalience: ", "title: bad: ")):
+            with self.subTest(field=field):
+                did = f"DRM-{100 + n}"
+                path = self.note(3, self.private, when=self.end - timedelta(days=20))
+                path.write_text(path.read_text().replace("title: Title 3", field + self.private))
+                prompt = await self.prompt(did)
+                self.assertIn("notes malformed 1 (2026-11-26..2026-11-26)", prompt)
+                self.assertIn("MEM-001", prompt)
+                self.assertIn("MEM-002", prompt)
+                self.assertNotIn("MEM-003", prompt)
+                self.assertNotIn(self.private, prompt)
+                self.assertNotIn(self.private, (self.ws / "AGENTS.md").read_text())
+                await self.assert_private_preparation(did)
+
+    async def test_instruction_failure(self) -> None:
+        with patch("runtime.daemon.dream_runner.refresh_session_instructions",
+                   side_effect=RuntimeError(self.private)):
+            await self.prompt(failure="materialization_failed")
+        await self.assert_private_preparation("DRM-100")
 
     async def test_prompt_refusal(self) -> None:
         from runtime.orchestrator.active_authority_policy import RESERVED_TEAM_POLICY_HEADER

@@ -25,7 +25,7 @@ from runtime.daemon.routes.threads import (
     _validate_message_addresses,
 )
 from runtime.infrastructure.audit_logger import AuditLogger
-from runtime.infrastructure.dream_store import DreamStore
+from runtime.infrastructure.dream_store import DreamStore, InvalidDreamTranscript
 from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
 from runtime.infrastructure.memory_migration import migrate_workspace, check_workspace_content
 from runtime.models import DreamKbCandidate, DreamStatus
@@ -154,13 +154,13 @@ def show_dream(slug: str, dream_id: str, org: OrgDep) -> dict:
 
 @router.post("/dreams/{dream_id}/complete")
 async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org: OrgDep, request: Request) -> dict:
-    if body.founder_thread.needed:
-        if not (body.founder_thread.subject or "").strip():
-            raise HTTPException(status_code=422, detail={"code": "empty_thread_subject"})
-        if not (body.founder_thread.body_markdown or "").strip():
-            raise HTTPException(status_code=422, detail={"code": "empty_thread_body"})
-
     async with org.db_lock:
+        if body.founder_thread.needed:
+            if not (body.founder_thread.subject or "").strip():
+                raise HTTPException(status_code=422, detail={"code": "empty_thread_subject"})
+            if not (body.founder_thread.body_markdown or "").strip():
+                raise HTTPException(status_code=422, detail={"code": "empty_thread_body"})
+
         dream = org.db.get_dream(dream_id)
         if dream is None:
             raise HTTPException(status_code=404, detail={"code": "not_found", "dream_id": dream_id})
@@ -192,14 +192,34 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
             source_task=dream_id,
         ) for index, item in enumerate(body.learnings)]
         preview.check_batch(reflections, agent=dream.agent_name)
-        batch = []
-        if body.memory_proposals:
-            batch = await asyncio.to_thread(
-                dream_proposals.prepare, org.db, dream, preview, body.memory_proposals, reflections,
+        batch = await asyncio.to_thread(
+            dream_proposals.prepare, org.db, dream, preview, body.memory_proposals, reflections,
+        )
+        if body.founder_thread.needed:
+            _resolve_message_recipients(org, [FOUNDER_LITERAL], body.founder_thread.body_markdown)
+            _validate_message_addresses(org, body.founder_thread.body_markdown)
+
+        transcript = dict(
+            dream_id=dream_id,
+            agent_name=dream.agent_name,
+            local_date=dream.local_date,
+            window_start=dream.window_start.isoformat() if dream.window_start else None,
+            window_end=dream.window_end.isoformat(),
+            summary=body.summary,
+            transcript_markdown=body.summary,
+            new_learnings_count=len(body.learnings),
+            kb_candidate_count=len(body.kb_candidates),
+        )
+        # next_thread_id is a read. The same writer lock covers compose, so
+        # this includes the actual ID width even across a digit boundary.
+        try:
+            await asyncio.to_thread(
+                DreamStore.validate_transcript, **transcript,
+                founder_thread_id=org.db.next_thread_id() if body.founder_thread.needed else None,
             )
-            if body.founder_thread.needed:
-                _resolve_message_recipients(org, [FOUNDER_LITERAL], body.founder_thread.body_markdown)
-                _validate_message_addresses(org, body.founder_thread.body_markdown)
+        except InvalidDreamTranscript as exc:
+            raise HTTPException(422, detail={"code": exc.code}) from exc
+
         founder_thread_id = None
         founder_thread_seq: int | None = None
         founder_thread_preview = ""
@@ -262,16 +282,7 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
 
             now = datetime.now(timezone.utc)
             transcript_path = _store(org).write_transcript(
-                dream_id=dream_id,
-                agent_name=dream.agent_name,
-                local_date=dream.local_date,
-                window_start=dream.window_start.isoformat() if dream.window_start else None,
-                window_end=dream.window_end.isoformat(),
-                summary=body.summary,
-                transcript_markdown=body.summary,
-                new_learnings_count=len(body.learnings),
-                kb_candidate_count=len(body.kb_candidates),
-                founder_thread_id=founder_thread_id,
+                **transcript, founder_thread_id=founder_thread_id,
             )
             org.db.update_dream(
                 dream_id,

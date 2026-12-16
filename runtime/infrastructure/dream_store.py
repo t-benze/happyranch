@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import tempfile
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -28,6 +29,16 @@ class DreamStore:
     def path_for(self, dream_id: str) -> Path:
         return self._root / f"{dream_id}.md"
 
+    @classmethod
+    def validate_transcript(cls, **fields: Any) -> None:
+        """Measure both unmasked sections and the exact YAML before any write."""
+        encoded = cls._format(**fields).encode("utf-8")
+        if len(encoded) > _MAX_TRANSCRIPT_BYTES:
+            raise InvalidDreamTranscript(
+                "transcript_too_large",
+                f"transcript is {len(encoded)} bytes, max {_MAX_TRANSCRIPT_BYTES}",
+            )
+
     def write_transcript(
         self,
         *,
@@ -42,7 +53,7 @@ class DreamStore:
         kb_candidate_count: int,
         founder_thread_id: str | None,
     ) -> Path:
-        body = self._format(
+        self.validate_transcript(
             dream_id=dream_id,
             agent_name=agent_name,
             local_date=local_date,
@@ -54,12 +65,6 @@ class DreamStore:
             kb_candidate_count=kb_candidate_count,
             founder_thread_id=founder_thread_id,
         )
-        encoded = body.encode("utf-8")
-        if len(encoded) > _MAX_TRANSCRIPT_BYTES:
-            raise InvalidDreamTranscript(
-                "transcript_too_large",
-                f"transcript is {len(encoded)} bytes, max {_MAX_TRANSCRIPT_BYTES}",
-            )
         snapshot = current_snapshot(self._root.parent)
         body = self._format(
             dream_id=dream_id, agent_name=agent_name, local_date=local_date,
@@ -85,8 +90,8 @@ class DreamStore:
     def read_transcript(self, dream_id: str) -> str:
         return self.path_for(dream_id).read_text(encoding="utf-8")
 
+    @staticmethod
     def _format(
-        self,
         *,
         dream_id: str,
         agent_name: str,

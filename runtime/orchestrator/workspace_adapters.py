@@ -1424,7 +1424,8 @@ def _memory_bootstrap_section(workspace: Path) -> list[str]:
         # Read current store metadata rather than an optionally stale index.
         # Like the full on-disk index, omit evicted items and keep directives
         # as ID/title pointers; full bodies remain available through memory get.
-        summaries = [s for s in MemoryStore(memory_dir).list_entries() if s.lifecycle != "evicted"]
+        summaries = [s for s in MemoryStore(memory_dir).list_entries(for_bootstrap=True)
+                     if s.lifecycle != "evicted"]
         counts: dict[str, int] = {}
         for summary in summaries:
             counts[summary.topic] = counts.get(summary.topic, 0) + 1

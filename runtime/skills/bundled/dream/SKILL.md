@@ -35,7 +35,8 @@ injection, and inherited environment is not stripped or isolated by this policy.
 
 ## Procedure
 
-1. Review the dream prompt and the recent window it provides.
+1. Review the dream prompt and the recent window it provides. Check omission
+   counts and dates for malformed or skipped notes before drawing conclusions.
 2. Save only private knowledge you could not find again later, such as a
    lesson, a founder preference or a trap. Never save task status, PR numbers,
    merge results or progress. Task records and `happyranch recall` already
@@ -148,7 +149,10 @@ unreadable file or malformed JSON exits 1 locally without a request.
 
 Completion needs an existing running dream (404 `not_found` or 400
 `dream_not_running` otherwise) and a nonempty `summary` (422 on field
-validation). With `founder_thread.needed: true`, provide both nonblank `subject`
+validation). The transcript includes metadata and two copies of the summary.
+If it exceeds 1 MiB in UTF-8, the daemon returns 422 `transcript_too_large`
+before any writes. Shorten the summary within the same invocation.
+With `founder_thread.needed: true`, provide both nonblank `subject`
 and `body_markdown` (422 `empty_thread_subject` / `empty_thread_body`). Correct
 payload fields only within the original invocation; a refusal grants no new dream.
 
