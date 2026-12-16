@@ -615,6 +615,12 @@ class MemoryStore:
             raise LearningNotFound(id_or_slug)
         return path
 
+    def read_revision(self, path: Path) -> tuple[MemoryItem, str]:
+        """Parse and hash one snapshot, preserving line endings in the hash."""
+        import hashlib
+        raw = path.read_bytes()
+        return self._parse(raw.decode("utf-8").replace("\r\n", "\n")), hashlib.sha256(raw).hexdigest()
+
     def read_entry(self, id_or_slug: str) -> MemoryItem:
         return self._parse(self._entry_path(id_or_slug).read_text())
 

@@ -6353,6 +6353,16 @@ must be absolute, valid bounded JSON without duplicate keys and match the served
 strict model. IDs, org and local file/body arguments are checked before daemon
 discovery. Keep the original submission key after transport uncertainty.
 
+The agent-only `happyranch memory proposals list|show|apply|dismiss` commands
+require `--org`, `--agent` (permanent owner ID) and `--session-id` (active
+owner task session). All return JSON. Relative to the org API,
+`GET /agents/{agent_name}/memory/proposals` returns pending `proposals`.
+GET its `/{proposal_id}` for the full proposal and status. POST to the
+same item with `/apply` or `/dismiss` appended for a one-time decision.
+Each requires the `session_id` query parameter. These routes and dream
+completion are excluded from the browser client. See the [payload, limits
+and conflicts](../specs/2026-06-09-nightly-dreaming-design.md#private-owner-review).
+
 For `GET /agents/{agent}/memory/entries/{id_or_slug}` and `happyranch memory get`,
 MEM IDs, legacy LRN aliases and slugs share the same read. With an explicit
 org, the CLI makes one GET. The response emits `body` last and preserves all

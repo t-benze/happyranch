@@ -1,5 +1,13 @@
 # Per-Agent Learnings Structural Upgrade — Design Spec
 
+> **THR-438 [Private dream proposals](2026-06-09-nightly-dreaming-design.md#private-owner-review).** An owner can
+> review up to five changes per dream with `memory proposals`. Pending
+> records live outside indexed notes. Only explicit apply updates a body,
+> links a replacement or evicts a retained file. Recheck both exact-byte
+> SHA-256 revisions and directive/KB locks before writes. Dream-applied
+> mutation audits add dream attribution. Search, ranking, startup digest
+> and its budgets are unchanged.
+
 > **Task-start activation guidance (THR-091 seq633).** Current canonical guidance
 > is `runtime/skills/bundled/start-task/SKILL.md` step 2: before the first
 > substantive decision, select/read up to two task-relevant memories and apply

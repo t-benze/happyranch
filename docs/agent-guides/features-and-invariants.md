@@ -3337,6 +3337,15 @@ Traps:
 
 - Dreams are not `TaskRecord`s and must not appear in task metrics.
 - Dreams produce KB candidates, not KB entries.
+- [Private memory review](../specs/2026-06-09-nightly-dreaming-design.md#private-owner-review) uses
+  completed same-owner task evidence from the UTC half-open window and
+  related notes. The 65,536-byte prompt includes up to 24,576 note bytes.
+  No raw transcripts. At most five proposals share the whole completion's
+  content checks. Never auto-apply, delete or surface them in shared output.
+- Only the active owner task session can decide. Apply rechecks protection
+  and both exact-byte revisions under the writer lock. A conflict leaves
+  the proposal pending and emits no success audit. Directives and promoted
+  pointers are protected at admission and apply.
 - Startup catch-up runs at most today's missed dream; it does not replay every missed day.
 - Failed or timed-out dreams do not advance the next input window.
 
