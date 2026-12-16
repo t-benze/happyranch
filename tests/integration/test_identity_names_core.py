@@ -505,7 +505,11 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 if case=='manager-refusal':subject='manager'
                 else:subject='maker'
                 if case=='live-task':org.db.insert_task(TaskRecord(id='TASK-LIVE',assigned_agent='maker',brief='live',team='engineering'))
-                elif case=='job':org.db.insert_job(JobRecord(id='JOB-LIVE',agent_name='maker',task_id='TASK-OWNER',title='live',rationale='owned fixture',script_text='true',interpreter='bash',status='pending',created_at='2026-10-09T00:00:00+00:00'))
+                elif case=='job':
+                    # A terminal owner leaves the pending job as the sole blocker.
+                    org.db.insert_task(TaskRecord(id='TASK-JOB', assigned_agent='maker',
+                        brief='job owner', team='engineering', status='completed'))
+                    org.db.insert_job(JobRecord(id='JOB-LIVE',agent_name='maker',task_id='TASK-JOB',title='live',rationale='owned fixture',script_text='true',interpreter='bash',status='pending',created_at='2026-10-09T00:00:00+00:00'))
                 elif case=='session':
                     # Actual started thread invocation is the supported session
                     # quiescence contract (ordinary active session alone is not).
