@@ -37,6 +37,25 @@ Useful options:
 | `--owner NAME` | You need to set task owner explicitly |
 | `--org SLUG` | More than one org exists or you want no ambiguity |
 
+### Try the tourism example
+
+The Hong Kong and Macau tourism example includes a content manager, a writer,
+and a QA agent. The sample uses Claude Code and enables scheduled work.
+With the daemon running, a runtime active, and
+[Claude Code registered](04-connect-an-agentic-cli.md), run these commands
+from the repository root to create the organization and try a task.
+
+```bash
+happyranch orgs init hk-macau-tourism --from examples/orgs/hk-macau-tourism
+export HAPPYRANCH_ORG_SLUG=hk-macau-tourism
+happyranch init-agent
+happyranch run --team content --brief "Draft a welcome note for first-time visitors to Macau."
+```
+
+The optional `export` sets the default organization for this shell. You can
+also pass `--org hk-macau-tourism` to `init-agent`, `run`, and the commands
+below. Use the task ID printed by `run` in place of `TASK-001`.
+
 ## Watch Progress
 
 CLI:
