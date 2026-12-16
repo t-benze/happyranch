@@ -238,7 +238,7 @@ async def enroll(org, name):
 
 async def founder_create(org, name, role='worker'):
     from runtime.daemon.routes.agents import FounderCreateAgentBody, founder_create_agent
-    kw = {'team':'engineering'} if role == 'worker' else {'new_team': 'new-team'}
+    kw = {'team':'engineering'} if role == 'worker' else {'new_team': 'new_team'}
     return await founder_create_agent(org.slug, FounderCreateAgentBody(name=name,role=role,description=name,system_prompt=name,**kw), org)
 
 
