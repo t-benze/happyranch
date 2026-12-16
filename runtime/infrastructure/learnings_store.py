@@ -54,6 +54,7 @@ ID_RE = re.compile(r"^(?:LRN|MEM)-\d{3,}$")
 _ID_PARTS_RE = re.compile(r"^(LRN|MEM)-(\d{3,})$")
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
 MAX_BODY_BYTES = 32 * 1024
+NOTE_PARSE_ERRORS = (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError)
 
 
 def _compaction_timestamp(value: object) -> datetime | None:
@@ -310,8 +311,10 @@ class MemoryStore:
     def __init__(
         self, root: Path, compaction_config: "MemoryCompactionConfig | None" = None,
         *, on_auto_compaction: Callable[[MemoryCompactionResult], None] | None = None,
+        for_dream: bool = False,
     ) -> None:
         self._root = root
+        self._for_dream = for_dream
         self._compaction_config: "MemoryCompactionConfig | None" = compaction_config
         self._on_auto_compaction = on_auto_compaction
 
@@ -734,7 +737,7 @@ class MemoryStore:
         from datetime import datetime as _dt
         lv = fm.get("last_verified")
         lv_str = lv.replace(microsecond=0).isoformat() if isinstance(lv, _dt) else lv
-        return MemoryItem(
+        item = MemoryItem(
             id=fm.get("id", ""),
             slug=fm.get("slug", ""),
             title=fm.get("title", ""),
@@ -759,6 +762,29 @@ class MemoryStore:
             last_verified=lv_str,
             body=body,
         )
+        if self._for_dream:
+            fields = (item.id, item.slug, item.title, item.topic, item.lifecycle, item.provenance,
+                      item.scope, *item.tags, *item.related_to)
+            if not all(isinstance(value, str) for value in fields):
+                raise InvalidLearningEntry("invalid_metadata", "Malformed memory metadata")
+            origin = item.inherited_from
+            if origin is not None:
+                required = {"source_id", "archive_id", "archive_version", "archive_item_id"}
+                if not isinstance(origin, dict) or not required.issubset(origin):
+                    raise InvalidLearningEntry("invalid_inherited_from", "Incomplete index attribution")
+        return item
+
+    def _read_index_entry(self, path: Path, *, for_bootstrap: bool = False) -> MemoryItem | None:
+        """Use the same retained records for index admission and publication."""
+        try:
+            return self._parse(path.read_text())
+        except InvalidLearningEntry:
+            if self._for_dream and self._root.name == "learnings":
+                raise  # Migration must rewrite every source.
+        except (FileNotFoundError, *NOTE_PARSE_ERRORS):
+            if not (for_bootstrap or (self._for_dream and self._root.name == "memory")):
+                raise
+        return None
 
     def list_entries(
         self,
@@ -770,15 +796,8 @@ class MemoryStore:
     ) -> list[LearningSummary]:
         out: list[LearningSummary] = []
         for path in self._entry_paths():
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidLearningEntry:
-                continue
-            except (FileNotFoundError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
-                # A broken historical file must not suppress its neighbors in
-                # instructions. Keep ordinary list, migration and index reads strict.
-                if not for_bootstrap:
-                    raise
+            entry = self._read_index_entry(path, for_bootstrap=for_bootstrap)
+            if entry is None:
                 continue
             if for_bootstrap and not (isinstance(entry.topic, str) and isinstance(entry.title, str)):
                 continue
@@ -882,14 +901,15 @@ class MemoryStore:
         self.check_batch([] if entry is None else [entry], sequential_writes=False)
 
     @command_scope()
-    def check_batch(self, entries: list[MemoryItem], *, sequential_writes: bool = True, agent: str | None = None) -> None:
-        """Admit every sequential write/index, including inline auto-compaction."""
+    def check_batch(self, entries: list[MemoryItem], *, sequential_writes: bool = True, agent: str | None = None) -> bool:
+        """Admit sequential writes and indexes. Return whether all reference sources were read."""
         current: dict[str, MemoryItem] = {}
         paths = self._entry_paths()
+        complete = True
         for path in paths:
-            try:
-                item = self._parse(path.read_text())
-            except InvalidLearningEntry:
+            item = self._read_index_entry(path)
+            if item is None:
+                complete = False
                 continue
             if sequential_writes and self._root.name == 'learnings':
                 from runtime.infrastructure.memory_migration import _rewrite_entry_file
@@ -906,6 +926,8 @@ class MemoryStore:
             self._content(self._index_content(summaries))
 
         def check_compaction() -> None:
+            if self._for_dream and not complete:
+                return  # Omitted history can hide references protecting other notes.
             cfg = self._compaction_config
             if not (sequential_writes and cfg is not None and cfg.enabled
                     and cfg.auto_trigger_entry_count > 0 and count >= cfg.auto_trigger_entry_count):
@@ -943,6 +965,7 @@ class MemoryStore:
             item.authored_by = item.updated_by = agent if agent is not None else entry.authored_by
             item.authored_at = item.updated_at = stamp
             check_compaction()
+        return complete
 
     @command_scope()
     def regenerate_index(self) -> None:

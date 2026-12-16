@@ -149,6 +149,13 @@ and any unknown dates. For unparseable metadata use only readable top-level
 latest 200 same-agent events in the window with time, action and scope.
 Audit prose is excluded from task evidence.
 
+Completion and proposal apply omit malformed historical records from both
+index preflight and publication. Their files and allocated IDs stay intact.
+If omissions could hide protecting references, reflection writes skip inline
+compaction. Retained and intermediate indexes still require content admission.
+Legacy migration must rewrite every source, so malformed input returns 422
+`invalid_memory_migration` before staging or writing anything.
+
 Measure the assembled string passed to the executor in UTF-8 before any
 provider wrapping. The 65,536-byte limit includes names, instructions,
 skills, refresh text, active policy, headings, separators and all notices.
@@ -196,7 +203,8 @@ transcripts, audit bodies, KB candidates, threads, indexes and startup.
 Only the owner's active task session can list pending rows, inspect a row,
 apply or dismiss. Dismissal changes only proposal state. Under `org.db_lock`
 resolve both current snapshots, check protection first, then compare every
-revision before writing. A mismatch returns 409 `stale_revision` without
+revision before writing. A mismatch or an unparseable target or replacement
+returns 409 `stale_revision` without
 writes. A byte-identical restoration has the same revision. Preview the link
 through the target and successor chains. Refuse a cycle or ambiguous live
 replacement with 409 `replacement_conflict`, leaving the proposal pending

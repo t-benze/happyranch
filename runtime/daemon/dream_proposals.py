@@ -7,12 +7,11 @@ from pathlib import Path
 import re
 
 from fastapi import HTTPException
-import yaml
 
 from runtime.daemon.dream_inputs import window
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.learnings_store import (
-    ID_RE, MAX_BODY_BYTES, InvalidLearningEntry, LearningNotFound, MemoryStore,
+    ID_RE, MAX_BODY_BYTES, NOTE_PARSE_ERRORS, InvalidLearningEntry, LearningNotFound, MemoryStore,
     _compaction_timestamp,
 )
 from runtime.models import DreamStatus, TaskStatus
@@ -38,12 +37,15 @@ def _resolve(store, proposal, *, applying):
         if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision):
             _reject("invalid_revision", status)
         try:
-            note, actual = store.read_revision(store._entry_path(mid))
-        except (LearningNotFound, FileNotFoundError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+            path = store._entry_path(mid)
+            note, actual = store.read_revision(path)
+        except (LearningNotFound, FileNotFoundError, *NOTE_PARSE_ERRORS):
             _reject("stale_revision" if applying else "unknown_target", status)
         if note.provenance == "directive" or note.promoted_to is not None:
             _reject("protected_memory", status)
-        if not isinstance(note.id, str) or note.id[4:] != mid[4:]:
+        # Writers reopen by the stored ID. An alias must resolve to the same file.
+        if (not isinstance(note.id, str) or not ID_RE.fullmatch(note.id)
+                or note.id[4:] != mid[4:] or store._find_by_id(note.id) != path):
             _reject("stale_revision" if applying else "invalid_target", status)
         stale |= actual != revision
         notes.append(note)
@@ -152,7 +154,7 @@ def review(org, owner, action, proposal_id):
         return row
     if row["status"] != "pending":
         _reject("proposal_already_decided", 409)
-    store = MemoryStore(workspace / "memory")
+    store = MemoryStore(workspace / "memory", for_dream=True)
     if action == "apply":
         try:
             _apply(store, AuditLogger(org.db), row)

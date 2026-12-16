@@ -3347,7 +3347,9 @@ Traps:
   successful request publishes proposals, so an empty retry publishes none.
   Never auto-apply, delete or surface them in shared output.
 - Skip malformed historical notes during instruction refresh and report
-  dated omissions in the dream prompt. Keep preparation exception text
+  dated omissions in the dream prompt. Completion and proposal apply omit
+  those notes from regenerated indexes and leave their files intact.
+  An unreadable proposal endpoint at apply returns 409. Keep preparation exception text
   out of the dream row, failure audit and shared reads.
 - Only the active owner task session can decide. Apply rechecks protection
   and both exact-byte revisions under the writer lock. It rejects cycles

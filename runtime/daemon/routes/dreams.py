@@ -26,7 +26,7 @@ from runtime.daemon.routes.threads import (
 )
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.dream_store import DreamStore, InvalidDreamTranscript
-from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+from runtime.infrastructure.learnings_store import NOTE_PARSE_ERRORS, MemoryItem, MemoryStore
 from runtime.infrastructure.memory_migration import migrate_workspace, check_workspace_content
 from runtime.models import DreamKbCandidate, DreamStatus
 from runtime.orchestrator._paths import OrgPaths
@@ -181,17 +181,22 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
         # Preflight every reflection and intermediate index before the first thread,
         # migration or memory write in this compound completion.
         workspace = org.root / "workspaces" / dream.agent_name
-        check_workspace_content(workspace)
         source = workspace / ('memory' if (workspace / 'memory').exists() else 'learnings')
         compaction_config = load_org_config(OrgPaths(root=org.root)).memory_compaction
-        preview = MemoryStore(source, compaction_config=compaction_config)
+        preview = MemoryStore(source, compaction_config=compaction_config, for_dream=True)
         first = int(preview.next_id().split('-')[1])
         reflections = [MemoryItem(
             id=f"MEM-{first + index:03d}", slug=item.slug, title=item.title,
             topic=item.topic, body=item.body if item.body.endswith('\n') else item.body + '\n',
             source_task=dream_id,
         ) for index, item in enumerate(body.learnings)]
-        preview.check_batch(reflections, agent=dream.agent_name)
+        try:
+            check_workspace_content(workspace)
+            complete_history = preview.check_batch(reflections, agent=dream.agent_name)
+        except (KeyError, *NOTE_PARSE_ERRORS):
+            if source.name != "learnings":
+                raise
+            raise HTTPException(422, detail={"code": "invalid_memory_migration"}) from None
         batch = await asyncio.to_thread(
             dream_proposals.prepare, org.db, dream, preview, body.memory_proposals, reflections,
         )
@@ -253,7 +258,7 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
             memory_dir = workspace / "memory"
             memory_dir.mkdir(parents=True, exist_ok=True)
             store = MemoryStore(
-                memory_dir, compaction_config=compaction_config,
+                memory_dir, compaction_config=compaction_config if complete_history else None, for_dream=True,
                 on_auto_compaction=partial(AuditLogger(org.db).log_memory_compaction,
                                            agent=dream.agent_name, reason="compaction (auto_trigger)"),
             )
