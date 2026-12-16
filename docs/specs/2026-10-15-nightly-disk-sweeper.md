@@ -132,6 +132,16 @@ untracked, while restoring a staged deletion makes the matching proof tracked
 again. The pre-clean check accounts for this transition in the exact saved
 untracked list. The archive itself stays unchanged.
 
+When both restores are needed, admission pins the index across the verified
+save and the read of the guard entry. After the other paths are restored, the
+worker repeats the ownership, registration, HEAD, archive, guard signature,
+payload and untracked checks. All other tracked paths must match HEAD in both
+the index and the worktree. The guard entry must still match the saved state
+(including absence, mode, object ID, stage and flags) before accepting the
+first index write and again immediately before the index-only restore. Drift
+stops the operation with the source restore already applied. The worker keeps
+the new entry, reports `partial_or_unknown` and skips clean and removal.
+
 Both bracketed options apply only when the saved root guard is untracked
 and visible to Git after restore. Even a guard-only worktree follows the same
 dirty classification and age rules. Clean preserves the proof. Every admission
@@ -181,7 +191,8 @@ complete scheduled night under that existing definition.
 
 Disposable C78–C83 cover staged/working/binary/untracked-only saves, unignored
 root guards alone and alongside tracked edits and a nested namesake, staged
-guard additions, matching and conflicting guards in HEAD, old/future
+guard additions, a cached guard edit between restores, matching and conflicting
+guards in HEAD, old/future
 mtime-only changes on an unchanged tracked file, ignored-file
 disposal, readback/cap keeps, 59-day and admin-age exclusions, preview, nested
 repos/submodules, fresh archive/job refusals, global phase order, persisted phase

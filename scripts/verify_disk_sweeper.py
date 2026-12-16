@@ -8371,7 +8371,8 @@ def c78() -> list[dict]:
                 assert saved.getmember('untracked-link').issym() and saved.getmember('untracked-link').linkname == 'untracked\n file'
             assert report['phases']['dirty_worktree']['removed_attributable_bytes'] > 0 and report['coverage']['complete'], report
             out.append(dict(variant=variant, removed=True, verified_bytes=archive['bytes'], staged_version_saved=True, ignored_disposable=True, unchanged_after_restore=unchanged_after_restore))
-    for variant in ('guard_only', 'guard_and_modified', 'staged_guard', 'tracked_guard', 'tracked_placeholder'):
+    for variant in ('guard_only', 'guard_and_modified', 'staged_guard', 'tracked_guard', 'tracked_placeholder',
+                    'cached_guard_edit'):
         with fixture() as f:
             repo, path = f.worktree('TASK-1')
             (path / '.gitignore').write_text('ignored/\n')
@@ -8394,21 +8395,30 @@ def c78() -> list[dict]:
             if variant == 'guard_and_modified':
                 (path / 'sub').mkdir()
                 (path / 'sub' / guard.name).write_text('ordinary untracked file\n')
-            if variant == 'staged_guard':
+            if variant in ('staged_guard', 'cached_guard_edit'):
                 f.git(path, 'add', '.')
             status = f.git(path, 'status', '--porcelain=v1')
-            if variant == 'staged_guard':
+            if variant in ('staged_guard', 'cached_guard_edit'):
                 assert status == 'A  .worktree-guard.json\nM  source\n', status
             refs = f.git(repo, 'show-ref', '--heads')
             excludes = repo / '.git/info/exclude'
             before = excludes.read_bytes() if excludes.exists() else None
             original_git = ds.git
             removals, restored, cleaned = [], [], []
+            cached_edit = json.dumps({**json.loads(proof), 'concurrent': True})
+            injected = []
             def observe_guard(location: Path, deadline: float, *args: str, **kwargs: Any) -> str:
                 if args[:2] == ('worktree', 'remove'):
                     assert fs.signature(guard.stat()) == initial_guard
                     removals.append((args, guard.read_bytes(), f.git(path, 'status', '--porcelain=v1')))
                 value = original_git(location, deadline, *args, **kwargs)
+                if variant == 'cached_guard_edit' and args[0] == 'restore' and '--worktree' in args:
+                    # Write only the index after the source restore releases its lock.
+                    edit = f.base / 'new-guard'
+                    edit.write_text(cached_edit)
+                    blob = f.git(path, 'hash-object', '-w', str(edit)).strip()
+                    f.git(path, 'update-index', '--cacheinfo', '100644', blob, guard.name)
+                    injected.append(f.git(path, 'show', ':' + guard.name) == cached_edit)
                 if args[0] in ('restore', 'clean'):
                     intact = guard.exists() and fs.signature(guard.stat()) == initial_guard and guard.read_bytes() == proof
                     (restored if args[0] == 'restore' else cleaned).append(intact)
@@ -8420,6 +8430,18 @@ def c78() -> list[dict]:
                             intact_after_restore=restored, intact_after_clean=cleaned))
             assert f.git(repo, 'show-ref', '--heads') == refs
             assert (excludes.read_bytes() if excludes.exists() else None) == before
+            if variant == 'cached_guard_edit':
+                assert injected == [True] and item['archive']['verified'], item
+                out[-1].update(entry_survived=path.exists() and f.git(path, 'show', ':' + guard.name) == cached_edit,
+                               complete=report['coverage']['complete'],
+                               credit=report['phases']['dirty_worktree']['removed_attributable_bytes'])
+                assert out[-1]['entry_survived'] and item['state'] == 'partial_or_unknown', out[-1]
+                assert item['reason'] == 'dirty_restore_guard_index_changed', item
+                assert restored == [True] and not cleaned and not removals, out[-1]
+                assert not out[-1]['complete'] and out[-1]['credit'] == 0 and not item.get('removed_attributable_bytes')
+                assert fs.signature(guard.stat()) == initial_guard and guard.read_bytes() == proof
+                assert (path / 'source').read_text() == 'committed\n'
+                continue
             if variant == 'tracked_placeholder':
                 assert item['state'] == 'retained' and item['reason'] == 'dirty_archive_guard_conflict', out
                 assert report['coverage']['complete'] and not (restored or cleaned or removals or item.get('archive')), item
@@ -8452,7 +8474,7 @@ def c78() -> list[dict]:
                 assert saved.extractfile(guard.name).read() == proof
                 if variant == 'guard_and_modified':
                     assert saved.extractfile('sub/' + guard.name).read() == b'ordinary untracked file\n'
-    assert all(item['removed'] == (item['variant'] != 'tracked_placeholder') for item in out), out
+    assert all(item['removed'] == (item['variant'] not in ('tracked_placeholder', 'cached_guard_edit')) for item in out), out
     return out
 
 
