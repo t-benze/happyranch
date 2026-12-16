@@ -112,46 +112,31 @@ No extraction or symlink target traversal occurs. Private temporary staging is
 removed only within this invocation's exclusive directory; interrupted staging
 is left unknown, never used as evidence of a valid save.
 
-Before saving, a root `.worktree-guard.json` tracked in HEAD must be a
-regular blob matching the on-disk proof's bytes and executable bit. A conflict
-such as a committed placeholder retains the item as `dirty_archive_guard_conflict`
-without modifying the index or worktree. Before the first destructive action,
-all admission and original snapshot checks repeat and the published archives
-are freshly rehashed. Then the worker uses the applicable commands below.
+If the root `.worktree-guard.json` is present in the index or HEAD, the
+old-dirty phase retains the worktree as `dirty_archive_guard_conflict` before
+saving or changing anything. This includes staged additions, edits and deletions,
+matching tracked guards and committed placeholders. The item counts as inspected
+with zero removal credit and does not prevent a complete night.
+
+Before the first destructive action, all admission and original snapshot checks
+repeat and the published archives are freshly rehashed. Then the worker uses:
 
 ```
-git restore --source=HEAD --staged --worktree -- <other-literal-verified-modified-paths>
-git restore --source=HEAD --staged -- ':(literal).worktree-guard.json'
+git restore --source=HEAD --staged --worktree -- <literal-verified-modified-paths>
 git clean -fd [-e /.worktree-guard.json]
 git [-c core.excludesFile=<temporary-file>] worktree remove <exact-registered-path>
 ```
 
-Restore never writes the root guard on disk. Only a guard in the verified
-patch set gets the index-only restore. A staged addition then becomes
-untracked, while restoring a staged deletion makes the matching proof tracked
-again. The pre-clean check accounts for this transition in the exact saved
-untracked list. The archive itself stays unchanged.
+An untracked or ignored root guard survives restore and clean. Both final
+gates recheck ownership and the original guard signature. Status and the
+untracked list must show only the visible root guard, or be empty for an
+ignored guard. A visible guard alone still follows the dirty age rules.
 
-When both restores are needed, admission pins the index across the verified
-save and the read of the guard entry. After the other paths are restored, the
-worker repeats the ownership, registration, HEAD, archive, guard signature,
-payload and untracked checks. All other tracked paths must match HEAD in both
-the index and the worktree. The guard entry must still match the saved state
-(including absence, mode, object ID, stage and flags) before accepting the
-first index write and again immediately before the index-only restore. Drift
-stops the operation with the source restore already applied. The worker keeps
-the new entry, reports `partial_or_unknown` and skips clean and removal.
-
-Both bracketed options apply only when the saved root guard is untracked
-and visible to Git after restore. Even a guard-only worktree follows the same
-dirty classification and age rules. Clean preserves the proof. Every admission
-after restore rechecks ownership and the original guard signature. Both final
-gates require exactly that one entry in status and the untracked list for a
-visible untracked guard, or empty results for a tracked or ignored guard.
-Only the removal command uses a temporary exclude containing the single
-root-anchored rule
-`/.worktree-guard.json`. Repository ignore files remain untouched. A higher
-priority negation or other dirt visible to Git still blocks non-force removal.
+Both bracketed options apply only to a visible guard in the verified untracked
+archive. Only the removal command uses a temporary exclude file containing the
+single root-anchored rule `/.worktree-guard.json`. Repository ignore files remain
+untouched. A higher priority negation or other dirt visible to Git still blocks
+non-force removal.
 
 Restore receives only the union of tracked paths covered by the verified working
 and staged patches, each as a literal Git pathspec; it is skipped when that set
@@ -190,9 +175,9 @@ unreached new candidate, unfinished inventory or partial effect prevents a
 complete scheduled night under that existing definition.
 
 Disposable C78–C83 cover staged/working/binary/untracked-only saves, unignored
-root guards alone and alongside tracked edits and a nested namesake, staged
-guard additions, a cached guard edit between restores, matching and conflicting
-guards in HEAD, old/future
+root guards alone and alongside tracked edits and a nested namesake, pre-save
+retention of staged additions alone or with source edits, a matching tracked
+guard and a placeholder with a staged deletion, old/future
 mtime-only changes on an unchanged tracked file, ignored-file
 disposal, readback/cap keeps, 59-day and admin-age exclusions, preview, nested
 repos/submodules, fresh archive/job refusals, global phase order, persisted phase
