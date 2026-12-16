@@ -116,6 +116,99 @@ class MemoryGetTests(unittest.TestCase):
         self.assertEqual(len(rows), 36)
         self.assertTrue(all(set(row["payload"]) == {"id", "slug"} for row in rows))
 
+    def test_instilled_status_before_body(self) -> None:
+        from scripts.verify_knowledge_instill import fixture, submit
+
+        with fixture() as f:
+            mid = submit(f, items=["item-1"]).results[0].memory_id
+            source = next(f.memory.root.glob(f"{mid}-*.md"))
+            (self.store.root / source.name).write_bytes(source.read_bytes())
+        front, body = (self.store.root / source.name).read_text().split("\n---\n\n", 1)
+        self.assertNotIn("lifecycle:", front)
+        self.assertNotIn("content_updated_at:", front)
+        for key in (mid, mid.replace("MEM-", "LRN-"), source.stem[len(mid)+1:]):
+            with self.subTest(key=key):
+                text, api = self.read(key)
+                self.assertEqual(api["status"], "unknown")
+                self.assertIsNone(api["content_updated_at"])
+                self.assertEqual(api["provenance"], "inherited")
+                self.assertEqual(api["inherited_from"]["source_id"], "source")
+                self.assertEqual(api["body"], body)
+                self.assertTrue(text.endswith(body + "\n"))
+                header = text[:-len(body)-1]
+                self.assertIn("status: unknown", header)
+                self.assertIn("provenance: inherited", header)
+                self.assertIn('"source_id": "source"', header)
+                self.assertIn(api["imported_at"], header)
+
+    def test_slug_suffix_collision(self) -> None:
+        for n, slug in ((4, "check"), (5, "5-check"), (6, "6-check")):
+            self.store.write_entry(MemoryItem(
+                f"MEM-{n:03}", slug, "Title", "topic", f"Advice {n}",
+                supersedes="MEM-004" if n == 5 else None,
+            ), "synthetic")
+        # Put the suffix matches first regardless of filesystem enumeration order.
+        glob = Path.glob
+        with patch.object(Path, "glob", lambda root, pattern: iter(sorted(glob(root, pattern), reverse=True))):
+            for key in ("MEM-004", "LRN-004", "check"):
+                with self.subTest(key=key):
+                    text, api = self.read(key)
+                    self.assertEqual(api["id"], "MEM-004")
+                    self.assertEqual(api["status"], "superseded")
+                    self.assertEqual(api["replacement"], "MEM-005")
+                    self.assertEqual(api["body"], "Advice 4\n")
+                    self.assertTrue(text.endswith("Advice 4\n\n"))
+                    self.assertIn("historical only, check current guidance before acting", text.split("Advice")[0])
+                    self.assertIn("replacement: MEM-005", text.split("Advice")[0])
+
+    def test_replacement_identity(self) -> None:
+        self.add(1)
+        self.add(2, supersedes="LRN-001")
+        path = self.store.path_for("MEM-002", "note-2")
+        for role in ("candidate", "intermediate"):
+            if role == "intermediate":
+                self.add(3, supersedes="MEM-002")
+            original = path.read_text()
+            with self.subTest(role=role, case="mismatched id"):
+                path.write_text(original.replace("id: MEM-002", "id: MEM-999"))
+                text, api = self.read("MEM-001")
+                self.assertEqual(api["replacement"], "ambiguous")
+                self.assertIn("replacement: ambiguous", text)
+            path.write_text(original)
+            for duplicate in ("MEM-002", "LRN-002"):
+                # The old file from a rename may have no supersedes link.
+                old = self.store.path_for(duplicate, "old")
+                old.write_text(f"---\nid: {duplicate}\nslug: old\n---\n\nOld\n")
+                with self.subTest(role=role, duplicate=duplicate):
+                    text, api = self.read("LRN-001")
+                    self.assertEqual(api["replacement"], "ambiguous")
+                    self.assertIn("replacement: ambiguous", text)
+                old.unlink()
+        path.rename(self.store.path_for("LRN-002", "note-2"))
+        self.assertEqual(self.read("MEM-001")[1]["replacement"], "MEM-003")
+
+    def test_overflow_in_replacement_scan(self) -> None:
+        self.add(1)
+        self.add(2, supersedes="MEM-001", salience=42)
+        path = self.store.path_for("MEM-002", "note-2")
+        path.write_text(path.read_text().replace("salience: 42", "salience: .inf"))
+        text, api = self.read("MEM-001")
+        self.assertEqual(api["replacement"], "ambiguous")
+        self.assertEqual(api["body"], "Advice 1 界\n\n")
+        self.assertTrue(text.endswith(api["body"] + "\n"))
+        self.assertIn("replacement: ambiguous", text)
+        rows = [r["payload"] for r in self.db.get_audit_logs("AGENT-synthetic") if r["action"] == "memory_read"]
+        self.assertEqual(rows, [{"id": "MEM-001", "slug": "note-1"}])
+
+    def test_unusable_verification(self) -> None:
+        self.add(1, last_verified=20261201)
+        raw, api = self.read("note-1", "--json")
+        self.assertEqual(api["last_verified"], 20261201)
+        self.assertEqual(json.loads(raw)["last_verified"], 20261201)
+        text, _ = self.read("note-1")
+        self.assertIn("last verified: unknown\n", text)
+        self.assertTrue(text.endswith("Advice 1 界\n\n\n"))
+
     def test_no_invented_replacement(self) -> None:
         self.add(1, lifecycle="superseded")
         for result in ("none found", "ambiguous"):

@@ -458,9 +458,13 @@ class MemoryStore:
                 return path
         return None
 
-    def _find_by_slug(self, slug: str) -> Optional[Path]:
+    def _find_by_slug(self, slug: str, *, exact: bool = False) -> Optional[Path]:
         for prefix in _ID_PREFIXES:
             for path in self._root.glob(f"{prefix}-*-{slug}.md"):
+                if exact:
+                    match = self._ID_FILE_RE.match(path.name)
+                    if not match or path.stem[match.end():] != slug:
+                        continue
                 return path
         return None
 
@@ -598,7 +602,7 @@ class MemoryStore:
     def read_entry(self, id_or_slug: str) -> MemoryItem:
         path = (
             self._find_by_id(id_or_slug) if ID_RE.match(id_or_slug)
-            else self._find_by_slug(id_or_slug)
+            else self._find_by_slug(id_or_slug, exact=True)
         )
         if path is None:
             raise LearningNotFound(id_or_slug)
@@ -608,25 +612,33 @@ class MemoryStore:
         """Follow incoming supersedes edges only, treating LRN and MEM as aliases."""
         if not isinstance(entry_id, str) or not ID_RE.fullmatch(entry_id):
             return "none found"
-        successors: dict[str, list[tuple[str, str]]] = {}
+        successors: dict[str, list[tuple[str, str, Path]]] = {}
+        unique_paths: dict[str, Path | None] = {}
         for path in self._entry_paths():
+            # A stale copy from a rename may have no supersedes field.
+            match = self._ID_FILE_RE.match(path.name)
+            if match:
+                number = match.group(1)
+                unique_paths[number] = None if number in unique_paths else path
             try:
                 text = path.read_text()
                 if "supersedes" not in text:
                     continue
                 item = self._parse(text)
-            except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError):
+            except (OSError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
                 # An incomplete graph cannot establish uniqueness.
                 return "ambiguous"
             if isinstance(item.supersedes, str) and ID_RE.fullmatch(item.supersedes):
-                successors.setdefault(item.supersedes[4:], []).append((item.id, item.read_status))
+                successors.setdefault(item.supersedes[4:], []).append((item.id, item.read_status, path))
 
         pending = [entry_id[4:]]
         seen = set(pending)
         current = None
         while pending:
-            for mid, status in successors.get(pending.pop(), ()):
+            for mid, status, path in successors.get(pending.pop(), ()):
                 if not isinstance(mid, str) or not ID_RE.fullmatch(mid) or mid[4:] in seen:
+                    return "ambiguous"
+                if unique_paths.get(mid[4:]) != path:
                     return "ambiguous"
                 seen.add(mid[4:])
                 if status == "valid":

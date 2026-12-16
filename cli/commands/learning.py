@@ -174,10 +174,12 @@ def cmd_learning_get(args: argparse.Namespace) -> None:
         print(f"last change (edit or status change): {entry['age_days']} days ago")
     else:
         print("last change (edit or status change): unknown")
-    verified = entry.get("last_verified") or "unknown"
-    if entry.get("verification_historical"):
+    verified = entry.get("last_verified")
+    if not isinstance(verified, str) or entry.get("last_verified_age_days") is None:
+        verified = "unknown"
+    elif entry.get("verification_historical"):
         verified += " (historical, does not cover current text)"
-    elif entry.get("last_verified") and entry.get("verification_historical") is None:
+    elif entry.get("verification_historical") is None:
         verified += " (coverage of current text unknown)"
     print(f"last verified: {verified}")
     print()
