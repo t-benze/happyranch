@@ -7,7 +7,7 @@ on:
       selection:
         description: Fixed finite selection (startup requires ROOT14301 allocation)
         type: choice
-        options: [attachment, startup, workflow-sequential]
+        options: [attachment, startup, workflow-sequential, identity-names]
         default: attachment
       expected_sha:
         description: Full expected event and checkout SHA; required for startup
@@ -31,9 +31,9 @@ permissions:
 jobs:
   attachment-focused:
     if: ${{ inputs.selection != 'workflow-sequential' }}
-    name: ${{ inputs.selection == 'startup' && 'Startup isolation C1-C8 (Python 3.14)' || 'Ordinary attachment F1-F8 (Python 3.14)' }}
+    name: ${{ inputs.selection == 'identity-names' && 'Identity names core (Python 3.14)' || inputs.selection == 'startup' && 'Startup isolation C1-C8 (Python 3.14)' || 'Ordinary attachment F1-F8 (Python 3.14)' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ inputs.selection == 'startup' && 20 || 10 }}
+    timeout-minutes: ${{ inputs.selection == 'identity-names' && 45 || inputs.selection == 'startup' && 20 || 10 }}
     concurrency:
       group: ${{ inputs.selection == 'startup' && 'startup-isolation-TASK-14301' || github.run_id }}
       cancel-in-progress: false
@@ -146,7 +146,7 @@ jobs:
             | tee "$QA_EVIDENCE/python.json"
           test "$("$UV_PROJECT_ENVIRONMENT/bin/python" -c 'import sys; print(sys.version_info[:2] == (3, 14))')" = True
       - name: Run fixed ordinary integration file through unchanged parent
-        if: ${{ inputs.selection != 'startup' }}
+        if: ${{ inputs.selection != 'startup' && inputs.selection != 'identity-names' }}
         run: |
           set -euo pipefail
           command=(uv run --frozen --no-sync python tests/helpers/integration_parent.py -- pytest -m integration tests/integration/test_attachment_feedback_shipping.py -q --tb=short "--junitxml=$QA_EVIDENCE/attachment-focused.xml")
@@ -164,6 +164,21 @@ jobs:
           test -s "$QA_EVIDENCE/attachment-focused.xml"
           # Missing/invalid/empty JUnit is a failure, even when the command returned 0.
           "$UV_PROJECT_ENVIRONMENT/bin/python" -c 'import sys,xml.etree.ElementTree as E; r=E.parse(sys.argv[1]).getroot(); assert r.findall(".//testcase"), "no per-case JUnit"' "$QA_EVIDENCE/attachment-focused.xml"
+          test -z "$(git status --porcelain)"
+      - name: Run identity names core through the integration parent
+        if: ${{ inputs.selection == 'identity-names' }}
+        run: |
+          set -euo pipefail
+          status=0
+          uv run --frozen --no-sync python tests/helpers/integration_parent.py -- pytest tests/integration/test_identity_names_core.py -v -m integration --tb=short "--junitxml=$QA_EVIDENCE/identity-names.xml" || status=$?
+          printf '%s\n' "$status" > "$QA_EVIDENCE/identity-names-exit-code.txt"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          "$UV_PROJECT_ENVIRONMENT/bin/python" - "$QA_EVIDENCE/identity-names.xml" <<'JUNIT'
+          import sys, xml.etree.ElementTree as ET
+          cases = ET.parse(sys.argv[1]).findall('.//testcase')
+          assert cases, 'missing identity names cases'
+          assert not any(case.find('skipped') is not None for case in cases), 'identity names cases skipped'
+          JUNIT
           test -z "$(git status --porcelain)"
       - name: Run literal C1-C8 through unchanged parent (one startup slot)
         if: ${{ inputs.selection == 'startup' }}
@@ -245,7 +260,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ inputs.selection == 'startup' && 'startup-isolation' || 'attachment-focused' }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.selection == 'identity-names' && 'identity-names' || inputs.selection == 'startup' && 'startup-isolation' || 'attachment-focused' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.QA_EVIDENCE }}
           if-no-files-found: error
           retention-days: 7

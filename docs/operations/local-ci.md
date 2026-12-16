@@ -4741,6 +4741,25 @@ supplies behavior or sensitivity evidence. This exception grants no general
 integration, Product E2E, live-host, deployment or restart authority. Required
 PR/main checks remain Source Boundary Lint and Web Lint(Node24) only.
 
+### Identity names core (THR-436)
+
+Use the manual `identity-names` selection on a disposable GitHub-hosted
+`ubuntu-24.04` runner. The 45-minute job checks the event SHA against the
+clean checkout, installs frozen Python 3.14 dependencies and runs only
+`tests/integration/test_identity_names_core.py` through the integration parent.
+Never run it on the live daemon host, including through jobs.
+
+```bash
+gh workflow run attachment-focused-qa.yml --repo t-benze/happyranch --ref BRANCH -f selection=identity-names
+```
+
+Replace `BRANCH` with the pushed branch. Check the run head, `event-sha.txt`
+and `source-sha.txt` against the intended commit. The workflow uploads
+`identity-names-RUN_ID-ATTEMPT` on success or failure for seven days.
+Read `identity-names-exit-code.txt` and `identity-names.xml` for the command
+exit and per-case results. Missing results or skipped cases cannot establish
+a pass. General integration remains skipped under THR-243.
+
 ## Explicitly selected guarded-merge CLI acceptance
 
 Sole ROOT TASK-12299 releases this manual support for PR1159's adapter repair:
