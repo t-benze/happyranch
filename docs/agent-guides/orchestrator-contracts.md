@@ -2963,7 +2963,10 @@ placeholders, compared, or rechecked, and schema structure never produces a v2
 claim with the existing bounded `claim_failed` outcome. The legacy v1
 `_release_schema_digest`/`_live_schema_digest`/`_server_evidence`/
 `_server_fact_clause`/`_during_attempt_drift_clause` behavior and all callers
-retain full-DB fail-closed comparison with S1 F/E reference selection. The checked-in full historical schema fixture
+retain full-DB fail-closed comparison. Each disposable v1 reference runs the
+same thread file and message installers as org startup, including all four
+tables and seven indexes. Missing, altered or extra SQL objects still cause
+drift. The checked-in full historical schema fixture
 `tests/fixtures/authority_v2_historical_schema.json` and reconstruction support
 in `tests/authority_v2_historical_schema.py` remain real migration-path test
 support; organic `ADD COLUMN` histories, including `agent_enrollments`, require

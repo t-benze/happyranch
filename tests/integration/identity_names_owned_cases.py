@@ -125,6 +125,9 @@ def release_seed(path, history, layout, *, names=False, slug='alpha'):
         finally: conn.close()
     db = Database(path)
     try:
+        # This roster has no reviewer. Unclassified legacy settings would
+        # select code_reviewer and fence the org before naming can be tested.
+        db.replace_reviewer_agents([])
         with db.workflow_schema_transaction() as conn:
             _execute_release_ddl(conn, literals['CANONICAL_WORKFLOW_DDL'])
             stamp='2026-10-09T00:00:00+00:00'
@@ -175,7 +178,12 @@ def owned_org(tmp_path, *, worker='maker', lifecycle='active', history='fresh', 
 def snapshot(org):
     with org.db.coherent_read_view() as conn:
         tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
-        rows = {table: tuple(tuple(row) for row in conn.execute(f'SELECT rowid,* FROM "{table}" ORDER BY rowid')) for table in tables}
+        rows = {}
+        for table in tables:
+            # Fresh J's pending table is WITHOUT ROWID. Keep the full composite key.
+            sql = ('SELECT * FROM workflow_seq_pending ORDER BY initiator_task_id, notification_id'
+                   if table == 'workflow_seq_pending' else f'SELECT rowid,* FROM "{table}" ORDER BY rowid')
+            rows[table] = tuple(tuple(row) for row in conn.execute(sql))
         schema = tuple(tuple(row) for row in conn.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name'))
     files = {}
     for base in (org.root / 'org', org.root / 'workspaces'):
@@ -230,7 +238,7 @@ async def enroll(org, name):
 
 async def founder_create(org, name, role='worker'):
     from runtime.daemon.routes.agents import FounderCreateAgentBody, founder_create_agent
-    kw = {'team':'engineering'} if role == 'worker' else {'new_team': 'new-team'}
+    kw = {'team':'engineering'} if role == 'worker' else {'new_team': 'new_team'}
     return await founder_create_agent(org.slug, FounderCreateAgentBody(name=name,role=role,description=name,system_prompt=name,**kw), org)
 
 
@@ -344,7 +352,7 @@ def crash_case(root_text,cut,pipe):
             names.refresh_names(org,install=True)
         elif cut.startswith('C03') or cut=='C04':
             needles={'C03a':'INSERT INTO identity_name_claims','C03b':'UPDATE identity_name_claims SET permanent=1',
-                     'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log','C04':'COMMIT'}
+                     'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log(timestamp,task_id,agent,action,payload)','C04':'COMMIT'}
             class RenameFault(ConnectionFault):
                 def hit(self):stop()
             org.db._conn=RenameFault(org.db._conn,needles[cut],arm_on='UPDATE identity_name_owners SET current_label' if cut=='C04' else None)

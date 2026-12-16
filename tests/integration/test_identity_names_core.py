@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 import hashlib
 import json
 import os
@@ -48,6 +49,68 @@ def run(work):
     return asyncio.run(work)
 
 
+def expected_writer_snapshot(before, after, publisher='identity_name_changed', *,
+                             terminal='settled', consumer=None, renamed=False, business=()):
+    """Only the fresh UUID and UTC clock readings are generated at runtime."""
+    rows = before['rows'].copy()
+    previous = rows['audit_log']
+    sequence, = (value for _, table, value in rows['sqlite_sequence'] if table == 'audit_log')
+    appended = after['rows']['audit_log'][len(previous):]
+    assert len(appended) == 1 + int(renamed) + len(business) + int(terminal is not None)
+    writer_id = json.loads(appended[0][5])['writer_id']
+    assert re.fullmatch(r'[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}', writer_id)
+    scope = 'config:team-move-writer:' + writer_id
+    assert all(row[2] != scope for row in previous)
+
+    def writer(state):
+        # Profile-coordinated roster writers reserve a consumer and its team.
+        # Direct OrgState and namespace writers reserve the entire org.
+        payload = dict(version=1, org_slug='alpha', writer_id=writer_id, publisher=publisher,
+                       agents=[consumer] if consumer else [], teams=['engineering'] if consumer else [],
+                       state=state)
+        return scope, 'native_writer', 'team_move_native_writer', json.dumps(payload)
+
+    events = [writer('active')]
+    if renamed:
+        payload = dict(org_slug='alpha', kind='agent', canonical_id='maker',
+                       old_label='maker', new_label='Alex', old_revision=1, new_revision=2,
+                       source='founder', actor='founder')
+        events.append(('founder', 'founder', 'identity_name_changed', json.dumps(payload, sort_keys=True)))
+        rows['identity_name_owners'] = tuple(
+            (*row[:4], 'Alex', 2) if row[1:3] == ('agent', 'maker') else row
+            for row in rows['identity_name_owners'])
+        claims = rows['identity_name_claims']
+        rows['identity_name_claims'] = tuple(
+            (*row[:-1], 1) if row[1] == 'maker' else row for row in claims
+        ) + ((claims[-1][0] + 1, 'alex', 'agent', 'maker', 0, 1),)
+    events.extend(business)
+    if terminal is not None:
+        events.append(writer(terminal))
+
+    expected = []
+    for number, event in enumerate(events, sequence + 1):
+        stamp = appended[len(expected)][-1]
+        assert datetime.fromisoformat(stamp).astimezone(UTC).isoformat() == stamp
+        expected.append((number, number, *event, stamp))
+    rows['audit_log'] = previous + tuple(expected)
+    rows['sqlite_sequence'] = tuple(
+        (key, table, value + len(events) if table == 'audit_log' else value)
+        for key, table, value in rows['sqlite_sequence'])
+    return {**before, 'rows': rows}
+
+
+def assert_writer_only(org, before, *args, **kwargs):
+    after = snapshot(org)
+    assert after == expected_writer_snapshot(before, after, *args, **kwargs)
+
+
+def seeded_release_digest(layout: str, history: str, version: int) -> str:
+    # OrgState attaches the literal, unindexed F/E/G seeds and installs
+    # Pause, team move and the task ownership mark on each of them.
+    return _release_schema_digest(layout, history, version, pause_layout=True,
+                                  team_move_layout=True, owner_marked=True)
+
+
 def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
     node = 'test_a1_install_migrate_reopen'
     for case in cases(node):
@@ -74,11 +137,11 @@ def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
                         assert workflow_schema.validate_workflow_schema(conn, expected_org_slug='alpha') == layout
                         version = 0 if complete == 'absent' else 1
                         assert schema.validate_names(conn, org_slug='alpha') == version
-                        reference = _release_schema_digest(layout, history, version, pause_layout=True)
+                        reference = seeded_release_digest(layout, history, version)
                         assert reference != 'unavailable'
                         assert _live_schema_digest(org.db) == reference
                 else:
-                    assert _live_schema_digest(org.db) == _release_schema_digest(layout,history,1,pause_layout=True)
+                    assert _live_schema_digest(org.db) == seeded_release_digest(layout, history, 1)
                     if complete == 'complete':
                         assert names.classify(org,'Sam').revision == 7
                 org.close()
@@ -122,7 +185,7 @@ def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
             org=state.orgs['alpha']
             try:
                 assert result['slug']=='alpha' and org.naming_readiness=='ready'
-                assert workflow_schema.validate_workflow_schema(org.db._conn,expected_org_slug='alpha')=='G'
+                assert workflow_schema.validate_workflow_schema(org.db._conn,expected_org_slug='alpha')=='J'
                 record(node,case,org,tmp_path)
             finally: org.close()
         else:
@@ -200,7 +263,7 @@ def test_a3_typed_owners(tmp_path):
                 assert names.refresh_names(org)
                 before=snapshot(org)
                 with pytest.raises(NamingError,match='identity_owner_absent'):run(rename(org,'Alex'))
-                assert snapshot(org)==before
+                assert_writer_only(org, before)
             elif case in ('active','pending','terminated'):
                 result=run(rename(org,'Alex'));assert result.lifecycle==life
                 assert names.classify(org,'Alex').kind=='agent'
@@ -214,7 +277,9 @@ def test_a3_typed_owners(tmp_path):
                     run(rename(org,'Sam',name='founder',kind='founder'));run(rename(org,'Alex',name='founder',kind='founder'))
                     assert names.classify(org,'Alex').kind=='founder'
             elif case=='no-op':
-                before=snapshot(org);run(rename(org,'maker'));assert snapshot(org)==before
+                before=snapshot(org)
+                run(rename(org,'maker'))
+                assert_writer_only(org, before)
             elif case in ('case-only','own-id','own-former'):
                 run(rename(org,'Alex'))
                 label={'case-only':'aLEX','own-id':'maker','own-former':'Alex'}[case]
@@ -228,7 +293,7 @@ def test_a3_typed_owners(tmp_path):
                 else:label='manager' if case=='foreign-id' else 'founder'
                 before=snapshot(org)
                 with pytest.raises(NamingError,match='identity_name_unavailable'):run(rename(org,label))
-                assert snapshot(org)==before
+                assert_writer_only(org, before)
             record(node,case,org,tmp_path)
 
 
@@ -256,7 +321,7 @@ def test_a3_rename_cas(tmp_path, case_ids=None):
 def test_a4_transaction_faults(tmp_path):
     node='test_a4_transaction_faults'
     needles={'C03a':'INSERT INTO identity_name_claims','C03b':'UPDATE identity_name_claims SET permanent=1',
-             'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log','C04-lost-internal-response':'COMMIT'}
+             'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log(timestamp,task_id,agent,action,payload)','C04-lost-internal-response':'COMMIT'}
     for case in cases(node):
         with owned_org(tmp_path/case) as org:
             before=snapshot(org);original=org.db._conn
@@ -266,12 +331,13 @@ def test_a4_transaction_faults(tmp_path):
             org.db._conn=original
             assert fault.fired
             if case.startswith('C03'):
-                assert snapshot(org)==before
+                assert_writer_only(org, before, terminal='unknown')
             else:
                 assert names.classify(org,'Alex').revision==2
-                settled=snapshot(org)
+                committed=snapshot(org)
+                assert committed == expected_writer_snapshot(before, committed, terminal='unknown', renamed=True)
                 with pytest.raises(NamingError,match='stale_identity_revision'):run(rename(org,'Alex',revision=1))
-                assert snapshot(org)==settled
+                assert_writer_only(org, committed)
             record(node,case,org,tmp_path)
 
 
@@ -289,10 +355,17 @@ def test_a5_enroll_rename_race(tmp_path,monkeypatch, case_ids=None):
                 async with org.workflow_authority.async_writer_interval(publisher='identity_name_changed'):
                     operations=[rename(org,'Sam',revision=1),creator]
                     if case.endswith('create-first'):operations.reverse()
-                    tasks=[asyncio.create_task(c) for c in operations]
-                    queued=asyncio.Event()
-                    asyncio.get_running_loop().call_soon(queued.set)
-                    await queued.wait()
+                    # Creation awaits content admission before joining the writer
+                    # queue. Establish FIFO order at the lock, not task creation.
+                    tasks = []
+                    lock = org.workflow_authority._async_writer_lock
+                    async with asyncio.timeout(5):
+                        for operation in operations:
+                            task = asyncio.create_task(operation)
+                            tasks.append(task)
+                            while sum(not w.done() for w in lock._waiters or ()) < len(tasks):
+                                assert not task.done(), task.result()
+                                await asyncio.sleep(0)
                     assert len([w for w in org.workflow_authority._async_writer_lock._waiters if not w.done()])==2
                 return await asyncio.gather(*tasks,return_exceptions=True)
             outcomes=run(race())
@@ -328,7 +401,8 @@ def test_a5_collision_isolation(tmp_path):
                     token='sam'
                 before=snapshot(org)
                 with pytest.raises(HTTPException) as refusal:run(enroll(org,token))
-                assert refusal.value.status_code==409 and snapshot(org)==before
+                assert refusal.value.status_code==409
+                assert_writer_only(org, before, 'manage_agent_enroll', consumer=token)
             record(node,case,org,tmp_path)
 
 
@@ -355,7 +429,7 @@ def test_a2_admission_readiness(tmp_path,monkeypatch):
                 if case=='extra-unrelated-object':
                     # Same extra-object case, observed at the surviving authority
                     # schema-drift boundary rather than a retired migration error.
-                    reference = _release_schema_digest('F', 'fresh', 1, pause_layout=True)
+                    reference = seeded_release_digest('F', 'fresh', 1)
                     assert reference != 'unavailable'
                     actual = _live_schema_digest(org.db)
                     assert actual != 'unavailable' and actual != reference
@@ -379,7 +453,8 @@ def test_a2_admission_readiness(tmp_path,monkeypatch):
                     operation=enroll(org,'new_id') if case=='new-enroll-refused' else founder_create(org,'new_id')
                     with pytest.raises(HTTPException) as error:run(operation)
                     assert error.value.detail['code']=='naming_unavailable'
-                    assert snapshot(org)==before
+                    publisher = 'manage_agent_enroll' if case == 'new-enroll-refused' else 'founder_create_agent'
+                    assert_writer_only(org, before, publisher, consumer='new_id', terminal='unknown')
                 elif case=='same-id-terminate':
                     run(terminate(org));assert prompt_loader.is_terminated(OrgPaths(org.root),'maker')
                 elif case=='same-id-update':
@@ -463,7 +538,7 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 (OrgPaths(org.root).agents_dir/'maker.md').unlink();org.teams.remove_worker('engineering','maker');names.refresh_names(org)
                 before=snapshot(org)
                 with pytest.raises(NamingError,match='identity_owner_absent'):run(rename(org,'Alex'))
-                assert snapshot(org)==before
+                assert_writer_only(org, before)
             elif case in ('create-bootstrap-retained','enroll-bootstrap-retained'):
                 from runtime.orchestrator.context_builder import ContextBuilder
                 def fail(*a,**k):raise RuntimeError('bootstrap retained')
@@ -491,14 +566,25 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 if case=='manager-refusal':subject='manager'
                 else:subject='maker'
                 if case=='live-task':org.db.insert_task(TaskRecord(id='TASK-LIVE',assigned_agent='maker',brief='live',team='engineering'))
-                elif case=='job':org.db.insert_job(JobRecord(id='JOB-LIVE',agent_name='maker',task_id='TASK-OWNER',title='live',rationale='owned fixture',script_text='true',interpreter='bash',status='pending',created_at='2026-10-09T00:00:00+00:00'))
+                elif case=='job':
+                    # A terminal owner leaves the pending job as the sole blocker.
+                    org.db.insert_task(TaskRecord(id='TASK-JOB', assigned_agent='maker',
+                        brief='job owner', team='engineering', status='completed'))
+                    org.db.insert_job(JobRecord(id='JOB-LIVE',agent_name='maker',task_id='TASK-JOB',title='live',rationale='owned fixture',script_text='true',interpreter='bash',status='pending',created_at='2026-10-09T00:00:00+00:00'))
                 elif case=='session':
                     # Actual started thread invocation is the supported session
                     # quiescence contract (ordinary active session alone is not).
-                    from runtime.models import ThreadInvocationPurpose,ThreadRecord
+                    from runtime.models import ThreadMessageKind,ThreadRecord
                     org.db.insert_thread(ThreadRecord(id='THR-LIVE',subject='owned live invocation'))
-                    token=org.db.mint_thread_invocation(thread_id='THR-LIVE',agent_name='maker',triggering_seq=1,purpose=ThreadInvocationPurpose.REPLY)
-                    org.db.stamp_invocation_started(token.invocation_token,session_id='sess-live')
+                    org.db.add_thread_participant('THR-LIVE', 'maker', added_by='founder')
+                    org.db.record_conversational_arrival(thread_id='THR-LIVE', speaker='founder',
+                        kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic', recipients=['maker'])
+                    token = org.db.get_reply_delivery_state('THR-LIVE', 'maker').queued_invocation_token
+                    owner = org.db._team_move_coordinator.threads.reserve(token)
+                    owner.claim = org.db.peek_conversational_reply(token)
+                    owner.retry_schedule('host', ())
+                    assert owner.commit()
+                    assert org.db.get_pending_invocation(token).started_at is not None
                 elif case=='schedule':
                     from tests.integration.identity_names_owned_cases import seed_cleanup
                     seed_cleanup(org)
@@ -506,10 +592,93 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 elif case=='archive-collision':
                     folder=OrgPaths(org.root).agents_dir/'_terminated';folder.mkdir();(folder/'maker.md').write_bytes((OrgPaths(org.root).agents_dir/'maker.md').read_bytes())
                 before=snapshot(org)
-                with pytest.raises(HTTPException) as error:run(terminate(org,subject))
-                assert error.value.status_code==409
-                assert snapshot(org)==before
+                try:
+                    with pytest.raises(HTTPException) as error:run(terminate(org,subject))
+                    assert error.value.status_code==409
+                    assert snapshot(org)==before
+                finally:
+                    if case == 'session':
+                        owner.terminal(None)
+                        owner.finish(deferred=False, failed=False)
             record(node,case,org,tmp_path)
+
+
+def assert_interrupted_writer(case, before, durable):
+    # crash_case uses OrgState directly, without a profile coordinator.
+    business = ()
+    if case.startswith(('C03', 'C04')):
+        publisher = 'identity_name_changed'
+    elif case in ('C05', 'C06', 'C07', 'C21'):
+        publisher = 'manage_agent_enroll'
+        if case == 'C21':
+            business = (('TASK-OWNER', 'manager', 'agent_managed',
+                         json.dumps(dict(action='enroll', name='new_id', source='task'))),)
+    elif case in ('C09', 'C10', 'C11'):
+        publisher = 'founder_create_agent'
+    elif case == 'C20':
+        publisher = 'manage_agent_update'
+    elif case.startswith(('T1-', 'T2-')):
+        publisher = 'put_teams'
+    else:
+        publisher = 'manage_agent_terminate'
+        if case in ('C18a', 'C18b'):
+            business = (('SCHEDULE-001', 'maker', 'schedule_cancelled',
+                         json.dumps(dict(reason='agent_terminated'))),)
+
+    expected = expected_writer_snapshot(before, durable, publisher, terminal=None,
+                                        renamed=case == 'C04', business=business)
+    if publisher == 'identity_name_changed':
+        # The transaction before C04 rolls back in full, including C03d's audit.
+        assert durable == expected
+    else:
+        for table in ('audit_log', 'sqlite_sequence'):
+            assert durable['rows'][table] == expected['rows'][table], (case, table)
+    active = expected['rows']['audit_log'][len(before['rows']['audit_log'])]
+    return json.loads(active[5])['writer_id']
+
+
+async def assert_held_rename_refused(org):
+    # A held OrgState is never published. Exercise the actual rename request
+    # through org admission instead of handing a closed candidate to a writer.
+    import httpx
+    from runtime.daemon import paths as daemon_paths
+    from runtime.daemon.app import create_app
+    from runtime.daemon.state import DaemonState
+
+    state = DaemonState.from_runtime(RuntimeDir.load(org.root.parent.parent), org.settings)
+    try:
+        assert 'alpha' in state.broken_orgs and not state.orgs
+        daemon_paths.ensure_daemon_home()
+        daemon_paths.ensure_token()
+        transport = httpx.ASGITransport(app=create_app(state))
+        async with httpx.AsyncClient(transport=transport, base_url='http://localhost') as client:
+            response = await client.put('/api/v1/orgs/alpha/agents/maker/addressable-name',
+                headers={'Authorization': 'Bearer ' + daemon_paths.read_token()},
+                json={'addressable_name': 'RefusedCutName', 'expected_name_revision': 1})
+        assert response.status_code == 404
+        assert response.json()['detail'] == {'code': 'unknown_org', 'slug': 'alpha', 'available': []}
+    finally:
+        await state.close_all()
+
+
+def assert_active_settlement_refused(org, writer_id, durable):
+    # Only the disposable runtime. All observers and the killed child are closed.
+    import subprocess
+    import sys
+
+    result = subprocess.run([
+        sys.executable, 'scripts/settle_native_writer.py',
+        '--runtime-root', str(org.root.parent.parent), '--org', 'alpha',
+        '--writer-id', writer_id, '--apply', '--justification',
+        'Disposable crash test verified startup preserved the cut snapshot',
+    ], capture_output=True, text=True, timeout=15)
+    assert result.returncode == 2 and not result.stdout
+    assert result.stderr == f"refused: writer {writer_id}: latest state is 'active', not 'unknown'\n"
+    org.db = Database(OrgPaths(org.root).db_path)
+    try:
+        assert snapshot(org) == durable
+    finally:
+        org.db.close()
 
 
 def test_a8_crash_cuts(tmp_path, case_ids=None):
@@ -546,7 +715,9 @@ def test_a8_crash_cuts(tmp_path, case_ids=None):
             selected_context=c17b_observer_context()
         else:selected_context=owner_context
         with selected_context as org:
-            root=org.root;before=naming_snapshot(org)
+            root=org.root
+            original = snapshot(org)
+            before = naming_snapshot(org)
             if case=='C17b':
                 # These helpers are local to this assertion, never a product seam.
                 import ast
@@ -614,11 +785,15 @@ def test_a8_crash_cuts(tmp_path, case_ids=None):
             else:
                 assert json.loads((parent/'ownership.json').read_text())['reaped'] is True
                 org.db=Database(OrgPaths(root).db_path)
-                durable_before=naming_snapshot(org)
+                try:
+                    durable_before=naming_snapshot(org)
+                    durable = snapshot(org)
+                    if case == 'C04':
+                        assert names.classify(org, 'Alex').revision == 2
+                finally:
+                    org.db.close()
             if case.startswith('C03') or case=='C01':
                 assert durable_before==({} if case=='C01' else before)
-            if case=='C04':
-                assert names.classify(org,'Alex').revision==2
             if case=='C17b':
                 # Observe independently: a failed snapshot must not erase load's outcome.
                 refusal_before=capture_full_snapshot('before_load_snapshot')
@@ -669,17 +844,17 @@ def test_a8_crash_cuts(tmp_path, case_ids=None):
                 def validator_reference():
                     path=Path(__file__).resolve().parents[2]/'runtime/orchestrator/org_validation.py'
                     raw=path.read_bytes()
-                    # Pinned777d2da5 validator, independently authenticated before authoring.
-                    assert hashlib.sha256(raw).hexdigest()=='d50473552d41c4fb1e229327f0c7b7688fa56ac0f0a3aa965c9fedc290a2a77c'
+                    # validate_team_membership delegates the terminal raise to this validator.
+                    assert hashlib.sha256(raw).hexdigest()=='dfedafb5a30c9693babc31669203802ece2f1a06a35a5cb767789851f4e12d7c'
                     tree=ast.parse(raw.decode('utf8'))
                     functions=[n for n in tree.body if isinstance(n,ast.FunctionDef)
-                               and n.name=='validate_team_membership']
+                               and n.name=='validate_team_definitions']
                     assert len(functions)==1
                     raises=[n for n in ast.walk(functions[0]) if isinstance(n,ast.Raise)
                             and isinstance(n.exc,ast.Call) and isinstance(n.exc.func,ast.Name)
                             and n.exc.func.id=='OrgConsistencyError']
-                    assert len(raises)==1 and raises[0].lineno==60
-                    return {'file':str(path),'function':'validate_team_membership',
+                    assert len(raises)==1 and raises[0].lineno==69
+                    return {'file':str(path),'function':'validate_team_definitions',
                             'raise_line':raises[0].lineno,'raise_end_line':raises[0].end_lineno,
                             'source_sha256':hashlib.sha256(raw).hexdigest()}
                 def archive_readback():
@@ -978,7 +1153,10 @@ def test_a8_crash_cuts(tmp_path, case_ids=None):
                     # Own both handles; exact unexpected attachment closes even on diagnostic/assertion failure.
                     for label,handle in (('unexpected_attachment',reopened),('observer_org',org)):
                         if handle is None:continue
-                        try:handle.close()
+                        try:
+                            if handle is org:
+                                handle.db.close()
+                            handle.close()
                         except BaseException as error:
                             closure_errors.append((label,error,error.__traceback__))
                     diagnostic['closure']={'attachment_returned':reopened is not None,
@@ -1011,45 +1189,70 @@ def test_a8_crash_cuts(tmp_path, case_ids=None):
                     'receipt_root':str(tmp_path/'receipts')}
 
             else:
-                baseline_error=None;reopened=None
-                try:reopened=OrgState.load(slug='alpha',root=root,settings=org.settings)
-                except (ValueError,OrgConsistencyError) as error:baseline_error=type(error).__name__
-                expected_unavailable={'C06','C09','C16','C17a','C17b','C19c','C19d','C19f',
-                                      'T1-remove-after-save','T2-remove-after-save','T2-rollback-before-save'}
-                if case.startswith('T1-') and 'rollback' in case:
-                    assert baseline_error=='OrgConsistencyError'
+                # C01/C02 interrupt direct install, outside any writer. All other
+                # cuts interrupt a native interval before its terminal append.
+                writer_id = None
+                if case not in ('C01', 'C02'):
+                    writer_id = assert_interrupted_writer(case, original, durable)
+                # Inconsistent persisted rosters fail even earlier than the
+                # startup owner check. Never admit a different load failure.
+                inconsistent = {
+                    'C05', 'C07', 'C09', 'C16', 'C17a', 'C19c', 'C19d', 'C19f',
+                    'T1-add-before-save', 'T2-add-before-save',
+                    'T1-remove-after-save', 'T2-remove-after-save',
+                    'T1-rollback-before-save', 'T1-rollback-after-save',
+                    'T2-rollback-before-save',
+                }
+                if case in inconsistent:
+                    with pytest.raises(OrgConsistencyError, match='agent files and teams.yaml disagree'):
+                        OrgState.load(slug='alpha', root=root, settings=org.settings)
+                    facts = {'baseline_error': 'OrgConsistencyError'}
                 else:
-                    assert reopened is not None, (case,baseline_error)
+                    reopened = OrgState.load(slug='alpha', root=root, settings=org.settings)
                     try:
-                        # Cold disk truth differs from in-process memory at C19b.
-                        expected='unavailable' if case in expected_unavailable or (case.startswith(('T1-add-before','T2-add-before'))) else 'ready'
-                        assert reopened.naming_readiness==expected,(case,reopened.naming_diagnostic)
+                        stable = naming_snapshot(reopened)
+                        if writer_id is None:
+                            assert reopened.naming_readiness == 'ready'
+                            assert names.refresh_names(reopened) and naming_snapshot(reopened) == stable
+                        else:
+                            assert reopened._startup_publication_held and reopened._runner_admission_closed
+                            assert reopened._startup_authority_error.code == 'authority_pointer_not_ready'
+                            assert reopened.naming_readiness == 'unavailable'
+                            assert stable == durable_before
+                            with pytest.raises(NamingError, match='naming_unavailable'):
+                                names.classify(reopened, 'RefusedCutName')
                         if case in ('C17c','C17d','C18a','C18b','C19a'):
                             assert names.classify(reopened,'maker').lifecycle=='terminated'
                             status=reopened.db.schedules.get('SCHEDULE-001').status.value
                             assert status==('cancelled' if case in ('C18a','C18b') else 'armed')
                             cancellations=reopened.db.execute("SELECT count(*) FROM audit_log WHERE action='schedule_cancelled'").fetchone()[0]
                             assert cancellations==int(case in ('C18a','C18b'))
+                            if case == 'C17c':
+                                assert durable_before == before
+                                assert reopened.teams.team_for_agent('maker') is None
+                                assert not (root/'workspaces/maker').exists()
+                                assert (root/'workspaces/_terminated/maker/owned.txt').read_bytes() == b'workspace-original\n'
                         if case=='C19e':
                             assert names.classify(reopened,'maker').lifecycle=='active'
                             assert not (root/'workspaces/maker').exists()
                             assert (root/'workspaces/_terminated/maker').is_dir()
                             assert reopened.db.schedules.get('SCHEDULE-001').status.value=='armed'
-                        stable=naming_snapshot(reopened)
-                        if expected=='ready':
-                            assert names.refresh_names(reopened) and naming_snapshot(reopened)==stable
-                        else:
-                            refusal_before = snapshot(reopened)
-                            with pytest.raises(NamingError, match='naming_unavailable'):
-                                run(rename(reopened, 'RefusedCutName', revision=1))
-                            assert snapshot(reopened) == refusal_before
+                        facts = {'durable_naming_sha256': digest(stable), 'readiness': reopened.naming_readiness}
+                    finally:
                         reopened.close()
-                        emit_case(node,case,{'durable_naming_sha256':digest(stable),'readiness':reopened.naming_readiness,
-                                            'child_exit':-9,'reaped':True,'original_cut_snapshot_sha256':digest(observation['snapshot']),
-                                            'receipt_root':str(tmp_path/'receipts')})
-                    finally:reopened.close()
-                if baseline_error:
-                    emit_case(node,case,{'baseline_error':baseline_error,'child_exit':-9,'reaped':True,'receipt_root':str(tmp_path/'receipts')})
+                if writer_id is not None:
+                    if case in inconsistent or case == 'C06':
+                        run(assert_held_rename_refused(org))
+                    org.db = Database(OrgPaths(root).db_path)
+                    try:
+                        assert snapshot(org) == durable
+                    finally:
+                        org.db.close()
+                    assert_active_settlement_refused(org, writer_id, durable)
+                    facts.update(writer_id=writer_id, settlement_refused=True)
+                emit_case(node, case, {**facts, 'child_exit': -9, 'reaped': True,
+                                       'original_cut_snapshot_sha256': digest(observation['snapshot']),
+                                       'receipt_root': str(tmp_path/'receipts')})
 
         if pending_c17b_receipt is not None:
             # owned_org's final observer close has also completed; now bind terminal evidence.
@@ -1079,7 +1282,7 @@ def test_a9_attach_restart_compatibility(tmp_path,monkeypatch):
             else:
                 from runtime.daemon.agent_config import migrate_agent_yaml_to_frontmatter
                 workspace=org.root/'workspaces/maker'
-                (workspace/'agent.yaml').write_text('executor: claude\nrepos: {}\nmodel: chosen-model\n')
+                (workspace/'agent.yaml').write_text('executor: claude\nrepos: {}\nmodel: claude-chosen-model\n')
                 org.naming_readiness='unavailable'
                 if case=='yaml-owned-compensation':
                     original_replace=os.replace
@@ -1098,7 +1301,7 @@ def test_a9_attach_restart_compatibility(tmp_path,monkeypatch):
                         org=state.orgs['alpha']
                         org.workflow_authority._profile_coordinator=state.profile_coordinator
                     result=migrate_agent_yaml_to_frontmatter(OrgPaths(org.root),workflow_authority=org.workflow_authority)
-                    assert prompt_loader.load_agent(OrgPaths(org.root),'maker').model=='chosen-model'
+                    assert prompt_loader.load_agent(OrgPaths(org.root),'maker').model=='claude-chosen-model'
                     assert not (workspace/'agent.yaml').exists()
                     assert (workspace/'.agent_yaml_consumed').exists()
                 assert names.refresh_names(org)
@@ -1139,6 +1342,8 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
                            name='code_reviewer')
         (paths.agents_dir / 'code_reviewer.md').write_text(render_agent_text(reviewer))
         TeamsRegistry.load(root).add_worker('engineering', 'code_reviewer')
+        # Startup only attaches installed orgs. This fixture owns a fresh root.
+        workflow_schema.initialize_fresh_org_database(paths.db_path, expected_org_slug='alpha').close()
         # Explicit ABI: Claude4 positional args; Codex/OpenCode3 with actual
         # principal pinned in the plan, never read from a nonexistent fourth.
         plan=DeterministicPlan(location/'plan.sh')
@@ -1201,6 +1406,8 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
             daemon_paths.port_file().write_text(str(port))
             server=uvicorn.Server(uvicorn.Config(held_app,host='127.0.0.1',port=port,lifespan='off',log_level='error'))
             serve=asyncio.create_task(server.serve(sockets=[sock]))
+            # Lifespan is off. Run real cleanup discovery to open host admission.
+            state.host_cleanup_recovery.start()
             worker=asyncio.create_task(asyncio.to_thread(org.orchestrator._run_agent,task_id,'maker','naming callback continuity',runtime_session_id=runtime_session_id,timeout_seconds_override=20))
             arrival = asyncio.create_task(arrived.wait())
             primary_error = None
@@ -1238,27 +1445,8 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
                 before=snapshot(org)
                 authority=org.workflow_authority.verify_admission_ready()
                 await rename(org,'Alex')
-                after=snapshot(org)
-                assert after['files']==before['files'] and after['teams']==before['teams'] and after['schema']==before['schema']
-                for table,rows in before['rows'].items():
-                    if table == 'sqlite_sequence':
-                        # Only the required rename audit append advances its
-                        # AUTOINCREMENT sequence; every unrelated counter stays exact.
-                        expected = tuple((row[0], row[1], row[2] + 1)
-                                         if row[1] == 'audit_log' else row for row in rows)
-                        assert after['rows'][table] == expected
-                    elif not table.startswith('identity_name_') and table != 'audit_log':
-                        assert after['rows'][table] == rows
-                assert len(after['rows']['audit_log']) == len(before['rows']['audit_log']) + 1
-                assert after['rows']['audit_log'][:-1] == before['rows']['audit_log']
-                audits = org.db.execute(
-                    "SELECT action, payload FROM audit_log ORDER BY id DESC LIMIT 1").fetchall()
-                assert audits[0][0] == 'identity_name_changed'
-                assert json.loads(audits[0][1]) == {
-                    'org_slug': 'alpha', 'kind': 'agent', 'canonical_id': 'maker',
-                    'old_label': 'maker', 'new_label': 'Alex', 'old_revision': 1,
-                    'new_revision': 2, 'source': 'founder', 'actor': 'founder',
-                }
+                after = snapshot(org)
+                assert after == expected_writer_snapshot(before, after, renamed=True)
                 assert org.workflow_authority.verify_admission_ready()==authority
                 assert org.sessions.get_active(task_id,'maker')==session
                 async with httpx.AsyncClient() as client:
@@ -1282,8 +1470,14 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
                 cleanup_errors = []
                 arrival.cancel()
                 await asyncio.gather(arrival, return_exceptions=True)
+                # Wake queued admission even if no provider ever launched.
+                state.host_supervisor.shutdown()
                 try:
                     await asyncio.wait_for(asyncio.shield(worker),remaining(8,3))
+                except BaseException as error:
+                    cleanup_errors.append(error)
+                try:
+                    await state.host_cleanup_recovery.close()
                 except BaseException as error:
                     cleanup_errors.append(error)
                 finally:
@@ -1339,11 +1533,11 @@ def test_scenario1_existing_org_upgrade_and_underscore(tmp_path):
         reopened = OrgState.load(slug='alpha', root=org.root, settings=org.settings)
         try:
             assert reopened.naming_readiness == 'ready', reopened.naming_diagnostic
-            from runtime.orchestrator.authority import _live_schema_digest, _release_schema_digest
-            assert _live_schema_digest(reopened.db) == _release_schema_digest('F', 'v0', 1, pause_layout=True)
+            assert _live_schema_digest(reopened.db) == seeded_release_digest('F', 'v0', 1)
             after = snapshot(reopened)
             assert after['files'] == before['files'] and after['teams'] == before['teams']
-            for table, rows in before['rows'].items():
+            expected = expected_writer_snapshot(before, after, 'identity_names_load')
+            for table, rows in expected['rows'].items():
                 assert after['rows'][table] == rows, table
             for key, life in (('_worker', 'active'), ('waiting', 'pending'), ('retired', 'terminated')):
                 subject = names.classify(reopened, key)
@@ -1356,6 +1550,7 @@ def test_scenario1_existing_org_upgrade_and_underscore(tmp_path):
         again = OrgState.load(slug='alpha', root=root, settings=settings)
         try:
             assert naming_snapshot(again) == installed
+            assert snapshot(again) == after
             assert names.classify(again, '_WORKER').canonical_id == '_worker'
             assert again.db.get_task('TASK-HISTORY').assigned_agent == '_worker'
         finally:
@@ -1371,7 +1566,8 @@ def test_scenario4_folded_collision_and_second_org(tmp_path):
             before = snapshot(alpha), snapshot(beta)
             with pytest.raises(NamingError, match='identity_name_unavailable'):
                 run(rename(alpha, token, name='maker' if token in ('cURRENT', 'MANAGER', 'FOUNDER') else 'manager'))
-            assert (snapshot(alpha), snapshot(beta)) == before
+            assert_writer_only(alpha, before[0])
+            assert snapshot(beta) == before[1]
         frozen = snapshot(alpha)
         result = run(rename(beta, 'Sam'))
         assert result.canonical_id == 'maker' and result.revision == 2
@@ -1403,7 +1599,7 @@ def test_workflow_release_refuses_foreign_naming_owner(tmp_path):
     with owned_org(tmp_path / 'foreign-naming-release') as org:
         conn = org.db._conn
         assert workflow_schema.validate_workflow_schema(conn, expected_org_slug='alpha') == 'F'
-        reference = _release_schema_digest('F', 'fresh', 1, pause_layout=True)
+        reference = seeded_release_digest('F', 'fresh', 1)
         assert reference != 'unavailable'
         assert _live_schema_digest(org.db) == reference
         assert schema.validate_names(conn, org_slug='alpha') == 1
