@@ -178,7 +178,12 @@ def owned_org(tmp_path, *, worker='maker', lifecycle='active', history='fresh', 
 def snapshot(org):
     with org.db.coherent_read_view() as conn:
         tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
-        rows = {table: tuple(tuple(row) for row in conn.execute(f'SELECT rowid,* FROM "{table}" ORDER BY rowid')) for table in tables}
+        rows = {}
+        for table in tables:
+            # Fresh J's pending table is WITHOUT ROWID. Keep the full composite key.
+            sql = ('SELECT * FROM workflow_seq_pending ORDER BY initiator_task_id, notification_id'
+                   if table == 'workflow_seq_pending' else f'SELECT rowid,* FROM "{table}" ORDER BY rowid')
+            rows[table] = tuple(tuple(row) for row in conn.execute(sql))
         schema = tuple(tuple(row) for row in conn.execute('SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name'))
     files = {}
     for base in (org.root / 'org', org.root / 'workspaces'):
