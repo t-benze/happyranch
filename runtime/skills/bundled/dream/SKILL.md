@@ -124,12 +124,18 @@ of completed same-owner task IDs in this window.
 
 - For `supersede`, omit `body` and supply the existing successor's
   `replacement_id` and `replacement_revision`. The target is the older note.
+  Apply returns 409 if the link would create a cycle or leave multiple live
+  replacements. The proposal stays pending.
 - For `retire`, omit `body` and all replacement fields. Owner approval
   changes lifecycle to `evicted` and keeps the file.
 - Never target directives or KB-promoted notes on either side. Leave private
   proposal details out of summaries, KB candidates and threads.
-- Omission and `[]` create no proposals. A sixth item (`proposal_limit`),
-  missing evidence, invalid revision or protected target refuses the entire
+- Keep KB candidate slugs unique within the dream, including any already
+  saved. A duplicate rejects the completion before companion writes.
+- Only proposals in the successful completion become pending. Omission
+  and `[]` discard any batch staged by an earlier failed attempt.
+  A sixth item (`proposal_limit`), missing evidence, invalid revision
+  or protected target refuses the entire
   completion. The owner reviews pending proposals in a later task session
   with `memory proposals list|show|apply|dismiss`. Only apply changes notes.
   A changed revision at apply gives 409 without edits. Never refresh a token.

@@ -3341,9 +3341,12 @@ Traps:
   completed same-owner task evidence from the UTC half-open window and
   related notes. The 65,536-byte prompt includes up to 24,576 note bytes.
   No raw transcripts. At most five proposals share the whole completion's
-  content checks. Never auto-apply, delete or surface them in shared output.
+  content checks. Reject duplicate candidate slugs before writing. Only the
+  successful request publishes proposals, so an empty retry publishes none.
+  Never auto-apply, delete or surface them in shared output.
 - Only the active owner task session can decide. Apply rechecks protection
-  and both exact-byte revisions under the writer lock. A conflict leaves
+  and both exact-byte revisions under the writer lock. It rejects cycles
+  and ambiguous replacements in the proposed chain. A conflict leaves
   the proposal pending and emits no success audit. Directives and promoted
   pointers are protected at admission and apply.
 - Startup catch-up runs at most today's missed dream; it does not replay every missed day.

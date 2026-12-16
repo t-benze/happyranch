@@ -89,27 +89,32 @@ def _notes(workspace, tasks, start, end):
             terms.update(store._search_terms((task[field] or "").lower()))
     topics = set()
     candidates = []
-    malformed = 0
+    malformed = []
     for path in store._entry_paths():
+        stamp = None
         try:
             item, revision = store.read_revision(path)
             dates = (_compaction_timestamp(item.updated_at), _compaction_timestamp(item.authored_at))
             stamp = max((d for d in dates if d is not None), default=None)
             if stamp and stamp >= end:
                 continue
+            fields = (item.id, item.title, item.topic, item.lifecycle, item.provenance, *item.tags)
+            if not all(isinstance(value, str) for value in fields):
+                malformed.append(stamp.date() if stamp else None)
+                continue
             recent = stamp is not None and start <= stamp
             if recent:
                 topics.add(item.topic.lower())
             candidates.append((stamp, item, revision, recent))
-        except (FileNotFoundError, ValueError, TypeError, AttributeError, yaml.YAMLError):
-            malformed += 1
+        except (FileNotFoundError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
+            malformed.append(stamp.date() if stamp else None)
     notes = []
     for stamp, item, revision, recent in candidates:
         if recent or item.topic.lower() in topics or store._term_match_score(item, terms):
             notes.append((stamp, dict(id=item.id, lifecycle=item.lifecycle, revision=revision,
                 topic=item.topic, provenance=item.provenance, promoted=bool(item.promoted_to), body=item.body)))
     notes.sort(key=lambda pair: pair[0] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
-    return notes, _notice("notes malformed", [None]*malformed)
+    return notes, _notice("notes malformed", malformed)
 
 
 class _Section:

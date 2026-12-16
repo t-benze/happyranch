@@ -103,13 +103,17 @@ def prepare(db, dream, store, proposals, reflections):
     return batch
 
 
-def save(store, batch):
-    did = batch[0]["dream_id"]
+def save(store: MemoryStore, did: str, batch: list[dict]) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_-]+", did):
         _reject("invalid_dream_id")
     path = store.root.parent / ".memory-proposals" / (did + ".json")
     try:
-        store._atomic_write(path, json.dumps(batch, ensure_ascii=False))
+        if batch:
+            store._atomic_write(path, json.dumps(batch, ensure_ascii=False))
+        else:
+            # A failed attempt can leave a private stage on a running dream.
+            # An empty retry must discard it without creating fresh state.
+            path.unlink(missing_ok=True)
     except OSError:
         _reject("proposal_save_failed", 503)
 
@@ -155,7 +159,7 @@ def review(org, owner, action, proposal_id):
         except InvalidLearningEntry as exc:
             _reject(exc.code, 409)
     row["status"] = "applied" if action == "apply" else "dismissed"
-    save(store, batch)
+    save(store, row["dream_id"], batch)
     return row
 
 
@@ -172,8 +176,9 @@ def _apply(store, audit, row):
     if others:
         successor = others[0]
         if (target.lifecycle != "valid" or successor.lifecycle != "valid"
-                or successor.supersedes or (target.supersedes and target.supersedes[4:] == successor.id[4:])
-                or store.current_replacement(target.id, store._entry_path(target.id)) != "none found"):
+                or successor.supersedes
+                or store.current_replacement(target.id, store._entry_path(target.id),
+                                             proposed_successor=successor.id) != successor.id):
             _reject("replacement_conflict", 409)
         update = replace(successor, supersedes=target.id)
     else:

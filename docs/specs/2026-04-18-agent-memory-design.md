@@ -4,7 +4,8 @@
 > review up to five changes per dream with `memory proposals`. Pending
 > records live outside indexed notes. Only explicit apply updates a body,
 > links a replacement or evicts a retained file. Recheck both exact-byte
-> SHA-256 revisions and directive/KB locks before writes. Dream-applied
+> SHA-256 revisions and directive/KB locks before writes. Refuse a proposed
+> cycle or ambiguous replacement with 409 and leave it pending. Dream-applied
 > mutation audits add dream attribution. Search, ranking, startup digest
 > and its budgets are unchanged.
 

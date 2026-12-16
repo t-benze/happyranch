@@ -629,7 +629,9 @@ class MemoryStore:
         entry = self._parse(path.read_text())
         return entry, self.current_replacement(entry.id, path)
 
-    def current_replacement(self, entry_id: str, start_path: Path) -> str:
+    def current_replacement(
+        self, entry_id: str, start_path: Path, *, proposed_successor: str | None = None,
+    ) -> str:
         """Follow incoming supersedes edges only, treating LRN and MEM as aliases."""
         if not isinstance(entry_id, str) or not ID_RE.fullmatch(entry_id):
             return "ambiguous"
@@ -654,6 +656,13 @@ class MemoryStore:
 
         if unique_paths.get(entry_id[4:]) != start_path:
             return "ambiguous"
+        if proposed_successor is not None:
+            # Preview the valid edge update_entry would write. Walk both
+            # branches together so even a cycle via inactive notes is visible.
+            successor_path = unique_paths.get(proposed_successor[4:])
+            if successor_path is None:
+                return "ambiguous"
+            successors.setdefault(entry_id[4:], []).append((proposed_successor, "valid", successor_path))
         pending = [entry_id[4:]]
         seen = set(pending)
         current = None

@@ -142,8 +142,10 @@ malformed sections as unknown, and distinguish these from inactive days.
 Include notes added or edited in the window and older matches on topic or
 search terms from task text. Each record carries the ID, lifecycle, body and
 a SHA-256 revision of exactly the bytes parsed, including metadata and line
-endings. Audit context is the latest 200 same-agent events in the window
-with time, action and scope. Audit prose is excluded from task evidence.
+endings. Skip malformed historical notes individually and report their
+count with known date range and any unknown dates. Audit context is the
+latest 200 same-agent events in the window with time, action and scope.
+Audit prose is excluded from task evidence.
 
 Measure the assembled string passed to the executor in UTF-8 before any
 provider wrapping. The 65,536-byte limit includes names, instructions,
@@ -153,7 +155,10 @@ Reserve room for each section's heading and omissions. Pack notes first
 then tasks and finally audit events. Within each section keep the longest
 newest-first prefix of whole JSON lines. Count the omitted suffix and give
 its date range or unknown. If required framing cannot fit, fail with
-`dream_prompt_too_large` before launching. Scheduling and startup stay unchanged.
+`dream_prompt_too_large` before launching. Other prompt preparation errors,
+including reserved policy markers in records, fail the dream before launch.
+Store and audit only `dream_prompt_preparation_failed` for those errors.
+Scheduling and startup stay unchanged.
 
 ## Private owner review
 
@@ -169,19 +174,28 @@ completed tasks assigned to the owner in the window. Use exactly one kind.
 | `retire` | None | Mark the target evicted and retain its file |
 
 The same secret check and compound preflight cover all items and companion
-writes. Reject six with 422 `proposal_limit`. Reject a directive or promoted
-pointer at either end with `protected_memory`. Preserve submitted revisions
+writes. Under the writer lock, reject repeated KB candidate slugs within
+the request or already stored for this dream with 422 `duplicate_candidate_slug`
+before staging or composing. Reject six proposals with 422 `proposal_limit`.
+Reject a directive or promoted pointer at either end with `protected_memory`.
+Preserve submitted revisions
 even if already stale. A single atomic file replacement stages the batch
 under the owner's org workspace at `.memory-proposals/<dream_id>.json`.
-Expose it only after successful completion. The one-based position gives
-a stable ID such as `DREAM-001.1`. Keep proposals out of shared responses,
+Expose only the batch from the successful request. A resubmission replaces
+an earlier stage or discards it for omitted or empty proposals before any
+companion writes. See the [retry model](formal/dream-completion/DreamCompletion.tla).
+The one-based position gives a stable ID such as `DREAM-001.1`.
+Keep proposals out of shared responses,
 transcripts, audit bodies, KB candidates, threads, indexes and startup.
 
 Only the owner's active task session can list pending rows, inspect a row,
 apply or dismiss. Dismissal changes only proposal state. Under `org.db_lock`
 resolve both current snapshots, check protection first, then compare every
 revision before writing. A mismatch returns 409 `stale_revision` without
-writes. A byte-identical restoration has the same revision. Use ordinary
+writes. A byte-identical restoration has the same revision. Preview the link
+through the target and successor chains. Refuse a cycle or ambiguous live
+replacement with 409 `replacement_conflict`, leaving the proposal pending
+and both notes, index and audits unchanged. Use ordinary
 memory update and lifecycle writers, regenerate the index and emit existing
 AGENT-scoped audits with `source=dream` and `dream_id` only on applied
 changes. Persist `applied` or `dismissed` under the same lock. Repeat decisions

@@ -224,10 +224,6 @@ async def _run_dream(
         org_config = load_org_config(paths)
     except Exception:
         org_config = OrgConfig()
-    managed_skills_index = resolve_managed_skills_index(
-        paths=paths, agent_name=dream.agent_name,
-    )
-
     agent_team = agent_def.team
 
     workspace = org_state.root / "workspaces" / dream.agent_name
@@ -289,8 +285,6 @@ async def _run_dream(
         preparation=_move_owner, host_supervisor=host_supervisor,
         materialization=(settings, expected_specs))
 
-    repo_refresh_note = format_repo_refresh_note(repo_refresh_results)
-
     # ── Per-retry launch validator ───────────────────────────────
     def _pre_launch_validator():
         with producer_preparation_effects(_move_owner):
@@ -302,33 +296,43 @@ async def _run_dream(
                 task_id=dream_id,
             )
 
-    from runtime.orchestrator.active_authority_policy import resolve_active_team_policy_section
-    from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
-    policy_teams = getattr(org_state, "teams", None)
-    active_policy_section = "" if policy_teams is None else resolve_active_team_policy_section(
-        store=AuthorityPolicyStore(org_state.db), root=org_state.root,
-        teams=policy_teams, team=agent_def.team,
-        agent_name=dream.agent_name,
-        eligible=policy_teams.is_team_manager(dream.agent_name),
-    )
-    metadata = read_name_metadata(org_state)
+    try:
+        repo_refresh_note = format_repo_refresh_note(repo_refresh_results)
 
-    def prepare_prompt():
-        return build_dream_prompt(
-            org_slug=org_state.slug, dream=dream, workspace=workspace,
-            recent_audit=[], task_history=_load_task_history(workspace), db=org_state.db,
-            org_config=org_config, managed_skills_index=managed_skills_index,
-            repo_refresh_note=repo_refresh_note, active_policy_section=active_policy_section,
-            name_metadata=metadata,
+        managed_skills_index = resolve_managed_skills_index(
+            paths=paths, agent_name=dream.agent_name,
         )
 
-    try:
+        from runtime.orchestrator.active_authority_policy import resolve_active_team_policy_section
+        from runtime.orchestrator.authority_policy_store import AuthorityPolicyStore
+        policy_teams = getattr(org_state, "teams", None)
+        active_policy_section = "" if policy_teams is None else resolve_active_team_policy_section(
+            store=AuthorityPolicyStore(org_state.db), root=org_state.root,
+            teams=policy_teams, team=agent_def.team,
+            agent_name=dream.agent_name,
+            eligible=policy_teams.is_team_manager(dream.agent_name),
+        )
+        metadata = read_name_metadata(org_state)
+
+        def prepare_prompt() -> str:
+            return build_dream_prompt(
+                org_slug=org_state.slug, dream=dream, workspace=workspace,
+                recent_audit=[], task_history=_load_task_history(workspace), db=org_state.db,
+                org_config=org_config, managed_skills_index=managed_skills_index,
+                repo_refresh_note=repo_refresh_note, active_policy_section=active_policy_section,
+                name_metadata=metadata,
+            )
+
         prompt = await joined_thread(prepare_prompt)
-    except dream_inputs.PromptTooLarge:
+    except DeferredTeamMove:
+        raise
+    except Exception as exc:
+        # Preparation can fail on private record content. Never persist the exception text.
+        reason = ("dream_prompt_too_large" if isinstance(exc, dream_inputs.PromptTooLarge)
+                  else "dream_prompt_preparation_failed")
         org_state.db.update_dream(dream_id, status=DreamStatus.FAILED,
-                                  ended_at=datetime.now(timezone.utc), error="dream_prompt_too_large")
-        AuditLogger(org_state.db).log_dream_failed(
-            dream_id, dream.agent_name, reason="dream_prompt_too_large")
+                                  ended_at=datetime.now(timezone.utc), error=reason)
+        AuditLogger(org_state.db).log_dream_failed(dream_id, dream.agent_name, reason=reason)
         return
 
     executor_name = _prov  # already resolved above (TASK-2511)

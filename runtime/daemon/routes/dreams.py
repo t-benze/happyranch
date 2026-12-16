@@ -171,6 +171,13 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
                           [fields(item, "slug", "title", "topic", "body") for item in body.learnings],
                           [fields(item, "slug", "title", "topic", "rationale", "body_markdown") for item in body.kb_candidates],
                           *fields(body.founder_thread, "subject", "body_markdown"))
+        if body.kb_candidates:
+            slugs = {row.slug for row in org.db.list_dream_kb_candidates(dream_id=dream_id)}
+            for candidate in body.kb_candidates:
+                if candidate.slug in slugs:
+                    raise HTTPException(422, detail={"code": "duplicate_candidate_slug"})
+                slugs.add(candidate.slug)
+
         # Preflight every reflection and intermediate index before the first thread,
         # migration or memory write in this compound completion.
         workspace = org.root / "workspaces" / dream.agent_name
@@ -292,10 +299,8 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
         # Drain the whole admitted completion, not individual reflection writes.
         # All file/index/transcript work stays off-loop while db_lock is held.
         async def publish():
-            if batch:
-                # Stage the entire private batch before any companion write.
-                # Review only exposes it once the dream reaches completed.
-                await asyncio.to_thread(dream_proposals.save, preview, batch)
+            # Only this request's batch may become visible on completion.
+            await asyncio.to_thread(dream_proposals.save, preview, dream_id, batch)
             compose()
             await asyncio.to_thread(finish_completion)
 

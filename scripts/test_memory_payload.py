@@ -679,7 +679,8 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         return [(r["action"], r["payload"]) for r in self.db.get_audit_logs("AGENT-worker")
                 if r["action"] in ("memory_updated", "memory_lifecycle_changed")]
 
-    async def prompt(self, did="DRM-100", start=None, overflow=False):
+    async def prompt(self, did: str = "DRM-100", start: datetime | None = None,
+                     overflow: bool = False, failure: str | None = None) -> str | None:
         from runtime.daemon import dream_runner
         self.dream(did, status=DreamStatus.PENDING, window_start=start)
         prompts = []
@@ -692,9 +693,14 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             audit_clock.now.return_value = self.end + timedelta(days=2)
             await dream_runner.run_dream(org_state=self.org, dream_id=did, settings=self.org.settings,
                 executor_factory=lambda *_: SimpleNamespace(run=capture))
-        if overflow:
+        if overflow or failure:
+            reason = "dream_prompt_too_large" if overflow else failure
             self.assertEqual(prompts, [])
-            self.assertEqual(self.db.get_dream(did).error, "dream_prompt_too_large")
+            dream = self.db.get_dream(did)
+            self.assertEqual((dream.status, dream.error), (DreamStatus.FAILED, reason))
+            self.assertIsNotNone(dream.ended_at)
+            self.assertEqual([r["payload"] for r in self.db.get_audit_logs(did)
+                              if r["action"] == "dream_failed"], [{"reason": reason}])
             return
         self.assertEqual(len(prompts), 1, self.db.get_dream(did).error)
         self.assertLessEqual(len(prompts[0].encode()), 65536)
@@ -730,6 +736,32 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(a, b["id"], b["source"], b["dream_id"]) for a, b in self.audits()], [
             ("memory_lifecycle_changed", "MEM-001", "dream", "DRM-001"),
             ("memory_updated", "MEM-002", "dream", "DRM-001")])
+
+    async def test_successor_conflict(self) -> None:
+        self.note(3)
+        await self.edit(3, supersedes="MEM-002")
+        entries = self.api + "/agents/worker/memory/entries/"
+        restored = await self.client.patch(entries + "MEM-002/lifecycle",
+            json=dict(lifecycle="valid", reason="Restored"))
+        self.assertEqual(restored.status_code, 200, restored.text)
+        for did in ("DRM-001", "DRM-002"):
+            with self.subTest(dream=did):
+                if did == "DRM-002":
+                    # Only inactive/legacy states on the path back to the target.
+                    self.dream(did)
+                    self.note(2, lifecycle_recorded=True)
+                    self.note(3, supersedes="MEM-002", lifecycle="evicted")
+                    self.note(1, supersedes="MEM-003", lifecycle_recorded=False)
+                    self.store.regenerate_index()
+                await self.complete([self.proposal(kind="supersede")], did)
+                before = self.snapshot()
+                conflict = await self.review("apply", did + ".1", status=409)
+                self.assertEqual(conflict["detail"]["code"], "replacement_conflict")
+                self.assertTrue(before == self.snapshot())
+                self.assertEqual((await self.review("show", did + ".1"))["status"], "pending")
+                direct = await self.client.get(entries + "MEM-001")
+                self.assertEqual(direct.status_code, 200)
+                self.assertEqual(direct.json()["replacement"], "none found")
 
     async def test_correct_retire_dismiss(self):
         prompt = await self.prompt()
@@ -913,6 +945,62 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         await self.complete(batch[:5], mixed=True, status=400)
         self.assertTrue(after == self.snapshot())
 
+    async def test_candidate_collision(self) -> None:
+        from runtime.models import DreamKbCandidate
+        from scripts.test_agent_retirement import rows
+        for n, retry in enumerate(([], None), 1):
+            did = f"DRM-{n:03}"
+            with self.subTest(dream=did):
+                payload = self.mixed()
+                payload["learnings"][0]["slug"] = f"extra-{n}"
+                candidate = payload["kb_candidates"][0]
+                if n == 1:
+                    payload["kb_candidates"].append(candidate.copy())
+                else:
+                    self.dream(did)
+                    self.db.insert_dream_kb_candidate(DreamKbCandidate(
+                        dream_id=did, agent_name="worker", status="rejected", **candidate))
+                before = self.snapshot()
+                payload["memory_proposals"] = [self.proposal()]
+                endpoint = f"{self.api}/dreams/{did}/complete"
+                result = await self.client.post(endpoint, json=payload)
+                self.assertEqual(result.status_code, 422, result.text)
+                self.assertEqual(result.json()["detail"]["code"], "duplicate_candidate_slug")
+                self.assertTrue(before == self.snapshot())
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
+                payload["kb_candidates"] = [candidate if n == 1 else dict(candidate, slug="unique")]
+                if retry is None:
+                    del payload["memory_proposals"]
+                else:
+                    payload["memory_proposals"] = retry
+                result = await self.client.post(endpoint, json=payload)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.COMPLETED)
+                self.assertEqual(len(rows(self.org, "threads")), n)
+                self.assertEqual(len(self.db.list_dream_kb_candidates(dream_id=did)), n)
+                self.assertEqual(len(list(self.store.root.glob("MEM-*.md"))), 2 + n)
+                self.assertEqual((await self.review())["proposals"], [])
+                await self.review("apply", did + ".1", status=404)
+
+    async def test_transcript_retry(self) -> None:
+        from runtime.infrastructure.dream_store import DreamStore
+        for n, retry in enumerate((None, []), 1):
+            did = f"DRM-{n:03}"
+            with self.subTest(retry=retry):
+                if n > 1:
+                    self.dream(did)
+                with patch.object(DreamStore, "write_transcript", side_effect=OSError("transcript failed")):
+                    with self.assertRaisesRegex(OSError, "transcript failed"):
+                        await self.complete([self.proposal()], did)
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
+                await self.review("show", did + ".1", status=404)
+                await self.complete(retry, did)
+                self.assertEqual(self.db.get_dream(did).status, DreamStatus.COMPLETED)
+                self.assertNotIn(did + ".1", [p["id"] for p in (await self.review())["proposals"]])
+                before = self.snapshot()
+                await self.review("apply", did + ".1", status=404)
+                self.assertTrue(before == self.snapshot())
+
     async def test_legacy_completion(self):
         # Raw captures from cbd2ab91 with a fixed memory clock and fresh IDs.
         from scripts.test_agent_retirement import rows
@@ -1089,23 +1177,44 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             for marker in ("wrong", "raw.md", "TRANSCRIPT", "FOREIGN", "UNFINISHED", "omitted"):
                 self.assertNotIn(marker, prompt)
 
+    async def test_malformed_note(self) -> None:
+        path = self.note(3, "Invalid historical note", "unrelated", self.end - timedelta(days=20))
+        path.write_text(path.read_text().replace("- preserved", "- 123"))
+        self.assertEqual(self.store.read_entry("MEM-003").tags, [123])
+        prompt = await self.prompt()
+        self.assertIn("notes malformed 1 (2026-11-26..2026-11-26)", prompt)
+        self.assertIn("MEM-001", prompt)
+        self.assertNotIn("MEM-003", prompt)
+        self.assertNotIn("Invalid historical note", prompt)
+
+    async def test_prompt_refusal(self) -> None:
+        from runtime.orchestrator.active_authority_policy import RESERVED_TEAM_POLICY_HEADER
+        self.note(1, self.private + "\n" + RESERVED_TEAM_POLICY_HEADER)
+        await self.prompt(failure="dream_prompt_preparation_failed")
+        self.assertNotIn(self.private, str(self.db.get_audit_logs("DRM-100")))
+
     async def test_related(self):
         old = self.end - timedelta(days=20)
         self.note(2, "Recent unrelated", "misc", authored_at=(self.end - timedelta(hours=2)).isoformat())
         self.note(3, "Old edited", "archived", authored_at=old.isoformat(), lifecycle="superseded")
-        crlf = self.note(4, "Old related", "routing", old)
+        crlf = self.note(4, "Old related  \n\n", "misc", old)
         crlf.write_bytes(crlf.read_bytes().replace(b"\n", b"\r\n"))
         self.note(5, "Excluded", "no", old)
-        self.note(6, "Old by routing search", "other", old)
+        self.note(6, "Old by routing search", "other", old - timedelta(days=1))
         foreign = MemoryItem("MEM-007", "note", "Title", "routing", "Foreign note",
                              updated_at=(self.end - timedelta(hours=1)).isoformat())
         (self.org.root / "workspaces/other/memory/MEM-007-note.md").write_text(self.store._serialize(foreign))
         prompt = await self.prompt()
-        for n in (1, 2, 3, 4, 6):
-            item = self.store.read_entry(f"MEM-{n:03}")
-            self.assertEqual(prompt.count(item.id), 1)
-            for value in (self.revision(n), item.lifecycle, item.body.strip()):
-                self.assertIn(value, prompt)
+        section = prompt.split("Memory notes:\n")[1].split("Recent audit:\n")[0]
+        records = [json.loads(line) for line in section.splitlines()]
+        self.assertEqual([r["id"] for r in records], ["MEM-001", "MEM-002", "MEM-003", "MEM-004", "MEM-006"])
+        for row, n, body in zip(records, (1, 2, 3, 4, 6),
+                                ("Fact A\n", "Recent unrelated\n", "Old edited\n",
+                                 "Old related  \n\n", "Old by routing search\n"), strict=True):
+            self.assertEqual(prompt.count(row["id"]), 1)
+            self.assertEqual(row["body"], body)
+            self.assertEqual(row["lifecycle"], "superseded" if n == 3 else "valid")
+            self.assertEqual(row["revision"], self.revision(n))
         self.assertNotIn("Excluded", prompt)
         self.assertNotIn("Foreign note", prompt)
         self.assertNotIn("MEM-007", prompt)
@@ -1143,20 +1252,37 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.note(2, "界")
         padding = 24576 - size(make())
         self.note(2, "界" + "x" * padding)
-        self.assertEqual(size(make()), 24576)
+        exact = make()
+        self.assertEqual(size(exact), 24576)
+        self.assertIn("MEM-002", exact)
+        self.assertNotIn("notes omitted", exact)
         self.note(2, "界" + "x" * (padding + 1))
         prompt = make()
         self.assertTrue("MEM-002" not in prompt and "notes omitted 1" in prompt and size(prompt) <= 24576)
+        self.assertIn("MEM-001", prompt)
+        self.note(2, "Small again")
         self.task(50, self.end - timedelta(hours=2), note="界")
         extra = 65536 - len(make().encode())
         self.db.update_task("TASK-50", note="界" + "x" * extra)
-        self.assertEqual(len(make().encode()), 65536)
+        exact = make()
+        self.assertEqual(len(exact.encode()), 65536)
+        self.assertIn("TASK-50", exact)
+        self.assertNotIn("omitted", exact)
         self.db.update_task("TASK-50", note="界" + "x" * (extra + 1))
         prompt = make()
         self.assertLessEqual(len(prompt.encode()), 65536)
         self.assertNotIn("TASK-50", prompt)
         for marker in ("tasks omitted 1", "SKILLS", "REFRESH", "POLICY", "TASK-1"):
             self.assertIn(marker, prompt)
+
+        # A single note too large even with the entire notes budget available.
+        self.db.update_task("TASK-50", note="Small again")
+        self.note(2, "Outside window", when=self.end)
+        self.note(1, "Oversized" + "界" * 22000)
+        prompt = make()
+        self.assertIn("Memory notes:\nnotes omitted 1 (2026-12-16..2026-12-16)\nRecent audit:", prompt)
+        self.assertNotIn("Oversized", prompt)
+        self.assertLessEqual(len(prompt.encode()), 65536)
 
 
 if __name__ == "__main__":
