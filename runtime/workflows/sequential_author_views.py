@@ -16,14 +16,6 @@ from runtime.workflows.sequential_setup_history import current_settings, read_se
 from runtime.workflows.sequential_views import ProjectionRefusal
 
 
-def _check(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, ids: set[str],
-           *, catalog: bool = False, include_current: bool = True) -> None:
-    checked = read_setup_history(conn, expected_org_slug=slug, deadline=budget.deadline,
-                                 definition_ids=frozenset(ids), catalog=catalog, include_current=include_current)
-    if checked is None:
-        read_sequential_history(conn, expected_org_slug=slug, deadline=budget.deadline)
-
-
 def _heads(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, after: str,
            *, columns: tuple[str, ...] | None = None) -> list[dict]:
     # Seek once per identity on both unique indexes. A missing partner is
@@ -106,16 +98,27 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
 
 def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, key: str) -> dict:
     _require(read_sequential_layout(conn, deadline=budget.deadline).authoring, 'migration_required')
+    full_checked = False
+
+    def _check(ids: set[str], *, catalog: bool = False, include_current: bool = True) -> None:
+        nonlocal full_checked
+        checked = read_setup_history(conn, expected_org_slug=slug, deadline=budget.deadline,
+                                     definition_ids=frozenset(ids), catalog=catalog, include_current=include_current)
+        # The compatibility reader covers every definition in this request's pinned snapshot.
+        if checked is None and not full_checked:
+            read_sequential_history(conn, expected_org_slug=slug, deadline=budget.deadline)
+            full_checked = True
+
     if kind == 'operation':
         original = _operation(conn, slug, key, budget)
         if original is None:
             raise ProjectionRefusal('operation_not_found', 404)
-        _check(conn, slug, budget, {original[1]['definition_id']}, include_current=False)
+        _check({original[1]['definition_id']}, include_current=False)
         return original[1]
     if kind == 'detail':
         rows = _engine_rows(conn, 'workflow_seq_definitions', budget, 'id=?', (key,))
         if rows:
-            _check(conn, slug, budget, {key})
+            _check({key})
             result = _project(conn, slug, budget, rows[0], True)
             if result:
                 return result
@@ -124,12 +127,12 @@ def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, k
     after = rows[1]['identity'] if len(rows) > 2 else None
     rows = rows[:2]
     if not key:
-        _check(conn, slug, budget, set(), catalog=True)
+        _check(set(), catalog=True)
         for pin in STAGED_GENERIC:
             rows.extend(_engine_rows(conn, 'workflow_seq_definitions', budget, 'identity=? AND version=?', pin))
     result = []
     for row in rows:
-        _check(conn, slug, budget, {row['id']})
+        _check({row['id']})
         item = _project(conn, slug, budget, row, False)
         if item:
             result.append(item)

@@ -764,10 +764,31 @@ def pins(ns, f):
     print('PASS I3b tuple, reserved ID, digest, author link and alternate historical ID')
 
 
+def author_list(ns: dict, f: Any, identity: str, *, classic: bool) -> None:
+    from runtime.workflows import sequential_author_views as views
+
+    with (patch.object(views, 'read_sequential_history', wraps=read_sequential_history) as full,
+          patch.object(views, 'read_setup_history', wraps=read_setup_history) as scoped):
+        response = asyncio.run(ns['setup_request'](f, 'GET', '/workflows/sequential/authoring/v1/workflows'))
+    rows = response.json()['workflows']
+    assert sorted(row['identity'] for row in rows) == [identity, ns['CODING']]
+    assert full.call_count == (1 if classic else 0), ('full history reads per list', full.call_count)
+    if not classic:
+        assert any(call.kwargs.get('catalog') for call in scoped.call_args_list)
+        checked = set().union(*(call.kwargs['definition_ids'] for call in scoped.call_args_list
+                                if not call.kwargs.get('catalog') and call.kwargs.get('include_current', True)))
+        assert checked == {row['definition_id'] for row in rows}
+
+
 def routes(ns, f):
     first = publish(f, save())
     before = snapshot(f.conn)
     base = '/workflows/sequential/authoring/v1/'
+    author_list(ns, f, first['identity'], classic=False)
+    with patch.dict(ns, initialize_fresh_org_database=_classic_fixture), ns['s5fixture']() as old:
+        with old.db.workflow_schema_transaction() as conn:
+            _execute_ddl(conn, AUTHOR_DDL)
+        author_list(ns, old, publish(old, save())['identity'], classic=True)
     for proof in ({}, {'authorization': 'Bearer synthetic-invalid'}, {'authorization': 'Bearer hrreg_synthetic'},
                   {'x-session-id': 'only-a-task'}):
         denied = asyncio.run(ns['setup_request'](f, 'PUT', base + 'retire', body=retire(first),
