@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from contextlib import contextmanager
 from dataclasses import replace
+from datetime import UTC, datetime
 import hashlib
 import json
 import os
@@ -46,6 +47,60 @@ pytestmark = pytest.mark.integration
 
 def run(work):
     return asyncio.run(work)
+
+
+def expected_writer_snapshot(before, after, publisher='identity_name_changed', *,
+                             terminal='settled', consumer=None, renamed=False):
+    """Only the fresh UUID and UTC clock readings are generated at runtime."""
+    rows = before['rows'].copy()
+    previous = rows['audit_log']
+    sequence, = (value for _, table, value in rows['sqlite_sequence'] if table == 'audit_log')
+    appended = after['rows']['audit_log'][len(previous):]
+    assert len(appended) == 1 + int(renamed) + int(terminal is not None)
+    writer_id = json.loads(appended[0][5])['writer_id']
+    assert re.fullmatch(r'[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}', writer_id)
+    scope = 'config:team-move-writer:' + writer_id
+    assert all(row[2] != scope for row in previous)
+
+    def writer(state):
+        # Profile-coordinated roster writers reserve a consumer and its team.
+        # Direct OrgState and namespace writers reserve the entire org.
+        payload = dict(version=1, org_slug='alpha', writer_id=writer_id, publisher=publisher,
+                       agents=[consumer] if consumer else [], teams=['engineering'] if consumer else [],
+                       state=state)
+        return scope, 'native_writer', 'team_move_native_writer', json.dumps(payload)
+
+    events = [writer('active')]
+    if renamed:
+        payload = dict(org_slug='alpha', kind='agent', canonical_id='maker',
+                       old_label='maker', new_label='Alex', old_revision=1, new_revision=2,
+                       source='founder', actor='founder')
+        events.append(('founder', 'founder', 'identity_name_changed', json.dumps(payload, sort_keys=True)))
+        rows['identity_name_owners'] = tuple(
+            (*row[:4], 'Alex', 2) if row[1:3] == ('agent', 'maker') else row
+            for row in rows['identity_name_owners'])
+        claims = rows['identity_name_claims']
+        rows['identity_name_claims'] = tuple(
+            (*row[:-1], 1) if row[1] == 'maker' else row for row in claims
+        ) + ((claims[-1][0] + 1, 'alex', 'agent', 'maker', 0, 1),)
+    if terminal is not None:
+        events.append(writer(terminal))
+
+    expected = []
+    for number, event in enumerate(events, sequence + 1):
+        stamp = appended[len(expected)][-1]
+        assert datetime.fromisoformat(stamp).astimezone(UTC).isoformat() == stamp
+        expected.append((number, number, *event, stamp))
+    rows['audit_log'] = previous + tuple(expected)
+    rows['sqlite_sequence'] = tuple(
+        (key, table, value + len(events) if table == 'audit_log' else value)
+        for key, table, value in rows['sqlite_sequence'])
+    return {**before, 'rows': rows}
+
+
+def assert_writer_only(org, before, *args, **kwargs):
+    after = snapshot(org)
+    assert after == expected_writer_snapshot(before, after, *args, **kwargs)
 
 
 def seeded_release_digest(layout: str, history: str, version: int) -> str:
@@ -207,7 +262,7 @@ def test_a3_typed_owners(tmp_path):
                 assert names.refresh_names(org)
                 before=snapshot(org)
                 with pytest.raises(NamingError,match='identity_owner_absent'):run(rename(org,'Alex'))
-                assert snapshot(org)==before
+                assert_writer_only(org, before)
             elif case in ('active','pending','terminated'):
                 result=run(rename(org,'Alex'));assert result.lifecycle==life
                 assert names.classify(org,'Alex').kind=='agent'
@@ -221,7 +276,9 @@ def test_a3_typed_owners(tmp_path):
                     run(rename(org,'Sam',name='founder',kind='founder'));run(rename(org,'Alex',name='founder',kind='founder'))
                     assert names.classify(org,'Alex').kind=='founder'
             elif case=='no-op':
-                before=snapshot(org);run(rename(org,'maker'));assert snapshot(org)==before
+                before=snapshot(org)
+                run(rename(org,'maker'))
+                assert_writer_only(org, before)
             elif case in ('case-only','own-id','own-former'):
                 run(rename(org,'Alex'))
                 label={'case-only':'aLEX','own-id':'maker','own-former':'Alex'}[case]
@@ -235,7 +292,7 @@ def test_a3_typed_owners(tmp_path):
                 else:label='manager' if case=='foreign-id' else 'founder'
                 before=snapshot(org)
                 with pytest.raises(NamingError,match='identity_name_unavailable'):run(rename(org,label))
-                assert snapshot(org)==before
+                assert_writer_only(org, before)
             record(node,case,org,tmp_path)
 
 
@@ -263,7 +320,7 @@ def test_a3_rename_cas(tmp_path, case_ids=None):
 def test_a4_transaction_faults(tmp_path):
     node='test_a4_transaction_faults'
     needles={'C03a':'INSERT INTO identity_name_claims','C03b':'UPDATE identity_name_claims SET permanent=1',
-             'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log','C04-lost-internal-response':'COMMIT'}
+             'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log(timestamp,task_id,agent,action,payload)','C04-lost-internal-response':'COMMIT'}
     for case in cases(node):
         with owned_org(tmp_path/case) as org:
             before=snapshot(org);original=org.db._conn
@@ -273,12 +330,13 @@ def test_a4_transaction_faults(tmp_path):
             org.db._conn=original
             assert fault.fired
             if case.startswith('C03'):
-                assert snapshot(org)==before
+                assert_writer_only(org, before, terminal='unknown')
             else:
                 assert names.classify(org,'Alex').revision==2
-                settled=snapshot(org)
+                committed=snapshot(org)
+                assert committed == expected_writer_snapshot(before, committed, terminal='unknown', renamed=True)
                 with pytest.raises(NamingError,match='stale_identity_revision'):run(rename(org,'Alex',revision=1))
-                assert snapshot(org)==settled
+                assert_writer_only(org, committed)
             record(node,case,org,tmp_path)
 
 
@@ -342,7 +400,8 @@ def test_a5_collision_isolation(tmp_path):
                     token='sam'
                 before=snapshot(org)
                 with pytest.raises(HTTPException) as refusal:run(enroll(org,token))
-                assert refusal.value.status_code==409 and snapshot(org)==before
+                assert refusal.value.status_code==409
+                assert_writer_only(org, before, 'manage_agent_enroll', consumer=token)
             record(node,case,org,tmp_path)
 
 
@@ -393,7 +452,8 @@ def test_a2_admission_readiness(tmp_path,monkeypatch):
                     operation=enroll(org,'new_id') if case=='new-enroll-refused' else founder_create(org,'new_id')
                     with pytest.raises(HTTPException) as error:run(operation)
                     assert error.value.detail['code']=='naming_unavailable'
-                    assert snapshot(org)==before
+                    publisher = 'manage_agent_enroll' if case == 'new-enroll-refused' else 'founder_create_agent'
+                    assert_writer_only(org, before, publisher, consumer='new_id', terminal='unknown')
                 elif case=='same-id-terminate':
                     run(terminate(org));assert prompt_loader.is_terminated(OrgPaths(org.root),'maker')
                 elif case=='same-id-update':
@@ -477,7 +537,7 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 (OrgPaths(org.root).agents_dir/'maker.md').unlink();org.teams.remove_worker('engineering','maker');names.refresh_names(org)
                 before=snapshot(org)
                 with pytest.raises(NamingError,match='identity_owner_absent'):run(rename(org,'Alex'))
-                assert snapshot(org)==before
+                assert_writer_only(org, before)
             elif case in ('create-bootstrap-retained','enroll-bootstrap-retained'):
                 from runtime.orchestrator.context_builder import ContextBuilder
                 def fail(*a,**k):raise RuntimeError('bootstrap retained')
@@ -1272,27 +1332,8 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
                 before=snapshot(org)
                 authority=org.workflow_authority.verify_admission_ready()
                 await rename(org,'Alex')
-                after=snapshot(org)
-                assert after['files']==before['files'] and after['teams']==before['teams'] and after['schema']==before['schema']
-                for table,rows in before['rows'].items():
-                    if table == 'sqlite_sequence':
-                        # Only the required rename audit append advances its
-                        # AUTOINCREMENT sequence; every unrelated counter stays exact.
-                        expected = tuple((row[0], row[1], row[2] + 1)
-                                         if row[1] == 'audit_log' else row for row in rows)
-                        assert after['rows'][table] == expected
-                    elif not table.startswith('identity_name_') and table != 'audit_log':
-                        assert after['rows'][table] == rows
-                assert len(after['rows']['audit_log']) == len(before['rows']['audit_log']) + 1
-                assert after['rows']['audit_log'][:-1] == before['rows']['audit_log']
-                audits = org.db.execute(
-                    "SELECT action, payload FROM audit_log ORDER BY id DESC LIMIT 1").fetchall()
-                assert audits[0][0] == 'identity_name_changed'
-                assert json.loads(audits[0][1]) == {
-                    'org_slug': 'alpha', 'kind': 'agent', 'canonical_id': 'maker',
-                    'old_label': 'maker', 'new_label': 'Alex', 'old_revision': 1,
-                    'new_revision': 2, 'source': 'founder', 'actor': 'founder',
-                }
+                after = snapshot(org)
+                assert after == expected_writer_snapshot(before, after, renamed=True)
                 assert org.workflow_authority.verify_admission_ready()==authority
                 assert org.sessions.get_active(task_id,'maker')==session
                 async with httpx.AsyncClient() as client:
@@ -1382,7 +1423,8 @@ def test_scenario1_existing_org_upgrade_and_underscore(tmp_path):
             assert _live_schema_digest(reopened.db) == seeded_release_digest('F', 'v0', 1)
             after = snapshot(reopened)
             assert after['files'] == before['files'] and after['teams'] == before['teams']
-            for table, rows in before['rows'].items():
+            expected = expected_writer_snapshot(before, after, 'identity_names_load')
+            for table, rows in expected['rows'].items():
                 assert after['rows'][table] == rows, table
             for key, life in (('_worker', 'active'), ('waiting', 'pending'), ('retired', 'terminated')):
                 subject = names.classify(reopened, key)
@@ -1395,6 +1437,7 @@ def test_scenario1_existing_org_upgrade_and_underscore(tmp_path):
         again = OrgState.load(slug='alpha', root=root, settings=settings)
         try:
             assert naming_snapshot(again) == installed
+            assert snapshot(again) == after
             assert names.classify(again, '_WORKER').canonical_id == '_worker'
             assert again.db.get_task('TASK-HISTORY').assigned_agent == '_worker'
         finally:
@@ -1410,7 +1453,8 @@ def test_scenario4_folded_collision_and_second_org(tmp_path):
             before = snapshot(alpha), snapshot(beta)
             with pytest.raises(NamingError, match='identity_name_unavailable'):
                 run(rename(alpha, token, name='maker' if token in ('cURRENT', 'MANAGER', 'FOUNDER') else 'manager'))
-            assert (snapshot(alpha), snapshot(beta)) == before
+            assert_writer_only(alpha, before[0])
+            assert snapshot(beta) == before[1]
         frozen = snapshot(alpha)
         result = run(rename(beta, 'Sam'))
         assert result.canonical_id == 'maker' and result.revision == 2

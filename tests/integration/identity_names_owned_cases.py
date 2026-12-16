@@ -352,7 +352,7 @@ def crash_case(root_text,cut,pipe):
             names.refresh_names(org,install=True)
         elif cut.startswith('C03') or cut=='C04':
             needles={'C03a':'INSERT INTO identity_name_claims','C03b':'UPDATE identity_name_claims SET permanent=1',
-                     'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log','C04':'COMMIT'}
+                     'C03c':'UPDATE identity_name_owners SET current_label','C03d':'INSERT INTO audit_log(timestamp,task_id,agent,action,payload)','C04':'COMMIT'}
             class RenameFault(ConnectionFault):
                 def hit(self):stop()
             org.db._conn=RenameFault(org.db._conn,needles[cut],arm_on='UPDATE identity_name_owners SET current_label' if cut=='C04' else None)
