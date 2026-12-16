@@ -48,6 +48,13 @@ def run(work):
     return asyncio.run(work)
 
 
+def seeded_release_digest(layout: str, history: str, version: int) -> str:
+    # OrgState attaches the literal, unindexed F/E/G seeds and installs
+    # Pause, team move and the task ownership mark on each of them.
+    return _release_schema_digest(layout, history, version, pause_layout=True,
+                                  team_move_layout=True, owner_marked=True)
+
+
 def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
     node = 'test_a1_install_migrate_reopen'
     for case in cases(node):
@@ -74,11 +81,11 @@ def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
                         assert workflow_schema.validate_workflow_schema(conn, expected_org_slug='alpha') == layout
                         version = 0 if complete == 'absent' else 1
                         assert schema.validate_names(conn, org_slug='alpha') == version
-                        reference = _release_schema_digest(layout, history, version, pause_layout=True)
+                        reference = seeded_release_digest(layout, history, version)
                         assert reference != 'unavailable'
                         assert _live_schema_digest(org.db) == reference
                 else:
-                    assert _live_schema_digest(org.db) == _release_schema_digest(layout,history,1,pause_layout=True)
+                    assert _live_schema_digest(org.db) == seeded_release_digest(layout, history, 1)
                     if complete == 'complete':
                         assert names.classify(org,'Sam').revision == 7
                 org.close()
@@ -355,7 +362,7 @@ def test_a2_admission_readiness(tmp_path,monkeypatch):
                 if case=='extra-unrelated-object':
                     # Same extra-object case, observed at the surviving authority
                     # schema-drift boundary rather than a retired migration error.
-                    reference = _release_schema_digest('F', 'fresh', 1, pause_layout=True)
+                    reference = seeded_release_digest('F', 'fresh', 1)
                     assert reference != 'unavailable'
                     actual = _live_schema_digest(org.db)
                     assert actual != 'unavailable' and actual != reference
@@ -1341,8 +1348,7 @@ def test_scenario1_existing_org_upgrade_and_underscore(tmp_path):
         reopened = OrgState.load(slug='alpha', root=org.root, settings=org.settings)
         try:
             assert reopened.naming_readiness == 'ready', reopened.naming_diagnostic
-            from runtime.orchestrator.authority import _live_schema_digest, _release_schema_digest
-            assert _live_schema_digest(reopened.db) == _release_schema_digest('F', 'v0', 1, pause_layout=True)
+            assert _live_schema_digest(reopened.db) == seeded_release_digest('F', 'v0', 1)
             after = snapshot(reopened)
             assert after['files'] == before['files'] and after['teams'] == before['teams']
             for table, rows in before['rows'].items():
@@ -1405,7 +1411,7 @@ def test_workflow_release_refuses_foreign_naming_owner(tmp_path):
     with owned_org(tmp_path / 'foreign-naming-release') as org:
         conn = org.db._conn
         assert workflow_schema.validate_workflow_schema(conn, expected_org_slug='alpha') == 'F'
-        reference = _release_schema_digest('F', 'fresh', 1, pause_layout=True)
+        reference = seeded_release_digest('F', 'fresh', 1)
         assert reference != 'unavailable'
         assert _live_schema_digest(org.db) == reference
         assert schema.validate_names(conn, org_slug='alpha') == 1
