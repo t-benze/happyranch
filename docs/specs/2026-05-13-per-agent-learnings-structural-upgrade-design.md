@@ -372,6 +372,12 @@ This lets us land the new code path without breaking unmigrated workspaces; each
 > for flat workspaces and returns 410 if `memory/` or legacy `learnings/` exists.
 > Generated KB guidance uses `<runtime>/orgs/<slug>/kb/`, org-qualified commands,
 > required consultation and optional contribution, matching start-task.
+>
+> **Memory guidance (THR-438).** Save only what you could not find again later,
+> such as a lesson, a founder preference or a trap.
+> Never save task status, PR numbers, merge results or progress.
+> Treat a recalled note as a lead to verify against the current source
+> before relying on it.
 
 `ClaudeWorkspaceAdapter._build_sections` (and the Codex/opencode equivalents) currently says:
 
