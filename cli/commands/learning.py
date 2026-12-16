@@ -128,7 +128,9 @@ def cmd_learning_list(args: argparse.Namespace) -> None:
 
 def cmd_learning_get(args: argparse.Namespace) -> None:
     client = _learning_client()
-    org = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
+    org = args.org or os.environ.get("HAPPYRANCH_ORG_SLUG") or resolve_org_slug(
+        args_org=None, available=_shared._fetch_available_orgs(client),
+    )
     params: dict = {}
     session_id = getattr(args, "session_id", None) or os.environ.get(
         "HAPPYRANCH_RUNTIME_SESSION_ID"
@@ -150,16 +152,36 @@ def cmd_learning_get(args: argparse.Namespace) -> None:
     print(f"id: {entry['id']}  slug: {entry['slug']}  topic: {entry['topic']}")
     if entry.get("tags"):
         print(f"tags: {', '.join(entry['tags'])}")
+    status = entry.get("status") or entry.get("lifecycle") or "unknown"
     if entry.get("promoted_to"):
-        print(f"promoted_to: {entry['promoted_to']}")
+        status = "promoted pointer"
+    print(f"status: {status}")
+    if entry.get("guidance"):
+        print(entry["guidance"])
+    elif "guidance" not in entry:  # older daemon
+        if entry.get("lifecycle") in ("superseded", "evicted"):
+            print("historical only, check current guidance before acting")
+        if entry.get("promoted_to"):
+            print(f"pointer: read KB {entry['promoted_to']} for current content")
+    print(f"reported source: {entry.get('reported_source') or 'unknown'}")
+    print(f"replacement: {entry.get('replacement', 'unknown')}")
+    if entry.get("provenance") != "inherited":
+        print(f"provenance: {entry.get('provenance') or 'unknown'}")
     _print_inherited(entry)
-    # THR-091: surface entry age at recall
-    age_days = entry.get("age_days")
-    if age_days is not None:
-        print(f"age: {age_days} days since last update")
-    lv_age = entry.get("last_verified_age_days")
-    if lv_age is not None:
-        print(f"last verified: {lv_age} days ago")
+    if entry.get("edited_days_ago") is not None:
+        print(f"edited {entry['edited_days_ago']} days ago")
+    elif entry.get("age_days") is not None:
+        print(f"last change (edit or status change): {entry['age_days']} days ago")
+    else:
+        print("last change (edit or status change): unknown")
+    verified = entry.get("last_verified")
+    if not isinstance(verified, str) or entry.get("last_verified_age_days") is None:
+        verified = "unknown"
+    elif entry.get("verification_historical"):
+        verified += " (historical, does not cover current text)"
+    elif entry.get("verification_historical") is None:
+        verified += " (coverage of current text unknown)"
+    print(f"last verified: {verified}")
     print()
     print(entry["body"])
 

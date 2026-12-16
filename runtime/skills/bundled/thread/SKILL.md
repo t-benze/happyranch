@@ -15,6 +15,13 @@ available prior history is in your prompt, along with a note explaining WHY you 
 invoked AND an `invocation_token` that authorizes this single turn. Read the
 history end-to-end, then decide one outcome.
 
+Treat a recalled memory as a lead to verify against the current source before
+relying on it. Superseded and evicted notes are historical. Save only what you
+could not find again later, such as a lesson, a founder preference or a trap.
+Never save task status, PR numbers, merge results or progress. Task records
+and `happyranch recall` already keep them. Prefer updating an existing note
+over adding one.
+
 Thread prompts have a fixed 512 KiB UTF-8 bound, including instructions and
 per-turn notes and the executor-added session-lifetime preamble. When needed,
 older optional history is omitted with an explicit marker; the newest optional

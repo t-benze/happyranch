@@ -3323,8 +3323,9 @@ async def get_learning(
     session_id: str | None = Query(None),
 ) -> dict:
     store = _workspace_memory_store(org, agent_name)
+
     try:
-        entry = store.read_entry(id_or_slug)
+        entry, replacement = await asyncio.to_thread(store.read_with_replacement, id_or_slug)
     except LearningNotFound:
         raise HTTPException(
             status_code=404,
@@ -3350,7 +3351,25 @@ async def get_learning(
         session_id=validated_session_id,
         task_id=validated_task_id,
     )
-    return _entry_to_dict(entry)
+    result = _entry_to_dict(entry)
+    body = result.pop("body")
+    guidance = []
+    if entry.lifecycle in ("superseded", "evicted"):
+        guidance.append("historical only, check current guidance before acting")
+    if entry.promoted_to:
+        guidance.append(f"pointer: read KB {entry.promoted_to} for current content")
+    source = entry.source_task
+    if not isinstance(source, str) or not re.fullmatch(r"(TASK|DREAM)-[0-9]{1,20}", source):
+        source = None
+    result.update(
+        status=entry.read_status,
+        guidance="\n".join(guidance) or None,
+        reported_source=source,
+        replacement=replacement,
+        **entry.edit_summary(),
+        body=body,
+    )
+    return result
 
 
 class LearningSearchBody(BaseModel):
@@ -3584,7 +3603,9 @@ async def update_learning(
         except LearningNotFound:
             prior_slug = None  # store.update_entry will raise its own LearningNotFound
         try:
-            written = store.update_entry(id, entry, agent=agent_name, salience=body.salience)
+            written = store.update_entry(
+                id, entry, agent=agent_name, salience=body.salience, explicit_fields=body.model_fields_set,
+            )
         except LearningNotFound:
             raise HTTPException(status_code=404, detail={"error": "id_not_found", "id": id})
         except PromotedLocked as e:

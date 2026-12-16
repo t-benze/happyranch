@@ -176,7 +176,19 @@ Any agent reads/writes; team managers delete (audited); the founder overrides de
 
 ## Per-agent memory
 
-Each agent has its own private learnings under `<runtime>/orgs/<slug>/workspaces/<agent>/memory/`, one markdown file per entry with YAML frontmatter (`id`, `slug`, `title`, `topic`, `tags`, `related_to`, `supersedes`, `promoted_to`). The bootstrap doc inlines the regenerated `_index.md` so agents see their accumulated rules at session start.
+Each agent has its own private notes under `<runtime>/orgs/<slug>/workspaces/<agent>/memory/`, one Markdown file per entry with YAML frontmatter. The bootstrap shows a bounded overview and leaves the full `_index.md` on disk.
+
+`memory get` accepts a MEM ID, its old LRN alias or a slug. Read the status,
+reported source and any inherited attribution above the body. Superseded and
+evicted notes are historical only. Check current guidance before acting. A
+promoted pointer names the KB entry to read. Missing status appears as
+`unknown`. A replacement ID identifies one valid successor. If the command
+says `none found` or `ambiguous`, check the current source yourself.
+
+The edit age uses `content_updated_at`, recorded on add and update. Older
+notes may show only the last change (edit or status change). A verification
+before the last edit does not cover the displayed text. `--json` preserves
+the original fields and adds the same read context before the body.
 
 ```bash
 happyranch memory list     --org <slug> --agent <you> [--topic T --tag T --promoted|--not-promoted --json]

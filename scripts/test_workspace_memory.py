@@ -60,6 +60,9 @@ def test_memory_bootstrap_utf8_budget_and_whole_line_omissions(
         tmp_path, "synthetic", "Synthetic role.\n" * 400,
     )
     assert len(prompt.encode("utf-8")) < 32768
+    assert "verify against the current source" in rendered
+    assert "task status, PR numbers, merge results or progress" in rendered
+    assert rendered in prompt
     for header in ("## Knowledge Base", "## Shared Artifacts", "## Task Recall", "## Workflow"):
         assert header in prompt
 

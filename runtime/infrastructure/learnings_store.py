@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 from collections import Counter
+from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -209,6 +210,26 @@ class MemoryItem:
     last_verified: str | None = None
     inherited_from: dict | None = None
     imported_at: str | None = None
+    content_updated_at: str | None = None
+    # Legacy files omitted valid. Keep that storage default for existing consumers.
+    lifecycle_recorded: bool = False
+
+    @property
+    def read_status(self) -> str:
+        if self.promoted_to:
+            return "promoted pointer"
+        if self.lifecycle_recorded and isinstance(self.lifecycle, str) and self.lifecycle in LIFECYCLE_VALUES:
+            return self.lifecycle
+        return "unknown"
+
+    def edit_summary(self) -> dict:
+        edited = _compaction_timestamp(self.content_updated_at)
+        verified = _compaction_timestamp(self.last_verified)
+        return {
+            "content_updated_at": self.content_updated_at,
+            "edited_days_ago": max(0, (datetime.now(timezone.utc) - edited).days) if edited else None,
+            "verification_historical": verified < edited if verified and edited else None,
+        }
 
     def age_summary(self, now: datetime | None = None) -> dict:
         """Compute entry age + optional last_verified age for display.
@@ -220,19 +241,8 @@ class MemoryItem:
             now = datetime.now(timezone.utc)
 
         def _days_since(ts: str | None) -> int | None:
-            if not ts:
-                return None
-            try:
-                s = ts
-                if s.endswith("Z"):
-                    s = s[:-1] + "+00:00"
-                dt = datetime.fromisoformat(s)
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                delta = now - dt
-                return max(0, delta.days)
-            except (ValueError, TypeError):
-                return None
+            dt = _compaction_timestamp(ts)
+            return max(0, (now - dt).days) if dt else None
 
         result: dict = {"age_days": _days_since(self.updated_at)}
         if self.last_verified:
@@ -449,9 +459,13 @@ class MemoryStore:
                 return path
         return None
 
-    def _find_by_slug(self, slug: str) -> Optional[Path]:
+    def _find_by_slug(self, slug: str, *, exact: bool = False) -> Optional[Path]:
         for prefix in _ID_PREFIXES:
             for path in self._root.glob(f"{prefix}-*-{slug}.md"):
+                if exact:
+                    match = self._ID_FILE_RE.match(path.name)
+                    if not match or path.stem[match.end():] != slug:
+                        continue
                 return path
         return None
 
@@ -491,6 +505,8 @@ class MemoryStore:
         stamped.authored_at = now
         stamped.updated_by = agent
         stamped.updated_at = now
+        stamped.content_updated_at = now
+        stamped.lifecycle_recorded = True
         target = self.path_for(stamped.id, stamped.slug)
         self._atomic_write(target, self._serialize(stamped))
         # THR-032 P3b: when a new entry supersedes an existing one, mark the
@@ -532,7 +548,7 @@ class MemoryStore:
     @command_scope()
     def update_entry(
         self, id: str, entry: MemoryItem, agent: str,
-        *, salience: int | None = None,
+        *, salience: int | None = None, explicit_fields: Collection[str] = (),
     ) -> MemoryItem:
         self.validate_id(id)
         existing_path = self._find_by_id(id)
@@ -557,6 +573,8 @@ class MemoryStore:
         entry.last_verified = existing.last_verified
         entry.inherited_from = deepcopy(existing.inherited_from)
         entry.imported_at = existing.imported_at
+        if entry.source_task is None and "source_task" not in explicit_fields:
+            entry.source_task = existing.source_task
         self.check_proposed(entry)
         self._validate_entry_structure(entry)
         self._validate_cross_refs(entry)
@@ -566,11 +584,17 @@ class MemoryStore:
                 raise LearningSlugExists(entry.slug)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         stamped = MemoryItem(**{**entry.__dict__})
+        # Carry an omitted link only on the saved copy. Its predecessor may
+        # be missing or restored and needs neither validation nor retirement.
+        if entry.supersedes is None and "supersedes" not in explicit_fields:
+            stamped.supersedes = existing.supersedes
         stamped.authored_by = existing.authored_by
         stamped.authored_at = existing.authored_at
         stamped.updated_by = agent
         stamped.updated_at = now
-        target = self.path_for(stamped.id, stamped.slug)
+        stamped.content_updated_at = now
+        stamped.lifecycle_recorded = True
+        target = existing_path if stamped.slug == existing.slug else self.path_for(stamped.id, stamped.slug)
         self._atomic_write(target, self._serialize(stamped))
         # Remove the old file if slug changed
         if existing_path != target and existing_path.exists():
@@ -582,14 +606,64 @@ class MemoryStore:
         stamped._superseded_target_id = entry.supersedes if _superseded_prior else None
         return stamped
 
-    def read_entry(self, id_or_slug: str) -> MemoryItem:
+    def _entry_path(self, id_or_slug: str) -> Path:
         path = (
             self._find_by_id(id_or_slug) if ID_RE.match(id_or_slug)
-            else self._find_by_slug(id_or_slug)
+            else self._find_by_slug(id_or_slug, exact=True)
         )
         if path is None:
             raise LearningNotFound(id_or_slug)
-        return self._parse(path.read_text())
+        return path
+
+    def read_entry(self, id_or_slug: str) -> MemoryItem:
+        return self._parse(self._entry_path(id_or_slug).read_text())
+
+    def read_with_replacement(self, id_or_slug: str) -> tuple[MemoryItem, str]:
+        path = self._entry_path(id_or_slug)
+        entry = self._parse(path.read_text())
+        return entry, self.current_replacement(entry.id, path)
+
+    def current_replacement(self, entry_id: str, start_path: Path) -> str:
+        """Follow incoming supersedes edges only, treating LRN and MEM as aliases."""
+        if not isinstance(entry_id, str) or not ID_RE.fullmatch(entry_id):
+            return "ambiguous"
+        successors: dict[str, list[tuple[str, str, Path]]] = {}
+        unique_paths: dict[str, Path | None] = {}
+        for path in self._entry_paths():
+            # A stale copy from a rename may have no supersedes field.
+            match = self._ID_FILE_RE.match(path.name)
+            if match:
+                number = match.group(1)
+                unique_paths[number] = None if number in unique_paths else path
+            try:
+                text = path.read_text()
+                if "supersedes" not in text:
+                    continue
+                item = self._parse(text)
+            except (OSError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
+                # An incomplete graph cannot establish uniqueness.
+                return "ambiguous"
+            if isinstance(item.supersedes, str) and ID_RE.fullmatch(item.supersedes):
+                successors.setdefault(item.supersedes[4:], []).append((item.id, item.read_status, path))
+
+        if unique_paths.get(entry_id[4:]) != start_path:
+            return "ambiguous"
+        pending = [entry_id[4:]]
+        seen = set(pending)
+        current = None
+        while pending:
+            for mid, status, path in successors.get(pending.pop(), ()):
+                if not isinstance(mid, str) or not ID_RE.fullmatch(mid) or mid[4:] in seen:
+                    return "ambiguous"
+                if unique_paths.get(mid[4:]) != path:
+                    return "ambiguous"
+                seen.add(mid[4:])
+                if status == "valid":
+                    if current is not None:
+                        return "ambiguous"
+                    current = mid
+                pending.append(mid[4:])
+        return current or "none found"
 
     def _serialize(self, entry: MemoryItem) -> str:
         fm: dict = {
@@ -602,20 +676,20 @@ class MemoryStore:
             fm["tags"] = entry.tags
         for key in (
             "authored_by", "authored_at", "updated_by", "updated_at",
-            "source_task", "supersedes", "promoted_to",
+            "source_task", "supersedes", "promoted_to", "content_updated_at",
         ):
             val = getattr(entry, key)
             if val is not None:
                 fm[key] = val
         if entry.related_to:
             fm["related_to"] = entry.related_to
-        # THR-032 additive keys — omit when equal to default so existing
-        # files (which carry none of these keys) round-trip byte-identically.
+        # Preserve default omissions on legacy round trips. Ordinary writes
+        # and restores explicitly record valid for direct reads.
         if entry.provenance != "experiential":
             fm["provenance"] = entry.provenance
         if entry.scope != "agent":
             fm["scope"] = entry.scope
-        if entry.lifecycle != "valid":
+        if entry.lifecycle_recorded or entry.lifecycle != "valid":
             fm["lifecycle"] = entry.lifecycle
         if entry.salience != 50:
             fm["salience"] = entry.salience
@@ -632,8 +706,9 @@ class MemoryStore:
     def _parse(self, text: str) -> MemoryItem:
         if not text.startswith("---"):
             raise InvalidLearningEntry("missing_frontmatter", "no leading frontmatter")
-        parts = text.split("---", 2)
-        if len(parts) < 3:
+        # Inline dashes belong to YAML values. Later delimiter lines belong to the body.
+        parts = re.split(r"(?m)^---$", text, maxsplit=2)
+        if len(parts) < 3 or parts[0]:
             raise InvalidLearningEntry("missing_frontmatter", "malformed frontmatter")
         fm = yaml.safe_load(parts[1]) or {}
         body = parts[2].lstrip("\n")
@@ -656,11 +731,13 @@ class MemoryStore:
             authored_at=fm.get("authored_at"),
             updated_by=fm.get("updated_by"),
             updated_at=fm.get("updated_at"),
+            content_updated_at=fm.get("content_updated_at"),
             provenance=fm.get("provenance", "experiential"),
             inherited_from=fm.get("inherited_from"),
             imported_at=fm.get("imported_at"),
             scope=fm.get("scope", "agent"),
             lifecycle=fm.get("lifecycle", "valid"),
+            lifecycle_recorded="lifecycle" in fm,
             salience=_clamp_salience(fm.get("salience", 50)),
             last_verified=lv_str,
             body=body,
@@ -768,8 +845,7 @@ class MemoryStore:
         stamped.updated_by = agent
         stamped.updated_at = now
         self.check_proposed(stamped)
-        target = self.path_for(stamped.id, stamped.slug)
-        self._atomic_write(target, self._serialize(stamped))
+        self._atomic_write(existing_path, self._serialize(stamped))
         return stamped
 
     def _content(self, *content: object) -> None:
@@ -1201,12 +1277,12 @@ class MemoryStore:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         stamped = MemoryItem(**{**existing.__dict__})
         stamped.lifecycle = lifecycle
+        stamped.lifecycle_recorded = True
         stamped.updated_by = agent
         stamped.updated_at = now
         # Write to the canonical on-disk id file (never resurrect LRN)
         self.check_proposed(stamped)
-        target = self.path_for(existing.id, existing.slug)
-        self._atomic_write(target, self._serialize(stamped))
+        self._atomic_write(existing_path, self._serialize(stamped))
         return stamped, prior
 
     # ── THR-032 P3b: manual memory compaction ──
@@ -1235,8 +1311,7 @@ class MemoryStore:
         stamped.lifecycle = "superseded"
         stamped.updated_by = agent
         stamped.updated_at = now
-        target = self.path_for(existing.id, existing.slug)
-        self._atomic_write(target, self._serialize(stamped))
+        self._atomic_write(existing_path, self._serialize(stamped))
         return prior
 
     # Cross-reference detection helpers for compaction protection
@@ -1450,7 +1525,11 @@ class MemoryStore:
             stamped.lifecycle = "evicted"
             stamped.updated_by = "compaction"
             stamped.updated_at = now_str
-            target = self.path_for(existing.id, existing.slug)
+            # Keep either on-disk prefix. A pre-existing filename/slug
+            # mismatch leaves the original reference source active.
+            target = existing_path
+            if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(existing.id)):
+                target = self.path_for(existing.id, existing.slug)
             self._atomic_write(target, self._serialize(stamped))
             evicted.append(cand.id)
             # Automatic callers audit each persisted eviction before another

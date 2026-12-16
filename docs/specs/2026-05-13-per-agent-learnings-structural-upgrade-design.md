@@ -29,7 +29,7 @@
 >
 > **THR-032 P4a (improved memory search ranking).** `MemoryStore.search()` uses multi-term scoring with lifecycle/provenance/salience weighting. Evicted and superseded excluded by default with explicit include flags. Additive hit fields: `source`, `lifecycle`, `provenance`, `salience`, `updated_at`.
 >
-> **THR-091 (last_verified frontmatter + age at recall).** `MemoryItem` gains an optional `last_verified` frontmatter field (ISO-8601 string, default `None`). When `None`, the key is omitted from serialization so existing entries round-trip byte-identically (same pattern as `provenance`/`scope`/`lifecycle`/`salience`). `MemoryItem.age_summary()` computes `age_days` (now - `updated_at`) and, only when `last_verified` is set, `last_verified_age_days`. The `GET /memory/entries/{id}` response and `happyranch memory get` CLI output surface both ages at recall time. No schema change — `.md` frontmatter only.
+> **THR-091 and THR-438 (direct reads).** GET and CLI JSON retain `age_days` from `updated_at` and optional `last_verified_age_days`. Plain `memory get` now separates the last content edit from verification and lifecycle changes. See [direct reads](#direct-memory-reads).
 >
 > **THR-032 P4b (opt-in read-only KB federation).** Memory search supports `include_kb`/`--include-kb` flag (default false). KB hits are merged at read time with source labels without altering KB write governance. KB failure returns memory hits with a warning.
 >
@@ -129,6 +129,8 @@ authored_by: engineering_head            # stamped server-side
 authored_at: 2026-04-30T15:22:00Z        # stamped server-side
 updated_by: engineering_head             # stamped server-side
 updated_at: 2026-04-30T15:22:00Z         # stamped server-side
+content_updated_at: 2026-04-30T15:22:00Z # optional server stamp on add/update
+lifecycle: valid                        # explicit on new writes and restoration
 source_task: TASK-235                    # optional; the task that produced the learning
 related_to: [LRN-020, LRN-028]           # optional; validated at write time (unknown ID = 400)
 supersedes: null                         # optional LRN-NNN of an earlier learning being replaced
@@ -158,6 +160,37 @@ last_verified: 2026-07-13T08:00:00Z       # ISO-8601 timestamp of last human ver
 ```
 
 **Note on `id`:** the agent does NOT supply `id` on `add`. The daemon allocates `LRN-NNN` and stamps it. The agent supplies `id` only on `update` (to identify the target) and `promote`.
+
+#### Direct memory reads
+
+On GET by ID, LRN alias or slug, the daemon emits `body` last. The CLI
+shows status, reported task/dream source, inherited attribution, replacement
+and dates first. A missing lifecycle remains valid for compatibility consumers
+but yields `status: unknown`. Superseded and evicted notes carry a historical
+warning. A promoted pointer directs readers to the named KB entry.
+
+All memory store readers and writers use the first two standalone `---` lines
+to delimit frontmatter. Inline dashes in titles, slugs and other YAML values
+are data. Later separator lines stay in the body. Edits, retirement,
+restoration, promotion and compaction rewrite a matching file in place
+under either ID prefix unless an edit explicitly changes the slug. If a
+stored slug already disagrees with its filename, compaction still writes to
+the stored slug's path and retains the original file's reference protection.
+
+Follow incoming `supersedes` links within the same store, unifying MEM/LRN
+aliases. Each ID on the path, including the requested note's frontmatter ID,
+must resolve to its file alone across both prefixes. On conflict, retain the
+requested body and report `ambiguous`. Return the single explicitly valid,
+unpromoted successor, including through retired intermediates. Return
+`none found` for zero candidates or `ambiguous` for competing candidates,
+a cycle or an incomplete scan.
+
+Ordinary add/update stamp `content_updated_at` in UTC, even on a metadata
+update. Lifecycle changes and promotion preserve the stamp. Without a usable
+stamp, label `updated_at` as last change (edit or status change) for every
+state. Compare `last_verified` to the edit instant before rounding ages to
+days. Earlier verification is historical and missing dates leave coverage
+unknown. No backfill or change to the compaction grace clock.
 
 ### 3.4 `_index.md`
 
@@ -254,6 +287,11 @@ body: |
 
 `id` comes from the CLI positional argument, NOT the payload. `authored_*` preserved from existing file; `updated_*` re-stamped. If the slug changes, the file is renamed. Rejected with `promoted_locked` if `promoted_to` is set.
 
+An update preserves omitted `source_task` and `supersedes` fields. It keeps
+the stored link even if the predecessor file is missing and does not retire
+a restored predecessor again. An explicitly supplied predecessor ID must
+resolve. An explicit null clears the corresponding field.
+
 ### 4.3 `promote` — payload
 
 ```
@@ -334,6 +372,12 @@ This lets us land the new code path without breaking unmigrated workspaces; each
 > for flat workspaces and returns 410 if `memory/` or legacy `learnings/` exists.
 > Generated KB guidance uses `<runtime>/orgs/<slug>/kb/`, org-qualified commands,
 > required consultation and optional contribution, matching start-task.
+>
+> **Memory guidance (THR-438).** Save only what you could not find again later,
+> such as a lesson, a founder preference or a trap.
+> Never save task status, PR numbers, merge results or progress.
+> Treat a recalled note as a lead to verify against the current source
+> before relying on it.
 
 `ClaudeWorkspaceAdapter._build_sections` (and the Codex/opencode equivalents) currently says:
 

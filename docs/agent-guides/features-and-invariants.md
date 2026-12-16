@@ -2417,6 +2417,24 @@ See [Web/CLI contracts](web-and-cli.md#retired-knowledge-read-api-s1) and the
 
 ## Per-Agent Learnings
 
+Direct `memory get` reads by MEM ID, LRN alias or slug put status, reported
+task/dream source, provenance, replacement and dates before the unchanged
+body. Missing lifecycle means **unknown** for display, even though the
+compatibility field `lifecycle` still defaults to valid. Superseded and evicted
+notes are historical. A promoted pointer directs the reader to the current KB
+entry. The server follows incoming `supersedes` links in this store only and
+names a replacement only for one explicitly valid, unpromoted successor.
+
+Ordinary adds and updates stamp optional `content_updated_at`. Lifecycle
+changes and promotion preserve it. Without it, show the age of the last change
+(edit or status change). The existing `updated_at` clock still controls
+supersession grace. A `last_verified` before the edit is historical.
+
+The shared bootstrap and start-task, thread and dream skills reserve memory
+for lessons, founder preferences and traps that are hard to rediscover.
+Prefer updates, keep progress and PR history in task records, and verify
+recalled leads against current sources.
+
 Workspace prompt bootstrap (THR-366 change set A) keeps the full
 `memory/_index.md` on disk. The shared renderer caps the entire Persistent Files
 and Your Memory block at `MEMORY_BOOTSTRAP_MAX_BYTES = 4096` UTF-8 bytes, including
