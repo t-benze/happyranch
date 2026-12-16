@@ -1201,6 +1201,80 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual((response.json()["id"], response.json()["slug"]), (f"MEM-{n:03}", slug))
 
+    async def test_migration_destination_collision(self) -> None:
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        first = (legacy / "MEM-001-note-1.md").read_bytes()
+        alias = first.replace(b"id: MEM-", b"id: LRN-") + b"Only legacy copy\n"
+        (legacy / "LRN-001-note-1.md").write_bytes(alias)
+        before = self.snapshot()
+        response = await self.complete(None, status=422)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_memory_migration")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.store.root.exists())
+        self.assertFalse((self.ws / ".memory-proposals").exists())
+
+    async def test_migration_carried_name_collision(self) -> None:
+        proposal = self.proposal()
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        path = legacy / "MEM-002-note-2.md"
+        path.write_text(path.read_text().replace("slug: note-2", "slug: changed"))
+        (legacy / "mem-002-CHANGED.md").write_bytes(b"Only stray copy")
+        before = self.snapshot()
+        response = await self.complete([proposal], mixed=True, status=422)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_memory_migration")
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.store.root.exists())
+        self.assertFalse((self.ws / ".memory-proposals").exists())
+
+    async def test_mem_reflection_conflict(self) -> None:
+        await self.check_migrated_slug("MEM", conflict=True)
+
+    async def test_lrn_reflection_conflict(self) -> None:
+        await self.check_migrated_slug("LRN", conflict=True)
+
+    async def test_mem_reflection_available(self) -> None:
+        await self.check_migrated_slug("MEM", conflict=False)
+
+    async def test_lrn_reflection_available(self) -> None:
+        await self.check_migrated_slug("LRN", conflict=False)
+
+    async def check_migrated_slug(self, prefix: str, *, conflict: bool) -> None:
+        from scripts.test_agent_retirement import rows
+
+        proposal = self.proposal()
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        path = legacy / "MEM-002-note-2.md"
+        path.write_text(path.read_text().replace("id: MEM-", f"id: {prefix}-"))
+        path = path.rename(legacy / f"{prefix}-002-note-2.md")
+        payload = self.mixed()
+        url = f"{self.api}/dreams/DRM-001/complete"
+        if conflict:
+            payload["memory_proposals"] = [proposal]
+            original = path.read_text()
+            for slug in ("extra", "prior-extra"):
+                path.write_text(original.replace("slug: note-2", f"slug: {slug}"))
+                before = self.snapshot()
+                response = await self.client.post(url, json=payload)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["detail"]["code"], "slug_exists")
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(self.store.root.exists())
+                self.assertFalse((self.ws / ".memory-proposals").exists())
+            payload["learnings"][0]["slug"] = "available"
+        else:
+            path.rename(legacy / f"{prefix}-002-extra.md")
+        response = await self.client.post(url, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(rows(self.org, "threads")), 1)
+        self.assertEqual([p.name for p in sorted(self.store.root.glob("MEM-*.md"))], [
+            "MEM-001-note-1.md",
+            "MEM-002-prior-extra.md" if conflict else "MEM-002-note-2.md",
+            "MEM-003-available.md" if conflict else "MEM-003-extra.md",
+        ])
+
     async def test_save_failure(self):
         batch = [self.proposal(), self.proposal(2)]
         replace = os.replace
@@ -1288,13 +1362,37 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         runner = self.org.orchestrator
         path = self.note(2, lifecycle="evicted", source_task="TASK-2")
         original = path.read_bytes()
-        for field, broken in (
+        strict_cases = (
             ("tag", original.replace(b"- preserved", br'- "\uD800"')),
             ("source_task", original.replace(b"source_task: TASK-2", br'source_task: "\uDFFF"')),
             ("constructor", original.replace(b"- preserved", b"- !!bool maybe")),
             ("normalization", original.replace(b"---\n", b"---\nsalience: bad\n", 1)),
-        ):
+        )
+        for field, broken in strict_cases:
             self.assertNotEqual(original, broken)
+            path.write_bytes(broken)
+            with self.subTest(field=field, reader="strict"):
+                before = self.snapshot()
+                with self.assertRaises(InvalidLearningEntry):
+                    self.store.write_entry(MemoryItem("MEM-003", "extra", "Extra", "routing", "Body"), "worker")
+                with self.assertRaises(InvalidLearningEntry):
+                    self.store.compact(dry_run=False)
+                self.assertEqual(self.snapshot(), before)
+
+        active = self.note(2).read_bytes()
+        for field, broken in (
+            *strict_cases,
+            ("body bytes", original + b"\xed\xa0\x80"),
+            ("header bytes", active.replace(b"Title 2", b"\xff")),
+            ("numeric tag", active.replace(b"- preserved", b"- 123")),
+            ("scalar tags", active.replace(b"tags:\n- preserved", b"tags: preserved")),
+            ("mapping tags", active.replace(b"tags:\n- preserved", b"tags: {x: 1}")),
+            ("title", active.replace(b"title: Title 2", b"title: null")),
+            ("topic", active.replace(b"topic: routing", b"topic: [routing]")),
+            ("provenance", active.replace(b"---\n", b"---\nprovenance: {}\n", 1)),
+            ("updated_at", re.sub(rb"(?m)^updated_at: .*", b"updated_at: [1]", active)),
+        ):
+            self.assertNotIn(broken, (active, original))
             path.write_bytes(broken)
             with self.subTest(field=field, reader="task"):
                 with (
@@ -1314,13 +1412,19 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                                            json={"query": "routing"})
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual([hit["id"] for hit in r.json()["hits"]], ["MEM-001"])
-            with self.subTest(field=field, reader="strict"):
-                before = self.snapshot()
-                with self.assertRaises(InvalidLearningEntry):
-                    self.store.write_entry(MemoryItem("MEM-003", "extra", "Extra", "routing", "Body"), "worker")
-                with self.assertRaises(InvalidLearningEntry):
-                    self.store.compact(dry_run=False)
-                self.assertEqual(self.snapshot(), before)
+            self.assertEqual(path.read_bytes(), broken)
+        # Equal score, timestamp and title exercise both ID tie-breakers.
+        neighbor = self.store.path_for("MEM-001", "note-1").read_bytes()
+        for field, valid, expected in (
+            ("YAML date", re.sub(rb"(?m)^updated_at: .*", b"updated_at: 2026-12-15", active), "MEM-002"),
+            ("historical ID", neighbor.replace(b"id: MEM-001", b"id: 7"), 7),
+        ):
+            with self.subTest(field=field):
+                path.write_bytes(valid)
+                response = await self.client.post(self.api + "/agents/worker/memory/entries/search",
+                                                  json={"query": "routing"})
+                self.assertEqual(response.status_code, 200)
+                self.assertCountEqual([hit["id"] for hit in response.json()["hits"]], ["MEM-001", expected])
 
     async def test_retrieval(self):
         from runtime.infrastructure.audit_logger import AuditLogger

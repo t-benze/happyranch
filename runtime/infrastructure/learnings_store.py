@@ -481,9 +481,14 @@ class MemoryStore:
                 return path
         return None
 
-    def _find_by_slug(self, slug: str, *, exact: bool = False) -> Optional[Path]:
+    def _find_by_slug(
+        self, slug: str, *, exact: bool = False, destinations: list[Path] | None = None,
+    ) -> Optional[Path]:
         for prefix in _ID_PREFIXES:
-            for path in self._root.glob(f"{prefix}-*-{slug}.md"):
+            pattern = f"{prefix}-*-{slug}.md"
+            paths = (self._root.glob(pattern) if destinations is None
+                     else (path for path in destinations if path.match(pattern)))
+            for path in paths:
                 if exact:
                     match = self._ID_FILE_RE.match(path.name)
                     if not match or path.stem[match.end():] != slug:
@@ -742,11 +747,11 @@ class MemoryStore:
         body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
         return f"---\n{fm_text}\n---\n\n{body}"
 
-    def _parse(self, text: str) -> MemoryItem:
+    def _parse(self, text: str, *, for_retrieval: bool = False) -> MemoryItem:
         # SafeLoader constructors (including explicit scalar tags) can raise
         # arbitrary exceptions. Limit this boundary to in-memory decoding.
         try:
-            item = self._parse_record(text)
+            item = self._parse_record(text, for_retrieval=for_retrieval)
             _check_record_utf8(vars(item))
             return item
         except InvalidLearningEntry:
@@ -754,7 +759,7 @@ class MemoryStore:
         except Exception as exc:
             raise InvalidLearningEntry("invalid_metadata", "Malformed memory record") from exc
 
-    def _parse_record(self, text: str) -> MemoryItem:
+    def _parse_record(self, text: str, *, for_retrieval: bool) -> MemoryItem:
         if not text.startswith("---"):
             raise _MissingFrontmatter("missing_frontmatter", "no leading frontmatter")
         # Inline dashes belong to YAML values. Later delimiter lines belong to the body.
@@ -793,6 +798,14 @@ class MemoryStore:
             last_verified=lv_str,
             body=body,
         )
+        if for_retrieval:
+            # Validate before scoring or sorting across records. list() above
+            # can turn a scalar string or mapping into plausible-looking tags.
+            fields = (item.title, item.topic, item.provenance, item.lifecycle, item.scope, *item.tags)
+            if (not all(isinstance(value, str) for value in fields)
+                    or (fm.get("tags") is not None and not isinstance(fm["tags"], list))
+                    or (item.updated_at is not None and not isinstance(item.updated_at, (str, date)))):
+                raise InvalidLearningEntry("invalid_metadata", "Unusable memory retrieval metadata")
         if self._for_dream:
             fields = (item.id, item.slug, item.title, item.topic, item.lifecycle, item.provenance,
                       item.scope, *item.tags, *item.related_to)
@@ -808,7 +821,7 @@ class MemoryStore:
     def _read_index_entry(self, path: Path, *, for_listing: bool = False) -> MemoryItem | None:
         """Use the same retained records for index admission and publication."""
         try:
-            return self._parse(path.read_text())
+            return self._parse(path.read_text(encoding="utf-8"), for_retrieval=for_listing)
         except _MissingFrontmatter:
             if self._for_dream and self._root.name == "learnings":
                 raise  # Migration must rewrite every source.
@@ -867,9 +880,8 @@ class MemoryStore:
             return []
         hits: list[LearningSearchHit] = []
         for path in self._entry_paths():
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidLearningEntry:
+            entry = self._read_index_entry(path, for_listing=True)
+            if entry is None:
                 continue
             if entry.promoted_to is not None and not include_promoted:
                 continue
@@ -1148,9 +1160,8 @@ class MemoryStore:
         # (term score, updated_at instant, MemoryItem) for sorting
 
         for path in self._entry_paths():
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidLearningEntry:
+            entry = self._read_index_entry(path, for_listing=True)
+            if entry is None:
                 continue
             # Exclusion filters
             if entry.lifecycle != "valid":
@@ -1716,9 +1727,8 @@ class MemoryStore:
         hits: list[tuple[int, LearningSearchHit]] = []
 
         for path in self._entry_paths():
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidLearningEntry:
+            entry = self._read_index_entry(path, for_listing=True)
+            if entry is None:
                 continue
 
             # Exclusion filters
@@ -1764,7 +1774,7 @@ class MemoryStore:
                 lifecycle=entry.lifecycle,
                 provenance=entry.provenance,
                 salience=entry.salience,
-                updated_at=entry.updated_at,
+                updated_at=entry.updated_at.isoformat() if isinstance(entry.updated_at, date) else entry.updated_at,
                 inherited_from=entry.inherited_from,
                 imported_at=entry.imported_at,
             )))
@@ -1772,7 +1782,7 @@ class MemoryStore:
         # Deterministic sort: score desc, salience desc, updated_at desc,
         # title asc, id asc. Multi-pass stable sort with least-significant
         # key first so most-significant key wins on ties.
-        hits.sort(key=lambda item: item[1].id)                     # id asc
+        hits.sort(key=lambda item: str(item[1].id))                     # id asc
         hits.sort(key=lambda item: item[1].title)                   # title asc
         # updated_at desc: None/empty → last; ISO 8601 lexicographic = chronological
         hits.sort(

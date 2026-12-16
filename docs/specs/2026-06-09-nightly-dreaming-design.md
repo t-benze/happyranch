@@ -142,7 +142,8 @@ malformed sections as unknown, and distinguish these from inactive days.
 Include notes added or edited in the window and older matches on topic or
 search terms from task text. Each record carries the ID, lifecycle, body and
 a SHA-256 revision of exactly the bytes parsed, including metadata and line
-endings. A historical note is malformed if YAML construction or metadata
+endings. A historical note is malformed if UTF-8 decoding of its header
+or body fails, if YAML construction or metadata
 normalization fails, or if any retained string cannot be encoded as strict
 UTF-8. This includes escaped lone surrogates, even in nested metadata.
 Skip malformed historical notes individually during instruction refresh
@@ -152,6 +153,12 @@ and any unknown dates. For unparseable metadata use only readable top-level
 latest 200 same-agent events in the window with time, action and scope.
 Audit prose is excluded from task evidence.
 
+Ordinary digest, bootstrap, list and search readers skip individual records
+with decoding errors or unusable scoring fields, including non-text titles,
+topics or tags. Preserve historical ID rendering and use comparable sort
+keys for mixed IDs and YAML dates. Strict writes and reference scans do
+not use this retrieval filter.
+
 Completion and proposal apply omit malformed historical records from both
 index preflight and publication. Their files and allocated IDs stay intact.
 If omissions could hide protecting references, reflection writes skip inline
@@ -160,9 +167,13 @@ candidates or audits, check the rendered indexes through the final preview
 for UTF-8 encoding and content admission, even with no configured secrets.
 Legacy migration must rewrite every source. Preflight each rewritten ID and
 slug against the memory filename rules and check the filesystem name limit
-including the temporary name used for atomic writes. Malformed sources or
-unusable names return 422 `invalid_memory_migration` before staging, creating
-`memory/` or writing any companions.
+including the temporary name used for atomic writes. Require unique final
+filenames after prefix rewriting and case folding, including carried files
+and the regenerated index. Malformed sources, unusable names or collisions
+return 422 `invalid_memory_migration` before staging, creating `memory/` or
+writing any companions. Check reflection slugs against those final names
+and preceding reflections using the writer’s suffix matching rule. A
+conflict returns 422 `slug_exists` at the same boundary.
 
 Measure the assembled string passed to the executor in UTF-8 before any
 provider wrapping. The 65,536-byte limit includes names, instructions,

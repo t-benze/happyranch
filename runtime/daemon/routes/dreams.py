@@ -191,7 +191,7 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
             source_task=dream_id,
         ) for index, item in enumerate(body.learnings)]
         try:
-            check_workspace_content(workspace)
+            destinations = check_workspace_content(workspace)
             complete_history = preview.check_batch(reflections, agent=dream.agent_name)
         except (KeyError, *NOTE_PARSE_ERRORS):
             if source.name != "learnings":
@@ -199,6 +199,7 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
             raise HTTPException(422, detail={"code": "invalid_memory_migration"}) from None
         batch = await asyncio.to_thread(
             dream_proposals.prepare, org.db, dream, preview, body.memory_proposals, reflections,
+            destinations=destinations,
         )
         if body.founder_thread.needed:
             _resolve_message_recipients(org, [FOUNDER_LITERAL], body.founder_thread.body_markdown)

@@ -153,8 +153,11 @@ validation). The transcript includes metadata and two copies of the summary.
 If it exceeds 1 MiB in UTF-8, the daemon returns 422 `transcript_too_large`
 before any writes. Shorten the summary within the same invocation.
 If a legacy note cannot be migrated, including when its ID or slug produces
-an unusable filename, completion returns 422 `invalid_memory_migration`
-before any writes. Report the problem and leave the source files intact.
+an unusable filename or two files would share a destination, completion
+returns 422 `invalid_memory_migration` before any writes. Report the problem
+and leave the source files intact. Reflection slugs are checked against
+post-migration filenames, including suffix matches. On 422 `slug_exists`,
+choose an available reflection slug before retrying in this invocation.
 With `founder_thread.needed: true`, provide both nonblank `subject`
 and `body_markdown` (422 `empty_thread_subject` / `empty_thread_body`). Correct
 payload fields only within the original invocation; a refusal grants no new dream.

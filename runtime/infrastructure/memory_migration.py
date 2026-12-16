@@ -57,8 +57,8 @@ def _rewrite_entry_file(store: MemoryStore, text: str) -> tuple[str, str]:
     return store._serialize(entry), store.path_for(entry.id, entry.slug).name
 
 
-def check_workspace_content(workspace: Path) -> None:
-    """Check a pending migration without mkdir, rename, copy or index writes."""
+def check_workspace_content(workspace: Path) -> list[Path] | None:
+    """Admit a pending migration and return its destination paths without writing."""
     if (workspace / 'memory').exists() or not (workspace / 'learnings').exists():
         return
     learnings_dir = workspace / 'learnings'
@@ -67,6 +67,10 @@ def check_workspace_content(workspace: Path) -> None:
     reader = MemoryStore(learnings_dir)
     name_max = os.pathconf(workspace, "PC_NAME_MAX")
     proposed = []
+    # Reserve the regenerated index as well as carried files. Compare after
+    # rewriting LRN aliases, including on case-insensitive volumes.
+    names = {"_index.md"}
+    destinations = []
     for source in sorted(learnings_dir.iterdir()):
         if source.is_file() and source.name != '_index.md':
             if source.suffix == '.md' and source.name.startswith((CANONICAL_ID_PREFIX + '-', LEGACY_ID_PREFIX + '-')):
@@ -79,12 +83,18 @@ def check_workspace_content(workspace: Path) -> None:
                     raise InvalidLearningEntry("invalid_filename", "Migration filename too long")
                 proposed.extend((reader._parse(original).__dict__, reader._parse(rewritten).__dict__, filename))
             else:
-                proposed.extend((source.name, source.read_bytes()))
+                filename = source.name
+                proposed.extend((filename, source.read_bytes()))
+            if filename.casefold() in names:
+                raise InvalidLearningEntry("invalid_filename", "Duplicate migration destination")
+            names.add(filename.casefold())
+            destinations.append(workspace / "memory" / filename)
     admit(workspace.parents[1], proposed)
     summaries = reader.list_entries(for_write=True)
     for summary in summaries:
         summary.id = _rewrite_ids(summary.id)
     admit(workspace.parents[1], reader._index_content(summaries))
+    return destinations
 
 
 @command_scope()

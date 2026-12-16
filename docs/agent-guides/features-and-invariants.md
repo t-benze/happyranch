@@ -3349,13 +3349,18 @@ Traps:
   the summary) before staging or writing companions. Only the
   successful request publishes proposals, so an empty retry publishes none.
   Never auto-apply, delete or surface them in shared output.
+- Digest, bootstrap, list and search skip individual notes with invalid
+  UTF-8 in the header or body or unusable scoring metadata. Preserve
+  historical ID rendering and strict write and reference checks.
 - Skip historical notes that fail YAML construction, metadata normalization
   or strict UTF-8 encoding of any retained string, including nested values.
   Report dated omissions in the dream prompt. Completion and proposal apply
   leave those files intact and omit them from index preview and publication.
   Check the rendered index before mutations. Incomplete history prevents
-  inline compaction. Malformed migration sources and unusable destination
-  filenames return 422 `invalid_memory_migration` before staging.
+  inline compaction. Malformed migration sources and unusable or colliding
+  destination filenames return 422 `invalid_memory_migration` before staging.
+  Check reflection slugs against post-migration filenames using the writer’s
+  suffix matching rule. Conflicts return 422 `slug_exists` before any effects.
   At apply, unreadable endpoints return 409 `stale_revision` and indeterminate
   replacement graphs return 409 `replacement_conflict`. Keep preparation exception text
   out of the dream row, failure audit and shared reads.

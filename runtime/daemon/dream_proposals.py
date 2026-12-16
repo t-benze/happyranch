@@ -56,7 +56,7 @@ def _resolve(store, proposal, *, applying):
     return notes
 
 
-def prepare(db, dream, store, proposals, reflections):
+def prepare(db, dream, store, proposals, reflections, *, destinations: list[Path] | None = None):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", dream.id):
         _reject("invalid_dream_id")
     if len(proposals) > 5:
@@ -69,7 +69,7 @@ def prepare(db, dream, store, proposals, reflections):
             store._validate_entry_structure(item)
         except InvalidLearningEntry as exc:
             _reject(exc.code)
-        if store._find_by_slug(item.slug) or any(
+        if store._find_by_slug(item.slug, destinations=destinations) or any(
             slug == item.slug or slug.endswith("-" + item.slug) for slug in slugs
         ):
             _reject("slug_exists")
