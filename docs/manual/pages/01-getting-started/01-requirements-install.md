@@ -20,8 +20,9 @@ HappyRanch supports these built-in executor profiles:
 - opencode (`opencode`)
 - Pi (`pi`)
 
-You can install HappyRanch before choosing an executor, but the first real task
-will not run until at least one supported agentic CLI is available.
+You can install HappyRanch before choosing an executor. Before your first task,
+install the CLI your agent uses, authenticate with its provider, and
+[register the CLI with HappyRanch](04-connect-an-agentic-cli.md).
 
 HappyRanch uses the same same-owner canonical skill-store model on macOS and
 Linux. Integrity checks detect mismatches and fail closed before launch; they
