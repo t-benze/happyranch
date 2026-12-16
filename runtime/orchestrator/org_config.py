@@ -1630,9 +1630,7 @@ def write_org_setting_to_db(
             }
         return {}
 
-    for key in _ORG_WRITABLE_KEYS:
-        if key not in patch:
-            continue
+    def _write_section(key: str, candidate: dict) -> None:
         with writer.validation() if writer is not None and not effects_started else nullcontext():
             patch_val = patch[key]
 
@@ -1654,7 +1652,6 @@ def write_org_setting_to_db(
                 merged = patch_val  # scalar replacement (session_timeout_seconds, reviewer_agents)
 
             # Validate by building a full OrgConfig candidate.
-            candidate = _current_raw_dict_from_config(paths)
             candidate.pop(key, None)
             candidate[key] = merged
             _build_org_config(candidate, str(paths.org_config_path))
@@ -1691,14 +1688,13 @@ def write_org_setting_to_db(
             except ReviewerPolicyError as exc:
                 raise OrgConfigError(str(exc)) from exc
         if validate_only:
-            continue
-        effects_started = True
+            return
         if key == "reviewer_agents":
             try:
                 db.replace_reviewer_agents(merged, actor=actor)
             except ReviewerPolicyError as exc:
                 raise OrgConfigError(str(exc)) from exc
-            continue
+            return
         db.upsert_org_setting(
             section=key,
             value_json=json.dumps(merged if isinstance(merged, dict) else merged),
@@ -1706,6 +1702,19 @@ def write_org_setting_to_db(
             after=after_audit,
             actor=actor,
         )
+
+    for key in _ORG_WRITABLE_KEYS:
+        if key not in patch:
+            continue
+        with writer.validation() if writer is not None and not effects_started else nullcontext():
+            candidate = _current_raw_dict_from_config(paths)
+        # native_writer reserves ownership but does not serialize PUTs. Hold
+        # the org connection's reentrant lock from the dreaming read through
+        # its audited commit, leaving YAML I/O and other sections outside.
+        with db._lock if key == "dreaming" and not validate_only else nullcontext():
+            _write_section(key, candidate)
+        if not validate_only:
+            effects_started = True
 
     # THR-095 F1 fix: no longer mutate config.yaml on every PUT.
     # Validation happens in-memory above; the DB is the single authoritative

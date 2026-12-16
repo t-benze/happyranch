@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
@@ -29,6 +30,7 @@ from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.org_config import (
     DreamingConfig, OrgConfigError, resolve_org_setting_dreaming, seed_org_settings_from_config,
+    write_org_setting_to_db,
 )
 from runtime.orchestrator.producer_move import owner_for
 from runtime.runtime import RuntimeDir
@@ -655,6 +657,70 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.work("a", 3, 3)
         self.work("b", 4)
         await self.tick([("b", Q, 4, 0), ("a", IDLE, 3, 3)], policy=(4, 0, 1), slot=E-15*MIN)
+
+    async def overlapping_puts(self, first: dict, second: dict) -> None:
+        # Park the other real PUT at the write pass until the first has read
+        # its base. Without serialization it can then commit under that read.
+        parked, read, finished = threading.Event(), threading.Event(), threading.Event()
+        first_thread = None
+
+        def wait(event: threading.Event) -> None:
+            if not event.wait(5):
+                raise TimeoutError("settings writers did not overlap")
+
+        def trace(frame, event, arg):
+            nonlocal first_thread
+            if frame.f_code is write_org_setting_to_db.__code__ and not frame.f_locals["validate_only"]:
+                if frame.f_locals["patch"]["dreaming"] == first:
+                    if event == "call":
+                        first_thread = threading.get_ident()
+                        wait(parked)
+                elif event == "call":
+                    parked.set()
+                    wait(read)
+                elif event == "return":
+                    finished.set()
+                return trace
+            if frame.f_code.co_name == "_effective_dict" and threading.get_ident() == first_thread:
+                if event == "return":
+                    read.set()
+                    # Never wait for a competing commit while holding its lock.
+                    if not self.db._lock._is_owned():
+                        wait(finished)
+                return trace
+            return None
+
+        previous = threading.gettrace()
+        threading.settrace_all_threads(trace)
+        try:
+            async with asyncio.TaskGroup() as group:
+                puts = [group.create_task(self.client.put(PREFIX + "/settings/org", json={"dreaming": patch}))
+                        for patch in (first, second)]
+        finally:
+            threading.settrace_all_threads(previous)
+        self.assertTrue(read.is_set() and finished.is_set())
+        for put in puts:
+            self.assertEqual(put.result().status_code, 200, put.result().text)
+
+    async def test_18_overlapping_saves(self) -> None:
+        cap = {"daily_cap": 2}
+        for enrollment in ({"enabled": False}, {"agents": {"include": ["b"]}}):
+            for first, second in ((cap, enrollment), (enrollment, cap)):
+                with self.subTest(first=first, second=second):
+                    await self.fresh("ab", daily_cap=5)
+                    self.work("a", 3)
+                    original = self.stored()
+                    start = len(self.setting_events())
+                    await self.overlapping_puts(first, second)
+                    reduced = (dict(original, enabled=False) if "enabled" in enrollment else
+                               dict(original, agents=dict(original["agents"], include=["b"])))
+                    middle = dict(original, daily_cap=2) if first == cap else reduced
+                    final = dict(reduced, daily_cap=2)
+                    self.assertEqual(self.stored(), final)
+                    events = self.setting_events()[start:]
+                    self.assertEqual([(e["before"], e["after"], e["tiers"]) for e in events],
+                                     [(original, middle, list(first)), (middle, final, list(second))])
+                    await self.tick([] if "enabled" in enrollment else [("b", IDLE, 0, 0)], policy=(3, 2, 2))
 
     async def test_19_invalid(self) -> None:
         await self.fresh()
