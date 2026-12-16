@@ -119,6 +119,10 @@ class InvalidLearningEntry(ValueError):
         super().__init__(f"{code}: {message}")
 
 
+class _MissingFrontmatter(InvalidLearningEntry):
+    """Legacy non-records may be skipped even by strict reference scans."""
+
+
 class LearningIdExists(ValueError):
     def __init__(self, id: str) -> None:
         self.id = id
@@ -748,17 +752,15 @@ class MemoryStore:
         except InvalidLearningEntry:
             raise
         except Exception as exc:
-            # Ordinary writers must still fail on broken history. Only tolerant
-            # readers may omit these records, unlike missing frontmatter.
-            raise ValueError("Malformed memory record") from exc
+            raise InvalidLearningEntry("invalid_metadata", "Malformed memory record") from exc
 
     def _parse_record(self, text: str) -> MemoryItem:
         if not text.startswith("---"):
-            raise InvalidLearningEntry("missing_frontmatter", "no leading frontmatter")
+            raise _MissingFrontmatter("missing_frontmatter", "no leading frontmatter")
         # Inline dashes belong to YAML values. Later delimiter lines belong to the body.
         parts = re.split(r"(?m)^---$", text, maxsplit=2)
         if len(parts) < 3 or parts[0]:
-            raise InvalidLearningEntry("missing_frontmatter", "malformed frontmatter")
+            raise _MissingFrontmatter("missing_frontmatter", "malformed frontmatter")
         fm = yaml.safe_load(parts[1]) or {}
         body = parts[2].lstrip("\n")
         # YAML safe_load parses ISO-8601 timestamps as datetime objects.
@@ -803,15 +805,17 @@ class MemoryStore:
                     raise InvalidLearningEntry("invalid_inherited_from", "Incomplete index attribution")
         return item
 
-    def _read_index_entry(self, path: Path, *, for_bootstrap: bool = False) -> MemoryItem | None:
+    def _read_index_entry(self, path: Path, *, for_listing: bool = False) -> MemoryItem | None:
         """Use the same retained records for index admission and publication."""
         try:
             return self._parse(path.read_text())
-        except InvalidLearningEntry:
+        except _MissingFrontmatter:
             if self._for_dream and self._root.name == "learnings":
                 raise  # Migration must rewrite every source.
         except (FileNotFoundError, ValueError):
-            if not (for_bootstrap or (self._for_dream and self._root.name == "memory")):
+            # Ordinary writes use check_batch before publication. Only a
+            # read-only listing or a native dream index can omit bad history.
+            if not (for_listing or (self._for_dream and self._root.name == "memory")):
                 raise
         return None
 
@@ -822,10 +826,11 @@ class MemoryStore:
         promoted: Optional[bool] = None,
         *,
         for_bootstrap: bool = False,
+        for_write: bool = False,
     ) -> list[LearningSummary]:
         out: list[LearningSummary] = []
         for path in self._entry_paths():
-            entry = self._read_index_entry(path, for_bootstrap=for_bootstrap)
+            entry = self._read_index_entry(path, for_listing=not for_write)
             if entry is None:
                 continue
             if for_bootstrap and not (isinstance(entry.topic, str) and isinstance(entry.title, str)):
@@ -1003,7 +1008,7 @@ class MemoryStore:
     @command_scope()
     def regenerate_index(self) -> None:
         self.check_proposed()
-        summaries = [s for s in self.list_entries() if s.lifecycle != "evicted"]
+        summaries = [s for s in self.list_entries(for_write=True) if s.lifecycle != "evicted"]
         self._atomic_write(self._root / '_index.md', self._index_content(summaries))
 
     def _index_content(self, summaries: list[LearningSummary]) -> str:
@@ -1414,7 +1419,7 @@ class MemoryStore:
         for path in self._entry_paths():
             try:
                 entry = self._parse(path.read_text())
-            except InvalidLearningEntry:
+            except _MissingFrontmatter:
                 continue
             if entry.lifecycle in exclude_lifecycles:
                 continue
@@ -1532,7 +1537,7 @@ class MemoryStore:
         for path in self._entry_paths():
             try:
                 entry = self._parse(path.read_text())
-            except InvalidLearningEntry:
+            except _MissingFrontmatter:
                 entries.append((path, None))
                 continue
             entries.append((path, entry))
@@ -1586,7 +1591,7 @@ class MemoryStore:
                 continue
             try:
                 existing = self._parse(existing_path.read_text())
-            except InvalidLearningEntry:
+            except _MissingFrontmatter:
                 references.discard(existing_path)
                 errors.append(f"{cand.id}: parse_error_on_apply")
                 skipped.append({"id": cand.id, "reason": "parse_error_on_apply"})

@@ -158,8 +158,11 @@ If omissions could hide protecting references, reflection writes skip inline
 compaction. Before staging proposals or writing any notes, threads, messages,
 candidates or audits, check the rendered indexes through the final preview
 for UTF-8 encoding and content admission, even with no configured secrets.
-Legacy migration must rewrite every source, so malformed input returns 422
-`invalid_memory_migration` before staging or writing anything.
+Legacy migration must rewrite every source. Preflight each rewritten ID and
+slug against the memory filename rules and check the filesystem name limit
+including the temporary name used for atomic writes. Malformed sources or
+unusable names return 422 `invalid_memory_migration` before staging, creating
+`memory/` or writing any companions.
 
 Measure the assembled string passed to the executor in UTF-8 before any
 provider wrapping. The 65,536-byte limit includes names, instructions,

@@ -2448,6 +2448,9 @@ legacy `learnings.md` is also referenced on disk instead of inlined.
 Bootstrap regenerates a present index as well as a missing one. Historical
 malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
+The task digest, search and listings skip individual records that fail YAML
+construction, normalization or UTF-8 rendering. Ordinary writes and compaction
+still refuse these failures because an unreadable note can hide a reference.
 Prompt files are still rewritten by management/bootstrap, not per spawn; launch's read-only
 instruction-pair/readiness checks remain. Stale counts can persist until rewrite,
 but experiential title growth cannot displace later prompt instructions.
@@ -3351,7 +3354,8 @@ Traps:
   Report dated omissions in the dream prompt. Completion and proposal apply
   leave those files intact and omit them from index preview and publication.
   Check the rendered index before mutations. Incomplete history prevents
-  inline compaction. Malformed migration sources return 422 before staging.
+  inline compaction. Malformed migration sources and unusable destination
+  filenames return 422 `invalid_memory_migration` before staging.
   At apply, unreadable endpoints return 409 `stale_revision` and indeterminate
   replacement graphs return 409 `replacement_conflict`. Keep preparation exception text
   out of the dream row, failure audit and shared reads.

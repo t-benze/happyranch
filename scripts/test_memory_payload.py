@@ -27,7 +27,7 @@ from runtime.daemon.routes._org_dep import resolve_org
 from runtime.daemon.sessions import SessionTracker
 from runtime.infrastructure.database import Database
 from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
-from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+from runtime.infrastructure.learnings_store import InvalidLearningEntry, MemoryItem, MemoryStore
 
 
 class MemoryGetTests(unittest.TestCase):
@@ -1148,26 +1148,58 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([r["action"] for r in self.db.get_audit_logs("DRM-001")],
                          ["dream_founder_thread_created", "dream_completed"])
 
-    async def test_legacy_preflight(self):
+    async def test_legacy_preflight(self) -> None:
+        await self.check_legacy_preflight("MEM")
+
+    async def test_lrn_preflight(self) -> None:
+        await self.check_legacy_preflight("LRN")
+
+    async def check_legacy_preflight(self, prefix: str) -> None:
+        from scripts.test_agent_retirement import rows
+
         p = self.proposal()
-        self.store.root.rename(self.ws / "learnings")
+        legacy = self.ws / "learnings"
+        self.store.root.rename(legacy)
+        if prefix == "LRN":
+            for source in legacy.glob("MEM-*.md"):
+                source.write_text(source.read_text().replace("id: MEM-", "id: LRN-"))
+                source.rename(legacy / source.name.replace("MEM-", "LRN-"))
+            p.update(target_id="LRN-001", revision=hashlib.sha256(
+                (legacy / "LRN-001-note-1.md").read_bytes()).hexdigest())
         before = self.snapshot()
         r = await self.complete([p] * 6, mixed=True, status=422)
         self.assertEqual(r.json()["detail"]["code"], "proposal_limit")
         self.assertTrue(before == self.snapshot() and not self.store.root.exists())
-        path = self.ws / "learnings/MEM-002-note-2.md"
+        path = legacy / f"{prefix}-002-note-2.md"
         original = path.read_bytes()
-        for shape, broken in (("numeric tag", original.replace(b"- preserved", b"- 123")),
-                              *self.malformed_history(original)):
+        id_line = f"id: {prefix}-002".encode()
+        for shape, broken in (
+            ("numeric tag", original.replace(b"- preserved", b"- 123")),
+            *self.malformed_history(original),
+            ("NUL", original.replace(b"slug: note-2", br'slug: "note\0two"')),
+            ("separator", original.replace(b"slug: note-2", b"slug: note/two")),
+            ("backslash", original.replace(b"slug: note-2", br"slug: note\two")),
+            ("long slug", original.replace(b"slug: note-2", b"slug: " + b"x" * 65)),
+            ("ID separator", original.replace(id_line, b"id: MEM-002/sub")),
+            ("long temp name", original.replace(id_line, b"id: MEM-" + b"1" * 236)),
+        ):
             with self.subTest(shape=shape):
+                self.assertNotEqual(broken, original)
                 path.write_bytes(broken)
                 malformed = self.snapshot()
                 r = await self.complete([p], mixed=True, status=422)
                 self.assertEqual(r.json()["detail"]["code"], "invalid_memory_migration")
                 self.assertTrue(malformed == self.snapshot() and not self.store.root.exists())
         path.write_bytes(original)
+        threads = len(rows(self.org, "threads"))
         await self.complete([p], mixed=True)
         self.assertTrue(self.store.root.is_dir())
+        self.assertEqual(len(rows(self.org, "threads")), threads + 1)
+        for n, slug in enumerate(("note-1", "note-2", "extra"), 1):
+            mid = f"{prefix}-{n:03}" if n < 3 else "MEM-003"
+            response = await self.client.get(f"{self.api}/agents/worker/memory/entries/{mid}")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual((response.json()["id"], response.json()["slug"]), (f"MEM-{n:03}", slug))
 
     async def test_save_failure(self):
         batch = [self.proposal(), self.proposal(2)]
@@ -1246,6 +1278,49 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.org.sessions.clear("TASK-111", "worker")
         await self.review(status=403)
         self.assertTrue(before == self.snapshot())
+
+    async def test_malformed_retrieval(self) -> None:
+        from runtime.orchestrator import orchestrator
+
+        class Prepared(Exception):
+            pass
+
+        runner = self.org.orchestrator
+        path = self.note(2, lifecycle="evicted", source_task="TASK-2")
+        original = path.read_bytes()
+        for field, broken in (
+            ("tag", original.replace(b"- preserved", br'- "\uD800"')),
+            ("source_task", original.replace(b"source_task: TASK-2", br'source_task: "\uDFFF"')),
+            ("constructor", original.replace(b"- preserved", b"- !!bool maybe")),
+            ("normalization", original.replace(b"---\n", b"---\nsalience: bad\n", 1)),
+        ):
+            self.assertNotEqual(original, broken)
+            path.write_bytes(broken)
+            with self.subTest(field=field, reader="task"):
+                with (
+                    patch.object(orchestrator, "resolve_managed_skills_index", side_effect=Prepared),
+                    patch.object(runner, "_observe_memory_collection", wraps=runner._observe_memory_collection) as seen,
+                    self.assertRaises(Prepared),
+                ):
+                    runner._run_agent_impl("TASK-3", "worker", "routing")
+                renders = [c.kwargs["render"] for c in seen.call_args_list if c.args == ("expectation",)]
+                self.assertEqual([render.digest_ids for render in renders], [("MEM-001",)])
+            with self.subTest(field=field, reader="list"):
+                r = await self.client.get(self.api + "/agents/worker/memory/entries/")
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual([row["id"] for row in r.json()["entries"]], ["MEM-001"])
+            with self.subTest(field=field, reader="search"):
+                r = await self.client.post(self.api + "/agents/worker/memory/entries/search",
+                                           json={"query": "routing"})
+                self.assertEqual(r.status_code, 200)
+                self.assertEqual([hit["id"] for hit in r.json()["hits"]], ["MEM-001"])
+            with self.subTest(field=field, reader="strict"):
+                before = self.snapshot()
+                with self.assertRaises(InvalidLearningEntry):
+                    self.store.write_entry(MemoryItem("MEM-003", "extra", "Extra", "routing", "Body"), "worker")
+                with self.assertRaises(InvalidLearningEntry):
+                    self.store.compact(dry_run=False)
+                self.assertEqual(self.snapshot(), before)
 
     async def test_retrieval(self):
         from runtime.infrastructure.audit_logger import AuditLogger
