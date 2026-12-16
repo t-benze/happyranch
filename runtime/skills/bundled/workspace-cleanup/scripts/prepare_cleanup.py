@@ -184,7 +184,7 @@ def prepare(inventory_path: Path, history_path: Path, output_dir: Path,
                       inventory_snapshot_sha256=digest(output_dir / 'inventory.json'),
                       history_path=str(history_path), history_sha256=digest(history_path),
                       history_sources=history['sources'], observed_at=dt.datetime.now(dt.timezone.utc).isoformat())
-        report['receipts'].append(current_owner(bound, Path(bound['WORKSPACE'])))
+        report['receipts'].append(current_owner(bound, Path(bound['WORKSPACE']), baseline=report))
         observed_at = aware_instant(report['observed_at'])
         candidates = []
         seen: set[str] = set()

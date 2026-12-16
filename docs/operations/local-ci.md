@@ -92,9 +92,12 @@ proc inputs and CLI replies drive an empty disposable batch. Check recovery
 in both phases, repeated busy failures before and after launch, a lookalike
 detail, exact call counts, the delay and both native receipts.
 
-Use `T4` for frozen preparation recalls and `B8` for peer history. Both
+Use `T4` for preparation owner and frozen candidate recalls and `B8` for peer history. Both
 check recovery, repeated refusal, exact error matching and separate receipts.
 `B7` exercises a consistent pair of remote reads lasting over five seconds.
+On Linux it also checks that a successful transport's short-lived child
+is reaped and a lingering child refuses preservation. `B9` checks a
+34,000-file dependency tree, repeated snapshots, drift and byte limits.
 `N1` uses a synthetic Linux proc tree and a fresh evidence directory on a
 block-backed filesystem to exercise mount exclusion, changes after the host
 population check, root mismatches, retained ancestor directories and file
