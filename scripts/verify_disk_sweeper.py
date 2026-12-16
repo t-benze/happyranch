@@ -8371,49 +8371,88 @@ def c78() -> list[dict]:
                 assert saved.getmember('untracked-link').issym() and saved.getmember('untracked-link').linkname == 'untracked\n file'
             assert report['phases']['dirty_worktree']['removed_attributable_bytes'] > 0 and report['coverage']['complete'], report
             out.append(dict(variant=variant, removed=True, verified_bytes=archive['bytes'], staged_version_saved=True, ignored_disposable=True, unchanged_after_restore=unchanged_after_restore))
-    for variant in ('guard_only', 'guard_and_modified'):
+    for variant in ('guard_only', 'guard_and_modified', 'staged_guard', 'tracked_guard', 'tracked_placeholder'):
         with fixture() as f:
             repo, path = f.worktree('TASK-1')
             (path / '.gitignore').write_text('ignored/\n')
             f.git(path, 'commit', '-qm', 'unignored root guard', '--', '.gitignore')
             guard = path / '.worktree-guard.json'
             proof = guard.read_bytes()
-            initial_guard = fs.signature(guard.stat())
             assert f.git(path, 'status', '--porcelain=v1') == '?? .worktree-guard.json\n'
-            if variant == 'guard_and_modified':
+            if variant in ('tracked_guard', 'tracked_placeholder'):
+                if variant == 'tracked_placeholder':
+                    guard.write_text('{}\n')
+                f.git(path, 'add', guard.name)
+                f.git(path, 'commit', '-qm', 'tracked guard path')
+                if variant == 'tracked_guard':
+                    guard.write_text('{}\n')
+                    f.git(path, 'add', guard.name)
+                guard.write_bytes(proof)
+            initial_guard = fs.signature(guard.stat())
+            if variant != 'guard_only':
                 (path / 'source').write_text('recover this edit\n')
+            if variant == 'guard_and_modified':
                 (path / 'sub').mkdir()
                 (path / 'sub' / guard.name).write_text('ordinary untracked file\n')
+            if variant == 'staged_guard':
+                f.git(path, 'add', '.')
+            status = f.git(path, 'status', '--porcelain=v1')
+            if variant == 'staged_guard':
+                assert status == 'A  .worktree-guard.json\nM  source\n', status
             refs = f.git(repo, 'show-ref', '--heads')
             excludes = repo / '.git/info/exclude'
             before = excludes.read_bytes() if excludes.exists() else None
             original_git = ds.git
-            removals = []
-            def observe_remove(location: Path, deadline: float, *args: str, **kwargs: Any) -> str:
+            removals, restored, cleaned = [], [], []
+            def observe_guard(location: Path, deadline: float, *args: str, **kwargs: Any) -> str:
                 if args[:2] == ('worktree', 'remove'):
                     assert fs.signature(guard.stat()) == initial_guard
                     removals.append((args, guard.read_bytes(), f.git(path, 'status', '--porcelain=v1')))
-                return original_git(location, deadline, *args, **kwargs)
-            with patch.object(ds, 'git', observe_remove):
+                value = original_git(location, deadline, *args, **kwargs)
+                if args[0] in ('restore', 'clean'):
+                    intact = guard.exists() and fs.signature(guard.stat()) == initial_guard and guard.read_bytes() == proof
+                    (restored if args[0] == 'restore' else cleaned).append(intact)
+                return value
+            with patch.object(ds, 'git', observe_guard):
                 report = ds.sweep_org(f.org, time.monotonic() + 20, mode='on', now=NOW + 61 * 86400)
             item = row(report, path)
-            out.append(dict(variant=variant, removed=not path.exists(), state=item['state'], reason=item.get('reason')))
-            if path.exists():
-                continue  # Report both pre-fix failures together.
-            assert item['phase'] == 'dirty_worktree' and item['state'] == 'removed' and report['coverage']['complete'], item
-            assert removals == [(('worktree', 'remove', str(path)), proof, '?? .worktree-guard.json\n')], removals
+            out.append(dict(variant=variant, removed=not path.exists(), state=item['state'], reason=item.get('reason'),
+                            intact_after_restore=restored, intact_after_clean=cleaned))
             assert f.git(repo, 'show-ref', '--heads') == refs
             assert (excludes.read_bytes() if excludes.exists() else None) == before
+            if variant == 'tracked_placeholder':
+                assert item['state'] == 'retained' and item['reason'] == 'dirty_archive_guard_conflict', out
+                assert report['coverage']['complete'] and not (restored or cleaned or removals or item.get('archive')), item
+                assert fs.signature(guard.stat()) == initial_guard and guard.read_bytes() == proof
+                assert f.git(path, 'status', '--porcelain=v1') == status
+                assert (path / 'source').read_text() == 'recover this edit\n'
+                continue
+            if path.exists():
+                continue  # Report pre-fix failures together.
+            assert item['phase'] == 'dirty_worktree' and item['state'] == 'removed' and report['coverage']['complete'], item
+            assert all(restored) and cleaned == [True], out
+            expected_status = '' if variant == 'tracked_guard' else '?? .worktree-guard.json\n'
+            assert removals == [(('worktree', 'remove', str(path)), proof, expected_status)], removals
             archive = item['archive']
             assert archive['verified']
             tracked = next(Path(name) for name in archive['files'] if name.endswith('-tracked.patch.gz'))
-            assert (b'+recover this edit' in gzip.decompress(tracked.read_bytes())) == (variant == 'guard_and_modified')
+            assert (b'+recover this edit' in gzip.decompress(tracked.read_bytes())) == (variant != 'guard_only')
+            if variant in ('staged_guard', 'tracked_guard'):
+                assert restored and archive['modified_count'] == 2 and archive['untracked_count'] == 0
+                staged = next(Path(name) for name in archive['files'] if name.endswith('-staged.patch.gz'))
+                patch_bytes = gzip.decompress(staged.read_bytes())
+                if variant == 'staged_guard':
+                    assert b'+++ b/.worktree-guard.json\n@@ -0,0 +1 @@\n+' + proof + b'\n' in patch_bytes
+                    assert b'+++ b/source\n' in patch_bytes and b'+recover this edit\n' in patch_bytes
+                else:
+                    assert b'+++ b/.worktree-guard.json\n' in patch_bytes and b'+{}\n' in patch_bytes
+                continue
             tar = next(Path(name) for name in archive['files'] if name.endswith('.tar.gz'))
             with tarfile.open(tar, 'r:gz') as saved:
                 assert saved.extractfile(guard.name).read() == proof
                 if variant == 'guard_and_modified':
                     assert saved.extractfile('sub/' + guard.name).read() == b'ordinary untracked file\n'
-    assert all(item['removed'] for item in out), out
+    assert all(item['removed'] == (item['variant'] != 'tracked_placeholder') for item in out), out
     return out
 
 

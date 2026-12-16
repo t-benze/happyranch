@@ -2245,10 +2245,29 @@ def _admit_old_dirty(candidate: dict, evidence: Evidence, deadline: float, now: 
     return tree
 
 
+def _guard_in_head(path: Path, original: dict, deadline: float) -> bool:
+    """A tracked guard must already match HEAD without replacing the proof."""
+    entry = git(path, deadline, 'ls-tree', '-z', 'HEAD', '--', _ROOT_GUARD)
+    if not entry:
+        return False
+    with directory(path, deadline) as parent:
+        fd = os.open(_ROOT_GUARD, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, 'rb') as source:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or signature(info) != signature(original[_ROOT_GUARD]):
+                raise Retain('tree_changed_before_mutation')
+            blob = _git_bytes(path, deadline, 'hash-object', '--stdin', input_file=source).decode().strip()
+    mode = '100755' if info.st_mode & stat.S_IXUSR else '100644'
+    if entry != f'{mode} blob {blob}\t{_ROOT_GUARD}\0':
+        raise Retain('dirty_archive_guard_conflict')
+    return True
+
+
 def _restored_tree(candidate: dict, original: dict, archive: dict, deadline: float) -> dict:
     """Only saved paths/ancestor directories may differ after our restore/clean."""
     tree = snapshot(Path(candidate['path']), deadline)
     changed = set(archive['modified']) | set(archive['untracked'])
+    changed.discard(_ROOT_GUARD)  # Even an archived guard must keep its original signature.
     parents = {str(parent) for name in changed for parent in Path(name).parents}
     parents.discard('.')
     parents.add('')
@@ -2301,19 +2320,18 @@ def _owned_index(candidate: dict, deadline: float, topology: dict, retained: dic
 
 
 def _admit_restored(candidate: dict, evidence: Evidence, original: dict, archive: dict,
-                    deadline: float, topology: dict, retained: dict, *, clean: bool) -> dict:
+                    deadline: float, topology: dict, retained: dict, *, clean: bool, expected_untracked: list[str]) -> dict:
     from runtime.daemon._disk_sweep_archive import verify_saved
     path, workspace = Path(candidate['path']), Path(candidate['workspace'])
     evidence.ownership(path, workspace, path.name)
     verify_saved(archive, deadline)
     inventory = topology[candidate['repo']]
-    saved_guard = clean and _ROOT_GUARD in archive['untracked']
+    saved_guard = clean and expected_untracked == [_ROOT_GUARD]
     before = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean, saved_guard=saved_guard)
     git(path, deadline, 'diff', '--quiet', 'HEAD', '--')
     git(path, deadline, 'diff', '--cached', '--quiet', 'HEAD', '--')
     untracked = _git_bytes(path, deadline, 'ls-files', '--others', '--exclude-standard', '-z').split(b'\0')[:-1]
-    remaining = [_ROOT_GUARD] if saved_guard else []
-    if [os.fsdecode(name) for name in untracked] != (remaining if clean else archive['untracked']):
+    if [os.fsdecode(name) for name in untracked] != expected_untracked:
         raise Retain('dirty_restore_untracked_changed')
     first = _restored_tree(candidate, original, archive, deadline)
     after = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean, saved_guard=saved_guard)
@@ -2343,6 +2361,7 @@ def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, re
             if candidate['repo'] in uncertain_repos:
                 raise _RegistrationUnknown('unknown_repository_registration_scope')
             tree = _admit_old_dirty(candidate, evidence, deadline, now, retained, topology)
+            tracked_guard = _guard_in_head(Path(candidate['path']), tree, deadline)
             amount, _ = allocated(tree, measured)
             phase['measured_allocated_bytes'] += amount
             candidate.update(state='eligible', allocated_bytes=amount)
@@ -2369,19 +2388,33 @@ def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, re
             mutation_started = True
             # Whole-tree restore can rewrite stat-stale but unchanged files,
             # invalidating the unsaved-path snapshot guard. Touch only saved paths.
-            if archive['modified']:
+            modified = [name for name in archive['modified'] if name != _ROOT_GUARD]
+            if modified:
                 git(path, deadline, 'restore', '--source=HEAD', '--staged', '--worktree', '--',
-                    *(':(literal)' + name for name in archive['modified']))
+                    *(':(literal)' + name for name in modified))
+            # Undo the saved index change only. A staged addition becomes untracked.
+            expected = list(archive['untracked'])
+            if _ROOT_GUARD in archive['modified']:
+                git(path, deadline, 'restore', '--source=HEAD', '--staged', '--', ':(literal)' + _ROOT_GUARD)
+                if tracked_guard:
+                    # A staged deletion can also put the proof in the untracked tar.
+                    expected = [name for name in expected if name != _ROOT_GUARD]
+                elif not git(path, deadline, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--', _ROOT_GUARD):
+                    expected.append(_ROOT_GUARD)
+                    expected.sort(key=os.fsencode)
             # This clean-content check may refresh stale index stat entries even
             # with optional locks off. Include that own write in the baseline.
             git(path, deadline, 'diff', '--quiet', 'HEAD', '--')
             _owned_index(candidate, deadline, topology, retained)
-            _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=False)
+            _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained,
+                            clean=False, expected_untracked=expected)
             # Keep the archived ownership proof for every remaining gate.
-            saved_guard = _ROOT_GUARD in archive['untracked']
+            saved_guard = _ROOT_GUARD in expected
+            remaining_untracked = [_ROOT_GUARD] if saved_guard else []
             clean_exclude = ('-e', '/' + _ROOT_GUARD) if saved_guard else ()
             git(path, deadline, 'clean', '-fd', *clean_exclude)
-            clean_tree = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=True)
+            clean_tree = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained,
+                                         clean=True, expected_untracked=remaining_untracked)
             rows = _candidate_registration(repo, path, deadline, inventory=topology[str(repo)], retained=retained)
             rows.require(path, deadline)
             admitted_head, admitted_branch = rows[str(path)].get('HEAD'), rows[str(path)].get('branch')
@@ -2394,7 +2427,8 @@ def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, re
                     excludes.flush()
                     excludes_file = excludes.name
                 # Re-scan after the potentially slow metadata check, then current owner.
-                latest = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=True)
+                latest = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained,
+                                         clean=True, expected_untracked=remaining_untracked)
                 if not trees_equal(clean_tree, latest, deadline):
                     raise Retain('tree_changed_before_mutation')
                 git(repo, deadline, 'worktree', 'remove', str(path), excludes_file=excludes_file)

@@ -112,21 +112,34 @@ No extraction or symlink target traversal occurs. Private temporary staging is
 removed only within this invocation's exclusive directory; interrupted staging
 is left unknown, never used as evidence of a valid save.
 
-Before the first destructive action, all admission and original snapshot checks
-repeat and the published archives are freshly rehashed. Then the worker uses:
+Before saving, a root `.worktree-guard.json` tracked in HEAD must be a
+regular blob matching the on-disk proof's bytes and executable bit. A conflict
+such as a committed placeholder retains the item as `dirty_archive_guard_conflict`
+without modifying the index or worktree. Before the first destructive action,
+all admission and original snapshot checks repeat and the published archives
+are freshly rehashed. Then the worker uses the applicable commands below.
 
 ```
-git restore --source=HEAD --staged --worktree -- <literal-verified-modified-paths>
+git restore --source=HEAD --staged --worktree -- <other-literal-verified-modified-paths>
+git restore --source=HEAD --staged -- ':(literal).worktree-guard.json'
 git clean -fd [-e /.worktree-guard.json]
 git [-c core.excludesFile=<temporary-file>] worktree remove <exact-registered-path>
 ```
 
-Both bracketed options apply only when the verified untracked tar includes
-the root `.worktree-guard.json`. Even a guard-only worktree follows the same
-dirty classification and age rules. Clean preserves that file. The final gates
-recheck ownership and the original guard signature, and require exactly that
-one untracked entry in both status and the untracked list. Only the removal
-command uses a temporary exclude containing the single root-anchored rule
+Restore never writes the root guard on disk. Only a guard in the verified
+patch set gets the index-only restore. A staged addition then becomes
+untracked, while restoring a staged deletion makes the matching proof tracked
+again. The pre-clean check accounts for this transition in the exact saved
+untracked list. The archive itself stays unchanged.
+
+Both bracketed options apply only when the saved root guard is untracked
+and visible to Git after restore. Even a guard-only worktree follows the same
+dirty classification and age rules. Clean preserves the proof. Every admission
+after restore rechecks ownership and the original guard signature. Both final
+gates require exactly that one entry in status and the untracked list for a
+visible untracked guard, or empty results for a tracked or ignored guard.
+Only the removal command uses a temporary exclude containing the single
+root-anchored rule
 `/.worktree-guard.json`. Repository ignore files remain untouched. A higher
 priority negation or other dirt visible to Git still blocks non-force removal.
 
@@ -167,7 +180,8 @@ unreached new candidate, unfinished inventory or partial effect prevents a
 complete scheduled night under that existing definition.
 
 Disposable C78–C83 cover staged/working/binary/untracked-only saves, unignored
-root guards alone and alongside tracked edits and a nested namesake, old/future
+root guards alone and alongside tracked edits and a nested namesake, staged
+guard additions, matching and conflicting guards in HEAD, old/future
 mtime-only changes on an unchanged tracked file, ignored-file
 disposal, readback/cap keeps, 59-day and admin-age exclusions, preview, nested
 repos/submodules, fresh archive/job refusals, global phase order, persisted phase
