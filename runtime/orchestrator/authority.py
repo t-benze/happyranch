@@ -2081,6 +2081,12 @@ def _build_release_schema_digest(layout: str, history: str, naming_version: int,
                         conn.execute("INSERT INTO identity_name_claims VALUES (?,?,?,?,?)",
                                      ("founder", "founder", "founder", 1, 0))
                         validate_names(conn, org_slug="release-reference")
+                # Org startup installs both extensions outside the workflow
+                # transaction. Keep the disposable reference in lockstep.
+                from runtime.infrastructure.thread_file_operations import install_thread_file_schema
+                from runtime.infrastructure.thread_message_operations import install_send_schema
+                install_thread_file_schema(fresh)
+                install_send_schema(fresh)
                 _release_schema_digest_cache[key] = _live_schema_digest(fresh)
             finally:
                 fresh.close()
