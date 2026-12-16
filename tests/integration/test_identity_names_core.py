@@ -1139,6 +1139,8 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
                            name='code_reviewer')
         (paths.agents_dir / 'code_reviewer.md').write_text(render_agent_text(reviewer))
         TeamsRegistry.load(root).add_worker('engineering', 'code_reviewer')
+        # Startup only attaches installed orgs. This fixture owns a fresh root.
+        workflow_schema.initialize_fresh_org_database(paths.db_path, expected_org_slug='alpha').close()
         # Explicit ABI: Claude4 positional args; Codex/OpenCode3 with actual
         # principal pinned in the plan, never read from a nonexistent fourth.
         plan=DeterministicPlan(location/'plan.sh')

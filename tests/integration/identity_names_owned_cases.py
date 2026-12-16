@@ -125,6 +125,9 @@ def release_seed(path, history, layout, *, names=False, slug='alpha'):
         finally: conn.close()
     db = Database(path)
     try:
+        # This roster has no reviewer. Unclassified legacy settings would
+        # select code_reviewer and fence the org before naming can be tested.
+        db.replace_reviewer_agents([])
         with db.workflow_schema_transaction() as conn:
             _execute_release_ddl(conn, literals['CANONICAL_WORKFLOW_DDL'])
             stamp='2026-10-09T00:00:00+00:00'
