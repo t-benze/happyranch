@@ -107,7 +107,7 @@ class PauseBrowser:
                 if wrong != label:
                     expect(root_control.get_by_text(wrong, exact=True)).to_have_count(0, timeout=self.c.remaining(5)*1000)
                     self.c.remaining()
-            expect(main.locator("h1").get_by_text("in_progress", exact=False).first).to_be_visible(timeout=self.c.remaining(5)*1000)
+            expect(main.locator("h1").get_by_text("In progress" if locale == "en" else "进行中", exact=True)).to_be_visible(timeout=self.c.remaining(5)*1000)
             self.c.remaining()
             self.recall_dom(rendered, locale)
             expect(main.get_by_text("PAUSE_RESTART_DONE", exact=False)).to_have_count(0, timeout=self.c.remaining(5)*1000)
