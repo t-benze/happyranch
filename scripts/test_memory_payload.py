@@ -318,6 +318,30 @@ class MemoryGetTests(unittest.TestCase):
                 self.assert_note(note)
                 self.assert_note(first, "none found" if fields else "MEM-002")
 
+    def test_put_after_partial_restore(self) -> None:
+        self.post_note(1, title="Plain note")
+        note = self.post_note(2, title="Plain note", source_task="TASK-12", supersedes="LRN-001")
+        root = self.store.root
+        backup = root.rename(root.with_name("backup"))
+        root.mkdir()
+        path = root / "MEM-002-note-2.md"
+        original = (backup / path.name).read_bytes()
+        edit = dict(slug="note-2", title="Plain note", topic="topic", body="Edited")
+        for key in ("MEM-002", "LRN-002"):
+            with self.subTest(key=key):
+                path.write_bytes(original)
+                self.assert_note(note)
+                explicit = self.client.put(self.entries + key, json=dict(edit, supersedes="LRN-001"))
+                self.assertIn(explicit.status_code, (400, 404), explicit.text)
+                self.assertEqual(path.read_bytes(), original)
+                response = self.client.put(self.entries + key, json=edit)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assert_note(dict(note, body="Edited\n", content_updated_at=response.json()["updated_at"]))
+
+        missing = self.client.put(self.entries + "MEM-001", json=edit)
+        self.assertEqual(missing.status_code, 404, missing.text)
+        self.assertEqual(missing.json()["detail"], {"error": "id_not_found", "id": "MEM-001"})
+
     def test_compact_inline_note(self) -> None:
         self.post_note(1)
         note = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001", salience=5)

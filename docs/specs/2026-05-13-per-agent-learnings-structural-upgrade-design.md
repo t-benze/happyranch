@@ -287,9 +287,10 @@ body: |
 
 `id` comes from the CLI positional argument, NOT the payload. `authored_*` preserved from existing file; `updated_*` re-stamped. If the slug changes, the file is renamed. Rejected with `promoted_locked` if `promoted_to` is set.
 
-An update preserves omitted `source_task` and `supersedes` fields. An explicit
-null clears the corresponding field. Keeping an existing link by omission
-does not retire a restored predecessor again.
+An update preserves omitted `source_task` and `supersedes` fields. It keeps
+the stored link even if the predecessor file is missing and does not retire
+a restored predecessor again. An explicitly supplied predecessor ID must
+resolve. An explicit null clears the corresponding field.
 
 ### 4.3 `promote` — payload
 

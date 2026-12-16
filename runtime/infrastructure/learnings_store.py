@@ -573,13 +573,8 @@ class MemoryStore:
         entry.last_verified = existing.last_verified
         entry.inherited_from = deepcopy(existing.inherited_from)
         entry.imported_at = existing.imported_at
-        # Omission keeps attribution and the existing edge. Only a supplied
-        # predecessor requests retirement (it may have since been restored).
-        requested_predecessor = entry.supersedes
         if entry.source_task is None and "source_task" not in explicit_fields:
             entry.source_task = existing.source_task
-        if entry.supersedes is None and "supersedes" not in explicit_fields:
-            entry.supersedes = existing.supersedes
         self.check_proposed(entry)
         self._validate_entry_structure(entry)
         self._validate_cross_refs(entry)
@@ -589,6 +584,10 @@ class MemoryStore:
                 raise LearningSlugExists(entry.slug)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         stamped = MemoryItem(**{**entry.__dict__})
+        # Carry an omitted link only on the saved copy. Its predecessor may
+        # be missing or restored and needs neither validation nor retirement.
+        if entry.supersedes is None and "supersedes" not in explicit_fields:
+            stamped.supersedes = existing.supersedes
         stamped.authored_by = existing.authored_by
         stamped.authored_at = existing.authored_at
         stamped.updated_by = agent
@@ -602,9 +601,9 @@ class MemoryStore:
             existing_path.unlink()
         # THR-032 P3b: supersede marking on update
         _superseded_prior = None
-        if requested_predecessor is not None:
-            _superseded_prior = self._mark_superseded_by(requested_predecessor, stamped.id, agent)
-        stamped._superseded_target_id = requested_predecessor if _superseded_prior else None
+        if entry.supersedes is not None:
+            _superseded_prior = self._mark_superseded_by(entry.supersedes, stamped.id, agent)
+        stamped._superseded_target_id = entry.supersedes if _superseded_prior else None
         return stamped
 
     def _entry_path(self, id_or_slug: str) -> Path:
