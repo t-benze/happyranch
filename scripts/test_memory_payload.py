@@ -16,6 +16,7 @@ from unittest.mock import Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+import yaml
 
 from cli.commands import learning
 from runtime.daemon.routes import agents
@@ -26,6 +27,9 @@ from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
 
 
 class MemoryGetTests(unittest.TestCase):
+    entries = "/api/v1/orgs/synthetic/agents/synthetic/memory/entries/"
+    correction = "Correction --- second opinion"
+
     def setUp(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (root / "org").mkdir()
@@ -209,6 +213,118 @@ class MemoryGetTests(unittest.TestCase):
                     if n == 1:
                         self.assertEqual(api["replacement"], "ambiguous")
                         self.assertIn("replacement: ambiguous", text)
+
+    def post_note(self, n: int, **fields: object) -> dict:
+        payload = dict(slug=f"note-{n}", title="Original", topic="topic",
+                       body=f"Advice {n}\n---\nDetails\n")
+        payload.update(fields)
+        created = datetime(2026, 1, n, tzinfo=timezone.utc)
+        with patch("runtime.infrastructure.learnings_store.command_time", return_value=created):
+            response = self.client.post(self.entries, json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(response.json()["id"], f"MEM-{n:03}")
+        stamp = created.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return dict(payload, id=f"MEM-{n:03}", authored_by="synthetic", authored_at=stamp,
+                    content_updated_at=stamp, lifecycle="valid")
+
+    def assert_note(self, note: dict, replacement: str = "none found") -> None:
+        mid, slug = note["id"], note["slug"]
+        expected = {"source_task": None, "supersedes": None, "promoted_to": None, **note}
+        with self.subTest(file=mid):
+            path = self.store.root / f"{mid}-{slug}.md"
+            self.assertEqual(list(self.store.root.glob(f"*-{mid[4:]}-*.md")), [path])
+            front, body = path.read_bytes().split(b"\n---\n\n", 1)
+            self.assertEqual(body, note["body"].encode())
+            metadata = yaml.safe_load(front)
+            for name, value in expected.items():
+                if name != "body":
+                    self.assertEqual(metadata.get(name), value, name)
+        for key in (mid, "LRN-" + mid[4:], slug):
+            with self.subTest(key=key):
+                text, api = self.read(key)
+                self.assertEqual(api["replacement"], replacement)
+                self.assertEqual(api["status"], "promoted pointer" if note.get("promoted_to") else note["lifecycle"])
+                self.assertEqual(api["reported_source"], expected["source_task"])
+                self.assertEqual({k: api[k] for k in expected}, expected)
+                self.assertTrue(text.endswith(note["body"] + "\n"))
+                if note["lifecycle"] in ("superseded", "evicted"):
+                    self.assertIn("historical only, check current guidance before acting", text)
+                    self.assertIn("replacement: " + replacement, text)
+
+    def test_repeated_put_preserves_retirement(self) -> None:
+        original = self.post_note(1, body="Advice 1\n")
+        self.post_note(2, supersedes="MEM-001")
+        edit = dict(slug="note-1", title=self.correction, topic="topic", body="Advice 1\n")
+        for day in (3, 4):
+            with patch("runtime.infrastructure.learnings_store.datetime", wraps=datetime) as clock:
+                clock.now.return_value = datetime(2026, 1, day, tzinfo=timezone.utc)
+                response = self.client.put(self.entries + "MEM-001", json=edit)
+            with self.subTest(day=day):
+                self.assertEqual(response.status_code, 200, response.text)
+                original.update(edit, lifecycle="superseded", content_updated_at=f"2026-01-0{day}T00:00:00Z")
+                self.assert_note(original, "MEM-002")
+
+    def test_retired_inline_intermediate_and_fork(self) -> None:
+        first = self.post_note(1)
+        middle = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001")
+        third = self.post_note(3, supersedes="MEM-002")
+        first["lifecycle"] = middle["lifecycle"] = "superseded"
+        self.assert_note(first, "MEM-003")
+        self.assert_note(middle, "MEM-003")
+        self.assert_note(third)
+        fourth = self.post_note(4, supersedes="MEM-001")
+        self.assert_note(first, "ambiguous")
+        self.assert_note(middle, "MEM-003")
+        self.assert_note(fourth)
+
+    def test_retire_inline_slug_in_place(self) -> None:
+        first = self.post_note(1, slug="check---this", source_task="TASK-12")
+        self.post_note(2, supersedes="MEM-001")
+        self.assert_note(dict(first, lifecycle="superseded"), "MEM-002")
+
+    def test_inline_lifecycle(self) -> None:
+        self.post_note(1)
+        note = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001")
+        for state in ("evicted", "valid"):
+            response = self.client.patch(self.entries + "LRN-002/lifecycle",
+                                         json={"lifecycle": state, "reason": "fixture"})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assert_note(dict(note, lifecycle=state))
+
+    def test_inline_promotion(self) -> None:
+        self.post_note(1)
+        note = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001")
+        kb = self.store.root.parents[2] / "kb"
+        kb.mkdir(exist_ok=True)
+        (kb / "current.md").write_text("Current guidance\n")
+        response = self.client.post(self.entries + "MEM-002/promote", json={"kb_slug": "current"})
+        self.assertEqual(response.status_code, 200, response.text)
+        stamp = response.json()["updated_at"]
+        stub = f"See KB precedent: `current`.\n\n_Promoted from local learning MEM-002 on {stamp}._\n"
+        self.assert_note(dict(note, promoted_to="current", body=stub))
+
+    def test_put_preserves_omitted_source_and_link(self) -> None:
+        first = self.post_note(1)
+        note = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001")
+        restored = self.client.patch(self.entries + "MEM-001/lifecycle",
+                                     json={"lifecycle": "valid", "reason": "fixture"})
+        self.assertEqual(restored.status_code, 200)
+        edit = dict(slug="renamed---note", title=self.correction, topic="topic", body="Edited\n")
+        for fields in ({}, {"supersedes": None, "source_task": None}):
+            with self.subTest(fields=fields):
+                response = self.client.put(self.entries + "LRN-002", json={**edit, **fields})
+                self.assertEqual(response.status_code, 200, response.text)
+                note.update(edit, content_updated_at=response.json()["updated_at"], **fields)
+                self.assert_note(note)
+                self.assert_note(first, "none found" if fields else "MEM-002")
+
+    def test_compact_inline_note(self) -> None:
+        self.post_note(1)
+        note = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001", salience=5)
+        response = self.client.post(self.entries + "compact", json={"dry_run": False, "stale_days": 0})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("MEM-002", response.json()["evicted"])
+        self.assert_note(dict(note, lifecycle="evicted"))
 
     def test_replacement_start_identity(self) -> None:
         self.add(1, lifecycle="superseded")

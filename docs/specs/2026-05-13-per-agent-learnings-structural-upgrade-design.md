@@ -169,7 +169,14 @@ and dates first. A missing lifecycle remains valid for compatibility consumers
 but yields `status: unknown`. Superseded and evicted notes carry a historical
 warning. A promoted pointer directs readers to the named KB entry.
 
-Direct reads and replacement scans recognize `---` only on its own line.
+All memory store readers and writers use the first two standalone `---` lines
+to delimit frontmatter. Inline dashes in titles, slugs and other YAML values
+are data. Later separator lines stay in the body. Edits, retirement,
+restoration, promotion and compaction rewrite a matching file in place
+under either ID prefix unless an edit explicitly changes the slug. If a
+stored slug already disagrees with its filename, compaction still writes to
+the stored slug's path and retains the original file's reference protection.
+
 Follow incoming `supersedes` links within the same store, unifying MEM/LRN
 aliases. Each ID on the path, including the requested note's frontmatter ID,
 must resolve to its file alone across both prefixes. On conflict, retain the
@@ -279,6 +286,10 @@ body: |
 ```
 
 `id` comes from the CLI positional argument, NOT the payload. `authored_*` preserved from existing file; `updated_*` re-stamped. If the slug changes, the file is renamed. Rejected with `promoted_locked` if `promoted_to` is set.
+
+An update preserves omitted `source_task` and `supersedes` fields. An explicit
+null clears the corresponding field. Keeping an existing link by omission
+does not retire a restored predecessor again.
 
 ### 4.3 `promote` — payload
 

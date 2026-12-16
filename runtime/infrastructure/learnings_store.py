@@ -12,6 +12,7 @@ import os
 import re
 import tempfile
 from collections import Counter
+from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -547,7 +548,7 @@ class MemoryStore:
     @command_scope()
     def update_entry(
         self, id: str, entry: MemoryItem, agent: str,
-        *, salience: int | None = None,
+        *, salience: int | None = None, explicit_fields: Collection[str] = (),
     ) -> MemoryItem:
         self.validate_id(id)
         existing_path = self._find_by_id(id)
@@ -572,6 +573,13 @@ class MemoryStore:
         entry.last_verified = existing.last_verified
         entry.inherited_from = deepcopy(existing.inherited_from)
         entry.imported_at = existing.imported_at
+        # Omission keeps attribution and the existing edge. Only a supplied
+        # predecessor requests retirement (it may have since been restored).
+        requested_predecessor = entry.supersedes
+        if entry.source_task is None and "source_task" not in explicit_fields:
+            entry.source_task = existing.source_task
+        if entry.supersedes is None and "supersedes" not in explicit_fields:
+            entry.supersedes = existing.supersedes
         self.check_proposed(entry)
         self._validate_entry_structure(entry)
         self._validate_cross_refs(entry)
@@ -587,16 +595,16 @@ class MemoryStore:
         stamped.updated_at = now
         stamped.content_updated_at = now
         stamped.lifecycle_recorded = True
-        target = self.path_for(stamped.id, stamped.slug)
+        target = existing_path if stamped.slug == existing.slug else self.path_for(stamped.id, stamped.slug)
         self._atomic_write(target, self._serialize(stamped))
         # Remove the old file if slug changed
         if existing_path != target and existing_path.exists():
             existing_path.unlink()
         # THR-032 P3b: supersede marking on update
         _superseded_prior = None
-        if entry.supersedes is not None:
-            _superseded_prior = self._mark_superseded_by(entry.supersedes, stamped.id, agent)
-        stamped._superseded_target_id = entry.supersedes if _superseded_prior else None
+        if requested_predecessor is not None:
+            _superseded_prior = self._mark_superseded_by(requested_predecessor, stamped.id, agent)
+        stamped._superseded_target_id = requested_predecessor if _superseded_prior else None
         return stamped
 
     def _entry_path(self, id_or_slug: str) -> Path:
@@ -613,7 +621,7 @@ class MemoryStore:
 
     def read_with_replacement(self, id_or_slug: str) -> tuple[MemoryItem, str]:
         path = self._entry_path(id_or_slug)
-        entry = self._parse(path.read_text(), direct_read=True)
+        entry = self._parse(path.read_text())
         return entry, self.current_replacement(entry.id, path)
 
     def current_replacement(self, entry_id: str, start_path: Path) -> str:
@@ -632,7 +640,7 @@ class MemoryStore:
                 text = path.read_text()
                 if "supersedes" not in text:
                     continue
-                item = self._parse(text, direct_read=True)
+                item = self._parse(text)
             except (OSError, ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError):
                 # An incomplete graph cannot establish uniqueness.
                 return "ambiguous"
@@ -696,12 +704,11 @@ class MemoryStore:
         body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
         return f"---\n{fm_text}\n---\n\n{body}"
 
-    def _parse(self, text: str, *, direct_read: bool = False) -> MemoryItem:
+    def _parse(self, text: str) -> MemoryItem:
         if not text.startswith("---"):
             raise InvalidLearningEntry("missing_frontmatter", "no leading frontmatter")
-        # Inline dashes in a title are data. Limit the delimiter change to
-        # direct recall and its scan so bulk consumers retain their semantics.
-        parts = re.split(r"(?m)^---$", text, maxsplit=2) if direct_read else text.split("---", 2)
+        # Inline dashes belong to YAML values. Later delimiter lines belong to the body.
+        parts = re.split(r"(?m)^---$", text, maxsplit=2)
         if len(parts) < 3 or parts[0]:
             raise InvalidLearningEntry("missing_frontmatter", "malformed frontmatter")
         fm = yaml.safe_load(parts[1]) or {}
@@ -839,8 +846,7 @@ class MemoryStore:
         stamped.updated_by = agent
         stamped.updated_at = now
         self.check_proposed(stamped)
-        target = self.path_for(stamped.id, stamped.slug)
-        self._atomic_write(target, self._serialize(stamped))
+        self._atomic_write(existing_path, self._serialize(stamped))
         return stamped
 
     def _content(self, *content: object) -> None:
@@ -1277,8 +1283,7 @@ class MemoryStore:
         stamped.updated_at = now
         # Write to the canonical on-disk id file (never resurrect LRN)
         self.check_proposed(stamped)
-        target = self.path_for(existing.id, existing.slug)
-        self._atomic_write(target, self._serialize(stamped))
+        self._atomic_write(existing_path, self._serialize(stamped))
         return stamped, prior
 
     # ── THR-032 P3b: manual memory compaction ──
@@ -1307,8 +1312,7 @@ class MemoryStore:
         stamped.lifecycle = "superseded"
         stamped.updated_by = agent
         stamped.updated_at = now
-        target = self.path_for(existing.id, existing.slug)
-        self._atomic_write(target, self._serialize(stamped))
+        self._atomic_write(existing_path, self._serialize(stamped))
         return prior
 
     # Cross-reference detection helpers for compaction protection
@@ -1522,7 +1526,11 @@ class MemoryStore:
             stamped.lifecycle = "evicted"
             stamped.updated_by = "compaction"
             stamped.updated_at = now_str
-            target = self.path_for(existing.id, existing.slug)
+            # Keep either on-disk prefix. A pre-existing filename/slug
+            # mismatch leaves the original reference source active.
+            target = existing_path
+            if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(existing.id)):
+                target = self.path_for(existing.id, existing.slug)
             self._atomic_write(target, self._serialize(stamped))
             evicted.append(cand.id)
             # Automatic callers audit each persisted eviction before another

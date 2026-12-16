@@ -3603,7 +3603,9 @@ async def update_learning(
         except LearningNotFound:
             prior_slug = None  # store.update_entry will raise its own LearningNotFound
         try:
-            written = store.update_entry(id, entry, agent=agent_name, salience=body.salience)
+            written = store.update_entry(
+                id, entry, agent=agent_name, salience=body.salience, explicit_fields=body.model_fields_set,
+            )
         except LearningNotFound:
             raise HTTPException(status_code=404, detail={"error": "id_not_found", "id": id})
         except PromotedLocked as e:
