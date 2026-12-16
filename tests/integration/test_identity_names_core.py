@@ -129,7 +129,7 @@ def test_a1_install_migrate_reopen(tmp_path, monkeypatch):
             org=state.orgs['alpha']
             try:
                 assert result['slug']=='alpha' and org.naming_readiness=='ready'
-                assert workflow_schema.validate_workflow_schema(org.db._conn,expected_org_slug='alpha')=='G'
+                assert workflow_schema.validate_workflow_schema(org.db._conn,expected_org_slug='alpha')=='J'
                 record(node,case,org,tmp_path)
             finally: org.close()
         else:
@@ -296,10 +296,17 @@ def test_a5_enroll_rename_race(tmp_path,monkeypatch, case_ids=None):
                 async with org.workflow_authority.async_writer_interval(publisher='identity_name_changed'):
                     operations=[rename(org,'Sam',revision=1),creator]
                     if case.endswith('create-first'):operations.reverse()
-                    tasks=[asyncio.create_task(c) for c in operations]
-                    queued=asyncio.Event()
-                    asyncio.get_running_loop().call_soon(queued.set)
-                    await queued.wait()
+                    # Creation awaits content admission before joining the writer
+                    # queue. Establish FIFO order at the lock, not task creation.
+                    tasks = []
+                    lock = org.workflow_authority._async_writer_lock
+                    async with asyncio.timeout(5):
+                        for operation in operations:
+                            task = asyncio.create_task(operation)
+                            tasks.append(task)
+                            while sum(not w.done() for w in lock._waiters or ()) < len(tasks):
+                                assert not task.done(), task.result()
+                                await asyncio.sleep(0)
                     assert len([w for w in org.workflow_authority._async_writer_lock._waiters if not w.done()])==2
                 return await asyncio.gather(*tasks,return_exceptions=True)
             outcomes=run(race())
@@ -502,10 +509,17 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 elif case=='session':
                     # Actual started thread invocation is the supported session
                     # quiescence contract (ordinary active session alone is not).
-                    from runtime.models import ThreadInvocationPurpose,ThreadRecord
+                    from runtime.models import ThreadMessageKind,ThreadRecord
                     org.db.insert_thread(ThreadRecord(id='THR-LIVE',subject='owned live invocation'))
-                    token=org.db.mint_thread_invocation(thread_id='THR-LIVE',agent_name='maker',triggering_seq=1,purpose=ThreadInvocationPurpose.REPLY)
-                    org.db.stamp_invocation_started(token.invocation_token,session_id='sess-live')
+                    org.db.add_thread_participant('THR-LIVE', 'maker', added_by='founder')
+                    org.db.record_conversational_arrival(thread_id='THR-LIVE', speaker='founder',
+                        kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic', recipients=['maker'])
+                    token = org.db.get_reply_delivery_state('THR-LIVE', 'maker').queued_invocation_token
+                    owner = org.db._team_move_coordinator.threads.reserve(token)
+                    owner.claim = org.db.peek_conversational_reply(token)
+                    owner.retry_schedule('host', ())
+                    assert owner.commit()
+                    assert org.db.get_pending_invocation(token).started_at is not None
                 elif case=='schedule':
                     from tests.integration.identity_names_owned_cases import seed_cleanup
                     seed_cleanup(org)
@@ -513,9 +527,14 @@ def test_a7_terminate_bootstrap(tmp_path,monkeypatch):
                 elif case=='archive-collision':
                     folder=OrgPaths(org.root).agents_dir/'_terminated';folder.mkdir();(folder/'maker.md').write_bytes((OrgPaths(org.root).agents_dir/'maker.md').read_bytes())
                 before=snapshot(org)
-                with pytest.raises(HTTPException) as error:run(terminate(org,subject))
-                assert error.value.status_code==409
-                assert snapshot(org)==before
+                try:
+                    with pytest.raises(HTTPException) as error:run(terminate(org,subject))
+                    assert error.value.status_code==409
+                    assert snapshot(org)==before
+                finally:
+                    if case == 'session':
+                        owner.terminal(None)
+                        owner.finish(deferred=False, failed=False)
             record(node,case,org,tmp_path)
 
 
@@ -676,17 +695,17 @@ def test_a8_crash_cuts(tmp_path, case_ids=None):
                 def validator_reference():
                     path=Path(__file__).resolve().parents[2]/'runtime/orchestrator/org_validation.py'
                     raw=path.read_bytes()
-                    # Pinned777d2da5 validator, independently authenticated before authoring.
-                    assert hashlib.sha256(raw).hexdigest()=='d50473552d41c4fb1e229327f0c7b7688fa56ac0f0a3aa965c9fedc290a2a77c'
+                    # validate_team_membership delegates the terminal raise to this validator.
+                    assert hashlib.sha256(raw).hexdigest()=='dfedafb5a30c9693babc31669203802ece2f1a06a35a5cb767789851f4e12d7c'
                     tree=ast.parse(raw.decode('utf8'))
                     functions=[n for n in tree.body if isinstance(n,ast.FunctionDef)
-                               and n.name=='validate_team_membership']
+                               and n.name=='validate_team_definitions']
                     assert len(functions)==1
                     raises=[n for n in ast.walk(functions[0]) if isinstance(n,ast.Raise)
                             and isinstance(n.exc,ast.Call) and isinstance(n.exc.func,ast.Name)
                             and n.exc.func.id=='OrgConsistencyError']
-                    assert len(raises)==1 and raises[0].lineno==60
-                    return {'file':str(path),'function':'validate_team_membership',
+                    assert len(raises)==1 and raises[0].lineno==69
+                    return {'file':str(path),'function':'validate_team_definitions',
                             'raise_line':raises[0].lineno,'raise_end_line':raises[0].end_lineno,
                             'source_sha256':hashlib.sha256(raw).hexdigest()}
                 def archive_readback():
@@ -1086,7 +1105,7 @@ def test_a9_attach_restart_compatibility(tmp_path,monkeypatch):
             else:
                 from runtime.daemon.agent_config import migrate_agent_yaml_to_frontmatter
                 workspace=org.root/'workspaces/maker'
-                (workspace/'agent.yaml').write_text('executor: claude\nrepos: {}\nmodel: chosen-model\n')
+                (workspace/'agent.yaml').write_text('executor: claude\nrepos: {}\nmodel: claude-chosen-model\n')
                 org.naming_readiness='unavailable'
                 if case=='yaml-owned-compensation':
                     original_replace=os.replace
@@ -1105,7 +1124,7 @@ def test_a9_attach_restart_compatibility(tmp_path,monkeypatch):
                         org=state.orgs['alpha']
                         org.workflow_authority._profile_coordinator=state.profile_coordinator
                     result=migrate_agent_yaml_to_frontmatter(OrgPaths(org.root),workflow_authority=org.workflow_authority)
-                    assert prompt_loader.load_agent(OrgPaths(org.root),'maker').model=='chosen-model'
+                    assert prompt_loader.load_agent(OrgPaths(org.root),'maker').model=='claude-chosen-model'
                     assert not (workspace/'agent.yaml').exists()
                     assert (workspace/'.agent_yaml_consumed').exists()
                 assert names.refresh_names(org)
@@ -1210,6 +1229,8 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
             daemon_paths.port_file().write_text(str(port))
             server=uvicorn.Server(uvicorn.Config(held_app,host='127.0.0.1',port=port,lifespan='off',log_level='error'))
             serve=asyncio.create_task(server.serve(sockets=[sock]))
+            # Lifespan is off. Run real cleanup discovery to open host admission.
+            state.host_cleanup_recovery.start()
             worker=asyncio.create_task(asyncio.to_thread(org.orchestrator._run_agent,task_id,'maker','naming callback continuity',runtime_session_id=runtime_session_id,timeout_seconds_override=20))
             arrival = asyncio.create_task(arrived.wait())
             primary_error = None
@@ -1291,8 +1312,14 @@ def test_a10_bound_callback_continuity(tmp_path,tmp_home,monkeypatch,fake_claude
                 cleanup_errors = []
                 arrival.cancel()
                 await asyncio.gather(arrival, return_exceptions=True)
+                # Wake queued admission even if no provider ever launched.
+                state.host_supervisor.shutdown()
                 try:
                     await asyncio.wait_for(asyncio.shield(worker),remaining(8,3))
+                except BaseException as error:
+                    cleanup_errors.append(error)
+                try:
+                    await state.host_cleanup_recovery.close()
                 except BaseException as error:
                     cleanup_errors.append(error)
                 finally:
