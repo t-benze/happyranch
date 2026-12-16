@@ -26,6 +26,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -48,6 +49,7 @@ from runtime.daemon._disk_sweep_fs import (
 )
 
 LOG = logging.getLogger(__name__)
+_ROOT_GUARD = '.worktree-guard.json'
 BUDGET_SECONDS = 1800
 MANUAL_BACKLOG_BUDGET_SECONDS = 7200
 MANUAL_BACKLOG_MARGIN_SECONDS = 120
@@ -630,22 +632,23 @@ def _signature_change(comparison: str, before: tuple | None, after: tuple | None
     )
 
 
-def git(repo: Path, deadline: float, *args: str) -> str:
-    return _git_bytes(repo, deadline, *args).decode('utf-8', errors='strict')
+def git(repo: Path, deadline: float, *args: str, excludes_file: str | None = None) -> str:
+    return _git_bytes(repo, deadline, *args, excludes_file=excludes_file).decode('utf-8', errors='strict')
 
 
 def _git_bytes(repo: Path, deadline: float, *args: str, input_file: Any = None,
-               output_file: Any = None, index_file: Path | None = None) -> bytes:
+               output_file: Any = None, index_file: Path | None = None, excludes_file: str | None = None) -> bytes:
     check(deadline)
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_OPTIONAL_LOCKS='0', GIT_TERMINAL_PROMPT='0', LC_ALL='C')
     if index_file is not None:
         env['GIT_INDEX_FILE'] = str(index_file)
+    config = ['-c', 'core.excludesFile=' + excludes_file] if excludes_file is not None else []
     # Child remains in worker's process group, killed/reaped by supervisor.
     with observing('git', repo, deadline, *args):
         try:
             result = subprocess.run(
-                ['git', '-c', 'core.fsmonitor=false', '-C', str(repo), *args], env=env,
+                ['git', '-c', 'core.fsmonitor=false', *config, '-C', str(repo), *args], env=env,
                 stdin=input_file if input_file is not None else subprocess.DEVNULL,
                 stdout=output_file if output_file is not None else subprocess.PIPE, stderr=subprocess.PIPE,
                 timeout=max(.001, min(15, deadline - time.monotonic())),
@@ -1712,7 +1715,7 @@ def _retain_linked_descendants(path: Path, rows: dict[str, dict], deadline: floa
 def _worktree_guard(candidate: dict, deadline: float) -> None:
     path = Path(candidate["path"])
     task_id = path.name
-    guard = read_json(path / '.worktree-guard.json', deadline, 4 * 1024 * 1024)
+    guard = read_json(path / _ROOT_GUARD, deadline, 4 * 1024 * 1024)
     if (not isinstance(guard, dict) or guard.get('task_id') != task_id
             or guard.get('worktree_root') != str(path)
             or guard.get('primary_root') != candidate['repo']):
@@ -1804,7 +1807,8 @@ def _dirty_unknown_owner(candidate: dict, topology: dict, deadline: float, refus
     return refusal
 
 
-def _worktree_gate(candidate: dict, deadline: float, retained: dict | None = None, inventory: _Registrations | None = None, *, allow_dirty: bool = False) -> tuple:
+def _worktree_gate(candidate: dict, deadline: float, retained: dict | None = None, inventory: _Registrations | None = None,
+                   *, allow_dirty: bool = False, saved_guard: bool = False) -> tuple:
     path = Path(candidate['path'])
     task_id = path.name
     _worktree_guard(candidate, deadline)
@@ -1826,7 +1830,8 @@ def _worktree_gate(candidate: dict, deadline: float, retained: dict | None = Non
     with directory(Path(common), deadline):
         pass
     dirty = git(path, deadline, 'status', '--porcelain=v1', '-z', '--untracked-files=all')
-    if dirty:
+    expected_status = f'?? {_ROOT_GUARD}\0' if saved_guard else ''
+    if dirty != expected_status:
         candidate['dirty_paths'] = dirty.split('\0')
         if not allow_dirty:
             raise Retain('dirty_or_untracked')
@@ -2221,6 +2226,11 @@ def _admit_old_dirty(candidate: dict, evidence: Evidence, deadline: float, now: 
             if os.fstat(fd).st_mtime > cutoff:
                 raise Retain('dirty_under_60_days')
     tree = admit(candidate, evidence, deadline, now=now, retained=retained, topology=topology)
+    # A staged addition may be absent from HEAD, a staged deletion from the index.
+    # Never save or restore a worktree whose ownership proof is versioned in either.
+    if (_git_bytes(path, deadline, 'ls-files', '--cached', '-z', '--', _ROOT_GUARD)
+            or _git_bytes(path, deadline, 'ls-tree', '-z', 'HEAD', '--', _ROOT_GUARD)):
+        raise Retain('dirty_archive_guard_conflict')
     for relative in tree:
         check(deadline)
         parent = Path(relative).parent
@@ -2244,6 +2254,7 @@ def _restored_tree(candidate: dict, original: dict, archive: dict, deadline: flo
     """Only saved paths/ancestor directories may differ after our restore/clean."""
     tree = snapshot(Path(candidate['path']), deadline)
     changed = set(archive['modified']) | set(archive['untracked'])
+    changed.discard(_ROOT_GUARD)  # Even an archived guard must keep its original signature.
     parents = {str(parent) for name in changed for parent in Path(name).parents}
     parents.discard('.')
     parents.add('')
@@ -2302,14 +2313,16 @@ def _admit_restored(candidate: dict, evidence: Evidence, original: dict, archive
     evidence.ownership(path, workspace, path.name)
     verify_saved(archive, deadline)
     inventory = topology[candidate['repo']]
-    before = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean)
+    saved_guard = clean and _ROOT_GUARD in archive['untracked']
+    before = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean, saved_guard=saved_guard)
     git(path, deadline, 'diff', '--quiet', 'HEAD', '--')
     git(path, deadline, 'diff', '--cached', '--quiet', 'HEAD', '--')
     untracked = _git_bytes(path, deadline, 'ls-files', '--others', '--exclude-standard', '-z').split(b'\0')[:-1]
-    if [os.fsdecode(name) for name in untracked] != ([] if clean else archive['untracked']):
+    remaining = [_ROOT_GUARD] if saved_guard else []
+    if [os.fsdecode(name) for name in untracked] != (remaining if clean else archive['untracked']):
         raise Retain('dirty_restore_untracked_changed')
     first = _restored_tree(candidate, original, archive, deadline)
-    after = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean)
+    after = _worktree_gate(candidate, deadline, retained, inventory, allow_dirty=not clean, saved_guard=saved_guard)
     if after != before:
         raise Retain('dirty_restore_git_identity_changed')
     latest = _restored_tree(candidate, original, archive, deadline)
@@ -2356,6 +2369,8 @@ def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, re
             current = _admit_old_dirty(candidate, evidence, deadline, now, retained, topology)
             if not trees_equal(fresh, current, deadline):
                 raise Retain('tree_changed_before_mutation')
+            if _ROOT_GUARD in archive['modified']:  # Never pass the proof to restore, even on drift.
+                raise Retain('dirty_archive_guard_conflict')
             verify_saved(archive, deadline)
             evidence.ownership(path, workspace, path.name)
             # Only verified saved content can be reverted. No force or ignored-file cleaning.
@@ -2370,16 +2385,27 @@ def _sweep_dirty(candidates: list[dict], evidence: Evidence, deadline: float, re
             git(path, deadline, 'diff', '--quiet', 'HEAD', '--')
             _owned_index(candidate, deadline, topology, retained)
             _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=False)
-            git(path, deadline, 'clean', '-fd')
+            # Keep the archived ownership proof for every remaining gate.
+            saved_guard = _ROOT_GUARD in archive['untracked']
+            clean_exclude = ('-e', '/' + _ROOT_GUARD) if saved_guard else ()
+            git(path, deadline, 'clean', '-fd', *clean_exclude)
             clean_tree = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=True)
             rows = _candidate_registration(repo, path, deadline, inventory=topology[str(repo)], retained=retained)
             rows.require(path, deadline)
             admitted_head, admitted_branch = rows[str(path)].get('HEAD'), rows[str(path)].get('branch')
-            # Re-scan after the potentially slow metadata check, then current owner.
-            latest = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=True)
-            if not trees_equal(clean_tree, latest, deadline):
-                raise Retain('tree_changed_before_mutation')
-            git(repo, deadline, 'worktree', 'remove', str(path))
+            with ExitStack() as stack:
+                excludes_file = None
+                if saved_guard:
+                    # Git checks status again during removal. Never edit shared excludes.
+                    excludes = stack.enter_context(tempfile.NamedTemporaryFile(mode='w', encoding='ascii'))
+                    excludes.write('/' + _ROOT_GUARD + '\n')
+                    excludes.flush()
+                    excludes_file = excludes.name
+                # Re-scan after the potentially slow metadata check, then current owner.
+                latest = _admit_restored(candidate, evidence, fresh, archive, deadline, topology, retained, clean=True)
+                if not trees_equal(clean_tree, latest, deadline):
+                    raise Retain('tree_changed_before_mutation')
+                git(repo, deadline, 'worktree', 'remove', str(path), excludes_file=excludes_file)
             remaining = topology[str(repo)].after_removal(path)
             _candidate_registration(repo, path, deadline, inventory=topology[str(repo)], retained=retained, removed=True)
             if admitted_branch is not None and git(repo, deadline, 'rev-parse', '--verify', admitted_branch + '^{commit}').strip() != admitted_head:

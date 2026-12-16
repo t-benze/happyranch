@@ -112,14 +112,31 @@ No extraction or symlink target traversal occurs. Private temporary staging is
 removed only within this invocation's exclusive directory; interrupted staging
 is left unknown, never used as evidence of a valid save.
 
+If the root `.worktree-guard.json` is present in the index or HEAD, the
+old-dirty phase retains the worktree as `dirty_archive_guard_conflict` before
+saving or changing anything. This includes staged additions, edits and deletions,
+matching tracked guards and committed placeholders. The item counts as inspected
+with zero removal credit and does not prevent a complete night.
+
 Before the first destructive action, all admission and original snapshot checks
 repeat and the published archives are freshly rehashed. Then the worker uses:
 
 ```
 git restore --source=HEAD --staged --worktree -- <literal-verified-modified-paths>
-git clean -fd
-git worktree remove <exact-registered-path>
+git clean -fd [-e /.worktree-guard.json]
+git [-c core.excludesFile=<temporary-file>] worktree remove <exact-registered-path>
 ```
+
+An untracked or ignored root guard survives restore and clean. Both final
+gates recheck ownership and the original guard signature. Status and the
+untracked list must show only the visible root guard, or be empty for an
+ignored guard. A visible guard alone still follows the dirty age rules.
+
+Both bracketed options apply only to a visible guard in the verified untracked
+archive. Only the removal command uses a temporary exclude file containing the
+single root-anchored rule `/.worktree-guard.json`. Repository ignore files remain
+untouched. A higher priority negation or other dirt visible to Git still blocks
+non-force removal.
 
 Restore receives only the union of tracked paths covered by the verified working
 and staged patches, each as a literal Git pathspec; it is skipped when that set
@@ -157,7 +174,10 @@ requires every verification above. The 1800-second deadline, stop admission,
 unreached new candidate, unfinished inventory or partial effect prevents a
 complete scheduled night under that existing definition.
 
-Disposable C78–C83 cover staged/working/binary/untracked-only saves, old/future
+Disposable C78–C83 cover staged/working/binary/untracked-only saves, unignored
+root guards alone and alongside tracked edits and a nested namesake, pre-save
+retention of staged additions alone or with source edits, a matching tracked
+guard and a placeholder with a staged deletion, old/future
 mtime-only changes on an unchanged tracked file, ignored-file
 disposal, readback/cap keeps, 59-day and admin-age exclusions, preview, nested
 repos/submodules, fresh archive/job refusals, global phase order, persisted phase
@@ -1006,7 +1026,9 @@ file, or any non-regular final file. Setup and guard enforcement continue.
 
 Exclude writes are best-effort: failure warns but setup still writes the snapshot
 and verification still detects primary-checkout edits. Without another ignore
-rule, that guard remains dirty and the sweeper keeps the worktree. Existing clones
+rule, that guard remains dirty and the ordinary phase keeps the worktree.
+The [old-dirty phase](#old-dirty-worktrees-thr-307-seq461-item-2) can later
+save and remove it under the same eligibility checks. Existing clones
 gain the line only when runtime next sets up a guard; this change performs no
 one-time rollout. The 91 observed guard-only dirty worktrees are an observation,
 not a removal promise. Disposable Git 2.53.0 fixtures confirmed status (including
