@@ -1899,6 +1899,12 @@ retirement, losing every companion object including definitions guards
 can leave no evidence distinguishing the copy from its pre-authoring layout. Preserve
 backups and quarantine suspected damage.
 
+The Founder authoring list checks the catalog on the first page and each
+selected definition with its current settings on scoped layouts. When the
+compatibility reader is required, one complete history check covers the
+catalog and all rows in that request's SQLite snapshot. Each page uses a
+fresh snapshot and the same five-second deadline.
+
 Only generic definitions and pins accept `org/<slug>/<32 lowercase hex>`.
 The attached org supplies the slug and the server mints the random ID.
 A display name never selects a package. The release tuple, canonical ID
