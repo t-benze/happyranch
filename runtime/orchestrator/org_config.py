@@ -51,6 +51,9 @@ class DreamingConfig:
     agent_mode: str = "all"
     include_agents: list[str] = field(default_factory=list)
     exclude_agents: list[str] = field(default_factory=list)
+    min_completed_tasks: int = 3
+    min_memory_writes: int = 2
+    daily_cap: int = 5
 
 
 _WORK_HOURS_MODES = ("windowed", "continuous")
@@ -254,6 +257,27 @@ def _validate_positive_int(
     return value
 
 
+def _dream_policy(block: dict, path: str, defaults: DreamingConfig) -> dict[str, int]:
+    return {
+        key: _validate_positive_int(block.get(key, getattr(defaults, key)), f"dreaming.{key}",
+                                    min_v=minimum, max_v=2147483647, path=path)
+        for key, minimum in (("min_completed_tasks", 0), ("min_memory_writes", 0), ("daily_cap", 1))
+    }
+
+
+def _dreaming_dict(config: DreamingConfig) -> dict:
+    return {
+        "enabled": config.enabled,
+        "schedule": {"time": config.schedule_time, "timezone": config.timezone,
+                     "catch_up_on_startup": config.catch_up_on_startup},
+        "agents": {"mode": config.agent_mode, "include": list(config.include_agents),
+                   "exclude": list(config.exclude_agents)},
+        "min_completed_tasks": config.min_completed_tasks,
+        "min_memory_writes": config.min_memory_writes,
+        "daily_cap": config.daily_cap,
+    }
+
+
 def _parse_dreaming(block: dict, path: str) -> DreamingConfig:
     if not isinstance(block, dict):
         raise OrgConfigError(f"{path}: dreaming must be a mapping")
@@ -304,6 +328,7 @@ def _parse_dreaming(block: dict, path: str) -> DreamingConfig:
         agent_mode=mode,
         include_agents=_validate_agent_list(agents.get("include"), "include", path),
         exclude_agents=_validate_agent_list(agents.get("exclude"), "exclude", path),
+        **_dream_policy(block, path, DreamingConfig()),
     )
 
 
@@ -1088,16 +1113,7 @@ def seed_org_settings_from_config(
 
     # dreaming: store in the same shape as config.yaml so the PATCH deep-merge
     # works correctly.  Note: catch_up_on_startup lives under schedule in YAML.
-    dreaming = org_cfg.dreaming
-    dreaming_json = json.dumps(
-        {"enabled": dreaming.enabled,
-         "schedule": {"time": dreaming.schedule_time,
-                      "timezone": dreaming.timezone,
-                      "catch_up_on_startup": dreaming.catch_up_on_startup},
-         "agents": {"mode": dreaming.agent_mode,
-                    "include": list(dreaming.include_agents),
-                    "exclude": list(dreaming.exclude_agents)}},
-    )
+    dreaming_json = json.dumps(_dreaming_dict(org_cfg.dreaming))
     db.upsert_org_setting("dreaming", dreaming_json)
     seeded["dreaming"] = dreaming_json
 
@@ -1404,7 +1420,6 @@ def resolve_org_setting_dreaming(db, *, code_default) -> "DreamingConfig":
     if raw is None:
         return code_default
     data = json.loads(raw)
-    from runtime.orchestrator.org_config import DreamingConfig
     schedule = data.get("schedule", {})
     agents = data.get("agents", {})
     return DreamingConfig(
@@ -1415,6 +1430,7 @@ def resolve_org_setting_dreaming(db, *, code_default) -> "DreamingConfig":
         agent_mode=agents.get("mode", code_default.agent_mode),
         include_agents=tuple(agents.get("include", [])),
         exclude_agents=tuple(agents.get("exclude", [])),
+        **_dream_policy(data, "org_settings", code_default),
     )
 
 
@@ -1590,21 +1606,9 @@ def write_org_setting_to_db(
         raw = db.get_org_setting(key)
         if raw is not None:
             return json.loads(raw)
-        # Fall back to code defaults serialized in config.yaml shape.
         if key == "dreaming":
-            return {
-                "enabled": org_cfg.dreaming.enabled,
-                "schedule": {
-                    "time": org_cfg.dreaming.schedule_time,
-                    "timezone": org_cfg.dreaming.timezone,
-                    "catch_up_on_startup": org_cfg.dreaming.catch_up_on_startup,
-                },
-                "agents": {
-                    "mode": org_cfg.dreaming.agent_mode,
-                    "include": list(org_cfg.dreaming.include_agents),
-                    "exclude": list(org_cfg.dreaming.exclude_agents),
-                },
-            }
+            # Match GET even when stale seed YAML still contains an opt-in.
+            return _dreaming_dict(DreamingConfig())
         elif key == "threads":
             return {
                 "enabled": org_cfg.threads_enabled,

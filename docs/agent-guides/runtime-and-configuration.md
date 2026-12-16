@@ -2349,11 +2349,18 @@ for notice routing, final-fence behavior and verification commands.
 
 ## Org Config: Dreaming
 
-Per-org `dreaming:` config controls the private nightly reflection scheduler: enablement, local schedule time/timezone, catch-up behavior, and agent include/exclude selection.
+The DB-backed `dreaming` section defaults to disabled, 02:00, catch-up on,
+all agents and empty include/exclude lists. Selection alone never qualifies
+an agent. The [scheduling policy](../specs/2026-06-09-nightly-dreaming-design.md#scheduler)
+uses `min_completed_tasks` (3) OR `min_memory_writes` (2), ranked by enabled
+count sum then ID, with `daily_cap` (5) per org-local date. Use strict
+integers up to 2147483647. Threshold zero disables that signal. Cap minimum
+is one. The initial window is 168 hours, then starts at the last successful
+end. A committed decision stands until the local date changes.
 
 `dreaming.schedule.timezone` is **inherit-by-default**: an omitted value resolves
-`dreaming.timezone (explicit) → org.timezone → machine-local → UTC` via
-`resolve_dreaming_timezone`, threaded into `dream_scheduler._scheduled_datetime`
+`dreaming.schedule.timezone → org.timezone → machine-local → UTC` via
+`_resolve_timezone`, threaded into `dream_scheduler._scheduled_datetime`
 before any `ZoneInfo()` call. (Pre-TASK-976 an omitted value defaulted to the
 literal `UTC`; orgs relying on that implicit default now schedule on
 machine-local time — host-local night, as intended.)
@@ -3058,12 +3065,10 @@ limit, off-loop minute refresh/expiry and joined close order.
 The 5 settings-API-writable operational knobs — `dreaming`, `threads`, `session_timeout_seconds`,
 `working_hours`, `reviewer_agents` (no web control since THR-336; API only) — are stored in the **`org_settings`** SQLite table (same per-org DB
 as `tasks` / `audit_log`). `org/config.yaml` is a **git-tracked seed file only**;
-the daemon **never** reads or writes these keys from the file once the one-shot
-seed migration has run (first daemon startup after upgrade).  The seed also
+later parsing for validation and org timezone inheritance cannot override
+the effective dreaming settings.  The seed also
 **strips the 5 writable keys from config.yaml** (one-time mutation, atomic
-write) so the file remains clean thereafter.  Every subsequent `PUT` routes
-solely through the DB — the daemon no longer touches `config.yaml` for these
-keys, preserving the #408 single-source-of-truth invariant.
+write) so the file remains clean thereafter.  Subsequent settings writes target only the DB (#408).
 
 ### Schema
 
@@ -3100,11 +3105,17 @@ No site special-cases storage; every reader uses the appropriate
 
 ### Write path
 
-`PUT /api/v1/settings/org` writes each patched section to the `org_settings`
+For `dreaming` only, a partial write with no DB row starts from
+`DreamingConfig()`, matching GET and the scheduler even when stale YAML
+contains an opt-in. Thus `{"dreaming":{"daily_cap":2}}` cannot enable
+dreaming or change enrollment. Existing rows merge recursively, preserving
+omitted values and explicit zeros. YAML still supplies the genuine first
+seed. Other section writers retain their existing fallback behavior.
+
+`PUT /api/v1/orgs/{slug}/settings/org` writes each patched section to the `org_settings`
 table, with its `config:<section>` audit row **in a single SQLite transaction**
 (atomic upsert + audit insert — a crash before commit rolls BOTH back).
-The daemon **does not** touch the git-tracked `org/config.yaml` after the
-one-shot seed — the DB is the sole write target.
+After one-shot seed the DB is the sole settings write target.
 
 ### Audit
 

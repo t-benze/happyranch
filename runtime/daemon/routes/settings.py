@@ -244,6 +244,9 @@ class DreamingSettingsView(BaseModel):
     schedule: DreamingScheduleView
     catch_up_on_startup: bool
     agents: DreamingAgentsView
+    min_completed_tasks: int
+    min_memory_writes: int
+    daily_cap: int
 
 
 class ThreadsSettingsView(BaseModel):
@@ -372,6 +375,9 @@ def _org_config_to_view_from_resolved(
         session_timeout_seconds=session_timeout_seconds,
         dreaming=DreamingSettingsView(
             enabled=dreaming_cfg.enabled,
+            min_completed_tasks=dreaming_cfg.min_completed_tasks,
+            min_memory_writes=dreaming_cfg.min_memory_writes,
+            daily_cap=dreaming_cfg.daily_cap,
             schedule=DreamingScheduleView(
                 time=dreaming_cfg.schedule_time,
                 timezone=dreaming_cfg.timezone,
@@ -530,6 +536,9 @@ class DreamingPatch(BaseModel):
     schedule: DreamingSchedulePatch | None = None
     catch_up_on_startup: bool | None = None
     agents: DreamingAgentsPatch | None = None
+    min_completed_tasks: StrictInt = Field(default=3, ge=0, le=2147483647)
+    min_memory_writes: StrictInt = Field(default=2, ge=0, le=2147483647)
+    daily_cap: StrictInt = Field(default=5, ge=1, le=2147483647)
 
 
 class ThreadsPatch(BaseModel):
@@ -677,6 +686,9 @@ def _patch_to_raw_dict(patch: OrgSettingsPatch) -> dict:
         dreaming: dict = {}
         d = patch.dreaming
         d_fields = d.model_fields_set or set()
+        for key in ("min_completed_tasks", "min_memory_writes", "daily_cap"):
+            if key in d_fields:
+                dreaming[key] = getattr(d, key)
         if d.enabled is not None or "enabled" in d_fields:
             dreaming["enabled"] = d.enabled
         # schedule: build from schedule patch + catch_up_on_startup

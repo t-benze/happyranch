@@ -3334,7 +3334,7 @@ Traps:
 
 ## Dreams
 
-Dreams are private scheduled reflection runs, separate from tasks and threads. Per-org config lives under `dreaming:` in `<runtime>/orgs/<slug>/org/config.yaml`. A dream may write per-agent learnings, persist KB candidates, and create a founder-only thread when there is meaningful output.
+Dreams are private scheduled reflection runs, separate from tasks and threads. The `dreaming` org setting controls opt-in after a one-time YAML seed. A dream may write per-agent learnings, persist KB candidates, and create a founder-only thread when there is meaningful output.
 
 Traps:
 
@@ -3369,7 +3369,16 @@ Traps:
   and ambiguous replacements in the proposed chain. A conflict leaves
   the proposal pending and emits no success audit. Directives and promoted
   pointers are protected at admission and apply.
-- Startup catch-up runs at most today's missed dream; it does not replay every missed day.
+- [Scheduling](../specs/2026-06-09-nightly-dreaming-design.md#scheduler)
+  decides each due owner once per local date. Default qualification requires
+  three completed assignments or two audited memory adds/edits since the
+  last successful end (initially 168 hours). Zero disables that signal.
+  Rank by enabled count sum, then permanent ID. Five admissions per org-date
+  by default, with no refunds. Private proposals have no scheduling role.
+- Today's startup check never backfills earlier dates. Each decision commits
+  a dream and a body-free audit together before queue publication. Skips
+  remain visible, cost no slot and prevent same-day resampling. A later
+  lifecycle skip leaves an existing admission charged.
 - Failed or timed-out dreams do not advance the next input window.
 
 ## Task selections and thread confirmation (THR-356)
