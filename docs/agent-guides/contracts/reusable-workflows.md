@@ -1905,6 +1905,20 @@ compatibility reader is required, one complete history check covers the
 catalog and all rows in that request's SQLite snapshot. Each page uses a
 fresh snapshot and the same five-second deadline.
 
+For classic lists the org keeps one in-process record of a successful
+complete check. Only a fresh read transaction on the same SQLite connection
+and database can reuse it. Under the publisher and database locks, the reader
+checks the pinned snapshot's `data_version` for commits by other connections
+and `total_changes` for local writes. It also compares schema and connection
+settings, process and org identity, and database and WAL file identities
+and change stamps. This covers native tasks, results, audit and retained
+history as well as sequential and authoring tables. Even an unrelated write
+can force a full check. Appends, edits and truncations go through the original
+validator and refusal mapping. Missing or uncertain evidence and joined
+transactions require a full check. A joined transaction cannot publish a
+checkpoint because its writes could roll back. The list still checks
+authority and builds each page anew. No response or row data is cached.
+
 Only generic definitions and pins accept `org/<slug>/<32 lowercase hex>`.
 The attached org supplies the slug and the server mints the random ID.
 A display name never selects a package. The release tuple, canonical ID

@@ -764,31 +764,100 @@ def pins(ns, f):
     print('PASS I3b tuple, reserved ID, digest, author link and alternate historical ID')
 
 
-def author_list(ns: dict, f: Any, identity: str, *, classic: bool) -> None:
+def author_list(ns: dict, f: Any, first: dict, *, classic: bool) -> None:
     from runtime.workflows import sequential_author_views as views
 
-    with (patch.object(views, 'read_sequential_history', wraps=read_sequential_history) as full,
-          patch.object(views, 'read_setup_history', wraps=read_setup_history) as scoped):
-        response = asyncio.run(ns['setup_request'](f, 'GET', '/workflows/sequential/authoring/v1/workflows'))
-    rows = response.json()['workflows']
-    assert sorted(row['identity'] for row in rows) == [identity, ns['CODING']]
-    assert full.call_count == (1 if classic else 0), ('full history reads per list', full.call_count)
+    def page(version, scans, *, damaged=False):
+        with (patch.object(views, 'read_sequential_history', wraps=read_sequential_history) as full,
+              patch.object(views, 'read_setup_history', wraps=read_setup_history) as scoped):
+            response = asyncio.run(ns['setup_request'](f, 'GET', '/workflows/sequential/authoring/v1/workflows',
+                expected=409 if damaged else 200, code='sequential_history_unverified' if damaged else None))
+        assert full.call_count == scans, ('full history reads per list', full.call_count, scans)
+        if damaged:
+            return
+        rows = response.json()['workflows']
+        assert sorted((row['identity'], row['version']) for row in rows) == [
+            (first['identity'], version), (ns['CODING'], 3)]
+        if not classic:
+            assert any(call.kwargs.get('catalog') for call in scoped.call_args_list)
+            checked = set().union(*(call.kwargs['definition_ids'] for call in scoped.call_args_list
+                                    if not call.kwargs.get('catalog') and call.kwargs.get('include_current', True)))
+            assert checked == {row['definition_id'] for row in rows}
+
+    page(1, int(classic))
     if not classic:
-        assert any(call.kwargs.get('catalog') for call in scoped.call_args_list)
-        checked = set().union(*(call.kwargs['definition_ids'] for call in scoped.call_args_list
-                                if not call.kwargs.get('catalog') and call.kwargs.get('include_current', True)))
-        assert checked == {row['definition_id'] for row in rows}
+        return
+    page(1, 0)
+    command = save(2, first)
+    publish(f, command)
+    page(2, 1)
+    page(2, 0)
+
+    # A native edit on the shared connection, without touching workflow rows.
+    conn = f.conn
+    with rollback_damage(conn):
+        page(2, 1)  # Even an unchanged joined transaction must check afresh.
+    task, agent = conn.execute('SELECT task_id,principal FROM workflow_seq_visits LIMIT 1').fetchone()
+    change_agent = 'UPDATE tasks SET assigned_agent=? WHERE id=?'
+    with conn:
+        assert conn.execute(change_agent, ('wrong-agent', task)).rowcount == 1
+    page(2, 1, damaged=True)
+    # A successful read of an uncommitted repair must not survive rollback.
+    with rollback_damage(conn):
+        conn.execute(change_agent, (agent, task))
+        page(2, 1)
+    page(2, 1, damaged=True)
+    with conn:
+        conn.execute(change_agent, (agent, task))
+    page(2, 1)
+
+    # An unrelated native result reaches the retained discriminator alone.
+    # Neither its in-place edit nor its repair increments conn.total_changes.
+    with closing(sqlite3.connect(f.db.path)) as other:
+        with other:
+            result = other.execute("INSERT INTO task_results(task_id,agent,session_id,status,created_at) "
+                "VALUES ('s5-parent','s3_manager','extra','completed',?)", (f.source.created_at.isoformat(),)).lastrowid
+        page(2, 1)
+        page(2, 0)
+        for value, damaged in [('{"nested":{"action":"coding_bad","action":"ok"}}', True), (None, False)]:
+            with other:
+                assert other.execute('UPDATE task_results SET decision_json=? WHERE id=?', (value, result)).rowcount == 1
+            page(2, 1, damaged=damaged)
+
+    # Restore literal guards before every GET. A damaged v2 receipt is not
+    # the v1 creator receipt that the list independently projects.
+    def damage(trigger, sql, args=()):
+        ddl = conn.execute('SELECT sql FROM sqlite_schema WHERE name=?', (trigger,)).fetchone()[0]
+        with conn:
+            conn.execute('BEGIN')
+            conn.execute('DROP TRIGGER ' + trigger)
+            assert conn.execute(sql, args).rowcount > 0
+            conn.execute(ddl)
+
+    update = 'UPDATE workflow_seq_author_operations SET receipt_digest=? WHERE operation_key=?'
+    key = command['operation_key']
+    digest = conn.execute('SELECT receipt_digest FROM workflow_seq_author_operations WHERE operation_key=?',
+                          (key,)).fetchone()[0]
+    for value, damaged in [('0' * 64, True), (digest, False)]:
+        damage('workflow_seq_author_operations_no_update', update, (value, key))
+        page(2, 1, damaged=damaged)
+    damage('workflow_seq_outbox_no_delete', 'DELETE FROM workflow_seq_outbox')
+    page(2, 1, damaged=True)
+    page(2, 1, damaged=True)
 
 
 def routes(ns, f):
     first = publish(f, save())
     before = snapshot(f.conn)
     base = '/workflows/sequential/authoring/v1/'
-    author_list(ns, f, first['identity'], classic=False)
-    with patch.dict(ns, initialize_fresh_org_database=_classic_fixture), ns['s5fixture']() as old:
-        with old.db.workflow_schema_transaction() as conn:
-            _execute_ddl(conn, AUTHOR_DDL)
-        author_list(ns, old, publish(old, save())['identity'], classic=True)
+    author_list(ns, f, first, classic=False)
+    for layout in ('F', 'J'):
+        with patch.dict(ns, initialize_fresh_org_database=_classic_fixture), ns['s5fixture'](layout=layout) as old:
+            with old.db.workflow_schema_transaction() as conn:
+                _execute_ddl(conn, AUTHOR_DDL)
+            assert read_sequential_layout(old.conn).document == layout
+            author_list(ns, old, publish(old, save()), classic=True)
+            print('PASS classic list', layout, 'warm, append, native task/result, author receipt, truncated outbox')
     for proof in ({}, {'authorization': 'Bearer synthetic-invalid'}, {'authorization': 'Bearer hrreg_synthetic'},
                   {'x-session-id': 'only-a-task'}):
         denied = asyncio.run(ns['setup_request'](f, 'PUT', base + 'retire', body=retire(first),

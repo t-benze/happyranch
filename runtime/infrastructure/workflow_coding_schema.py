@@ -109,6 +109,7 @@ CODING_VALUES = {
     'namespace': ('release/happyranch',),
 }
 CODING_NAMESPACE_COLUMNS = ('namespace', 'authority_namespace', 'org_namespace')
+_CODING_KEYS = frozenset((*CODING_PREFIXES, *CODING_VALUES, *CODING_NAMESPACE_COLUMNS))
 
 
 def has_coding_schema_objects(conn: sqlite3.Connection) -> bool:
@@ -329,7 +330,8 @@ def _refuse_coding_metadata(raw: object, *, location: str, budget: _Budget | Non
                     # json invokes this hook for every nested object, including
                     # duplicate keys. Ordinary discrimination needs each scalar
                     # once; budgeted validation retains its original traversal.
-                    if _coding_scalar(key, value) or (budget is not None and _coding_value(value, budget)):
+                    if ((key in _CODING_KEYS and _coding_scalar(key, value))
+                            or (budget is not None and _coding_value(value, budget))):
                         raise ValueError(f'workflow_coding_data_unsupported: {location}; complete family reader required')
                     result[key] = value
                 return result
