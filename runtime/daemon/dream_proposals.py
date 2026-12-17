@@ -141,11 +141,16 @@ def pending_count(db: Database, workspace: Path, owner: str) -> int:
     root = workspace / ".memory-proposals"
     if not root.is_dir():
         return 0
-    return sum(
-        row["status"] == "pending"
-        for path in root.iterdir() if path.name.endswith(".json")
-        for row in _published(db, path, owner)
-    )
+    count = 0
+    for path in root.iterdir():
+        if not path.name.endswith(".json"):
+            continue
+        for n, row in enumerate(_published(db, path, owner), 1):
+            if row.get("id") != f"{path.stem}.{n}":
+                _reject("invalid_proposal_store", 503)
+            if row["status"] == "pending":
+                count += 1
+    return count
 
 
 def review(org, owner, action, proposal_id):

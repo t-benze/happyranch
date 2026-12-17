@@ -767,6 +767,20 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(render("other"), other_baseline)
         self.assertEqual(len((await self.review())["proposals"]), 2)
 
+        # A second valid pending row must not produce a partial notice.
+        for bad_id in (None, "DRM-999.1", "DRM-001.2"):
+            with self.subTest(bad_id=bad_id):
+                rows = json.loads(original)
+                if bad_id is None:
+                    del rows[0]["id"]
+                else:
+                    rows[0]["id"] = bad_id
+                malformed = json.dumps(rows).encode()
+                batch.write_bytes(malformed)
+                self.assertEqual(render(), baseline)
+                self.assertEqual(batch.read_bytes(), malformed)
+        batch.write_bytes(original)
+
         await self.review("dismiss")
         self.assertIn("1 memory suggestion pending - memory proposals list\n", render())
         remaining = batch.read_bytes()
