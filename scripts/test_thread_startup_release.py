@@ -501,6 +501,120 @@ def sweep(org: Any, captured: _StartupThreadReleases) -> list[str]:
 class HostCleanupRecoveryTests(unittest.TestCase):
     """C05/C08/C07 org publication; original runner and SQLite own proof."""
 
+    def test_collected_scope_spawn_failure_retires_after_fresh_absence(self) -> None:
+        import asyncio
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root, collected=True) as c:
+                self.assertEqual(c.inv.status, ThreadInvocationStatus.FAILED)
+                self.assertIsNotNone(c.inv.consumed_at)
+                self.assertTrue(c.inv.decline_reason.startswith("session spawn_failure before launch:"))
+                self.assertIn("scope already collected", c.inv.decline_reason)
+                self.assertIsNone(c.record.target.invocation_id)
+                self.assertTrue(c.record.target.prelaunch_absent)
+                self.assertFalse(c.record.prelaunch_closed)
+                self.assertTrue(c.record.remembered_complete)
+                self.assertTrue(c.final[1].producer_settled)
+                self.assertTrue(c.final[1].attempts[-1].settled)
+                self.assertEqual(c.record.owner.attempt_id, c.final[1].attempts[-1].attempt_id)
+
+                def observe(error: str) -> Any:
+                    c.native.error = error
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                    self.assertFalse(c.supervisor._residue.evaluate().admit)
+                    self.assertEqual(c.admission.store.spawn_failure_evidence_uncommitted(c.inv), [])
+                    return c.recovery.store.read(c.record.record_id).latest_observation
+
+                self.assertTrue(observe("absent").quiescent)
+                self.assertTrue(observe("absent").quiescent)
+                self.assertFalse(observe("timeout").quiescent)
+                self.assertTrue(observe("absent").quiescent)
+                self.assertTrue(observe("absent").quiescent)
+                with patch.object(c.native.backend, "_boot_id", return_value=""):
+                    self.assertFalse(observe("absent").identity_matches)
+                self.assertTrue(observe("absent").quiescent)
+                self.assertTrue(observe("absent").quiescent)
+                from runtime.platform.process_census import ProcessObservation
+                c.native.cg.mkdir()
+                (c.native.cg/"cgroup.procs").write_text("456\n")
+                (c.native.cg/"cgroup.events").write_text("populated 1\n")
+                c.native.processes[456] = ProcessObservation(456, 1, 456, "22", state="S")
+                self.assertEqual(observe("").membership, "present")
+                shutil.rmtree(c.native.cg)
+                c.native.processes.clear()
+                first, second = observe("absent"), observe("absent")
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                self.assertEqual([r for page in c.recovery.store.discover() for r in page.records], [])
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertNotIn(c.inv.id, c.admission.live)
+                self.assertNotIn(c.inv.id, c.admission.controls)
+                self.assertEqual(c.admission.store.cleanup_evidence_uncommitted(c.inv), [])
+                (_, fact), = c.admission.store.spawn_failure_evidence_uncommitted(c.inv)
+                self.assertEqual(fact.rule, "thread_spawn_failure_before_launch")
+                self.assertEqual(fact.ruling, "THR-407 seq88")
+                self.assertEqual(fact.owner, c.record.owner)
+                self.assertEqual(fact.lifecycle_audit_id, c.final[0])
+                self.assertEqual(len(fact.observations), 3)
+                self.assertEqual(fact.observations[:2], (first, second))
+                self.assertGreaterEqual(fact.observations[2].started_at, second.finished_at + 1)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
+    def test_spawn_failure_requires_exact_inactive_terminal_owner(self) -> None:
+        import asyncio
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root, collected=True, hold_return=True) as c:
+                db, admission, key = c.org.db, c.admission, c.inv.id
+
+                def blocked(case: str = "live owner or control") -> None:
+                    for _ in range(3):
+                        c.native.clock[0] += 61
+                        c.recovery.turn()
+                    self.assertFalse(c.supervisor._residue.evaluate().admit, f"unsafe admission for {case}")
+                    self.assertEqual(admission.store.spawn_failure_evidence_uncommitted(c.inv), [])
+                    self.assertTrue(c.recovery.store.read(c.record.record_id).latest_observation.quiescent)
+
+                with patch.object(c.owner, "owner_live", True):
+                    blocked()
+                with patch.object(c.owner.abort_control, "worker_running", True):
+                    blocked()
+                for field, value in (("status", "pending"), ("consumed_at", None),
+                                     ("decline_reason", "founder_aborted"),
+                                     ("decline_reason", "runner_crash: other"),
+                                     ("decline_reason", "session spawn_failure before launch: durable cleanup binding unavailable"),
+                                     ("decline_reason", c.inv.decline_reason.replace(c.record.unit, "another.scope")),
+                                     ("session_id", "different-session")):
+                    original = db.execute(f"SELECT {field} FROM thread_invocations WHERE id=?", (key,)).fetchone()[0]
+                    db.execute(f"UPDATE thread_invocations SET {field}=? WHERE id=?", (value, key))
+                    db.commit()
+                    blocked(f"{field}={value}")
+                    db.execute(f"UPDATE thread_invocations SET {field}=? WHERE id=?", (original, key))
+                    db.commit()
+                for status in ("pending", "running"):
+                    db.execute("INSERT INTO thread_invocations(thread_id,agent_name,invocation_token,"
+                        "triggering_seq,purpose,status,enqueued_at,session_id) SELECT thread_id,agent_name,"
+                        "'synthetic-other',triggering_seq,purpose,?,enqueued_at,session_id "
+                        "FROM thread_invocations WHERE id=?", (status, key))
+                    db.commit()
+                    blocked(status)
+                    db.execute("DELETE FROM thread_invocations WHERE invocation_token='synthetic-other'")
+                    db.commit()
+                with patch.dict(admission.live, clear=True):
+                    blocked()  # Orphaned control.
+                with patch.dict(admission.live, clear=True), patch.dict(admission.controls, clear=True):
+                    blocked()  # No previous-daemon exclusion in this fixture.
+                c.native.clock[0] += 61
+                c.recovery.turn()
+                self.assertTrue(c.supervisor._residue.evaluate().admit)
+                self.assertEqual(len(admission.store.spawn_failure_evidence_uncommitted(c.inv)), 1)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
     def test_large_thread_history_progresses_with_full_family_and_final_binding(self) -> None:
         import asyncio
 
@@ -552,7 +666,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 asyncio.run(run(Path(scratch), negative))
 
     @asynccontextmanager
-    async def scenario(self, root: Path, *, hold_return: bool = False,
+    async def scenario(self, root: Path, *, hold_return: bool = False, collected: bool = False,
                        two_attempts: bool = False, final_members: tuple[int, ...] = ()) -> Any:
         import asyncio
         import threading
@@ -624,6 +738,11 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 session_command = linux_systemd.subprocess.run.side_effect
 
                 def command(argv: list[str], **kwargs: Any) -> Any:
+                    if collected and argv[-1] == native.running.token:
+                        if "stop" in argv:
+                            return SimpleNamespace(returncode=5, stderr="Unit not loaded", stdout="")
+                        if "--value" in argv:
+                            return SimpleNamespace(returncode=0, stderr="", stdout="")
                     if argv[-1] == "happyranch-session-prior.scope":
                         return SimpleNamespace(returncode=0, stderr="", stdout=
                             "LoadState=not-found\nActiveState=inactive\nSubState=dead\nInvocationID=\nControlGroup=\n")
@@ -633,6 +752,8 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         "LoadState=loaded\nActiveState=active\nSubState=active\nInvocationID="+"b"*32+"\nControlGroup=/slice\n")
 
                 def launch(*args: Any, **kwargs: Any) -> Any:
+                    if collected:
+                        return SimpleNamespace(pid=123, poll=lambda: 1, kill=lambda: None)
                     native.cg.mkdir()
                     (native.cg/"cgroup.procs").write_text("")
                     (native.cg/"cgroup.events").write_text("populated 0\n")
@@ -668,6 +789,24 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                     running = asyncio.create_task(runner.run_invocation(org_state=org, invocation_token=token,
                         settings=state.settings, host_supervisor=supervisor))
                     try:
+                        if collected:
+                            if hold_return:
+                                self.assertTrue(await asyncio.to_thread(final_entered.wait, 6))
+                                for _ in range(3):
+                                    native.clock[0] += 61
+                                    recovery.turn()
+                                self.assertFalse(supervisor._residue.evaluate().admit)
+                                self.assertFalse(running.done())
+                                final_release.set()
+                            await asyncio.wait_for(running, 6)
+                            self.assertFalse(entered.is_set())
+                            admission = db._team_move_coordinator.threads
+                            inv = db.get_invocation_any_status(token)
+                            record, = (r for page in recovery.store.discover() for r in page.records)
+                            yield SimpleNamespace(native=native, org=org, state=state, recovery=recovery, supervisor=supervisor,
+                                admission=admission, owner=admission.live[inv.id], inv=inv, record=record,
+                                final=admission.store.read_final_uncommitted(inv))
+                            return
                         reached = await asyncio.to_thread(entered.wait, 6)
                         if not reached and running.done():
                             await running
@@ -1310,7 +1449,12 @@ def returned(owner):
     if window == "no_closure": os._exit(73)
     return acknowledge(owner)
 async def run():
-    async with HostCleanupRecoveryTests().scenario(root) as c:
+    async with HostCleanupRecoveryTests().scenario(root, collected=window == "spawn") as c:
+        if window == "spawn":
+            for _ in range(2):
+                c.native.clock[0] += 61
+                c.recovery.turn()
+            os._exit(73)
         c.native.terminal_at = 0.0
         if window == "native_clear": os._exit(73)
         connection = c.org.db._conn
@@ -1355,12 +1499,22 @@ with patch.object(DaemonState, "from_runtime", side_effect=build), patch.object(
                     self.assertFalse(supervisor._residue.evaluate().admit)
                     entry._initialize_runnable_startup(state, lock_proof=proof)
                     recovery.monotonic = lambda: native.clock[0]
-                    for _ in range(3):
-                        recovery.turn()
-                        native.clock[0] += 61
                     db = state.orgs["alpha"].db
+                    for index in range(3):
+                        recovery.turn()
+                        if window == "spawn" and index < 2:
+                            self.assertFalse(supervisor._residue.evaluate().admit)
+                            self.assertTrue(recovery.store.read(record.record_id).latest_observation.quiescent)
+                        native.clock[0] += 61
                     count = db.execute("SELECT count(*) FROM audit_log WHERE action='thread_abort_predecessor_quiescent'").fetchone()[0]
-                    self.assertEqual(count, 0 if window == "no_closure" else 1)
+                    self.assertEqual(count, 0 if window in ("no_closure", "spawn") else 1)
+                    facts = db.execute("SELECT payload FROM audit_log WHERE action='thread_spawn_failure_quiescent'").fetchall()
+                    self.assertEqual(len(facts), int(window == "spawn"))
+                    if window == "spawn":
+                        fact = json.loads(facts[0][0])
+                        self.assertTrue(fact["daemon_exclusion"]["proven"])
+                        self.assertEqual(fact["observations"][0]["started_at"], 0)
+                        self.assertEqual(fact["owner"], record.owner.model_dump())
                     self.assertEqual(supervisor._residue.evaluate().admit, window != "no_closure")
                     after = [tuple(row) for row in db.execute("SELECT id,timestamp,agent,payload FROM audit_log WHERE action='thread_move_lifecycle' ORDER BY id")]
                     self.assertEqual(after, before)
@@ -1377,7 +1531,7 @@ with patch.object(DaemonState, "from_runtime", side_effect=build), patch.object(
                 finally:
                     await state.close_all()
 
-        for window in ("no_closure", "native_clear", "rollback", "committed", "unlink"):
+        for window in ("spawn", "no_closure", "native_clear", "rollback", "committed", "unlink"):
             with self.subTest(window=window), tempfile.TemporaryDirectory() as scratch:
                 root = Path(scratch)
                 child = subprocess.Popen([sys.executable, "-B", "-c", child_code, str(root), window],

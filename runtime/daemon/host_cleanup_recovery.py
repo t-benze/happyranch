@@ -45,6 +45,7 @@ class HostCleanupRecovery:
         # Disk snapshots never supply current-boot native proof. Retain only
         # exact generations observed and published by this coordinator.
         self._observed: dict[str, HostCleanupRecord] = {}
+        self._spawn_samples: dict[str, tuple[CleanupObservation, ...]] = {}
         self._schedule: deque[str] = deque()
         self._due: dict[str, float] = {}
         self._cursor = None
@@ -184,7 +185,11 @@ class HostCleanupRecovery:
                         if checked.get(other.record_id) != other:
                             return False
                 return captured[1].publish(record, observation)
+            captured = task_publishers.get((owner.org, owner.database))
+            cutoff = (captured[1].startup_audit_cutoff if captured and captured[0] is org
+                      and exclusion is not None else None)
             return admission.publish_cleanup_evidence(record, observation,
+                spawn_samples=self._spawn_samples.get(record.record_id, ()), startup_cutoff=cutoff,
                 previous=previous.get((owner.org, owner.database), {}), exclusion=exclusion,
                 checked_records=checked)
 
@@ -574,6 +579,23 @@ class HostCleanupRecovery:
             self._discovery_generation = self.accountant.note_measurement_failure(
                 "cleanup_discovery", cause_id="cleanup_discovery", scope=AdmissionScope())
 
+    def _track_spawn_absence(self, record: HostCleanupRecord,
+                              prior: tuple[CleanupObservation, ...]) -> None:
+        # Linux cannot authenticate a terminal *present* unit without a bound
+        # generation. Only positive unit AND path absence can match here.
+        target, sample = record.target, record.latest_observation
+        if (record.owner.thread_id is None or record.prelaunch_closed or target is None
+                or not target.prelaunch_absent or target.invocation_id is not None
+                or record.original_observation is not None or record.remembered_processes
+                or tuple(c.code for c in record.causes) != ("launch_uncertain",)
+                or sample is None or not sample.boot_id or not sample.quiescent
+                or sample.unit_result != "not_found" or sample.cgroup_result != "absent"):
+            return
+        if prior and (prior[-1].boot_id != sample.boot_id
+                      or sample.started_at < prior[-1].finished_at + BACKOFF[0]):
+            prior = ()
+        self._spawn_samples[record.record_id] = (*prior[-2:], sample)
+
     def turn(self) -> None:
         """One advancing inventory page and at most one exact native check."""
         with self._io:
@@ -586,6 +608,7 @@ class HostCleanupRecovery:
             # its exact descriptor in this original daemon and retry publication
             # only after another positive absence observation. No launch occurred.
             for key, (record, expected) in tuple(self._unpublished.items())[:64]:
+                self._spawn_samples.pop(key, None)
                 if self._due.get(key, 0) > self.monotonic():
                     continue
                 index = self._retry_indices.get(key, 0)
@@ -622,6 +645,7 @@ class HostCleanupRecovery:
                 self._prefer_pending = False
                 record = pending[self._rotation % len(pending)]
                 self._rotation += 1
+                self._spawn_samples.pop(record.record_id, None)
                 index = self._retry_indices.get(record.record_id, 0)
                 if self._due.get(record.record_id, 0) <= self.monotonic():
                     self._due[record.record_id] = self.monotonic() + BACKOFF[index]
@@ -657,7 +681,11 @@ class HostCleanupRecovery:
             # Install the retry deadline even if observation/publication raises.
             self._due[key] = self.monotonic() + BACKOFF[index]
             self._retry_indices[key] = min(index + 1, len(BACKOFF) - 1)
-            self._observed.pop(key, None)
+            # Consume the streak before any fallible operation. Only an exact
+            # successor of our last fresh publication can extend it.
+            prior = self._spawn_samples.pop(key, ())
+            if self._observed.pop(key, None) != record:
+                prior = ()
             try:
                 if not record.remembered_complete:
                     self._inspect(record)
@@ -710,6 +738,7 @@ class HostCleanupRecovery:
                 self._records[key] = candidate
                 if observation.quiescent and candidate.remembered_complete:
                     self._observed[key] = candidate
+                    self._track_spawn_absence(candidate, prior)
                 self._narrow(candidate, observation, tokens)
                 if (observation.quiescent and candidate.remembered_complete
                         and candidate.phase in ("publish_pending", "retiring") and self.publish_evidence is not None):
@@ -739,6 +768,7 @@ class HostCleanupRecovery:
                         del self._records[key]
                         del self._due[key]
                         self._observed.pop(key, None)
+                        self._spawn_samples.pop(key, None)
             except Exception:
                 self._observed.pop(key, None)
                 # No signal is reissued: a natural exit can recover, a changed

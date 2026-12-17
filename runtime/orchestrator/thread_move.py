@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterator
 from runtime.infrastructure.thread_admission import (
     AbortPredecessorAttestation, ThreadAdmissionStore, ThreadAttempt, ThreadLifecycle,
     CLOSURE_ACTION, QUIESCENT_ACTION, ClosedInventory, ThreadProducerClosure,
-    ThreadCleanupEvidence, cleanup_target_digest,
+    ThreadCleanupEvidence, cleanup_target_digest, SPAWN_FAILURE_ACTION, ThreadSpawnFailureEvidence,
     ThreadCleanupBinding, ThreadNoLaunchClosure, NO_LAUNCH_ACTION,
 )
 from runtime.infrastructure.team_move_store import MoveRequest, _decode
@@ -758,7 +758,93 @@ class ThreadMoveAdmission:
         # A sticky failure without an uncertain native attempt has another owner.
         return bool(uncertain and uncertain <= covered)
 
+    def _spawn_failure_uncommitted(self, inv: Any, record: Any, samples: tuple,
+                                   startup_cutoff: int | None, exclusion: Any) -> bool:
+        """Separate retirement rule for failed, unbound thread launches (THR-407 seq88)."""
+        o = record.owner
+        prefix = "session spawn_failure before launch"
+        reason = inv.decline_reason or ""
+        if (inv.status != ThreadInvocationStatus.FAILED
+                or not (reason == prefix or reason.startswith(prefix + ": "))
+                or reason.startswith(prefix + ": durable cleanup ")
+                or (reason.startswith(prefix + ": scope ")
+                    and not reason.startswith(f"{prefix}: scope {record.unit} "))
+                or (reason.startswith(prefix + ": cannot start systemd-run for scope ")
+                    and not reason.startswith(f"{prefix}: cannot start systemd-run for scope {record.unit}:"))
+                or len(samples) != 3 or samples[-1] != record.latest_observation
+                or self.db._conn.execute("SELECT 1 FROM thread_invocations WHERE thread_id=? "
+                    "AND agent_name=? AND session_id=? AND status IN ('pending','running') LIMIT 1",
+                    (o.thread_id, o.agent_id, o.session_id)).fetchone()):
+            return False
+        final = self.store.cleanup_final_uncommitted(inv)
+        if final is None:
+            return False
+        row_id, state = final
+        if (state.preparation_id != o.preparation_id or state.session_id != o.session_id
+                or state.failed_cleanup or state.deferred or not state.producer_settled or not state.attempts
+                or any(not a.settled or not a.quiescent for a in state.attempts[:-1])):
+            return False
+        attempt = state.attempts[-1]
+        if (attempt.attempt_id != o.attempt_id or attempt.boundary != "host" or not attempt.possible_launch
+                or attempt.launched or attempt.no_launch_deferred or not attempt.settled or attempt.quiescent):
+            return False
+
+        existing = self.store.spawn_failure_evidence_uncommitted(inv)
+        owner = self.live.get(inv.id)
+        prior = None
+        if owner is not None:
+            # Maps retain even a fully returned generation until durable readback.
+            c = owner.abort_control
+            binding = ThreadCleanupBinding(attempt_id=o.attempt_id, record_id=record.record_id,
+                descriptor_digest=cleanup_target_digest(record.target))
+            with c.lock:
+                if (self.controls.get(inv.id) is not c or owner.state != state
+                        or not owner._original_returned or owner.owner_live or owner.attempt_open
+                        or owner._finish_failed or owner._repository_worker_active
+                        or any(not v.closed for v in owner._repository_preparations.values())
+                        or owner._cleanup_records.get(record.record_id) != binding
+                        or c.key != (inv.id, o.agent_id, o.thread_id, o.session_id, o.preparation_id)
+                        or c.failure is not None or c.children or c.worker_running or c.launched
+                        or c.token.cancelled or c.dispatch_future is not None
+                        or not owner._invocation_workers or any(w.key != c.key or not w.returned.is_set()
+                            or w.submission_error is not None or w.original_error is not None
+                            for w in owner._invocation_workers)):
+                    return False
+        elif inv.id in self.controls:
+            return False
+        elif len(existing) == 1 and self._local_closures.get(existing[0][0]) == inv.id:
+            pass  # Retry after this original generation's successful readback.
+        elif exclusion is not None and startup_cutoff is not None and row_id <= startup_cutoff:
+            prior = exclusion
+        else:
+            return False
+
+        fact = ThreadSpawnFailureEvidence(rule="thread_spawn_failure_before_launch", ruling="THR-407 seq88",
+            owner=o, lifecycle_audit_id=row_id, target=record.target,
+            cleanup_record_id=record.record_id, observations=samples, daemon_exclusion=prior,
+            preparation_digest=self._preparation_digest_uncommitted(inv, state))
+        if not existing:
+            self.db._conn.execute("BEGIN IMMEDIATE")
+            try:
+                self.store.append_fact_uncommitted(inv, SPAWN_FAILURE_ACTION, fact)
+                self.db._conn.commit()
+            except BaseException:
+                self.db._conn.rollback()
+                raise
+            existing = self.store.spawn_failure_evidence_uncommitted(inv)
+        # Revalidate every gate on retries, keeping the first committed proof.
+        if (len(existing) != 1 or existing[0][1].model_copy(update={
+                "observations": samples, "daemon_exclusion": prior}) != fact
+                or self.store.cleanup_final_uncommitted(inv) != final):
+            return False
+        if owner is not None and record.phase == "retiring":
+            self._local_closures[existing[0][0]] = inv.id
+            self.live.pop(inv.id)
+            self.controls.pop(inv.id)
+        return True
+
     def publish_cleanup_evidence(self, record: Any, observation: Any, *, previous: dict[int, Any],
+                                 spawn_samples: tuple = (), startup_cutoff: int | None = None,
                                  checked_records: dict[str, Any], exclusion: Any = None) -> bool:
         """Append/read back one exact-final-row companion, then retire exact controls."""
         o = record.owner
@@ -770,9 +856,10 @@ class ThreadMoveAdmission:
                 (o.invocation_id, o.thread_id)).fetchone()
             inv = self.db._row_to_invocation(row) if row is not None else None
             if (inv is None or inv.agent_name != o.agent_id or inv.session_id != o.session_id
-                    or inv.status == ThreadInvocationStatus.PENDING or inv.consumed_at is None
-                    or inv.decline_reason != "founder_aborted"):
+                    or inv.status == ThreadInvocationStatus.PENDING or inv.consumed_at is None):
                 return False
+            if inv.decline_reason != "founder_aborted":
+                return self._spawn_failure_uncommitted(inv, record, spawn_samples, startup_cutoff, exclusion)
             final = self.store.cleanup_final_uncommitted(inv)
             if final is None:
                 return False

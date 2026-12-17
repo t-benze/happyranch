@@ -463,7 +463,7 @@ standalone coordinator still defaults to no publisher and retains its global
 block. A fresh backend observation must prove the original exact target empty
 and terminal or positively absent; a daemon lock never supplies native proof.
 
-The original runner retains bounded submitted-call identities and independent
+For Founder abort, the original runner retains bounded submitted-call identities and independent
 return acknowledgements, joins stop dispatch, completes its finalizer and releases
 the pair guard and exits its org runner lifetime before acknowledging its tail. Its durable
 `thread_original_producer_closed` fact binds the exact final lifecycle row,
@@ -484,12 +484,13 @@ refuses new scans until one completes. Completed-cursor eviction restarts
 validation. Each fact
 contains the full target, typed fresh native observations and separate original
 producer proof. Same-key retries reuse the committed fact even after uncertain
-COMMIT. Prior-daemon thread recovery additionally needs a genuinely proven lifetime
+COMMIT. Prior-daemon abort recovery additionally needs a genuinely proven lifetime
 lock and the closure population captured before current-boot admission; missing
-legacy thread closure evidence stays blocked. Task owners use the exact launch
+legacy thread closure evidence stays blocked except for the separate failed-spawn
+rule below. Task owners use the exact launch
 boundary and task closure described in the #1993 subsection below.
 
-Every uncertain settled attempt needs its own companion. Before publishing the
+Every uncertain settled attempt in the abort path needs its own companion. Before publishing the
 first new companion, the writer requires coverage of every such attempt by
 current-coordinator native checks or validated companions for the same final row.
 Checks are staged in memory against the exact record generation, descriptor,
@@ -510,6 +511,46 @@ successor; no manual step or restart is needed. The bounded
 append-only history, cause generations, discovery, FIFO and indefinite retry,
 with intended negative configurations. It is not Python/systemd proof. Health
 projects the live recovery owner as described below; queued-drain closure follows.
+
+### Thread spawn failure before launch (Founder THR-407 seq88, option A)
+
+An ordinary failed thread invocation may retire its unbound Linux cleanup record
+without an abort closure. This applies to both existing and future records.
+A wrapper can exit before the backend returns a verified running handle.
+The rule concerns session launch and makes no claim that the wrapper never ran.
+
+* Require status `failed`, a consumption timestamp and the runner's
+  `session spawn_failure before launch` decline, excluding cleanup arming and
+  binding errors. A named scope must match the reservation.
+  Require exactly one cause, `launch_uncertain`, positive
+  `target.prelaunch_absent`, null `target.invocation_id`, no original observation
+  or process identities, complete remembered coverage and no prelaunch closure.
+* Match the runtime, org, database, thread, invocation, agent, session,
+  preparation and last attempt against the validated final lifecycle and owner.
+  The producer must have settled without deferral or sticky cleanup failure.
+  The last host attempt is committed, settled, unlaunched, non-deferred and
+  unresolved. All earlier attempts must be settled and quiescent. Check closed
+  preparation streams and exclude pending/running work for that thread, agent
+  and session under the move gate and DB lock.
+* A retained current owner must match the record and target, acknowledge all
+  original returns and have no live owner, worker, control activity or dispatch.
+  Prior-daemon recovery requires empty owner and control slots, proven lifetime
+  exclusion and a final row at or below the exact startup org's pre-admission
+  audit cutoff. Missing PID, daemon death, restart or empty maps alone never
+  prove return.
+* Count three consecutive fresh checks in this coordinator, with one boot ID
+  and at least one second from finish to next start. Require complete process
+  checks, matching identity, terminal unit and empty membership. Linux can
+  authenticate an unbound target only with `not_found` and an absent cgroup.
+  Incomplete, unknown, mismatched or nonempty checks, exceptions, changed
+  records and reconstruction discard the streak. Stored observations and
+  repeated publication of one observation never advance it.
+* Commit and read back a separate `thread_spawn_failure_quiescent` audit fact
+  with the rule, ruling, exact owner, record, target, preparation digest, final
+  row and all three observations. Retries retain the first committed proof and
+  recheck eligibility before exact retirement and generation compare-clear.
+  This fact grants no Founder-abort predecessor clearance or attestation.
+  No lifecycle, delivery, task or launch-enforcement rule changes.
 
 ### Prior-boot task host-cleanup closure (#1993)
 
