@@ -38,7 +38,7 @@ from runtime.orchestrator.producer_move import owner_for
 from runtime.runtime import RuntimeDir
 from scripts.org_fence_test_support import guardian_test_scope
 from scripts.test_agent_retirement import HEADERS, PREFIX, files, fixture, retire, rows
-from scripts.test_org_secrets import MemoryKeyring, OSKeyring
+from scripts.test_org_secrets import MemoryKeyring, OSKeyring, publication_state
 
 UTC = timezone.utc
 E = datetime(2026, 12, 16, 2, tzinfo=UTC)
@@ -52,6 +52,32 @@ DEFAULTS = (3, 2, 5)
 KEYS = ("min_completed_tasks", "min_memory_writes", "daily_cap")
 WORKERS = tuple("abcdef")
 Decision = tuple[str, str, int, int]
+
+
+async def crash_publication(root: Path, boundary: str) -> None:
+    """Exit only the disposable subprocess, with real on-disk SQLite and KB files."""
+    from runtime.infrastructure.kb_store import KBStore
+    backend = MemoryKeyring()
+    with patch.object(OSKeyring,"read",lambda key: backend.read(key)), \
+            patch.object(OSKeyring,"create",lambda key: backend.create(key)):
+        async with fixture(root, workers=WORKERS) as (org, client):
+            did = "DREAM-101"
+            org.db.insert_dream(DreamRecord(id=did, agent_name="a", local_date=E.date().isoformat(),
+                scheduled_for=E, window_end=E, status=DreamStatus.PENDING))
+            if boundary == "possible":
+                owner_for(org.db).reserve("dream", did).commit()
+            org.db.update_dream(did, status=DreamStatus.RUNNING)
+            write = KBStore._atomic_write
+            def install(store: KBStore, target: Path, content: str, **kwargs) -> None:
+                write(store, target, content, **kwargs)
+                if target.name == ("oak.md" if boundary == "one" else "_index.md") and boundary != "committed":
+                    os._exit(71)
+            with patch.object(KBStore, "_atomic_write", install):
+                result = await client.post(PREFIX+"/dreams/"+did+"/complete", json=dict(summary="Quiet",
+                    kb_candidates=[dict(slug=name, title=name, topic="ops", rationale="why", body_markdown=name+"\n")
+                                   for name in ("oak","pine")]))
+                if result.status_code == 200:
+                    os._exit(72)
 
 
 class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
@@ -436,6 +462,74 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 free = status in ("legacy_start", "idle")
                 await self.tick([("b", Q if free else FULL, 3, 0)], policy=(3, 2, 1),
                                 used=int(not free), old=(did,) if status == "pending" else ())
+
+    async def test_restart_published_files_before_commit(self) -> None:
+        import sys
+        for boundary in ("index","one","possible","committed"):
+            with self.subTest(boundary=boundary):
+                await self.stack.aclose()
+                self.root = self.tmp / boundary
+                child = await asyncio.create_subprocess_exec(sys.executable, "-B", "-c",
+                    "import asyncio,sys; from pathlib import Path; from scripts.test_dream_scheduling import "
+                    "crash_publication; asyncio.run(crash_publication(Path(sys.argv[1]),sys.argv[2]))",
+                    str(self.root),boundary)
+                self.assertEqual(await asyncio.wait_for(child.wait(), 30), 72 if boundary=="committed" else 71)
+                root = self.root / "runtime/orgs/alpha"
+                path = root / "happyranch.db"
+                count = 2 if boundary=="committed" else 0
+                with closing(sqlite3.connect(path)) as conn:
+                    self.assertEqual(conn.execute("SELECT status FROM dreams").fetchone()[0],
+                                     "completed" if count else "running")
+                    for query in ("dream_kb_candidates","audit_log WHERE action='kb_published'"):
+                        self.assertEqual(conn.execute("SELECT count(*) FROM "+query).fetchone()[0],count)
+                original = files(root/"kb")
+                if boundary != "one":
+                    self.assertEqual(original["_index.md"],
+                                     "# Knowledge Base Index\n\n## ops\n\n- `oak` — oak\n- `pine` — pine\n".encode())
+                runtime = RuntimeDir.load(self.root/"runtime")
+                self.stack.enter_context(guardian_test_scope())
+                self.stack.enter_context(patch.dict(os.environ,HAPPYRANCH_DAEMON_HOME=str(self.root/"home")))
+                state = DaemonState.from_runtime(runtime,Settings())
+                self.stack.push_async_callback(state.close_all)
+                self.org = state.orgs["alpha"]
+                self.db = self.org.db
+                self.client = await self.stack.enter_async_context(httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=create_app(state)),base_url="http://synthetic.test",headers=HEADERS))
+                settle = boundary in ("index","one")
+                self.assertEqual(recover_running_dreams(self.org),int(settle))
+                self.assertEqual(recover_running_dreams(self.org),0)
+                self.configure("a")
+                self.assertEqual(await schedule_due_dreams(org=self.org,now=E,startup=True),0)
+                self.assertEqual(self.org.dream_queue.size,0)
+                row = self.db.get_dream("DREAM-101")
+                self.assertEqual(row.status.value, "failed" if settle else ("completed" if count else "running"))
+                self.assertTrue(original == files(root/"kb"))
+                self.assertEqual(len(self.db.get_audit_logs_by_action("dream_completed")), int(bool(count)))
+                self.assertEqual(len(self.db.get_audit_logs_by_action("kb_published")), count)
+                candidates = self.db.list_dream_kb_candidates(dream_id="DREAM-101")
+                self.assertEqual(len(candidates), count)
+                for c in candidates:
+                    self.assertEqual((c.status, c.promoted_kb_slug), ("promoted", c.slug))
+                    event, = self.db.get_audit_logs("kb:" + c.slug)
+                    self.assertEqual(event["payload"]["candidate_id"], c.id)
+                    self.assertEqual(event["payload"]["revision_sha256"], hashlib.sha256(original[c.slug + ".md"]).hexdigest())
+                for name in (["oak"] if boundary=="one" else ["oak","pine"]):
+                    entry = (await self.client.get(PREFIX+"/kb/"+name)).json()
+                    self.assertEqual((entry["source_task"],entry["body"]),("DREAM-101",name+"\n"))
+                    self.assertTrue((await self.client.get(PREFIX+"/kb/search?q="+name)).json()["hits"])
+                if settle:
+                    self.assertEqual(row.error,"daemon_restart")
+                    self.assertIsNotNone(row.ended_at)
+                    data = dict(summary="Quiet",kb_candidates=[dict(slug="oak",title="oak",
+                        topic="ops",rationale="why",body_markdown="oak\n")])
+                    before = publication_state(self.org)
+                    response = await self.client.post(PREFIX+"/dreams/DREAM-101/complete",json=data)
+                    self.assertEqual((response.status_code, response.json()["detail"]["code"]), (400, "dream_not_running"))
+                    self.assertTrue(before == publication_state(self.org))
+                    self.assertTrue(original == files(root/"kb"))
+                    did = self.prior("a",E+DAY,"running")
+                    self.assertEqual((await self.client.post(PREFIX+"/dreams/"+did+"/complete",json=data)).status_code,200)
+                    self.assertTrue((root/"kb/oak-2.md").exists())
 
     async def test_restart_prelaunch(self) -> None:
         await self.fresh()

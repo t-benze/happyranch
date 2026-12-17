@@ -26,6 +26,8 @@
  *   node scripts/w4a-browser-evidence.mjs --dist <tmp>/dist-local \
  *     --out <evidence dir> --head <sha>
  *
+ * THR-438 publication and audit replay: --slice kb-publication
+ * Add --expect-compose true for the VITE_ENABLE_KB_COMPOSE=true build.
  * THR-305: a plain `vite build`/`npm run build` selects the PRODUCTION flag
  * profile, which hides the Work Hours UI; slices that exercise Work Hours need
  * the local dist above. `--slice feature-flags` instead runs against any of
@@ -213,7 +215,7 @@ const DREAMS = [
   { ...DREAM_BASE, dream_id: 'DREAM-0012', agent_name: 'engineering_manager', local_date: '2026-09-30', status: 'completed',
     summary: 'Routine nightly reflection — «raw» summary.', new_learnings_count: 2, kb_candidate_count: 0 },
   { ...DREAM_BASE, dream_id: 'DREAM-0011', agent_name: 'product_lead', local_date: '2026-09-30', status: 'completed',
-    summary: 'Identified a recurring pattern.', new_learnings_count: 1, kb_candidate_count: 1, founder_thread_id: 'THR-010' },
+    summary: 'Identified a recurring pattern.', new_learnings_count: 1, kb_candidate_count: 3, founder_thread_id: 'THR-010' },
   { ...DREAM_BASE, dream_id: 'DREAM-0009', agent_name: 'dev_agent', local_date: '2026-09-29', status: 'failed',
     new_learnings_count: 0, kb_candidate_count: 0, error: 'Executor API returned 503' },
 ];
@@ -221,8 +223,14 @@ const DREAM_DETAIL = {
   ...DREAMS[1], transcript: '## Reflection\n\nIdentified a recurring pattern.',
   kb_candidates: [{
     id: 7, dream_id: 'DREAM-0011', agent_name: 'product_lead', slug: 'spanish-after-hours', title: 'Spanish after-hours routing',
-    topic: 'support', rationale: 'Seen three times this week.', body_markdown: 'Route Spanish tickets after 18:00.',
-    status: 'pending', promoted_kb_slug: null, created_at: iso(8 * 3600e3), updated_at: iso(8 * 3600e3),
+    topic: 'support', rationale: 'Seen three times this week.',
+    status: 'pending', publication: 'historical_unpublished', promoted_kb_slug: null,
+  }, {
+    id: 8, dream_id: 'DREAM-0011', agent_name: 'product_lead', slug: 'oak', title: 'Oak guide',
+    topic: 'ops', rationale: 'WhyOak', status: 'promoted', publication: 'promoted', promoted_kb_slug: 'oak-2',
+  }, {
+    id: 9, dream_id: 'DREAM-0011', agent_name: 'product_lead', slug: 'elm', title: 'Elm guide',
+    topic: 'ops', rationale: 'WhyElm', status: 'rejected', publication: 'rejected', promoted_kb_slug: null,
   }],
 };
 
@@ -403,7 +411,18 @@ function hostCleanupMetrics(mode) {
   } };
 }
 
+const composeEnabled = arg('expect-compose', 'false') === 'true';
+const kbAudit = ['kb_published', 'kb_updated'].map((action, i) => ({
+  id: 6 - i, task_id: 'kb:oak', agent: 'worker', action, timestamp: iso(50000 + i),
+  payload: { v: 1, source: 'agent', actor_id: 'worker', slug: 'oak', revision_sha256: 'a'.repeat(64),
+    ...(i ? { before_sha256: 'b'.repeat(64) } : { author_id: 'worker', requested_slug: 'oak', dream_id: null, candidate_id: null }) },
+}));
 const API_ROUTES = {
+  [`/api/v1/orgs/${ORG}/kb/oak`]: { ...W4D_KB, slug: 'oak', body: 'Ordinary oak body' },
+  [`/api/v1/orgs/${ORG}/kb/oak%0A`]: { ...W4D_KB, slug: 'oak\n', body: 'Legacy oak body' },
+  [`/api/v1/orgs/${ORG}/kb/oak-2`]: { ...W4D_KB, slug: 'oak-2', title: 'Oak guide', topic: 'ops', type: 'precedent',
+    tags: [], body: 'OakBody', authored_by: 'product_lead', source_task: 'DREAM-0011' },
+  [`/api/v1/orgs/${ORG}/kb/search`]: { hits: [{ slug: 'raw-knowledge', title: W4D_KB.title, snippet: 'Search result marker', score: 5 }] },
   [`/api/v1/orgs/${ORG}/usage/workload`]: USAGE_WORKLOAD,
   [`/api/v1/orgs/${ORG}/usage/efficiency`]: USAGE_EFFICIENCY,
   [`/api/v1/orgs/${ORG}/kb`]: { entries: [W4D_KB] },
@@ -424,7 +443,8 @@ const API_ROUTES = {
     limitations: [],
   },
   // W4a-1 dreams
-  [`/api/v1/orgs/${ORG}/dreams`]: { dreams: DREAMS },
+  [`/api/v1/orgs/${ORG}/dreams`]: search => ({ dreams: DREAMS.map(d => ({ ...d, pending_kb_candidate_count: 0,
+    ...(search.includes('include_candidates=pending') ? { pending_kb_candidates: [] } : {}) })) }),
   [`/api/v1/orgs/${ORG}/dreams/DREAM-0011`]: DREAM_DETAIL,
   // W4b todos
   [`/api/v1/orgs/${ORG}/schedules`]: { schedules: [TODO_WEEKLY, TODO_MONTHLY, TODO_FAILED] },
@@ -588,6 +608,27 @@ function startServer(root) {
             const fixture = workHoursFixture(p, ref, { org: ORG, settings: WH_SETTINGS, roster: ROSTER });
             if (fixture !== undefined) { response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(fixture)); return; }
           }
+          const fixture = ref.searchParams.get('publicationFixture');
+          if (ref.pathname.endsWith('/kb') && p === `/api/v1/orgs/${ORG}/dreams`) {
+            // An older daemon would still send actionable data to the former Knowledge queue.
+            response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({ dreams: DREAMS.map(d => ({ ...d, pending_kb_candidate_count: 1,
+              pending_kb_candidates: [DREAM_DETAIL.kb_candidates[0]] })) }));
+            return;
+          }
+          if (fixture && [`/api/v1/orgs/${ORG}/kb`, `/api/v1/orgs/${ORG}/dreams`].includes(p)) {
+            if (fixture === 'loading') { HUNG.push(response); return; }
+            response.writeHead(fixture === 'denied' ? 403 : fixture === 'error' ? 503 : 200,
+              { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            response.end(JSON.stringify(fixture === 'empty' ? { dreams: [], entries: [] } : { detail: 'Unavailable' }));
+            return;
+          }
+          if (ref.searchParams.get('task_id') === 'kb:oak' && p === `/api/v1/orgs/${ORG}/audit`) {
+            response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+            response.end(JSON.stringify({ entries: kbAudit.filter(e => e.task_id === url.searchParams.get('task_id')
+              && (!url.searchParams.has('action') || url.searchParams.get('action') === e.action)), next_cursor: null }));
+            return;
+          }
           const mode = ref.searchParams.get('usageFixture');
           if (p.includes('/usage/') && mode === 'loading') { HUNG.push(response); return; }
           if (p.includes('/usage/') && (mode === 'error' || (mode === 'stale' && USAGE_REFRESH_FAILED.has(p + url.search + ref.search)))) {
@@ -596,6 +637,11 @@ function startServer(root) {
           }
           if (p.includes('/usage/') && mode === 'stale') USAGE_REFRESH_FAILED.add(p + url.search + ref.search);
           let payload = api(p, url.search);
+          if (ref.searchParams.has('legacyHistory') && p === `/api/v1/orgs/${ORG}/dreams/DREAM-0011`) {
+            payload = { ...DREAM_DETAIL, kb_candidates: ['oak\n', 'search', 'stats'].map((slug, i) => ({
+              ...DREAM_DETAIL.kb_candidates[1], id: 20 + i, slug, promoted_kb_slug: slug, title: `Legacy ${slug}`,
+            })) };
+          }
           if (p.includes('/usage/') && mode === 'empty-zone') payload = { ...payload, timezone: '' };
           if (p.includes('/usage/') && mode === 'empty') payload = p.endsWith('/workload') ? { ...USAGE_META, agents: [] } : { ...USAGE_META, cohorts: [], rows: [], unattributed: { current: USAGE_UNATTRIBUTED, previous: null } };
           response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -723,7 +769,7 @@ const VIEW_ROUTES = [
       ['heading and entry text fit their containers', `(() => {
         const main = document.querySelector('main main');
         const heading = main?.querySelector('h1');
-        const title = [...(main?.querySelectorAll('a span') ?? [])].find(el => el.textContent === ${JSON.stringify(W4D_KB.title)});
+        const title = [...(main?.querySelectorAll('a div') ?? [])].find(el => el.textContent === ${JSON.stringify(W4D_KB.title)});
         if (!main || !heading || !title) return false;
         return [heading, title].every(el => {
           const range = document.createRange(); range.selectNodeContents(el);
@@ -747,23 +793,42 @@ const VIEW_ROUTES = [
     id: 'kb-detail', route: 'kb detail', path: `/orgs/${ORG}/kb/raw-knowledge`, ready: () => bodyHas(W4D_KB.body),
     keys: ['kb.pageTitle', 'kb.sourceTaskLabel', ['kb.authoredBy', { agent: 'Raw_Agent' }]],
     verbatim: [W4D_KB.title, W4D_KB.body, 'Raw_Agent', 'TASK-0042'],
-    // Bind the
-    // bounds oracle to this open drawer and its verbatim authored title.
+    // Bind the bounds oracle to this open drawer and its verbatim authored title.
     checks: () => [['drawer fits viewport', `(() => { const el = [...document.querySelectorAll('[role="dialog"][data-state="open"]')].find(d => d.querySelector('h2')?.textContent === ${JSON.stringify(W4D_KB.title)}); if (!el) return false; const r = el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()`, true]],
   },
   {
-    id: 'kb-candidates', route: 'kb candidates', path: `/orgs/${ORG}/kb`, ready: () => bodyHas(W4D_KB.title),
-    prep: async (page, h) => {
-      const SELECT = `[...document.querySelectorAll('aside button')].find(b => b.textContent.includes(${JSON.stringify(tr('en', 'kb.railCandidates'))}) || b.textContent.includes(${JSON.stringify(tr('zh-CN', 'kb.railCandidates'))}))`;
-      await h.waitTrue(page, `Boolean(${SELECT})`, 'KB candidates count'); await h.clickSrc(page, SELECT);
-      await h.waitTrue(page, bodyHas('Spanish after-hours routing'), 'KB candidate row');
-      await h.clickSrc(page, `[...document.querySelectorAll('button')].find(b => b.textContent.includes('Spanish after-hours routing'))`);
-      await h.waitTrue(page, `[...document.querySelectorAll('[role="dialog"][data-state="open"]')].some(d => d.querySelector('h2')?.textContent === 'Spanish after-hours routing')`, 'KB candidate detail');
-    },
-    keys: ['kb.acceptButton', 'kb.dismissButton', ['kb.candidatePendingLabel', { agent: 'product_lead' }]],
-    verbatim: ['Spanish after-hours routing', 'spanish-after-hours', 'Seen three times this week.', 'product_lead'],
+    id: 'knowledgeWithoutQueue', route: 'kb', path: `/orgs/${ORG}/kb`, ready: () => bodyHas(W4D_KB.title),
+    keys: ['kb.pageTitle'], verbatim: [W4D_KB.title],
+    checks: locale => [
+      ['no queue or hidden decision targets', `![...document.querySelectorAll('button,ul,[tabindex]')].some(n =>
+        /Candidates|候选条目|pending review|待审核|Spanish after-hours routing/.test(n.getAttribute('aria-label') || n.textContent))`, true],
+      ['Compose profile', bodyHas(tr(locale, 'kb.composeButton')), composeEnabled],
+    ],
   },
-
+  ...['kb', 'dreams'].flatMap(route => ['loading', 'empty', 'denied', 'error'].map(mode => {
+    const key = mode === 'loading' ? route + '.loading' : mode === 'empty'
+      ? (route === 'kb' ? 'kb.emptyListTitle' : 'dreams.empty.title')
+      : (route === 'kb' ? 'kb.loadError' : 'dreams.error.load');
+    return {
+      id: `${route}-publication-${mode}`, route, path: `/orgs/${ORG}/${route}?publicationFixture=${mode}`,
+      ready: locale => mode === 'loading'
+        ? `!!document.querySelector('[aria-label="' + ${JSON.stringify(tr(locale, key))} + '"]')`
+        : bodyHas(tr(locale, key)),
+      keys: mode === 'loading' ? [] : [key], verbatim: [],
+      checks: () => [['no review controls', `!document.querySelector('[aria-label="Accept"], [aria-label="Dismiss"], [aria-label="接受"], [aria-label="忽略"]')`, true]],
+    };
+  })),
+  ...[false, true].map(single => ({
+    id: single ? 'kbScopeFilters-action' : 'kbScopeFilters', route: 'audit',
+    path: `/orgs/${ORG}/audit?task_id=kb%3Aoak${single ? '&action=kb_published' : ''}`,
+    ready: () => bodyHas('worker'), verbatim: ['kb:oak'],
+    keys: ['kb_published', ...(single ? [] : ['kb_updated'])].map(action =>
+      [`audit.n.${action}`, { agent: 'worker', target: 'kb:oak' }]),
+    checks: () => [
+      ['one row per action', `document.body.textContent.split('kb:oak').length - 1`, single ? 1 : 2],
+      ['no task or thread links', `![...document.querySelectorAll('a')].some(a => a.textContent.includes('kb:oak'))`, true],
+    ],
+  })),
   {
     id: 'health', route: 'health', path: `/orgs/${ORG}/health`,
     // THR-376 r2 H1 renders the HTTP method as a badge beside the verbatim route template.
@@ -792,15 +857,37 @@ const VIEW_ROUTES = [
     verbatim: ['DREAM-0012', 'engineering_manager', 'Routine nightly reflection — «raw» summary.', 'Executor API returned 503', '2026-09-30'],
   },
   {
-    id: 'dream-drawer', route: 'dreams (detail drawer)', path: `/orgs/${ORG}/dreams`,
+    id: 'dreamHistoryPublishedLinks-legacy', route: 'dreams (detail drawer)', path: `/orgs/${ORG}/dreams?legacyHistory=1`,
+    ready: () => bodyHas('DREAM-0011'),
+    prep: async (page, h) => {
+      await h.clickSrc(page, DREAM_CARD('DREAM-0011'));
+      await h.waitTrue(page, bodyHas('Legacy oak'), 'legacy history');
+    },
+    keys: [['dreams.candidate.published', { agent: 'product_lead' }]],
+    verbatim: ['Legacy oak', 'Legacy search', 'Legacy stats'],
+    checks: locale => [
+      ['exact legacy link', `[...document.querySelectorAll('[role="dialog"] a[href*="/kb/"]')].map(a => a.pathname)`, [`/orgs/${ORG}/kb/oak%250A`]],
+      ...['search', 'stats'].map(slug => [`${slug} stays localized published history without a link`,
+        `(() => {
+          const card = [...document.querySelectorAll('[role="dialog"] h4')].find(h => h.textContent === 'Legacy ${slug}')?.parentElement;
+          return card?.textContent.includes(${JSON.stringify(tr(locale, 'dreams.candidate.published', { agent: 'product_lead' }))}) && !card.querySelector('a');
+        })()`, true]),
+    ],
+  },
+  {
+    id: 'dreamHistoryPublishedLinks', route: 'dreams (detail drawer)', path: `/orgs/${ORG}/dreams`,
     ready: () => `${bodyHas('DREAM-0011')}`,
     prep: async (page, h) => {
       await h.clickSrc(page, DREAM_CARD('DREAM-0011'));
       await h.waitTrue(page, bodyHas('Spanish after-hours routing'), 'drawer content');
     },
     keys: [
-      ['dreams.candidate.pending', { agent: 'product_lead' }], 'dreams.candidate.accept', 'dreams.candidate.dismiss',
-      ['dreams.detail.toReview', { count: 1 }], 'dreams.rail.candidates',
+      ['dreams.candidate.historical', { agent: 'product_lead' }], ['dreams.candidate.rejected', { agent: 'product_lead' }],
+      ['dreams.candidate.open', { slug: 'oak-2' }], ['dreams.count.candidates', { count: 3 }], 'dreams.rail.candidates',
+    ],
+    checks: () => [
+      ['only published entry linked', `[...document.querySelectorAll('[role="dialog"] a[href*="/kb/"]')].map(a => a.pathname)`, [`/orgs/${ORG}/kb/oak-2`]],
+      ['no decisions', `![...document.querySelectorAll('[role="dialog"] button')].some(n => /Accept|Dismiss|接受|忽略/.test(n.textContent))`, true],
     ],
     verbatim: ['product_lead · 2026-09-30', 'Spanish after-hours routing', 'spanish-after-hours', 'Seen three times this week.'],
   },
@@ -1017,17 +1104,28 @@ const SWITCH_ROUTES = [
     shot: 'zh-usage-cohort-compare-switch-1440',
   },
   {
-    id: 'dream-drawer-accept', path: `/orgs/${ORG}/dreams`,
+    id: 'dream-published-link', path: `/orgs/${ORG}/dreams`,
     open: async (page, h) => {
       await h.waitTrue(page, bodyHas('DREAM-0011'), 'feed');
       await h.clickSrc(page, DREAM_CARD('DREAM-0011'));
       await h.waitTrue(page, bodyHas('Spanish after-hours routing'), 'drawer content');
     },
-    control: `[...document.querySelectorAll('[role="dialog"] button')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(tr('en', 'dreams.candidate.accept'))} || b.getAttribute('aria-label') === ${JSON.stringify(tr('zh-CN', 'dreams.candidate.accept'))})`,
-    container: `(CONTROL || { closest: () => null }).closest('[role="dialog"]')`,
-    copy: (locale) => [tr(locale, 'dreams.candidate.pending', { agent: 'product_lead' }), tr(locale, 'dreams.candidate.accept'), tr(locale, 'dreams.rail.candidates')],
+    control: `document.querySelector('[role="dialog"] a[href$="/kb/oak-2"]')`,
+    container: `CONTROL.closest('[role="dialog"]')`,
+    copy: locale => [tr(locale, 'dreams.candidate.open', { slug: 'oak-2' }), tr(locale, 'dreams.rail.candidates')],
     shot: 'zh-dream-drawer-switch-1440',
   },
+  ...(composeEnabled ? [1440, 390].map(width => ({
+    id: `kb-compose-draft-${width}`, width, height: width === 390 ? 844 : 900, path: `/orgs/${ORG}/kb`,
+    open: async (page, h) => {
+      await h.waitTrue(page, bodyHas(W4D_KB.title), 'kb ready');
+      await h.clickSrc(page, `[...document.querySelectorAll('button')].find(n => n.textContent === ${JSON.stringify(tr('en', 'kb.composeButton'))})`);
+    },
+    control: `document.querySelector('[role="dialog"] textarea')`, container: `CONTROL.closest('[role="dialog"]')`,
+    draft: 'Unsent knowledge',
+    checks: () => [['selection kept', `[document.activeElement.selectionStart, document.activeElement.selectionEnd]`, [2, 6]]],
+    copy: locale => [tr(locale, 'kb.composeDialogTitle')], shot: `zh-compose-${width}`,
+  })) : []),
   {
     // Recurring Edit dialog: the "Repeat every" number input. `open` clears it via the
     // React-compatible native setter so the typed draft equals the control value exactly.
@@ -1138,7 +1236,7 @@ const SWITCH_ROUTES = [
 ];
 
 const selectedSlice = arg('slice', 'all');
-if (!['all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice)) throw new Error('unknown --slice');
+if (!['kb-publication', 'all', 'skill-references', 'kb', 'usage', 'usage-fallback', 'work-hours-reachability', 'locale-activation', 'agents-safeguard', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice)) throw new Error('unknown --slice');
 const expectProfile = arg('expect-profile');
 const buildLog = arg('build-log') && resolve(arg('build-log'));
 if (selectedSlice === 'feature-flags' && (!['production', 'local', 'local-wh-off'].includes(expectProfile) || !buildLog || !existsSync(buildLog))) {
@@ -1168,8 +1266,10 @@ const EMPTY_ZONE_SWITCH = {
   checks: locale => [...switchUsage.checks(locale), ...emptyZoneChecks()],
   shot: 'zh-usage-empty-zone-switch-1440',
 };
-const ACTIVE_VIEWS = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-'));
-const ACTIVE_SWITCHES = ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
+const ACTIVE_VIEWS = selectedSlice === 'kb-publication'
+  ? VIEW_ROUTES.filter(r => /^(knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters|kb-|dreams)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_VIEW] : selectedSlice === 'skill-references' ? VIEW_ROUTES.filter(row => row.id === 'skills-custom-detail') : selectedSlice === 'all' ? VIEW_ROUTES : VIEW_ROUTES.filter(row => selectedSlice === 'usage' ? row.id.startsWith('usage-') : row.id.startsWith('kb-') || row.id === 'knowledgeWithoutQueue');
+const ACTIVE_SWITCHES = selectedSlice === 'kb-publication'
+  ? SWITCH_ROUTES.filter(r => /^(dream-published-link|kb-compose-draft)/.test(r.id)) : ['work-hours-reachability', 'locale-activation', 'header-language', 'assistant-retirement', 'feature-flags', 'workflow-setup', 'task-attr-list', 'task-attr-definitions', 'agents-create', 'host-cleanup', 'health-trends'].includes(selectedSlice) ? [] : selectedSlice === 'usage-fallback' ? [EMPTY_ZONE_SWITCH] : selectedSlice === 'skill-references' ? SWITCH_ROUTES.filter(row => row.id.startsWith('skills-reference-draft-')) : selectedSlice === 'all' ? SWITCH_ROUTES : SWITCH_ROUTES.filter(row => selectedSlice === 'usage' && row.id.startsWith('usage-'));
 
 /** Resolve a VIEW_ROUTES key spec; a param value '@key' is itself translated. */
 function expected(locale, spec) {
@@ -1221,7 +1321,7 @@ async function main() {
     chromeVersion = (await (await fetch(`http://127.0.0.1:${devtools.port}/json/version`)).json()).Browser;
     cdp = new CDP(`ws://127.0.0.1:${devtools.port}${devtools.path}`);
     await cdp.ready;
-    if (selectedSlice === 'workflow-setup') {
+    if (['workflow-setup', 'kb-publication', 'kb', 'all'].includes(selectedSlice)) {
       const urls = new Map();
       cdp.handlers.set('Network.requestWillBeSent', [message => urls.set(message.params.requestId, message.params.request.url)]);
       for (const [event, key, fields] of [
@@ -1721,6 +1821,7 @@ async function main() {
       const short = locale === 'en' ? 'en' : 'zh';
       for (const [w, ht] of [[1440, 900], [390, 844]]) {
         for (const row of ACTIVE_VIEWS) {
+          const start = LEDGER.length;
           if (row.id === 'usage-stale') USAGE_REFRESH_FAILED.clear();
           const page = await openPage(`${base}${row.path}`, { init: `${seedLocale(locale)}\n${CHINESE_NAVIGATOR}`, width: w, height: ht });
           await waitTrue(page, row.ready(locale), `${row.id} content`);
@@ -1738,6 +1839,42 @@ async function main() {
             check(`V ${row.id} ${locale} ${w} ${label}`, await evaluate(page, expression), result);
           }
           await capture(page, `${short}-${row.id}-${w}`, { viewport: `${w}x${ht}`, locale, route: row.route });
+          if (row.id.startsWith('dreamHistoryPublishedLinks')) {
+            check('drawer ready without errors', browserObservations.exceptions.filter(e => e.sessionId === page.sessionId), []);
+            const legacy = row.id.endsWith('-legacy');
+            const target = legacy ? 'oak%0A' : 'oak-2';
+            const link = `document.querySelector('[role="dialog"] a[href*="/kb/oak"]')`;
+            const hasLink = await evaluate(page, `Boolean(${link})`);
+            check('published oak link present', hasLink, true);
+            if (hasLink) {
+              await evaluate(page, `${link}.focus()`);
+              for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent',
+                { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, page.sessionId);
+              await waitTrue(page, legacy ? `${bodyHas('Legacy oak body')} || ${bodyHas('Ordinary oak body')}` : bodyHas('OakBody'), 'published KB detail');
+              check('GET actual published slug', LEDGER.slice(start).some(r => r.method === 'GET' && r.path.endsWith(`/kb/${target}`)), true);
+              if (legacy) {
+                check('legacy body displayed', await evaluate(page, bodyHas('Legacy oak body')), true);
+                check('ordinary oak never fetched', LEDGER.slice(start).filter(r => r.path.endsWith('/kb/oak')), []);
+              }
+              check('no false task link', await evaluate(page, `!document.querySelector('a[href*="tasks/DREAM-"]')`), true);
+              await capture(page, `${short}-${target}-${w}`, { locale, route: 'kb' });
+              await evaluate(page, 'history.back()');
+              await waitTrue(page, bodyHas('DREAM-0011'), 'return to Dreams');
+            }
+          }
+          if (row.id === 'knowledgeWithoutQueue') {
+            await evaluate(page, `document.querySelector('aside input').focus()`);
+            await cdp.send('Input.insertText', { text: 'raw' }, page.sessionId);
+            await waitTrue(page, bodyHas('Search result marker'), 'ordinary search');
+          }
+          if (row.route.startsWith('kb')) check('no dreams fetch on Knowledge', LEDGER.slice(start).filter(r => r.path.includes('/dreams')), []);
+          if (row.id.startsWith('kbScopeFilters')) check('audit scope reaches API',
+            LEDGER.slice(start).some(r => r.path.endsWith('/audit') && new URLSearchParams(r.search).get('task_id') === 'kb:oak'), true);
+          if (/^(knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters)/.test(row.id)) {
+            check('no untranslated keys', await evaluate(page, `!/(?:kb|dreams|audit)\\.[a-z]+\\.[a-z]+/.test(document.body.innerText)`), true);
+            check('no browser exceptions', browserObservations.exceptions.filter(e => e.sessionId === page.sessionId), []);
+            check('no console errors', browserObservations.console.filter(e => e.sessionId === page.sessionId && e.type === 'error'), []);
+          }
           await closePage(page);
         }
       }
@@ -1755,6 +1892,7 @@ async function main() {
       await waitTrue(page, `Boolean(${CONTROL})`, `${row.id} control`);
       await evaluate(page, `(() => { ${CONTROL}.focus(); return true; })()`);
       if (row.draft) { await cdp.send('Input.insertText', { text: row.draft }, page.sessionId); await sleep(200); }
+      if (row.id.startsWith('kb-compose-draft')) await evaluate(page, `${CONTROL}.setSelectionRange(2, 6)`);
       await evaluate(page, `(() => { window.__w4aBox = new WeakRef(${CONTAINER}); window.__w4aCtl = new WeakRef(${CONTROL}); return true; })()`);
       const state = `(() => {
         const box = window.__w4aBox.deref(); const ctl = window.__w4aCtl.deref();
@@ -1768,7 +1906,10 @@ async function main() {
       check(`S ${row.id} before switch: focus`, await evaluate(page, `document.activeElement === window.__w4aCtl.deref()`), true);
       for (const locale of ['zh-CN', 'en']) {
         const from = LEDGER.length;
-        await crossTabSwitch(page, locale);
+        // Keep the tested tab foregrounded. Returning from a foreground helper tab
+        // independently refetches global metrics, even with no locale change.
+        const publicationSwitch = row.id === 'dream-published-link' || row.id.startsWith('kb-compose-draft');
+        await crossTabSwitch(page, locale, { background: publicationSwitch });
         const s = await evaluate(page, state);
         check(`S ${row.id} -> ${locale} same container node`, s.sameContainer, true);
         check(`S ${row.id} -> ${locale} same control node`, s.sameControl, true);
@@ -1787,6 +1928,7 @@ async function main() {
       }
       await closePage(page);
     }
+    check('no review POST', LEDGER.filter(r => r.method === 'POST' && r.path.includes('/dreams/candidates/')), []);
     endCase();
     }
   } catch (error) {

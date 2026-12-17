@@ -296,6 +296,8 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
 
 7. **Contribute to the KB (optional).** Before reporting completion, ask yourself: did I discover or confirm durable, cross-agent-relevant knowledge that isn't already in the KB?
 
+   KB adds and dream KB submissions publish immediately to everyone in the org. Keep private memory suggestions in owner review.
+
    **Contribute YES if any are true:**
    - Factual rule other agents would need (API rate limit, regulatory deadline, partner contract term).
    - You consulted the KB and an entry was wrong or outdated — update it.

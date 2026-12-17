@@ -16,11 +16,3 @@ export const useDreamsList: ReturnType<typeof useData>['dreams']['useDreamsList'
 export const useDream: ReturnType<typeof useData>['dreams']['useDream'] = (
   dreamId,
 ) => useData().dreams.useDream(dreamId);
-
-export const useAcceptCandidate: ReturnType<
-  typeof useData
->['dreams']['useAcceptCandidate'] = () => useData().dreams.useAcceptCandidate();
-
-export const useDismissCandidate: ReturnType<
-  typeof useData
->['dreams']['useDismissCandidate'] = () => useData().dreams.useDismissCandidate();

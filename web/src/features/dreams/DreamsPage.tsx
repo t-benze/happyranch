@@ -8,8 +8,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
  * two-column right-rail precedents). The detail drawer is a portaled overlay
  * opened from a dream card, independent of the in-flow two-column layout.
  *
- * Card routing: dream card -> dream detail drawer, .kb-cand -> KB candidate
- * detail (within the drawer), "Open reflection thread" -> the dream's thread.
+ * Card routing: dream card -> dream detail drawer, published submission -> KB detail, "Open reflection thread" -> the dream's thread.
  *
  * Pasture vocabulary:
  *   Feed: one List card (THR-376 PR7), one Row per dream with hairline dividers
@@ -285,7 +284,7 @@ function DreamsRail({ dreams }: { dreams: DreamRecord[] }): JSX.Element {
           </ul>
         </section>
 
-        {/* Knowledge candidates — data-backed count; calm empty when none */}
+        {/* KB submissions — data-backed count; calm empty when none */}
         <section className="border-border-default border-t pt-4">
           <h2 className="text-text-muted mb-2 text-xs font-semibold tracking-wider uppercase">
             {t('dreams.rail.candidates')}

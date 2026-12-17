@@ -1,5 +1,5 @@
 {
-  "description": "This file is the SINGLE SOURCE OF TRUTH for route surface classification, read by the Swift SurfaceAllowList drift-guard test (app/mac/Tests/HappyRanchSupervisorTests/SurfaceAllowListDriftGuardTests.swift). The former web openapi-coverage Vitest check was retired by founder decision (THR-343).",
+  "description": "This file is the SINGLE SOURCE OF TRUTH for route surface classification, read by the Swift SurfaceAllowList drift-guard test (app/mac/Tests/HappyRanchSupervisorTests/SurfaceAllowListDriftGuardTests.swift). Both dream candidate decision POSTs remain included as authenticated 410 mirrors. The former web openapi-coverage Vitest check was retired by founder decision (THR-343).",
   "timestamp": "2026-08-25T09:00+08:00",
   "included": [
     "GET /api/v1/orgs/{slug}/task-attributes/definitions",

@@ -39,7 +39,7 @@ class MemoryCompactionTests(unittest.IsolatedAsyncioTestCase):
         self.store.root.mkdir(parents=True)
         self.db = Database(self.root / "audit.db")
         self.addCleanup(self.db.close)
-        self.org = SimpleNamespace(root=self.root, db=self.db, db_lock=asyncio.Lock())
+        self.org = SimpleNamespace(root=self.root, db=self.db, db_lock=asyncio.Lock(), kb_lock=asyncio.Lock())
 
     async def add(self, slug: str, *, at: datetime = OLD, **fields: object) -> str:
         body = agents.LearningAddBody(**{

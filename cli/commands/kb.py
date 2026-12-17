@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 
 from cli import _shared
@@ -18,11 +19,13 @@ def _read_markdown_payload(path: str) -> dict:
     import yaml as _yaml
     with open(path) as f:
         text = f.read()
-    if not text.startswith("---"):
+    # Match the store's whole-line fences, including for slugs like oak---2.
+    parts = re.split(r"(?m)^---[ \t]*\r?$", text, maxsplit=2)
+    if parts[0] or len(parts) == 1:
         raise ValueError("missing frontmatter")
-    if text.count("---") < 2:
+    if len(parts) < 3:
         raise ValueError("missing closing '---' fence")
-    _, fm_text, body = text.split("---", 2)
+    _, fm_text, body = parts
     fm = _yaml.safe_load(fm_text) or {}
     required = ("slug", "title", "type", "topic")
     missing = [k for k in required if not fm.get(k)]

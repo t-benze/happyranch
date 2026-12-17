@@ -129,6 +129,8 @@ const ACTION_CLASS: Record<string, EventClass> = {
   escalation_resolved: 'completed',
   job_run_completed: 'completed',
   dream_completed: 'completed',
+  kb_published: 'completed',
+  kb_updated: 'completed',
   work_hour_completed: 'completed',
 
   // --- merge: PR / code integration (not currently emitted) ---------------

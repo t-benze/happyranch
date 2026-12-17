@@ -306,6 +306,8 @@ Stop and escalate before touching permission-model generation, auth or credentia
 
 ## Feature pointers
 
+- **KB publication** shares dream submissions immediately. See [history and recovery](docs/specs/2026-06-09-nightly-dreaming-design.md#shared-kb-publication).
+
 - **Coding validation (THR-308 seq403):** generic audit scan/watermark removed with accepted detection loss; direct readers and non-audit checks remain. See [coding contract](docs/agent-guides/contracts/coding-workflow.md).
 
 One line per area; read the linked contract before changing it.

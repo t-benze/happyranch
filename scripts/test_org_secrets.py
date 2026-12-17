@@ -56,6 +56,26 @@ def operation() -> str:
     return str(uuid.uuid4())
 
 
+def publication_state(org) -> tuple:
+    """Compare logical rows via a second connection and file bytes without printing either."""
+    from contextlib import closing
+    paths = {}
+    for name in ("kb","dreams","threads","workspaces"):
+        root = org.root/name
+        for p in (root,*root.rglob("*")):
+            if p.exists() or p.is_symlink():
+                info = p.lstat()
+                paths[str(p.relative_to(org.root))] = (info.st_mode, info.st_size, info.st_mtime_ns,
+                    os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None)
+    with closing(sqlite3.connect(org.db.db_path)) as c:
+        c.execute("BEGIN")
+        tables = {}
+        for name, ddl in c.execute("SELECT name,sql FROM sqlite_master WHERE type='table'"):
+            order = "1" if "WITHOUT ROWID" in ddl.upper() else "rowid"
+            tables[name] = c.execute(f'SELECT * FROM "{name}" ORDER BY {order}').fetchall()
+    return paths, tables, org.dream_queue.size
+
+
 class SecretsCases(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory(prefix='org-secrets-')
@@ -1924,6 +1944,123 @@ raise SystemExit(0 if ok else 1)
                     before = tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log'))
                     _sweep_on_startup(org.db, client._transport.app.state.daemon.queue, org.slug, org.orchestrator)
                     self.assertTrue(tuple(rows(org, table) for table in ('tasks', 'task_results', 'audit_log')) == before)
+
+    async def publication_fixture(self, name: str, legacy: bool = False) -> tuple:
+        from scripts.test_agent_retirement import fixture
+        from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
+        from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
+        from datetime import datetime, timezone, timedelta
+        self.beta, _ = await self.enterAsyncContext(fixture(self.root/(name+"-beta"), slug="beta"))
+        self.beta_state = publication_state(self.beta)
+        org, client = await self.enterAsyncContext(fixture(self.root/name))
+        org.db.insert_audit_log("kb:past", "worker", "historical", {"stamp": "unchanged"})
+        now = datetime.now(timezone.utc)
+        org.db.insert_dream(DreamRecord(id="DREAM-101",agent_name="worker",local_date=now.date().isoformat(),
+            scheduled_for=now, window_end=now,status=DreamStatus.RUNNING))
+        org.db.insert_task(TaskRecord(id="TASK-1",assigned_agent="worker",brief="Check",status=TaskStatus.COMPLETED,
+                                     completed_at=now-timedelta(minutes=1)))
+        ws = org.root/"workspaces/worker"
+        store = MemoryStore(ws/"memory")
+        note = MemoryItem("MEM-001","first","First","ops","Fact\n")
+        path = store.path_for(note.id,note.slug)
+        path.write_text(store._serialize(note))
+        proposal = dict(kind="correct",target_id=note.id,body="Correction",evidence=["TASK-1"],
+                        revision=hashlib.sha256(path.read_bytes()).hexdigest())
+        if legacy:
+            (ws/"memory").rename(ws/"learnings")
+        return org, client, dict(summary="Quiet",memory_proposals=[proposal],
+            learnings=[dict(slug=k,title=k.title(),topic="notes",body=k+" facts") for k in ("alpha","bravo")],
+            founder_thread=dict(needed=True,subject="Review",body_markdown="Check"),
+            kb_candidates=[dict(slug=k,title=k.title()+" guide",topic="ops",rationale="Why"+k,
+                                body_markdown=k.title()+"Body\n") for k in ("oak","pine")])
+
+    async def refused_publication(self, org, client, body: dict, value: str, endpoint: str = "/dreams/DREAM-101/complete",
+                                  status: int = 409) -> None:
+        import logging
+        from runtime.daemon.routes import dreams
+        before = publication_state(org)
+        store = store_for(org.root)
+        class CheckLog(logging.Handler):
+            matched = False
+
+            def emit(self, record):
+                self.matched |= value in self.format(record)
+
+        with ExitStack() as stack:
+            handler = CheckLog()
+            logging.getLogger().addHandler(handler)
+            stack.callback(logging.getLogger().removeHandler, handler)
+            # Detect transient effects even if a later compensating write would undo them.
+            observed = [(dreams.dream_proposals, "save"), (dreams, "_create_agent_thread_locked"),
+                        (dreams, "_publish_thread_event"), (dreams, "migrate_workspace"),
+                        (os, "replace"), (os, "link")]
+            calls = [stack.enter_context(patch.object(obj, name, wraps=getattr(obj, name))) for obj, name in observed]
+            read = stack.enter_context(patch.object(store, "content_snapshot", wraps=store.content_snapshot))
+            response = await client.post("/api/v1/orgs/alpha"+endpoint,json=body)
+            self.assertEqual(response.status_code,status)
+            if status == 409:
+                self.assertTrue(response.json()["detail"]["code"] == "org_secret_content_refused")
+            self.assertTrue(value not in response.text)
+            self.assertFalse(handler.matched)
+            self.assertEqual(read.call_count,1)
+            self.assertFalse(any(call.called for call in calls))
+        self.assertTrue(before == publication_state(org))
+        self.assertTrue(self.beta_state == publication_state(self.beta))
+
+    async def test_dream_all_authored_fields_refuse(self) -> None:
+        for legacy in (False, True):
+            org,client,body = await self.publication_fixture("authored"+str(legacy), legacy)
+            store = store_for(org.root)
+            value = "synth"+uuid.uuid4().hex
+            store.mutate("create","SYNTH_NAME",value,operation())
+            fields = [(body,"summary"),(body["memory_proposals"][0],"body")]
+            fields.extend((body["founder_thread"],k) for k in ("subject","body_markdown"))
+            fields.extend((item,k) for group in ("learnings","kb_candidates") for item in body[group] for k in item)
+            for i,(item,key) in enumerate(fields):
+                with self.subTest(legacy=legacy,field=i), patch.dict(item,{key:value}):
+                    await self.refused_publication(org,client,body,value)
+            store.mutate("replace","SYNTH_NAME",self.sentinels[0],operation())
+            response = await client.post("/api/v1/orgs/alpha/dreams/DREAM-101/complete",json=body)
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(org.db.get_dream("DREAM-101").new_learnings_count,2)
+            self.assertEqual(len(org.db.list_dream_kb_candidates()),2)
+            self.assertEqual(len(org.db.get_audit_logs_by_action("thread_started")), 1)
+            self.assertEqual(len(org.db.get_audit_logs_by_action("kb_published")), 2)
+            self.assertTrue(self.beta_state == publication_state(self.beta))
+
+    async def test_admit_allocated_serialized_and_projected_kb(self) -> None:
+        org,client,body = await self.publication_fixture("derived")
+        store = store_for(org.root)
+        base = "/api/v1/orgs/alpha"
+        data = dict(agent="worker",slug="oak",topic="ops",title="Original",body="Seed",type="reference")
+        for entry in (data,dict(data,slug="yew",title="Retained guide")):
+            self.assertEqual((await client.post(base+"/kb",json=entry)).status_code,200)
+        header = "authored_by: worker\nauthored_at:"
+        retained = "Retained guide"
+        for i,value in enumerate(("oak-2",header,retained,"- `oak-2` — Oak guide",
+              "Oak guide\n- `yew`", "Pine guide\n- `yew`")):
+            self.assertFalse(value in json.dumps(body,ensure_ascii=False))
+            store.mutate("create" if not i else "replace","SYNTH_NAME",value,operation())
+            await self.refused_publication(org,client,body,value)
+            if value in (header,retained):
+                await self.refused_publication(org,client,dict(data,slug="elm",title="XYZ"),value,"/kb")
+                await self.refused_publication(org,client,data,value,"/kb/oak")
+            if value==retained:
+                await self.refused_publication(org,client,{},value,"/kb/reindex")
+        self.backend.locked = True
+        await self.refused_publication(org,client,body,value)
+        self.backend.locked = False
+        with patch.object(store,"_read",side_effect=SecretError("store_unavailable",503)):
+            await self.refused_publication(org,client,body,value,status=503)
+        store.mutate("replace","SYNTH_NAME",self.sentinels[0],operation())
+        self.assertEqual((await client.post(base+"/dreams/DREAM-101/complete",json=body)).status_code,200)
+        self.assertEqual(len(org.db.get_audit_logs_by_action("thread_started")),1)
+        self.assertEqual([r["payload"]["source"] for r in org.db.get_audit_logs_by_action("kb_published")],
+                         ["agent", "agent", "dream", "dream"])
+        store.mutate("replace","SYNTH_NAME",retained,operation())
+        store._key = None
+        self.backend.locked = True
+        self.assertEqual((await client.post(base+"/kb/reindex")).status_code,200)
 
     async def test_content_dream_intermediate_index_atomic(self) -> None:
         from scripts.test_agent_retirement import fixture, files, rows

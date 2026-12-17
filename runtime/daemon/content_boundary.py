@@ -27,7 +27,6 @@ _UPLOAD_OPERATIONS = frozenset({
 })
 
 _GUARDED_OPERATIONS = frozenset({
-    'accept_candidate',
     'activate_workflow',
     'add_kb',
     'add_learning',

@@ -1966,14 +1966,13 @@ active org-and-entry query so the same slug can recover without navigation.
 Escape or outside dismissal clears the selected URL; late responses must not
 reopen the drawer. The shared drawer currently has no close-button control.
 
-The dreams list adds `pending_kb_candidate_count` to each record. Optional
-`include_candidates=pending` also includes `pending_kb_candidates` using the
-candidate mutation representation (including body/timestamps), without reading
-transcripts. One batch query selects pending candidates for the same bounded
-page of at most 500 dreams; existing list fields and the detail response remain
-unchanged. Knowledge uses this list for its count and candidate cards, with no
-per-row detail requests. Accept/Dismiss invalidate the dreams-list query; Dreams
-continues to request detail only for a selected row.
+Dream completion publishes KB submissions immediately as ordinary entries. Knowledge reads only KB data.
+Dream history counts submissions. The compatibility fields `pending_kb_candidate_count` and
+`pending_kb_candidates` (when `include_candidates=pending`) always return zero and an empty list.
+Promoted history links to the exact `promoted_kb_slug`. Legacy `search` and `stats` targets
+stay visible as published history without links because their GET routes serve KB queries.
+Legacy pending means historical and unpublished.
+See [publication and recovery](../specs/2026-06-09-nightly-dreaming-design.md#shared-kb-publication).
 
 KB search consumes the server's `hits[{slug,title,snippet,score}]` in ranked order.
 The UI joins the existing unfiltered list summaries by slug for type, whole tags,
@@ -2180,7 +2179,7 @@ limits. Other authoring, revise, slice and total-step rules stay unchanged.
 
 ### Background / reflection
 
-- **Nightly dreaming.** Private scheduled per-agent reflection runs, separate from tasks and threads, that may write learnings, propose KB candidates, and open a founder-only thread on meaningful output. Dream-originated threads carry the `composed_from_dream_id` marker (A4 migration, design-overhaul). Spec `docs/specs/2026-06-09-nightly-dreaming-design.md`; impl `runtime/infrastructure/dream_store.py`, `runtime/daemon/dream_runner.py`, `runtime/daemon/dream_scheduler.py`, `runtime/daemon/dream_queue.py`, `runtime/daemon/routes/dreams.py`. See [Dreams](#dreams) below for traps.
+- **Nightly dreaming.** Private scheduled per-agent reflection runs, separate from tasks and threads, that may write learnings, publish shared KB entries, and open a founder-only thread on meaningful output. Dream-originated threads carry the `composed_from_dream_id` marker (A4 migration, design-overhaul). Spec `docs/specs/2026-06-09-nightly-dreaming-design.md`; impl `runtime/infrastructure/dream_store.py`, `runtime/daemon/dream_runner.py`, `runtime/daemon/dream_scheduler.py`, `runtime/daemon/dream_queue.py`, `runtime/daemon/routes/dreams.py`. See [Dreams](#dreams) below for traps.
 - **Per-agent work-hours / scheduled wakes.** Founder-configured per-agent work windows (windowed or continuous) that wake idle agents on schedule to self-dispatch routine tasks parsed from per-agent `org/agents/<name>.md`. Backed by a `work_hours` table mirroring the dreams data model. Founder-facing `happyranch work-hours status|list|show` plus the agent wake callback `spawn`. Funded as #92. **Web UI (design-overhaul, THR-035 consolidation):** the wake-execution list (formerly a standalone Schedule surface at `/orgs/:slug/schedule`) is now the **Wakes** in-page tab of the Work Hours surface at `/orgs/:slug/work-hours?view=wakes`; old `/schedule` bookmarks redirect. Lists per-agent work-hour wakes grouped by agent with real stored fields (date, slot, mode, scheduled-for, status, routine count, spawned task IDs via IdBadge click-through). No authoring controls — creating named recurring wakes is deferred (D6). Spec `docs/specs/2026-06-10-working-hours-design.md`; impl `runtime/daemon/work_hours_scheduler.py`, `runtime/daemon/wake_runner.py`, `runtime/daemon/wake_queue.py`, `runtime/daemon/routes/work_hours.py`, `runtime/infrastructure/work_hours_store.py`, `cli/commands/work_hours.py`, web `features/work-hours-config/WakesView.tsx`. The consolidated Work Hours surface (config overview + wakes tab) lives in `web/src/features/work-hours-config/`.
 
 ## Org Portability (THR-187 Slice A)
@@ -2953,6 +2952,9 @@ The standalone web Artifacts page and its navigation entry are removed (THR-392)
 Traps:
 
 - Agent access is CLI-only by design; sandboxed executors block direct writes outside the workspace.
+- KB writes use `audit_log.task_id=kb:<actual-slug>`. Exact scope filtering keeps even `kb:task-001` distinct from task and `THR-` origin lookups. Memory retains `AGENT-{agent}`. KB events do not count as task completions or memory activity.
+  `kb_published` records exactly `v=1, source, actor_id, author_id, requested_slug, slug, dream_id, candidate_id, revision_sha256`. Agent adds have source `agent` and null origin IDs. Dream rows use `dream`, the stored owner and the candidate integer key.
+  `kb_updated` records exactly `v=1, source=agent, actor_id, slug, before_sha256, revision_sha256`. The CLI supplies a declared actor, without identity verification. Digests cover the entire on-disk file before and after writing. No bodies, rationale, synthetic historical events, delete or reindex audits.
 - `artifact_put` **and** `artifact_delete` audit rows use `task_id="artifact:<name>"`; the prefix is mandatory (artifact names are user-controlled and would otherwise collide with `TASK-`/`TALK-`/`SR-` scopes).
 - Org config writes (the web Settings PUT — e.g. working_hours under THR-035) emit an `org_config_write` audit row keyed `task_id="config:<section>"` (e.g. `config:working_hours`). Same mandatory scope-prefix convention for non-task actors as `artifact:<name>` above: the `config:` prefix is chosen so the value cannot collide with `TASK-`/`TALK-`/`SR-`/`JOB-` ids. Additive — no schema migration, no column change (`audit_log.task_id` already doubles as the generic scope id).
 - Custom attribute definition create/update/archive uses `config:task_attributes` and the existing section/tiers/before/after config envelope. Value set/clear uses the real task ID with `task_attribute_set`/`task_attribute_cleared`; state, events and audit commit atomically. Dedicated attribute tables own provenance/history; see the [attribute contract](../specs/2026-11-25-custom-task-attributes.md#pr2-http-routes).
@@ -3335,12 +3337,12 @@ Traps:
 
 ## Dreams
 
-Dreams are private scheduled reflection runs, separate from tasks and threads. The `dreaming` org setting controls opt-in after a one-time YAML seed. A dream may write per-agent learnings, persist KB candidates, and create a founder-only thread when there is meaningful output.
+Dreams are private scheduled reflection runs, separate from tasks and threads. The `dreaming` org setting controls opt-in after a one-time YAML seed. A dream may write per-agent learnings, publish shared KB entries, and create a founder-only thread when there is meaningful output.
 
 Traps:
 
 - Dreams are not `TaskRecord`s and must not appear in task metrics.
-- Dreams produce KB candidates, not KB entries.
+- Every `kb_candidates` submission becomes active immediately. Only private memory proposals await owner review.
 - [Private memory review](../specs/2026-06-09-nightly-dreaming-design.md#private-owner-review) uses
   completed same-owner task evidence from the UTC half-open window and
   related notes. The 65,536-byte prompt includes up to 24,576 note bytes.

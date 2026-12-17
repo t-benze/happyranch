@@ -1,17 +1,3 @@
-/**
- * KbEntryDetailPane — detail drawer for a KB entry or candidate.
- *
- * For regular KB entries: renders the markdown body with metadata.
- * For dream KB candidates: renders the candidate body with the
- * Accept/Dismiss review gate (shared logic from KbCandidateCard).
- *
- * Accept → candidate becomes a live KB entry, banner collapses,
- * the detail re-fetches the now-live entry.
- *
- * States: Loading (skeleton), Populated (entry or candidate),
- * Error (retry). Candidate mutations invalidate both KB and dreams
- * queries so the pending queue stays consistent.
- */
 import { Link, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -26,29 +12,17 @@ import { useKBEntry, useKbRoutes } from '@/hooks/kb';
 import { useTasksRoutes } from '@/hooks/tasks';
 import { useTranslation } from '@/hooks/i18n';
 import { relativeKbAge } from './strings';
-import { KbCandidateCard } from './KbCandidateCard';
-import type { DreamKbCandidate } from '@/hooks/dreams';
-
-
 
 export interface KbEntryDetailPaneProps {
   /** Slug of a live KB entry. */
-  entrySlug?: string;
-  /** Candidate object for the review gate. Mutually exclusive with entrySlug. */
-  candidate?: DreamKbCandidate;
+  entrySlug: string;
   /** Called when the drawer closes. */
   onClose: () => void;
-  /** Called after a candidate is accepted or dismissed with the result. */
-  onCandidateResolved?: (
-    result: { status: string; promotedKbSlug: string | null },
-  ) => void;
 }
 
 export function KbEntryDetailPane({
   entrySlug,
-  candidate,
   onClose,
-  onCandidateResolved,
 }: KbEntryDetailPaneProps): JSX.Element {
   const { t, locale } = useTranslation();
   const queryClient = useQueryClient();
@@ -56,45 +30,15 @@ export function KbEntryDetailPane({
   const kbRoutes = useKbRoutes();
   const tasksRoutes = useTasksRoutes();
 
-  // For regular entries, fetch from KB API
   const entryQuery = useKBEntry(entrySlug);
   const entry = entryQuery.data;
 
-  const isCandidate = !!candidate;
-  const handleCandidateResolved = (result: {
-    status: string;
-    promotedKbSlug: string | null;
-  }) => {
-    // Invalidate both KB and dreams queries so surfaces stay consistent
-    queryClient.invalidateQueries({ queryKey: ['kb-list'] });
-    queryClient.invalidateQueries({ queryKey: ['kb-search'] });
-    queryClient.invalidateQueries({ queryKey: ['dreams-list'] });
-    queryClient.invalidateQueries({ queryKey: ['dream'] });
-    onCandidateResolved?.(result);
-  };
-
-  const handleClose = () => {
-    onClose();
-  };
-
   return (
-    <Drawer open onOpenChange={(o) => !o && handleClose()}>
+    <Drawer open onOpenChange={(o) => !o && onClose()}>
       <DrawerContent className="flex flex-col max-sm:w-full">
         {/* Header */}
         <header className="border-b border-border-default p-4">
-          {isCandidate ? (
-            <>
-              <div className="text-text-muted font-mono text-xs tabular-nums">
-                {candidate.slug}
-              </div>
-              <DrawerTitle className="font-display text-text-primary mt-1 text-lg font-medium">
-                {candidate.title}
-              </DrawerTitle>
-              <p className="text-text-muted mt-1 text-xs font-mono tabular-nums">
-                {t('kb.candidateFrom', { topic: candidate.topic, dream: candidate.dream_id })}
-              </p>
-            </>
-          ) : entry ? (
+          {entry ? (
             <>
               <div className="text-text-muted font-mono text-xs tabular-nums">{entrySlug}</div>
               <DrawerTitle className="font-display text-text-primary mt-1 text-lg font-medium">
@@ -116,7 +60,7 @@ export function KbEntryDetailPane({
           ) : (
             <>
               <div className="text-text-muted font-mono text-xs tabular-nums">
-                {entrySlug ?? ''}
+                {entrySlug}
               </div>
               <DrawerTitle className="font-display text-text-primary mt-1 text-lg font-medium">
                 {t('kb.drawerLoading')}
@@ -127,24 +71,7 @@ export function KbEntryDetailPane({
 
         {/* Body */}
         <section className="flex-1 overflow-y-auto p-4">
-          {isCandidate ? (
-            <div className="space-y-4">
-              {/* Body preview (full, no truncation in detail) */}
-              {candidate.body_markdown && (
-                <div className="text-sm text-text-secondary whitespace-pre-wrap font-mono bg-surface-sunken rounded-lg p-4 border border-border-subtle">
-                  {candidate.body_markdown}
-                </div>
-              )}
-
-              {/* Candidate review gate — sticky banner */}
-              <div className="sticky bottom-0">
-                <KbCandidateCard
-                  candidate={candidate}
-                  onResolved={handleCandidateResolved}
-                />
-              </div>
-            </div>
-          ) : entryQuery.isLoading ? (
+          {entryQuery.isLoading ? (
             <div className="animate-pulse space-y-4 p-2">
               <div className="bg-surface-raised h-4 w-3/4 rounded-sm" />
               <div className="bg-surface-raised h-4 w-1/2 rounded-sm" />
@@ -174,12 +101,14 @@ export function KbEntryDetailPane({
               {/* Source task badge */}
               {entry.source_task && (
                 <p className="text-text-muted mt-8 text-xs">
-                  {t('kb.sourceTaskLabel')}{' '}
-                  <IdBadge
-                    kind="task"
-                    id={entry.source_task}
-                    to={tasksRoutes.detail(entry.source_task)}
-                  />
+                  {entry.source_task.startsWith('DREAM-') ? (
+                    <>{t('kb.sourceDreamLabel')} <code>{entry.source_task}</code></>
+                  ) : (
+                    <>
+                      {t('kb.sourceTaskLabel')}{' '}
+                      <IdBadge kind="task" id={entry.source_task} to={tasksRoutes.detail(entry.source_task)} />
+                    </>
+                  )}
                 </p>
               )}
 

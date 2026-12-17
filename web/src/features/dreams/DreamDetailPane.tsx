@@ -1,11 +1,9 @@
+import { useKbRoutes } from '@/hooks/kb';
 import { useIdentityPresentation } from '@/hooks/identities';
 import { IdentityName } from '@/shared/identities/IdentityName';
 /**
  * DreamDetailPane — detail drawer for a single dream.
  * Direction-A Pasture fidelity pass (THR-030 Leg B Batch 9).
- *
- * Shows summary/transcript, learnings count, KB candidates with the
- * Accept/Dismiss review gate, and a link to the reflection thread.
  *
  * Pasture vocabulary:
  *   Cards: bg-surface-raised + border-border-default + shadow-pasture-sm + rounded-lg
@@ -17,11 +15,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
  *
  * HONESTY FENCE: renders ONLY fields from DreamRecord + DreamKbCandidate
  * data models. No fabricated provenance, sub-states, or metrics.
- *
- * States: Loading, Populated, Error. Candidate mutations invalidate
- * the dream query so the list re-fetches after accept/dismiss.
  */
-import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -30,19 +24,10 @@ import {
   DrawerTitle,
 } from '@/design-system/primitives/Drawer';
 import { Button } from '@/design-system/primitives/Button';
-import {
-  useDream,
-  useAcceptCandidate,
-  useDismissCandidate,
-} from '@/hooks/dreams';
+import { useDream } from '@/hooks/dreams';
 import { CrescentMoonBadge } from '@/design-system/patterns/CrescentMoonBadge';
 import { Markdown } from '@/design-system/patterns/Markdown';
-import {
-  classifyDreamError,
-  dreamStatusLabel,
-  renderDreamError,
-  type DreamErrorView,
-} from './strings';
+import { dreamStatusLabel } from './strings';
 import { isValidCount, formatCount } from './count-helpers';
 import { SUMMARY_CODE_TOKENS } from './summary-code';
 import type { DreamKbCandidate } from '@/hooks/dreams';
@@ -62,110 +47,31 @@ function statusPill(status: string): string {
   }
 }
 
-/* ------------------------------------------------------------------ */
-/*  Candidate card with review gate — Pasture card pattern             */
-/* ------------------------------------------------------------------ */
-
-function CandidateCard({
-  candidate,
-  onAccept,
-  onDismiss,
-  acceptPending,
-  dismissPending,
-}: {
-  candidate: DreamKbCandidate;
-  onAccept: (id: number) => void;
-  onDismiss: (id: number) => void;
-  acceptPending: boolean;
-  dismissPending: boolean;
-}): JSX.Element {
+function CandidateCard({ candidate }: { candidate: DreamKbCandidate }): JSX.Element {
   const { t } = useTranslation();
+  const routes = useKbRoutes();
   const presentation = useIdentityPresentation();
-  const isPending = candidate.status === 'pending';
-  const isPromoted = candidate.status === 'promoted';
-  const isRejected = candidate.status === 'rejected';
-  const anyPending = acceptPending || dismissPending;
-
-  const label = isPending
-    ? t('dreams.candidate.pending', { agent: presentation.label(candidate.agent_name) })
-    : isPromoted
-      ? t('dreams.candidate.accepted', { agent: presentation.label(candidate.agent_name) })
-      : isRejected
-        ? t('dreams.candidate.rejected', { agent: presentation.label(candidate.agent_name) })
-        : candidate.status;
-
+  const agent = presentation.label(candidate.agent_name);
+  const published = candidate.status === 'promoted' && candidate.promoted_kb_slug;
+  // The search and view-count GET routes shadow these exact legacy names.
+  const linkSlug = published === 'search' || published === 'stats' ? null : published;
+  const label = candidate.status === 'pending'
+    ? t('dreams.candidate.historical', { agent })
+    : candidate.status === 'promoted'
+      ? t('dreams.candidate.published', { agent })
+      : candidate.status === 'rejected'
+        ? t('dreams.candidate.rejected', { agent })
+        : candidate.status === 'superseded' ? t('dreams.candidate.superseded') : candidate.status;
   return (
-    <div className="kb-cand bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4">
-      {/* Header with dream marker */}
-      <div className="mb-2 flex items-center gap-2">
-        <CrescentMoonBadge className="h-3 w-3" label={t('dreams.badge')} />
-        <span className="text-text-muted text-xs italic">{label}</span>
-      </div>
-
-      {/* Title */}
-      <h4 className="text-text-primary mb-1 text-sm font-medium">{candidate.title}</h4>
-
-      {/* Slug / type / topic */}
-      <div className="text-text-muted mb-2 flex items-center gap-2 font-mono text-xs tabular-nums">
-        <span>{candidate.slug}</span>
-        <span>·</span>
-        <span>{candidate.topic}</span>
-      </div>
-
-      {/* Rationale */}
-      {candidate.rationale && (
-        <p className="text-text-secondary mb-3 text-xs italic">
-          &ldquo;{candidate.rationale}&rdquo;
-        </p>
-      )}
-
-      {/* Body preview */}
-      {candidate.body_markdown && (
-        <div className="text-text-secondary border-border-default mb-3 max-h-32 overflow-hidden border-l-2 pl-3 font-mono text-xs whitespace-pre-wrap">
-          {candidate.body_markdown.slice(0, 300)}
-          {candidate.body_markdown.length > 300 ? '…' : ''}
-        </div>
-      )}
-
-      {/* Review gate — only for pending candidates */}
-      {isPending && (
-        <div className="mt-3 flex gap-2">
-          <Button
-            size="sm"
-            aria-label={t('dreams.candidate.accept')}
-            disabled={anyPending}
-            onClick={(e) => {
-              e.stopPropagation();
-              onAccept(candidate.id);
-            }}
-          >
-            {t('dreams.candidate.accept')}
-          </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            aria-label={t('dreams.candidate.dismiss')}
-            disabled={anyPending}
-            onClick={(e) => {
-              e.stopPropagation();
-              onDismiss(candidate.id);
-            }}
-          >
-            {t('dreams.candidate.dismiss')}
-          </Button>
-        </div>
-      )}
-
-      {/* Resolved indicator */}
-      {isPromoted && (
-        <p className="text-accent-text mt-2 text-xs">
-          {candidate.promoted_kb_slug
-            ? t('dreams.candidate.promotedSlug', { slug: candidate.promoted_kb_slug })
-            : t('dreams.candidate.promoted')}
-        </p>
-      )}
-      {isRejected && (
-        <p className="text-text-muted mt-2 text-xs">{t('dreams.candidate.dismissed')}</p>
+    <div className="bg-surface-raised border-border-default shadow-pasture-sm rounded-lg border p-4 break-words">
+      <p className="text-text-muted text-xs">{label}</p>
+      <h4 className="text-text-primary mt-2 text-sm font-medium">{candidate.title}</h4>
+      <p className="text-text-muted font-mono text-xs">{candidate.slug} · {candidate.topic}</p>
+      {candidate.rationale && <p className="text-text-secondary mt-2 text-xs italic">{candidate.rationale}</p>}
+      {linkSlug && (
+        <Link className="text-accent-text mt-3 inline-block max-w-full text-sm underline" to={routes.detail(linkSlug)}>
+          {t('dreams.candidate.open', { slug: linkSlug })}
+        </Link>
       )}
     </div>
   );
@@ -185,33 +91,11 @@ export function DreamDetailPane({
   const { slug: orgSlug } = useParams<{ slug: string }>();
   const queryClient = useQueryClient();
   const dreamQ = useDream(dreamId);
-  const acceptMutation = useAcceptCandidate();
-  const dismissMutation = useDismissCandidate();
   const { t } = useTranslation();
-  const [actionError, setActionError] = useState<DreamErrorView | null>(null);
 
   const dream = dreamQ.data;
 
-  const handleAccept = async (candidateId: number) => {
-    setActionError(null);
-    try {
-      await acceptMutation.mutateAsync(candidateId);
-    } catch (err) {
-      setActionError(classifyDreamError(err, 'dreams.action.acceptFailed'));
-    }
-  };
-
-  const handleDismiss = async (candidateId: number) => {
-    setActionError(null);
-    try {
-      await dismissMutation.mutateAsync(candidateId);
-    } catch (err) {
-      setActionError(classifyDreamError(err, 'dreams.action.dismissFailed'));
-    }
-  };
-
   const candidates = dream?.kb_candidates ?? [];
-  const pendingCount = candidates.filter((c) => c.status === 'pending').length;
   // Quiet state requires both authoritative supplied counts to be valid finite
   // non-negative numbers. A malformed kb_candidate_count must not be replaced
   // by candidates.length; it is unavailable and must prevent any "nothing
@@ -227,7 +111,7 @@ export function DreamDetailPane({
 
   return (
     <Drawer open onOpenChange={(o) => !o && onClose()}>
-      <DrawerContent className="flex flex-col">
+      <DrawerContent className="flex flex-col max-sm:w-full">
         {/* Header */}
         <header className="border-border-default border-b p-4">
           <div className="mb-1 flex items-center gap-2">
@@ -311,16 +195,13 @@ export function DreamDetailPane({
               )}
 
               {/* Stat strip — font-mono tabular-nums */}
-              <div className="text-text-muted border-border-default flex items-center gap-4 border-b pb-3 font-mono text-xs tabular-nums">
+              <div className="text-text-muted border-border-default flex flex-wrap items-center gap-4 border-b pb-3 font-mono text-xs tabular-nums">
                 <span>
                   {formatCount(dream.new_learnings_count, t, 'dreams.count.learnings', 'dreams.count.learningsUnavailable')}
                 </span>
                 <span>·</span>
                 <span>
                   {formatCount(dream.kb_candidate_count, t, 'dreams.count.candidates', 'dreams.count.candidatesUnavailable')}
-                  {pendingCount > 0 && (
-                    <span className="text-accent-default ml-1 font-medium">{t('dreams.detail.toReview', { count: pendingCount })}</span>
-                  )}
                 </span>
                 {dream.scheduled_for && (
                   <>
@@ -337,28 +218,13 @@ export function DreamDetailPane({
                 </div>
               )}
 
-              {/* Action error — Pasture error panel */}
-              {actionError && (
-                <div className="border-feedback-danger/30 bg-feedback-danger/5 rounded-lg border p-4">
-                  <p className="text-feedback-danger text-xs">{renderDreamError(actionError, t)}</p>
-                </div>
-              )}
-
-              {/* KB candidates — review gate */}
               {candidates.length > 0 && (
                 <div className="space-y-3">
                   <h3 className="text-text-muted text-xs font-medium tracking-wider uppercase">
                     {t('dreams.rail.candidates')}
                   </h3>
                   {candidates.map((c) => (
-                    <CandidateCard
-                      key={c.id}
-                      candidate={c}
-                      onAccept={handleAccept}
-                      onDismiss={handleDismiss}
-                      acceptPending={acceptMutation.isPending}
-                      dismissPending={dismissMutation.isPending}
-                    />
+                    <CandidateCard key={c.id} candidate={c} />
                   ))}
                 </div>
               )}

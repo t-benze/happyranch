@@ -196,8 +196,8 @@ SYSTEM_CONTRACTS: tuple[SystemContract, ...] = (
         id="dream",
         name="Dream",
         description=(
-            "Private scheduled reflection contract with learning/KB-candidate "
-            "handling and dream-specific completion callback."
+            "Private reflection with owner-reviewed memory, immediate KB publication, "
+            "and a dream-specific completion callback."
         ),
         when_to_use="Use during scheduled dream invocations only.",
         source_path="runtime/skills/bundled/dream/SKILL.md",
