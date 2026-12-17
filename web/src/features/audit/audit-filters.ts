@@ -131,6 +131,10 @@ const ACTION_CLASS: Record<string, EventClass> = {
   dream_completed: 'completed',
   kb_published: 'completed',
   kb_updated: 'completed',
+  kb_retired: 'completed',
+  kb_restored: 'completed',
+  kb_cleanup_completed: 'completed',
+  kb_import_completed: 'completed',
   work_hour_completed: 'completed',
 
   // --- merge: PR / code integration (not currently emitted) ---------------
