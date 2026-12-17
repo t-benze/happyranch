@@ -4,8 +4,11 @@ Founder THR296 seq316 retires team moves: moving agents between teams is no
 longer supported. Knowledge distill/instill replaces that direction. The offline
 maintenance utility, runbook and utility-only cases are removed. The online
 operator surface and operation/recovery machinery are also removed.
-PR-3a removes non-thread move-hold checks. PR-3b removes ordinary thread-write,
-claim/probe and scheduler-redelivery checks and dead projection/publication APIs;
+PR-3a removes non-thread move-hold checks. PR-3b removes ordinary thread-write
+checks and dead projection/publication APIs. Move holds still filter the
+pending census and scheduler keys for pairs without a breaker episode.
+Existing leases and due OPEN episodes check pair release permission
+independently of those keys. Reservation still checks the move hold.
 Founder settlement, delivery-release permission, R1 archived-thread retry and
 nightly-sweeper readers remain reserved. Founder-managed Default remains supported in
 fresh org creation and `happyranch teams ensure-default --org ORG`.

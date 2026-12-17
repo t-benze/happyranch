@@ -1263,6 +1263,7 @@ async def run_invocation(
             deferred = failed = False
             guard = _invocation_lock(org_state, owner.inv.thread_id, owner.inv.agent_name)
             cancellation = None
+            shutdown_waiter = False
             # Even a cancelled waiter retains its early native owner and joins the
             # predecessor before taking its no-effect finish path.
             while True:
@@ -1270,7 +1271,13 @@ async def run_invocation(
                     await guard.acquire()
                     break
                 except asyncio.CancelledError as exc:
-                    cancellation = cancellation or exc
+                    if cancellation is None:
+                        # Snapshot the fence at first interruption. A later shutdown
+                        # cannot convert an unrelated cancellation into a refusal.
+                        cancellation = exc
+                        shutdown_waiter = (org_state._runner_admission_closed is True
+                            and owner.inv.purpose is ThreadInvocationPurpose.REPLY
+                            and not owner.claimed and not owner.abort_control.token.cancelled)
                     owner.abort_control.signal()
                     owner.abort_control.dispatch()
             try:
@@ -1315,6 +1322,14 @@ async def run_invocation(
                         if getattr(owner, "_invocation_worker_primary", None) is None:
                             owner._invocation_worker_primary = (exc, exc.__traceback__)
                     try:
+                        if (shutdown_waiter and not owner._invocation_workers
+                                and not owner.state.attempts and not owner.state.unknown
+                                and owner.abort_control.failure is None
+                                and org_state.db.get_pending_invocation(invocation_token) is not None):
+                            # No owned work was entered. The original control stays
+                            # signalled; only the next boot can run this reply.
+                            owner._drain_mode = "refused_before_submit"
+                            deferred = True
                         if deferred and not failed:
                             owner.close_no_launch_drain()
                         # DB-only settlement belongs to the retained runner, whose

@@ -802,8 +802,12 @@ surface. The release schema digest is unchanged. The accepted
 `--reader-guarded-start` launcher flag is now inert. PR-3a removes non-thread
 task/job/dream/wake/schedule/workflow and profile-writer move-hold checks. Shared
 Pause, identity, retry and native cleanup ownership remain. PR-3b also removes
-ordinary participant/session-write, reply-delivery claim/probe and scheduler
-redelivery move checks, plus dead move-only projection/publication APIs.
+ordinary participant/session-write checks and dead move-only projection/publication
+APIs. The pending census checks move holds. For probes the scheduler
+filters executor keys by move hold only for pairs without an episode.
+Committed leases and due OPEN episodes independently check pair release
+permission. Reservation still enforces the move hold. Both reservation and
+final launch validate the original owner and delivery permission.
 Reserved readers remain in Founder abort/attestation and callback/uncertainty
 settlement, delivery-release permission/recovery, the archived-thread retry chain
 and nightly disk-sweeper native writer/layout/hold gates. No live state, audit
@@ -3143,6 +3147,13 @@ Every `kind=message` thread row is a **conversational arrival** for its recipien
 Traps:
 
 - Broadcast is unconditional; declines are silent.
+- **Queued reply reachability (#2210).** Coalescing extends coverage without
+  posting another job. A fenced, cancelled pair-lock waiter with positive
+  [no-launch proof](contracts/runtime-lifecycle.md#queued-thread-drain-1944-slice-4)
+  leaves a durable deferral. Startup combines pair recovery with the pending
+  census. The breaker scheduler repeats that census independently of probe
+  leases, so a lost queue notification needs no new message after a hold clears.
+  Host cleanup wakes admission waiters and leaves claim ownership unchanged.
 - Decline-by-default doctrine is prompt-injected for `REPLY`, not in `runtime/skills/bundled/thread/SKILL.md`.
 - Agent replies no longer enforce a hard `turn_cap` ceiling; turn count is still tracked and displayed but cap enforcement was removed per THR-046.
 - **Coalescing (GH-688 Phase 1).** A burst creates at most one unstarted `REPLY` per pair; new queue tokens are enqueued only after the arrival transaction commits. An arrival while queued or running only advances `required_through_seq`. A successful reply/decline acknowledges **only the claimed coverage** (the immutable `running_through_seq` snapshot at claim); arrivals during the run yield exactly one post-settlement follow-on. Failure/timeout never hot-loop: the range stays unacknowledged, projects `retry_required`, and the next conversational arrival covers the retained plus new range.

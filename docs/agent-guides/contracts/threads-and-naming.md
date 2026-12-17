@@ -607,7 +607,7 @@ the existing one-shot owed exchange catch-up is preserved. Canonical loading
 and delta-completeness proof remain uncapped; full-context builds mentioned
 above are subject to this presentation bound. On-demand history is a later slice.
 
-**Thread reply provider breaker (THR-200 PR B).** One durable continuity per `(thread, agent, executor/model/policy)` opens after exactly three consecutive structured final provider-execution failures. Threshold 3 and cooldown 900 seconds are fixed policy constants, not environment/config settings, so restart cannot fork continuity or bypass an OPEN episode. Only a process proven launched and ending as provider nonzero, provider timeout, or post-launch contract failure qualifies; pre-launch/admission/host refusal (including `prompt_too_large`), interruption/cancellation, canonical transcript gap fallback, exact eviction itself, successful eviction fallback, and a successful no-callback nudge do not. A launched-provider failed eviction fallback counts exactly once. OPEN retains/coalesces the delivery range and launches nothing. After exactly 900 seconds the daemon scheduler atomically mints one HALF_OPEN probe; every tick also republishes a committed pending probe token through a process queue whose deduplication ownership spans queued and in-flight delivery. Worker success acknowledges that ownership, while a pre-claim exception or cancellation releases it for a later tick; the durable claim CAS preserves exactly-once provider launch. A recovered ownerless gap with no episode follows the same cooldown-probe path, never ordinary CLOSED admission. Held deferrals in an OPEN exchange remain held and excluded even when the breaker is otherwise recoverable. Probe success settles and closes; probe failure rearms 900 seconds. Episode/receipt/audit writes are idempotent and redacted; stale callbacks cannot close newer continuity. No API/OpenAPI/web projection or manual action is added by PR B.
+**Thread reply provider breaker (THR-200 PR B).** One durable continuity per `(thread, agent, executor/model/policy)` opens after exactly three consecutive structured final provider-execution failures. Threshold 3 and cooldown 900 seconds are fixed policy constants, not environment/config settings, so restart cannot fork continuity or bypass an OPEN episode. Only a process proven launched and ending as provider nonzero, provider timeout, or post-launch contract failure qualifies; pre-launch/admission/host refusal (including `prompt_too_large`), interruption/cancellation, canonical transcript gap fallback, exact eviction itself, successful eviction fallback, and a successful no-callback nudge do not. A launched-provider failed eviction fallback counts exactly once. OPEN retains/coalesces the delivery range and launches nothing. After exactly 900 seconds the daemon scheduler atomically mints one HALF_OPEN probe. Each tick republishes a committed pending probe only for a current participant on an open thread with pair release permission. The process queue deduplicates queued and in-flight delivery. Worker success acknowledges that ownership, while a pre-claim exception or cancellation releases it for a later tick; the durable claim CAS preserves exactly-once provider launch. A recovered ownerless gap with no episode follows the same cooldown-probe path, never ordinary CLOSED admission. Held deferrals in an OPEN exchange remain held and excluded even when the breaker is otherwise recoverable. Probe success settles and closes; probe failure rearms 900 seconds. Episode/receipt/audit writes are idempotent and redacted; stale callbacks cannot close newer continuity. No API/OpenAPI/web projection or manual action is added by PR B.
 
 ## Explicit resolution and automatic archive (THR-339)
 
@@ -808,6 +808,27 @@ sources even with a marker. Restart before a marker attempts the tail; after a
 marker it preserves partial cap/mint/queue effects without redelivery. Unreadable
 or over-budget evidence refuses another tail. This is not an exactly-once
 eventual delivery claim. See the [R1a contract](reusable-workflows.md#r1a-thread-originated-ordinary-sources-and-terminal-return).
+
+## Queued reply reachability (#2210)
+
+A queued REPLY covers the range through the latest required sequence at
+claim. Coalescing extends that range without minting or posting a token.
+Startup unions pair recovery with the runnable receipt census. On an attached
+org with ready secrets, the breaker scheduler also runs this census before
+probe processing. A clean settled deferral with known retry state can thus
+reach a worker even when recovery preserved the pair because of a sibling.
+See [shutdown proof](runtime-lifecycle.md#queued-thread-drain-1944-slice-4).
+
+`put_once` retains one notification across queueing and consumption.
+An unsettled Founder-abort predecessor can refuse deferred reservation.
+The worker releases the notification and a later tick can republish the
+same certified successor after quiescence without a new message.
+A scoped hold may keep that worker waiting in the host FIFO. Clearing it
+wakes admission without granting a claim. If the notification was released,
+a later successful scan can post it again. A stale range must defer at final
+validation. Only the queued-to-running transaction claims the range. This
+requires continued scans, readable evidence, stable eligibility and capacity.
+TASK_FOLLOWUP and BOOTSTRAP keep separate receipts without reply slots.
 
 ## Thread spawn failure before launch (THR-407 seq88)
 
