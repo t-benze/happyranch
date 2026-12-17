@@ -866,7 +866,7 @@ const VIEW_ROUTES = [
     keys: [['dreams.candidate.published', { agent: 'product_lead' }]],
     verbatim: ['Legacy oak', 'Legacy search', 'Legacy stats'],
     checks: locale => [
-      ['exact legacy link', `[...document.querySelectorAll('[role="dialog"] a[href*="/kb/"]')].map(a => a.pathname)`, [`/orgs/${ORG}/kb/oak%0A`]],
+      ['exact legacy link', `[...document.querySelectorAll('[role="dialog"] a[href*="/kb/"]')].map(a => a.pathname)`, [`/orgs/${ORG}/kb/oak%250A`]],
       ...['search', 'stats'].map(slug => [`${slug} stays localized published history without a link`,
         `(() => {
           const card = [...document.querySelectorAll('[role="dialog"] h4')].find(h => h.textContent === 'Legacy ${slug}')?.parentElement;

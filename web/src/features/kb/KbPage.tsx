@@ -213,8 +213,9 @@ export function KbPage(): JSX.Element {
     entrySlug?: string;
     '*'?: string;
   }>();
+  // Undo only the legacy LF escape from useRealKbRoutes after router decoding.
   const openSlug = entrySlug
-    ? [entrySlug, entryPath].filter(Boolean).join('/')
+    ? [entrySlug.replace(/%0A$/, '\n'), entryPath].filter(Boolean).join('/')
     : undefined;
   const navigate = useNavigate();
   const [folder, setFolder] = useState<string | null>(null);

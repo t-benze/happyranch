@@ -34,8 +34,10 @@ export function useRealTasksRoutes(): TasksRoutes {
 export function useRealKbRoutes(): KbRoutes {
   const slug = useOrgSlugOptional();
   return {
+    // The outer '*' route decodes before matching and cannot match a literal LF.
+    // Keep a legacy trailing LF escaped until KbPage reads the parameter.
     detail: (entrySlug: string) =>
-      slug ? `/orgs/${slug}/kb/${encodeURIComponent(entrySlug)}` : '#',
+      slug ? `/orgs/${slug}/kb/${encodeURIComponent(entrySlug.replace(/\n$/, '%0A'))}` : '#',
     inbox: () => (slug ? `/orgs/${slug}/kb` : '#'),
     inboxForOrg: (target: string) => `/orgs/${target}/kb`,
   };
