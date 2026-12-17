@@ -57,7 +57,7 @@ Parent-resolution failure keeps the durable preparation scheduled. Only the
 original supervisor terminal tail can persist `prelaunch_closed`, after positively
 excluding launch and confirming its original abandon. Recovery retries parent
 resolution within the existing bound and retires that no-launch obligation only
-after fresh exact-unit/path absence. A missing/failed original closure stays
+after fresh exact-unit/path absence. A missing/failed original abandon closure stays
 blocked across reconstruction; daemon death or an empty live map is insufficient.
 Before each fallible arming publication, recovery retains the exact candidate and
 its predecessor. Readback reconciles a pending inode or an already replaced
@@ -106,10 +106,24 @@ These checks cover host arming/binding/pending-write windows. The companion
 selection also covers org transaction windows and remembered survivors after
 reconstruction.
 
-For thread owners, `HostCleanupRecovery.publish_evidence(record, observation)`
+For Founder abort, `HostCleanupRecovery.publish_evidence(record, observation)`
 requires strict original-return/preparation closure and exact-final-lifecycle-row
 companion commit/readback. Task owners use the exact launch-boundary closure below.
 An absent publisher keeps uncertain launched records pending.
+
+[THR-407 seq88](../../specs/2026-08-24-host-resource-concurrency.md#thread-spawn-failure-before-launch-founder-thr-407-seq88-option-a)
+permits separate retirement of an exact consumed, failed pre-launch spawn
+with only `launch_uncertain` and an unbound, previously absent target. Require
+an unlaunched settled final attempt, no active owner, control or pending/running
+invocation, and original worker return or proven exclusion with a pre-admission
+final row. Every earlier attempt must be settled and quiescent. On host retry
+commit after a clean contained launch, the shared control starts tracking the
+new attempt's launch while the lifecycle retains the earlier launch.
+Three consecutive complete, identity-matched unit and cgroup absence
+checks at least one second apart in this boot must survive audit readback.
+Uncertainty resets the count. The `thread_spawn_failure_quiescent` fact never
+settles a Founder-abort veto.
+
 The cleanup reader validates the entire thread lifecycle family in bounded
 pages, retaining only a cursor and the selected owner's last validated state.
 Incomplete pages cannot bind a final row; later turns continue the append-only

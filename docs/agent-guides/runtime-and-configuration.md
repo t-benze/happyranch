@@ -4619,6 +4619,15 @@ All ambiguous/exhausted candidates remain visible; exact filesystem blockers are
 logged. Dynamic loads, periodic passes, jobs and TASK-12738/TASK-12724 are excluded.
 See [the full predicate and bounds](contracts/runtime-lifecycle.md#prepared-only-startup-settlement-thr-357-fix-2--1247).
 
+## Thread spawn failure before launch (THR-407 seq88)
+
+A consumed failed spawn with only `launch_uncertain` can retire its unbound
+host record after exact inactive owner and lifecycle checks, three consecutive
+fresh absence checks at least one second apart in this boot, and durable
+`thread_spawn_failure_quiescent` readback. Prior owners also require proven
+daemon exclusion and the pre-admission audit cutoff. This rule cannot settle
+a Founder-abort veto.
+
 ## Automatic exact-unit recovery after Founder abort
 
 The daemon automatically retries an INCOMPLETE teardown with zero survivors.

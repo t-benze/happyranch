@@ -85,6 +85,7 @@ class ThreadLifecycle(Closed):
 ATTESTATION_ACTION = "thread_abort_predecessor_attested"
 CLOSURE_ACTION = "thread_original_producer_closed"
 QUIESCENT_ACTION = "thread_abort_predecessor_quiescent"
+SPAWN_FAILURE_ACTION = "thread_spawn_failure_quiescent"
 NO_LAUNCH_ACTION = "thread_no_launch_closed"
 
 
@@ -227,6 +228,33 @@ class ThreadCleanupEvidence(Closed):
         return self.lifecycle_audit_id, self.owner.attempt_id, self.cleanup_record_id
 
 
+class ThreadSpawnFailureEvidence(Closed):
+    """THR-407 seq88. Never a Founder-abort companion."""
+    rule: Literal["thread_spawn_failure_before_launch"]
+    ruling: Literal["THR-407 seq88"]
+    owner: CleanupOwner
+    lifecycle_audit_id: Annotated[int, Field(gt=0)]
+    cleanup_record_id: Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
+    target: CleanupTarget
+    preparation_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    observations: tuple[CleanupObservation, CleanupObservation, CleanupObservation]
+    daemon_exclusion: PreviousDaemonProof | None
+
+    @model_validator(mode="after")
+    def proof(self) -> ThreadSpawnFailureEvidence:
+        if (self.owner.thread_id is None or not self.target.prelaunch_absent
+                or self.target.invocation_id is not None):
+            raise ValueError("missing unbound thread reservation")
+        for index, sample in enumerate(self.observations):
+            if (sample.unit != self.target.unit or not sample.quiescent or not sample.boot_id
+                    or sample.unit_result != "not_found" or sample.cgroup_result != "absent"
+                    or sample.original_checks or sample.survivor_checks
+                    or sample.boot_id != self.observations[0].boot_id
+                    or index and sample.started_at < self.observations[index - 1].finished_at + 1):
+                raise ValueError("incomplete consecutive absence proof")
+        return self
+
+
 class AbortPredecessorAttestation(Closed):
     """Founder attestation for ONE founder-aborted predecessor's veto only.
 
@@ -277,8 +305,8 @@ class ThreadAdmissionStore:
                 return value
             json.loads(raw, object_pairs_hook=unique)
             fact = model.model_validate_json(raw, strict=True)
-            owner = fact.owner if isinstance(fact, ThreadCleanupEvidence) else fact
-            org = owner.org if isinstance(fact, ThreadCleanupEvidence) else owner.org_slug
+            owner = fact.owner if isinstance(fact, (ThreadCleanupEvidence, ThreadSpawnFailureEvidence)) else fact
+            org = owner.org if isinstance(fact, (ThreadCleanupEvidence, ThreadSpawnFailureEvidence)) else owner.org_slug
             if (org, owner.thread_id, owner.agent_id) != (self.org_slug, inv.thread_id, row["agent"]):
                 raise ValueError("cleanup fact scope")
             if owner.invocation_id == inv.id:
@@ -341,6 +369,9 @@ class ThreadAdmissionStore:
         # The next turn continues; appends extend the validated prefix.
         return final if after == frontier else None
 
+    def spawn_failure_evidence_uncommitted(self, inv: Any) -> list[tuple[int, ThreadSpawnFailureEvidence]]:
+        return self._facts_uncommitted(inv, SPAWN_FAILURE_ACTION, ThreadSpawnFailureEvidence)
+
     def cleanup_evidence_uncommitted(self, inv: Any) -> list[tuple[int, ThreadCleanupEvidence]]:
         facts = self._facts_uncommitted(inv, QUIESCENT_ACTION, ThreadCleanupEvidence)
         seen = {}
@@ -351,14 +382,14 @@ class ThreadAdmissionStore:
         return facts
 
     def append_fact_uncommitted(self, inv: Any, action: str, fact: Any) -> int:
-        if action not in (CLOSURE_ACTION, QUIESCENT_ACTION, NO_LAUNCH_ACTION):
+        if action not in (CLOSURE_ACTION, QUIESCENT_ACTION, NO_LAUNCH_ACTION, SPAWN_FAILURE_ACTION):
             raise ValueError("invalid cleanup action")
         payload = json.loads(fact.model_dump_json())
         raw = json.dumps(payload)
         if len(raw.encode()) > 16384 or type(fact).model_validate_json(raw, strict=True) != fact:
             raise ValueError("cleanup audit writer representation bound")
-        owner = fact.owner if isinstance(fact, ThreadCleanupEvidence) else fact
-        org = owner.org if isinstance(fact, ThreadCleanupEvidence) else owner.org_slug
+        owner = fact.owner if isinstance(fact, (ThreadCleanupEvidence, ThreadSpawnFailureEvidence)) else fact
+        org = owner.org if isinstance(fact, (ThreadCleanupEvidence, ThreadSpawnFailureEvidence)) else owner.org_slug
         if (org, owner.thread_id, owner.invocation_id, owner.agent_id, owner.session_id) != (
                 self.org_slug, inv.thread_id, inv.id, inv.agent_name,
                 fact.session_id if isinstance(fact, ThreadNoLaunchClosure) and inv.session_id is None else inv.session_id):

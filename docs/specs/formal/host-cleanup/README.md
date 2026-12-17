@@ -1,5 +1,23 @@
 # Host cleanup recovery: bounded Model F
 
+## Unbound thread spawn failure (THR-407 seq88)
+
+`SpawnFailure.tla` checks one reservation with current original return,
+unproved ownership or proven exclusion. A good sample represents a fresh,
+spaced, complete exact absence check. The independent last-three history
+checks streak reset on a bad sample or restart, including restart between
+audit commit and removal. Eligibility abstracts the DB and descriptor gates.
+The model distinguishes a first attempt, a retry after a clean launch and a
+retry with uncertain prior cleanup. `CommitFinal` includes any launch callback.
+`Safe` excludes a launched final attempt or uncertain prior cleanup.
+`RetryReady` checks that a returned, eligible unlaunched retry can publish
+after three good samples without a restart. It checks availability of that
+transition, without modeling scheduling, SQLite or Linux behavior.
+
+Run the pinned TLC command below with `-config spawn-failure.cfg SpawnFailure`
+and a fresh task-scratch metadir. TLC 2.19, one worker, fp 0 and seed 1
+checked 3,390 generated and 806 distinct states without a violation.
+
 ## Bounded task evidence lookup (#2034)
 
 `HostCleanup.tla` defines `LookupResult`, `BoundedLaunchProof` and
