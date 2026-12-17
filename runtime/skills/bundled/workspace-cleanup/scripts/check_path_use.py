@@ -44,6 +44,7 @@ Never ``safe``.
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import io
 import json
@@ -69,6 +70,7 @@ DEFAULT_MAX_MAPS_LINES = 20000
 DEFAULT_DEADLINE_SECONDS = 30.0
 DEFAULT_MAX_ENUM_PASSES = 6
 DEFAULT_MAX_WORKTREES = 4096
+MAX_PROCESS_GAPS = 64
 
 
 # ── typed read outcomes ───────────────────────────────────────────────────
@@ -77,6 +79,7 @@ class Outcome:
     kind: str  # ok | denied | vanished | error | truncated
     value: object = None
     detail: str = ""
+    errno: int | None = None
 
 
 OK = "ok"
@@ -94,8 +97,10 @@ class RealProc:
     def __init__(self, proc_root: str = "/proc") -> None:
         self.root = proc_root
         self.host_mount_digest: bytes | None = None
+        self.host_mount_failure: Outcome | None = None
         self.host_mount_rows: list[_MountRow] = []
         self.host_mount_error: str | None = None
+        self.visible_proc = False
         self._stat_cache: dict[str, Outcome] = {}
         self._skip_ino_prefixes = ("/proc/", "/sys/", "/dev/")
         self._admit = lambda: True
@@ -114,7 +119,7 @@ class RealProc:
         try:
             it = os.scandir(self.root)
         except OSError as exc:  # pragma: no cover - host dependent
-            return Outcome(ERROR, None, exc.__class__.__name__)
+            return Outcome(ERROR, None, exc.__class__.__name__, exc.errno)
         pids: list[str] = []
         truncated = False
         try:
@@ -129,7 +134,7 @@ class RealProc:
                         break
                     pids.append(entry.name)
         except OSError as exc:  # pragma: no cover - host dependent
-            return Outcome(ERROR, None, exc.__class__.__name__)
+            return Outcome(ERROR, None, exc.__class__.__name__, exc.errno)
         if truncated:
             return Outcome(TRUNCATED, pids, f"pids>{max_pids}")
         pids.sort(key=int)
@@ -139,12 +144,12 @@ class RealProc:
         p = self._path(pid, rel)
         try:
             it = os.scandir(p)
-        except FileNotFoundError:
-            return Outcome(VANISHED, None, p)
-        except PermissionError:
-            return Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            return Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            return Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
         names: list[str] = []
         truncated = False
         try:
@@ -156,12 +161,12 @@ class RealProc:
                         truncated = True
                         break
                     names.append(entry.name)
-        except FileNotFoundError:
-            return Outcome(VANISHED, None, p)
-        except PermissionError:
-            return Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            return Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            return Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
         if truncated:
             return Outcome(TRUNCATED, names, f"{p}>{max_entries}")
         return Outcome(OK, names)
@@ -173,12 +178,12 @@ class RealProc:
         try:
             with open(p, "rb") as fh:
                 data = fh.read(max_bytes + 1)
-        except FileNotFoundError:
-            return Outcome(VANISHED, None, p)
-        except PermissionError:
-            return Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            return Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            return Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
         if len(data) > max_bytes:
             return Outcome(TRUNCATED, data[:max_bytes].decode("utf-8", "replace"), p)
         return Outcome(OK, data.decode("utf-8", "replace"))
@@ -189,12 +194,12 @@ class RealProc:
         p = self._path(pid, rel)
         try:
             return Outcome(OK, os.readlink(p))
-        except FileNotFoundError:
-            return Outcome(VANISHED, None, p)
-        except PermissionError:
-            return Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            return Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            return Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
 
     def stat_link(self, pid: str, rel: str) -> Outcome:
         if not self._admit():
@@ -202,40 +207,40 @@ class RealProc:
         p = self._path(pid, rel)
         try:
             st = os.stat(p)
-        except FileNotFoundError:
-            return Outcome(VANISHED, None, p)
-        except PermissionError:
-            return Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            return Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            return Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
         return Outcome(OK, st, p)
 
-    def directory_mount(self, pid: str, rel: str, expected: os.stat_result) -> str | None:
+    def directory_mount(self, pid: str, rel: str, expected: os.stat_result) -> Outcome:
         """Pin a directory via its proc link and identify the actual mount, even across aliases."""
         if not self._admit() or not hasattr(os, "O_PATH"):
-            return None
+            return Outcome(ERROR)
         try:
             fd = os.open(self._path(pid, rel), os.O_PATH | os.O_DIRECTORY)
             try:
                 if not self._admit() or not os.path.samestat(expected, os.fstat(fd)):
-                    return None
+                    return Outcome(ERROR)
                 # This descriptor belongs to the scanner, not the foreign task.
                 if not self._admit():
-                    return None
+                    return Outcome(ERROR)
                 with open(f"/proc/self/fdinfo/{fd}", "rb") as stream:
                     if not self._admit():
-                        return None
+                        return Outcome(ERROR)
                     info = stream.read(4097)
                 if len(info) > 4096 or not info.endswith(b"\n"):
-                    return None
+                    return Outcome(ERROR)
                 ids = [line for line in info.splitlines() if line.startswith(b"mnt_id:")]
                 if len(ids) == 1 and re.fullmatch(rb"mnt_id:\s+[1-9][0-9]*", ids[0]):
-                    return ids[0].split()[1].decode("ascii")
+                    return Outcome(OK, ids[0].split()[1].decode("ascii"))
             finally:
                 os.close(fd)
-        except OSError:
-            return None
-        return None
+        except OSError as exc:
+            return Outcome(ERROR, errno=exc.errno)
+        return Outcome(ERROR)
 
     def stat_path(self, path: str) -> Outcome:
         if not self._admit():
@@ -287,12 +292,12 @@ class RealProc:
         p = f"{self.root}/{pid}/root{path}"
         try:
             out = Outcome(OK, os.stat(p), p)
-        except FileNotFoundError:
-            out = Outcome(VANISHED, None, p)
-        except PermissionError:
-            out = Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            out = Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            out = Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            out = Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            out = Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
         self._stat_cache[key] = out
         return out
 
@@ -313,6 +318,7 @@ class RealProc:
         pid1_mnt = self.readlink("1", "ns/mnt")
         self_mnt = self.readlink(self_pid, "ns/mnt")
         mi = self.read_text(self_pid, "mountinfo", 1 << 20)
+        self.host_mount_failure = mi if mi.kind != OK else None
         self.host_mount_digest = hashlib.sha256(mi.value.encode()).digest() if mi.kind == OK else None
         proc_mounts = 0
         self.host_mount_error = "mountinfo_unavailable"
@@ -329,6 +335,7 @@ class RealProc:
         mnt_agree = (pid1_mnt.kind == OK and self_mnt.kind == OK
                      and pid1_mnt.value == self_mnt.value)
         ok = pid1_comm in ("systemd", "init") and self.host_mount_error is None
+        self.visible_proc = ok and "hidepid=" not in mi.value
         return {"pid1_comm": pid1_comm, "pid_ns_agree": pid_ns_agree,
                 "mnt_agree": mnt_agree, "proc_mounts": proc_mounts,
                 "stacked": stacked, "mountinfo": mi.kind,
@@ -899,23 +906,28 @@ class _TaskIdentity:
         return self.tgid, self.tid, self.starttime, self.uid
 
 
+_Failure = tuple[str, int | None]
+
+
 def _read_task_identity(
     proc, pid: str, tid: str | None = None,
-) -> tuple[_TaskIdentity | None, str]:
+) -> tuple[_TaskIdentity | None, str, _Failure | None]:
     task_id = pid if tid is None else tid
     prefix = "" if tid is None else f"task/{tid}/"
     stat = proc.read_text(pid, prefix + "stat", 4096)
     if stat.kind == VANISHED:
-        return None, "gone"
+        return None, "gone", ("stat", stat.errno)
     if stat.kind != OK:
-        return None, stat.kind
+        return None, stat.kind, ("stat", stat.errno)
     parsed = _parse_stat(stat.value)
     if parsed is None or parsed[0] != task_id or parsed[2] == 0:
-        return None, "malformed"
+        return None, "malformed", ("stat", None)
+    proc.remember(pid, task_id, stat.value, parsed[3])
     status = proc.read_text(pid, prefix + "status", 8192)
     if status.kind != OK:
-        return None, status.kind
-    return _task_identity(stat.value, status.value, pid, task_id)
+        return None, status.kind, ("status", status.errno)
+    identity, kind = _task_identity(stat.value, status.value, pid, task_id)
+    return identity, kind, None if identity else ("status", None)
 
 
 def _task_identity(
@@ -941,6 +953,7 @@ def _task_identity(
 class _TaskAccounting:
     exited: set = field(default_factory=set)
     vanished: set = field(default_factory=set)
+    group_absences: int = 0
 
     def exit(self, res: ScanResult, identity: _TaskIdentity | None,
              pid: str, *, absent: bool = False) -> None:
@@ -981,8 +994,7 @@ def _matches_any(path: str | None, roots: dict) -> bool:
 CACHE_BASENAMES = ("node_modules", ".venv")
 
 
-def _path_identity(proc, pid: str, path: str, same_ns: bool):
-    st = proc.stat_path(path) if same_ns else proc.stat_through_root(pid, path)
+def _path_identity(st: Outcome):
     if st.kind != OK:
         return None
     return (getattr(st.value, "st_dev", None), getattr(st.value, "st_ino", None))
@@ -999,6 +1011,8 @@ class _Rec:
     starttime: str | None = None
     status_kind: str = OK
     stat_kind: str = OK
+    identity_failures: tuple[_Failure, ...] = ()
+    exe_failures: tuple[Outcome, ...] = ()
     role: str | None = None
     ev: IdentityEvidence | None = None
     handled: bool = False
@@ -1007,6 +1021,7 @@ class _Rec:
     dead_refs: set[str] = field(default_factory=set)
     frontier_complete: bool = False
     frontier_passes: int = 0
+    renewed_objects: bool = False
     views: dict[str, tuple[str, str, str]] = field(default_factory=dict)
 
 
@@ -1027,6 +1042,33 @@ class _DeadlineProc:
     def __init__(self, inner, admit) -> None:
         self._inner = inner
         self._admit = admit
+        self.identities: dict[tuple[str, str], tuple[str, str | None]] = {}
+        self.gaps = 0
+
+    def remember(self, pid: str, tid: str, stat: str, start: str) -> None:
+        # Only stat field 2 and field 22, never argv or full proc contents.
+        comm = stat.partition("(")[2].rpartition(")")[0]
+        self.identities[pid, tid] = comm[:64], start[:24]
+
+    def gap(self, res: ScanResult, reason: str, pid: str, tid: str | None = None,
+            *failures: _Failure | None) -> None:
+        res.reasons.append(reason)
+        self.gap_details(res, reason, pid, tid, *failures)
+
+    def gap_details(self, res: ScanResult, reason: str, pid: str, tid: str | None,
+                    *failures: _Failure | None) -> None:
+        key = pid, tid or pid
+        comm, start = self.identities.get(key, (None, None))
+        # Only failures supplied by this observation can explain this gap.
+        for failed, number in [f for f in failures if f is not None] or [(None, None)]:
+            self.gaps += 1
+            if self.gaps > MAX_PROCESS_GAPS:
+                if self.gaps == MAX_PROCESS_GAPS + 1:
+                    res.cycles.append({"phase": "process_gaps_truncated"})
+                return
+            res.cycles.append({"phase": "process_gap", "pid": pid[:24], "tid": key[1][:24],
+                               "comm": comm, "starttime": start, "reason": reason[:128],
+                               "field": failed[:48] if failed else None, "errno": number})
 
     def __getattr__(self, name):
         value = getattr(self._inner, name)
@@ -1265,6 +1307,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
 
     hc = proc.host_context(self_pid)
     res.coverage["host_context"] = hc
+    host_verified = False
     if not hc.get("ok"):
         lost = []
         if error := getattr(proc, "host_mount_error", None):
@@ -1274,10 +1317,14 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         if hc.get("pid1_comm") not in ("systemd", "init"):
             lost.append("pid1_not_host_init")
         res.reasons.append("host_context_unestablished:" + ",".join(lost))
+        if failure := getattr(proc, "host_mount_failure", None):
+            proc.gap_details(res, res.reasons[-1], self_pid, None, ("mountinfo", failure.errno))
     elif reason := _host_mount_issue(getattr(proc, "host_mount_rows", []), roots, expired):
         # Same-namespace threads share this table, regardless of membership
         # changes. Continue inspecting references so positive hits still win.
         res.reasons.append(reason)
+    else:
+        host_verified = True
 
     self_mnt = proc.readlink(self_pid, "ns/mnt")
     self_mnt = self_mnt.value if self_mnt.kind == OK else None
@@ -1285,7 +1332,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
     records: dict[str, _Rec] = {}
     processed: set[str] = set()
     accounting = _TaskAccounting()
-    mounts = _MountProof(self_pid, getattr(proc, "host_mount_digest", None))
+    mounts = _MountProof(self_pid, getattr(proc, "host_mount_digest", None), host_verified)
 
     def snapshot(pid: str) -> _Rec:
         st = proc.read_text(pid, "stat", 4096)
@@ -1295,8 +1342,12 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             return rec
         status = proc.read_text(pid, "status", 8192)
         rec = _Rec(pid=pid, status_kind=status.kind, stat_kind=st.kind)
+        rec.identity_failures = tuple((name, read.errno) for name, read in
+                                      (("stat", st), ("status", status)) if read.kind != OK)
         if st.kind == OK:
             rec.starttime = _parse_starttime(st.value)
+            if rec.starttime is not None:
+                proc.remember(pid, pid, st.value, rec.starttime)
         elif st.kind == ERROR:
             res.coverage["identity_read_errors"] += 1
         if status.kind == OK:
@@ -1304,6 +1355,8 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             rec.gid = _parse_gid(status.value)
             rec.groups = _parse_groups(status.value)
             rec.comm = _parse_status_field(status.value, "Name")
+            if rec.comm and rec.starttime is None:
+                proc.identities[pid, pid] = rec.comm[:64], None
             rec.ppid = _parse_status_field(status.value, "PPid")
         elif status.kind == ERROR:
             res.coverage["identity_read_errors"] += 1
@@ -1405,7 +1458,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
                 res.coverage["errors"] += 1
             res.reasons.append(f"enumeration_{listed.kind}")
             res.cycles.append({"phase": "enumerate", "kind": listed.kind,
-                               "detail": listed.detail})
+                               "detail": listed.detail, "errno": listed.errno})
             break
         res.coverage["total_pids"] = max(res.coverage["total_pids"], len(listed.value))
         new_pids = [p for p in listed.value if p not in processed]
@@ -1443,17 +1496,23 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
                 # B3: identity itself is unreadable -> UNKNOWN uid. This is not
                 # the same as a known other-user process, which is out of scope.
                 kind = rec.stat_kind if rec.starttime is None else rec.status_kind
-                res.reasons.append(f"identity_{kind}:{rec.pid}")
+                proc.gap(res, f"identity_{kind}:{rec.pid}", rec.pid, None, *rec.identity_failures)
                 res.coverage["unreadable_unknown_uid"] += 1
                 if kind == ERROR:
                     res.coverage["errors"] += 1
             continue
         if (rec.uid == (agent_uid,) * 4 and rec.identity is None
                 and rec.stat_kind != VANISHED):
-            res.reasons.append(f"identity_malformed:{rec.pid}")
+            proc.gap(res, f"identity_malformed:{rec.pid}", rec.pid, None, *rec.identity_failures)
             res.coverage["unreadable_same_user"] += 1
         if rec.role == "member":
             res.coverage["same_user"] += 1
+            # Classification may be the last successful read before group exit.
+            if rec.ev is not None and _matches_any(rec.ev.exe_path, roots):
+                res.hits.append({"pid": rec.pid, "tid": rec.pid, "kind": "exe",
+                                 "evidence": rec.ev.exe_path})
+            for failure in rec.exe_failures:
+                _identity_gap(proc, res, rec.pid, failure.kind, None, ("exe", failure.errno))
             if rec.ev is not None and looks_exceptional(rec.ev):
                 # Name-only or role-only lookalike: no exemption, ordinary scan.
                 res.coverage["role_mismatch"] += 1
@@ -1473,10 +1532,10 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             # Known other-user process: out of scope, not a coverage hole.
             res.coverage["other_user"] += 1
         elif rec.role == "credential_transition":
-            res.reasons.append(f"credential_transition:{rec.pid}")
+            proc.gap(res, f"credential_transition:{rec.pid}", rec.pid)
             res.coverage["unreadable_same_user"] += 1
         else:
-            res.reasons.append(f"unclassified_identity:{rec.pid}")
+            proc.gap(res, f"unclassified_identity:{rec.pid}", rec.pid)
             res.coverage["unreadable_unknown_uid"] += 1
 
     # scan non-exempt members. F2: bracket each leader observation with PID
@@ -1492,7 +1551,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             res.coverage["truncated"] += 1
             break
         rec.handled = True
-        current, kind = _read_task_identity(proc, pid)
+        current, kind, failure = _read_task_identity(proc, pid)
         if kind == "gone":
             accounting.exit(res, rec.identity, pid, absent=True)
             res.coverage["scanned"] += 1
@@ -1500,12 +1559,12 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
                 _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
                              accounting, mounts)
             else:
-                _identity_gap(res, pid, "leader_unbracketed")
+                _identity_gap(proc, res, pid, "leader_unbracketed")
             continue
         if (kind != "ok" or rec.identity is None
                 or current.key != rec.identity.key
                 or current.threads > bounds.max_threads):
-            res.reasons.append(f"leader_identity_{kind}:{pid}")
+            proc.gap(res, f"leader_identity_{kind}:{pid}", pid, None, failure)
             res.coverage["unreadable_same_user"] += 1
             if kind == "ok" and rec.identity is not None:
                 res.coverage["reused_pids"] += 1
@@ -1514,24 +1573,12 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
                      accounting, mounts)
 
-    # A busy host group may have changed while we scanned other groups.
-    # Spend only spare passes, before target/mount revalidation, and keep
-    # both final admission reads. Never replace a foreign mount proof.
-    for pid, rec in records.items():
-        if expired():
-            break
-        if (rec.frontier_complete and rec.frontier_passes + 4 <= bounds.max_enum_passes
-                and self_mnt is not None and not rec.dead_refs
-                and rec.views.keys() == rec.frontier.keys()
-                and all(view[0] == self_mnt for view in rec.views.values())):
-            _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
-                         accounting, mounts)
-
     # F3/R3: no final revalidation read is admitted after the shared deadline.
-    if expired():
-        res.reasons.append("deadline_exceeded")
-        res.coverage["truncated"] += 1
-    else:
+    def revalidate_target() -> None:
+        if expired():
+            res.reasons.append("deadline_exceeded")
+            res.coverage["truncated"] += 1
+            return
         # F3: the candidate AND the containing worktree must still resolve to
         # their observed identity after collection, read uncached. Replacement,
         # disappearance or changed resolution is unknown -- this is observation
@@ -1576,12 +1623,57 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             except OSError:
                 res.reasons.append("containing_resolution_changed")
 
+    revalidate_target()
     mounts.finish(proc, roots, res, expired)
 
-    # F: final group/frontier identities are independent of target identity.
+    # A peer can disappear as late as the last admission census, after
+    # earlier groups have spent their pass budget. Prepare one inventory
+    # before renewal so even apparently stable survivors can be checked.
+    if (mounts.host_verified and mounts.inodes is None
+            and any(rec.frontier_complete for rec in records.values())):
+        try:
+            mounts.inodes = _tree_inodes(roots, expired)
+        except (OSError, ValueError, TypeError) as exc:
+            proc.gap(res, "candidate_inodes_unverified", self_pid, None,
+                     ("target", getattr(exc, "errno", None)))
+
+    previous_exits = res.coverage["exited"]
+    previous_absences = accounting.group_absences
     for pid, rec in records.items():
-        if rec.role == "member" and rec.frontier_complete:
+        if expired():
+            break
+        if (rec.frontier_complete and rec.frontier_passes + 4 <= bounds.max_enum_passes
+                and self_mnt is not None and not rec.dead_refs
+                and rec.views.keys() == rec.frontier.keys()
+                and all(view[0] == self_mnt for view in rec.views.values())):
+            _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
+                         accounting, mounts)
+
+    # Every potentially clear observation takes this gate, regardless of
+    # when membership changed. Keep collecting peer hits on renewal even
+    # if another read already refused clearance.
+    check_objects = not res.reasons or any(rec.renewed_objects for rec in records.values())
+    if (check_objects and mounts.inodes is None
+            and any(rec.frontier_complete for rec in records.values())):
+        proc.gap(res, "candidate_inodes_unverified", self_pid, None, ("target", None))
+    for pid, rec in records.items():
+        if expired():
+            break
+        if rec.role != "member" or not rec.frontier_complete:
+            continue
+        if check_objects and not rec.renewed_objects and mounts.inodes is not None:
+            _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
+                         accounting, mounts, final_objects=True)
+        else:
             _validate_frontier(proc, pid, rec, bounds, res, accounting)
+
+    # Compare against the same inventory even if the last group exited.
+    if check_objects and mounts.inodes is not None:
+        revalidate_target()
+        mounts.finish(proc, roots, res, expired)
+    # A reaped zombie was already counted as exited before this phase.
+    elif accounting.group_absences != previous_absences or res.coverage["exited"] != previous_exits:
+        mounts.host_unchanged(proc, res)
 
     # The last enumeration that contained no unprocessed process defines the
     # observation boundary. Processes that appear after that instant are later
@@ -1609,6 +1701,8 @@ def _gather_identity(proc, pid: str, rec: _Rec, agent_uid: int) -> IdentityEvide
     exe = proc.readlink(pid, "exe")
     exe_path = exe.value if exe.kind == OK else None
     exe_stat_out = proc.stat_link(pid, "exe")
+    # Apply failures only after the exact name/cgroup exemptions are known.
+    rec.exe_failures = tuple(out for out in (exe, exe_stat_out) if out.kind not in (OK, VANISHED))
     exe_stat = exe_stat_out.value if exe_stat_out.kind == OK else None
     verified = _exe_is_verified(exe_path, exe_stat)
     exe_readable = (exe.kind == OK) or (exe_stat_out.kind == OK)
@@ -1637,102 +1731,141 @@ def _gather_identity(proc, pid: str, rec: _Rec, agent_uid: int) -> IdentityEvide
     return ev
 
 
-def _still_present(proc, pid: str, tid: str | None) -> bool | None:
+def _presence_stat(proc, pid: str, tid: str | None) -> Outcome:
     prefix = "" if tid is None else f"task/{tid}/"
-    stat = proc.read_text(pid, prefix + "stat", 4096)
-    if stat.kind == VANISHED:
-        return False
-    return True if stat.kind == OK else None
+    return proc.read_text(pid, prefix + "stat", 4096)
 
 
-def _thread_bracket(proc, pid: str, tid: str) -> tuple[_TaskIdentity | None, str]:
+def _thread_bracket(proc, pid: str, tid: str) -> tuple[_TaskIdentity | None, str, _Failure | None]:
     return _read_task_identity(proc, pid, tid)
 
 
 def _thread_frontier(
     proc, pid: str, bounds: Bounds,
-) -> tuple[tuple[str, ...] | None, str]:
+) -> tuple[tuple[str, ...] | None, str, _Failure | None]:
     listed = proc.listdir(pid, "task", bounds.max_threads)
     if listed.kind != OK:
-        return None, listed.kind
+        return None, listed.kind, ("task", listed.errno)
     tids = listed.value
     if not isinstance(tids, list) or not tids:
-        return None, "malformed"
+        return None, "malformed", ("task", None)
     if len(tids) > bounds.max_threads:
-        return None, TRUNCATED
+        return None, TRUNCATED, ("task", None)
     valid = [tid for tid in tids if _decimal(tid, positive=True)]
     canonical = tuple(sorted(set(valid), key=lambda tid: (len(tid), tid)))
     kind = "ok" if len(canonical) == len(tids) else "malformed"
     # A malformed population cannot clear, but independently bracketable
     # canonical members can still supply a positive hit.
-    return canonical, kind
+    return canonical, kind, None if kind == OK else ("task", None)
 
 
-def _identity_gap(res: ScanResult, pid: str, detail: str) -> None:
-    res.reasons.append(f"thread_coverage_{detail}:{pid}")
+def _identity_gap(proc: _DeadlineProc, res: ScanResult, pid: str, detail: str,
+                  tid: str | None = None, *failures: _Failure | None) -> None:
+    proc.gap(res, f"thread_coverage_{detail}:{pid}", pid, tid, *failures)
     res.coverage["unreadable_same_user"] += 1
     if detail == TRUNCATED:
         res.coverage["threads_truncated"] += 1
         res.coverage["truncated"] += 1
-    elif detail == DENIED:
+    elif detail == "namespace_truncated":
+        res.coverage["truncated"] += 1
+    elif detail in (DENIED, "namespace_denied"):
         res.coverage["denied"] += 1
-    elif detail == ERROR:
+    elif detail in (ERROR, "namespace_error"):
         res.coverage["errors"] += 1
 
 
-def _thread_view(proc, pid: str, tid: str) -> tuple[str, str, str] | None:
-    values = [proc.readlink(pid, f"task/{tid}/{rel}")
-              for rel in ("ns/mnt", "ns/user", "root")]
-    return tuple(v.value for v in values) if all(v.kind == OK for v in values) else None
+def _group_exited(proc: _DeadlineProc, rec: _Rec, res: ScanResult,
+                  accounting: _TaskAccounting) -> bool:
+    """After a missing task census, require independent absence of the TGID.
+
+    A dead leader can leave live workers. Their group still has a proc
+    directory, unless visibility is restricted. Never infer exit from a
+    missing task directory, a failed read or a changed identity alone.
+    """
+    if rec.identity is None or not getattr(proc, "visible_proc", False):
+        return False
+    for rel in ("stat", ""):
+        probe = proc.stat_link(rec.pid, rel)
+        if probe.kind != VANISHED or probe.errno != errno.ENOENT:
+            if probe.kind != OK:
+                _identity_gap(proc, res, rec.pid, "group_probe_" + probe.kind, None,
+                              (rel or "pid", probe.errno))
+            return False
+    accounting.group_absences += 1
+    accounting.exit(res, rec.identity, rec.pid, absent=True)
+    for task in rec.frontier.values():
+        accounting.exit(res, task, rec.pid, absent=True)
+    rec.frontier_complete = False
+    return True
+
+
+def _thread_view(proc, pid: str, tid: str) -> tuple[tuple[str, str, str] | None, list[_Failure]]:
+    fields = ("ns/mnt", "ns/user", "root")
+    values = [proc.readlink(pid, f"task/{tid}/{rel}") for rel in fields]
+    failures = [(rel, v.errno) for rel, v in zip(fields, values) if v.kind != OK]
+    return None if failures else tuple(v.value for v in values), failures
 
 
 def _validate_frontier(proc, pid: str, rec: _Rec, bounds: Bounds,
-                       res: ScanResult, accounting: _TaskAccounting) -> None:
-    leader, kind = _read_task_identity(proc, pid)
-    if kind == "gone":
+                       res: ScanResult, accounting: _TaskAccounting,
+                       check_objects: Callable[[_TaskIdentity], None] | None = None) -> None:
+    leader, leader_kind, leader_error = _read_task_identity(proc, pid)
+    if leader_kind == "gone":
         # Group census is still required: leader absence alone is task evidence.
         accounting.exit(res, rec.identity, pid, absent=True)
-    elif kind != "ok" or rec.identity is None or leader.key != rec.identity.key:
-        _identity_gap(res, pid, "leader_final_" + kind)
-    if kind == "ok" and pid in rec.dead_refs and not leader.zombie:
-        _identity_gap(res, pid, "leader_zombie_changed_final")
-    tids, kind = _thread_frontier(proc, pid, bounds)
+    elif leader_kind != "ok" or rec.identity is None or leader.key != rec.identity.key:
+        _identity_gap(proc, res, pid, "leader_final_" + leader_kind, None, leader_error)
+    if leader_kind == "ok" and pid in rec.dead_refs and not leader.zombie:
+        _identity_gap(proc, res, pid, "leader_zombie_changed_final")
+    tids, kind, census_error = _thread_frontier(proc, pid, bounds)
+    if kind == VANISHED and leader_kind == "gone" and _group_exited(proc, rec, res, accounting):
+        return
     if kind != "ok":
-        _identity_gap(res, pid, "final_" + kind)
+        _identity_gap(proc, res, pid, "final_" + kind, None, census_error,
+                      leader_error if leader_kind == "gone" else None)
         return
     if (set(tids) != set(rec.frontier) or pid not in tids
             or leader is None or leader.threads != len(tids)):
-        _identity_gap(res, pid, "frontier_changed_final")
+        _identity_gap(proc, res, pid, "frontier_changed_final", None, leader_error)
     for tid in tids:
-        current, state = _thread_bracket(proc, pid, tid)
+        current, state, failure = _thread_bracket(proc, pid, tid)
         previous = rec.frontier.get(tid)
         if state == "ok" and tid not in rec.dead_refs:
             if (previous is None or current.key != previous.key
                     or current.threads != len(tids)):
-                _identity_gap(res, pid, f"identity_before_final:{tid}")
-            if _thread_view(proc, pid, tid) != rec.views.get(tid):
-                _identity_gap(res, pid, f"view_changed_final:{tid}")
+                _identity_gap(proc, res, pid, f"identity_before_final:{tid}", tid)
+            view, failures = _thread_view(proc, pid, tid)
+            if failures or view != rec.views.get(tid):
+                _identity_gap(proc, res, pid, f"view_changed_final:{tid}", tid, *failures)
+            if check_objects is not None:
+                check_objects(current)
+                after_view, failures = _thread_view(proc, pid, tid)
+                if failures or after_view != view:
+                    _identity_gap(proc, res, pid, f"view_changed_final:{tid}", tid, *failures)
             # Include view reads inside the final identity bracket.
-            current, state = _thread_bracket(proc, pid, tid)
+            current, state, failure = _thread_bracket(proc, pid, tid)
         if state == "gone":
             if previous is not None:
                 accounting.exit(res, previous, pid, absent=True)
-            _identity_gap(res, pid, "frontier_lost_final")
+            _identity_gap(proc, res, pid, "frontier_lost_final", tid, failure)
         elif (state != "ok" or previous is None or current.key != previous.key
               or current.threads != len(tids)
               or (tid in rec.dead_refs and not current.zombie)):
-            _identity_gap(res, pid, f"identity_final_{state}:{tid}")
+            _identity_gap(proc, res, pid, f"identity_final_{state}:{tid}", tid, failure)
             if state == "ok" and previous is not None and current.key != previous.key:
                 res.coverage["reused_pids"] += 1
 
-    final_tids, final_kind = _thread_frontier(proc, pid, bounds)
-    final_leader, final_state = _read_task_identity(proc, pid)
+    final_tids, final_kind, census_error = _thread_frontier(proc, pid, bounds)
+    final_leader, final_state, leader_error = _read_task_identity(proc, pid)
+    if (final_kind == VANISHED and final_state == "gone"
+            and _group_exited(proc, rec, res, accounting)):
+        return
     if (final_kind != "ok" or final_tids != tids
             or final_state != "ok" or rec.identity is None
             or final_leader.key != rec.identity.key
             or final_leader.threads != len(tids)
             or (pid in rec.dead_refs and not final_leader.zombie)):
-        _identity_gap(res, pid, "frontier_changed_at_admission")
+        _identity_gap(proc, res, pid, "frontier_changed_at_admission", None, census_error, leader_error)
 
 
 @dataclass(frozen=True)
@@ -1953,61 +2086,85 @@ def _tree_inodes(roots: dict, expired: Callable[[], bool]) -> set[tuple[int, int
 
 @dataclass
 class _MountProof:
-    """Share one bounded candidate index across foreign thread observations."""
+    """Share one bounded candidate index across all groups."""
     host_pid: str
     host_digest: bytes | None
+    host_verified: bool
     inodes: set[tuple[int, int]] | None = None
     tables: dict[tuple[str, str], bytes] = field(default_factory=dict)
 
-    def host_unchanged(self, proc: _DeadlineProc) -> str | None:
+    def host_unchanged(self, proc: _DeadlineProc, res: ScanResult) -> str | None:
         host = proc.read_text(self.host_pid, "mountinfo", 1 << 20)
         if host.kind != OK or hashlib.sha256(host.value.encode()).digest() != self.host_digest:
+            reason = "host_mount_unverified"
+            if reason not in res.reasons:
+                res.reasons.append(reason)
+            # A successful read cannot restore a missing initial digest.
+            # The initial failure already carries its own field and errno.
+            if host.kind != OK or self.host_digest is not None:
+                proc.gap_details(res, reason, self.host_pid, None,
+                                 ("mountinfo", host.errno if host.kind != OK else None))
             return None
         return host.value
 
     def begin(self, proc: _DeadlineProc, pid: str, tid: str, roots: dict,
-              expired: Callable[[], bool]) -> dict[str, tuple[str, str]] | None:
-        host = self.host_unchanged(proc)
+              expired: Callable[[], bool], res: ScanResult) -> dict[str, tuple[str, str]] | None:
+        host = self.host_unchanged(proc, res)
         other = proc.read_text(pid, f"task/{tid}/mountinfo", 1 << 20)
+        if other.kind != OK:
+            _unverified(proc, res, pid, tid, ("mountinfo", other.errno))
+            return None
         try:
-            if host is None or other.kind != OK:
+            if host is None:
                 return None
             directories = _disjoint_mounts(host, other.value, roots, expired)
-            if self.inodes is None:
-                self.inodes = _tree_inodes(roots, expired)
-            self.tables[pid, tid] = hashlib.sha256(other.value.encode()).digest()
-            return directories
+            digest = hashlib.sha256(other.value.encode()).digest()
         except (OSError, ValueError, OverflowError, TypeError):
             return None
+        if self.inodes is None:
+            try:
+                self.inodes = _tree_inodes(roots, expired)
+            except (OSError, ValueError, OverflowError, TypeError) as exc:
+                _unverified(proc, res, pid, tid, ("target", getattr(exc, "errno", None)))
+                return None
+        self.tables[pid, tid] = digest
+        return directories
 
     def finish(self, proc: _DeadlineProc, roots: dict, res: ScanResult, expired: Callable[[], bool]) -> None:
+        failure = None
         try:
-            stable = not self.tables or self.inodes == _tree_inodes(roots, expired)
-        except (OSError, ValueError):
+            stable = self.inodes is None or self.inodes == _tree_inodes(roots, expired)
+        except (OSError, ValueError, TypeError) as exc:
             stable = False
-        host = self.host_unchanged(proc)
-        if host is None:
-            res.reasons.append("host_mount_unverified")
+            failure = getattr(exc, "errno", None)
+        if not stable and not self.tables:
+            proc.gap(res, "candidate_inodes_unverified", self.host_pid, None, ("target", failure))
+        host = self.host_unchanged(proc, res)
         for (pid, tid), digest in self.tables.items():
+            if not stable:
+                _unverified(proc, res, pid, tid, ("target", failure))
             if expired():
-                _unverified(res, pid, tid)
+                _unverified(proc, res, pid, tid)
                 return
             other = proc.read_text(pid, f"task/{tid}/mountinfo", 1 << 20)
-            if (not stable or host is None or other.kind != OK
+            if (host is None or other.kind != OK
                     or hashlib.sha256(other.value.encode()).digest() != digest):
-                _unverified(res, pid, tid)
+                _unverified(proc, res, pid, tid, ("mountinfo", other.errno) if other.kind != OK else None)
 
 
-def _unverified(res: ScanResult, pid: str, tid: str) -> None:
+def _unverified(proc: _DeadlineProc, res: ScanResult, pid: str, tid: str,
+                failure: _Failure | None = None) -> None:
     reason = f"mnt_ns_path_unverified:{pid}:{tid}"
     if reason not in res.reasons:
-        res.reasons.append(reason)
+        proc.gap(res, reason, pid, tid, failure)
         res.coverage["mnt_ns_path_unverified"] += 1
+    elif failure is not None:
+        proc.gap_details(res, reason, pid, tid, failure)
 
 
 def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                  res: ScanResult, self_mnt: str | None, expired,
-                 accounting: _TaskAccounting, mounts: _MountProof) -> None:
+                 accounting: _TaskAccounting, mounts: _MountProof, *, final_objects: bool = False) -> None:
     # Discover the group before attempting any leader namespace/reference.
     # Each reference resolves through the currently bracketed thread's root.
     observed: _TaskIdentity | None = None
@@ -2018,50 +2175,78 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
         # A retained file may have no usable pathname in this namespace.
         st = proc.stat_link(pid, rel)
         if st.kind != OK or not getattr(st.value, "st_ino", None) or not getattr(st.value, "st_dev", None):
-            _unverified(res, pid, tid)
+            failure = (rel.split("/", 2)[-1], st.errno)
+            if directory_mounts is not None:
+                _unverified(proc, res, pid, tid, failure)
+            else:
+                reason = f"fd_object_unverified:{pid}:{tid}"
+                if reason not in res.reasons:
+                    res.reasons.append(reason)
+                    res.coverage["unreadable_same_user"] += 1
+                proc.gap_details(res, reason, pid, tid, failure)
         elif (st.value.st_dev, st.value.st_ino) in mounts.inodes:
             res.hits.append({"pid": pid, "tid": tid, "kind": kind + "_inode", "evidence": value})
+        elif directory_mounts is None:
+            return
         elif stat_mod.S_ISDIR(st.value.st_mode):
             # A retained ancestor can resolve the candidate relative to the
             # handle. Only mounts in this thread's disjoint view are covered.
             mount_id = proc.directory_mount(pid, rel, st.value)
-            mount = directory_mounts.get(mount_id)
+            mount = directory_mounts.get(mount_id.value)
             dev = st.value.st_dev
             if (mount is None or mount[0] != f"{os.major(dev)}:{os.minor(dev)}"
                     or (kind == "root" and mount[1] != "/")):
-                _unverified(res, pid, tid)
+                _unverified(proc, res, pid, tid, (rel.split("/", 2)[-1], mount_id.errno))
         elif kind in ("root", "cwd"):
-            _unverified(res, pid, tid)
+            _unverified(proc, res, pid, tid)
 
-    def _inode_hit(value: str | None) -> bool:
+    def _inode_hit(value: str | None, tid: str | None, field: str) -> bool:
         if not value or not value.startswith("/"):
             return False
-        ident = _path_identity(proc, view, value, False)
+        st = proc.stat_through_root(view, value)
+        # Absent paths and deliberately skipped pseudo-files yield VANISHED.
+        # A failed lookup cannot exclude an alias.
+        if st.kind not in (OK, VANISHED):
+            reason = f"path_{st.kind}:{pid}:{tid}"
+            if reason not in res.reasons:
+                proc.gap(res, reason, pid, tid, (field, st.errno))
+                res.coverage["unreadable_same_user"] += 1
+                counter = {DENIED: "denied", TRUNCATED: "truncated"}.get(st.kind, "errors")
+                res.coverage[counter] += 1
+            else:
+                proc.gap_details(res, reason, pid, tid, (field, st.errno))
+            return False
+        ident = _path_identity(st)
         return any(rid is not None and ident == rid for rid in roots.values())
 
-    def vanished_ref(kind: str, tid: str | None) -> None:
+    def vanished_ref(kind: str, tid: str | None, missing: Outcome) -> None:
         label = f"{pid}{':' + tid if tid else ''}"
-        present = _still_present(proc, pid, tid)
-        if present is not False:
-            res.reasons.append(f"{kind}_vanished_but_present:{label}")
+        present = _presence_stat(proc, pid, tid)
+        if present.kind != VANISHED:
+            proc.gap(res, f"{kind}_vanished_but_present:{label}", pid, tid, (kind, missing.errno),
+                     ("stat", present.errno) if present.kind != OK else None)
             res.coverage["unreadable_same_user"] += 1
         else:
             accounting.exit(res, observed, pid, absent=True)
+            if refresh and kind in ("maps", "fd"):
+                # An absent thread cannot supply the required live object
+                # coverage, even if its identity appears again at the bracket.
+                _identity_gap(proc, res, pid, f"{kind}_lost:{tid}", tid, (kind, missing.errno))
 
     def check(rel: str, kind: str, tid: str | None) -> None:
         link = proc.readlink(pid, rel)
         if link.kind == VANISHED:
             if directory_mounts is not None:
-                _unverified(res, pid, tid)
+                _unverified(proc, res, pid, tid, (kind, link.errno))
             if kind == "exe":
                 # F2 names cwd/maps/fd explicitly. An absent exe symlink (e.g. a
                 # zombie/kernel task) is a closed reference, not a coverage hole.
                 accounting.close(res, observed.key, rel)
                 return
-            vanished_ref(kind, tid)
+            vanished_ref(kind, tid, link)
             return
         if link.kind != OK:
-            res.reasons.append(f"{kind}_{link.kind}:{pid}{':' + tid if tid else ''}")
+            proc.gap(res, f"{kind}_{link.kind}:{pid}{':' + tid if tid else ''}", pid, tid, (kind, link.errno))
             if link.kind == DENIED:
                 res.coverage["denied"] += 1
                 res.coverage["unreadable_same_user"] += 1
@@ -2078,17 +2263,17 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             rec.views[tid] = (mnt.value, usr.value, link.value)
         if _matches_any(link.value, roots):
             res.hits.append({"pid": pid, "tid": tid, "kind": kind, "evidence": link.value})
-        elif _inode_hit(link.value):
+        elif _inode_hit(link.value, tid, kind):
             res.hits.append({"pid": pid, "tid": tid, "kind": kind + "_inode",
                              "evidence": link.value})
 
     def check_maps(rel: str, tid: str | None) -> None:
         mt = proc.read_text(pid, rel, bounds.max_maps_bytes)
         if mt.kind == VANISHED:
-            vanished_ref("maps", tid)
+            vanished_ref("maps", tid, mt)
             return
         if mt.kind != OK:
-            res.reasons.append(f"maps_{mt.kind}:{pid}{':' + tid if tid else ''}")
+            proc.gap(res, f"maps_{mt.kind}:{pid}{':' + tid if tid else ''}", pid, tid, ("maps", mt.errno))
             res.coverage["unreadable_same_user"] += 1
             if mt.kind == TRUNCATED:
                 res.coverage["maps_truncated"] += 1
@@ -2105,35 +2290,43 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             # R3: every newly admitted maps-line iteration checks the shared
             # deadline; an in-flight read is never hard-preempted.
             if expired():
-                res.reasons.append("deadline_exceeded")
+                proc.gap(res, "deadline_exceeded", pid, tid, ("maps", None))
                 res.coverage["truncated"] += 1
                 return
             if index >= bounds.max_maps_lines:
-                res.reasons.append(f"maps_truncated:{pid}{':' + tid if tid else ''}")
+                proc.gap(res, f"maps_truncated:{pid}{':' + tid if tid else ''}", pid, tid, ("maps", None))
                 res.coverage["maps_truncated"] += 1
                 res.coverage["truncated"] += 1
                 return
             parts = line.split(None, 5)
-            if directory_mounts is not None:
-                # maps publishes the kernel device (hex) and inode (decimal),
-                # including mappings whose original path is now inaccessible.
-                try:
-                    if (not line.endswith("\n") or len(parts) < 5
-                            or not re.fullmatch(r"[0-9a-f]+-[0-9a-f]+", parts[0])
-                            or not re.fullmatch(r"[r-][w-][x-][ps]", parts[1])
-                            or not re.fullmatch(r"[0-9a-f]+", parts[2])
-                            or not re.fullmatch(r"[0-9a-f]+:[0-9a-f]+", parts[3])
-                            or not _decimal(parts[4])):
-                        raise ValueError
-                    dev = os.makedev(*(int(x, 16) for x in parts[3].split(":")))
-                    ino = int(parts[4])
-                    if bool(dev) != bool(ino):
-                        raise ValueError
-                    if (dev, ino) in mounts.inodes:
-                        res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
-                                         "evidence": parts[5] if len(parts) >= 6 else parts[4]})
-                except (ValueError, OverflowError):
-                    _unverified(res, pid, tid)
+            # A partial record can hide a pathname even in our own namespace.
+            try:
+                if (not line.endswith("\n") or len(parts) < 5
+                        or not re.fullmatch(r"[0-9a-f]+-[0-9a-f]+", parts[0])
+                        or not re.fullmatch(r"[r-][w-][x-][ps]", parts[1])
+                        or not re.fullmatch(r"[0-9a-f]+", parts[2])
+                        or not re.fullmatch(r"[0-9a-f]+:[0-9a-f]+", parts[3])
+                        or not _decimal(parts[4])):
+                    raise ValueError
+                dev = os.makedev(*(int(x, 16) for x in parts[3].split(":")))
+                ino = int(parts[4])
+                if bool(dev) != bool(ino):
+                    raise ValueError
+                # Host rows still require a pathname even when rechecking identity.
+                if (ino and directory_mounts is None and not (final_objects and (pid, tid) in mounts.tables)
+                        and (len(parts) < 6 or not parts[5].startswith("/"))):
+                    raise ValueError
+                if ((directory_mounts is not None or refresh)
+                        and mounts.inodes is not None and (dev, ino) in mounts.inodes):
+                    res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
+                                     "evidence": parts[5] if len(parts) >= 6 else parts[4]})
+            except (ValueError, OverflowError):
+                reason = f"maps_malformed:{pid}:{tid}"
+                if reason not in res.reasons:
+                    proc.gap(res, reason, pid, tid, ("maps", None))
+                    res.coverage["unreadable_same_user"] += 1
+                if directory_mounts is not None:
+                    _unverified(proc, res, pid, tid, ("maps", None))
             if len(parts) >= 6 and _matches_any(parts[5], roots):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
                                  "evidence": parts[5]})
@@ -2141,10 +2334,10 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
     def check_fds(rel: str, tid: str | None) -> None:
         fds = proc.listdir(pid, rel, bounds.max_fds)
         if fds.kind == VANISHED:
-            vanished_ref("fd", tid)
+            vanished_ref("fd", tid, fds)
             return
         if fds.kind != OK:
-            res.reasons.append(f"fd_list_{fds.kind}:{pid}{':' + tid if tid else ''}")
+            proc.gap(res, f"fd_list_{fds.kind}:{pid}{':' + tid if tid else ''}", pid, tid, ("fd", fds.errno))
             res.coverage["unreadable_same_user"] += 1
             if fds.kind == TRUNCATED:
                 res.coverage["fd_truncated"] += 1
@@ -2156,7 +2349,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             return
         entries = fds.value or []
         if len(entries) > bounds.max_fds:
-            res.reasons.append(f"fd_truncated:{pid}{':' + tid if tid else ''}")
+            proc.gap(res, f"fd_truncated:{pid}{':' + tid if tid else ''}", pid, tid, ("fd", None))
             res.coverage["fd_truncated"] += 1
             res.coverage["truncated"] += 1
             return
@@ -2164,7 +2357,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             # R3: a newly admitted FD read is checked against the shared
             # deadline before it happens; the in-flight read is not preempted.
             if expired():
-                res.reasons.append("deadline_exceeded")
+                proc.gap(res, "deadline_exceeded", pid, tid, ("fd", None))
                 res.coverage["truncated"] += 1
                 return
             link = proc.readlink(pid, f"{rel}/{fd}")
@@ -2173,7 +2366,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 accounting.close(res, observed.key, f"{rel}/{fd}")
                 continue
             if link.kind != OK:
-                res.reasons.append(f"fd_{link.kind}:{pid}{':' + tid if tid else ''}")
+                proc.gap(res, f"fd_{link.kind}:{pid}{':' + tid if tid else ''}", pid, tid, (f"fd/{fd}", link.errno))
                 if link.kind == DENIED:
                     res.coverage["denied"] += 1
                     res.coverage["unreadable_same_user"] += 1
@@ -2184,42 +2377,63 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                     res.coverage["unreadable_same_user"] += 1
                 continue
             accounting.opened(observed.key, f"{rel}/{fd}")
-            if directory_mounts is not None:
+            # A pipe or socket label names no file. For other renewed FDs,
+            # stat the held object even when the reported pathname is gone.
+            if directory_mounts is not None or (
+                    refresh and mounts.inodes is not None
+                    and not re.fullmatch(r"(?:pipe|socket):\[[0-9]+\]", link.value)):
                 object_hit(f"{rel}/{fd}", "fd", tid, link.value)
             if _matches_any(link.value, roots):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "fd",
                                  "evidence": link.value})
-            elif _inode_hit(link.value):
+            elif _inode_hit(link.value, tid, f"fd/{fd}"):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "fd_inode",
                                  "evidence": link.value})
 
     previous_tids = None
     refresh = rec.frontier_complete
+    if final_objects:
+        # Reuse the bounded readers inside the existing final identity and
+        # view bracket. No additional census passes or stored FD lists.
+        def check_objects(task: _TaskIdentity) -> None:
+            nonlocal observed, view
+            observed = task
+            view = f"{pid}/task/{task.tid}"
+            check_maps(f"task/{task.tid}/maps", task.tid)
+            check_fds(f"task/{task.tid}/fd", task.tid)
+
+        _validate_frontier(proc, pid, rec, bounds, res, accounting, check_objects)
+        return
+
     # Reserve two bounded census reads for the final admission bracket.
     for _ in range(2 if refresh else max(0, bounds.max_enum_passes - 2)):
         if expired():
-            _identity_gap(res, pid, TRUNCATED)
+            _identity_gap(proc, res, pid, TRUNCATED)
             return
         rec.frontier_passes += 1
-        leader, leader_kind = _read_task_identity(proc, pid)
-        if (leader_kind != "ok" or rec.identity is None
-                or leader.key != rec.identity.key):
-            _identity_gap(res, pid, "leader_" + leader_kind)
-        tids, kind = _thread_frontier(proc, pid, bounds)
+        leader, leader_kind, leader_error = _read_task_identity(proc, pid)
+        if leader_kind != "gone" and (leader_kind != "ok" or rec.identity is None
+                                      or leader.key != rec.identity.key):
+            _identity_gap(proc, res, pid, "leader_" + leader_kind, None, leader_error)
+        tids, kind, census_error = _thread_frontier(proc, pid, bounds)
+        if leader_kind == "gone":
+            if kind == VANISHED and _group_exited(proc, rec, res, accounting):
+                return
+            _identity_gap(proc, res, pid, "leader_gone", None, leader_error)
         if kind != "ok":
-            _identity_gap(res, pid, kind)
+            _identity_gap(proc, res, pid, kind, None, census_error)
             if tids is None:
                 return
         if leader is not None and pid in rec.dead_refs and not leader.zombie:
-            _identity_gap(res, pid, "leader_zombie_changed")
+            _identity_gap(proc, res, pid, "leader_zombie_changed")
         if leader is not None and leader.threads > bounds.max_threads:
-            _identity_gap(res, pid, TRUNCATED)
+            _identity_gap(proc, res, pid, TRUNCATED)
         compatible = (kind == "ok" and leader is not None and leader_kind == "ok"
                       and 0 < leader.threads <= bounds.max_threads
                       and leader.threads == len(tids) and pid in tids)
         if refresh and previous_tids is None:
             if not compatible or leader.zombie or leader.key != rec.identity.key:
-                _identity_gap(res, pid, "refresh_inconsistent")
+                _identity_gap(proc, res, pid, "refresh_inconsistent")
                 return
             if set(tids) == set(rec.frontier):
                 return
@@ -2227,15 +2441,17 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             # Only previously bracketed nonleaders independently confirmed
             # absent can retire. A lost group census never proves group exit.
             for tid in rec.frontier.keys() - set(tids):
-                if _still_present(proc, pid, tid) is not False:
-                    _identity_gap(res, pid, f"refresh_missing:{tid}")
+                presence = _presence_stat(proc, pid, tid)
+                if presence.kind != VANISHED:
+                    _identity_gap(proc, res, pid, f"refresh_missing:{tid}", tid,
+                                  ("stat", presence.errno) if presence.kind != OK else None)
                     continue
                 accounting.exit(res, rec.frontier.pop(tid), pid, absent=True)
         for tid in tids:
             if expired():
-                _identity_gap(res, pid, TRUNCATED)
+                _identity_gap(proc, res, pid, TRUNCATED, tid)
                 return
-            before, state = _thread_bracket(proc, pid, tid)
+            before, state, failure = _thread_bracket(proc, pid, tid)
             if state == "gone":
                 previous = rec.frontier.get(tid)
                 if previous is not None:
@@ -2243,30 +2459,30 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 compatible = False
                 continue
             if state != "ok":
-                _identity_gap(res, pid, f"identity_{state}:{tid}")
+                _identity_gap(proc, res, pid, f"identity_{state}:{tid}", tid, failure)
                 compatible = False
                 continue
             if before.threads > bounds.max_threads:
-                _identity_gap(res, pid, TRUNCATED)
+                _identity_gap(proc, res, pid, TRUNCATED, tid)
             if not 0 < before.threads <= bounds.max_threads or before.threads != len(tids):
                 compatible = False
             prior = rec.frontier.get(tid)
             if ((prior is not None and prior.key != before.key)
                     or before.uid != rec.identity.uid
                     or (tid == pid and before.key != rec.identity.key)):
-                _identity_gap(res, pid, f"reuse_or_credentials:{tid}")
+                _identity_gap(proc, res, pid, f"reuse_or_credentials:{tid}", tid)
                 res.coverage["reused_pids"] += 1
                 compatible = False
                 continue
             if tid in rec.dead_refs and not before.zombie:
-                _identity_gap(res, pid, f"zombie_changed:{tid}")
+                _identity_gap(proc, res, pid, f"zombie_changed:{tid}", tid)
                 compatible = False
             if before.key in accounting.exited and not before.zombie:
-                _identity_gap(res, pid, f"returned_after_exit:{tid}")
+                _identity_gap(proc, res, pid, f"returned_after_exit:{tid}", tid)
                 compatible = False
             observed = before
             if refresh and before.zombie:
-                _identity_gap(res, pid, f"refresh_zombie:{tid}")
+                _identity_gap(proc, res, pid, f"refresh_zombie:{tid}", tid)
             # Repeated Z authorizes omission of THIS task's dead references.
             # No namespace, cwd/root/exe, maps or fd read is issued for it.
             if not before.zombie and (prior is None or refresh):
@@ -2276,57 +2492,77 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 same_ns = self_mnt is not None and mnt.kind == OK and mnt.value == self_mnt
                 prior_view = rec.views.get(tid)
                 if refresh and not same_ns:
-                    _identity_gap(res, pid, f"refresh_namespace:{tid}")
+                    _identity_gap(proc, res, pid, f"refresh_namespace:{tid}", tid)
                 if mnt.kind != OK or usr.kind != OK:
-                    ns_kind = mnt.kind if mnt.kind != OK else usr.kind
-                    if _still_present(proc, pid, tid) is False:
+                    # Absence can explain a missing link, never a failed read.
+                    namespace = (("ns/mnt", mnt), ("ns/user", usr))
+                    for rel, outcome in namespace:
+                        if outcome.kind not in (OK, VANISHED):
+                            _identity_gap(proc, res, pid, "namespace_" + outcome.kind, tid, (rel, outcome.errno))
+                    presence = _presence_stat(proc, pid, tid)
+                    if presence.kind == VANISHED:
                         accounting.exit(res, before, pid, absent=True)
                         compatible = False
                         continue
-                    _identity_gap(res, pid, "namespace_" + ns_kind)
+                    if presence.kind != OK:
+                        _identity_gap(proc, res, pid, "namespace_recheck_" + presence.kind, tid,
+                                      ("stat", presence.errno))
+                    for rel, outcome in namespace:
+                        if outcome.kind == VANISHED:
+                            _identity_gap(proc, res, pid, "namespace_vanished", tid, (rel, outcome.errno))
                 directory_mounts = None
                 prior_reasons = len(res.reasons)
                 if not same_ns:
                     res.coverage["mnt_ns_differs"] += 1
-                    unresolved = [root for root, rid in roots.items()
-                                  if rid is None or _path_identity(proc, view, root, False) != rid]
+                    unresolved = []
+                    for root, rid in roots.items():
+                        lookup = proc.stat_through_root(view, root)
+                        if rid is not None and _path_identity(lookup) == rid:
+                            continue
+                        # Preserve the absence check before mount exclusion.
+                        # Never retry a failed lookup into apparent absence.
+                        if lookup.kind == VANISHED:
+                            lookup = proc.stat_through_root(view, root)
+                        if lookup.kind not in (OK, VANISHED):
+                            _unverified(proc, res, pid, tid, ("root", lookup.errno))
+                        unresolved.append(lookup)
                     if unresolved:
                         if (self_mnt is not None and mnt.kind == OK and usr.kind == OK
-                                and all(proc.stat_through_root(view, root).kind == VANISHED
-                                        for root in unresolved)):
-                            directory_mounts = mounts.begin(proc, pid, tid, roots, expired)
+                                and all(lookup.kind == VANISHED for lookup in unresolved)):
+                            directory_mounts = mounts.begin(proc, pid, tid, roots, expired, res)
                         if directory_mounts is None:
-                            _unverified(res, pid, tid)
+                            _unverified(proc, res, pid, tid)
                 prefix = f"task/{tid}/"
                 for rel, ref_kind in (("cwd", "cwd"), ("root", "root"), ("exe", "exe")):
                     check(prefix + rel, ref_kind, tid)
                 check_maps(prefix + "maps", tid)
                 check_fds(prefix + "fd", tid)
                 if directory_mounts is not None and len(res.reasons) != prior_reasons:
-                    _unverified(res, pid, tid)
-                post_view = _thread_view(proc, pid, tid)
+                    _unverified(proc, res, pid, tid)
+                post_view, failures = _thread_view(proc, pid, tid)
                 if (post_view is None or mnt.kind != OK or usr.kind != OK
                         or (refresh and prior is not None and post_view != prior_view)
                         or post_view != rec.views.get(tid)):
-                    _identity_gap(res, pid, f"view_changed:{tid}")
+                    _identity_gap(proc, res, pid, f"view_changed:{tid}", tid, *failures)
                 else:
                     rec.views[tid] = post_view
             elif not before.zombie:
-                if _thread_view(proc, pid, tid) != rec.views.get(tid):
-                    _identity_gap(res, pid, f"view_changed:{tid}")
-            after, state = _thread_bracket(proc, pid, tid)
+                post_view, failures = _thread_view(proc, pid, tid)
+                if failures or post_view != rec.views.get(tid):
+                    _identity_gap(proc, res, pid, f"view_changed:{tid}", tid, *failures)
+            after, state, failure = _thread_bracket(proc, pid, tid)
             if state == "gone":
                 accounting.exit(res, before, pid, absent=True)
                 compatible = False
                 continue
             if state != "ok" or after.key != before.key:
-                _identity_gap(res, pid, f"identity_after_{state}:{tid}")
+                _identity_gap(proc, res, pid, f"identity_after_{state}:{tid}", tid, failure)
                 if state == "ok":
                     res.coverage["reused_pids"] += 1
                 compatible = False
                 continue
             if after.threads > bounds.max_threads:
-                _identity_gap(res, pid, TRUNCATED)
+                _identity_gap(proc, res, pid, TRUNCATED, tid)
             if not 0 < after.threads <= bounds.max_threads or after.threads != len(tids):
                 compatible = False
             if before.zombie:
@@ -2334,29 +2570,30 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                     accounting.exit(res, after, pid)
                     rec.dead_refs.add(tid)
                 else:
-                    _identity_gap(res, pid, f"zombie_unconfirmed:{tid}")
+                    _identity_gap(proc, res, pid, f"zombie_unconfirmed:{tid}", tid)
                     compatible = False
             rec.frontier[tid] = after
-        after_leader, kind = _read_task_identity(proc, pid)
+        after_leader, kind, failure = _read_task_identity(proc, pid)
         if (kind != "ok" or rec.identity is None
                 or after_leader.key != rec.identity.key):
-            _identity_gap(res, pid, "leader_after_" + kind)
+            _identity_gap(proc, res, pid, "leader_after_" + kind, None, failure)
             compatible = False
         elif pid in rec.dead_refs and not after_leader.zombie:
-            _identity_gap(res, pid, "leader_zombie_changed_after")
+            _identity_gap(proc, res, pid, "leader_zombie_changed_after")
             compatible = False
         elif after_leader.threads != len(tids):
             if after_leader.threads > bounds.max_threads:
-                _identity_gap(res, pid, TRUNCATED)
+                _identity_gap(proc, res, pid, TRUNCATED)
             compatible = False
         if refresh and not compatible:
-            _identity_gap(res, pid, "refresh_inconsistent")
+            _identity_gap(proc, res, pid, "refresh_inconsistent")
         if (compatible and previous_tids == tids
                 and set(rec.frontier) == set(tids)):
             rec.frontier_complete = True
+            rec.renewed_objects = refresh and mounts.inodes is not None
             return
         previous_tids = tids
-    _identity_gap(res, pid, "frontier_nonconvergent")
+    _identity_gap(proc, res, pid, "frontier_nonconvergent")
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────

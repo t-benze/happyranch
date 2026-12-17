@@ -782,10 +782,13 @@ leader namespaces or references. Repeated PID/TID, Tgid, starttime and complete
 UID identity with repeated `Z` may omit only that task's dead references; live
 workers still require their own `cwd`, `root`, `exe`, `maps`, private fd table,
 mount/user namespaces and path resolution through their own proc root or
-the Linux mount exclusion proof below. Missing
-worker census after leader exit remains `unknown`; `Threads: 1`, a controller's
-TIDs or a guessed singleton never substitute for a complete census. Canonical
-positive ASCII TIDs, uniqueness, actual group membership and unique complete
+the Linux mount exclusion proof below.
+A missing worker census alone remains `unknown`. To confirm whole-group exit
+on Linux, require a previously identified leader, absent leader stat and task
+directory, then independent uncached `ENOENT` for both the leader stat and
+the TGID directory on the validated host proc mount without `hidepid`.
+Neither a zombie leader nor a guessed singleton proves worker absence.
+Canonical positive ASCII TIDs, uniqueness, actual group membership and unique complete
 Pid/Tgid/Uid/State status fields are required. Malformed identities, reuse or
 credential changes refuse; ordinary live R/S transitions alone are not reuse.
 Thread membership/count observations converge within the existing pass cap
@@ -841,15 +844,61 @@ even through an alias or after a rename out of a bind subtree. Two matching
 no-follow inode inventories share the scanner deadline, with at most
 200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
 
-Before final validation, a fully observed group in the scanner's mount
-namespace can use two spare census passes if its thread membership changed.
+Before final validation, a fully observed group in the
+scanner's mount namespace can use two spare census passes if membership changed.
 The leader must remain identifiable. A previously observed worker missing
 from the new census must also have an absent task stat. Both passes must
 agree on membership and counts and inspect every live thread's cwd, root,
 exe, maps and private FDs again. Prior identities and namespace/root views
 must still match. The shared deadline and both final census checks remain
-in force. A lost group, further churn, incomplete reads or changed views
-still refuse clearance. Earlier hits and errors remain in the result.
+in force. On both passes the scanner compares held file descriptors and
+file-backed mappings by device and inode against the same bounded candidate
+inventory used for foreign mount checks.
+
+Clearance requires FD and mapping identities for every live thread in
+every surviving non-exempt same-user group. A peer can disappear as late
+as the last census. The scanner therefore checks even apparently stable
+groups within the final identity and namespace/root checks, reusing both
+full passes for groups that renewed collection. This covers new processes,
+thread growth, worker exit and whole-group loss at any stage, in either
+group order. A matching object blocks even if its reported name lies
+outside the tree or ends in ` (deleted)`. After these checks the scanner
+revalidates the target, the same inode inventory, the host mount digest
+and any foreign mount tables within the existing limits and deadline.
+Incomplete coverage prevents clearance and records the failed field and
+available errno. Further churn, unproven exits, incomplete reads or
+changed views also prevent clearance. Earlier hits
+and errors remain in the result. For a non-exempt member, an executable
+seen under the candidate during classification still blocks after group
+exit. A denied or failed executable read still prevents clearance and
+records `exe` and the available errno. Genuine absence and qualifying
+name-and-cgroup exceptions retain their existing handling.
+
+The scanner rechecks the host mount digest after relying on fresh group
+absence during final checks, even for a previously counted zombie. A later
+exit cannot erase a denied, failed or truncated namespace read. Denial,
+I/O error or truncation during identity lookup through a thread's root
+prevents clearance, including for absolute FD paths outside the literal
+target. Absent paths retain their existing handling. Links such as pipes
+need no pathname lookup. In both local and foreign mount namespaces,
+malformed or unterminated `maps` records prevent clearance. File-backed
+rows need an absolute pathname unless the foreign inode comparison covers
+them. Anonymous `00:00 0` rows may omit the pathname. The scanner continues
+looking for hits within the existing limits.
+
+Linux refusals include up to 64 `process_gap` entries in `cycles` and a
+`process_gaps_truncated` marker on overflow. Each records PID, TID (leader
+for group failures), last observed `comm` and `starttime` (stat field 22),
+the reason and the field and errno of the failing observation. Separate
+failures in one check get separate entries within the same limit, even
+when they count as one unverified mount view for a thread. Pinned directory
+`fdinfo` failures identify the affected reference (such as `cwd` or `root`).
+A failed initial host mount read or recheck identifies the scanner's
+`mountinfo` and retains the available errno even if a later read succeeds. A capped
+read names its field. Logical drift has a null errno, as do read caps
+without a system error. Unobserved values are null.
+These diagnostics never authorize clearance. Clear receipts keep
+only enumeration passes in `cycles`.
 
 For receipts from this revised source, `scanned` counts distinct admitted
 non-exempt group leaders; `exited` counts distinct confirmed terminal task

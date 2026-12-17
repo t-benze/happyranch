@@ -2146,16 +2146,26 @@ only. It independently enumerates the bounded group frontier before requiring
 leader namespaces or references. Repeated PID/TID, Tgid, starttime and complete
 UID identity with repeated `Z` may omit only that task's dead references; live
 workers still require their own `cwd`, `root`, `exe`, `maps`, private fd table,
-mount/user namespaces and path resolution through their own proc root. Missing
-worker census after leader exit remains `unknown`; `Threads: 1`, a controller's
-TIDs or a guessed singleton never substitute for a complete census. Canonical
-positive ASCII TIDs, uniqueness, actual group membership and unique complete
+mount/user namespaces and path resolution through their own proc root.
+A missing worker census alone remains `unknown`. To confirm whole-group exit
+on Linux, require a previously identified leader, absent leader stat and task
+directory, then independent uncached `ENOENT` for both the leader stat and
+the TGID directory on the validated host proc mount without `hidepid`.
+Neither a zombie leader nor a guessed singleton proves worker absence.
+Canonical positive ASCII TIDs, uniqueness, actual group membership and unique complete
 Pid/Tgid/Uid/State status fields are required. Malformed identities, reuse or
 credential changes refuse; ordinary live R/S transitions alone are not reuse.
 Thread membership/count observations converge within the existing pass cap
 and shared deadline, reserving final census and identity/view checks. Known
 positive use remains `blocked` even with incomplete evidence. Public result,
 coverage and row schemas, scan/Bounds compatibility and exits 0/3/2 are retained.
+
+Linux refusals include up to 64 `process_gap` entries in `cycles` and a
+`process_gaps_truncated` marker on overflow. Each records PID, TID (leader
+for group failures), last observed `comm` and `starttime` (stat field 22),
+the reason and the failed field and errno when available. Unobserved values
+are null. These diagnostics never authorize clearance. Clear receipts keep
+only enumeration passes in `cycles`.
 
 For receipts from this revised source, `scanned` counts distinct admitted
 non-exempt group leaders; `exited` counts distinct confirmed terminal task
