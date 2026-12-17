@@ -1692,7 +1692,10 @@ class MemoryStore:
         planned = []
         staged = set()
         for cand, candidate_path in selected:
-            existing_path = self._find_by_id(cand.id, destinations=references.entries if preview else None)
+            if preview:
+                existing_path = self._find_by_id(cand.id, destinations=references.entries)
+            else:
+                existing_path = self._find_by_id(cand.id)
             if existing_path is None:
                 # A historical frontmatter ID need not identify its own file.
                 # Keep that row in the projection unless it really disappeared.
