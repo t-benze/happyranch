@@ -1158,7 +1158,7 @@ def _read_workflow_schema(conn: sqlite3.Connection, *, expected_org_slug: str | 
         return retained()
     from runtime.infrastructure.workflow_schema_load import read_org_layout
     return read_org_layout(conn, expected_org_slug=expected_org_slug,
-                           budget=budget, legacy=retained)
+                           budget=budget, legacy=retained, settle_records=True)
 
 
 def initialize_complete_org_schema(database: Database, *, expected_org_slug: str,

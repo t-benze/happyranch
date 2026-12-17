@@ -1516,8 +1516,14 @@ while eligible writers use per-addressed fresh OWN meters.
 Exhausted record-settling ledgers remain unusable and retain the original typed cause.
 No limit is raised; all associations end with the unpublished load, including BaseException exits.
 Full FK and parts 2–7 checks and original L/A/B/C and logical limits remain unchanged.
-Public `workflows cutover show` uses complete observation accounting on a fresh
-snapshot. Request and recovery writers keep cumulative accounting. The cutover
+Public `workflows cutover show`, complete workflow schema validation (including
+legacy authority comparison), naming admission and installed task ownership
+checks use complete observation accounting on fresh reads. This includes the
+full fallback when startup validation cannot be reused. Naming reports verified
+workflow read exhaustion as `naming_workflow_read_exhausted`. Legacy authority
+escalates with a `workflow_schema_read_exhausted` capture failure and makes no
+drift finding from an exhausted read. Request, recovery and downgrade preflight
+keep cumulative accounting. The cutover
 store reports a bounded read refusal with a verified exhaustion cause as
 `cutover_read_exhausted` (HTTP 500). Invalid layouts and cutover event digests
 still return `cutover_storage_corrupt`.

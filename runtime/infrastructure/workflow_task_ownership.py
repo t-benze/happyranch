@@ -131,7 +131,7 @@ def install_task_ownership(db: Any, *, org_slug: str) -> None:
     )
     with db.workflow_schema_transaction() as conn:
         validated = read_workflow_schema_for_org_load(
-            conn, expected_org_slug=org_slug, writer_source=True, schema_only=True,
+            conn, expected_org_slug=org_slug, writer_source=True, schema_only=True, settle_records=True,
         )
         if isinstance(validated, SchemaCertificate):
             # Exact pending recognition includes installed ownership2. Never
@@ -157,8 +157,10 @@ def install_task_ownership(db: Any, *, org_slug: str) -> None:
                                            (kind, owner, task))
                     if changed.rowcount != 1:
                         raise ValueError('workflow_task_ownership_task_missing:' + task)
-            read_workflow_schema_target_for_org_load(conn, expected_org_slug=org_slug, schema_only=True,
-                            legacy=lambda: _read_workflow_schema(conn, expected_org_slug=org_slug))
+            read_workflow_schema_target_for_org_load(
+                conn, expected_org_slug=org_slug, schema_only=True, settle_records=True,
+                legacy=lambda: _read_workflow_schema(conn, expected_org_slug=org_slug),
+            )
     db._task_ownership_org = org_slug
 
 

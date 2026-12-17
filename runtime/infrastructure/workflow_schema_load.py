@@ -269,7 +269,7 @@ class _LoadValidation:
     def read_layout(self, conn: sqlite3.Connection, *, expected_org_slug: str | None,
                     legacy: Callable[[], Any], budget: Any = None,
                     writer_source: bool = False, load_target: bool = False,
-                    schema_only: bool = False) -> Any:
+                    schema_only: bool = False, settle_records: bool = False) -> Any:
         from runtime.infrastructure.workflow_schema import _schema_snapshot
         from runtime.workflows.sequential_history import _ReadBudget
 
@@ -288,7 +288,7 @@ class _LoadValidation:
             if not eligible:
                 self.clear()
                 return read_org_layout(conn, expected_org_slug=expected_org_slug,
-                                       legacy=legacy, budget=budget)
+                                       legacy=legacy, budget=budget, settle_records=settle_records)
             # The fresh named borrowed interval may not yet have read main.
             # Pin before ANY metadata comparison; never end that transaction.
             if conn.in_transaction:
@@ -510,26 +510,31 @@ def read_org_layout(
 def read_workflow_schema_for_org_load(
     conn: sqlite3.Connection, *, expected_org_slug: str | None,
     writer_source: bool = False, budget: Any = None, schema_only: bool = False,
+    settle_records: bool = False,
 ) -> tuple | SchemaCertificate:
     """Source-only: writer_source asserts a fresh BEGIN IMMEDIATE, no own writes.
 
     Arbitrary caller-owned read transactions are never eligible. Outside the
     OrgState.load scope all layouts use the original complete reader. An explicit
     schema_only request authenticates only schema and operational-mode facts.
+    Only workflow observers opt into record settlement on a full fallback.
     """
     owner = _current.get()
     kwargs = dict(expected_org_slug=expected_org_slug, budget=budget)
     from runtime.infrastructure.workflow_schema import _read_workflow_schema
     legacy = lambda: _read_workflow_schema(conn, **kwargs)
     if owner is None:
-        return read_org_layout(conn, expected_org_slug=expected_org_slug, budget=budget, legacy=legacy)
+        return read_org_layout(conn, expected_org_slug=expected_org_slug, budget=budget,
+                               legacy=legacy, settle_records=settle_records)
     return owner.read_layout(conn, expected_org_slug=expected_org_slug, budget=budget,
-                             writer_source=writer_source, legacy=legacy, schema_only=schema_only)
+                             writer_source=writer_source, legacy=legacy, schema_only=schema_only,
+                             settle_records=settle_records)
 
 
 def read_workflow_schema_target_for_org_load(
     conn: sqlite3.Connection, *, expected_org_slug: str,
     legacy: Callable[[], Any], budget: Any = None, schema_only: bool = False,
+    settle_records: bool = False,
 ) -> Any:
     """Three explicit startup targets only; preserve their exact full fallback.
 
@@ -541,9 +546,11 @@ def read_workflow_schema_target_for_org_load(
     """
     owner = _current.get()
     if owner is None:
-        return read_org_layout(conn, expected_org_slug=expected_org_slug, budget=budget, legacy=legacy)
+        return read_org_layout(conn, expected_org_slug=expected_org_slug, budget=budget,
+                               legacy=legacy, settle_records=settle_records)
     return owner.read_layout(conn, expected_org_slug=expected_org_slug, budget=budget,
-                             load_target=True, legacy=legacy, schema_only=schema_only)
+                             load_target=True, legacy=legacy, schema_only=schema_only,
+                             settle_records=settle_records)
 
 
 def read_installed_for_org_load(conn: sqlite3.Connection, *, expected_org_slug: str,

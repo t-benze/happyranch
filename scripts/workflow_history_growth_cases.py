@@ -271,6 +271,11 @@ def run_cases(fixture):
 
 def read_cases(fixture):
     """Complete observations grow; writer/cancellation allowances stay finite."""
+    from runtime.daemon.routes.identities import list_identities
+    from runtime.identities.registry import refresh_names
+    from runtime.infrastructure.workflow_schema import validate_workflow_schema
+    from runtime.infrastructure.workflow_task_ownership import install_task_ownership
+    from runtime.orchestrator.authority import POLICY_BY_TEAM, _server_evidence, run_authority_hook
     from runtime.workflows._read_exhaustion import exhausted
     from runtime.workflows.cutover import WorkflowCutoverError, WorkflowCutoverStore
     from runtime.workflows.sequential_control import validate_control_write
@@ -312,6 +317,56 @@ def read_cases(fixture):
         assert f.conn.total_changes == before and not f.conn.in_transaction
         print('PASS 25-run cutover show, distinct cumulative writer exhaustion, zero writes', flush=True)
 
+        def schema():
+            return validate_workflow_schema(f.conn, expected_org_slug=f.org.slug)
+
+        def ownership():
+            install_task_ownership(f.db, org_slug=f.org.slug)
+
+        def evidence():
+            return _server_evidence(f.org.orchestrator, f.source, 's3_manager',
+                                    POLICY_BY_TEAM['engineering'], {})
+
+        for operation in (store.recover_authorized, store.downgrade_preflight):
+            try:
+                operation()
+            except WorkflowCutoverError as exc:
+                assert exc.code == 'cutover_read_exhausted' and exhausted(exc)
+            else:
+                raise AssertionError(operation.__name__ + ' lost cumulative accounting')
+
+        init = _ReadBudget.__init__
+        def spent(self, *args, **kwargs):
+            init(self, *args, **kwargs)
+            self.traversed = self.traversal_limit
+
+        with patch.object(_ReadBudget, '__init__', spent):
+            for observe in (schema, ownership, evidence):
+                try:
+                    observe()
+                except ValueError as exc:
+                    assert exhausted(exc), observe.__name__
+                else:
+                    raise AssertionError(observe.__name__ + ' swallowed exhaustion')
+            assert not refresh_names(f.org, install=True)
+            assert list_identities(f.org).naming_diagnostic == 'naming_workflow_read_exhausted'
+        assert schema() == 'F'
+        ownership()
+        assert refresh_names(f.org, install=True), f.org.naming_diagnostic
+        assert f.conn.total_changes == before and not f.conn.in_transaction
+        print('PASS 25-run schema, ownership, naming, typed exhaustion and cumulative recovery/downgrade', flush=True)
+
+        # The hook still escalates, recording a capture failure before evaluation.
+        result_id = f.conn.execute('SELECT id FROM task_results WHERE task_id=?', (f.source.id,)).fetchone()[0]
+        with patch.object(_ReadBudget, '__init__', spent):
+            assert run_authority_hook(f.org.orchestrator, f.source, 's3_manager',
+                                      'Synthetic escalation', result_id) == 'escalate'
+        outcomes = [row['payload'] for row in f.db.get_audit_logs(f.source.id)
+                    if row['action'] == 'authority_hook']
+        assert len(outcomes) == 1 and outcomes[0]['outcome'] == 'capture_failure'
+        assert outcomes[0]['error'] == 'workflow_schema_read_exhausted'
+        print('PASS legacy authority escalates with typed schema capture failure', flush=True)
+
         # Damage only the disposable fixture after the positive observation.
         f.conn.execute("UPDATE workflow_cutover_events SET event_digest=? WHERE event_seq=1", ('0' * 64,))
         f.conn.commit()
@@ -321,6 +376,12 @@ def read_cases(fixture):
             assert exc.code == 'cutover_storage_corrupt' and not exhausted(exc)
         else:
             raise AssertionError('cutover accepted a damaged install event')
+        try:
+            schema()
+        except ValueError as exc:
+            assert str(exc) == 'workflow_schema_marker_mismatch' and not exhausted(exc)
+        else:
+            raise AssertionError('schema accepted a damaged install event')
         print('PASS damaged cutover digest refused as corruption', flush=True)
 
 

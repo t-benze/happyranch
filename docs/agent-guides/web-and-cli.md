@@ -2500,7 +2500,9 @@ Reads and ordinary non-install refreshes never invoke admission or install names
 
 `GET /api/v1/orgs/{slug}/identities` and `happyranch identities list --json`
 expose additive `naming_diagnostic`: null for ready rows, otherwise a finite
-captured naming category. Unknown, malformed or missing captured codes fall back
+captured naming category. A workflow read budget exhausted during naming
+admission yields `naming_workflow_read_exhausted`. Unknown, malformed or
+missing captured codes fall back
 to `naming_database_unavailable` when any row is unavailable, including a fresh
 metadata-read failure with a stale null diagnostic. The response never exposes
 raw exception text, paths or SQL. Older servers may omit the field: absence is

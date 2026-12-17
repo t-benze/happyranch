@@ -167,20 +167,25 @@ def validate_naming_install_admission(
         from runtime.infrastructure.team_move_store import validate_team_move_schema
         if load_source:
             from runtime.infrastructure.workflow_schema_load import read_workflow_schema_for_org_load
-            read_workflow_schema_for_org_load(conn, expected_org_slug=org_slug, writer_source=True, schema_only=True)
+            read_workflow_schema_for_org_load(
+                conn, expected_org_slug=org_slug, writer_source=True, schema_only=True, settle_records=True,
+            )
         elif load_target:
             from runtime.infrastructure.workflow_schema_load import read_workflow_schema_target_for_org_load
-            read_workflow_schema_target_for_org_load(conn, expected_org_slug=org_slug, schema_only=True,
-                            legacy=lambda: validate_workflow_schema(conn, expected_org_slug=org_slug))
+            read_workflow_schema_target_for_org_load(
+                conn, expected_org_slug=org_slug, schema_only=True, settle_records=True,
+                legacy=lambda: validate_workflow_schema(conn, expected_org_slug=org_slug),
+            )
         else:
-            from runtime.infrastructure.workflow_schema_load import read_org_layout
-            read_org_layout(conn, expected_org_slug=org_slug,
-                            legacy=lambda: validate_workflow_schema(conn, expected_org_slug=org_slug))
+            validate_workflow_schema(conn, expected_org_slug=org_slug)
         validate_pause_schema(conn, org_slug=org_slug, allow_absent=True)
         validate_team_move_schema(conn, org_slug=org_slug)
         return validate_names(conn, org_slug=org_slug)
     except NamingError:
         raise
     except Exception as exc:
+        from runtime.workflows._read_exhaustion import exhausted
+        if exhausted(exc):
+            raise NamingError('naming_workflow_read_exhausted') from exc
         # Dependency exceptions and SQLite details never enter public categories.
         raise NamingError('naming_database_unavailable') from exc
