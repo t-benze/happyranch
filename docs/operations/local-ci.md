@@ -1562,8 +1562,11 @@ persisted eviction audits plus the surviving add and its audit. The dream
 cancellation case interrupts the first of two reflections, cancels again at the
 second, and checks the final notes/index, candidate, transcript, status and
 completion audit under the lock, plus the terminal retry response.
-The 300-entry cost check bounds selection to one parse per entry and apply to
-two passes plus fresh candidate reads (the second pass regenerates the index).
+The 300-entry cost check allows 300 parses for selection and 625 for apply.
+Pre-write admission reuses selection parses for unchanged files. Apply rereads
+25 candidates, then index regeneration parses the persisted files afresh.
+Publication rereads the UTF-8 text and reuses the index admission parse only
+when the path and text still match.
 Reference cases cover aliases, body boundaries, self references, retired sources
 and fresh apply changes. Manual dry-run/apply and auto-add cases require another
 coroutine to progress while compaction runs with the lock held; cancellation
