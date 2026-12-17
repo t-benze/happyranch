@@ -689,7 +689,7 @@ class MemoryStore:
         return self._parse_target(raw.decode("utf-8").replace("\r\n", "\n")), hashlib.sha256(raw).hexdigest()
 
     def read_entry(self, id_or_slug: str) -> MemoryItem:
-        return self._parse_target(self._entry_path(id_or_slug).read_text())
+        return self._parse(self._entry_path(id_or_slug).read_text())
 
     def read_with_replacement(self, id_or_slug: str) -> tuple[MemoryItem, str]:
         path = self._entry_path(id_or_slug)
@@ -1111,7 +1111,9 @@ class MemoryStore:
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
             if entry.supersedes is not None:
                 try:
-                    predecessor = self.read_entry(entry.supersedes)
+                    # Supersession can rewrite the predecessor after the
+                    # primary write, so validate it as a target here.
+                    predecessor = self._parse_target(self._entry_path(entry.supersedes).read_text())
                 except LearningNotFound as exc:
                     raise InvalidLearningEntry(
                         "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
