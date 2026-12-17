@@ -726,6 +726,56 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SKILLS", prompts[0])
         return prompts[0]
 
+    async def test_private_proposal_notice_in_ordinary_task_prompt(self) -> None:
+        from runtime.orchestrator.workspace_adapters import _memory_bootstrap_section
+
+        orch = self.org.orchestrator
+        other = self.ws.parent / "other"
+        (other / "AGENTS.md").write_text("Synthetic role.\n")
+        (other / "CLAUDE.md").symlink_to("AGENTS.md")
+
+        class Captured(Exception):
+            pass
+
+        def render(agent: str = "worker") -> str:
+            tid = "TASK-111" if agent == "worker" else "TASK-112"
+            with patch.object(orch, "_current_time_line", return_value="2026-12-16T12:00Z"), \
+                    patch.object(orch, "_launch_agent_with_scratch", side_effect=Captured) as launch, \
+                    self.assertRaises(Captured):
+                orch._run_agent_impl(tid, agent, "", runtime_session_id=agent + "-session")
+            return launch.call_args.kwargs["full_prompt"]
+
+        baseline = render()
+        self.assertNotIn("memory proposals list", baseline)
+        other_baseline = render("other")
+        await self.complete([self.proposal(), self.proposal(2, "retire")])
+        batch = self.ws / ".memory-proposals/DRM-001.json"
+        original = batch.read_bytes()
+        # Neither a foreign batch in another workspace nor an unfinished dream counts.
+        (other / ".memory-proposals").mkdir()
+        (other / ".memory-proposals" / batch.name).write_bytes(original)
+        self.dream("DRM-002")
+        batch.with_name("DRM-002.json").write_bytes(original.replace(b"DRM-001", b"DRM-002"))
+        notice = "2 memory suggestions pending - memory proposals list"
+        prompt = render()
+        self.assertEqual(prompt.splitlines().count(notice), 1)
+        self.assertEqual(prompt.replace(notice + "\n", ""), baseline)
+        self.assertEqual(len(prompt.encode()) - len(baseline.encode()), len(notice) + 1)
+        bootstrap = "\n".join(_memory_bootstrap_section(self.ws)) + "\n"
+        self.assertLessEqual(len(bootstrap.encode()), 4096)
+        self.assertNotIn(notice, (self.ws / "AGENTS.md").read_text())
+        self.assertEqual(render("other"), other_baseline)
+        self.assertEqual(len((await self.review())["proposals"]), 2)
+
+        await self.review("dismiss")
+        self.assertIn("1 memory suggestion pending - memory proposals list\n", render())
+        remaining = batch.read_bytes()
+        batch.write_bytes(b"invalid JSON")
+        self.assertEqual(render(), baseline)
+        batch.write_bytes(remaining)
+        await self.review("dismiss", "DRM-001.2")
+        self.assertEqual(render(), baseline)
+
     async def test_duplicate(self):
         self.note(1, when=self.end - timedelta(days=3))
         self.note(2, body="New duplicate")

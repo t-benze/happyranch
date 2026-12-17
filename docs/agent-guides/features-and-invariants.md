@@ -2451,8 +2451,9 @@ ordering puts them after valid numeric IDs without rewriting entry files.
 The task digest, search and listings skip individual records that fail YAML
 construction, normalization or UTF-8 rendering. Ordinary writes and compaction
 still refuse these failures because an unreadable note can hide a reference.
-Prompt files are still rewritten by management/bootstrap, not per spawn; launch's read-only
-instruction-pair/readiness checks remain. Stale counts can persist until rewrite,
+Task, thread, wake, schedule and dream spawns refresh the canonical instruction
+pair from the current agent definition, while index regeneration stays at bootstrap.
+Stale counts can persist until rewrite,
 but experiential title growth cannot displace later prompt instructions.
 
 `happyranch memory add/update --from-file` accepts a YAML mapping or JSON
@@ -3349,6 +3350,9 @@ Traps:
   the summary) before staging or writing companions. Only the
   successful request publishes proposals, so an empty retry publishes none.
   Never auto-apply, delete or surface them in shared output.
+  Only the owner's ordinary task prompt shows a one-line pending count and
+  `memory proposals list` hint. Omit it on zero or read failure. Rendering
+  never wakes an agent or changes the digest or bootstrap budgets.
 - Digest, bootstrap, list and search skip individual notes with invalid
   UTF-8 in the header or body or unusable scoring metadata. Preserve
   historical ID rendering and strict write and reference checks.

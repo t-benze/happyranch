@@ -1,4 +1,4 @@
-"""Private per-dream batches. Every operation runs under the org writer lock."""
+"""Private per-dream batches. Writes and owner review use the org writer lock."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from runtime.daemon.dream_inputs import window
 from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.infrastructure.database import Database
 from runtime.infrastructure.learnings_store import (
     ID_RE, MAX_BODY_BYTES, NOTE_PARSE_ERRORS, InvalidLearningEntry, LearningNotFound, MemoryStore,
     _compaction_timestamp,
@@ -133,6 +134,18 @@ def _published(db, path: Path, owner):
     if any(row["owner"] != owner or row["dream_id"] != dream.id for row in batch):
         _reject("invalid_proposal_store", 503)
     return batch
+
+
+def pending_count(db: Database, workspace: Path, owner: str) -> int:
+    """Advisory task-start snapshot. Each published batch is replaced atomically."""
+    root = workspace / ".memory-proposals"
+    if not root.is_dir():
+        return 0
+    return sum(
+        row["status"] == "pending"
+        for path in root.iterdir() if path.name.endswith(".json")
+        for row in _published(db, path, owner)
+    )
 
 
 def review(org, owner, action, proposal_id):
