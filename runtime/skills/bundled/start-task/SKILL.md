@@ -277,7 +277,9 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    aborting the add or preventing its `memory_added` audit. There is no scheduled sweep.
    Staleness uses local creation `authored_at`, preserved by updates (legacy
    missing/unusable stamps fall back to `updated_at`; neither usable retains the
-   note). ISO strings and YAML datetime/date values normalize to UTC; naive
+   note). Stored memory and KB dates become ISO strings at every depth.
+   Unquoted datetimes retain offsets and fractions (`Z` becomes `+00:00`).
+   Quotes preserve spelling. Comparisons use UTC. Naive
    timestamps and date-only midnight mean UTC. Lowering salience on an old note
    therefore need not wait another 45 days. At default thresholds, 0–10 is
    eligible after 45 days; existing decay subtracts up to 30, so stored values

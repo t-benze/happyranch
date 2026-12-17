@@ -172,6 +172,13 @@ happyranch kb delete    --org <slug> <slug> --agent <you> --confirm [--as-founde
 happyranch kb reindex   --org <slug>
 ```
 
+Ordinary memory and KB readers project unquoted YAML dates and datetimes
+as ISO strings at any depth. `2026-01-02` stays that string and
+`2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
+Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
+the source bytes alone. Time comparisons use UTC for naive times and date-only
+midnight.
+
 Supply Markdown with a fenced YAML header. Only the header uses the following rules.
 For add and update, the CLI checks every plain YAML scalar, including nested
 fields and list items. `2026-01-02` reaches the server as a string. A plain

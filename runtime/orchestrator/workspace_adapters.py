@@ -1449,7 +1449,7 @@ def _memory_bootstrap_section(workspace: Path) -> list[str]:
         topic_heading = ["Topics (entry counts):"]
         commands = [
             "\nSearch, fetch, add, or update memory (file payload: slug/title/topic/tags/body):",
-            "Quote timestamps and ' #' throughout YAML or use JSON. Use title: \"Fix #123\". Plain title: Fix #123 is refused.",
+            "Stored dates use ISO. Quote timestamps and ' #' throughout YAML or use JSON. Use title: \"Fix #123\". Plain title: Fix #123 is refused.",
             "```",
             'happyranch memory search --org <slug> --agent <you> "<terms>"',
             "happyranch memory get --org <slug> --agent <you> <MEM-NNN-or-slug>",

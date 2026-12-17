@@ -22,6 +22,8 @@ from typing import Callable, Optional
 
 import yaml
 
+from runtime.infrastructure.note_yaml import NoteLoader
+
 
 @dataclass(frozen=True)
 class MemoryDigestRender:
@@ -369,11 +371,11 @@ class MemoryStore:
             if p.name != "_index.md"
         ]
 
-        def _num(p: "Path") -> int:
-            m = self._ID_FILE_RE.match(p.name)
-            return int(m.group(1)) if m else 0
+        return sorted(paths, key=self._path_number)
 
-        return sorted(paths, key=_num)
+    def _path_number(self, path: Path) -> int:
+        match = self._ID_FILE_RE.match(path.name)
+        return int(match.group(1)) if match else 0
 
     def _validate_entry_structure(self, entry: MemoryItem) -> None:
         # Required fields (excluding id, which is server-allocated on add)
@@ -605,7 +607,7 @@ class MemoryStore:
         entry.imported_at = existing.imported_at
         if entry.source_task is None and "source_task" not in explicit_fields:
             entry.source_task = existing.source_task
-        self.check_proposed(entry)
+        self.check_proposed(entry, replacing=existing_path)
         self._validate_entry_structure(entry)
         self._validate_cross_refs(entry)
         # Reject slug collision with a DIFFERENT entry
@@ -769,13 +771,11 @@ class MemoryStore:
         parts = re.split(r"(?m)^---$", text, maxsplit=2)
         if len(parts) < 3 or parts[0]:
             raise _MissingFrontmatter("missing_frontmatter", "malformed frontmatter")
-        fm = yaml.safe_load(parts[1]) or {}
+        # Strict dream metadata must reject native timestamps in text fields.
+        loader = yaml.SafeLoader if self._for_dream else NoteLoader
+        fm = yaml.load(parts[1], Loader=loader) or {}
         body = parts[2].lstrip("\n")
-        # YAML safe_load parses ISO-8601 timestamps as datetime objects.
-        # Coerce back to string so age_summary / round-trip stay type-safe.
-        from datetime import datetime as _dt
         lv = fm.get("last_verified")
-        lv_str = lv.replace(microsecond=0).isoformat() if isinstance(lv, _dt) else lv
         item = MemoryItem(
             id=fm.get("id", ""),
             slug=fm.get("slug", ""),
@@ -798,7 +798,7 @@ class MemoryStore:
             lifecycle=fm.get("lifecycle", "valid"),
             lifecycle_recorded="lifecycle" in fm,
             salience=_clamp_salience(fm.get("salience", 50)),
-            last_verified=lv_str,
+            last_verified=lv.isoformat() if isinstance(lv, date) else lv,
             body=body,
         )
         if for_retrieval:
@@ -952,23 +952,33 @@ class MemoryStore:
         stamped.body = stub_body
         stamped.updated_by = agent
         stamped.updated_at = now
-        self.check_proposed(stamped)
+        self.check_proposed(stamped, replacing=existing_path)
         self._atomic_write(existing_path, self._serialize(stamped))
         return stamped
 
     def _content(self, *content: object) -> None:
         admit(self._root.parents[2], *content)
 
-    def check_proposed(self, entry: MemoryItem | None = None) -> None:
-        self.check_batch([] if entry is None else [entry], sequential_writes=False)
+    def check_proposed(self, entry: MemoryItem | None = None, *, replacing: Path | None = None) -> None:
+        self.check_batch([] if entry is None else [entry], sequential_writes=False, replacing=replacing)
+
+    def _check_index(self, items: Collection[MemoryItem]) -> None:
+        summaries = [LearningSummary(**{key: getattr(item, key)
+                     for key in LearningSummary.__dataclass_fields__})
+                     for item in items if item.lifecycle != "evicted"]
+        rendered = self._index_content(summaries)
+        rendered.encode("utf-8")
+        self._content(rendered)
 
     @command_scope()
     def check_batch(
         self, entries: list[MemoryItem], *, sequential_writes: bool = True,
-        agent: str | None = None, _index_reads: _IndexReads | None = None,
+        agent: str | None = None, _index_reads: _IndexReads | None = None, replacing: Path | None = None,
     ) -> bool:
         """Admit sequential writes and indexes. Return whether all reference sources were read."""
-        current: dict[str, MemoryItem] = {}
+        # Index rows belong to files. A retained LRN alias can have the same
+        # frontmatter ID as its MEM sibling without being the edited file.
+        current: dict[Path, MemoryItem] = {}
         paths = self._entry_paths()
         complete = True
         for path in paths:
@@ -978,48 +988,44 @@ class MemoryStore:
                 continue
             if sequential_writes and self._root.name == 'learnings':
                 from runtime.infrastructure.memory_migration import _rewrite_entry_file
-                item = self._parse(_rewrite_entry_file(self, path.read_text())[0])
-            current[item.id] = item
-        count = len(paths)
+                rewritten, name = _rewrite_entry_file(self, path.read_text())
+                path = self._root / name
+                item = self._parse(rewritten)
+            current[path] = item
+        if sequential_writes and self._root.name == "learnings":
+            current = dict(sorted(current.items(), key=lambda pair: self._path_number(pair[0])))
+            # Reflection IDs are allocated after migration in the write path.
+            first = max((self._path_number(p) for p in current), default=0) + 1
+            entries = [MemoryItem(**{**item.__dict__, "id": f"MEM-{first + offset:03d}"})
+                       for offset, item in enumerate(entries)]
         now = command_time()
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-
-        def check_index() -> None:
-            summaries = [LearningSummary(**{key: getattr(item, key)
-                for key in LearningSummary.__dataclass_fields__})
-                for item in current.values() if item.lifecycle != 'evicted']
-            rendered = self._index_content(summaries)
-            # Admission need not consume any bytes when no secrets are set.
-            # Exercise the writer's encoding before publishing any side effects.
-            rendered.encode("utf-8")
-            self._content(rendered)
 
         def check_compaction() -> None:
             if self._for_dream and not complete:
                 return  # Omitted history can hide references protecting other notes.
             cfg = self._compaction_config
             if not (sequential_writes and cfg is not None and cfg.enabled
-                    and cfg.auto_trigger_entry_count > 0 and count >= cfg.auto_trigger_entry_count):
+                    and cfg.auto_trigger_entry_count > 0 and len(current) >= cfg.auto_trigger_entry_count):
                 return
             policy = MemoryCompactionPolicy(salience_floor=cfg.salience_floor, stale_days=cfg.stale_days,
                 superseded_grace_days=cfg.superseded_grace_days, max_evictions_per_run=cfg.max_evictions_per_run)
             refs = _CompactionReferences()
-            for item in current.values():
-                refs.replace(self.path_for(item.id, item.slug), item)
-            # Use the same native protection/eligibility decisions and initial
-            # candidate cap as compact(), then the same per-candidate recheck.
-            selected = [item for item in current.values()
-                if self._compact_candidate(item, policy, now, references=refs) is not None][:policy.max_evictions_per_run]
-            self._content([item.__dict__ for item in selected])
-            for item in selected:
-                if self._compact_candidate(item, policy, now, references=refs) is not None:
-                    item.lifecycle = 'evicted'
-                    item.updated_by, item.updated_at = 'compaction', stamp
-                    refs.replace(self.path_for(item.id, item.slug), item)
-            check_index()
+            for path, item in current.items():
+                refs.replace(path, item)
+            selected = []
+            for path, item in current.items():
+                candidate = self._compact_candidate(item, policy, now, references=refs)
+                if candidate is not None:
+                    selected.append((candidate, path))
+            selected = selected[:policy.max_evictions_per_run]
+            self._content([current[path].__dict__ for _, path in selected])
+            self._plan_evictions(selected, refs, policy, now, [], [], preview=True)
+            current.update(refs.entries)
+            self._check_index(current.values())
 
         if not entries:
-            check_index()
+            self._check_index(current.values())
         for entry in entries:
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
@@ -1031,15 +1037,21 @@ class MemoryStore:
                         "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                     ) from exc
                 self._content(predecessor.__dict__)
-            count += int(entry.id not in current)
             item = deepcopy(entry)
-            current[item.id] = item
-            check_index()
+            target = self.path_for(item.id, item.slug)
+            if replacing is not None and replacing in current:
+                if current[replacing].slug == item.slug:
+                    target = replacing
+                else:
+                    del current[replacing]
+            current[target] = item
+            self._check_index(current.values())
             # write_entry stamps before compaction; simulate those metadata
             # fields without writing files, changing candidates or auditing.
             item.authored_by = item.updated_by = agent if agent is not None else entry.authored_by
             item.authored_at = item.updated_at = stamp
-            check_compaction()
+            if item.provenance != "inherited":  # write_inherited_entry never triggers a sweep.
+                check_compaction()
         return complete
 
     @command_scope()
@@ -1409,7 +1421,7 @@ class MemoryStore:
         stamped.updated_by = agent
         stamped.updated_at = now
         # Write to the canonical on-disk id file (never resurrect LRN)
-        self.check_proposed(stamped)
+        self.check_proposed(stamped, replacing=existing_path)
         self._atomic_write(existing_path, self._serialize(stamped))
         return stamped, prior
 
@@ -1623,19 +1635,64 @@ class MemoryStore:
         selected_paths = set(candidate_paths)
         self._content([entry.__dict__ for path, entry in entries
                        if path in selected_paths and entry is not None])
-        # Phase 2: apply — recompute under same conditions and evict
+        # Resolve and recheck all candidates before publishing any eviction.
+        # A rejected final heading must not strand an unaudited transition.
         evicted: list[str] = []
         errors: list[str] = []
+        planned = self._plan_evictions(list(zip(candidates, candidate_paths)), references,
+                                       policy, now, skipped, errors, preview=False)
+        self._check_index(references.entries.values())
+        for cand, recheck, target, stamped in planned:
+            self._atomic_write(target, self._serialize(stamped))
+            evicted.append(cand.id)
+            # Automatic callers audit each persisted eviction before another
+            # candidate or the final index can fail. Manual callers still audit
+            # the full result only after compact returns.
+            if on_eviction is not None:
+                try:
+                    on_eviction(MemoryCompactionResult(
+                        dry_run=False, candidates=[recheck], evicted=[cand.id]))
+                except Exception:
+                    logging.getLogger(__name__).warning(
+                        "Automatic memory compaction audit failed after eviction")
 
-        for cand, candidate_path in zip(candidates, candidate_paths):
-            existing_path = self._find_by_id(cand.id)
+        # Regenerate index after all writes
+        self.regenerate_index()
+
+        return MemoryCompactionResult(
+            dry_run=False,
+            candidates=candidates,
+            evicted=evicted,
+            skipped=skipped,
+            errors=errors,
+        )
+
+    def _plan_evictions(
+        self, selected: list[tuple[MemoryCompactionCandidate, Path]], references: _CompactionReferences,
+        policy: MemoryCompactionPolicy, now: datetime, skipped: list[dict], errors: list[str], *, preview: bool,
+    ) -> list[tuple[MemoryCompactionCandidate, MemoryCompactionCandidate, Path, MemoryItem]]:
+        """Project native lookup, candidate rechecks and reference changes in order."""
+        planned = []
+        staged = set()
+        for cand, candidate_path in selected:
+            if preview:
+                existing_path = next((p for mid in _id_variants(cand.id) for p in references.entries
+                                      if p.name.startswith(mid + "-")), None)
+            else:
+                existing_path = self._find_by_id(cand.id)
             if existing_path is None:
-                references.discard(candidate_path)
+                # A historical frontmatter ID need not identify its own file.
+                # Keep that row in the projection unless it really disappeared.
+                if not preview and not candidate_path.is_file():
+                    references.discard(candidate_path)
                 errors.append(f"{cand.id}: not_found_on_apply")
                 skipped.append({"id": cand.id, "reason": "not_found_on_apply"})
                 continue
             try:
-                existing = self._parse(existing_path.read_text())
+                if preview or existing_path in staged:
+                    existing = references.entries[existing_path]
+                else:
+                    existing = self._parse(existing_path.read_text())
             except _MissingFrontmatter:
                 references.discard(existing_path)
                 errors.append(f"{cand.id}: parse_error_on_apply")
@@ -1663,30 +1720,11 @@ class MemoryStore:
             target = existing_path
             if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(existing.id)):
                 target = self.path_for(existing.id, existing.slug)
-            self._atomic_write(target, self._serialize(stamped))
-            evicted.append(cand.id)
-            # Automatic callers audit each persisted eviction before another
-            # candidate or the final index can fail. Manual callers still audit
-            # the full result only after compact returns.
-            if on_eviction is not None:
-                try:
-                    on_eviction(MemoryCompactionResult(
-                        dry_run=False, candidates=[recheck], evicted=[cand.id]))
-                except Exception:
-                    logging.getLogger(__name__).warning(
-                        "Automatic memory compaction audit failed after eviction")
+            self._content(existing.__dict__)
             references.replace(target, stamped)
-
-        # Regenerate index after all writes
-        self.regenerate_index()
-
-        return MemoryCompactionResult(
-            dry_run=False,
-            candidates=candidates,
-            evicted=evicted,
-            skipped=skipped,
-            errors=errors,
-        )
+            staged.add(target)
+            planned.append((cand, recheck, target, stamped))
+        return planned
 
     # ── THR-032 P4a: improved memory search ranking ──
 

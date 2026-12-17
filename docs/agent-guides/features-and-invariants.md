@@ -2232,6 +2232,13 @@ no UI, TS client, or browser contract.
 
 Per-org KB entries live under `<runtime>/orgs/<slug>/kb/`. Orgs do not share a KB. `KBEntry.type` is freeform; route validation only enforces non-empty `slug`, `title`, `type`, and `topic`.
 
+Ordinary memory and KB readers project unquoted YAML dates and datetimes
+as ISO strings at any depth. `2026-01-02` stays that string and
+`2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
+Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
+the source bytes alone. Time comparisons use UTC for naive times and date-only
+midnight. Dashboard creation filters and ordering compare instants.
+
 KB add/update check only the YAML header of fenced Markdown. The body stays literal.
 For add and update, the CLI checks every plain YAML scalar, including nested
 fields and list items. `2026-01-02` reaches the server as a string. A plain
@@ -2457,6 +2464,9 @@ legacy `learnings.md` is also referenced on disk instead of inlined.
 Bootstrap regenerates a present index as well as a missing one. Historical
 malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
+Historical dates follow the KB ISO projection above, including nested origin
+dates, tags and IDs. Search and read audits carry those same strings. A date
+ID still cannot count as a digest exposure or pass migration ID validation.
 The task digest, search and listings skip individual records that fail YAML
 construction, normalization or UTF-8 rendering. Ordinary writes and compaction
 still refuse these failures because an unreadable note can hide a reference.
@@ -2846,7 +2856,10 @@ is writer-settable on add/update (integer clamped to 0–100); omission defaults
 `--salience` both work; the flag takes precedence. Compaction staleness uses
 `authored_at` (local creation), falling back to `updated_at` for missing or
 unusable stamps; neither usable means retain. ISO strings and YAML datetime/date
-values normalize to UTC; naive timestamps and date-only midnight mean UTC.
+values compare in UTC. Naive timestamps and date-only midnight mean UTC.
+Manual apply projects the surviving files after fresh eligibility checks and
+admits their complete index before the first eviction. Publication still reads
+and checks the persisted files again.
 Lowering salience does not renew an old note. Automatic compaction defaults to
 enabled at 150 entry files (including evicted files). Other defaults remain salience floor 10, stale age 45 days, superseded
 grace 7 days and cap 25. An absent or partial config section uses these defaults;
@@ -3367,6 +3380,9 @@ Traps:
 - Digest, bootstrap, list and search skip individual notes with invalid
   UTF-8 in the header or body or unusable scoring metadata. Preserve
   historical ID rendering and strict write and reference checks.
+- Strict dream text fields reject native timestamps before ordinary ISO conversion.
+  Quoted timestamps stay text. Revisions hash original bytes including line endings.
+  Count every retained file in each proposed heading, even with duplicate IDs.
 - Skip historical notes that fail YAML construction, metadata normalization
   or strict UTF-8 encoding of any retained string, including nested values.
   Report dated omissions in the dream prompt. Completion and proposal apply

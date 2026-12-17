@@ -1562,7 +1562,21 @@ persisted eviction audits plus the surviving add and its audit. The dream
 cancellation case interrupts the first of two reflections, cancels again at the
 second, and checks the final notes/index, candidate, transcript, status and
 completion audit under the lock, plus the terminal retry response.
-The 300-entry cost check allows 300 parses for selection and 625 for apply.
+The 300-entry cost check requires exactly 300 parses for selection and 625 for apply.
+Manual admission checks the projected post-eviction index before any writes.
+The payload script compares full file and SQLite snapshots and observes atomic
+writes during refused requests and retries. It covers duplicate IDs, migration,
+dream revisions, imported timestamps, KB views, dashboard order and federation.
+The digest and workspace scripts replay unquoted timestamps with mixed topics,
+historical IDs and unchanged exposure and 4096-byte bootstrap limits.
+
+```sh
+uv run --frozen python -B -m unittest scripts.test_memory_payload.DreamReviewTests -k test_duplicate_id_ -v
+uv run --frozen python -B -m unittest scripts.test_memory_payload -k yaml_date -v
+uv run python scripts/verify_knowledge_distill.py happy
+uv run --frozen python scripts/verify_knowledge_instill.py preservation_provenance
+```
+
 Pre-write admission reuses selection parses for unchanged files. Apply rereads
 25 candidates, then index regeneration parses the persisted files afresh.
 Publication rereads the UTF-8 text and reuses the index admission parse only

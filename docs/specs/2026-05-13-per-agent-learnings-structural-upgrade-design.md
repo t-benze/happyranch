@@ -126,6 +126,13 @@ The old top-level `learnings.md` is renamed to `learnings.legacy.md` during migr
 
 ### 3.3 Entry shape
 
+Ordinary memory and KB readers project unquoted YAML dates and datetimes
+as ISO strings at any depth. `2026-01-02` stays that string and
+`2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
+Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
+the source bytes alone. Time comparisons use UTC for naive times and date-only
+midnight.
+
 YAML frontmatter + markdown body, ≤32 KiB body (same cap as KB):
 
 ```markdown
@@ -164,7 +171,8 @@ promoted_to: null                        # optional KB slug if this learning was
 
 **`last_verified` (optional):** an ISO-8601 timestamp set by the verification workflow. Omitted from the frontmatter when unset (the key is suppressed in serialization — byte-identical round-trip when `None`). On normal `PUT` update the field is *preserved* (read-modify-write) so a content update never silently clears verification state.
 
-When verified, the frontmatter carries the timestamp:
+Preserve fractional seconds and offsets in `last_verified` through updates,
+lifecycle changes and promotion. When verified, the frontmatter carries the timestamp:
 ```yaml
 last_verified: 2026-07-13T08:00:00Z       # ISO-8601 timestamp of last human verification
 ```
@@ -592,8 +600,10 @@ candidate ordering, cap, skip reason or audit payload changes.
 
 Callers must serialize the whole run with the existing write boundary. Apply
 rereads each candidate and refreshes its own reference contributions before
-rechecking protections and eligibility; successful evictions remove that source's
-contributions. Other entries use the run's reference snapshot, justified by that
+rechecking protections and eligibility. Project each removal in order, keyed by
+filename so retained aliases still contribute. Check the final rendered index
+before persisting any eviction. The 300-entry fixture still requires exactly
+300 parses for dry run and 625 for apply, including the fresh publication pass. Other entries use the run's reference snapshot, justified by that
 serialization; uncoordinated filesystem writers are outside this contract.
 There is no persistent cache. The manual route offloads compaction with
 `asyncio.to_thread`; the add route likewise offloads `write_entry`, including

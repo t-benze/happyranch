@@ -286,6 +286,28 @@ def run(selected: str | None = None) -> None:
             return attachment.storage_key, data
 
         def happy() -> None:
+            from runtime.knowledge.sources import SourceError, _memory, capture_retired_source
+            seed('dated', history=False)
+            dated = root / 'workspaces/_terminated/dated/memory/MEM-001-lesson0.md'
+            raw = (dated.read_text().replace("'2026-01-01T00:00:00+00:00'", '2026-01-02')
+                   .replace("'2026-01-02T00:00:00+00:00'", '2026-01-02T03:04:05Z\nlast_verified: 2026-01-02'))
+            dated.write_bytes(raw.encode())
+            originals[str(dated)] = hashlib.sha256(raw.encode()).hexdigest()
+            record, = capture_retired_source(root, 'dated').records
+            require(record.sha256 == originals[str(dated)] and dated.read_bytes() == raw.encode(), 'source bytes changed')
+            require([record.metadata[k] for k in ('authored_at', 'updated_at', 'last_verified')] ==
+                    ['2026-01-02', '2026-01-02T03:04:05+00:00', '2026-01-02'], 'incorrect source dates')
+            for invalid, code in (('title: Again', 'malformed_frontmatter'),
+                                  ('tags: [2026-01-02]', 'memory_invalid_tags'),
+                                  ('other: 2026-01-02', 'memory_invalid_metadata'),
+                                  ('', 'memory_invalid_identity')):
+                bad = raw.replace('---\n', '---\n' + invalid + '\n', 1) if invalid else raw.replace('MEM-001', 'bad')
+                try:
+                    _memory(bad, dated.name)
+                except SourceError as error:
+                    require(error.code == code, 'wrong archive diagnostic')
+                else:
+                    raise AssertionError('invalid archive source accepted')
             seed('happy')
             path = scratch / 'distill.json'
             path.write_text(json.dumps({'submission_id': 'happy', 'source_id': 'happy', 'confirmed': True}))

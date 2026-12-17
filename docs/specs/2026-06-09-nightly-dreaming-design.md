@@ -154,7 +154,11 @@ malformed sections as unknown, and distinguish these from inactive days.
 Include notes added or edited in the window and older matches on topic or
 search terms from task text. Each record carries the ID, lifecycle, body and
 a SHA-256 revision of exactly the bytes parsed, including metadata and line
-endings. A historical note is malformed if UTF-8 decoding of its header
+endings. Ordinary memory and KB reads convert unquoted timestamps to ISO text
+at any depth. Strict dream reads still reject native timestamps in text fields
+(including tag and related ID members) as `invalid_metadata`. Quoted text and
+valid time fields remain eligible. Never hash a reserialized projection.
+A historical note is malformed if UTF-8 decoding of its header
 or body fails, if YAML construction or metadata
 normalization fails, or if any retained string cannot be encoded as strict
 UTF-8. This includes escaped lone surrogates, even in nested metadata.

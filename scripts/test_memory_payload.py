@@ -1,9 +1,9 @@
-"""Focused memory CLI payload checks; no daemon or live memory writes."""
+"""Focused memory and KB checks with isolated test orgs and offline clients."""
 from __future__ import annotations
 
 import argparse
 import asyncio
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import AsyncExitStack, asynccontextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from functools import partial
 import hashlib
@@ -449,6 +449,149 @@ class MemoryGetTests(PayloadFixture):
         self.assertEqual(list(self.store.root.iterdir()), [])
         self.assertEqual(self.db.get_audit_logs("AGENT-synthetic"), [])
 
+    def test_yaml_date_identity(self):
+        for raw, mid in ((D, D), (Z, ISO)):
+            with self.subTest(raw=raw), PayloadFixture() as case:
+                path = case.store.path_for("MEM-001", "legacy")
+                path.write_text(f"---\nid: {raw}\nslug: 2026-02-03\ntitle: Advice\ntopic: topic\n"
+                                "salience: 0\nauthored_at: 2020-01-01\n---\nBody\n")
+                before = case.snapshot()[0]
+                search = case.client.post(self.entries + "search", json={"query": "Advice"})
+                get = case.client.get(self.entries + "MEM-001")
+                self.assertEqual((search.status_code, get.status_code), (200, 200))
+                hit, = search.json()["hits"]
+                for row in (hit, get.json()):
+                    self.assertEqual((row["id"], row["slug"]), (mid, "2026-02-03"))
+                self.assertEqual([(r["action"], r["payload"]) for r in case.db.get_audit_logs("AGENT-synthetic")], [
+                    ("memory_search", dict(agent="synthetic", memory_ids=[mid], hit_count=1, kb_hit_count=0)),
+                    ("memory_read", dict(id=mid, slug="2026-02-03"))])
+                self.assertEqual(case.store.render_memory_digest("").digest_ids, ())
+                self.assertEqual(case.snapshot()[0], before)
+                for field, body in ((f"related_to: [{raw}]", "Advice"), (f"supersedes: {raw}", "Advice"),
+                                    ("", f"({mid})"), ("", "Advice")):
+                    case.store.path_for("MEM-002", "ref").write_text(
+                        f"---\nid: MEM-002\nslug: ref\n{field}\n---\n{body}\n")
+                    result = case.store.compact(dry_run=True)
+                    if field or body != "Advice":
+                        self.assertEqual([s for s in result.skipped if s["id"] == mid],
+                                         [dict(id=mid, reason="referenced_by_others")])
+                    else:
+                        self.assertEqual([c.id for c in result.candidates], [mid])
+
+    def test_yaml_date_migration_refuses_invalid_id(self):
+        from runtime.infrastructure.memory_migration import check_workspace_content, migrate_workspace
+        legacy = self.store.root.rename(self.store.root.with_name("learnings"))
+        path = legacy / "LRN-001-legacy.md"
+        path.write_text(f"---\nid: {D}\nslug: legacy\n---\nAdvice\n")
+        before = self.snapshot()
+        for call in (check_workspace_content, migrate_workspace):
+            with self.subTest(call=call.__name__):
+                with self.assertRaises(InvalidLearningEntry) as error:
+                    call(legacy.parent)
+                self.assertEqual(error.exception.code, "invalid_filename")
+                self.assertEqual(self.snapshot(), before)
+        path.write_text(f"---\nid: LRN-001\nslug: legacy\ntitle: Legacy\ntopic: {D}\ntags: [{Z}]\n---\nAdvice\n")
+        (legacy / "LRN-002-ref.md").write_text(
+            "---\nid: LRN-002\nslug: ref\ntopic: ci\nrelated_to: [LRN-001]\n---\nSee LRN-001\n")
+        before = self.snapshot()
+        check_workspace_content(legacy.parent)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(migrate_workspace(legacy.parent)["count"], 2)
+        self.assertFalse(legacy.exists())
+        for key in ("LRN-001", "MEM-001"):
+            note = self.store.read_entry(key)
+            self.assertEqual((note.id, note.topic, note.tags), ("MEM-001", D, [ISO]))
+        ref = self.store.read_entry("MEM-002")
+        self.assertEqual((ref.related_to, ref.body), (["MEM-001"], "See MEM-001\n"))
+        self.assertIn("`MEM-001` — Legacy", (self.store.root / "_index.md").read_text())
+        after = self.snapshot()
+        replay = migrate_workspace(legacy.parent)
+        self.assertEqual((replay["reason"], replay["count"]), ("already_migrated", 0))
+        self.assertEqual(after, self.snapshot())
+
+    def test_yaml_date_index_and_recency(self):
+        self.post_note(1)
+        path = self.store.path_for("MEM-002", "later")
+        for topic in ("2026-01-03\ntags: [2026-01-04]", "topic"):
+            with self.subTest(topic=topic):
+                path.write_text(f"---\nid: MEM-002\nslug: later\ntitle: Later\ntopic: {topic}\n"
+                                "updated_at: 2026-01-02T01:00:00+01:00\n---\nAdvice\n")
+                if topic != "topic":
+                    self.store.regenerate_index()
+                    index = (self.store.root / "_index.md").read_text()
+                    fragment = "## 2026-01-03 (1)\n\n- `MEM-002` — Later  [tags: 2026-01-04]  (experiential, salience 50)"
+                    self.assertEqual(index.count(fragment), 1)
+                    self.assertLess(index.index(fragment), index.index("## topic (1)"))
+                digest = self.store.render_memory_digest("")
+                self.assertEqual(digest.digest_ids, ("MEM-002", "MEM-001"))
+                self.assertLess(digest.text.index("MEM-002"), digest.text.index("MEM-001"))
+
+    def test_yaml_date_nested_rewrite(self):
+        path = self.store.path_for("MEM-001", "note-1")
+        verified = "2026-01-02T03:04:05.123456+01:00"
+        path.write_text(f"""---
+id: MEM-001
+slug: note-1
+title: Advice
+topic: ci
+tags: [{D}, {Z}, '{Z}']
+authored_at: {D}
+updated_at: {Z}
+imported_at: {Z}
+content_updated_at: 2026-01-01
+last_verified: {verified}
+provenance: inherited
+inherited_from:
+  archive_id: archive
+  archive_version: 1
+  archive_item_id: item
+  source_id: original
+  source_dates: [&a {{reference_id: ref, authored_at: {D}, observed_at: {Z}}}, *a,
+                 {{reference_id: other, authored_at: null, observed_at: '{Z}'}}]
+---
+Body
+""")
+        source = dict(reference_id="ref", authored_at=D, observed_at=ISO)
+        origin = dict(archive_id="archive", archive_version=1, archive_item_id="item", source_id="original",
+                      source_dates=[source, source, dict(reference_id="other", authored_at=None, observed_at=Z)])
+        retained = dict(authored_at=D, imported_at=ISO, inherited_from=origin, last_verified=verified, tags=[D, ISO, Z])
+        url = self.entries + "MEM-001"
+        entry = vars(self.store.read_entry("MEM-001"))
+        json.dumps(entry)
+        for row in (entry, self.client.get(url).json(), self.client.get(self.entries).json()["entries"][0],
+                    self.client.post(self.entries + "search", json={"query": "Advice"}).json()["hits"][0]):
+            self.assertEqual((row["inherited_from"], row["imported_at"], row["updated_at"]), (origin, ISO, ISO))
+            if "body" in row:
+                self.assertEqual({key: row[key] for key in retained}, retained)
+                self.assertEqual(row["content_updated_at"], "2026-01-01")
+        payload = dict(slug="note-1", title="New", body="Edited", topic="ci", tags=[D, ISO, Z])
+
+        def saved():
+            fm = yaml.safe_load(path.read_text().split("---")[1])
+            self.assertEqual({key: fm[key] for key in retained}, retained)
+            self.assertIs(type(fm["inherited_from"]["archive_version"]), int)
+            return fm
+
+        self.assertEqual(self.client.put(url, json=payload).status_code, 200)
+        edit = saved()["content_updated_at"]
+        self.assertNotIn(edit, ("2026-01-01", ISO))
+        self.assertEqual(edit, saved()["updated_at"])
+        for state in ("superseded", "valid"):
+            self.assertEqual(self.client.patch(url + "/lifecycle", json=dict(lifecycle=state, reason="Review")).status_code, 200)
+            self.assertEqual((saved()["lifecycle"], saved()["content_updated_at"]), (state, edit))
+        self.assertEqual([r["action"] for r in self.db.get_audit_logs("AGENT-synthetic")][-3:],
+                         ["memory_updated", "memory_lifecycle_changed", "memory_lifecycle_changed"])
+        self.kb.write_entry(KBEntry("current", "Current", "reference", "ci", "Body"), "synthetic")
+        self.assertEqual(self.client.post(url + "/promote", json={"kb_slug": "current"}).status_code, 200)
+        self.assertEqual((saved()["promoted_to"], saved()["content_updated_at"]), ("current", edit))
+        self.assertIn("See KB precedent: `current`", path.read_text())
+        before = self.snapshot()
+        locked = self.client.put(url, json=payload)
+        self.assertEqual((locked.status_code, locked.json()["detail"]["error"]), (409, "promoted_locked"))
+        self.assertEqual(before, self.snapshot())
+        path.write_text("---\nid: MEM-001\ntags: [ci, 7]\n---\nBody\n")
+        self.assertEqual(self.store.list_entries(), [])
+
     def test_compact_inline_note(self) -> None:
         self.post_note(1)
         note = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001", salience=5)
@@ -674,8 +817,87 @@ class MemoryPayloadTests(unittest.TestCase):
                         self.assertEqual(write.call_args.kwargs["json"], expected)
 
 
+def historical_kb(root):
+    root.mkdir(exist_ok=True)
+    path = root / "dated.md"
+    path.write_text(f"---\nslug: dated\ntitle: {D}\ntype: reference\ntopic: {Z}\ntags: [{D}, {Z}, '{Z}']\n"
+                    f"authored_by: original\nauthored_at: {D}\nupdated_at: {Z}\nsource_task: {D}\n---\nNeutral\n")
+    return path
+
+
 class KBPayloadTests(PayloadFixture):
     endpoint = "/api/v1/orgs/synthetic/kb"
+
+    def test_yaml_date_store(self):
+        from scripts.test_agent_retirement import files
+        path = historical_kb(self.kb.root)
+        endpoint = self.endpoint
+
+        def peer(slug, stamp="", tags="[]"):
+            (path.parent / f"{slug}.md").write_text(
+                f"---\nslug: {slug}\ntitle: Other\ntype: reference\ntopic: ci\ntags: {tags}\n{stamp}---\nNeutral\n")
+
+        peer("peer")
+        before = files(path.parent)
+        expected = dict(title=D, topic=ISO, tags=[D, ISO, Z], authored_at=D, updated_at=ISO, source_task=D)
+        for row in (vars(self.kb.read_entry("dated")), self.client.get(endpoint + "/dated").json()):
+            self.assertEqual({key: row[key] for key in expected}, expected)
+        self.assertEqual(self.db.kb_view_stats(), [])
+        self.assertEqual(self.client.get(endpoint + "/dated", headers={"X-HappyRanch-Surface": "cli"}).status_code, 200)
+        self.assertEqual(self.db.kb_view_stats()[0]["view_count"], 1)
+        self.assertEqual([e.slug for e in self.kb.list_entries(topic=ISO)], ["dated"])
+        listing = self.client.get(endpoint, params={"topic": ISO}).json()["entries"]
+        self.assertEqual([e["slug"] for e in listing], ["dated"])
+        self.assertEqual([(x.slug, x.score) for x in self.kb.search(D)], [("dated", 10)])
+        self.assertEqual(self.client.get(endpoint + "/search", params={"q": D}).json()["hits"][0]["score"], 10)
+        self.assertEqual([(x.slug, x.similarity) for x in self.kb.find_near_duplicates(D, [])], [("dated", 1.0)])
+        self.kb.check_proposed()
+        self.assertEqual(self.client.post(endpoint + "/reindex").status_code, 200)
+        after = files(path.parent)
+        index = after.pop("_index.md").decode()
+        self.assertEqual(before, after)
+        self.assertIn(f"## {ISO}\n\n- `dated` — {D}", index)
+        self.assertIn("## ci\n\n- `peer` — Other", index)
+        peer("naive", "authored_at: 2026-01-02T01:00:00\n")
+        peer("offset", "authored_at: 2026-01-02T01:30:00+02:00\n")
+        peer("invalid", "authored_at: invalid\n", "[ci, 7]")
+        self.assertEqual(self.kb.read_entry("invalid").tags, [])
+        for seconds, names in ((0, ["naive", "dated"]), (1, ["naive"])):
+            cutoff = datetime(2026, 1, 2, second=seconds, tzinfo=timezone.utc)
+            self.assertEqual(self.kb.count_entries_created_since(cutoff), len(names))
+            created = self.kb.list_entries_created_since(cutoff)
+            self.assertEqual([item["slug"] for item in created], names)
+            self.assertEqual([item["created_at"] for item in created], ["2026-01-02T01:00:00", D][:len(names)])
+        result = self.client.post(self.entries + "search", json={"query": D, "include_kb": True}).json()
+        self.assertNotIn("kb_search_unavailable", result.get("warnings", []))
+        self.assertEqual([(hit["id"], hit["source"]) for hit in result["hits"]], [("dated", "kb")])
+        audit, = self.db.get_audit_logs("AGENT-synthetic")
+        self.assertEqual((audit["action"], audit["payload"]), ("memory_search", dict(
+            agent="synthetic", memory_ids=[], hit_count=0, kb_hit_count=1)))
+        peer("scalar", tags=D)
+        self.assertEqual(self.kb.read_entry("scalar").tags, [D])
+        payload = dict(agent="synthetic", slug="dated", title=Z, type="reference", topic=ISO, body="Edit")
+        self.assertEqual(self.client.post(endpoint + "/dated", json=payload).status_code, 200)
+        updated = self.kb.read_entry("dated")
+        self.assertEqual((updated.authored_by, updated.authored_at, updated.updated_by, updated.title),
+                         ("original", D, "synthetic", Z))
+        self.assertIsInstance(updated.updated_at, str)
+        self.assertNotEqual(updated.updated_at, ISO)
+        self.assertEqual(self.client.post(endpoint, json=dict(payload, slug="sibling", title="New")).status_code, 200)
+        index = (path.parent / "_index.md").read_text()
+        self.assertIn(f"- `dated` — {Z}", index)
+        self.assertIn("- `sibling` — New", index)
+        self.kb.delete_entry("sibling")
+        self.kb.regenerate_index()
+        self.assertNotIn("`sibling`", (path.parent / "_index.md").read_text())
+        self.assertEqual(updated, self.kb.read_entry("dated"))
+        with PayloadFixture() as case:
+            case.kb.path_for(D).write_text(f"---\nslug: {D}\ntitle: Plain\ntype: {D}\ntopic: ci\n---\nBody")
+            self.assertEqual(case.client.get(endpoint + "/" + D).json()["slug"], D)
+            self.assertEqual([e.slug for e in case.kb.list_entries(type=D)], [D])
+            self.assertEqual([e.slug for e in case.kb.search("Plain")], [D])
+            with self.assertRaises(InvalidSlug):
+                case.kb.write_entry(KBEntry(ISO, "Title", "type", "ci", "Body"), "synthetic")
 
     def test_yaml_date_cli(self):
         for verb in ("add", "update"):
@@ -719,6 +941,15 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
     api = "/api/v1/orgs/alpha"
     end = datetime(2026, 12, 16, 12, tzinfo=timezone.utc)
     private = "privatecorrection"
+
+    @asynccontextmanager
+    async def fresh(self):
+        async with AsyncExitStack() as stack:
+            case = DreamReviewTests()
+            case.enterContext = stack.enter_context
+            case.enterAsyncContext = stack.enter_async_context
+            await case.asyncSetUp()
+            yield case
 
     async def asyncSetUp(self):
         from scripts.test_agent_retirement import fixture
@@ -1322,6 +1553,233 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["detail"]["code"], "protected_memory")
                 self.assertTrue(before == self.snapshot())
 
+    def admission_state(self):
+        from scripts.test_agent_retirement import files, rows
+        return (self.snapshot(), self.store.root.exists(), (self.ws / "learnings").exists(),
+                files(self.org.root / "kb"), rows(self.org, "kb_views"))
+
+    async def admitted(self, marker, endpoint, payload, method="POST", store=MemoryStore):
+        from scripts.test_org_secrets import store_for, operation
+        secrets = store_for(self.org.root)
+        if marker:
+            secrets.mutate("create", "SYNTH_NAME", marker, operation())
+        request = partial(self.client.request, method, self.api + endpoint, json=payload)
+        with (patch.object(store, "_atomic_write", autospec=True, side_effect=store._atomic_write) as writes,
+              patch("runtime.org_secrets.content.datetime", wraps=datetime) as clock):
+            clock.now.return_value = self.end
+            if marker:
+                before = self.admission_state()
+                for _ in range(2):
+                    response = await request()
+                    self.assertEqual(response.status_code, 409, response.text)
+                    self.assertEqual(response.json()["detail"]["code"], "org_secret_content_refused")
+                    self.assertNotIn(marker, response.text)
+                    writes.assert_not_called()
+                    self.assertEqual(before, self.admission_state())
+                secrets.mutate("replace", "SYNTH_NAME", "unmatched-synthetic", operation())
+            response = await request()
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertGreater(writes.call_count, 0)
+        return response.json()
+
+    def check_evictions(self, ids, automatic):
+        reason = "compaction (auto_trigger)" if automatic else "compaction (dry_run=False)"
+        rows = [(r["agent"], r["payload"]) for r in self.db.get_audit_logs("AGENT-worker")
+                if r["action"] == "memory_lifecycle_changed"]
+        self.assertEqual(rows, [("worker", dict(id=mid, from_lifecycle="valid", to_lifecycle="evicted",
+                                                reason=reason, source="compaction")) for mid in ids])
+        for mid in ids:
+            self.assertEqual(self.store.read_entry(mid).lifecycle, "evicted")
+            self.assertNotIn(mid, (self.store.root / "_index.md").read_text())
+
+    async def manual(self, marker, target="MEM-003", malformed=False):
+        from scripts.test_agent_retirement import rows
+        (self.org.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: true\n")
+        endpoint = "/agents/worker/memory/entries/compact"
+        result = await self.admitted(marker, endpoint, dict(dry_run=False))
+        self.assertEqual(result["evicted"], [target])
+        self.assertEqual(result["errors"], ["MEM-001: parse_error_on_apply"] if malformed else [])
+        if malformed:
+            self.assertIn(dict(id="MEM-001", reason="parse_error_on_apply"), result["skipped"])
+        self.check_evictions([target], False)
+        self.assertEqual(self.db.get_dream("DRM-001").status, DreamStatus.RUNNING)
+        for table in ("threads", "thread_messages", "dream_kb_candidates"):
+            self.assertEqual(rows(self.org, table), [])
+        with patch.object(MemoryStore, "_atomic_write", autospec=True, side_effect=MemoryStore._atomic_write) as writes:
+            replay = await self.client.post(self.api + endpoint, json=dict(dry_run=False))
+        self.assertEqual(replay.status_code, 200)
+        self.assertEqual(replay.json()["evicted"], [])
+        self.assertTrue(all(args[1].name == "_index.md" for args, _ in writes.call_args_list))
+        self.check_evictions([target], False)
+
+    async def reflections(self, marker, payload, first, evicted=()):
+        from scripts.test_agent_retirement import rows
+        endpoint = "/dreams/DRM-001/complete"
+        await self.admitted(marker, endpoint, payload)
+        dream = self.db.get_dream("DRM-001")
+        self.assertEqual(dream.status, DreamStatus.COMPLETED)
+        self.assertEqual(dream.new_learnings_count, len(payload["learnings"]))
+        for n, note in enumerate(payload["learnings"], first):
+            path = self.store.path_for(f"MEM-{n:03}", note["slug"])
+            self.assertEqual(list(self.store.root.glob(f"*-{note['slug']}.md")), [path])
+            self.assertEqual(self.store.read_entry(f"MEM-{n:03}").body, note["body"] + "\n")
+        for table in ("threads", "thread_messages", "dream_kb_candidates"):
+            self.assertEqual(len(rows(self.org, table)), 1)
+        self.assertEqual(self.db.list_dream_kb_candidates(dream_id="DRM-001")[0].status, "pending")
+        self.assertEqual(list((self.org.root / "dreams").glob("*.md")), [Path(dream.transcript_path)])
+        self.assertIn(dream.founder_thread_id, Path(dream.transcript_path).read_text())
+        self.assertEqual([r["action"] for r in self.db.get_audit_logs("DRM-001")],
+                         ["dream_founder_thread_created", "dream_completed"])
+        self.check_evictions(evicted, True)
+        after = self.admission_state()
+        replay = await self.client.post(self.api + endpoint, json=payload)
+        self.assertEqual((replay.status_code, replay.json()["detail"]["code"]), (400, "dream_not_running"))
+        self.assertEqual(self.admission_state(), after)
+
+    def stale(self, n, topic="routing"):
+        return self.note(n, topic=topic, salience=0, authored_at="2020-01-01T00:00:00Z")
+
+    def alias(self, n, slug, topic="routing"):
+        item = self.store.read_entry(f"MEM-{n:03}")
+        item.slug, item.topic = slug, topic
+        self.store.path_for(f"LRN-{n:03}", slug).write_text(self.store._serialize(item))
+
+    def auto(self):
+        (self.org.root / "org/config.yaml").write_text(
+            "memory_compaction:\n  enabled: true\n  auto_trigger_entry_count: 1\n  max_evictions_per_run: 1\n")
+
+    async def test_yaml_date_manual_admission(self):
+        for heading, marker in ((ISO.replace("T", " "), ISO), (ISO, ISO), ("routing", "routing")):
+            with self.subTest(heading=heading):
+                async with self.fresh() as case:
+                    first, second = case.stale(1), case.note(2)
+                    case.store.regenerate_index()
+                    index = case.store.root / "_index.md"
+                    index.write_text(index.read_text().replace("## routing (2)", f"## {heading} (2)"))
+                    if marker == ISO:
+                        for path in (first, second):
+                            path.write_text(path.read_text().replace("topic: routing", f"topic: {Z}"))
+                    before = second.read_bytes()
+                    await case.manual(f"## {marker} (1)", "MEM-001")
+                    self.assertEqual(second.read_bytes(), before)
+                    self.assertIn(f"## {marker} (1)\n\n- `MEM-002`", index.read_text())
+                    self.assertEqual(index.read_text().count("`MEM-"), 1)
+        self.stale(1)
+        await self.manual("## routing (2)", "MEM-001")
+
+    async def test_duplicate_id_dream_intermediate_index(self):
+        await self.duplicates(5, "two")
+
+    async def test_duplicate_id_dream_final_index(self):
+        await self.duplicates(6, "two")
+
+    async def test_duplicate_id_manual_compaction(self):
+        await self.duplicates(4, "manual")
+
+    async def test_duplicate_id_dream_compaction(self):
+        await self.duplicates(4, "auto")
+
+    async def duplicates(self, count, mode):
+        for n in (1, 2):
+            self.alias(n, f"old-{n}")
+        if mode != "two":
+            self.stale(3)
+        marker = f"## routing ({count})"
+        payload = self.mixed()
+        if mode == "manual":
+            await self.manual(marker)
+        elif mode == "auto":
+            self.auto()
+            await self.reflections(marker, payload, 4, ["MEM-003"])
+        else:
+            payload["learnings"][0]["topic"] = "routing"
+            payload["learnings"].append(dict(payload["learnings"][0], slug="second"))
+            await self.reflections(marker, payload, 3)
+        index = (self.store.root / "_index.md").read_text()
+        self.assertIn("## routing (6)" if mode == "two" else "## routing (4)", index)
+        if mode == "auto":
+            self.assertIn("## new (1)", index)
+        for n in (1, 2):
+            self.assertEqual(index.count(f"`MEM-{n:03}`"), 2)
+            self.assertEqual(len(list(self.store.root.glob(f"*-{n:03}-*.md"))), 2)
+
+    async def test_yaml_date_historical_layouts(self):
+        for layout, count in (("dream", 3), ("manual", 3), ("migration", 4), ("malformed", 5), ("put", 3)):
+            for marker in (None, f"## routing ({count})"):
+                with self.subTest(layout=layout, marker=marker):
+                    async with self.fresh() as case:
+                        await case.historical(layout, marker)
+
+    async def historical(self, layout, marker):
+        if layout in ("dream", "manual", "put"):
+            self.alias(1, "old", "legacy" if layout == "put" else "routing")
+        expected = 3
+        if layout == "dream":
+            await self.reflections(marker, self.mixed(), 3)
+        elif layout == "manual":
+            self.stale(3, "other")
+            await self.manual(marker)
+        elif layout == "migration":
+            for n, topic in ((1, "routing"), (2, "other")):
+                path = self.stale(n, topic)
+                path.write_text(path.read_text().replace(f"id: MEM-{n:03}", f"id: MEM-{3-n:03}"))
+            self.note(3)
+            self.alias(3, "old")
+            self.store.root.rename(self.ws / "learnings")
+            self.auto()
+            payload = self.mixed()
+            payload["learnings"].append(dict(payload["learnings"][0], slug="second", topic="routing"))
+            await self.reflections(marker, payload, 4, ["MEM-001", "MEM-002"])
+            self.assertFalse((self.ws / "learnings").exists())
+        elif layout == "malformed":
+            path = self.stale(1)
+            self.alias(1, "old")
+            path.write_text("missing frontmatter")
+            self.stale(3)
+            self.note(4)
+            for n in (2, 4):
+                self.alias(n, f"old-{n}")
+            await self.manual(marker, malformed=True)
+            expected = 5
+        else:
+            original = self.store.path_for("MEM-001", "note-1").read_bytes()
+            await self.admitted(marker, "/agents/worker/memory/entries/LRN-001",
+                                dict(slug="old", title="Changed", body="Edited", topic="routing"), "PUT")
+            self.assertEqual(self.store.path_for("MEM-001", "note-1").read_bytes(), original)
+            self.assertIn("Edited", self.store.path_for("LRN-001", "old").read_text())
+            self.assertEqual([r["payload"]["id"] for r in self.db.get_audit_logs("AGENT-worker")
+                              if r["action"] == "memory_updated"], ["MEM-001"])
+        index = (self.store.root / "_index.md").read_text()
+        self.assertIn(f"## routing ({expected})", index)
+        self.assertEqual(index.split(f"## routing ({expected})")[1].split("\n## ")[0].count("- `MEM-"), expected)
+
+    async def test_yaml_date_kb_admission(self):
+        for candidate in (False, True):
+            with self.subTest(candidate=candidate):
+                async with self.fresh() as case:
+                    path = historical_kb(case.org.root / "kb")
+                    original = path.read_bytes()
+                    if candidate:
+                        await case.complete([], mixed=True)
+                        row, = case.db.list_dream_kb_candidates(dream_id="DRM-001")
+                        endpoint, payload, slug = f"/dreams/candidates/{row.id}/accept", None, "candidate"
+                    else:
+                        slug = "sibling"
+                        endpoint = "/kb"
+                        payload = dict(agent="worker", slug=slug, title="New", type="reference", topic="ci", body="Body")
+                    await case.admitted(f"## {ISO}", endpoint, payload, store=KBStore)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(sorted(p.stem for p in path.parent.glob("*.md")), sorted(["_index", "dated", slug]))
+                    index = (path.parent / "_index.md").read_text()
+                    self.assertIn(f"## {ISO}\n\n- `dated` — {D}", index)
+                    self.assertEqual(index.count(f"`{slug}`"), 1)
+                    if candidate:
+                        updated, = case.db.list_dream_kb_candidates(dream_id="DRM-001")
+                        self.assertEqual((updated.status, updated.promoted_kb_slug), ("promoted", slug))
+                        after = case.admission_state()
+                        self.assertEqual((await case.client.post(case.api + endpoint)).status_code, 200)
+                        self.assertEqual(after, case.admission_state())
+
     async def test_compound(self):
         from scripts.test_agent_retirement import rows
         from scripts.test_org_secrets import store_for, operation
@@ -1826,6 +2284,53 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("a" * 165 + f"summary{i}", prompt)
             for marker in ("wrong", "raw.md", "TRANSCRIPT", "FOREIGN", "UNFINISHED", "omitted"):
                 self.assertNotIn(marker, prompt)
+
+    async def test_yaml_date_strict_revision(self):
+        strict = MemoryStore(self.store.root, for_dream=True)
+        path = self.note(1)
+        original = re.sub(r"(?m)^updated_at: .*", "updated_at: 2026-12-16T11:00:00Z\nauthored_at: 2026-12-16",
+                          path.read_text())
+        for n, key in enumerate(("id", "slug", "title", "topic", "lifecycle", "provenance",
+                                 "scope", "tags", "related_to"), 101):
+            with self.subTest(key=key):
+                value = f"[{Z}]" if key in ("tags", "related_to") else Z
+                text = re.sub(rf"(?m)^{key}:.*\n(?:- preserved\n)?", "", original)
+                path.write_text(text.replace("---\n", f"---\n{key}: {value}\n", 1))
+                with self.assertRaises(InvalidLearningEntry) as error:
+                    strict.read_entry("MEM-001")
+                self.assertEqual(error.exception.code, "invalid_metadata")
+                prompt = await self.prompt(f"DRM-{n}")
+                self.assertIn("notes malformed 1 (2026-12-16..2026-12-16)", prompt)
+                self.assertNotIn("MEM-001", prompt)
+                self.assertIn("MEM-002", prompt)
+                before = self.snapshot()
+                response = await self.complete([self.proposal()], mixed=True, status=422)
+                self.assertEqual(response.json()["detail"]["code"], "unknown_target")
+                self.assertEqual(before, self.snapshot())
+        raw = original.replace("title: Title 1", f"title: '{Z}'").replace("\n", "\r\n").encode()
+        path.write_bytes(raw)
+        token = hashlib.sha256(raw).hexdigest()
+        self.assertEqual(strict.parse_revision(raw)[1], token)
+        self.assertEqual(strict.read_revision(path)[1], token)
+        prompt = await self.prompt()
+        self.assertIn(token, prompt)
+        self.assertEqual(strict.read_entry("MEM-001").title, Z)
+        self.assertIn('"id": "MEM-001"', prompt)
+        await self.complete([dict(self.proposal(), revision=token)])
+        path.write_bytes(raw.replace(b"\r\n", b"\n"))
+        self.assertNotEqual(strict.read_revision(path)[1], token)
+        before = self.snapshot()
+        self.assertEqual((await self.review("apply", status=409))["detail"]["code"], "stale_revision")
+        self.assertEqual((await self.review("show"))["status"], "pending")
+        self.assertEqual(before, self.snapshot())
+
+    async def test_yaml_date_migration(self):
+        legacy = self.store.root.rename(self.ws / "learnings")
+        (legacy / "LRN-003-legacy.md").write_text(f"---\nid: {D}\nslug: legacy\n---\nAdvice\n")
+        before = self.admission_state()
+        result = await self.complete([], mixed=True, status=422)
+        self.assertEqual(result.json()["detail"]["code"], "invalid_memory_migration")
+        self.assertEqual(before, self.admission_state())
 
     async def test_malformed_note(self) -> None:
         path = self.note(3, "Invalid historical note", "unrelated", self.end - timedelta(days=20))

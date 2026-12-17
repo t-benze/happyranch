@@ -59,6 +59,8 @@ When the founder indicates the reflection is done:
      <markdown body>
    ```
 
+   Stored memory and KB dates become ISO strings even in lists (`Z` becomes
+   `+00:00`). Quotes preserve spelling.
    Quote timestamps and values containing ` #` throughout YAML, including lists.
    Use `title: "Fix #123"`. The CLI rejects `title: Fix #123` and plain timestamps
    that change spelling, such as `2026-01-02T03:04:05Z`. Plain `2026-01-02` stays text. A JSON object is also accepted, detected

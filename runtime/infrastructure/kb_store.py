@@ -16,6 +16,8 @@ from typing import Optional
 
 import yaml
 
+from runtime.infrastructure.note_yaml import NoteLoader
+
 from runtime.org_secrets.content import admit, command_scope
 
 
@@ -169,18 +171,15 @@ class KBStore:
         return out
 
     def _parse_authored_at(self, raw: Optional[str]) -> Optional[datetime]:
-        """Best-effort parse of the canonical ``%Y-%m-%dT%H:%M:%SZ`` string.
-
-        Returns None for missing or unparseable values so that the dashboard
-        helpers can silently skip pre-stamp legacy entries instead of crashing.
-        """
-        if not raw:
+        """Compare instants in UTC, treating dates and naive times as UTC."""
+        if not isinstance(raw, str):
             return None
         try:
-            # ``fromisoformat`` accepts "+00:00" but not the "Z" suffix on
-            # older Pythons; canonicalize to the offset form before parsing.
-            return datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        except ValueError:
+            stamp = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            return stamp.astimezone(timezone.utc)
+        except (ValueError, OverflowError):
             return None
 
     def count_entries_created_since(self, since: datetime) -> int:
@@ -212,7 +211,7 @@ class KBStore:
         expectations without altering the underlying schema). Entries with a
         missing or unparseable ``authored_at`` are skipped.
         """
-        out: list[dict] = []
+        out: list[tuple[datetime, dict]] = []
         for path in sorted(self._root.glob("*.md")):
             if path.name == "_index.md":
                 continue
@@ -223,14 +222,14 @@ class KBStore:
             authored = self._parse_authored_at(entry.authored_at)
             if authored is None or authored < since:
                 continue
-            out.append({
+            out.append((authored, {
                 "slug": entry.slug,
                 "title": entry.title,
                 "type": entry.type,
                 "created_at": entry.authored_at,
-            })
-        out.sort(key=lambda row: row["created_at"], reverse=True)
-        return out
+            }))
+        out.sort(key=lambda pair: pair[0], reverse=True)
+        return [row for _, row in out]
 
     def find_near_duplicates(
         self, title: str, tags: list[str], threshold: float = 0.7, min_tag_overlap: int = 2
@@ -377,7 +376,7 @@ class KBStore:
         parts = text.split("---", 2)
         if len(parts) < 3:
             raise InvalidEntry("missing_frontmatter", "malformed frontmatter")
-        fm = yaml.safe_load(parts[1]) or {}
+        fm = yaml.load(parts[1], Loader=NoteLoader) or {}
         body = parts[2].lstrip("\n")
         raw_tags = fm.get("tags")
         # The writer and API contract produce a list of strings. Some older
