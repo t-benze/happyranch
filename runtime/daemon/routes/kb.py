@@ -178,8 +178,12 @@ def _write_agent(org: OrgState, body: KBAddBody | KBUpdateBody) -> KBEntry:
         with org.db._lock:
             if org.db.in_transaction:
                 raise RuntimeError("KB audit needs its own transaction")
-            with org.db._conn:
+            try:
                 AuditLogger(org.db).log_kb_write(body.agent, entry.slug, write.digest, before=before)
+                org.db.commit()
+            except BaseException:
+                org.db.rollback()
+                raise
     except Exception:
         store.undo(writes)
         try:

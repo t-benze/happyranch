@@ -1239,6 +1239,10 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(after == self.snapshot())
 
 
+    def publication_snapshot(self):
+        from scripts.test_org_secrets import publication_state
+        return publication_state(self.org)
+
     @staticmethod
     def candidate(slug: str = "oak", **changes: object) -> dict:
         return dict(dict(slug=slug, title=slug.title() + " guide", topic="ops",
@@ -1266,6 +1270,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def published(self, did: str, requested: list, actual: list, owner: str = "worker") -> None:
         dream = self.db.get_dream(did)
+        self.assertEqual(dream.summary, "Quiet")
         self.assertEqual((dream.status, dream.kb_candidate_count), (DreamStatus.COMPLETED, len(actual)))
         self.assertIsNotNone(dream.ended_at)
         self.assertIn(f"kb_candidate_count: {len(actual)}", Path(dream.transcript_path).read_text())
@@ -1306,15 +1311,29 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def submit(self, did: str, names: list, targets: list, **extra: object) -> None:
         items = [self.candidate(n) if isinstance(n, str) else n for n in names]
-        r = await self.client.post(f"{self.api}/dreams/{did}/complete",
-                                   json=dict(summary="Quiet", kb_candidates=items, **extra))
+        with patch.object(os, "replace", wraps=os.replace) as replace_file:
+            r = await self.client.post(f"{self.api}/dreams/{did}/complete",
+                                       json=dict(summary="Quiet", kb_candidates=items, **extra))
+        self.assertEqual(sum(Path(call.args[1]) == self.org.root / "kb/_index.md"
+                             for call in replace_file.call_args_list), int(bool(items)))
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json(), dict(dream_id=did, status="completed",
                                         founder_thread_id=self.db.get_dream(did).founder_thread_id))
         await self.published(did, items, targets)
 
     async def test_mixed_dream_publishes_two(self) -> None:
-        from scripts.test_agent_retirement import files, rows
+        await self.mixed_publication(via_cli=True)
+
+    async def test_mixed_dream_publishes_two_http(self) -> None:
+        await self.mixed_publication(via_cli=False)
+
+    async def mixed_publication(self, *, via_cli: bool) -> None:
+        from scripts.test_agent_retirement import files, rows, fixture
+        from scripts.test_org_secrets import publication_state
+        beta, _ = await self.enterAsyncContext(fixture(self.tmp / "beta", slug="beta"))
+        isolated = publication_state(beta)
+        self.db.insert_audit_log("kb:old", "worker", "historical", {"stamp": "preserve"})
+        history = rows(self.org, "audit_log")
         items = [self.candidate(), self.candidate("pine", body_markdown="---\ntype: ruling\n---\nPineBody\n")]
         self.db.execute("CREATE TEMP TRIGGER no_pending BEFORE INSERT ON dream_kb_candidates "
                         "WHEN NEW.status!='promoted' BEGIN SELECT RAISE(ABORT,'pending'); END")
@@ -1324,7 +1343,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             payload = dict(self.mixed(), kb_candidates=items, memory_proposals=[self.proposal()])
             payload["learnings"][0]["slug"] += str(n)
             before = self.revision(1)
-            if n == 101:
+            if via_cli and n == 101:
                 candidates = []
                 for item in items:
                     target = self.tmp / item["slug"]
@@ -1338,23 +1357,31 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             else:
                 r = await self.client.post(f"{self.api}/dreams/{did}/complete", json=payload)
                 self.assertEqual(r.status_code, 200)
+            response = self.responses[0] if via_cli and n == 101 else r
+            self.assertEqual(response.json(), dict(dream_id=did, status="completed",
+                             founder_thread_id=self.db.get_dream(did).founder_thread_id))
             await self.published(did, items, ["oak", "pine"] if n == 101 else ["oak-2", "pine-2"])
+            self.assertTrue(rows(self.org, "audit_log")[:len(history)] == history)
+            self.assertTrue(isolated == publication_state(beta))
             self.assertEqual(before, self.revision(1))
             self.assertEqual(len(list(self.store.root.glob("MEM-*.md"))), n-98)
             self.assertIn("Fresh", (self.store.root / "_index.md").read_text())
             self.assertEqual(len((await self.review())["proposals"]), 1)
+            self.assertTrue((self.ws / ".memory-proposals" / (did + ".json")).is_file())
             await self.review(sid="other-session", status=403)
             thread = self.db.get_dream(did).founder_thread_id
             self.assertEqual(len(rows(self.org, "thread_messages")), n-100)
             start, sent = self.db.get_audit_logs(thread)
+            self.assertEqual((start["action"], sent["action"]), ("thread_started", "thread_message_sent"))
+            self.assertEqual(self.db.get_audit_logs(did)[0]["action"], "dream_founder_thread_created")
             self.assertEqual(start["payload"], dict(subject="Review", initial_recipients=["@founder"],
                 forwarded_from_id=None, composed_by="worker", composed_from_task_id=None, composed_from_dream_id=did))
             self.assertEqual(sent["payload"], dict(seq=1, kind="message"))
             self.assertEqual(self.db.get_audit_logs(did)[0]["payload"], dict(founder_thread_id=thread))
-            state = self.snapshot()
+            state = self.publication_snapshot()
             replay = await self.client.post(f"{self.api}/dreams/{did}/complete", json=payload)
             self.assertEqual((replay.status_code, replay.json()["detail"]["code"]), (400, "dream_not_running"))
-            self.assertTrue(state == self.snapshot())
+            self.assertTrue(state == self.publication_snapshot())
             kb = files(self.org.root / "kb")
             await self.review("dismiss", did + ".1")
             self.assertTrue(kb == files(self.org.root / "kb"))
@@ -1367,11 +1394,11 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             path.write_text("---\n" + yaml.safe_dump(dict(slug=slug, title=title, topic="ops",
                 tags=tags, type="reference")) + "---\n\n" + body)
         async def add(*options: str, code: str = "") -> None:
-            before = self.snapshot()
+            before = self.publication_snapshot()
             await self.cli("kb", "add", "--agent", "worker", "--from-file", str(path), *options,
                            status=409 if code else 200)
             if code:
-                self.assertTrue(before == self.snapshot())
+                self.assertTrue(before == self.publication_snapshot())
                 expected = {"code": code}
                 if code == "near_duplicate":
                     expected["suggestion"] = "update"
@@ -1403,11 +1430,11 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_agent_add_conflicts_and_explicit_update(self) -> None:
         await self.agent_changes()
-        before = self.snapshot()
+        before = self.publication_snapshot()
         r = await self.client.post(self.api + "/kb/oak", json=dict(agent="peer", slug="elm",
             topic="ops", type="reference", title="Mismatch", body="Other"))
         self.assertEqual((r.status_code, r.json()["detail"]["code"]), (400, "slug_mismatch"))
-        self.assertTrue(before == self.snapshot())
+        self.assertTrue(before == self.publication_snapshot())
 
     async def test_writer_bytes_validation_and_audits(self) -> None:
         a, b, c = [hashlib.sha256(raw).hexdigest() for raw in await self.agent_changes()]
@@ -1434,10 +1461,10 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 second["body_markdown" if key == "body" else key] = value
                 cases.append(("/dreams/DRM-001/complete", dict(self.mixed(), kb_candidates=[self.candidate(), second])))
             for endpoint, data in cases:
-                before = self.snapshot()
+                before = self.publication_snapshot()
                 r = await self.client.post(self.api + endpoint, json=data)
                 self.assertEqual((r.status_code, r.json()["detail"]["code"]), (413 if key == "body" else 400, code))
-                self.assertTrue(before == self.snapshot())
+                self.assertTrue(before == self.publication_snapshot())
         await self.submit("DRM-001", [self.candidate("a"*64, body_markdown=valid)], ["a"*64])
 
     async def test_allocates_lowest_free_names(self) -> None:
@@ -1453,6 +1480,15 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             await self.add(stem+"-"+str(n))
         self.dream("DRM-003")
         await self.submit("DRM-003", [long, "oak---branch"], ["a"*61+"-10", "oak---branch"])
+        # Preserve legal trailing hyphens and leave archived slugs reserved.
+        archive = self.org.root / "kb/.retired/fixture"
+        archive.mkdir(parents=True)
+        (archive / "ash.md").write_bytes(b"archived")
+        await self.add("ash-2")
+        await self.add("oak-")
+        self.dream("DRM-004")
+        await self.submit("DRM-004", ["ash", "oak-"], ["ash-3", "oak--2"])
+        self.assertEqual((archive / "ash.md").read_bytes(), b"archived")
         self.assertIn("entries", (await self.client.get(self.api + "/kb/stats")).json())
         self.assertTrue((await self.client.post(self.api + "/kb/reindex")).json()["ok"])
         for slug, raw in originals.items():
@@ -1465,7 +1501,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         for state in ("pending", "rejected", "promoted", "superseded"):
             self.db.insert_dream_kb_candidate(DreamKbCandidate(dream_id="DRM-001", agent_name="worker",
                 status=state, **self.candidate(state)))
-        before = self.snapshot()
+        before = self.publication_snapshot()
         for cid in [c.id for c in self.db.list_dream_kb_candidates()] + [9999]:
             for action in ("accept", "dismiss"):
                 path = f"{self.api}/dreams/candidates/{cid}/{action}"
@@ -1475,11 +1511,11 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                     if auth:
                         request.headers["authorization"] = auth
                     self.assertEqual((await self.client.send(request)).status_code, 401)
-                    self.assertTrue(before == self.snapshot())
+                    self.assertTrue(before == self.publication_snapshot())
                 for _ in range(2):
                     r = await self.client.post(path)
                     self.assertEqual((r.status_code, r.json()), (410, {"detail":{"code":"kb_review_retired"}}))
-                    self.assertTrue(before == self.snapshot())
+                    self.assertTrue(before == self.publication_snapshot())
 
     async def test_history_61_dreams_no_actionable_pending(self) -> None:
         from runtime.models import DreamKbCandidate
@@ -1494,25 +1530,31 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             for state in ("pending", "promoted", "rejected"):
                 self.db.insert_dream_kb_candidate(DreamKbCandidate(dream_id=did, agent_name="worker",
                     status=state, promoted_kb_slug="oak-2" if state=="promoted" else None, **self.candidate(state)))
-        before = self.snapshot()
+        before = self.publication_snapshot()
         url = self.api + "/dreams"
         rows = (await self.client.get(url + "?limit=61&include_candidates=pending")).json()["dreams"]
         self.assertEqual([r["dream_id"] for r in rows], ["DRM-001"]+[f"DREAM-{100+i}" for i in range(1,61)])
         self.assertTrue(all(r["pending_kb_candidate_count"] == 0 and r["pending_kb_candidates"] == [] for r in rows))
-        self.assertEqual(len((await self.client.get(url)).json()["dreams"]), 50)
+        default_page = (await self.client.get(url)).json()["dreams"]
+        self.assertEqual([r["dream_id"] for r in default_page], [r["dream_id"] for r in rows[:50]])
+        self.assertTrue(all(r["pending_kb_candidate_count"] == 0 for r in default_page))
         self.assertEqual(len((await self.client.get(url + "?agent=other")).json()["dreams"]), 1)
-        self.assertEqual(len(json.loads(await self.cli("dreams","status"))["recent"]), 20)
+        recent = json.loads(await self.cli("dreams","status"))["recent"]
+        self.assertEqual([r["dream_id"] for r in recent], [r["dream_id"] for r in rows[:20]])
+        self.assertEqual(recent[0]["kb_candidate_count"], 3)
         self.assertEqual(json.loads(await self.cli("dreams","list","--limit","61","--json")),
                          [{k:v for k,v in r.items() if k!="pending_kb_candidates"} for r in rows])
         for row in (rows[0], rows[-1]):
             self.assertEqual(row["kb_candidate_count"], 3)
             detail = json.loads(await self.cli("dreams","show",row["dream_id"],"--json"))
             by_status = {c["status"]: c for c in detail["kb_candidates"]}
+            self.assertEqual({(c["id"], c["slug"], c["status"]) for c in detail["kb_candidates"]},
+                             {(c.id, c.slug, c.status) for c in self.db.list_dream_kb_candidates(dream_id=row["dream_id"])})
             self.assertEqual(by_status["promoted"]["promoted_kb_slug"], "oak-2")
             self.assertEqual(by_status["pending"]["publication"], "historical_unpublished")
             self.assertIsNone(by_status["rejected"]["promoted_kb_slug"])
             self.assertNotIn("body_markdown", json.dumps(detail))
-        self.assertTrue(before == self.snapshot())
+        self.assertTrue(before == self.publication_snapshot())
 
     async def test_kb_cutover_contract(self) -> None:
         from scripts.generate_openapi_snapshot import _summarize
@@ -1600,21 +1642,28 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([r.status_code for r in results],[200,200 if agent_first else 409,200])
                 if not agent_first:
                     self.assertEqual(results[1].json()["detail"]["code"],"slug_exists")
+                events = self.db.get_audit_logs_by_action("kb_published")
+                winners = [e for e in events if e["task_id"].split(":")[1].startswith(name)]
+                self.assertEqual([e["payload"]["dream_id"] for e in winners],
+                                 ([None] if agent_first else []) + [first, second])
+                if agent_first:
+                    self.assertTrue((self.org.root / "kb" / (name + ".md")).read_bytes().endswith(b"Agent\n"))
                 for i, actual in zip((1,2), ([name+"-2",name+"-3"] if agent_first else [name,name+"-2"])):
                     await self.published((first, second)[i-1],requests[i][1]["kb_candidates"],[actual],
                                          "worker" if i==1 else "other")
 
-    async def test_completion_commits_provenance_once(self) -> None:
-        from runtime.infrastructure.kb_store import KBStore
+    def completion_state(self) -> tuple:
         from contextlib import closing
+        with closing(sqlite3.connect(self.db.db_path)) as c:
+            c.execute("BEGIN")
+            return (c.execute("SELECT status FROM dreams").fetchone()[0],
+                    c.execute("SELECT count(*) FROM dream_kb_candidates").fetchone()[0],
+                    c.execute("SELECT count(*) FROM audit_log WHERE action LIKE 'kb_%' OR action LIKE 'dream_%'").fetchone()[0])
+
+    async def test_completion_commits_provenance_once(self) -> None:
         payload = dict(self.mixed(), kb_candidates=[self.candidate(),self.candidate("pine")])
         url = self.api+"/dreams/DRM-001/complete"
-        def read() -> tuple:
-            with closing(sqlite3.connect(self.db.db_path)) as c:
-                return (c.execute("SELECT status FROM dreams").fetchone()[0],
-                        c.execute("SELECT count(*) FROM dream_kb_candidates").fetchone()[0],
-                        c.execute("SELECT count(*) FROM audit_log WHERE action LIKE 'kb_%' OR action LIKE 'dream_%'").fetchone()[0])
-        initial = read()
+        initial = self.completion_state()
         for table, condition in (("dream_kb_candidates","NEW.slug='pine'"),
                 ("audit_log","NEW.action='kb_published' AND NEW.task_id='kb:pine'"),
                 ("audit_log","NEW.action='dream_completed'"), ("audit_log","NEW.action='dream_founder_thread_created'")):
@@ -1625,9 +1674,35 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                     await self.client.post(url,json=payload)
             finally:
                 self.db.execute("DROP TRIGGER refuse")
-            self.assertEqual(read(),initial)
+            self.assertEqual(self.completion_state(),initial)
             self.assertTrue((self.org.root/"kb/pine.md").exists())
             payload["learnings"] = []
+        # A same-ID retry after rollback must reuse the exact installed files.
+        original_files = {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in
+                          (self.org.root / "kb").glob("[op]*.md")}
+        self.assertEqual((await self.client.post(url, json=payload)).status_code, 200)
+        await self.published("DRM-001", payload["kb_candidates"], ["oak", "pine"])
+        self.assertTrue(original_files == {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in
+                                          (self.org.root / "kb").glob("[op]*.md")})
+        for path, action in (("/kb","kb_published"),("/kb/new","kb_updated")):
+            previous = self.db.get_audit_logs("kb:new")
+            self.db.execute(f"CREATE TEMP TRIGGER refuse BEFORE INSERT ON audit_log WHEN NEW.action='{action}' "
+                            "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic"):
+                await self.client.post(self.api+path,json=dict(agent="worker",slug="new",title="Other",
+                    type="reference",topic="ops",body="Text",force_new_sibling=True))
+            self.db.execute("DROP TRIGGER refuse")
+            self.assertEqual(self.db.get_audit_logs("kb:new"), previous)
+            if path=="/kb" and not (self.org.root/"kb/new.md").exists():
+                await self.add("new")
+
+
+    async def test_completion_commits_after_cancellation(self) -> None:
+        from runtime.infrastructure.kb_store import KBStore
+        payload = dict(self.mixed(), kb_candidates=[self.candidate(), self.candidate("pine")])
+        url = self.api + "/dreams/DRM-001/complete"
+
+        initial = self.completion_state()
         entered, release = threading.Event(), threading.Event()
         write = KBStore._atomic_write
         def hold(store: KBStore, path: Path, content: str, **kwargs) -> None:
@@ -1645,7 +1720,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 statement = sql.strip().upper()
                 trace.append(statement)
                 if statement.startswith("COMMIT") or statement.startswith("INSERT INTO AUDIT_LOG") and "KB:PINE" in statement:
-                    observations.append(read())
+                    observations.append(self.completion_state())
             def run() -> None:
                 with self.db.observe_trace(record) as observer:
                     func(*args,**kwargs)
@@ -1662,20 +1737,17 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                     await task
         self.assertEqual(observations,[initial,initial])
         self.assertEqual(sum(s.startswith("BEGIN") for s in trace),1)
+        self.assertEqual(sum(s.startswith("COMMIT") for s in trace),1)
+        transaction = trace[next(i for i,s in enumerate(trace) if s.startswith("BEGIN")):
+                            next(i for i,s in enumerate(trace) if s.startswith("COMMIT"))]
+        self.assertEqual(sum(s.startswith("INSERT INTO DREAM_KB_CANDIDATES") for s in transaction), 2)
+        self.assertEqual(sum(s.startswith("UPDATE DREAMS") for s in transaction), 1)
+        for action, count in (("KB_PUBLISHED",2), ("DREAM_COMPLETED",1), ("DREAM_FOUNDER_THREAD_CREATED",1)):
+            self.assertEqual(sum(s.startswith("INSERT INTO AUDIT_LOG") and action in s for s in transaction), count)
         await self.published("DRM-001",payload["kb_candidates"],["oak","pine"])
         self.assertFalse((self.org.root/"kb/oak-2.md").exists())
-        for path, action in (("/kb","kb_published"),("/kb/new","kb_updated")):
-            previous = self.db.get_audit_logs("kb:new")
-            self.db.execute(f"CREATE TEMP TRIGGER refuse BEFORE INSERT ON audit_log WHEN NEW.action='{action}' "
-                            "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
-            with self.assertRaisesRegex(sqlite3.IntegrityError, "synthetic"):
-                await self.client.post(self.api+path,json=dict(agent="worker",slug="new",title="Other",
-                    type="reference",topic="ops",body="Text",force_new_sibling=True))
-            self.db.execute("DROP TRIGGER refuse")
-            self.assertEqual(self.db.get_audit_logs("kb:new"), previous)
-            if path=="/kb" and not (self.org.root/"kb/new.md").exists():
-                await self.add("new")
-
+        self.assertEqual(len(self.db.get_audit_logs_by_action("thread_started")), 1)
+        self.assertEqual(len(self.db.get_audit_logs_by_action("thread_message_sent")), 1)
 
     async def test_kb_install_recovery(self) -> None:
         from runtime.infrastructure.kb_store import KBStore
@@ -1724,13 +1796,14 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                     self.dream(did)
                     self.db.insert_dream_kb_candidate(DreamKbCandidate(
                         dream_id=did, agent_name="worker", status="rejected", **candidate))
-                before = self.snapshot()
+                rejected = rows(self.org, "dream_kb_candidates")
+                before = self.publication_snapshot()
                 payload["memory_proposals"] = [self.proposal()]
                 endpoint = f"{self.api}/dreams/{did}/complete"
                 result = await self.client.post(endpoint, json=payload)
                 self.assertEqual(result.status_code, 422, result.text)
                 self.assertEqual(result.json()["detail"]["code"], "duplicate_candidate_slug")
-                self.assertTrue(before == self.snapshot())
+                self.assertTrue(before == self.publication_snapshot())
                 self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
                 payload["kb_candidates"] = [dict(candidate, slug="pine" if n == 1 else "unique")]
                 if retry is None:
@@ -1746,6 +1819,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.review())["proposals"], [])
                 await self.review("apply", did + ".1", status=404)
 
+                self.assertTrue(rows(self.org, "dream_kb_candidates")[:len(rejected)] == rejected)
                 await self.published(did, payload["kb_candidates"], ["pine" if n == 1 else "unique"])
 
     async def test_transcript_preflight(self) -> None:

@@ -1950,7 +1950,10 @@ raise SystemExit(0 if ok else 1)
         from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
         from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
         from datetime import datetime, timezone, timedelta
+        self.beta, _ = await self.enterAsyncContext(fixture(self.root/(name+"-beta"), slug="beta"))
+        self.beta_state = publication_state(self.beta)
         org, client = await self.enterAsyncContext(fixture(self.root/name))
+        org.db.insert_audit_log("kb:past", "worker", "historical", {"stamp": "unchanged"})
         now = datetime.now(timezone.utc)
         org.db.insert_dream(DreamRecord(id="DREAM-101",agent_name="worker",local_date=now.date().isoformat(),
             scheduled_for=now, window_end=now,status=DreamStatus.RUNNING))
@@ -1973,21 +1976,36 @@ raise SystemExit(0 if ok else 1)
 
     async def refused_publication(self, org, client, body: dict, value: str, endpoint: str = "/dreams/DREAM-101/complete",
                                   status: int = 409) -> None:
+        import logging
         from runtime.daemon.routes import dreams
         before = publication_state(org)
         store = store_for(org.root)
-        with patch.object(dreams.dream_proposals,"save",wraps=dreams.dream_proposals.save) as save, \
-                patch.object(dreams,"_create_agent_thread_locked",wraps=dreams._create_agent_thread_locked) as thread, \
-                patch.object(store,"content_snapshot",wraps=store.content_snapshot) as read:
+        class CheckLog(logging.Handler):
+            matched = False
+
+            def emit(self, record):
+                self.matched |= value in self.format(record)
+
+        with ExitStack() as stack:
+            handler = CheckLog()
+            logging.getLogger().addHandler(handler)
+            stack.callback(logging.getLogger().removeHandler, handler)
+            # Detect transient effects even if a later compensating write would undo them.
+            observed = [(dreams.dream_proposals, "save"), (dreams, "_create_agent_thread_locked"),
+                        (dreams, "_publish_thread_event"), (dreams, "migrate_workspace"),
+                        (os, "replace"), (os, "link")]
+            calls = [stack.enter_context(patch.object(obj, name, wraps=getattr(obj, name))) for obj, name in observed]
+            read = stack.enter_context(patch.object(store, "content_snapshot", wraps=store.content_snapshot))
             response = await client.post("/api/v1/orgs/alpha"+endpoint,json=body)
             self.assertEqual(response.status_code,status)
             if status == 409:
                 self.assertTrue(response.json()["detail"]["code"] == "org_secret_content_refused")
             self.assertTrue(value not in response.text)
+            self.assertFalse(handler.matched)
             self.assertEqual(read.call_count,1)
-            save.assert_not_called()
-            thread.assert_not_called()
+            self.assertFalse(any(call.called for call in calls))
         self.assertTrue(before == publication_state(org))
+        self.assertTrue(self.beta_state == publication_state(self.beta))
 
     async def test_dream_all_authored_fields_refuse(self) -> None:
         for legacy in (False, True):
@@ -2006,6 +2024,9 @@ raise SystemExit(0 if ok else 1)
             self.assertEqual(response.status_code,200)
             self.assertEqual(org.db.get_dream("DREAM-101").new_learnings_count,2)
             self.assertEqual(len(org.db.list_dream_kb_candidates()),2)
+            self.assertEqual(len(org.db.get_audit_logs_by_action("thread_started")), 1)
+            self.assertEqual(len(org.db.get_audit_logs_by_action("kb_published")), 2)
+            self.assertTrue(self.beta_state == publication_state(self.beta))
 
     async def test_admit_allocated_serialized_and_projected_kb(self) -> None:
         org,client,body = await self.publication_fixture("derived")

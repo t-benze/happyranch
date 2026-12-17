@@ -194,7 +194,7 @@ class KBStore:
                     number = 2
                     while slug in occupied:
                         suffix = f"-{number}"
-                        slug = requested[:64-len(suffix)].rstrip("-") + suffix
+                        slug = requested[:64 - len(suffix)] + suffix
                         number += 1
                     entry = replace(entry, slug=slug, requested_slug=requested, source_task=dream_id)
             write = write or self.prepare(entry, agent, update=update)

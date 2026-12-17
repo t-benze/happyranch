@@ -22,7 +22,7 @@ design-system/primitives/Tabs.tsx	79	150	border-transparent	legacy default Tailw
 features/jobs/JobDetailPage.tsx	260	72	bg-current	legacy default Tailwind special colour utility
 features/jobs/JobDetailPane.tsx	23	44	bg-transparent	legacy default Tailwind special colour utility
 features/jobs/JobDetailPane.tsx	25	43	bg-transparent	legacy default Tailwind special colour utility
-features/kb/KbPage.tsx	154	12	border-transparent	legacy default Tailwind special colour utility
+features/kb/KbPage.tsx	106	12	border-transparent	legacy default Tailwind special colour utility
 features/onboarding/OnboardingPage.tsx	307	67	border-current	legacy default Tailwind special colour utility
 features/settings/sections/CustomProfilesSection.tsx	103	64	bg-transparent	legacy default Tailwind special colour utility
 features/settings/sections/CustomProfilesSection.tsx	108	62	bg-current	legacy default Tailwind special colour utility

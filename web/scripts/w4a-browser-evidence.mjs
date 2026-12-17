@@ -1296,7 +1296,7 @@ async function main() {
     chromeVersion = (await (await fetch(`http://127.0.0.1:${devtools.port}/json/version`)).json()).Browser;
     cdp = new CDP(`ws://127.0.0.1:${devtools.port}${devtools.path}`);
     await cdp.ready;
-    if (['workflow-setup', 'kb-publication', 'all'].includes(selectedSlice)) {
+    if (['workflow-setup', 'kb-publication', 'kb', 'all'].includes(selectedSlice)) {
       const urls = new Map();
       cdp.handlers.set('Network.requestWillBeSent', [message => urls.set(message.params.requestId, message.params.request.url)]);
       for (const [event, key, fields] of [
@@ -1875,7 +1875,8 @@ async function main() {
         const from = LEDGER.length;
         // Keep the tested tab foregrounded. Returning from a foreground helper tab
         // independently refetches global metrics, even with no locale change.
-        await crossTabSwitch(page, locale, { background: true });
+        const publicationSwitch = row.id === 'dream-published-link' || row.id.startsWith('kb-compose-draft');
+        await crossTabSwitch(page, locale, { background: publicationSwitch });
         const s = await evaluate(page, state);
         check(`S ${row.id} -> ${locale} same container node`, s.sameContainer, true);
         check(`S ${row.id} -> ${locale} same control node`, s.sameControl, true);
