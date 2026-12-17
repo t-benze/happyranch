@@ -1148,7 +1148,7 @@ def _darwin_scan(target: str, containing_worktree: str | os.PathLike | None,
 
 
 def _check_exclusions(proc: _DeadlineProc, records: dict[str, _Rec], res: ScanResult,
-                      expired: Callable[[], bool]) -> None:
+                      expired: Callable[[], bool], reappeared: set[str]) -> None:
     """A processed number alone proves neither absence nor continued exclusion."""
     gaps = 0
 
@@ -1169,9 +1169,11 @@ def _check_exclusions(proc: _DeadlineProc, records: dict[str, _Rec], res: ScanRe
             return
         if rec.stat_kind == VANISHED:
             st = proc.read_text(rec.pid, "stat", 4096)
-            if st.kind == OK:
+            if rec.pid in reappeared:
+                refuse("reappeared", "list_pids")
+            elif st.kind == OK:
                 refuse("reappeared", "stat")
-            elif st.kind != VANISHED:
+            if st.kind not in (OK, VANISHED):
                 refuse("unverified", "stat", st.errno)
             continue
         if rec.role not in ("root", "other", *EXCEPTION_ROLES):
@@ -1408,7 +1410,9 @@ def _scan_linux(target: str | os.PathLike, raw_proc: RealProc, self_pid: int | N
             res.coverage["identity_read_errors"] += 1
         if st.kind == OK and status.kind == OK:
             rec.identity, _ = _task_identity(st.value, status.value, pid, pid)
-            if rec.identity is not None and rec.identity.threads > bounds.max_threads:
+            # Excluded leaders need their identity but no thread enumeration.
+            if (rec.identity is not None and rec.uid == (agent_uid,) * 4
+                    and rec.identity.threads > bounds.max_threads):
                 rec.identity = None
         records[pid] = rec
         return rec
@@ -1490,6 +1494,7 @@ def _scan_linux(target: str | os.PathLike, raw_proc: RealProc, self_pid: int | N
     # Each pass re-lists and ingests every process that appeared since the last
     # ingest; a pass with no unprocessed process is the observation boundary.
     stable = False
+    reappeared: set[str] = set()
     enum_pass = -1
     for enum_pass in range(bounds.max_enum_passes):
         if expired():
@@ -1507,9 +1512,12 @@ def _scan_linux(target: str | os.PathLike, raw_proc: RealProc, self_pid: int | N
                                "detail": listed.detail})
             break
         res.coverage["total_pids"] = max(res.coverage["total_pids"], len(listed.value))
+        # A replacement can exit before stat, even while another new PID
+        # forces a further pass. Preserve every sighting after initial absence.
+        reappeared.update(p for p in listed.value if p in records and records[p].stat_kind == VANISHED)
         new_pids = [p for p in listed.value if p not in processed]
         if not new_pids:
-            _check_exclusions(proc, records, res, expired)
+            _check_exclusions(proc, records, res, expired, reappeared)
             stable = True
             break
         if enum_pass > 0:
@@ -1585,6 +1593,18 @@ def _scan_linux(target: str | os.PathLike, raw_proc: RealProc, self_pid: int | N
         mounts.inodes = _tree_inodes(roots, expired)
     except (OSError, ValueError, TypeError, OverflowError):
         res.reasons.append("candidate_inventory_unavailable")
+
+    # An exec can replace the image without changing the leader identity.
+    # Match the original observations independently, after resolving roles.
+    for rec in records.values():
+        if rec.role != "member" or rec.ev is None:
+            continue
+        path, st = rec.ev.exe_path, rec.ev.exe_stat
+        if _matches_any(path, roots):
+            res.hits.append({"pid": rec.pid, "tid": rec.pid, "kind": "exe", "evidence": path})
+        elif (mounts.inodes is not None and st is not None
+              and (getattr(st, "st_dev", None), getattr(st, "st_ino", None)) in mounts.inodes):
+            res.hits.append({"pid": rec.pid, "tid": rec.pid, "kind": "exe_inode", "evidence": path})
 
     # scan non-exempt members. F2: bracket each leader observation with PID
     # starttime plus all four UID credentials; a reuse or credential change is

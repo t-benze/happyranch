@@ -103,9 +103,11 @@ block-backed filesystem to exercise mount exclusion, changes after the host
 population check, root mismatches, retained ancestor directories and file
 or mapping hits. Same-mount cases include a retained FD or mapping whose
 only remaining name is inside the candidate, an outside control, invalid
-identities, anonymous maps and inventory drift. N1 checks reappearance,
-UID changes, PID reuse and exemption drift at convergence alongside true
-absence and stable root and exempt controls. It also drives a fresh scan
+identities, anonymous maps and inventory drift. N1 checks executable path
+and hard-link hits before exec, a listed replacement that exits before
+recheck, UID changes, PID reuse and exemption drift. Controls include true
+absence, stable exemptions and 257-thread root, other-user and same-user
+groups across the enumeration limit. It also drives a fresh scan
 after worker churn, binding hits and read failures, exhaustion and a
 shared deadline. It reads directory metadata for /dev/shm and /dev/pts and
 mount IDs from /proc/self/fdinfo. No live scan or action runs.

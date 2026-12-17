@@ -1269,7 +1269,7 @@ def n1(w: Witness) -> None:
             nonlocal listings
             listings += 1
             if listings == 2:
-                if change == 'reappear':
+                if change in ('reappear', 'listed-exit'):
                     hidden.rename(group)
                     credentials(1000, 456)
                 elif change in ('drop', 'other'):
@@ -1288,7 +1288,11 @@ def n1(w: Witness) -> None:
                 elif change == 'exempt-missing':
                     (group / 'cgroup').unlink()
             value = enumerate_pids(limit)
-            if listings == 1 and change in ('absent', 'reappear'):
+            if listings == 1 and change in ('absent', 'reappear', 'listed-exit'):
+                group.rename(hidden)
+            if listings == 2 and change == 'listed-exit':
+                fd = thread / 'fd/6'
+                w.check('42' in value.value and fd.samefile(child), 'N1_listed_holder')
                 group.rename(hidden)
             return value
 
@@ -1317,7 +1321,47 @@ def n1(w: Witness) -> None:
             w.check(ok, 'N1_slot_' + change)
         else:
             failures.append((change, result.state, result.reasons))
-    credentials(1000)
+    # A listed replacement exits before the independent stat recheck.
+    (thread / 'fd/6').symlink_to(child)
+    result = scanner.scan(target, proc=slot_source('listed-exit'), self_pid=99, agent_uid=1000)
+    hidden.rename(group)
+    (thread / 'fd/6').unlink()
+    ok = result.state == 'unknown' and 'convergence_reappeared:42' in result.reasons
+    if ok:
+        w.check(ok, 'N1_slot_listed_exit')
+    else:
+        failures.append(('listed-exit', result.state, result.reasons))
+
+    # A stable excluded pool does not need thread enumeration. Its leader
+    # still needs a verifiable identity, and an in-scope pool is capped.
+    for tid in range(100, 356):
+        (thread.parent / str(tid)).mkdir()
+    for uid in (0, 2000, 1000):
+        credentials(uid)
+        (group / 'stat').write_text('42 (worker) S 0 ' + '0 ' * 15 + '257 0 123\n')
+        source = real_proc(str(proc))
+        if uid == 1000:
+            # A cap violation at snapshot still binds if the group shrinks
+            # before the next leader read would independently enforce it.
+            read = source.read_text
+
+            def shrink(pid: str, rel: str, limit: int) -> scanner.Outcome:
+                value = read(pid, rel, limit)
+                if pid == '42' and rel == 'stat' and '257 0 123' in value.value:
+                    for tid in range(100, 356):
+                        (thread.parent / str(tid)).rmdir()
+                    credentials(1000)
+                return value
+
+            source.read_text = shrink
+        result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+        ok = (result.state == 'unknown' and 'identity_malformed:42' in result.reasons
+              if uid == 1000 else result.state == 'clear_observation')
+        if ok:
+            w.check(ok, f'N1_pool_{uid}')
+        else:
+            failures.append(('pool', uid, result.state, result.reasons))
+    w.check(list(thread.parent.iterdir()) == [thread], 'N1_pool_shrank')
 
     # Denials followed by exit, and a dead leader whose group and host
     # view disappear together. None may be mistaken for clean census churn.
@@ -1478,11 +1522,21 @@ def n1(w: Witness) -> None:
                 return slot_source(case)
             source = real_proc(str(proc))
             read, link, listing = source.read_text, source.readlink, source.listdir
-            host_reads = censuses = 0
+            host_reads = censuses = status_reads = 0
 
             def observe(pid: str, rel: str, limit: int) -> scanner.Outcome:
-                nonlocal host_reads, elapsed
+                nonlocal host_reads, elapsed, status_reads
                 value = read(pid, rel, limit)
+                if case.startswith('exec-') and pid == '42' and rel == 'status' and attempts == 1:
+                    # Only the second status read follows classification. Exec
+                    # keeps PID, start and credentials but replaces the image.
+                    status_reads += 1
+                    if status_reads == 2:
+                        w.check((group / 'exe').samefile(tool), 'N1_before_' + case)
+                        for path in (group, thread):
+                            (path / 'exe').unlink()
+                            (path / 'exe').symlink_to(sys.executable)
+                        (thread / 'maps').write_text('')
                 if attempts == 1 and rel == 'task/32/maps' and case == 'error':
                     return scanner.Outcome(scanner.ERROR)
                 if pid == '99' and rel == 'mountinfo':
@@ -1627,6 +1681,27 @@ def n1(w: Witness) -> None:
             failures.append((mode, result.state, result.reasons))
         else:
             w.check(ok, 'N1_retained_' + mode)
+    # Classification sees the candidate before exec. An outside hard link
+    # requires the saved stat, because the path alone cannot match.
+    tool = target / 'tool'
+    shutil.copy('/bin/true', tool)
+    image_alias = w.evidence / 'tool-link'
+    os.link(tool, image_alias)
+    for args in (['init'], ['add', 'tool']):
+        w.check(w.run(['git', '-C', str(target), *args])['exit_code'] == 0, 'N1_tool_' + args[0])
+    for case, image, kind in (('exec-path', tool, 'exe'), ('exec-alias', image_alias, 'exe_inode')):
+        for path in (group, thread):
+            (path / 'exe').unlink(missing_ok=True)
+            (path / 'exe').symlink_to(image)
+        (thread / 'maps').write_text(f'1000-2000 r-xp 0 {major:x}:{minor:x} {tool.stat().st_ino} {image}\n')
+        result, attempts = run_peer(case, 1, 2)
+        ok = (result.state == 'blocked' and attempts == 1 and (group / 'exe').samefile(sys.executable)
+              and any(h['pid'] == '42' and h['kind'] == kind and h['evidence'] == str(image)
+                      for h in result.hits))
+        if ok:
+            w.check(ok, 'N1_' + case)
+        else:
+            failures.append((case, result.state, attempts, result.reasons))
     if failures:
         raise AssertionError('N1_failures:' + repr(failures))
 

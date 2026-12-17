@@ -2840,9 +2840,16 @@ the candidate tree, including the containing worktree for a cache. A match
 blocks. Missing object identity or an incomplete or changed inventory
 refuses clearance. Anonymous mappings with `00:00 0` need no file identity.
 
-At the converging PID listing, a previously absent slot must still be
-absent. Root, other-user and exempt processes must retain their start time
-and all four UIDs. Exemptions also require the same name and unambiguous
+For non-exempt same-user leaders, an executable path or device and inode
+match observed during classification blocks even if the process later
+executes another program. Exempt executable evidence remains optional.
+
+A previously absent PID must stay absent from subsequent listings and
+the independent stat recheck at convergence. A listed return counts even
+if the replacement exits before that recheck. Root, other-user and exempt
+processes must retain their start time and all four UIDs. The thread cap
+still applies to members. It does not discard identity evidence for root
+or other-user leaders. Exemptions also require the same name and unambiguous
 cgroup unit. Reappearance, drift or failed verification refuses the scan.
 The first 64 such gaps include PID, reason, field and available errno in
 `cycles`. Coverage counts any additional gaps in `gap_overflow`.
