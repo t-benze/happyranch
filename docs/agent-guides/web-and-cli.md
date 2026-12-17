@@ -6145,10 +6145,12 @@ defines the disclosure and delivery rules.
   page's Retry is behind the dialog), until both reads recover and a current
   eligible preview exists. Retry re-reads the task and chain without closing
   the composer. From its click, Send (button and handler) stays disabled
-  until the latest Retry's task and chain reads have both completed
-  successfully and neither is still fetching; one held or failed read keeps
-  Send disabled and Retry offered, and an earlier overlapping Retry cannot
-  re-enable it. Sending still needs the explicit Send.
+  until the latest Retry's own task and chain reads have both completed
+  successfully; one held or failed read keeps Send disabled and Retry
+  offered, and an earlier overlapping Retry cannot re-enable it. Other
+  updates of the same task views (a saved draft's destination check, a
+  progress refresh, a settled receipt) may change what is shown but never
+  end Retry's hold. Sending still needs the explicit Send.
 - **Thread transcript.** A Founder question with `discussion_card` shows the
   frozen card beneath it. The step link opens the selected task, the top-level
   task is listed when different, and the inline outcome or the conditional

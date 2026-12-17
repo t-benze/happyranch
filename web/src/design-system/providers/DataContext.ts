@@ -220,10 +220,10 @@ export interface TaskDiscussionActions {
   destination: (generation: string) => Promise<TaskDiscussion | null>;
   settled: (threadId: string) => Promise<void>;
   /**
-   * Re-read the task views (retry after "Discussion unavailable"). Resolves
-   * true only when both detail reads of this step (task and chain) finished a
-   * fresh successful read and are idle; false when either failed or is still
-   * fetching. Never rejects for a failed read.
+   * Re-read the task views (retry after "Discussion unavailable"). Performs
+   * this call's own task and chain reads and resolves true only when both of
+   * those reads succeeded; false when either failed. The result never comes
+   * from shared cache state. Never rejects for a failed read.
    */
   refresh: () => Promise<boolean>;
 }

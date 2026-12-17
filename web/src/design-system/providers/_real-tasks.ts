@@ -464,15 +464,20 @@ function useTaskDiscussion(taskId: string): TaskDiscussionActions {
       ]);
     },
     refresh: async () => {
-      // Settling proves nothing: invalidation absorbs fetch errors. Report
-      // success only when BOTH detail reads of this step completed a fresh
-      // successful read started by this call and none is still fetching.
-      const started = Date.now();
-      await invalidateTaskViews(qc, slug, taskId);
-      return TASK_DETAIL_KEYS.every((family) => {
-        const state = qc.getQueryState([family, slug, taskId]);
-        return state?.status === 'success' && state.fetchStatus === 'idle' && state.dataUpdatedAt >= started;
-      });
+      // The outcome comes only from this call's OWN task and chain reads,
+      // never from cache state: another writer (a saved draft's destination
+      // lookup, a progress refresh, a receipt settle) can put success in the
+      // cache, and invalidation absorbs fetch errors. Each successful read
+      // still updates its cached view for display.
+      void invalidateTaskViews(qc, slug);
+      const reads = await Promise.allSettled(
+        TASK_DETAIL_KEYS.map(async (family) => {
+          const response = await tasksApi.getTask(slug, taskId);
+          if (response.task?.task_id !== taskId) throw new Error('task_selection_mismatch');
+          qc.setQueryData([family, slug, taskId], response);
+        }),
+      );
+      return reads.every((read) => read.status === 'fulfilled');
     },
   }), [qc, slug, taskId]);
 }
