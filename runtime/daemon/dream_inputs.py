@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
+import sqlite3
 
 from runtime.infrastructure.learnings_store import MemoryStore, _compaction_timestamp
 from runtime.org_secrets.output import current_snapshot, mask
@@ -60,13 +61,19 @@ def _records(db, owner, start, end):
     # microseconds. No task result, transcript, output file or audit prose.
     bounds = (owner, (start - timedelta(days=1)).date().isoformat(),
               (end + timedelta(days=2)).date().isoformat())
-    tasks = db.execute(
+
+    def fetch(sql: str) -> list[sqlite3.Row]:
+        # On the shared connection, keep the Database lock through the last step.
+        if isinstance(db, sqlite3.Connection):
+            return db.execute(sql, bounds).fetchall()
+        return db.fetch_all_readonly(sql, bounds)
+
+    tasks = fetch(
         """SELECT id, completed_at, brief, note AS output_summary FROM tasks
-           WHERE assigned_agent=? AND status='completed' AND completed_at>=? AND completed_at<?""",
-        bounds).fetchall()
-    audit = db.execute(
+           WHERE assigned_agent=? AND status='completed' AND completed_at>=? AND completed_at<?""")
+    audit = fetch(
         """SELECT id, timestamp, action, task_id FROM audit_log
-           WHERE agent=? AND timestamp>=? AND timestamp<?""", bounds).fetchall()
+           WHERE agent=? AND timestamp>=? AND timestamp<?""")
 
     def eligible(rows, key):
         result = []

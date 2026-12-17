@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -1629,6 +1630,34 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Excluded", prompt)
         self.assertNotIn("Foreign note", prompt)
         self.assertNotIn("MEM-007", prompt)
+
+    def test_dream_records_fetch_under_database_lock(self) -> None:
+        from runtime.daemon.dream_inputs import _records
+
+        args = ("worker", self.end - timedelta(days=1), self.end)
+        self.task(4, self.end - timedelta(hours=1))
+        events = [self.db.insert_audit_log("AGENT-worker", "worker", action)
+                  for action in ("first", "second")]
+        with self.db._conn as conn:
+            conn.executemany("UPDATE audit_log SET timestamp=? WHERE id=?",
+                             [(args[1].isoformat(), event) for event in events])
+
+        # SQLite invokes the row factory during fetch, after execute returns.
+        observed = []
+        def observe(cursor: sqlite3.Cursor, values: tuple) -> sqlite3.Row:
+            row = sqlite3.Row(cursor, values)
+            observed.append((row["id"], self.db._lock._is_owned()))
+            return row
+
+        original = conn.row_factory
+        try:
+            conn.row_factory = observe
+            records = _records(self.db, *args)
+        finally:
+            conn.row_factory = original
+        self.assertCountEqual(observed, [(key, True) for key in ("TASK-1", "TASK-4", *events)])
+        self.assertEqual(_records(conn, *args), records)
+        self.assertEqual(_records(None, *args), ([], []))
 
     async def test_omissions(self):
         start = self.end - timedelta(days=7)
