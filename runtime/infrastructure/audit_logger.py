@@ -1683,6 +1683,22 @@ class AuditLogger:
             payload={"executor": executor, "model": model, **({"reasoning_effort": reasoning_effort} if reasoning_effort is not None else {})},
         )
 
+    def log_kb_write(self, actor: str, slug: str, revision: str, *, before: str | None = None,
+                     requested: str | None = None, dream_id: str | None = None,
+                     candidate_id: int | None = None) -> None:
+        """The caller owns the transaction, including the dream's provenance row."""
+        payload = dict(v=1, source="dream" if dream_id else "agent", actor_id=actor,
+                       slug=slug, revision_sha256=revision)
+        if before is None:
+            payload.update(author_id=actor, requested_slug=requested or slug,
+                           dream_id=dream_id, candidate_id=candidate_id)
+        else:
+            payload.update(before_sha256=before)
+        self._db.insert_audit_log_uncommitted(
+            task_id="kb:" + slug, agent=actor,
+            action="kb_updated" if before else "kb_published", payload=payload,
+        )
+
     def log_dream_completed(
         self,
         dream_id: str,
@@ -1691,8 +1707,10 @@ class AuditLogger:
         new_learnings_count: int,
         kb_candidate_count: int,
         founder_thread_id: str | None,
+        uncommitted: bool = False,
     ) -> None:
-        self._db.insert_audit_log(
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        insert(
             task_id=dream_id, agent=agent,
             action="dream_completed",
             payload={
@@ -1721,11 +1739,13 @@ class AuditLogger:
 
     def log_dream_founder_thread_created(
         self, dream_id: str, agent: str, *, founder_thread_id: str,
+        uncommitted: bool = False,
     ) -> None:
         """A dream completion created a founder-only thread (spec "Audit And
         Token Usage": dream_founder_thread_created). Scoped to the dream id;
         the thread itself separately emits thread_started/thread_message_sent."""
-        self._db.insert_audit_log(
+        insert = self._db.insert_audit_log_uncommitted if uncommitted else self._db.insert_audit_log
+        insert(
             task_id=dream_id, agent=agent,
             action="dream_founder_thread_created",
             payload={"founder_thread_id": founder_thread_id},

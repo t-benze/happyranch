@@ -172,7 +172,7 @@ happyranch kb delete    --org <slug> <slug> --agent <you> --confirm [--as-founde
 happyranch kb reindex   --org <slug>
 ```
 
-Any agent reads/writes; team managers delete (audited); the founder overrides delete via `--as-founder`. Founder rulings on escalated tasks are written through plain `happyranch kb add` — set `source_task: TASK-XXX` in the frontmatter to keep the link to the escalation.
+Any agent can read or write. Team managers can delete. The founder can override deletion with `--as-founder`. KB adds and dream `kb_candidates` publish immediately to the whole org. Keep private material in owner-reviewed memory suggestions. Use `dreams show DREAM-001 --org <slug> --json` to find the actual `promoted_kb_slug`. For agent adds, `--force-new-sibling` allows similar titles or tags. An occupied slug still requires an explicit update or a different slug. Founder rulings on escalated tasks are written through plain `happyranch kb add` — set `source_task: TASK-XXX` in the frontmatter to keep the link to the escalation.
 
 ## Per-agent memory
 

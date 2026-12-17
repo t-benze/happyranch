@@ -4249,7 +4249,8 @@ class ClaudeWorkspaceAdapter:
             *_memory_bootstrap_section(workspace),
             "## Knowledge Base (shared across agents)\n",
             "Path: `<runtime>/orgs/<slug>/kb/`. Read: everyone. Write: any agent (via `--from-file`).",
-            "Delete: any team manager (audited); founder via `--as-founder`.",
+            "Delete: any team manager or founder via `--as-founder`.",
+            "KB adds and dream KB submissions immediately reach the whole org. Private memory suggestions stay owner-only.",
         ]
         if include_start_task:
             sections.extend([

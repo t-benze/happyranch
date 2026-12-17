@@ -1,6 +1,6 @@
 ---
 name: dream
-description: Use this skill only when the daemon starts a private scheduled dream invocation. It can propose owner-reviewed memory changes, add lessons, suggest KB candidates and request a founder thread.
+description: Use this skill only when the daemon starts a private scheduled dream invocation. It can propose owner-reviewed memory changes, add lessons, publish shared KB entries and request a founder thread.
 ---
 
 # dream
@@ -44,7 +44,7 @@ injection, and inherited environment is not stripped or isolated by this policy.
    source before relying on it. Superseded and evicted notes are historical.
    For an existing note, propose a correction, replacement or retirement for
    the owner to review. Never edit, retire or promote a note during a dream.
-3. Identify possible org-wide KB candidates, but do not write KB entries directly.
+3. Include only shareable, durable guidance. Completion immediately publishes every `kb_candidates` entry to the org. Private memory proposals still require owner review.
 4. If founder attention is needed, prepare a short founder-visible thread body.
 5. Write KB candidate bodies to temporary markdown files.
 6. Write a JSON payload to an absolute writable path, for example
@@ -170,8 +170,8 @@ do not blindly replay effects, invent another occurrence or claim completion.
 
 ## Rules
 
-- Keep the full dream private unless `founder_thread.needed` is true.
-- Do not write KB entries directly. Dreams produce KB candidates for founder review.
+- Keep transcripts private. Share only the selected entries and any requested founder message.
+- Use the callback for KB publication. There is no approval queue. Supply plain Markdown up to 32 KiB. A name conflict gets a suffix starting at `-2`. Check dream detail for the actual slug.
 - Do not dispatch tasks or other agents from a dream.
 - Do not call `happyranch report-completion`.
 - Use `body_path` for KB candidate bodies so the JSON payload stays small.

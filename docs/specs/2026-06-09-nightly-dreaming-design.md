@@ -7,7 +7,7 @@
 
 ## Goal
 
-Add a nightly "dreaming" mechanism: a scheduled private self-reflection run for selected agents. A dream lets an agent review recent work since its last successful dream, extract durable private learnings, propose KB candidates for founder review, and notify the founder only when there is meaningful output.
+Add a nightly "dreaming" mechanism: a scheduled private self-reflection run for selected agents. A dream lets an agent review recent work since its last successful dream, extract durable private learnings, publish shared KB entries, and notify the founder only when there is meaningful output.
 
 Dreams are intentionally separate from:
 
@@ -19,7 +19,7 @@ Dreams reuse executor infrastructure where practical, but they have their own li
 
 ## Non-Goals
 
-- No automatic KB writes from dreams. Dreams may produce KB candidates only.
+- Only explicit KB submissions are shared. Private memory suggestions remain owner-reviewed.
 - No multi-turn internal dialogue in v1. Each dream is one reflective invocation.
 - No dream rows in task lists or task metrics.
 - No replay of every missed day after daemon downtime.
@@ -314,12 +314,9 @@ the summary. Exceeding 1,048,576 bytes returns 422 `transcript_too_large`.
 1. Stage this request's proposals or discard an earlier stage for an empty batch.
 2. If requested, compose the founder-only thread, opening message and thread audits.
 3. Migrate legacy learnings if needed, write reflections with the dream ID as `source_task` and refresh the memory index.
-4. Store KB candidates in `dream_kb_candidates`.
-5. Write the private dream transcript.
-6. Mark the dream `completed`, making the staged proposals visible to the owner.
-7. Audit founder thread creation if applicable, then completion with counts and optional thread ID.
-
-An I/O failure can leave earlier writes in place. Inspect those effects before retrying.
+4. Write the private transcript.
+5. Install the admitted KB files and replace the index once.
+6. In one SQLite transaction insert directly promoted provenance and `kb_published` per entry, mark the running dream completed with submitted totals, append any `dream_founder_thread_created` and then `dream_completed`. A failed insert rolls back that transaction. Only completion exposes staged private proposals.
 
 The founder thread body should mention candidate ids/slugs and summarize why attention is needed. It must not add other agent recipients automatically. If another agent should be looped in, the thread can recommend that action to the founder.
 
@@ -404,36 +401,23 @@ happyranch dreams list   --org <slug> [--agent <name>] [--limit N]
 happyranch dreams show   --org <slug> DREAM-001 [--json]
 ```
 
-Potential later CLI/API:
+## Shared KB publication
 
-```bash
-happyranch dreams candidates list --org <slug> [--agent <name>]
-happyranch dreams candidates promote --org <slug> <candidate-id> --kb-slug <slug>
-happyranch dreams candidates reject --org <slug> <candidate-id> --reason <why>
-```
+Every `kb_candidates` item immediately becomes an active, searchable org entry. The CLI expands `body_path` locally. Submit only shareable Markdown. The outer header records the actual slug, requested slug, title, topic, UTC stamps, owner, type `precedent` and `source_task` equal to the dream ID. Embedded YAML remains body text. Rationale stays in history. Private memory proposals remain owner-only.
 
-Promotion can be a follow-up feature. V1 only needs to persist and show candidates clearly.
+Hold the org DB writer gate before the KB writer gate. Prepare and validate **before step 1**, including all submitted fields, allocated names, exact stamped files and every intermediate and final index under one secret snapshot. A match returns 409 `org_secret_content_refused` with zero effects. Use ordinary KB structure and 32 KiB validation. A repeated requested slug for this dream returns 422 `duplicate_candidate_slug`. In request order reserve active, archived, already allocated and search/stats/reindex names. Choose the first free suffix from `-2` upward, trimming the stem to fit 64 characters. Similar titles are allowed. Agent adds still return 409 `slug_exists` or `near_duplicate`. Only the latter permits `--force-new-sibling`. Update explicitly.
 
-### Candidate accept / dismiss daemon route (design-overhaul Phase 2)
+Drain admitted writes on cancellation. Hold the synchronous SQLite lock only for SQL work, with no awaits. See [audit shapes](../agent-guides/features-and-invariants.md) for the body-free `kb:<slug>` events. An audit failure fails the call. A direct add/update attempts to undo its own unchanged bytes on failure.
 
-As of design-overhaul, candidate status mutation is exposed as daemon HTTP routes:
+| Interruption | Durable result and action |
+| --- | --- |
+| Crash after file installation or transaction failure before commit | Files remain active and may lack publication audits. No partial completion transaction survives. The dream stays running. Startup marks eligible rows failed with `daemon_restart`. Live, deferred, ambiguous and possibly launched owners retain existing preservation and stuck-dream handling. No automatic replay. |
+| Mid-batch installation failure | 5xx, no completion transaction. Remove only this attempt’s unchanged new files. Changed files and unsuccessful removals can leave active, unaudited entries. Earlier thread, memory and transcript effects can remain. Inspect before any retry. |
+| Index replacement failure | Log and continue to the transaction. Entries remain active. Repair the derived index with `happyranch kb reindex --org <slug>`. This failure alone does not suppress audits. |
 
-```
-POST /api/v1/orgs/{slug}/dreams/candidates/{candidate_id}/accept
-POST /api/v1/orgs/{slug}/dreams/candidates/{candidate_id}/dismiss
-```
+Only interrupted or failed installs or commits can leave new files without audits. A retry on a still-running dream reuses the same active file when `source_task`, `requested_slug` and stored body bytes match. A different dream allocates independently. This does not deduplicate private effects or threads.
 
-- **Accept** creates a live KB entry via the existing KB write path (slug
-  validation, slug-exists guard) and sets the candidate `status` to
-  `promoted` with `promoted_kb_slug` set. Only `pending` candidates can be
-  accepted; `rejected`, `superseded`, and other non-`pending`/non-`promoted`
-  states return 400. Already-`promoted` candidates are idempotent (200).
-- **Dismiss** sets the candidate `status` to `rejected`. Dismiss of an
-  already-`rejected` candidate is idempotent (200).
-- Edit-before-accept remains deferred; accept-then-edit reuses the existing
-  KB edit route.
-
-Dashboard integration is not required in v1, but audit rows should make future dashboard cards straightforward.
+History retains `kb_candidate_count` as the submitted total. List compatibility accepts `include_candidates=pending` with zero count and an empty list. Detail labels old pending rows `historical_unpublished` and links promoted rows by actual slug. Both authenticated legacy decision POSTs return 410 `kb_review_retired`. No backfill or audit rewrite. Before rollout finish older invocations that expected review, refresh bundled prompts and web clients together, and restart the daemon through normal operator procedures. Old clients submitting candidates to the new daemon publish immediately.
 
 ## Audit And Token Usage
 

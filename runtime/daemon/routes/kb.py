@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from runtime.org_secrets.content import admit
 
+import asyncio
+import hashlib
 import logging
 from typing import Optional
 
@@ -12,6 +14,8 @@ from pydantic import BaseModel
 _log = logging.getLogger(__name__)
 
 from runtime.daemon.auth import require_token
+from runtime.daemon.routes.agents import _finish_consumer_write
+from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.daemon.org_state import OrgState
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.infrastructure.kb_store import (
@@ -19,6 +23,7 @@ from runtime.infrastructure.kb_store import (
     InvalidSlug,
     KBEntry,
     KBStore,
+    KBWrite,
     NotFound,
     SlugExists,
 )
@@ -135,66 +140,60 @@ class KBUpdateBody(BaseModel):
     supersedes: Optional[str] = None
 
 
-def _raise_invalid_entry(exc: InvalidEntry) -> None:
-    code = exc.code
-    status_code = 413 if code == "entry_too_large" else 400
-    raise HTTPException(status_code=status_code, detail={"code": code, "message": str(exc)})
-
-
-def _kb_write(
-    org: OrgState, entry: KBEntry, agent: str, force_new_sibling: bool
-) -> KBEntry:
-    store = _store(org)
-    admit(org.root, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
+def prepare_writes(store: KBStore, entries: list[KBEntry], agent: str, *, dream_id: str | None = None,
+                   update: bool = False, force_new_sibling: bool = False) -> tuple[list[KBWrite], str]:
     try:
-        store.validate_slug(entry.slug)
+        if not dream_id and not update:
+            entry, = entries
+            admit(store.root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
+            store.validate_slug(entry.slug)
+            if store.path_for(entry.slug).exists():
+                raise HTTPException(409, detail={"code": "slug_exists"})
+            if not force_new_sibling and store.find_near_duplicates(title=entry.title, tags=entry.tags):
+                raise HTTPException(409, detail={"code": "near_duplicate", "suggestion": "update"})
+        return store.prepare_batch(entries, agent, dream_id=dream_id, update=update)
     except InvalidSlug as exc:
-        raise HTTPException(status_code=400, detail={"code": "invalid_slug", "message": str(exc)})
-    if store.path_for(entry.slug).exists():
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "slug_exists"},
-        )
-    if not force_new_sibling:
-        dups = store.find_near_duplicates(title=entry.title, tags=entry.tags)
-        if dups:
-            raise HTTPException(
-                status_code=409,
-                detail={
-                    "code": "near_duplicate",
-                    "suggestion": "update",
-                },
-            )
-    try:
-        written = store.write_entry(entry, agent=agent)
-    except SlugExists:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "slug_exists"},
-        )
+        raise HTTPException(400, detail={"code": "invalid_slug", "message": str(exc)}) from exc
+    except (SlugExists, FileExistsError) as exc:
+        raise HTTPException(409, detail={"code": "slug_exists"}) from exc
     except InvalidEntry as exc:
-        _raise_invalid_entry(exc)
+        status = 413 if exc.code == "entry_too_large" else 400
+        raise HTTPException(status, detail={"code": exc.code, "message": str(exc)}) from exc
+    except NotFound as exc:
+        raise HTTPException(404, detail={"code": "not_found", "slug": entries[0].slug}) from exc
+
+
+def _write_agent(org: OrgState, body: KBAddBody | KBUpdateBody) -> KBEntry:
+    store = _store(org)
+    entry = KBEntry(**body.model_dump(exclude={"agent", "force_new_sibling"}))
+    writes, index = prepare_writes(store, [entry], body.agent, update=isinstance(body, KBUpdateBody),
+                                   force_new_sibling=isinstance(body, KBAddBody) and body.force_new_sibling)
+    write, = writes
+    before = hashlib.sha256(write.previous).hexdigest() if write.previous is not None else None
     try:
-        store.regenerate_index()
-    except Exception:  # noqa: BLE001 — regen is non-fatal per spec §6.3
-        _log.warning("kb _index.md regeneration failed after write", exc_info=True)
-    return written
+        store.install(writes, index)
+    except FileExistsError as exc:
+        raise HTTPException(409, detail={"code": "slug_exists"}) from exc
+    try:
+        with org.db._lock:
+            if org.db.in_transaction:
+                raise RuntimeError("KB audit needs its own transaction")
+            with org.db._conn:
+                AuditLogger(org.db).log_kb_write(body.agent, entry.slug, write.digest, before=before)
+    except Exception:
+        store.undo(writes)
+        try:
+            store.regenerate_index()
+        except Exception:
+            _log.warning("KB rollback index rebuild failed. Run kb reindex.")
+        raise
+    return write.entry
 
 
 @router.post("/kb")
 async def add_kb(slug: str, body: KBAddBody, org: OrgDep) -> dict:
-    entry = KBEntry(
-        slug=body.slug,
-        title=body.title,
-        type=body.type,
-        topic=body.topic,
-        tags=body.tags,
-        body=body.body,
-        source_task=body.source_task,
-        supersedes=body.supersedes,
-    )
-    async with org.kb_lock:
-        written = _kb_write(org, entry, agent=body.agent, force_new_sibling=body.force_new_sibling)
+    async with org.db_lock, org.kb_lock:
+        written = await _finish_consumer_write(asyncio.to_thread(_write_agent, org, body))
     return {"slug": written.slug, "updated_at": written.updated_at}
 
 
@@ -209,32 +208,8 @@ async def reindex_kb(slug: str, org: OrgDep) -> dict:
 async def update_kb(slug: str, entry_slug: str, body: KBUpdateBody, org: OrgDep) -> dict:
     if body.slug != entry_slug:
         raise HTTPException(status_code=400, detail={"code": "slug_mismatch"})
-    store = _store(org)
-    entry = KBEntry(
-        slug=body.slug,
-        title=body.title,
-        type=body.type,
-        topic=body.topic,
-        tags=body.tags,
-        body=body.body,
-        source_task=body.source_task,
-        supersedes=body.supersedes,
-    )
-    async with org.kb_lock:
-        try:
-            store.validate_slug(entry.slug)
-        except InvalidSlug as exc:
-            raise HTTPException(status_code=400, detail={"code": "invalid_slug", "message": str(exc)})
-        try:
-            updated = store.update_entry(entry, agent=body.agent)
-        except NotFound:
-            raise HTTPException(status_code=404, detail={"code": "not_found", "slug": entry_slug})
-        except InvalidEntry as exc:
-            _raise_invalid_entry(exc)
-        try:
-            store.regenerate_index()
-        except Exception:  # noqa: BLE001 — regen is non-fatal per spec §6.3
-            _log.warning("kb _index.md regeneration failed after write", exc_info=True)
+    async with org.db_lock, org.kb_lock:
+        updated = await _finish_consumer_write(asyncio.to_thread(_write_agent, org, body))
     return {"slug": updated.slug, "updated_at": updated.updated_at, "updated_by": updated.updated_by}
 
 

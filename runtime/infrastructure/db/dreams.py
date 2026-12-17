@@ -271,7 +271,11 @@ class DreamsMixin:
 
     @_synchronized
     def insert_dream_kb_candidate(self, candidate: DreamKbCandidate) -> None:
-        self._conn.execute(
+        self._insert_candidate(candidate)
+        self._conn.commit()
+
+    def _insert_candidate(self, candidate: DreamKbCandidate) -> int:
+        with closing(self._conn.execute(
             """INSERT INTO dream_kb_candidates (
                 dream_id, agent_name, slug, title, topic, rationale,
                 body_markdown, status, promoted_kb_slug, created_at, updated_at
@@ -283,8 +287,44 @@ class DreamsMixin:
                 candidate.promoted_kb_slug, candidate.created_at.isoformat(),
                 candidate.updated_at.isoformat(),
             ),
-        )
-        self._conn.commit()
+        )) as cursor:
+            return cursor.lastrowid
+
+    @_synchronized
+    def commit_dream_completion(
+        self, dream_id: str, agent: str, *, summary: str, transcript_path: str,
+        new_learnings_count: int, founder_thread_id: str | None,
+        publications: list[tuple[DreamKbCandidate, str]],
+    ) -> None:
+        """One terminal transition. No file I/O or async work under the SQLite lock."""
+        from runtime.infrastructure.audit_logger import AuditLogger
+
+        if self._conn.in_transaction:
+            raise RuntimeError("dream completion needs its own transaction")
+        audit = AuditLogger(self)
+        with self._conn:
+            for candidate, digest in publications:
+                cid = self._insert_candidate(candidate)
+                audit.log_kb_write(agent, candidate.promoted_kb_slug, digest,
+                                   requested=candidate.slug, dream_id=dream_id, candidate_id=cid)
+            with closing(self._conn.execute(
+                """UPDATE dreams SET status='completed', ended_at=?, summary=?, transcript_path=?,
+                    new_learnings_count=?, kb_candidate_count=?, founder_thread_id=?
+                    WHERE id=? AND status='running'""",
+                (_now().isoformat(), mask_db_text(self, summary), transcript_path, new_learnings_count,
+                 len(publications), founder_thread_id, dream_id),
+            )) as updated:
+                if updated.rowcount != 1:
+                    raise RuntimeError("dream no longer running")
+            if founder_thread_id is not None:
+                audit.log_dream_founder_thread_created(
+                    dream_id, agent, founder_thread_id=founder_thread_id, uncommitted=True,
+                )
+            audit.log_dream_completed(
+                dream_id, agent, new_learnings_count=new_learnings_count,
+                kb_candidate_count=len(publications), founder_thread_id=founder_thread_id,
+                uncommitted=True,
+            )
 
     @_synchronized
     def list_dream_kb_candidates(
