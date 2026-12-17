@@ -418,6 +418,8 @@ const kbAudit = ['kb_published', 'kb_updated'].map((action, i) => ({
     ...(i ? { before_sha256: 'b'.repeat(64) } : { author_id: 'worker', requested_slug: 'oak', dream_id: null, candidate_id: null }) },
 }));
 const API_ROUTES = {
+  [`/api/v1/orgs/${ORG}/kb/oak`]: { ...W4D_KB, slug: 'oak', body: 'Ordinary oak body' },
+  [`/api/v1/orgs/${ORG}/kb/oak%0A`]: { ...W4D_KB, slug: 'oak\n', body: 'Legacy oak body' },
   [`/api/v1/orgs/${ORG}/kb/oak-2`]: { ...W4D_KB, slug: 'oak-2', title: 'Oak guide', topic: 'ops', type: 'precedent',
     tags: [], body: 'OakBody', authored_by: 'product_lead', source_task: 'DREAM-0011' },
   [`/api/v1/orgs/${ORG}/kb/search`]: { hits: [{ slug: 'raw-knowledge', title: W4D_KB.title, snippet: 'Search result marker', score: 5 }] },
@@ -635,6 +637,11 @@ function startServer(root) {
           }
           if (p.includes('/usage/') && mode === 'stale') USAGE_REFRESH_FAILED.add(p + url.search + ref.search);
           let payload = api(p, url.search);
+          if (ref.searchParams.has('legacyHistory') && p === `/api/v1/orgs/${ORG}/dreams/DREAM-0011`) {
+            payload = { ...DREAM_DETAIL, kb_candidates: ['oak\n', 'search', 'stats'].map((slug, i) => ({
+              ...DREAM_DETAIL.kb_candidates[1], id: 20 + i, slug, promoted_kb_slug: slug, title: `Legacy ${slug}`,
+            })) };
+          }
           if (p.includes('/usage/') && mode === 'empty-zone') payload = { ...payload, timezone: '' };
           if (p.includes('/usage/') && mode === 'empty') payload = p.endsWith('/workload') ? { ...USAGE_META, agents: [] } : { ...USAGE_META, cohorts: [], rows: [], unattributed: { current: USAGE_UNATTRIBUTED, previous: null } };
           response.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -848,6 +855,24 @@ const VIEW_ROUTES = [
       'dreams.rail.overview', 'dreams.rail.candidates', 'dreams.rail.scheduleNote', ['dreams.count.reflections', { count: 3 }],
     ],
     verbatim: ['DREAM-0012', 'engineering_manager', 'Routine nightly reflection — «raw» summary.', 'Executor API returned 503', '2026-09-30'],
+  },
+  {
+    id: 'dreamHistoryPublishedLinks-legacy', route: 'dreams (detail drawer)', path: `/orgs/${ORG}/dreams?legacyHistory=1`,
+    ready: () => bodyHas('DREAM-0011'),
+    prep: async (page, h) => {
+      await h.clickSrc(page, DREAM_CARD('DREAM-0011'));
+      await h.waitTrue(page, bodyHas('Legacy oak'), 'legacy history');
+    },
+    keys: [['dreams.candidate.published', { agent: 'product_lead' }]],
+    verbatim: ['Legacy oak', 'Legacy search', 'Legacy stats'],
+    checks: locale => [
+      ['exact legacy link', `[...document.querySelectorAll('[role="dialog"] a[href*="/kb/"]')].map(a => a.pathname)`, [`/orgs/${ORG}/kb/oak%0A`]],
+      ...['search', 'stats'].map(slug => [`${slug} stays localized published history without a link`,
+        `(() => {
+          const card = [...document.querySelectorAll('[role="dialog"] h4')].find(h => h.textContent === 'Legacy ${slug}')?.parentElement;
+          return card?.textContent.includes(${JSON.stringify(tr(locale, 'dreams.candidate.published', { agent: 'product_lead' }))}) && !card.querySelector('a');
+        })()`, true]),
+    ],
   },
   {
     id: 'dreamHistoryPublishedLinks', route: 'dreams (detail drawer)', path: `/orgs/${ORG}/dreams`,
@@ -1814,17 +1839,25 @@ async function main() {
             check(`V ${row.id} ${locale} ${w} ${label}`, await evaluate(page, expression), result);
           }
           await capture(page, `${short}-${row.id}-${w}`, { viewport: `${w}x${ht}`, locale, route: row.route });
-          if (row.id === 'dreamHistoryPublishedLinks') {
+          if (row.id.startsWith('dreamHistoryPublishedLinks')) {
             check('drawer ready without errors', browserObservations.exceptions.filter(e => e.sessionId === page.sessionId), []);
-            const link = `document.querySelector('[role="dialog"] a[href$="/kb/oak-2"]')`;
-            if (await evaluate(page, `Boolean(${link})`)) {
+            const legacy = row.id.endsWith('-legacy');
+            const target = legacy ? 'oak%0A' : 'oak-2';
+            const link = `document.querySelector('[role="dialog"] a[href*="/kb/oak"]')`;
+            const hasLink = await evaluate(page, `Boolean(${link})`);
+            check('published oak link present', hasLink, true);
+            if (hasLink) {
               await evaluate(page, `${link}.focus()`);
               for (const type of ['keyDown', 'keyUp']) await cdp.send('Input.dispatchKeyEvent',
                 { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }, page.sessionId);
-              await waitTrue(page, bodyHas('OakBody'), 'published KB detail');
-              check('GET actual published slug', LEDGER.slice(start).some(r => r.method === 'GET' && r.path.endsWith('/kb/oak-2')), true);
+              await waitTrue(page, legacy ? `${bodyHas('Legacy oak body')} || ${bodyHas('Ordinary oak body')}` : bodyHas('OakBody'), 'published KB detail');
+              check('GET actual published slug', LEDGER.slice(start).some(r => r.method === 'GET' && r.path.endsWith(`/kb/${target}`)), true);
+              if (legacy) {
+                check('legacy body displayed', await evaluate(page, bodyHas('Legacy oak body')), true);
+                check('ordinary oak never fetched', LEDGER.slice(start).filter(r => r.path.endsWith('/kb/oak')), []);
+              }
               check('no false task link', await evaluate(page, `!document.querySelector('a[href*="tasks/DREAM-"]')`), true);
-              await capture(page, `${short}-oak-2-${w}`, { locale, route: 'kb' });
+              await capture(page, `${short}-${target}-${w}`, { locale, route: 'kb' });
               await evaluate(page, 'history.back()');
               await waitTrue(page, bodyHas('DREAM-0011'), 'return to Dreams');
             }

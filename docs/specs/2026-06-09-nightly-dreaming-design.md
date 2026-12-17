@@ -419,7 +419,7 @@ Drain admitted writes on cancellation. Hold the synchronous SQLite lock only for
 
 Only interrupted or failed installs or commits can leave new files without audits. A retry on a still-running dream reuses the same active file when `source_task`, `requested_slug` and stored body bytes match. A different dream allocates independently. This does not deduplicate private effects or threads.
 
-History retains `kb_candidate_count` as the submitted total. List compatibility accepts `include_candidates=pending` with zero count and an empty list. Detail labels old pending rows `historical_unpublished` and links promoted rows by actual slug. Both authenticated legacy decision POSTs return 410 `kb_review_retired`. No backfill or audit rewrite. Before rollout finish older invocations that expected review, refresh bundled prompts and web clients together, and restart the daemon through normal operator procedures. Old clients submitting candidates to the new daemon publish immediately.
+History retains `kb_candidate_count` as the submitted total. List compatibility accepts `include_candidates=pending` with zero count and an empty list. Detail labels old pending rows `historical_unpublished` and links promoted rows by exact slug. Legacy targets `search` and `stats` appear as published history without a link because those GET routes serve search and view counts. Both authenticated legacy decision POSTs return 410 `kb_review_retired`. No backfill or audit rewrite. Before rollout finish older invocations that expected review, refresh bundled prompts and web clients together, and restart the daemon through normal operator procedures. Old clients submitting candidates to the new daemon publish immediately.
 
 ## Audit And Token Usage
 

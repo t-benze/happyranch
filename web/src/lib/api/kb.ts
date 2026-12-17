@@ -24,7 +24,7 @@ export const searchKB = (
   request(`/orgs/${slug}/kb/search`, { params });
 
 export const getKBEntry = (slug: string, entrySlug: string): Promise<KBEntry> =>
-  request(`/orgs/${slug}/kb/${entrySlug}`);
+  request(`/orgs/${slug}/kb/${encodeURIComponent(entrySlug)}`);
 
 export const addKBEntry = (
   slug: string,

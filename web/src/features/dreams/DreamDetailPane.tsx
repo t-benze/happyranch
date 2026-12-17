@@ -53,6 +53,8 @@ function CandidateCard({ candidate }: { candidate: DreamKbCandidate }): JSX.Elem
   const presentation = useIdentityPresentation();
   const agent = presentation.label(candidate.agent_name);
   const published = candidate.status === 'promoted' && candidate.promoted_kb_slug;
+  // The search and view-count GET routes shadow these exact legacy names.
+  const linkSlug = published === 'search' || published === 'stats' ? null : published;
   const label = candidate.status === 'pending'
     ? t('dreams.candidate.historical', { agent })
     : candidate.status === 'promoted'
@@ -66,9 +68,9 @@ function CandidateCard({ candidate }: { candidate: DreamKbCandidate }): JSX.Elem
       <h4 className="text-text-primary mt-2 text-sm font-medium">{candidate.title}</h4>
       <p className="text-text-muted font-mono text-xs">{candidate.slug} · {candidate.topic}</p>
       {candidate.rationale && <p className="text-text-secondary mt-2 text-xs italic">{candidate.rationale}</p>}
-      {published && (
-        <Link className="text-accent-text mt-3 inline-block max-w-full text-sm underline" to={routes.detail(published)}>
-          {t('dreams.candidate.open', { slug: published })}
+      {linkSlug && (
+        <Link className="text-accent-text mt-3 inline-block max-w-full text-sm underline" to={routes.detail(linkSlug)}>
+          {t('dreams.candidate.open', { slug: linkSlug })}
         </Link>
       )}
     </div>

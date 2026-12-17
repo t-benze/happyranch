@@ -1969,7 +1969,9 @@ reopen the drawer. The shared drawer currently has no close-button control.
 Dream completion publishes KB submissions immediately as ordinary entries. Knowledge reads only KB data.
 Dream history counts submissions. The compatibility fields `pending_kb_candidate_count` and
 `pending_kb_candidates` (when `include_candidates=pending`) always return zero and an empty list.
-Only promoted history links to `promoted_kb_slug`. Legacy pending means historical and unpublished.
+Promoted history links to the exact `promoted_kb_slug`. Legacy `search` and `stats` targets
+stay visible as published history without links because their GET routes serve KB queries.
+Legacy pending means historical and unpublished.
 See [publication and recovery](../specs/2026-06-09-nightly-dreaming-design.md#shared-kb-publication).
 
 KB search consumes the server's `hits[{slug,title,snippet,score}]` in ranked order.
