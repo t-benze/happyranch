@@ -3167,13 +3167,20 @@ canonical/callback sources are not automated merge requirements.
 
 The local and hosted `check_shared_connection.py` scans `runtime/` and `cli/`
 without importing product code. DB001 flags raw handle access, literal
-`getattr` unwrapping and direct saved-handle uses. Connection owners are
-explicit in the script. For other reviewed sites, each signature in
+`getattr` unwrapping, direct `_conn` import aliases, module-qualified calls and
+saved-handle uses. Keep a `coherent_read_view()` binding and its direct cursors
+inside the `with` block. Fetch or iterate there and return detached data.
+Connection owners are explicit in the script. For other reviewed sites, each signature in
 `scripts/shared_connection_allowlist.txt` pins one reference by module, qualified
 owner and the first 16 SHA-256 hex digits of the enclosing `with` lines and
-access line (stripped and newline-joined). Remove migrated Class B/D sites
-from `scripts/shared_connection_baseline.txt`. Extra and stale references fail.
-Dynamic reflection, transitive aliases and lock ownership across calls still
+access line (stripped and newline-joined). Extra and stale references fail.
+
+DB003 compares the Class B/D debt in `scripts/shared_connection_baseline.txt`
+against the reviewed counts in `scripts/shared_connection_baseline.pin` per
+owner and signature. Additions, substitutions and extra copies fail. When
+migrating a site, delete its reference from both files so the ceiling drops
+with the debt. Review the pin for deletions only. This works in shallow checkouts.
+Dynamic reflection, indirect aliases and lock ownership across calls still
 require review. DB002 requires the synchronized, closing, eager-fetch shape of
 `Database.execute`. Changes to that contract require reviewing the rule too.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import ast
 from collections import Counter
+from collections.abc import Iterator
 from hashlib import sha256
 from pathlib import Path
 import sys
@@ -47,11 +48,28 @@ def sites(path: str, tree: ast.Module, lines: list[str]) -> list[tuple[int, str,
             chain.append(node)
         return chain[::-1]
 
+    def enclosing_scope(node: ast.AST) -> ast.AST:
+        return next((p for p in reversed(ancestors(node)) if isinstance(p, SCOPES)), tree)
+
+    # A from-import can rename service._conn. Qualified calls already expose
+    # the original attribute to raw(), even when the module itself is aliased.
+    helpers = {(name.asname, enclosing_scope(n))
+               for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+               for name in n.names if name.name == "_conn" and name.asname}
     found = set()
     aliases = set()
     attributes = set()
     for node in ast.walk(tree):
-        if not raw(node):
+        if isinstance(node, ast.withitem) and node.optional_vars:
+            expr, target = node.context_expr, node.optional_vars
+            if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
+                    and expr.func.attr == "coherent_read_view"):
+                if isinstance(target, ast.Name):
+                    found.update(view_escapes(enclosing_scope(node), parents[node], target, parents))
+                else:
+                    found.add(target)
+        if not raw(node) and not (helpers and isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                                  and any((node.func.id, p) in helpers for p in ancestors(node))):
             continue
         owner = ".".join(n.name for n in ancestors(node) if isinstance(n, SCOPES))
         if (path in OWNERS and isinstance(node, ast.Attribute) and ast.unparse(node) == "self._conn"
@@ -88,6 +106,56 @@ def sites(path: str, tree: ast.Module, lines: list[str]) -> list[tuple[int, str,
     return result
 
 
+def view_escapes(owner: ast.AST, view: ast.With | ast.AsyncWith, target: ast.Name,
+                 parents: dict[ast.AST, ast.AST]) -> set[ast.AST]:
+    """Track direct local bindings within this function, including cursor aliases."""
+    borrowed = {target.id}
+    escaped = set()
+
+    def local_nodes(node: ast.AST) -> Iterator[ast.AST]:
+        for child in ast.iter_child_nodes(node):
+            if not isinstance(child, SCOPES):
+                yield from local_nodes(child)
+                yield child
+
+    def live(value: ast.AST | None) -> bool:
+        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute):
+            return value.func.attr in {"cursor", "execute", "executemany", "executescript"} and live(value.func.value)
+        return isinstance(value, ast.Name) and value.id in borrowed
+
+    # Postorder processes assignments after their RHS, including rows = rows.fetchall().
+    nodes = list(local_nodes(owner))
+    outer = {name for n in nodes if isinstance(n, (ast.Global, ast.Nonlocal)) for name in n.names}
+    if target.id in outer:
+        escaped.add(target)
+    inside = set(ast.walk(view))
+    for node in nodes[nodes.index(parents[target]) + 1:]:
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and live(node) and node not in inside:
+            escaped.add(node)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for dest in targets:
+                if node in inside and live(node.value):
+                    if isinstance(dest, ast.Name) and dest.id not in outer:
+                        borrowed.add(dest.id)
+                    else:
+                        escaped.add(node)
+                elif isinstance(dest, ast.Name) and parents[node] in (owner, view, parents[view]):
+                    borrowed.discard(dest.id)
+        elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
+            borrowed.discard(node.optional_vars.id)
+        elif node in inside and isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) and live(node.value):
+            escaped.add(node)
+        elif node in inside and isinstance(node, ast.Call):
+            # Existing synchronous helpers borrow the connection in scope.
+            if isinstance(node.func, ast.Name) and node.func.id in {"list", "tuple", "set", "dict", "sorted", "next"}:
+                continue
+            for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+                if live(arg) and not (isinstance(arg, ast.Name) and arg.id == target.id):
+                    escaped.add(arg)
+    return escaped
+
+
 def materializes(tree: ast.Module) -> bool:
     # Positive contract: a sole synchronous, locked implementation, with
     # unconditional close and a detached result. A renamed cursor, indirect
@@ -112,14 +180,22 @@ def materializes(tree: ast.Module) -> bool:
     ]
 
 
+def inventory(path: Path) -> Counter[tuple[str, str]]:
+    counts = Counter()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if fields := line.partition("#")[0].split():
+            owner, *signatures = fields
+            counts.update((owner, sig) for sig in signatures)
+    return counts
+
+
 def check(root: Path) -> list[str]:
-    allowed = Counter()
-    for filename in ("shared_connection_allowlist.txt", "shared_connection_baseline.txt"):
-        for line in (root / "scripts" / filename).read_text(encoding="utf-8").splitlines():
-            if fields := line.partition("#")[0].split():
-                owner, *signatures = fields
-                allowed.update((owner, sig) for sig in signatures)
-    errors = []
+    scripts = root / "scripts"
+    allowed = inventory(scripts / "shared_connection_allowlist.txt")
+    baseline = inventory(scripts / "shared_connection_baseline.txt")
+    pinned = inventory(scripts / "shared_connection_baseline.pin")
+    errors = [f"{owner}: DB003 remove {count} unapproved baseline reference(s) {sig}"
+              for (owner, sig), count in (baseline - pinned).items()]
     for package in ("runtime", "cli"):
         paths = sorted((root / package).rglob("*.py"))
         if not paths:
@@ -127,7 +203,7 @@ def check(root: Path) -> list[str]:
         for source in paths:
             path = source.relative_to(root).as_posix()
             code = source.read_text(encoding="utf-8")
-            if path != FACADE and not any(word in code for word in ("conn", "cursor")):
+            if path != FACADE and not any(word in code for word in ("conn", "cursor", "coherent_read_view")):
                 continue
             tree = ast.parse(code, filename=path)
             if path == FACADE and not materializes(tree):
@@ -136,14 +212,15 @@ def check(root: Path) -> list[str]:
             for lineno, owner, sig in sites(path, tree, code.splitlines()):
                 if allowed[owner, sig]:
                     allowed[owner, sig] -= 1
+                elif baseline[owner, sig]:
+                    baseline[owner, sig] -= 1
                 else:
                     errors.append(f"{path}:{lineno}: DB001 raw connection in {owner} ({sig}). "
-                                  "Use Database.execute or a scoped coherent_read_view instead")
+                                  "Use Database.execute or consume rows inside coherent_read_view")
     if not (root / FACADE).is_file():
         raise ValueError("missing Database facade")
-    for (owner, sig), count in allowed.items():
-        if count:
-            errors.append(f"{owner}: remove stale shared connection exception {sig}")
+    for owner, sig in allowed + baseline:
+        errors.append(f"{owner}: remove stale shared connection exception {sig}")
     return errors
 
 

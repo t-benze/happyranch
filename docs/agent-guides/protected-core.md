@@ -93,9 +93,10 @@ lock, restore any enclosing owner on exit and clear the outermost hook before
 unlock, including on exceptions. Use the scoped `_sql_budget` for sequential
 history reads.
 
-The [source check](../operations/local-ci.md#source-boundary-lint) pins reviewed
-exceptions and tracks remaining #2190 raw access in a separate baseline.
-Existing exceptions confer no permission for new uses.
+The [source check](../operations/local-ci.md#source-boundary-lint) tracks direct
+`_conn` imports and cursors derived from a `coherent_read_view()` binding. Fetch
+the rows inside the view and pass only the data out. Reviewed exceptions are
+separate from the shrink-only #2190 baseline.
 
 | Path | Why protected |
 | --- | --- |

@@ -93,5 +93,53 @@ def test_failed_final_does_not_meter_next_read() -> None:
         assert budget.sql_steps == before
 
 
+_VIEW = 'with org.db.coherent_read_view() as c:\n        rows = c.execute("SELECT 1")\n'
+_RAW = 'other._conn.execute("SELECT 1")\n'
+_SITE = "cli/probe.py:read 462c2208ec43e9f8\n"
+
+
+@pytest.mark.parametrize(("body", "baseline", "pinned", "expected"), [
+    pytest.param("from runtime.skills.custom.service import _conn as unwrap\n"
+                 '    unwrap(org.db).execute("SELECT 1").fetchone()', "", "", "DB001", id="alias"),
+    pytest.param("from runtime.skills.custom import service\n"
+                 '    service._conn(org.db).execute("SELECT 1")', "", "", "DB001", id="module"),
+    *[pytest.param(_VIEW + "    " + use, "", "", "DB001", id=case) for case, use in [
+        ("fetchall", "return rows.fetchall()"), ("fetchone", "rows.fetchone()"),
+        ("fetchmany", "rows.fetchmany(2)"), ("iterate", "for row in rows: pass"),
+        ("return", "return rows"), ("yield", "yield rows"), ("pass", "save(rows)"),
+        ("store", "org.saved = rows"), ("outer", "saved = rows"),
+        ("connection", 'c.execute("SELECT 2")'),
+        ("return-live", "    return rows"), ("store-live", "    org.saved = rows"),
+        ("pass-live", "    save(rows)"),
+    ]],
+    pytest.param(_VIEW + "        rows = rows.fetchall()\n    return rows", "", "", "", id="consumed"),
+    pytest.param(_RAW, _SITE, "", "DB003", id="addition"),
+    pytest.param(_RAW, _SITE, _SITE.replace("read", "write"), "DB003", id="substitution"),
+    pytest.param(_RAW + "    " + _RAW, _SITE * 2, _SITE, "DB003", id="extra-copy"),
+    pytest.param(_RAW, _SITE, _SITE * 2, "", id="removal"),
+])
+def test_shared_connection_lint(tmp_path: Path, request: pytest.FixtureRequest,
+                                body: str, baseline: str, pinned: str, expected: str) -> None:
+    scripts = Path(__file__).parent
+    facade = Path("runtime/infrastructure/database.py")
+    (tmp_path / facade.parent).mkdir(parents=True)
+    (tmp_path / facade).write_bytes((scripts.parent / facade).read_bytes())
+    (tmp_path / "cli").mkdir()
+    (tmp_path / "cli/probe.py").write_text("def read(org, other):\n    " + body + "\n")
+    config = tmp_path / "scripts"
+    config.mkdir()
+    (config / "shared_connection_baseline.pin").write_text(pinned)
+    (config / "shared_connection_baseline.txt").write_text(baseline)
+    (config / "shared_connection_allowlist.txt").write_text("")
+    result = subprocess.run([sys.executable, scripts / "check_shared_connection.py", "--root", tmp_path],
+                            capture_output=True, text=True, timeout=10)
+    print(request.node.callspec.id, "exit", result.returncode, result.stdout.strip())
+    assert result.returncode == int(bool(expected)), result.stderr or result.stdout
+    if expected:
+        assert result.stdout.startswith("cli/probe.py:") and f": {expected} " in result.stdout
+    else:
+        assert result.stdout.strip() == "Shared connection PASS"
+
+
 if __name__ == "__main__":
     _race(Path(sys.argv[1]))
