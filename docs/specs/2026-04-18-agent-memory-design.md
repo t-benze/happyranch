@@ -7,7 +7,8 @@
 > SHA-256 revisions and directive/KB locks before writes. Refuse a proposed
 > cycle or ambiguous replacement with 409 and leave it pending. Dream-applied
 > mutation audits add dream attribution. Search, ranking, startup digest
-> and its budgets are unchanged.
+> and its budgets are unchanged. A separate line in the owner's ordinary
+> task prompt shows the pending count when positive and readable.
 
 > **Current digest ranking (THR-366 change set A, item 2).** This supersedes
 > the historical salience ranking below. The digest shares memory search's

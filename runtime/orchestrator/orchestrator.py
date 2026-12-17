@@ -539,6 +539,7 @@ class Orchestrator:
         repo_refresh_note: str = "",
         attachments_block: str = "",
         active_policy_section: str = "",
+        pending_proposals: int = 0,
     ) -> str:
         if provider == "codex":
             intro = (
@@ -573,6 +574,10 @@ class Orchestrator:
         # in the one literal prompt string shared by every executor.
         # Precedent: BLOCKED-JOBS-RESULTS in run_step.py.
         digest_block = f"\n{memory_digest}\n" if memory_digest else ""
+        notice = ""
+        if pending_proposals:
+            noun = "suggestion" if pending_proposals == 1 else "suggestions"
+            notice = f"{pending_proposals} memory {noun} pending - memory proposals list\n"
         # THR-055 managed skills index — compact manifest of eligible skills
         skills_block = f"\n{managed_skills_index}\n" if managed_skills_index else ""
         # Repository refresh warnings remain visible independently of skills.
@@ -587,6 +592,7 @@ class Orchestrator:
             f"  brief: {brief}\n"
             f"{role_guidance_block}"
             f"\n{naming_context}"
+            f"{notice}"
             f"{digest_block}"
             f"{attachments_block}"
             f"{skills_block}"
@@ -1245,6 +1251,16 @@ class Orchestrator:
         if launch_ownership.kind == 'reconciliation_required':
             raise RuntimeError('workflow_reconciliation_required')
         sequential_visit = launch_ownership.kind == 'seq_visit'
+        # Read once for both prompt builds. Keep private state out of shared
+        # workspace instructions, digest telemetry and recovery turns.
+        pending_proposals = 0
+        if launch_ownership.kind in ("legacy", "seq_source_wait_set") and not recovery:
+            try:
+                from runtime.daemon.dream_proposals import pending_count
+                pending_proposals = pending_count(self._db, workspace, agent_name)
+            except Exception:
+                # The notice is optional. Store errors can contain private data.
+                pass
         policy_team = None if sequential_visit else resolve_policy_manager_team(
             root=self._paths.root, agent_name=agent_name,
             teams=self._teams, team_hint=team,
@@ -1279,6 +1295,7 @@ class Orchestrator:
             brief,
             prompt,
             memory_digest=memory_digest,
+            pending_proposals=pending_proposals,
             managed_skills_index=managed_skills_index,
             repo_refresh_note=repo_refresh_note,
             attachments_block=attachments_block,
@@ -1453,6 +1470,7 @@ class Orchestrator:
                     full_prompt = self._build_agent_prompt(
                         provider, agent_name, task_id, session_id, brief, role,
                         memory_digest=memory_digest, managed_skills_index=managed_skills_index,
+                        pending_proposals=pending_proposals,
                         repo_refresh_note=repo_refresh_note, attachments_block=attachments_block,
                         active_policy_section=(f"\n{active_policy_section}" if active_policy_section else ""),
                     )

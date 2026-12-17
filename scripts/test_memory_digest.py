@@ -17,6 +17,7 @@ class MemoryDigestTests(unittest.TestCase):
         self.addCleanup(self.folder.cleanup)
         self.root = Path(self.folder.name)
         self.store = MemoryStore(self.root / 'memory')
+        self.store.root.mkdir()
 
     def entry(self, number: int, title: str, **fields: object) -> None:
         item = MemoryItem(**{'id': f'MEM-{number:03d}', 'slug': f'note-{number}',

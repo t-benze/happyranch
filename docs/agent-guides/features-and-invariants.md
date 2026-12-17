@@ -3350,6 +3350,9 @@ Traps:
   the summary) before staging or writing companions. Only the
   successful request publishes proposals, so an empty retry publishes none.
   Never auto-apply, delete or surface them in shared output.
+  Only the owner's ordinary task prompt shows a one-line pending count and
+  `memory proposals list` hint. Omit it on zero or read failure. Rendering
+  never wakes an agent or changes the digest or bootstrap budgets.
 - Digest, bootstrap, list and search skip individual notes with invalid
   UTF-8 in the header or body or unusable scoring metadata. Preserve
   historical ID rendering and strict write and reference checks.

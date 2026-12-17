@@ -739,6 +739,184 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SKILLS", prompts[0])
         return prompts[0]
 
+    async def test_private_proposal_notice_in_ordinary_task_prompt(self) -> None:
+        from runtime.orchestrator.workspace_adapters import _memory_bootstrap_section
+
+        orch = self.org.orchestrator
+        other = self.ws.parent / "other"
+        (other / "AGENTS.md").write_text("Synthetic role.\n")
+        (other / "CLAUDE.md").symlink_to("AGENTS.md")
+
+        class Captured(Exception):
+            pass
+
+        def render(agent: str = "worker") -> str:
+            tid = "TASK-111" if agent == "worker" else "TASK-112"
+            with patch.object(orch, "_current_time_line", return_value="2026-12-16T12:00Z"), \
+                    patch.object(orch, "_launch_agent_with_scratch", side_effect=Captured) as launch, \
+                    self.assertRaises(Captured):
+                orch._run_agent_impl(tid, agent, "", runtime_session_id=agent + "-session")
+            return launch.call_args.kwargs["full_prompt"]
+
+        baseline = render()
+        self.assertNotIn("memory proposals list", baseline)
+        other_baseline = render("other")
+        await self.complete([self.proposal(), self.proposal(2, "retire")])
+        batch = self.ws / ".memory-proposals/DRM-001.json"
+        original = batch.read_bytes()
+        # Neither a foreign batch in another workspace nor an unfinished dream counts.
+        (other / ".memory-proposals").mkdir()
+        (other / ".memory-proposals" / batch.name).write_bytes(original)
+        self.dream("DRM-002")
+        batch.with_name("DRM-002.json").write_bytes(original.replace(b"DRM-001", b"DRM-002"))
+        notice = "2 memory suggestions pending - memory proposals list"
+        prompt = render()
+        self.assertEqual(prompt.splitlines().count(notice), 1)
+        self.assertEqual(prompt.replace(notice + "\n", ""), baseline)
+        self.assertEqual(len(prompt.encode()) - len(baseline.encode()), len(notice) + 1)
+        bootstrap = "\n".join(_memory_bootstrap_section(self.ws)) + "\n"
+        self.assertLessEqual(len(bootstrap.encode()), 4096)
+        self.assertNotIn(notice, (self.ws / "AGENTS.md").read_text())
+        self.assertEqual(render("other"), other_baseline)
+        self.assertEqual(len((await self.review())["proposals"]), 2)
+
+        # A second valid pending row must not produce a partial notice.
+        for bad_id in (None, "DRM-999.1", "DRM-001.2"):
+            with self.subTest(bad_id=bad_id):
+                rows = json.loads(original)
+                if bad_id is None:
+                    del rows[0]["id"]
+                else:
+                    rows[0]["id"] = bad_id
+                malformed = json.dumps(rows).encode()
+                batch.write_bytes(malformed)
+                self.assertEqual(render(), baseline)
+                self.assertEqual(batch.read_bytes(), malformed)
+
+        correction, retirement = json.loads(original)
+        supersession = dict(self.proposal(kind="supersede"), id=correction["id"],
+                            owner=correction["owner"], dream_id=correction["dream_id"], status="pending")
+        missing_body = correction.copy()
+        del missing_body["body"]
+        for case, rows, expected in (
+            ("unpaired surrogate", [dict(correction, body="\ud800")], baseline),
+            ("unknown status beside pending", [dict(correction, status="unknown"), retirement], baseline),
+            ("missing correction body", [missing_body], baseline),
+            ("null body", [dict(correction, body=None)], baseline),
+            ("blank body", [dict(correction, body=" ")], baseline),
+            ("empty evidence", [dict(correction, evidence=[])], baseline),
+            ("damaged beside retirement", [dict(correction, body=None), retirement], baseline),
+            ("oversize UTF-8 body", [dict(correction, body="🌱" * 8193)], baseline),
+            ("bad evidence ID", [dict(correction, evidence=["TASK-1", "TASK-x"])], baseline),
+            ("bad target", [dict(correction, target_id="MEM-x")], baseline),
+            ("bad revision", [dict(correction, revision="A" * 64)], baseline),
+            ("bad replacement", [dict(supersession, replacement_id=None)], baseline),
+            ("bad replacement revision", [dict(supersession, replacement_revision="")], baseline),
+            ("valid supersession", [supersession, retirement], prompt),
+            ("valid Unicode", [dict(correction, body="修正 🌱"), retirement], prompt),
+            ("already decided", [dict(correction, status="applied")], baseline),
+        ):
+            with self.subTest(case=case):
+                stored = json.dumps(rows, ensure_ascii=True).encode()
+                batch.write_bytes(stored)
+                actual = render()
+                self.assertEqual(batch.read_bytes(), stored)
+                self.assertEqual(actual, expected)
+        batch.write_bytes(original)
+
+        await self.review("dismiss")
+        self.assertIn("1 memory suggestion pending - memory proposals list\n", render())
+        remaining = batch.read_bytes()
+        batch.write_bytes(b"invalid JSON")
+        self.assertEqual(render(), baseline)
+        batch.write_bytes(remaining)
+        await self.review("dismiss", "DRM-001.2")
+        self.assertEqual(render(), baseline)
+
+        # One damaged batch suppresses the notice even beside another published dream.
+        decided = batch.read_bytes()
+        await self.complete([self.proposal(2, "retire")], did="DRM-002")
+        second = batch.with_name("DRM-002.json")
+        valid = second.read_bytes()
+        for case, data, expected in (
+            ("valid correction beside retirement", [correction], prompt),
+            ("object batch", {}, baseline),
+            ("string batch", "", baseline),
+            ("retirement with body", [dict(correction, kind="retire")], baseline),
+        ):
+            with self.subTest(case=case):
+                stored = json.dumps(data).encode()
+                batch.write_bytes(stored)
+                actual = render()
+                self.assertEqual(batch.read_bytes(), stored)
+                self.assertEqual(second.read_bytes(), valid)
+                self.assertEqual(actual, expected)
+        batch.write_bytes(decided)
+        await self.review("dismiss", "DRM-002.1")
+
+        # The five-slot limit applies to each dream, not the owner's total.
+        self.dream("DRM-003")
+        await self.complete([self.proposal()] * 5, did="DRM-003")
+        third = batch.with_name("DRM-003.json")
+        five = third.read_bytes()
+        self.assertIn("5 memory suggestions pending - memory proposals list\n", render())
+        self.assertEqual(third.read_bytes(), five)
+        self.dream("DRM-004")
+        await self.complete([self.proposal()], did="DRM-004")
+        self.assertIn("6 memory suggestions pending - memory proposals list\n", render())
+
+        rows = json.loads(five)
+        rows.append(dict(rows[-1], id="DRM-003.6"))
+        malformed = json.dumps(rows).encode()
+        third.write_bytes(malformed)
+        self.assertEqual(render(), baseline)
+        self.assertEqual(third.read_bytes(), malformed)
+
+    async def test_private_proposal_notice_for_returning_workflow_owner(self) -> None:
+        from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
+        from runtime.orchestrator import run_step, task_pause
+        from runtime.workflows.recovery import classify_task
+
+        self.ws = self.ws.parent / "keeper"
+        (self.ws / "AGENTS.md").write_text("Synthetic role.\n")
+        (self.ws / "CLAUDE.md").symlink_to("AGENTS.md")
+        self.store = MemoryStore(self.ws / "memory")
+        self.note(1)
+        self.task(4, self.end - timedelta(minutes=1), "keeper")
+        self.dream("DRM-002", "keeper")
+        await self.complete([dict(self.proposal(), evidence=["TASK-4"])], did="DRM-002")
+
+        self.db.insert_task(TaskRecord(id="TASK-5", assigned_agent="keeper", brief="Return to inbox"))
+        with self.db._lock, self.db._conn as conn:
+            conn.execute("INSERT INTO workflow_seq_source_wait_sets VALUES (?,?,?,?)",
+                         ("wait-5", "alpha", "TASK-5", "keeper"))
+            adopt_sequential_wait_set_uncommitted(self.db, "TASK-5", "wait-5")
+        self.assertEqual(classify_task(self.db, "TASK-5", org_slug="alpha").kind, "seq_source_wait_set")
+
+        orch = self.org.orchestrator
+        invocation = task_pause.TaskInvocation(orch, self.db.get_task("TASK-5"), "keeper", "return-session")
+        invocation.prepare()
+        self.addCleanup(task_pause.release_live, invocation)
+        # Stop before provider launch and exercise the final rebuild with fresh role guidance.
+        with (
+            patch.object(task_pause, "current_invocation", return_value=invocation),
+            patch.object(orch, "_launch_agent_with_scratch", side_effect=StopIteration) as launch,
+            self.assertRaises(StopIteration),
+        ):
+            orch._run_agent_impl("TASK-5", "keeper", "Initial guidance")
+        initial = launch.call_args.kwargs["full_prompt"]
+        with (
+            patch.object(run_step, "_build_agent_prompt", return_value="Updated guidance"),
+            patch.object(launch.call_args.kwargs["executor"], "build_launch_spec") as spec,
+        ):
+            invocation.final_prompt()
+        final = spec.call_args.kwargs["prompt"]
+        self.assertIn("Updated guidance", final)
+        for stage, prompt in (("initial", initial), ("final", final)):
+            with self.subTest(stage=stage):
+                self.assertEqual(prompt.splitlines().count("1 memory suggestion pending - memory proposals list"), 1)
+                self.assertNotIn(self.private, prompt)
+
     async def test_duplicate(self):
         self.note(1, when=self.end - timedelta(days=3))
         self.note(2, body="New duplicate")

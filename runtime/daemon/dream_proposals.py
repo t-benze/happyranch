@@ -1,4 +1,4 @@
-"""Private per-dream batches. Every operation runs under the org writer lock."""
+"""Private per-dream batches. Writes and owner review use the org writer lock."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from runtime.daemon.dream_inputs import window
 from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.infrastructure.database import Database
 from runtime.infrastructure.learnings_store import (
     ID_RE, MAX_BODY_BYTES, NOTE_PARSE_ERRORS, InvalidLearningEntry, LearningNotFound, MemoryStore,
     _compaction_timestamp,
@@ -19,6 +20,13 @@ from runtime.models import DreamStatus, TaskStatus
 
 def _reject(code, status=422):
     raise HTTPException(status, detail={"code": code})
+
+
+def _validate_reference(mid: object, revision: object, status: int = 422) -> None:
+    if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
+        _reject("invalid_target", status)
+    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision):
+        _reject("invalid_revision", status)
 
 
 def _resolve(store, proposal, *, applying):
@@ -31,11 +39,8 @@ def _resolve(store, proposal, *, applying):
     stale = False
     for key, token in pairs:
         mid = proposal.get(key)
-        if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
-            _reject("invalid_target", status)
         revision = proposal.get(token)
-        if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision):
-            _reject("invalid_revision", status)
+        _validate_reference(mid, revision, status)
         try:
             path = store._entry_path(mid)
             note, actual = store.read_revision(path)
@@ -54,6 +59,33 @@ def _resolve(store, proposal, *, applying):
     if len(notes) == 2 and notes[0].id == notes[1].id:
         _reject("invalid_target", status)
     return notes
+
+
+def _proposal_fields(kind: object) -> set[str] | None:
+    fields = {"kind", "target_id", "revision", "evidence"}
+    if kind == "correct":
+        fields.add("body")
+    elif kind == "supersede":
+        fields.update(("replacement_id", "replacement_revision"))
+    elif kind != "retire":
+        return None
+    return fields
+
+
+def _validate_body(body: object) -> None:
+    if not isinstance(body, str) or not body.strip() or len(body.encode()) > MAX_BODY_BYTES:
+        _reject("invalid_body")
+
+
+def _evidence_list(evidence: object) -> list:
+    if not isinstance(evidence, list) or not evidence:
+        _reject("invalid_evidence")
+    return evidence
+
+
+def _validate_evidence_id(tid: object) -> None:
+    if not isinstance(tid, str) or not re.fullmatch(r"TASK-[0-9]+", tid):
+        _reject("invalid_evidence")
 
 
 def prepare(db, dream, store, proposals, reflections, *, destinations: list[Path] | None = None):
@@ -78,25 +110,16 @@ def prepare(db, dream, store, proposals, reflections, *, destinations: list[Path
     batch = []
     for n, p in enumerate(proposals, 1):
         kind = p.get("kind")
-        allowed = {"kind", "target_id", "revision", "evidence"}
-        if kind == "correct":
-            allowed.add("body")
-            body = p.get("body")
-            if not isinstance(body, str) or not body.strip() or len(body.encode()) > MAX_BODY_BYTES:
-                _reject("invalid_body")
-        elif kind == "supersede":
-            allowed.update(("replacement_id", "replacement_revision"))
-        elif kind != "retire":
+        allowed = _proposal_fields(kind)
+        if allowed is None:
             _reject("invalid_kind")
+        if kind == "correct":
+            _validate_body(p.get("body"))
         if p.keys() - allowed:
             _reject("invalid_proposal")
         _resolve(store, p, applying=False)
-        evidence = p.get("evidence")
-        if not isinstance(evidence, list) or not evidence:
-            _reject("invalid_evidence")
-        for tid in evidence:
-            if not isinstance(tid, str) or not re.fullmatch(r"TASK-[0-9]+", tid):
-                _reject("invalid_evidence")
+        for tid in _evidence_list(p.get("evidence")):
+            _validate_evidence_id(tid)
             task = db.get_task(tid)
             if (task is None or task.assigned_agent != dream.agent_name
                     or task.status != TaskStatus.COMPLETED or not task.completed_at
@@ -133,6 +156,49 @@ def _published(db, path: Path, owner):
     if any(row["owner"] != owner or row["dream_id"] != dream.id for row in batch):
         _reject("invalid_proposal_store", 503)
     return batch
+
+
+def pending_count(db: Database, workspace: Path, owner: str) -> int:
+    """Advisory task-start snapshot. Each published batch is replaced atomically."""
+    root = workspace / ".memory-proposals"
+    if not root.is_dir():
+        return 0
+    count = 0
+    for path in root.iterdir():
+        if not path.name.endswith(".json"):
+            continue
+        try:
+            batch = _published(db, path, owner)
+        except (KeyError, TypeError):
+            # Publication checks read owner and dream_id before returning the batch.
+            _reject("invalid_proposal_store", 503)
+        if not isinstance(batch, list):
+            _reject("invalid_proposal_store", 503)
+        for n, row in enumerate(batch, 1):
+            if n > 5 or row.get("id") != f"{path.stem}.{n}":
+                _reject("invalid_proposal_store", 503)
+            status = row.get("status")
+            fields = _proposal_fields(row.get("kind"))
+            if (status not in ("pending", "applied", "dismissed")
+                    or fields is None
+                    or row.keys() != fields | {"id", "owner", "dream_id", "status"}):
+                _reject("invalid_proposal_store", 503)
+            try:
+                # Escaped surrogates survive json.loads but fail in the owner's response.
+                json.dumps(row, ensure_ascii=False, allow_nan=False).encode("utf-8")
+                # Reuse submission formats without resolving live notes or tasks.
+                _validate_reference(row["target_id"], row["revision"])
+                if row["kind"] == "correct":
+                    _validate_body(row["body"])
+                elif row["kind"] == "supersede":
+                    _validate_reference(row["replacement_id"], row["replacement_revision"])
+                for tid in _evidence_list(row["evidence"]):
+                    _validate_evidence_id(tid)
+            except (HTTPException, TypeError, ValueError, RecursionError):
+                _reject("invalid_proposal_store", 503)
+            if status == "pending":
+                count += 1
+    return count
 
 
 def review(org, owner, action, proposal_id):

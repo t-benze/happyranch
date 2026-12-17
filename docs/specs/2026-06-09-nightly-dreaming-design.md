@@ -228,8 +228,15 @@ Expose only the batch from the successful request. A resubmission replaces
 an earlier stage or discards it for omitted or empty proposals before any
 companion writes. See the [retry model](formal/dream-completion/DreamCompletion.tla).
 The one-based position gives a stable ID such as `DREAM-001.1`.
-Keep proposals out of shared responses,
-transcripts, audit bodies, KB candidates, threads, indexes and startup.
+Keep proposal contents out of shared responses, transcripts, audit bodies,
+KB candidates, threads, indexes and startup prompts.
+
+At ordinary task or subtask launch, count only pending entries from the
+invoking agent's completed dreams. Show the owner one private line such as
+`2 memory suggestions pending - memory proposals list` outside the memory
+digest and workspace instructions. Omit it on zero or read failure. Never
+include the count in shared or thread output, wake an agent for review or
+make an automatic decision. The list command gives the current queue.
 
 Only the owner's active task session can list pending rows, inspect a row,
 apply or dismiss. Dismissal changes only proposal state. Under `org.db_lock`

@@ -46,6 +46,16 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
       ```
    4. If the brief does not reference prior work, skip step 3. Do not pull history speculatively.
 
+   A line such as `2 memory suggestions pending - memory proposals list`
+   counts private suggestions from your completed dreams. Keep the count
+   and details private. To review, run `happyranch memory proposals list`,
+   then `happyranch memory proposals show <proposal-id>` and check the evidence.
+   Decide explicitly with `happyranch memory proposals apply <proposal-id>`
+   or `happyranch memory proposals dismiss <proposal-id>`, or leave the
+   suggestion pending. Append
+   `--org {ORG_SLUG} --agent <your_agent_id> --session-id <session_id>`
+   to each command. Only `apply` changes notes.
+
 3. **Consult the knowledge base.** Before planning, check for durable knowledge relevant to this task.
 
    Run either:
