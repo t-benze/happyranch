@@ -790,6 +790,23 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         await self.review("dismiss", "DRM-001.2")
         self.assertEqual(render(), baseline)
 
+        # The five-slot limit applies to each dream, not the owner's total.
+        await self.complete([self.proposal()] * 5, did="DRM-002")
+        second = batch.with_name("DRM-002.json")
+        five = second.read_bytes()
+        self.assertIn("5 memory suggestions pending - memory proposals list\n", render())
+        self.assertEqual(second.read_bytes(), five)
+        self.dream("DRM-003")
+        await self.complete([self.proposal()], did="DRM-003")
+        self.assertIn("6 memory suggestions pending - memory proposals list\n", render())
+
+        rows = json.loads(five)
+        rows.append(dict(rows[-1], id="DRM-002.6"))
+        malformed = json.dumps(rows).encode()
+        second.write_bytes(malformed)
+        self.assertEqual(render(), baseline)
+        self.assertEqual(second.read_bytes(), malformed)
+
     async def test_private_proposal_notice_for_returning_workflow_owner(self) -> None:
         from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
         from runtime.orchestrator import run_step, task_pause

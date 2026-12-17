@@ -146,7 +146,7 @@ def pending_count(db: Database, workspace: Path, owner: str) -> int:
         if not path.name.endswith(".json"):
             continue
         for n, row in enumerate(_published(db, path, owner), 1):
-            if row.get("id") != f"{path.stem}.{n}":
+            if n > 5 or row.get("id") != f"{path.stem}.{n}":
                 _reject("invalid_proposal_store", 503)
             if row["status"] == "pending":
                 count += 1
