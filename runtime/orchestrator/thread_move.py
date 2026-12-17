@@ -783,7 +783,7 @@ class ThreadMoveAdmission:
                 or (reason.startswith(prefix + ": cannot start systemd-run for scope ")
                     and not reason.startswith(f"{prefix}: cannot start systemd-run for scope {record.unit}:"))
                 or len(samples) != 3 or samples[-1] != record.latest_observation
-                or self.db._conn.execute("SELECT 1 FROM thread_invocations WHERE thread_id=? "
+                or self.db.execute("SELECT 1 FROM thread_invocations WHERE thread_id=? "
                     "AND agent_name=? AND session_id=? AND status IN ('pending','running') LIMIT 1",
                     (o.thread_id, o.agent_id, o.session_id)).fetchone()):
             return False
@@ -835,12 +835,12 @@ class ThreadMoveAdmission:
             cleanup_record_id=record.record_id, observations=samples, daemon_exclusion=prior,
             preparation_digest=self._preparation_digest_uncommitted(inv, state))
         if not existing:
-            self.db._conn.execute("BEGIN IMMEDIATE")
+            self.db.execute("BEGIN IMMEDIATE")
             try:
                 self.store.append_fact_uncommitted(inv, SPAWN_FAILURE_ACTION, fact)
-                self.db._conn.commit()
+                self.db.commit()
             except BaseException:
-                self.db._conn.rollback()
+                self.db.rollback()
                 raise
             existing = self.store.spawn_failure_evidence_uncommitted(inv)
         # Revalidate every gate on retries, keeping the first committed proof.
