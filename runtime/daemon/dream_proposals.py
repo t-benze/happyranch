@@ -57,6 +57,17 @@ def _resolve(store, proposal, *, applying):
     return notes
 
 
+def _proposal_fields(kind: object) -> set[str] | None:
+    fields = {"kind", "target_id", "revision", "evidence"}
+    if kind == "correct":
+        fields.add("body")
+    elif kind == "supersede":
+        fields.update(("replacement_id", "replacement_revision"))
+    elif kind != "retire":
+        return None
+    return fields
+
+
 def prepare(db, dream, store, proposals, reflections, *, destinations: list[Path] | None = None):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", dream.id):
         _reject("invalid_dream_id")
@@ -79,16 +90,13 @@ def prepare(db, dream, store, proposals, reflections, *, destinations: list[Path
     batch = []
     for n, p in enumerate(proposals, 1):
         kind = p.get("kind")
-        allowed = {"kind", "target_id", "revision", "evidence"}
+        allowed = _proposal_fields(kind)
+        if allowed is None:
+            _reject("invalid_kind")
         if kind == "correct":
-            allowed.add("body")
             body = p.get("body")
             if not isinstance(body, str) or not body.strip() or len(body.encode()) > MAX_BODY_BYTES:
                 _reject("invalid_body")
-        elif kind == "supersede":
-            allowed.update(("replacement_id", "replacement_revision"))
-        elif kind != "retire":
-            _reject("invalid_kind")
         if p.keys() - allowed:
             _reject("invalid_proposal")
         _resolve(store, p, applying=False)
@@ -148,7 +156,17 @@ def pending_count(db: Database, workspace: Path, owner: str) -> int:
         for n, row in enumerate(_published(db, path, owner), 1):
             if n > 5 or row.get("id") != f"{path.stem}.{n}":
                 _reject("invalid_proposal_store", 503)
-            if row["status"] == "pending":
+            status = row.get("status")
+            fields = _proposal_fields(row.get("kind"))
+            if (status not in ("pending", "applied", "dismissed")
+                    or fields is None or not fields.issubset(row)):
+                _reject("invalid_proposal_store", 503)
+            # Escaped surrogates survive json.loads but fail in the owner's response.
+            try:
+                json.dumps(row, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (TypeError, ValueError, RecursionError):
+                _reject("invalid_proposal_store", 503)
+            if status == "pending":
                 count += 1
     return count
 

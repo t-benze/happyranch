@@ -779,6 +779,23 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 batch.write_bytes(malformed)
                 self.assertEqual(render(), baseline)
                 self.assertEqual(batch.read_bytes(), malformed)
+
+        correction, retirement = json.loads(original)
+        missing_body = correction.copy()
+        del missing_body["body"]
+        for case, rows, expected in (
+            ("unpaired surrogate", [dict(correction, body="\ud800")], baseline),
+            ("unknown status beside pending", [dict(correction, status="unknown"), retirement], baseline),
+            ("missing correction body", [missing_body], baseline),
+            ("valid Unicode", [dict(correction, body="修正 🌱"), retirement], prompt),
+            ("already decided", [dict(correction, status="applied")], baseline),
+        ):
+            with self.subTest(case=case):
+                stored = json.dumps(rows, ensure_ascii=True).encode()
+                batch.write_bytes(stored)
+                actual = render()
+                self.assertEqual(batch.read_bytes(), stored)
+                self.assertEqual(actual, expected)
         batch.write_bytes(original)
 
         await self.review("dismiss")
