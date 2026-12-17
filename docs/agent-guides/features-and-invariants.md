@@ -3286,6 +3286,12 @@ worker drain is added; other synchronous DB callers retain their limitations.
 
 ## Thread Task Followup
 
+The startup and periodic runnable census selects pending invocations only
+on open threads with current participants. The same filter applies to saved
+probe leases and supersession followups. An archived followup can remain
+pending without repeated queue posts. The next tick after resume checks
+eligibility again. See [pending replay](contracts/threads-and-naming.md#pending-invocation-replay-after-archive-2210).
+
 When a task dispatched from a thread reaches true terminal state, `_maybe_post_thread_followup` appends a system message and mints a `TASK_FOLLOWUP` invocation. Spec: `docs/specs/2026-05-28-thread-task-followup-design.md`.
 
 Only a team manager may use the bounded self-targeted, same-team replacement path
@@ -3740,8 +3746,9 @@ queue notification without duplicating queued work. Parent wakes and thread
 followups run after commit even if successor enqueue fails. Replay restores
 both effects for the predecessor and every family member identified by the
 committed supersession audits. Superseded-root followup message, invocation and
-audits commit together; replay republishes the same pending token without
-another row or queued delivery, and never remints a consumed token.
+audits commit together. Replay republishes the same pending token on an open
+thread with a current dispatcher, without another row or duplicate queued
+delivery, and never remints a consumed token.
 Self-only and same-team authority remain. See [threads contracts](contracts/threads-and-naming.md).
 
 Both served resolution contracts — `POST /tasks/{task_id}/resolve-escalation`

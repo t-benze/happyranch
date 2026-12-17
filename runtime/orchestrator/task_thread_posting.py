@@ -50,7 +50,7 @@ def _append_followup_system_and_reinvoke(
             source_task_id=source_task_id, system_payload=system_payload,
         )
         if inv is None:
-            return  # The original followup has already settled.
+            return  # Already settled or currently ineligible for replay.
     else:
         # Append system message (separate from the atomic cap+mint below — the
         # system message ordering relative to concurrent system messages is not

@@ -679,6 +679,14 @@ class ThreadsMixin:
         ).fetchall()
         return [self._row_to_thread(r) for r in rows]
 
+    def _thread_has_open_participant_uncommitted(self, thread_id: str, agent_name: str) -> bool:
+        """Replay only for current participants of open threads. Caller holds the DB lock."""
+        return self._conn.execute(
+            "SELECT 1 FROM threads t JOIN thread_participants p ON p.thread_id=t.id "
+            "WHERE t.id=? AND t.status='open' AND p.agent_name=?",
+            (thread_id, agent_name),
+        ).fetchone() is not None
+
     @_synchronized
     def is_thread_participant(self, thread_id: str, agent_name: str) -> bool:
         cursor = self._conn.execute(
@@ -1555,6 +1563,8 @@ class ThreadsMixin:
                 (thread_id, dispatcher, seq),
             ).fetchone()
             if saved is not None:
+                if not self._thread_has_open_participant_uncommitted(thread_id, dispatcher):
+                    return None, False
                 return self.get_pending_invocation(saved['invocation_token']), False
             inv, new_cap = self.mint_followup_invocation_with_cap_extend(
                 thread_id=thread_id, agent_name=dispatcher, triggering_seq=seq,
