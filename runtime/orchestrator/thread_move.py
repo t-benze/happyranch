@@ -532,7 +532,6 @@ class ThreadPreparation:
                 # still-pending exact original can close; founder abort is terminal.
                 pending = a.db.get_pending_invocation(self.inv.invocation_token)
                 a.check_agent_uncommitted(self.inv.agent_name)
-                a._abort_predecessors_uncommitted(self)
                 thread = a.db.get_thread(self.inv.thread_id)
                 if (pending is None or pending.id != self.inv.id
                         or a.live.get(self.inv.id) is not self or a.controls.get(self.inv.id) is not c
@@ -542,6 +541,13 @@ class ThreadPreparation:
                     raise DeferredTeamMove("thread_no_launch_owner_changed")
                 cancelled_reply_waiter = (self.inv.purpose is ThreadInvocationPurpose.REPLY
                     and not self._invocation_workers)
+                try:
+                    a._abort_predecessors_uncommitted(self)
+                except DeferredTeamMove as exc:
+                    # A predecessor veto blocks reserve and execution, but cannot
+                    # invalidate this waiter's own proof of zero submissions.
+                    if not cancelled_reply_waiter or exc.code != "thread_abort_predecessor_unsettled":
+                        raise
                 if cancelled_reply_waiter:
                     slot = a.db.get_reply_delivery_state(self.inv.thread_id, self.inv.agent_name)
                     if (pending != self.inv or pending.started_at is not None

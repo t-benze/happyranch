@@ -522,14 +522,20 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 await scheduler.thread_breaker_scheduler_loop(state)
 
         async def run(root: Path, case: str) -> None:
-            async with self.scenario(root, collected=True) as c:
+            predecessor = case == "abort"
+            async with self.scenario(root, collected=not predecessor, hold_return=predecessor,
+                                     cancel_pair=predecessor) as c:
                 thread = c.inv.thread_id
                 db = c.org.db
-                seq, _ = db.record_conversational_arrival(thread_id=thread, speaker="founder",
-                    kind=ThreadMessageKind.MESSAGE, body_markdown="Next reply", recipients=["worker"])
+                if predecessor:
+                    seq = db.get_reply_delivery_state(thread, "worker").required_through_seq
+                    c.native.terminal_at = float("inf")
+                else:
+                    seq, _ = db.record_conversational_arrival(thread_id=thread, speaker="founder",
+                        kind=ThreadMessageKind.MESSAGE, body_markdown="Next reply", recipients=["worker"])
                 token = db.get_reply_delivery_state(thread, "worker").queued_invocation_token
                 inv = db.get_pending_invocation(token)
-                if case != "fresh":
+                if case in ("lost", "race"):
                     # Shutdown cancels a reserved waiter before any provider work.
                     async with thread_runner._invocation_lock(c.org, thread, "worker"):
                         waiter = asyncio.create_task(thread_runner.run_invocation(org_state=c.org,
@@ -561,8 +567,8 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                     request = AdmissionRequest(org="alpha", agent_id="worker", invocation_kind="thread",
                         logical_id=thread, executor_profile="synthetic")
                     residue = state.host_supervisor._residue
-                    self.assertEqual(residue.evaluate(request).blocking_scopes,
-                        (AdmissionScope("agent", "alpha", "worker"),))
+                    expected = AdmissionScope("host") if predecessor else AdmissionScope("agent", "alpha", "worker")
+                    self.assertEqual(residue.evaluate(request).blocking_scopes, (expected,))
                     entry._initialize_runnable_startup(state, lock_proof=proof)
                     org = state.orgs["alpha"]
                     db = org.db
@@ -573,22 +579,40 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                     if case != "race" and startup_size:
                         first = await queue.get()
                         self.assertEqual(first.invocation_token, token)
+                        if predecessor:
+                            from runtime.orchestrator.team_move import DeferredTeamMove
+                            with self.assertRaisesRegex(DeferredTeamMove, "thread_abort_predecessor_unsettled"):
+                                await asyncio.wait_for(thread_runner.run_invocation(org_state=org,
+                                    invocation_token=token, settings=settings, host_supervisor=state.host_supervisor), 8)
+                            self.assertIsNone(db.get_pending_invocation(token).started_at)
+                            with db._lock:
+                                store = db._team_move_coordinator.threads.store
+                                self.assertFalse(store.read_uncommitted(inv).attempts)
+                                (_, closure), = store.no_launch_closures_uncommitted(inv)
+                                self.assertEqual(closure.workers, ())
                         queue.release_once(first)  # Lost notification, require a fresh tick.
                     starts = []
 
                     def clear() -> None:
-                        for _ in range(2):
+                        if predecessor:
+                            c.native.terminal_at = 0.0
+                        for _ in range(1 if predecessor else 2):
                             self.assertFalse(residue.evaluate(request).admit)
                             self.assertIsNone(db.get_pending_invocation(token).started_at)
                             self.assertEqual(starts, [])
                             c.native.clock[0] += 61
                             recovery.turn()
                         self.assertTrue(residue.evaluate(request).admit)
-                        self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE "
-                            "action='thread_spawn_failure_quiescent'").fetchone()[0], 1)
+                        action = "thread_abort_predecessor_quiescent" if predecessor else "thread_spawn_failure_quiescent"
+                        self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE action=?", (action,)).fetchone()[0], 1)
+                        if predecessor:
+                            self.assertEqual(db.get_invocation_any_status(c.token).decline_reason, "founder_aborted")
 
                     if case != "race":
                         clear()
+                        if predecessor:
+                            await tick(state)
+                            self.assertEqual(queue.size, 1, "no wake after abort predecessor cleared")
                         seq, arrivals = db.record_conversational_arrival(thread_id=thread, speaker="founder",
                             kind=ThreadMessageKind.MESSAGE, body_markdown="Still waiting", recipients=["worker"])
                         arrival, = arrivals
@@ -622,6 +646,8 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                     pending = PendingHandle(c.native.backend.name, unit, "synthetic", invocation_kind="thread")
 
                     def prepare_successor(*args: Any, **kwargs: Any) -> Any:
+                        # The successor has its own uncreated unit even after a real predecessor launch.
+                        c.native.error = "absent"
                         c.native.group = "/slice/" + unit
                         c.native.cg = c.native.root / "slice" / unit
                         return pending
@@ -662,7 +688,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 finally:
                     await state.close_all()
 
-        for case in ("fresh", "lost", "race"):
+        for case in ("fresh", "lost", "race", "abort"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as scratch:
                 asyncio.run(run(Path(scratch), case))
 
@@ -875,7 +901,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
 
     @asynccontextmanager
     async def scenario(self, root: Path, *, hold_return: bool = False, collected: bool = False,
-                       rate_limit_first: bool = False, two_attempts: bool = False,
+                       cancel_pair: bool = False, rate_limit_first: bool = False, two_attempts: bool = False,
                        final_members: tuple[int, ...] = ()) -> Any:
         import asyncio
         import threading
@@ -1069,7 +1095,22 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         release.set()
                         if hold_return:
                             self.assertTrue(await asyncio.to_thread(final_entered.wait, 3))
-                            self.assertTrue(admission.store.read_final_uncommitted(db.get_invocation_any_status(token))[1].producer_settled)
+                            with db._lock:
+                                self.assertTrue(admission.store.read_final_uncommitted(db.get_invocation_any_status(token))[1].producer_settled)
+                            if cancel_pair:
+                                # A still holds the pair during its DB-only finish. Abort freed the slot for B.
+                                db.record_conversational_arrival(thread_id=inv.thread_id, speaker="founder",
+                                    kind=ThreadMessageKind.MESSAGE, body_markdown="Next reply", recipients=["worker"])
+                                successor = db.get_reply_delivery_state(inv.thread_id, "worker").queued_invocation_token
+                                waiter = asyncio.create_task(runner.run_invocation(org_state=org, invocation_token=successor,
+                                    settings=state.settings, host_supervisor=supervisor))
+                                await asyncio.sleep(0)
+                                self.assertTrue(runner._invocation_lock(org, inv.thread_id, "worker").locked())
+                                self.assertIn(db.get_pending_invocation(successor).id, admission.live)
+                                state._stop_runner_admission()
+                                supervisor.shutdown()
+                                running.cancel()
+                                waiter.cancel()
                             self.assertTrue(any(not w.returned.is_set() for w in owner._invocation_workers))
                             native.terminal_at = 0.0
                             recovery.turn()
@@ -1078,7 +1119,12 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                             self.assertIs(admission.controls[inv.id], owner.abort_control)
                             native.terminal_at = 100000.0
                             final_release.set()
-                        await asyncio.wait_for(running, 6)
+                        if cancel_pair:
+                            for task in (running, waiter):
+                                with self.assertRaises(asyncio.CancelledError):
+                                    await asyncio.wait_for(task, 6)
+                        else:
+                            await asyncio.wait_for(running, 6)
                         record = next(r for page in recovery.store.discover() for r in page.records
                                       if r.target.unit == native.running.token)
                         self.assertFalse(record.original_observation.quiescent)
@@ -3477,14 +3523,16 @@ class ArchivedReplayTests(unittest.IsolatedAsyncioTestCase):
                             queue.acknowledge_once(job)
                             done = db.get_invocation_any_status(job.invocation_token)
                             self.assertEqual(done.status, ThreadInvocationStatus.DECLINED, done.decline_reason)
-                            self.assertTrue(admission.store.read_uncommitted(done).attempts[-1].launched)
+                            with db._lock:
+                                self.assertTrue(admission.store.read_uncommitted(done).attempts[-1].launched)
                     return refused
 
                 archived, missing, race, live = map(deferred, ("THR-old", "THR-left", "THR-race", "THR-live"))
                 tokens = {inv.session_id: inv.invocation_token for inv in (archived, missing, race, live)}
                 archive(archived)
                 self.assertTrue(db.remove_thread_participant(missing.thread_id, "worker"))
-                snapshots = [admission.store.read_uncommitted(inv) for inv in (archived, missing, race)]
+                with db._lock:
+                    snapshots = [admission.store.read_uncommitted(inv) for inv in (archived, missing, race)]
                 await tick()
                 archive(race)  # The job selected just before archive must still fail reserve.
                 refusals = [await drain()]
@@ -3494,7 +3542,8 @@ class ArchivedReplayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(starts, [live.session_id])
                 for inv, snapshot in zip((archived, missing, race), snapshots):
                     self.assertEqual(db.get_pending_invocation(inv.invocation_token), inv)
-                    self.assertEqual(admission.store.read_uncommitted(inv), snapshot)
+                    with db._lock:
+                        self.assertEqual(admission.store.read_uncommitted(inv), snapshot)
                 await resume_thread_endpoint(org.slug, archived.thread_id, org)
                 await tick()
                 refusals.append(await drain())

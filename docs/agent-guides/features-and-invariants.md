@@ -803,8 +803,11 @@ surface. The release schema digest is unchanged. The accepted
 task/job/dream/wake/schedule/workflow and profile-writer move-hold checks. Shared
 Pause, identity, retry and native cleanup ownership remain. PR-3b also removes
 ordinary participant/session-write checks and dead move-only projection/publication
-APIs. The pending thread census and probe selection still check move holds.
-Reservation and final launch still validate the original owner and delivery permission.
+APIs. The pending census checks move holds. For probes the scheduler
+filters executor keys by move hold only for pairs without an episode.
+Committed leases and due OPEN episodes independently check pair release
+permission. Reservation still enforces the move hold. Both reservation and
+final launch validate the original owner and delivery permission.
 Reserved readers remain in Founder abort/attestation and callback/uncertainty
 settlement, delivery-release permission/recovery, the archived-thread retry chain
 and nightly disk-sweeper native writer/layout/hold gates. No live state, audit

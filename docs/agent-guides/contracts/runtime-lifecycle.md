@@ -2247,6 +2247,10 @@ joins stop dispatch. With zero submitted workers, no attempts or uncertainty,
 and the same pending unstarted receipt alone in the queued slot, it can
 certify `refused_before_submit`. The move and DB locks protect the existing
 owner, preparation, predecessor, release, open-thread and membership checks.
+Only for this zero-submission reply, an unsettled Founder-abort predecessor
+can block execution without blocking the waiter's own no-launch proof.
+The predecessor stays terminal and its uncertainty persists. Deferred reserve,
+pre-FIFO validation and final commitment still enforce the veto.
 The runner appends and reads back the exact `thread_no_launch_closed` row in
 one transaction before the DB-only deferred and producer-settled finish.
 Failed proof retains custody. Cancellation still propagates and the old
