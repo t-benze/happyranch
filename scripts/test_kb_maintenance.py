@@ -138,6 +138,70 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertIn("after", p["flags"]["dead_reference"])
         self.assertIn("age-90", p["flags"]["near_title"])
 
+    async def test_b02_delimited_prose(self) -> None:
+        self.pairs()
+        for slug, text in (("warning", "Do not use in production."), ("mapping", "Warning: unsafe"),
+                           ("mixed", "title: Copy\nwarning: unsafe"), ("broken", "title: [")):
+            self.seed(slug, f"---\n{text}\n---\nRecipe")
+        p = (await self.call("cleanup-plan"))["plan"]
+        with self.subTest(check="automatic"):
+            self.assertEqual([a["slug"] for a in p["actions"]], ["copy"])
+        with self.subTest(check="manual"):
+            p["actions"] = [edge("warning", "canon", "duplicate")]
+            self.assertEqual((await self.apply(p, 422))["code"], "kb_plan_invalid")
+
+    async def test_b03_reference_forms(self) -> None:
+        self.pairs()
+        self.seed("reader", "[the recipe][rule]\n\n[rule]: ./copy.md\n\n"
+                            "See happyranch kb get --org=alpha wrong.")
+        p = (await self.call("cleanup-plan"))["plan"]
+        with self.subTest(check="preview"):
+            self.assertEqual(p["protected"], ["copy", "wrong"])
+        p["actions"] = [edge("copy", "canon", "duplicate"), edge("wrong", "right")]
+        receipt = await self.apply(p)
+        self.assertEqual((receipt["counts"]["skipped"], receipt["counts"]["retired"]), (2, 0))
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
+        for slug in ("copy", "wrong"):
+            self.assertTrue((self.root / f"{slug}.md").is_file())
+
+    async def test_b02_legacy_names(self) -> None:
+        for slug, twin in (("oak", "canon"), ("ash", "zinc")):
+            self.seed(twin, twin)
+            path = self.seed(slug + "\n", twin)
+            path.write_text(path.read_text().replace(f"slug: {slug}\n\n", f'slug: "{slug}\\n"\n'))
+            entry = await self.client.get(self.base + "/kb/" + slug + "%0A")
+            self.assertEqual(entry.json()["slug"], slug + "\n")
+        self.pending(1)
+        for op in ("cleanup-plan", "import-plan"):
+            with self.subTest(op=op):
+                p = (await self.call(op))["plan"]
+                self.assertEqual(p["protected"], ["ash\n", "oak\n"])
+                self.assertEqual(p["actions"], [])
+
+    async def test_b08_collection_names(self) -> None:
+        url = self.base + "/kb"
+        for slug, twin in (("search", "canon"), ("stats", "zinc")):
+            self.seed(twin, twin)
+            body = dict(agent="worker", slug=slug, title=slug, type="note", topic="ops",
+                        body=twin, force_new_sibling=True, supersedes=twin)
+            self.assertEqual((await self.client.post(url, json=body)).status_code, 200)
+        self.assertIn("entries", (await self.client.get(url + "/stats")).json())
+        self.assertIn("hits", (await self.client.get(url + "/search?q=zinc")).json())
+        self.seed("spare", "Spare", extra="supersedes: search\n")
+        p = (await self.call("cleanup-plan"))["plan"]
+        with self.subTest(check="automatic"):
+            self.assertEqual(p["actions"], [])
+            self.assertEqual(p["protected"], ["search", "stats"])
+        for source, target in (("search", "canon"), ("spare", "stats")):
+            with self.subTest(source=source):
+                bad = dict((await self.call("cleanup-plan"))["plan"], actions=[edge(source, target)])
+                self.assertEqual((await self.apply(bad, 422))["code"], "kb_plan_invalid")
+        await self.apply(dict(p, actions=[edge("spare", "canon")]))
+        retired = await self.client.get(url + "/spare")
+        self.assertEqual(retired.status_code, 410)
+        target = retired.json()["detail"]["survivor_slug"]
+        self.assertEqual((await self.client.get(url + "/" + target)).json()["slug"], "canon")
+
     async def test_b03_protection(self) -> None:
         self.pairs()
         for i, kind in enumerate(("ruling", "RULING", "RuLiNg", "ADR", "adr", "aDr")):

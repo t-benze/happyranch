@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import fields
 from datetime import date
 from difflib import SequenceMatcher
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
+
+import yaml
 
 from runtime.infrastructure.kb_store import KBEntry, KBStore, SLUG_RE
 from runtime.infrastructure.learnings_store import MemoryStore
@@ -70,17 +73,38 @@ def inventory(store: KBStore) -> tuple[dict[str, bytes], dict[str, str]]:
 
 # KB paths, Markdown relative links, explicit CLI references and wiki links.
 _LINK = re.compile(
-    r"(?:\bkb(?:://|[/:])|\bkb\s+get\s+(?:--org\s+\S+\s+)?|\[\[(?!kb[:/])"
-    r"|\]\((?:\./)?(?=[a-z0-9-]+(?:\.md|[)#]))|See KB precedent: `)"
+    r"(?:\bkb(?:://|[/:])|\bkb\s+get\s+(?:--org(?:=|\s+)\S+\s+)?(?:--\s+)?['\"]?"
+    r"|\[\[(?!kb[:/])|See KB precedent: `"
+    r"|(?:\]\(|(?m:^[ \t]{0,3}\[[^\]\n]+\]:))"
+    r"[ \t]*(?:\n[ \t]*)?<?(?:\./)?(?=[a-z0-9-]{1,64}(?:\.md)?(?:[)#?>\s]|$)))"
     r"([a-z0-9][a-z0-9-]{0,63})(?![a-z0-9-])"
 )
+
+
+def actionable(slug: str) -> bool:
+    # These literal GET routes take precedence over the entry route.
+    return slug not in ("search", "stats") and SLUG_RE.fullmatch(slug) is not None
+
+
+_HEADER_FIELDS = {field.name for field in fields(KBEntry)} - {"body"}
+
+
+def _is_kb_header(block: str) -> bool:
+    # Horizontal rules can also delimit ordinary Markdown. Only ignore a
+    # recognizable KB header, never an arbitrary YAML scalar or mapping.
+    try:
+        header = yaml.safe_load(block)
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
+        return False
+    return (isinstance(header, dict) and isinstance(header.get("title"), str)
+            and bool(header["title"].strip()) and header.keys() <= _HEADER_FIELDS)
 
 
 def fingerprint(entry: KBEntry) -> tuple[str, str]:
     text = entry.body.strip()
     if text.startswith("---"):
         parts = re.split(r"(?m)^---[ \t]*\r?$", text, maxsplit=2)
-        if len(parts) == 3 and not parts[0]:
+        if len(parts) == 3 and not parts[0] and _is_kb_header(parts[1]):
             text = parts[2].strip()
     return entry.topic, text
 
@@ -93,7 +117,7 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
     titles = {}
     for slug, entry in entries.items():
         if (entry.type.casefold() in {"ruling", "adr"} or (entry.authored_by or "").casefold() == "founder"
-                or not SLUG_RE.fullmatch(slug)):
+                or not actionable(slug)):
             protected.add(slug)
         related = entry.related_entries
         if isinstance(related, str):
@@ -106,10 +130,10 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
             elif target != slug:
                 protected.add(target)
         if entry.supersedes:
-            if entry.supersedes in entries:
-                successors[entry.supersedes].append(slug)
-            else:
+            if entry.supersedes not in entries:
                 flags["dead_reference"].add(slug)
+            elif actionable(slug) and actionable(entry.supersedes):
+                successors[entry.supersedes].append(slug)
         try:
             stamp = date.fromisoformat(str(entry.updated_at or entry.authored_at)[:10])
             if (today - stamp).days > 90:
@@ -117,7 +141,7 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
         except ValueError:
             pass
         key = fingerprint(entry)
-        if key[1]:
+        if key[1] and actionable(slug):
             groups[key].append(slug)
         title = entry.title.lower().strip()
         matcher = SequenceMatcher(None, "", title)

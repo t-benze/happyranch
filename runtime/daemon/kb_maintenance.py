@@ -13,7 +13,7 @@ from fastapi import HTTPException
 
 from runtime.daemon.org_state import OrgState
 from runtime.infrastructure.kb_inventory import (
-    analyze, canonical, digest, fingerprint, inventory, promoted, read_bytes,
+    actionable, analyze, canonical, digest, fingerprint, inventory, promoted, read_bytes,
 )
 from runtime.infrastructure.kb_store import KBEntry, KBStore, KBWrite, SLUG_RE
 from runtime.org_secrets.content import admit, command_time
@@ -35,7 +35,7 @@ def validate(actions: list, entries: dict[str, KBEntry]) -> None:
         source, target = row.get("slug"), row.get("survivor_slug")
         reason, evidence = row.get("reason"), row.get("evidence", "")
         if (not isinstance(source, str) or not isinstance(target, str) or not isinstance(evidence, str)
-                or not SLUG_RE.fullmatch(source) or not SLUG_RE.fullmatch(target)
+                or not actionable(source) or not actionable(target)
                 or source not in entries or target not in entries or source in sources
                 or reason not in ("duplicate", "superseded", "contradicted") or len(evidence) > 2048):
             refuse()
