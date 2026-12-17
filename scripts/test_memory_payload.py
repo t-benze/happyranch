@@ -524,10 +524,16 @@ class MemoryGetTests(PayloadFixture):
                     else:
                         with self.assertRaises(InvalidLearningEntry) as error:
                             if action == "get":
-                                case.client.get(self.entries + mid)
+                                case.store.read_with_replacement(mid)
                             else:
                                 migrate_workspace(legacy.parent)
                         self.assertEqual(error.exception.code, "invalid_metadata")
+                        if action == "get":
+                            with TestClient(case.client.app, headers=case.client.headers,
+                                            raise_server_exceptions=False) as client:
+                                refused = client.get(self.entries + mid)
+                            self.assertEqual(refused.status_code, 400)
+                            self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
                     self.assertEqual(case.snapshot(), before)
         path = self.store.path_for("MEM-001", "legacy")
         path.write_text(f"---\nid: MEM-001\nslug: legacy\ntitle: Note\ntopic: ci\n"
@@ -600,6 +606,123 @@ class MemoryGetTests(PayloadFixture):
                 self.assertEqual(refused.status_code, 400)
                 self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
                 self.assertEqual(case.snapshot(), snapshot)
+
+    def test_supersession_requires_known_lifecycle(self):
+        for state in (D, "paused", "null", "valid", None):
+            for verb in ("post", "put"):
+                with self.subTest(state=state, verb=verb), PayloadFixture() as case:
+                    field = "" if state is None else f"lifecycle: {state}\n"
+                    case.store.path_for("MEM-001", "legacy").write_text(
+                        "--- # frontmatter\nid: MEM-001\nslug: legacy\ntitle: Legacy\ntopic: ci\n"
+                        f"{field}---\nAdvice\n")
+                    case.store.path_for("MEM-002", "peer").write_text(
+                        "---\nid: MEM-002\nslug: peer\ntitle: Peer\ntopic: ci\n---\nPeer\n")
+                    case.store.regenerate_index()
+                    before = case.snapshot()
+                    payload = dict(slug="extra", title="Extra", topic="ci", body="New", supersedes="MEM-001")
+                    response = (case.client.post(self.entries, json=payload) if verb == "post" else
+                                case.client.put(self.entries + "MEM-002", json=payload))
+                    if state not in (None, "valid"):
+                        self.assertEqual(response.status_code, 400, response.text)
+                        self.assertEqual(response.json()["detail"]["error"], "invalid_lifecycle")
+                        self.assertEqual(case.snapshot(), before)
+                        continue
+                    self.assertEqual(response.status_code, 201 if verb == "post" else 200, response.text)
+                    self.assertEqual(case.store.read_entry("MEM-001").lifecycle, "superseded")
+                    self.assertEqual(case.store.read_entry("extra").supersedes, "MEM-001")
+                    rows = case.db.get_audit_logs("AGENT-synthetic")
+                    self.assertEqual([r["action"] for r in rows], [
+                        "memory_lifecycle_changed", "memory_added" if verb == "post" else "memory_updated"])
+                    audit = rows[0]["payload"]
+                    self.assertEqual((audit["id"], audit["from_lifecycle"], audit["to_lifecycle"], audit["source"]),
+                                     ("MEM-001", "valid", "superseded", "supersedes"))
+
+    def test_retained_index_metadata(self):
+        from runtime.config import Settings
+        from runtime.infrastructure.memory_migration import migrate_workspace
+        from runtime.orchestrator.workspace_adapters import PersistentWorkspaceSetup
+
+        for fields, visible in (("topic: ci\ntags: {}", True), ("topic: ci\nrelated_to: {}", True),
+                                ("topic: ci\ntags: [ci, 7]", False), ("topic: off", False)):
+            with PayloadFixture() as case, TestClient(case.client.app, headers=case.client.headers,
+                                                      raise_server_exceptions=False) as client:
+                opening = "---" if visible else "--- # frontmatter"
+                source = case.store.path_for("MEM-001", "legacy")
+                source.write_text(f"{opening}\nid: MEM-001\nslug: legacy\ntitle: Legacy\n{fields}\n"
+                                  "salience: 0\nauthored_at: 2020-01-01\n---\nSee MEM-002\n")
+                before = source.read_bytes()
+                case.store.path_for("MEM-002", "peer").write_text(
+                    "---\nid: MEM-002\nslug: peer\ntitle: Peer\ntopic: ci\n"
+                    "salience: 0\nauthored_at: 2020-01-01\n---\nPeer\n")
+                payload = dict(slug="extra", title="Extra", topic="ci", body="New")
+                for action in ("bootstrap", "post", "put"):
+                    with self.subTest(fields=fields, action=action):
+                        if action == "bootstrap":
+                            PersistentWorkspaceSetup(Settings()).ensure(source.parent.parent, "synthetic")
+                        elif action == "post":
+                            added = client.post(self.entries, json=payload)
+                            self.assertEqual(added.status_code, 201, added.text)
+                        else:
+                            edited = client.put(self.entries + "MEM-002", json=dict(payload, slug="peer"))
+                            self.assertEqual(edited.status_code, 200, edited.text)
+                            self.assertEqual(case.store.read_entry("MEM-002").body, "New\n")
+                        index = (source.parent / "_index.md").read_text()
+                        self.assertEqual("MEM-001" in index, visible)
+                        self.assertIn("MEM-002", index)
+                        self.assertEqual(source.read_bytes(), before)
+                with self.subTest(fields=fields, action="reference"):
+                    result = case.store.compact(dry_run=False)
+                    self.assertIn(dict(id="MEM-002", reason="referenced_by_others"), result.skipped)
+                    self.assertEqual(result.evicted, [])
+                    self.assertEqual(source.read_bytes(), before)
+                with self.subTest(fields=fields, action="target"):
+                    snapshot = case.snapshot()
+                    refused = client.put(self.entries + "MEM-001", json=dict(payload, slug="legacy"))
+                    self.assertEqual(refused.status_code, 400)
+                    self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
+                    self.assertEqual(case.snapshot(), snapshot)
+                with self.subTest(fields=fields, action="migration"):
+                    # Exercise the original metadata even if a broken PUT edited it.
+                    source.write_bytes(before)
+                    legacy = source.parent.rename(source.parent.with_name("learnings"))
+                    snapshot = case.snapshot()
+                    with self.assertRaises(InvalidLearningEntry) as error:
+                        migrate_workspace(legacy.parent)
+                    self.assertEqual(error.exception.code, "invalid_metadata")
+                    self.assertEqual(case.snapshot(), snapshot)
+
+    def test_retained_scalar_access(self):
+        for field, tags, links in (("related_to: MEM-002\nprovenance: directive", [], ["MEM-002"]),
+                                   ("tags: ci", ["ci"], []), ("tags: ''", [], [])):
+            with PayloadFixture() as case, TestClient(case.client.app, headers=case.client.headers,
+                                                      raise_server_exceptions=False) as client:
+                source = case.store.path_for("MEM-001", "legacy")
+                source.write_text(f"---\nid: MEM-001\nslug: legacy\ntitle: Legacy\ntopic: ci\n{field}\n---\nAdvice\n")
+                case.store.path_for("MEM-002", "peer").write_text(
+                    "---\nid: MEM-002\nslug: peer\ntitle: Peer\ntopic: ci\n---\nPeer\n")
+                before = source.read_bytes()
+                with self.subTest(field=field, action="get"):
+                    response = client.get(self.entries + "MEM-001")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual((response.json()["tags"], response.json()["related_to"]), (tags, links))
+                    self.assertEqual(source.read_bytes(), before)
+                if links:
+                    with self.subTest(field=field, action="search"):
+                        found = client.post(self.entries + "search", json={"query": "Advice"})
+                        self.assertEqual(found.status_code, 200)
+                        self.assertEqual([h["id"] for h in found.json()["hits"]], ["MEM-001"])
+                    with self.subTest(field=field, action="digest"):
+                        digest = case.store.render_memory_digest("Advice")
+                        self.assertEqual(digest.full_body_ids, ("MEM-001",))
+                        self.assertIn("Advice", digest.text)
+                        self.assertEqual(source.read_bytes(), before)
+                with self.subTest(field=field, action="put"):
+                    snapshot = case.snapshot()
+                    refused = client.put(self.entries + "MEM-001",
+                                         json=dict(slug="legacy", title="Edited", topic="ci", body="New"))
+                    self.assertEqual(refused.status_code, 400, refused.text)
+                    self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
+                    self.assertEqual(case.snapshot(), snapshot)
 
     def test_yaml_date_memory_fence(self):
         path = self.store.path_for("MEM-001", "legacy")

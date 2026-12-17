@@ -285,7 +285,11 @@ class MemoryItem:
 
 
 class _RetainedMemoryItem(MemoryItem):
-    """Index and reference projection of a legacy scalar collection. Never rewrite."""
+    """Read-only historical projection. Keep its references, never rewrite it."""
+
+
+def _indexable(topic: object, tags: Collection[object]) -> bool:
+    return isinstance(topic, str) and all(isinstance(tag, str) for tag in tags)
 
 
 _IndexReads = dict[Path, tuple[str, MemoryItem]]
@@ -689,7 +693,7 @@ class MemoryStore:
 
     def read_with_replacement(self, id_or_slug: str) -> tuple[MemoryItem, str]:
         path = self._entry_path(id_or_slug)
-        entry = self._parse_target(path.read_text())
+        entry = self._parse(path.read_text())
         return entry, self.current_replacement(entry.id, path)
 
     def current_replacement(
@@ -784,7 +788,7 @@ class MemoryStore:
     def _parse_target(self, text: str) -> MemoryItem:
         item = self._parse(text)
         if isinstance(item, _RetainedMemoryItem):
-            raise InvalidLearningEntry("invalid_metadata", "tags and related_to must be lists")
+            raise InvalidLearningEntry("invalid_metadata", "Cannot rewrite malformed memory metadata")
         return item
 
     def _parse(self, text: str, *, for_retrieval: bool = False) -> MemoryItem:
@@ -807,6 +811,7 @@ class MemoryStore:
         # Validate the two memory collections before timestamp construction.
         # Strict dream metadata must still see native timestamps in text fields.
         legacy = {}
+        native = not self._for_dream and self._root.name == "memory"
         loader = (yaml.SafeLoader if self._for_dream else NoteLoader)(header)
         try:
             root = loader.get_single_node()
@@ -819,10 +824,15 @@ class MemoryStore:
                 for name, node in collections.items():
                     if node.tag in ("tag:yaml.org,2002:seq", "tag:yaml.org,2002:null"):
                         continue
-                    if (isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:timestamp"
-                            and not for_retrieval and not self._for_dream and self._root.name == "memory"):
+                    # Search and digest require list-shaped tags, but a legacy
+                    # link must not hide an otherwise readable directive.
+                    if not native or (for_retrieval and name == "tags"):
+                        raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
+                    if isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:timestamp":
                         # Keep one complete label or link, even for YAML spellings like off.
                         legacy[name] = [node.value] if node.value else []
+                    elif node.tag == "tag:yaml.org,2002:map" and not node.value:
+                        legacy[name] = []
                     else:
                         raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
             fm = (loader.construct_document(root) or {}) if root is not None else {}
@@ -830,13 +840,15 @@ class MemoryStore:
             loader.dispose()
         if legacy:
             fm.update(legacy)
-        item_type = _RetainedMemoryItem if legacy else MemoryItem
+        tags = list(fm.get("tags") or [])
+        retained = bool(legacy) or (native and not _indexable(fm.get("topic", ""), tags))
+        item_type = _RetainedMemoryItem if retained else MemoryItem
         item = item_type(
             id=fm.get("id", ""),
             slug=fm.get("slug", ""),
             title=fm.get("title", ""),
             topic=fm.get("topic", ""),
-            tags=list(fm.get("tags") or []),
+            tags=tags,
             source_task=fm.get("source_task"),
             related_to=list(fm.get("related_to") or []),
             supersedes=fm.get("supersedes"),
@@ -1104,6 +1116,8 @@ class MemoryStore:
                     raise InvalidLearningEntry(
                         "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                     ) from exc
+                if not isinstance(predecessor.lifecycle, str) or predecessor.lifecycle not in LIFECYCLE_VALUES:
+                    raise InvalidLearningEntry("invalid_lifecycle", "Invalid predecessor lifecycle")
                 self._content(predecessor.__dict__)
             item = deepcopy(entry)
             target = self.path_for(item.id, item.slug)
@@ -1134,6 +1148,12 @@ class MemoryStore:
     def _index_content(self, summaries: list[LearningSummary]) -> str:
         groups: dict[str, list[LearningSummary]] = {}
         for s in summaries:
+            # Filter only the rendered row. Both admission and publication
+            # still need this file in the compaction reference graph.
+            if not _indexable(s.topic, s.tags):
+                if self._root.name == "learnings":
+                    raise InvalidLearningEntry("invalid_metadata", "Cannot migrate unusable index fields")
+                continue
             groups.setdefault(s.topic, []).append(s)
         for topic in groups:
             groups[topic].sort(key=_lrn_numeric_suffix, reverse=True)  # newest first
@@ -1508,8 +1528,8 @@ class MemoryStore:
         if existing_path is None:
             return None
         existing = self._parse_target(existing_path.read_text())
-        if existing.lifecycle in ("evicted", "superseded"):
-            return None  # already transitioned
+        if existing.lifecycle != "valid":
+            return None  # Only a still-valid predecessor can transition.
         if existing.promoted_to is not None:
             return None  # promoted items are locked
         prior = existing.lifecycle

@@ -3326,6 +3326,8 @@ async def get_learning(
 
     try:
         entry, replacement = await asyncio.to_thread(store.read_with_replacement, id_or_slug)
+    except InvalidLearningEntry as e:
+        raise _invalid_entry_to_http(e)
     except LearningNotFound:
         raise HTTPException(
             status_code=404,
@@ -3600,6 +3602,8 @@ async def update_learning(
     async with org.db_lock:
         try:
             prior_slug = store.read_entry(id).slug
+        except InvalidLearningEntry as e:
+            raise _invalid_entry_to_http(e)
         except LearningNotFound:
             prior_slug = None  # store.update_entry will raise its own LearningNotFound
         try:

@@ -2472,12 +2472,14 @@ malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
 Historical dates follow the KB ISO projection above, including nested origin
 dates, tags and IDs. After YAML merges and overrides, missing or null memory
-`tags` and `related_to` mean empty lists. Other values must be lists for
-direct reads, edits and migration. When rebuilding a native index or checking
-references, a legacy non-date scalar counts as one whole tag or link (empty
-text counts as none). This lets bootstrap and unrelated writes proceed.
-Compaction keeps the original file and protects its references. Scalar YAML
-timestamps in those fields still fail validation before a rewrite or migration.
+`tags` and `related_to` mean empty lists. Edits and migration require lists
+for other values. Native GET, index and reference scans treat a legacy
+non-date scalar as one whole tag or link and empty text or an empty map as
+no items. Search, listings and the digest accept these legacy links but
+still skip malformed tags. Both index preview and publication omit rows
+with a non-text topic or tag. Compaction keeps these files and protects
+their references. Scalar YAML timestamps in collection fields still fail
+validation. GET and PUT report invalid metadata as HTTP 400 before auditing.
 KB still accepts a single tag as a scalar. Search and read audits carry those same strings. A date
 ID still cannot count as a digest exposure or pass migration ID validation.
 Before limiting results and after KB federation, memory search ranks by score,
@@ -2938,8 +2940,9 @@ exist, use compatible daemon/CLI/UI readers and writers; preserve notes/receipts
 on rollback and stop incompatible writers rather than stripping provenance.
 Editing an evicted or superseded entry keeps that state; restoration uses the
 explicit lifecycle route. Promoted entries remain locked against content edits
-(HTTP 409). A supplied `supersedes` still marks its target through the existing
-supersession path.
+(HTTP 409). An explicit `supersedes` on add or update checks the predecessor
+before either file changes. A missing lifecycle defaults to valid. Explicit
+null or unknown states return HTTP 400 without a write or success audit.
 Runtime-owned task children automatically forward their actual invocation
 session as a private CLI hint for get/search attribution. The route still
 derives org, agent, and task from `SessionTracker`; nonempty explicit CLI session

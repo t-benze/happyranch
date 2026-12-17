@@ -190,9 +190,16 @@ warning. A promoted pointer directs readers to the named KB entry.
 Memory frontmatter starts with `---` or a commented opening fence such as
 `--- # frontmatter` and ends at the next standalone `---` line. After YAML
 merges and overrides, missing or null `tags` and `related_to` mean empty lists.
-Direct reads, edits and migration require lists before timestamp conversion.
-Native index and reference scans keep legacy non-date scalars as a single
-tag or link, or no items for empty text. They leave the source file intact.
+Edits and migration require lists before timestamp conversion. Native GET,
+index and reference scans keep legacy non-date scalars as a single tag or
+link, or no items for empty text or an empty map. Search and digest still
+require list-shaped tags and can surface directives with a scalar link.
+Index rendering skips rows with non-text topics or tag elements. Their
+files and references remain protected. GET rejects scalar timestamps in
+collection fields and PUT rejects these historical shapes with HTTP 400.
+On add or update, an explicit `supersedes` rejects a null or unknown
+predecessor lifecycle before writes and audits. Only a valid predecessor
+(including an omitted lifecycle) can transition to superseded.
 Inline dashes in titles, slugs and other YAML values
 are data. Later separator lines stay in the body. Edits, retirement,
 restoration, promotion and compaction rewrite a matching file in place
@@ -592,7 +599,7 @@ replacement's `supersedes` link.
 
 All compaction paths protect promoted, directive, team/org-scoped, referenced
 and already-evicted notes, and apply at most `max_evictions_per_run`. They
-retain legacy scalar collections and explicit null or unrecognized lifecycles
+retain read-only historical projections and explicit null or unrecognized lifecycles
 without eviction audits. An omitted lifecycle still defaults to valid. Dry-run
 writes nothing; apply rechecks eligibility and soft-evicts only, retains the
 entry file and regenerates the index. `memory lifecycle ... --set evicted`
