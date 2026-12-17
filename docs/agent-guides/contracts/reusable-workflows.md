@@ -1516,6 +1516,11 @@ while eligible writers use per-addressed fresh OWN meters.
 Exhausted record-settling ledgers remain unusable and retain the original typed cause.
 No limit is raised; all associations end with the unpublished load, including BaseException exits.
 Full FK and parts 2–7 checks and original L/A/B/C and logical limits remain unchanged.
+Public `workflows cutover show` uses complete observation accounting on a fresh
+snapshot. Request and recovery writers keep cumulative accounting. The cutover
+store reports a bounded read refusal with a verified exhaustion cause as
+`cutover_read_exhausted` (HTTP 500). Invalid layouts and cutover event digests
+still return `cutover_storage_corrupt`.
 This source does not authorize setup, installation, admission or live operation.
 
 Founder THR-336 message 85 approved TASK-14461 plan revision 3 under manager
