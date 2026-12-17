@@ -413,7 +413,13 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
             />
           )}
           {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
-          {unavailable && <p role="status" className="text-text-secondary text-xs">{t('tasks.discuss.viewUnavailable')}</p>}
+          {/* The page's own Retry sits behind this modal: re-read the task and chain here, keeping the draft. */}
+          {unavailable && (
+            <div className="flex flex-wrap items-center gap-2">
+              <p role="status" className="text-text-secondary min-w-0 flex-1 text-xs">{t('tasks.discuss.viewUnavailable')}</p>
+              <Button size="sm" variant="outline" onClick={() => void actions.refresh()}>{t('common.retry')}</Button>
+            </div>
+          )}
 
           <fieldset className="flex min-w-0 flex-col gap-2">
             <legend className="text-text-secondary mb-1 text-xs font-semibold tracking-wider uppercase">

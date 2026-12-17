@@ -6139,7 +6139,10 @@ defines the disclosure and delivery rules.
   composer is not shown under another target or org. It is rendered outside
   the page body, so a failed task or chain refresh (for example after another
   tab's send committed) keeps it open with its unsent text and last task
-  snapshot; Send stays disabled, with a note, until both reads recover.
+  snapshot; Send stays disabled, with a note and its own **Retry** (the
+  page's Retry is behind the dialog), until both reads recover and a current
+  eligible preview exists. Retry re-reads the task and chain without closing
+  the composer; sending still needs the explicit Send.
 - **Thread transcript.** A Founder question with `discussion_card` shows the
   frozen card beneath it. The step link opens the selected task, the top-level
   task is listed when different, and the inline outcome or the conditional
@@ -6154,7 +6157,11 @@ defines the disclosure and delivery rules.
   failed read (including a failed first read with no page yet) is retried
   once by the next tail event or reconnect, not in a loop. Every reconnect
   also triggers that read, because replay restarts at `since_seq=0` and is
-  capped at 1,000 rows: REST owns the cursor and its pages return later rows. Rows are deduplicated by seq and merged by
+  capped at 1,000 rows: REST owns the cursor and its pages return later rows.
+  A reconnect that arrives while an older read is running (started by the
+  transcript or by that coalesced read) is kept as one pending catch-up and
+  consumed once when the older read settles, even if it fails; a failed read
+  with no newer reconnect stays idle. Rows are deduplicated by seq and merged by
   transcript key without dropping card data. A `task_discussion_result` SYSTEM
   row reads "Top-level task … finished" with its status. A withheld delivery
   shows **Result not shared** and the reason in the task detail rail.

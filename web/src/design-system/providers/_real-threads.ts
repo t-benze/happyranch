@@ -410,14 +410,18 @@ function useThreadTailSSE(threadId: string | undefined): void {
     // the cursor. One coalesced /messages read (never more than one in
     // flight, and never while another read of the same query is running)
     // settles them. A pending first read is awaited; a failed one is retried
-    // once by the next tail event or reconnect (never in a loop). Dedupe
-    // stays by seq.
+    // once by the next tail event or reconnect (never in a loop). A reconnect
+    // that arrives while a read is in flight (ours or one started elsewhere)
+    // sets `catchUpOnSettle`: that read cannot cover it, so it is consumed
+    // exactly once when the read settles, on success or on error. A failed
+    // read with no newer reconnect stays idle. Dedupe stays by seq.
     const outstanding = new Map<number, number>();
     const replayOnly = new Set<number>();
     let reading = false;
     let afterSettle = false;
     let opened = false;
     let catchUp = 0;
+    let catchUpOnSettle = false;
     const restHas = (data: InfiniteData<ThreadMessagesPage>, seq: number): boolean => {
       if (replayOnly.has(seq)) return false;
       if (data.pages.some((page) => page.messages.some((m) => m.seq === seq))) return true;
@@ -446,6 +450,7 @@ function useThreadTailSSE(threadId: string | undefined): void {
       afterSettle = false;
       const started = Date.now();
       const caughtUp = catchUp;
+      catchUpOnSettle = false;
       qc.refetchQueries({ queryKey: messagesKey, exact: true }, { throwOnError: true }).then(
         () => {
           reading = false;
@@ -453,19 +458,37 @@ function useThreadTailSSE(threadId: string | undefined): void {
           for (const [seq, at] of [...outstanding]) if (at <= started) outstanding.delete(seq);
           if (catchUp === caughtUp) catchUp = 0;
           // Events or a reconnect that arrived during this read get one more check.
+          catchUpOnSettle = false;
           if (outstanding.size > 0 || catchUp > 0) reconcile();
         },
-        () => { reading = false; },
+        () => {
+          reading = false;
+          // A reconnect newer than this failed read gets its one catch-up.
+          if (catchUpOnSettle) {
+            catchUpOnSettle = false;
+            reconcile();
+          }
+        },
       );
     };
     const unsubscribeCache = qc.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated' || JSON.stringify(event.query.queryKey) !== messagesHash) return;
+      if (event.action.type === 'error') {
+        // A read started elsewhere failed. Only a reconnect that arrived
+        // during it earns a retry; our own read handles its own rejection.
+        if (reading || !catchUpOnSettle) return;
+        catchUpOnSettle = false;
+        afterSettle = false;
+        queueMicrotask(reconcile);
+        return;
+      }
       if (event.action.type !== 'success' || event.action.manual) return;
       // A REST read replaced the pages: its rows are authoritative.
       const data = event.query.state.data as InfiniteData<ThreadMessagesPage> | undefined;
       for (const page of data?.pages ?? []) for (const m of page.messages) replayOnly.delete(m.seq);
-      if (afterSettle) {
+      if (afterSettle || (catchUpOnSettle && !reading)) {
         afterSettle = false;
+        if (!reading) catchUpOnSettle = false;
         queueMicrotask(reconcile);
       }
     });
@@ -476,7 +499,11 @@ function useThreadTailSSE(threadId: string | undefined): void {
       // A reconnect catches up from REST (replay restarts at 0 and is
       // capped) and retries anything a failed read left outstanding.
       onOpen: () => {
-        if (opened) catchUp += 1;
+        if (opened) {
+          catchUp += 1;
+          // A read already in flight may predate the rows this reconnect missed.
+          if (reading || qc.getQueryState(messagesKey)?.fetchStatus === 'fetching') catchUpOnSettle = true;
+        }
         opened = true;
         reconcile();
       },
