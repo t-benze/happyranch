@@ -1046,12 +1046,11 @@ class AuditLogger:
         self, result: MemoryCompactionResult, *, agent: str, reason: str,
     ) -> None:
         """Audit persisted manual or automatic evictions with the existing rows."""
-        superseded = {c.id for c in result.candidates if c.current_lifecycle == "superseded"}
         for evicted_id in result.evicted:
             self.log_memory_lifecycle_changed(
                 agent=agent,
                 id=evicted_id,
-                from_lifecycle="superseded" if evicted_id in superseded else "valid",
+                from_lifecycle=result.evicted_from[evicted_id],
                 to_lifecycle="evicted",
                 reason=reason,
                 source="compaction",

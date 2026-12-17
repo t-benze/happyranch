@@ -376,7 +376,9 @@ Retained titles and authored metadata copied into a new
 memory/KB index or adapter audit are checked before the compound write.
 Memory admission counts files, including MEM and LRN siblings sharing an ID.
 A slug change retains the file’s MEM or LRN number even for historical date
-IDs. After migration, preview and apply resolve duplicate numbers within a
+IDs. Before directory creation or thread composition, migration checks its own
+index in rewritten destination order, excluding evicted entries, even when
+reflections follow. Preview and apply resolve duplicate numbers within a
 prefix by ascending destination filename. KB admission replaces or removes
 only the destination path, keeping other files with the same slug. Ordinary stored
 YAML dates use ISO strings, including in headings. Manual compaction checks

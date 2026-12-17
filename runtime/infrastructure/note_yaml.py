@@ -16,11 +16,12 @@ def _timestamp(loader, node):
 NoteLoader.add_constructor("tag:yaml.org,2002:timestamp", _timestamp)
 
 
-def split_kb_header(text: str) -> tuple[str, str]:
-    """Only unindented, standalone fence lines delimit KB frontmatter."""
-    parts = re.split(r"^---[ \t]*\r?$", text, maxsplit=2, flags=re.MULTILINE)
-    if parts[0]:
+def split_note_header(text: str) -> tuple[str, str]:
+    """Accept a YAML comment on the opening line and only a standalone closing fence."""
+    opening = re.match(r"^---(?:[ \t]+#[^\r\n]*)?[ \t]*\r?$", text, flags=re.MULTILINE)
+    if not opening:
         raise ValueError("missing frontmatter")
-    if len(parts) < 3:
+    parts = re.split(r"^---[ \t]*\r?$", text[opening.end():], maxsplit=1, flags=re.MULTILINE)
+    if len(parts) != 2:
         raise ValueError("missing closing '---' fence")
-    return parts[1], parts[2].lstrip("\n")
+    return parts[0], parts[1].lstrip("\n")

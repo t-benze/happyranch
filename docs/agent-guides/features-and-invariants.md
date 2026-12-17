@@ -2240,8 +2240,10 @@ the source bytes alone. Time comparisons use UTC for naive times and date-only
 midnight. Dashboard creation filters and the combined weekly feed compare
 UTC instants. The store preserves the original creation strings for clients.
 
-KB add/update check only the YAML header of fenced Markdown. Only standalone
-unindented `---` lines delimit the header. Inline dashes stay in the value.
+KB add/update check only the YAML header of fenced Markdown. KB and memory
+files accept an unindented opening `---` with an optional comment such as
+`--- # frontmatter`. The closing fence is a standalone unindented `---`.
+Inline dashes stay in the value.
 The Markdown body stays literal. Anchors on preceding lines and YAML line
 folding do not exempt implicit timestamps from spelling checks.
 For add and update, the CLI checks every plain YAML scalar, including nested
@@ -2469,7 +2471,9 @@ Bootstrap regenerates a present index as well as a missing one. Historical
 malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
 Historical dates follow the KB ISO projection above, including nested origin
-dates, tags and IDs. Search and read audits carry those same strings. A date
+dates, tags and IDs. Memory `tags` and `related_to` must be lists when supplied.
+Scalar timestamps in those fields fail validation before a rewrite or migration.
+KB still accepts a single tag as a scalar. Search and read audits carry those same strings. A date
 ID still cannot count as a digest exposure or pass migration ID validation.
 Before limiting results and after KB federation, memory search ranks by score,
 salience and newest UTC instant, then by title and ID. Hits keep their stored
@@ -2877,7 +2881,12 @@ as manual apply, with its original valid/superseded lifecycle and
 `source: compaction`, after eviction persistence. Sweep or audit errors after
 the note write are logged without aborting the add or preventing its add audit.
 Automatic callers audit each persisted eviction before the next candidate or
-final index can fail; manual callers still audit after the sweep returns.
+final index can fail. Manual callers audit after the sweep returns using the
+prior lifecycle of the persisted recheck. Apply requires the selected file and ID
+to match the recheck, allowing either filename prefix. If a historical slug
+differs from its filename, the original keeps protecting references. The evicted
+copy can only be created once at an unused path. A collision or identity
+mismatch produces no transition or success audit.
 Each compaction run parses the selection inventory once and indexes related,
 supersedes and body-token references from non-evicted entries. Apply rereads each
 candidate, refreshes its reference contributions and removes them on eviction;

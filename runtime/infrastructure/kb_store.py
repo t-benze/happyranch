@@ -16,7 +16,7 @@ from typing import Optional
 
 import yaml
 
-from runtime.infrastructure.note_yaml import NoteLoader, split_kb_header
+from runtime.infrastructure.note_yaml import NoteLoader, split_note_header
 
 from runtime.org_secrets.content import admit, command_scope
 
@@ -375,7 +375,7 @@ class KBStore:
 
     def _parse(self, text: str) -> KBEntry:
         try:
-            header, body = split_kb_header(text)
+            header, body = split_note_header(text)
         except ValueError as exc:
             raise InvalidEntry("missing_frontmatter", str(exc)) from exc
         fm = yaml.load(header, Loader=NoteLoader) or {}

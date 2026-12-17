@@ -502,6 +502,52 @@ class MemoryGetTests(PayloadFixture):
                 self.assertEqual(case.store.read_entry("MEM-001").body, "First\n")
                 self.assertEqual(case.store.read_entry("MEM-002").body, "Original 2\n")
 
+    def test_yaml_date_collection_shape(self):
+        from runtime.infrastructure.memory_migration import migrate_workspace
+
+        for field in ("tags", "related_to"):
+            for action in ("get", "patch", "migrate"):
+                with self.subTest(field=field, action=action), PayloadFixture() as case:
+                    path = case.store.path_for("MEM-001", "legacy")
+                    mid, value = "MEM-001", D
+                    if action == "migrate":
+                        legacy = case.store.root.rename(case.store.root.with_name("learnings"))
+                        path = legacy / "LRN-001-legacy.md"
+                        mid, value = "LRN-001", Z
+                    path.write_text(f"---\nid: {mid}\nslug: legacy\ntitle: Note\ntopic: ci\n{field}: {value}\n---\nBody\n")
+                    before = case.snapshot()
+                    if action == "patch":
+                        response = case.client.patch(self.entries + mid + "/lifecycle",
+                                                     json=dict(lifecycle="superseded", reason="Review"))
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response.json()["detail"]["error"], "invalid_metadata")
+                    else:
+                        with self.assertRaises(InvalidLearningEntry) as error:
+                            if action == "get":
+                                case.client.get(self.entries + mid)
+                            else:
+                                migrate_workspace(legacy.parent)
+                        self.assertEqual(error.exception.code, "invalid_metadata")
+                    self.assertEqual(case.snapshot(), before)
+        path = self.store.path_for("MEM-001", "legacy")
+        path.write_text(f"---\nid: MEM-001\nslug: legacy\ntitle: Note\ntopic: ci\n"
+                        f"tags: &dates [{D}, {Z}, '{Z}']\nrelated_to: *dates\n---\nBody\n")
+        response = self.client.patch(self.entries + "MEM-001/lifecycle",
+                                     json=dict(lifecycle="superseded", reason="Review"))
+        self.assertEqual(response.status_code, 200)
+        saved = yaml.safe_load(path.read_text().split("---")[1])
+        for field in ("tags", "related_to"):
+            self.assertEqual(saved[field], [D, ISO, Z])
+
+    def test_yaml_date_memory_fence(self):
+        path = self.store.path_for("MEM-001", "legacy")
+        path.write_text(f"--- # frontmatter\nid: MEM-001\nslug: legacy\ntitle: Test --- note\ntopic: ci\n"
+                        f"updated_at: {Z}\n---\nBody\n---\nMore\n")
+        note = self.client.get(self.entries + "MEM-001")
+        self.assertEqual(note.status_code, 200, note.text)
+        self.assertEqual((note.json()["title"], note.json()["updated_at"], note.json()["body"]),
+                         ("Test --- note", ISO, "Body\n---\nMore\n"))
+
     def test_yaml_date_migration_refuses_invalid_id(self):
         from runtime.infrastructure.memory_migration import check_workspace_content, migrate_workspace
         legacy = self.store.root.rename(self.store.root.with_name("learnings"))
@@ -902,6 +948,22 @@ class KBPayloadTests(PayloadFixture):
         self.assertEqual(self.kb.read_entry("date").authored_at, day)
         self.assertEqual(self.kb.read_entry("offset").authored_at, day + "T01:00:00+02:00")
 
+    def test_yaml_date_kb_fence(self):
+        path = self.kb.path_for("dated")
+        header = "--- # frontmatter\nslug: dated\ntitle: Test --- note\ntype: reference\ntopic: ci\n"
+        path.write_text(header + f"updated_at: {Z}\n---\nBody\n")
+        original = path.read_bytes()
+        listing = self.client.get(self.endpoint).json()["entries"]
+        self.assertEqual([row["slug"] for row in listing], ["dated"])
+        detail = self.client.get(self.endpoint + "/dated").json()
+        self.assertEqual((detail["updated_at"], detail["title"], detail["body"]), (ISO, "Test --- note", "Body\n"))
+        hits = self.client.get(self.endpoint + "/search", params={"q": "Test"}).json()["hits"]
+        self.assertEqual([row["slug"] for row in hits], ["dated"])
+        self.assertEqual(self.client.post(self.endpoint + "/reindex").status_code, 200)
+        self.assertIn("- `dated` — Test --- note", (path.parent / "_index.md").read_text())
+        self.assertEqual(path.read_bytes(), original)
+        self.run_payload("kb", "update", original.decode(), "updated_at")
+
     def test_yaml_date_store(self):
         from scripts.test_agent_retirement import files
         path = historical_kb(self.kb.root)
@@ -978,6 +1040,8 @@ class KBPayloadTests(PayloadFixture):
             cases = [(prefix + value + " #123 follow-up", "title", None, [])
                      for prefix in ("\ufeff---\ntitle: ", "---\ntitle:\n  ") for value in (D, Z)]
             cases.extend([
+                (f"--- # frontmatter\ntitle: {D}", None, D, []),
+                ("--- # frontmatter\ntitle: Test # note", "title", None, []),
                 (f"---\ntitle: &t\n  {Z} #123 follow-up", "title", None, []),
                 (f"---\ntitle: &t\n  {Z}", "title", None, []),
                 ("---\ntitle: 2026-01-02\n  03:04:05Z", "title", None, []),
@@ -1789,6 +1853,95 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(index.count(f"`MEM-{n:03}`"), 2)
             self.assertEqual(len(list(self.store.root.glob(f"*-{n:03}-*.md"))), 2)
 
+    async def test_duplicate_id_migration_only_index(self):
+        self.alias(1, "alias-7")
+        alias = self.store.path_for("LRN-001", "alias-7")
+        alias.write_text(alias.read_text().replace("title: Title 1", "title: Alias"))
+        self.store.root.rename(self.ws / "learnings")
+        payload = self.mixed()
+        payload["learnings"][0]["topic"] = "routing"
+        marker = ("## routing (3)\n\n- `MEM-002` — Title 2  [tags: preserved]  "
+                  "(experiential, salience 50)\n- `MEM-001` — Alias")
+        await self.reflections(marker, payload, 3)
+        self.assertFalse((self.ws / "learnings").exists())
+        index = (self.store.root / "_index.md").read_text()
+        self.assertIn("## routing (4)", index)
+        self.assertLess(index.index("— Alias"), index.index("— Title 1"))
+
+    async def test_duplicate_id_compaction_ownership(self):
+        glob = Path.glob
+        for reverse in (False, True):
+            for mode in ("collision", "audit", "copy"):
+                with self.subTest(reverse=reverse, mode=mode):
+                    async with self.fresh() as case:
+                        # Let both stale candidates through the cap in the audit case.
+                        (case.org.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: true\n")
+                        source = case.note(1, when=datetime(2020, 1, 1, tzinfo=timezone.utc), salience=0,
+                                           authored_at="2020-01-01").rename(case.store.path_for("MEM-001", "0-stale-5"))
+                        slug = "0-stale-5" if mode == "audit" else D
+                        source.write_text(source.read_text().replace("slug: note-1", f"slug: {slug}"))
+                        sibling = case.store.path_for("MEM-001", D)
+                        if mode != "copy":
+                            field = "provenance: directive" if mode == "collision" else "lifecycle: superseded"
+                            sibling.write_text(f"---\nid: MEM-001\nslug: {D}\ntitle: Other\ntopic: routing\n"
+                                               f"salience: 0\nupdated_at: 2020-01-01\n{field}\n---\nDistinct\n")
+                        case.store.regenerate_index()
+                        before = case.snapshot()
+                        original = source.read_bytes()
+                        retained = sibling.read_bytes() if sibling.exists() else None
+
+                        def ordered(path, pattern, **kwargs):
+                            return iter(sorted(glob(path, pattern, **kwargs), reverse=reverse))
+
+                        url = case.api + "/agents/worker/memory/entries/compact"
+                        for attempt in range(2):
+                            with patch.object(Path, "glob", ordered):
+                                response = await case.client.post(url, json={"dry_run": False})
+                            self.assertEqual(response.status_code, 200, response.text)
+                            result = response.json()
+                            if retained:
+                                self.assertEqual(sibling.read_bytes(), retained)
+                            if mode != "audit":
+                                self.assertEqual(source.read_bytes(), original)
+                            self.assertEqual(result["evicted"], [] if attempt or mode == "collision" else ["MEM-001"])
+                            if mode == "collision":
+                                self.assertEqual(case.snapshot(), before)
+                                continue
+                            changed = source if mode == "audit" else sibling
+                            self.assertEqual(yaml.safe_load(changed.read_text().split("---")[1])["lifecycle"], "evicted")
+                            if mode == "audit" and not attempt:
+                                self.assertEqual([c["current_lifecycle"] for c in result["candidates"]],
+                                                 ["valid", "superseded"])
+                            rows = [r["payload"] for r in case.db.get_audit_logs("AGENT-worker")
+                                    if r["action"] == "memory_lifecycle_changed"]
+                            self.assertEqual(rows, [dict(id="MEM-001", from_lifecycle="valid", to_lifecycle="evicted",
+                                                         reason="compaction (dry_run=False)", source="compaction")])
+
+    async def test_yaml_date_compaction_identity(self):
+        (self.org.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: true\n")
+        for n, mid in ((1, "MEM-002"), (2, D)):
+            path = self.stale(n)
+            path.write_text(path.read_text().replace(f"id: MEM-{n:03}", f"id: {mid}"))
+        before = self.snapshot()
+        url = self.api + "/agents/worker/memory/entries/compact"
+        with patch.object(MemoryStore, "_atomic_write", autospec=True, side_effect=MemoryStore._atomic_write) as writes:
+            for _ in range(2):
+                response = await self.client.post(url, json={"dry_run": False})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["evicted"], [])
+                self.assertEqual([c["id"] for c in response.json()["candidates"]], ["MEM-002", D])
+                self.assertEqual(self.snapshot(), before)
+                writes.assert_not_called()
+        for n, prefix in ((1, "LRN"), (2, "MEM")):
+            path = self.stale(n)
+            if prefix == "LRN":
+                path.rename(self.store.path_for("LRN-001", "note-1"))
+            else:
+                path.write_text(path.read_text().replace("id: MEM-002", "id: LRN-002"))
+        result = await self.client.post(url, json={"dry_run": False})
+        self.assertEqual(result.json()["evicted"], ["MEM-001", "LRN-002"])
+        self.check_evictions(["MEM-001", "LRN-002"], False)
+
     async def test_duplicate_id_migration_order(self):
         # Force opposite directory enumerations without changing the files
         # yielded by the filesystem. The migrated filename breaks the tie.
@@ -2428,6 +2581,14 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("a" * 165 + f"summary{i}", prompt)
             for marker in ("wrong", "raw.md", "TRANSCRIPT", "FOREIGN", "UNFINISHED", "omitted"):
                 self.assertNotIn(marker, prompt)
+
+    async def test_yaml_date_dream_fence(self):
+        path = self.note(1)
+        path.write_text(path.read_text().replace("---\n", "--- # frontmatter\n", 1)
+                        .replace("title: Title 1", f"title: {Z}"))
+        prompt = await self.prompt()
+        self.assertIn("notes malformed 1 (2026-12-16..2026-12-16)", prompt)
+        self.assertNotIn("MEM-001", prompt)
 
     async def test_yaml_date_strict_revision(self):
         strict = MemoryStore(self.store.root, for_dream=True)

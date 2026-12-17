@@ -187,13 +187,16 @@ and dates first. A missing lifecycle remains valid for compatibility consumers
 but yields `status: unknown`. Superseded and evicted notes carry a historical
 warning. A promoted pointer directs readers to the named KB entry.
 
-All memory store readers and writers use the first two standalone `---` lines
-to delimit frontmatter. Inline dashes in titles, slugs and other YAML values
+Memory frontmatter starts with `---` or a commented opening fence such as
+`--- # frontmatter` and ends at the next standalone `---` line. Supplied
+`tags` and `related_to` must be YAML lists before timestamp conversion. Inline dashes in titles, slugs and other YAML values
 are data. Later separator lines stay in the body. Edits, retirement,
 restoration, promotion and compaction rewrite a matching file in place
 under either ID prefix unless an edit explicitly changes the slug. If a
-stored slug already disagrees with its filename, compaction still writes to
-the stored slug's path and retains the original file's reference protection.
+stored slug disagrees with its filename, compaction may create one evicted copy
+at the unused stored slug's path. The original retains its reference protection.
+A mismatched ID, wrong source file or occupied copy destination prevents
+that write and its audit. Audits use the prior lifecycle of the rechecked file.
 
 Follow incoming `supersedes` links within the same store, unifying MEM/LRN
 aliases. Each ID on the path, including the requested note's frontmatter ID,
@@ -595,8 +598,9 @@ THR-366 PR-C bounds entry parsing to one selection pass, fresh candidate reads
 on apply and the existing fresh index-regeneration pass. One run-local reference
 index covers related links, supersedes links and body tokens from non-evicted
 sources, with permanent MEM/LRN aliases and the same word boundaries. Historical
-non-ID strings retain literal body matching over parsed entries. No policy,
-candidate ordering, cap, skip reason or audit payload changes.
+non-ID strings retain literal body matching over parsed entries. Equal numbers
+use MEM before LRN and then filename order for deterministic preview and apply.
+The policy, cap and audit payload shape stay unchanged.
 
 Callers must serialize the whole run with the existing write boundary. Apply
 rereads each candidate and refreshes its own reference contributions before

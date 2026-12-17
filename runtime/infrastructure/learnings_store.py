@@ -22,7 +22,7 @@ from typing import Callable, Optional
 
 import yaml
 
-from runtime.infrastructure.note_yaml import NoteLoader
+from runtime.infrastructure.note_yaml import NoteLoader, split_note_header
 
 
 @dataclass(frozen=True)
@@ -205,6 +205,8 @@ class MemoryCompactionResult:
     evicted: list[str] = field(default_factory=list)
     skipped: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    # Only persisted rechecks supply audit provenance. Selection can contain duplicate IDs.
+    evicted_from: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -780,16 +782,23 @@ class MemoryStore:
             raise InvalidLearningEntry("invalid_metadata", "Malformed memory record") from exc
 
     def _parse_record(self, text: str, *, for_retrieval: bool) -> MemoryItem:
-        if not text.startswith("---"):
-            raise _MissingFrontmatter("missing_frontmatter", "no leading frontmatter")
-        # Inline dashes belong to YAML values. Later delimiter lines belong to the body.
-        parts = re.split(r"(?m)^---$", text, maxsplit=2)
-        if len(parts) < 3 or parts[0]:
-            raise _MissingFrontmatter("missing_frontmatter", "malformed frontmatter")
-        # Strict dream metadata must reject native timestamps in text fields.
-        loader = yaml.SafeLoader if self._for_dream else NoteLoader
-        fm = yaml.load(parts[1], Loader=loader) or {}
-        body = parts[2].lstrip("\n")
+        try:
+            header, body = split_note_header(text)
+        except ValueError as exc:
+            raise _MissingFrontmatter("missing_frontmatter", str(exc)) from exc
+        # Validate the two memory collections before timestamp construction.
+        # Strict dream metadata must still see native timestamps in text fields.
+        loader = (yaml.SafeLoader if self._for_dream else NoteLoader)(header)
+        try:
+            root = loader.get_single_node()
+            if isinstance(root, yaml.MappingNode):
+                loader.flatten_mapping(root)
+                for key, value in root.value:
+                    if key.value in ("tags", "related_to") and value.tag != "tag:yaml.org,2002:seq":
+                        raise InvalidLearningEntry("invalid_metadata", f"{key.value} must be a list")
+            fm = (loader.construct_document(root) or {}) if root is not None else {}
+        finally:
+            loader.dispose()
         lv = fm.get("last_verified")
         item = MemoryItem(
             id=fm.get("id", ""),
@@ -817,11 +826,9 @@ class MemoryStore:
             body=body,
         )
         if for_retrieval:
-            # Validate before scoring or sorting across records. list() above
-            # can turn a scalar string or mapping into plausible-looking tags.
+            # Validate element types before scoring or sorting across records.
             fields = (item.title, item.topic, item.provenance, item.lifecycle, item.scope, *item.tags)
             if (not all(isinstance(value, str) for value in fields)
-                    or (fm.get("tags") is not None and not isinstance(fm["tags"], list))
                     or (item.updated_at is not None and not isinstance(item.updated_at, (str, date)))):
                 raise InvalidLearningEntry("invalid_metadata", "Unusable memory retrieval metadata")
         if self._for_dream:
@@ -1654,32 +1661,35 @@ class MemoryStore:
                        if path in selected_paths and entry is not None])
         # Resolve and recheck all candidates before publishing any eviction.
         # A rejected final heading must not strand an unaudited transition.
-        evicted: list[str] = []
+        evicted_from: dict[str, str] = {}
         errors: list[str] = []
         planned = self._plan_evictions(list(zip(candidates, candidate_paths)), references,
                                        policy, now, skipped, errors, preview=False)
         self._check_index(references.entries)
         for cand, recheck, target, stamped in planned:
             self._atomic_write(target, self._serialize(stamped))
-            evicted.append(cand.id)
+            evicted_from[cand.id] = recheck.current_lifecycle
             # Automatic callers audit each persisted eviction before another
             # candidate or the final index can fail. Manual callers still audit
             # the full result only after compact returns.
             if on_eviction is not None:
                 try:
                     on_eviction(MemoryCompactionResult(
-                        dry_run=False, candidates=[recheck], evicted=[cand.id]))
+                        dry_run=False, candidates=[recheck], evicted=[cand.id],
+                        evicted_from={cand.id: recheck.current_lifecycle}))
                 except Exception:
                     logging.getLogger(__name__).warning(
                         "Automatic memory compaction audit failed after eviction")
 
-        # Regenerate index after all writes
-        self.regenerate_index()
+        # A failed recheck alone must leave even the index untouched.
+        if planned or not errors:
+            self.regenerate_index()
 
         return MemoryCompactionResult(
             dry_run=False,
             candidates=candidates,
-            evicted=evicted,
+            evicted=list(evicted_from),
+            evicted_from=evicted_from,
             skipped=skipped,
             errors=errors,
         )
@@ -1692,7 +1702,9 @@ class MemoryStore:
         planned = []
         staged = set()
         for cand, candidate_path in selected:
-            if preview:
+            if not ID_RE.fullmatch(cand.id):
+                existing_path = None
+            elif preview:
                 existing_path = self._find_by_id(cand.id, destinations=references.entries)
             else:
                 existing_path = self._find_by_id(cand.id)
@@ -1716,6 +1728,10 @@ class MemoryStore:
                 continue
             # Re-check protection and eligibility under write boundary
             references.replace(existing_path, existing)
+            if existing.id != cand.id or existing_path != candidate_path:
+                errors.append(f"{cand.id}: identity_mismatch_on_apply")
+                skipped.append({"id": cand.id, "reason": "identity_mismatch_on_apply"})
+                continue
             if self._compact_protected(existing, references) is not None:
                 skipped.append({"id": cand.id, "reason": "became_protected"})
                 continue
@@ -1731,11 +1747,16 @@ class MemoryStore:
             stamped.lifecycle = "evicted"
             stamped.updated_by = "compaction"
             stamped.updated_at = now_str
-            # Keep either on-disk prefix. A pre-existing filename/slug
-            # mismatch leaves the original reference source active.
+            # Preserve MEM/LRN aliases. A legacy filename mismatch can create
+            # one evicted copy, never replace a sibling or repeat that transition.
             target = existing_path
-            if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(existing.id)):
-                target = self.path_for(existing.id, existing.slug)
+            if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(cand.id)):
+                target = self.path_for(cand.id, existing.slug)
+                if (not isinstance(existing.slug, str) or not SLUG_RE.fullmatch(existing.slug)
+                        or target in references.entries or target.exists() or target.is_symlink()):
+                    errors.append(f"{cand.id}: invalid_destination_on_apply")
+                    skipped.append({"id": cand.id, "reason": "invalid_destination_on_apply"})
+                    continue
             self._content(existing.__dict__)
             references.replace(target, stamped)
             staged.add(target)
