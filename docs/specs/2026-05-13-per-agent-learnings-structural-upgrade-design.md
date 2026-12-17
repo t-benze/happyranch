@@ -188,8 +188,9 @@ but yields `status: unknown`. Superseded and evicted notes carry a historical
 warning. A promoted pointer directs readers to the named KB entry.
 
 Memory frontmatter starts with `---` or a commented opening fence such as
-`--- # frontmatter` and ends at the next standalone `---` line. Supplied
-`tags` and `related_to` must be YAML lists before timestamp conversion. Inline dashes in titles, slugs and other YAML values
+`--- # frontmatter` and ends at the next standalone `---` line. After YAML
+merges and overrides, missing or null `tags` and `related_to` mean empty lists.
+Other values must be lists before timestamp conversion. Inline dashes in titles, slugs and other YAML values
 are data. Later separator lines stay in the body. Edits, retirement,
 restoration, promotion and compaction rewrite a matching file in place
 under either ID prefix unless an edit explicitly changes the slug. If a

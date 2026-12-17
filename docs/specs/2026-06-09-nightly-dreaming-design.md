@@ -157,7 +157,10 @@ a SHA-256 revision of exactly the bytes parsed, including metadata and line
 endings. Ordinary memory and KB reads convert unquoted timestamps to ISO text
 at any depth. Strict dream reads still reject native timestamps in text fields
 (including tag and related ID members) as `invalid_metadata`. Quoted text and
-valid time fields remain eligible. Never hash a reserialized projection.
+valid time fields remain eligible. After text validation, convert native time
+fields to ISO strings for preview, index publication and owner edits. This
+includes `imported_at` and each source's `authored_at` and `observed_at` under
+`inherited_from.source_dates`. Never hash a reserialized projection.
 A historical note is malformed if UTF-8 decoding of its header
 or body fails, if YAML construction or metadata
 normalization fails, or if any retained string cannot be encoded as strict
@@ -188,7 +191,8 @@ filenames after prefix rewriting and case folding, including carried files
 and the regenerated index. Malformed sources, unusable names or collisions
 return 422 `invalid_memory_migration` before staging, creating `memory/` or
 writing any companions. Check reflection slugs against those final names
-and preceding reflections using the writer’s suffix matching rule. A
+and every filename created by preceding reflections, including evicted
+copies from inline compaction, using the writer’s suffix matching rule. A
 conflict returns 422 `slug_exists` at the same boundary.
 
 Measure the assembled string passed to the executor in UTF-8 before any

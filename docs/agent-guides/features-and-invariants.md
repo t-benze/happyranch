@@ -2471,7 +2471,8 @@ Bootstrap regenerates a present index as well as a missing one. Historical
 malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
 Historical dates follow the KB ISO projection above, including nested origin
-dates, tags and IDs. Memory `tags` and `related_to` must be lists when supplied.
+dates, tags and IDs. After YAML merges and overrides, missing or null memory
+`tags` and `related_to` mean empty lists. Other values must be lists.
 Scalar timestamps in those fields fail validation before a rewrite or migration.
 KB still accepts a single tag as a scalar. Search and read audits carry those same strings. A date
 ID still cannot count as a digest exposure or pass migration ID validation.
@@ -3397,7 +3398,9 @@ Traps:
   UTF-8 in the header or body or unusable scoring metadata. Preserve
   historical ID rendering and strict write and reference checks.
 - Strict dream text fields reject native timestamps before ordinary ISO conversion.
-  Quoted timestamps stay text. Revisions hash original bytes including line endings.
+  Dream previews, indexes and owner edits use ISO strings for native time
+  fields, including import and source dates. Quoted timestamps stay text.
+  Revisions hash original bytes including line endings.
   Count every retained file in each proposed heading, even with duplicate IDs.
 - Skip historical notes that fail YAML construction, metadata normalization
   or strict UTF-8 encoding of any retained string, including nested values.
@@ -3406,8 +3409,9 @@ Traps:
   Check the rendered index before mutations. Incomplete history prevents
   inline compaction. Malformed migration sources and unusable or colliding
   destination filenames return 422 `invalid_memory_migration` before staging.
-  Check reflection slugs against post-migration filenames using the writer’s
-  suffix matching rule. Conflicts return 422 `slug_exists` before any effects.
+  Check reflection slugs against post-migration filenames and all files from
+  earlier reflections and sweeps using the writer’s suffix matching rule.
+  Conflicts return 422 `slug_exists` before any effects.
   At apply, unreadable endpoints return 409 `stale_revision` and indeterminate
   replacement graphs return 409 `replacement_conflict`. Keep preparation exception text
   out of the dream row, failure audit and shared reads.

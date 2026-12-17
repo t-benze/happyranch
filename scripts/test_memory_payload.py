@@ -1853,6 +1853,30 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(index.count(f"`MEM-{n:03}`"), 2)
             self.assertEqual(len(list(self.store.root.glob(f"*-{n:03}-*.md"))), 2)
 
+    async def test_yaml_date_sweep_slug_conflict(self):
+        self.auto()
+        path = self.stale(1)
+        path.write_text(path.read_text().replace("---\n", "--- # frontmatter\n", 1)
+                        .replace("slug: note-1", f"slug: '{D}'")
+                        .replace("'2020-01-01T00:00:00Z'", "2020-01-01"))
+        original = path.read_bytes()
+        payload = self.mixed()
+        second = dict(payload["learnings"][0], slug=D, topic="routing")
+        payload["learnings"].append(second)
+        before = self.admission_state()
+        with patch.object(MemoryStore, "_atomic_write", autospec=True, side_effect=MemoryStore._atomic_write) as writes:
+            for slug in (D, D, "01-02"):
+                second["slug"] = slug
+                response = await self.client.post(f"{self.api}/dreams/DRM-001/complete", json=payload)
+                self.assertEqual(response.status_code, 422, response.text)
+                self.assertEqual(response.json()["detail"]["code"], "slug_exists")
+                writes.assert_not_called()
+                self.assertEqual(self.admission_state(), before)
+        second["slug"] = "distinct"
+        await self.reflections(None, payload, 3, ["MEM-001"], retained_duplicate=True)
+        self.assertEqual(path.read_bytes(), original)
+        self.assertEqual(self.store.read_entry(D).lifecycle, "evicted")
+
     async def test_duplicate_id_migration_only_index(self):
         self.alias(1, "alias-7")
         alias = self.store.path_for("LRN-001", "alias-7")
@@ -2589,6 +2613,49 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         prompt = await self.prompt()
         self.assertIn("notes malformed 1 (2026-12-16..2026-12-16)", prompt)
         self.assertNotIn("MEM-001", prompt)
+
+    async def test_yaml_date_dream_inherited_times(self):
+        index = self.store.root / "_index.md"
+        for n, imported, authored, observed in ((1, Z, "null", f"'{Z}'"), (2, f"'{Z}'", D, Z)):
+            path = self.note(n)
+            path.write_text(path.read_text().replace("---\n", f"""---
+provenance: inherited
+authored_at: {D}
+imported_at: {imported}
+inherited_from:
+  archive_id: archive
+  archive_version: 1
+  archive_item_id: item-{n}
+  source_id: original
+  source_dates: [{{reference_id: ref, authored_at: {authored}, observed_at: {observed}}}]
+""", 1))
+        self.store.regenerate_index()
+        proposals = [self.proposal(1), self.proposal(2)]
+        await self.complete(proposals, mixed=True)
+        with self.subTest(stage="completion"):
+            self.assertIn(f"item `item-1`; imported {ISO}.", index.read_text())
+            self.assertIn(f"item `item-2`; imported {Z}.", index.read_text())
+        for n, proposal in enumerate(proposals, 1):
+            with self.subTest(stage="apply", n=n):
+                self.assertEqual(self.revision(n), proposal["revision"])
+                applied = await self.review("apply", f"DRM-001.{n}")
+                self.assertEqual(applied["status"], "applied")
+                path = self.store.path_for(proposal["target_id"], f"note-{n}")
+                _, header, body = path.read_text().split("---", 2)
+                self.assertEqual(body.strip(), proposal["body"])
+                saved = yaml.safe_load(header)
+                self.assertEqual(saved["provenance"], "inherited")
+                self.assertEqual(saved["authored_at"], D)
+                self.assertEqual(saved["imported_at"], ISO if n == 1 else Z)
+                self.assertEqual(saved["inherited_from"], dict(
+                    archive_id="archive", archive_version=1, archive_item_id=f"item-{n}", source_id="original",
+                    source_dates=[dict(reference_id="ref", authored_at=None if n == 1 else D,
+                                       observed_at=Z if n == 1 else ISO)]))
+        self.assertEqual(self.audits(), [
+            ("memory_updated", dict(id=p["target_id"], slug_changed=False, source="dream", dream_id="DRM-001"))
+            for p in proposals])
+        self.assertIn(f"item `item-1`; imported {ISO}.", index.read_text())
+        self.assertIn(f"item `item-2`; imported {Z}.", index.read_text())
 
     async def test_yaml_date_strict_revision(self):
         strict = MemoryStore(self.store.root, for_dream=True)

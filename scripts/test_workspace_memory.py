@@ -147,6 +147,33 @@ def test_historical_memory_ids_at_public_workspace_boundaries(
     assert {p.name: p.read_bytes() for p in store.root.glob("MEM-*.md")} == entries_before
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["bootstrap", "migration"])
+@pytest.mark.parametrize("fields,tags,links", [
+    ("tags: null\nrelated_to:", [], []),
+    ("related_to: null\ntags:", [], []),
+    ("<<: {tags: 2026-01-02, related_to: 2026-01-02}\ntags: [ci]\nrelated_to: [MEM-002]", ["ci"], ["MEM-002"]),
+    ("<<: [{tags: [ci], related_to: [MEM-002]}, {tags: 2026-01-02, related_to: 2026-01-02}]", ["ci"], ["MEM-002"]),
+], ids=["null-tags", "null-links", "override", "merged"])
+def test_yaml_date_effective_collections(tmp_path: Path, legacy, fields, tags, links) -> None:
+    root = tmp_path / ("learnings" if legacy else "memory")
+    root.mkdir()
+    mid = "LRN-001" if legacy else "MEM-001"
+    path = root / f"{mid}-legacy.md"
+    path.write_text(f"---\nid: {mid}\nslug: legacy\ntitle: Legacy\ntopic: ci\n{fields}\n---\nAdvice\n")
+    original = path.read_bytes()
+    store = MemoryStore(root)
+    assert [(s.id, s.tags) for s in store.list_entries()] == [(mid, tags)]
+    assert store.read_entry(mid).related_to == links
+    PersistentWorkspaceSetup(Settings()).ensure(tmp_path, "synthetic")
+    assert not (tmp_path / "learnings").exists()
+    current = MemoryStore(tmp_path / "memory")
+    assert "`MEM-001` — Legacy" in (current.root / "_index.md").read_text()
+    note = current.read_entry("MEM-001")
+    assert (note.tags, note.related_to, note.body) == (tags, links, "Advice\n")
+    if not legacy:
+        assert path.read_bytes() == original
+
+
 def test_legacy_flat_memory_is_bounded_without_changing_file(tmp_path: Path) -> None:
     flat = tmp_path / "learnings.md"
     original = "Legacy memory 界\n" * 10000

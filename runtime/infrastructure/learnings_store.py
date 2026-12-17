@@ -74,6 +74,14 @@ def _check_record_utf8(record: dict) -> None:
                 pending.extend(value.values())
 
 
+def _normalize_time_fields(record: dict, *keys: str) -> None:
+    """Project only permitted dream timestamps, preserving quoted text and nulls."""
+    for key in keys:
+        value = record.get(key)
+        if isinstance(value, date):
+            record[key] = value.isoformat()
+
+
 def _compaction_timestamp(value: object) -> datetime | None:
     """Read ISO strings or YAML dates as UTC; naive values mean UTC."""
     if isinstance(value, date):
@@ -504,7 +512,7 @@ class MemoryStore:
         return self.path_for(f"{prefix}-{number}", slug)
 
     def _find_by_slug(
-        self, slug: str, *, exact: bool = False, destinations: list[Path] | None = None,
+        self, slug: str, *, exact: bool = False, destinations: Collection[Path] | None = None,
     ) -> Optional[Path]:
         for prefix in _ID_PREFIXES:
             pattern = f"{prefix}-*-{slug}.md"
@@ -793,13 +801,16 @@ class MemoryStore:
             root = loader.get_single_node()
             if isinstance(root, yaml.MappingNode):
                 loader.flatten_mapping(root)
-                for key, value in root.value:
-                    if key.value in ("tags", "related_to") and value.tag != "tag:yaml.org,2002:seq":
-                        raise InvalidLearningEntry("invalid_metadata", f"{key.value} must be a list")
+                # SafeLoader puts merged defaults first. Only the last value
+                # for each key survives construction. Legacy null means [].
+                collections = {key.value: value.tag for key, value in root.value
+                               if key.value in ("tags", "related_to")}
+                for name, tag in collections.items():
+                    if tag not in ("tag:yaml.org,2002:seq", "tag:yaml.org,2002:null"):
+                        raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
             fm = (loader.construct_document(root) or {}) if root is not None else {}
         finally:
             loader.dispose()
-        lv = fm.get("last_verified")
         item = MemoryItem(
             id=fm.get("id", ""),
             slug=fm.get("slug", ""),
@@ -822,7 +833,7 @@ class MemoryStore:
             lifecycle=fm.get("lifecycle", "valid"),
             lifecycle_recorded="lifecycle" in fm,
             salience=_clamp_salience(fm.get("salience", 50)),
-            last_verified=lv.isoformat() if isinstance(lv, date) else lv,
+            last_verified=fm.get("last_verified"),
             body=body,
         )
         if for_retrieval:
@@ -841,6 +852,13 @@ class MemoryStore:
                 required = {"source_id", "archive_id", "archive_version", "archive_item_id"}
                 if not isinstance(origin, dict) or not required.issubset(origin):
                     raise InvalidLearningEntry("invalid_inherited_from", "Incomplete index attribution")
+                sources = origin.get("source_dates")
+                if isinstance(sources, list):
+                    for source in sources:
+                        if isinstance(source, dict):
+                            _normalize_time_fields(source, "authored_at", "observed_at")
+            _normalize_time_fields(vars(item), "authored_at", "updated_at", "content_updated_at",
+                                   "imported_at", "last_verified")
         return item
 
     def _read_index_entry(
@@ -1051,7 +1069,12 @@ class MemoryStore:
 
         if not entries:
             self._check_index(current)
-        for entry in entries:
+        for offset, entry in enumerate(entries):
+            # An earlier sweep can create an evicted copy at a new filename.
+            # That path still reserves its suffix for the next writer.
+            if (offset and sequential_writes and self._for_dream and SLUG_RE.match(entry.slug)
+                    and self._find_by_slug(entry.slug, destinations=current)):
+                raise LearningSlugExists(entry.slug)
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
             if entry.supersedes is not None:

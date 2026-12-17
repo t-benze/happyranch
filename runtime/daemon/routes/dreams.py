@@ -26,7 +26,7 @@ from runtime.daemon.routes.threads import (
 )
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.dream_store import DreamStore, InvalidDreamTranscript
-from runtime.infrastructure.learnings_store import NOTE_PARSE_ERRORS, MemoryItem, MemoryStore
+from runtime.infrastructure.learnings_store import NOTE_PARSE_ERRORS, LearningSlugExists, MemoryItem, MemoryStore
 from runtime.infrastructure.memory_migration import migrate_workspace, check_workspace_content
 from runtime.models import DreamKbCandidate, DreamStatus
 from runtime.orchestrator._paths import OrgPaths
@@ -193,6 +193,8 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
         try:
             destinations = check_workspace_content(workspace)
             complete_history = preview.check_batch(reflections, agent=dream.agent_name)
+        except LearningSlugExists:
+            raise HTTPException(422, detail={"code": "slug_exists"}) from None
         except (KeyError, *NOTE_PARSE_ERRORS):
             if source.name != "learnings":
                 raise

@@ -386,7 +386,9 @@ both the existing projection and the post-eviction index before any note write,
 then verifies the persisted listing before publishing it.
 Dream completion and memory imports check the retained index and every intermediate
 reflection index, including topic headings and inline compaction, before creating a founder thread or
-reserving an import. Memory previews/writes share one command clock and the
+reserving an import. Dream previews use ISO import times and reserve the
+filenames of projected compaction copies for later slug checks.
+Memory previews/writes share one command clock and the
 same compaction configuration; preview uses the native eligibility/protection
 rules without evicting or auditing. A refused dream leaves memory, threads, audits and dream state
 unchanged; a clean retry creates one founder thread. Saved Todo briefs, then legs

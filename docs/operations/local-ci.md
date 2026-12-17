@@ -1572,6 +1572,9 @@ writes during refused requests and retries. It covers duplicate IDs, migration,
 dream revisions, imported timestamps, KB views, dashboard order and federation.
 The duplicate-ID cases cover physical destination ownership in both directory
 orders, audit provenance, and the migration index before the first reflection.
+Dream cases check slug conflicts with projected compaction copies and owner
+corrections with unquoted import and source dates. Workspace checks cover
+null lists and overridden YAML defaults during bootstrap and lazy migration.
 The native Node check renders KB ages in English and Chinese from a non-UTC zone.
 The digest and workspace scripts replay unquoted timestamps with mixed topics,
 historical IDs and unchanged exposure and 4096-byte bootstrap limits.
