@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import errno
 import hashlib
 import json
 import os
@@ -1075,9 +1076,16 @@ def n1(w: Witness) -> None:
     (src / 'keep').touch()
     bind = f'7 1 {dev} {target.parent} {parent_alias} rw - ext4 /dev/test rw\n'
     aliases = ('alias-join', 'alias-leave', 'alias-stable')
-    for name in ('join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
+    late = ('late-join', 'late-fd', 'group-exit', 'partial-exit', 'hidden', 'maps-error', 'exit-drift')
+    for name in (*late, 'early-exit', 'exit-hit', 'many-errors',
+                 'join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
         leaving = name in ('leave', 'unconfirmed', 'first-fd', 'alias-leave')
         membership(leaving)
+        if name == 'hidden':
+            (proc / '99/mountinfo').write_text(host.replace('proc proc rw', 'proc proc rw,hidepid=2'))
+        if name == 'maps-error':
+            (parked / 'maps').unlink()
+            (parked / 'maps').symlink_to('maps')
         if name in aliases:
             (proc / '99/mountinfo').write_text(host + bind)
             for member in (thread, worker if leaving else parked):
@@ -1089,17 +1097,40 @@ def n1(w: Witness) -> None:
             (holder / 'fd/7').symlink_to(parent_alias / target.name / 'src')
         if name == 'first-fd':
             (worker / 'fd/7').symlink_to(child)
+        if name == 'exit-hit':
+            (thread / 'fd/7').symlink_to(child)
+        if name == 'many-errors':
+            for fd in range(100):
+                (thread / 'fd' / str(fd)).touch()
         source = scanner.RealProc(str(proc))
         read = source.read_text
         leader_reads = 0
+        host_reads = 0
 
         def churn(pid: str, rel: str, limit: int) -> scanner.Outcome:
-            nonlocal leader_reads
+            nonlocal leader_reads, host_reads
             value = read(pid, rel, limit)
+            if name in late and pid == '99' and rel == 'mountinfo':
+                host_reads += 1
+                if host_reads == 2:
+                    if name in ('group-exit', 'hidden', 'exit-drift'):
+                        (proc / '42').rename(w.root / 'retired')
+                        if name == 'exit-drift':
+                            (proc / '99/mountinfo').write_text(host + bind)
+                    elif name == 'partial-exit':
+                        (proc / '42/task').rename(w.root / 'workers')
+                        (proc / '42/stat').rename(w.root / 'leader')
+                    else:
+                        membership(True)
+                        if name == 'late-fd':
+                            (worker / 'fd/7').symlink_to(child)
+            if (pid == '42' and rel == 'status'
+                    and (name, leader_reads) in (('early-exit', 1), ('exit-hit', 6))):
+                (proc / '42').rename(w.root / 'retired')
             if pid == '42' and rel == 'stat':
                 leader_reads += 1
                 # Snapshot, initial identity and two pairs of leader brackets.
-                if leader_reads == 6 and name != 'alias-stable':
+                if leader_reads == 6 and name not in ('alias-stable', 'exit-hit', 'many-errors') and name not in late:
                     membership(not leaving)
                     if name == 'first-fd':
                         (parked / 'fd/7').unlink()
@@ -1125,7 +1156,51 @@ def n1(w: Witness) -> None:
         source.read_text = churn
         bounds = scanner.Bounds(max_enum_passes=5) if name == 'no-budget' else scanner.Bounds()
         result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000, bounds=bounds)
-        if name in aliases:
+        gaps = [row for row in result.to_json()['cycles'] if row['phase'] == 'process_gap']
+        if name in ('early-exit', 'exit-hit'):
+            (w.root / 'retired').rename(proc / '42')
+            if name == 'exit-hit':
+                ok = (result.state == 'blocked' and any(hit['kind'] == 'fd' for hit in result.hits)
+                      and result.coverage['exited'] == 1 and not result.reasons)
+                (thread / 'fd/7').unlink()
+            else:
+                ok = result.state == 'clear_observation' and result.coverage['exited'] == 1
+        elif name == 'many-errors':
+            ok = (result.state == 'unknown' and result.coverage['errors'] == 100
+                  and len(gaps) == 64 and gaps[0]['errno'] == errno.EINVAL
+                  and result.cycles[-1]['phase'] == 'process_gaps_truncated')
+            for fd in range(100):
+                (thread / 'fd' / str(fd)).unlink()
+        elif name in ('group-exit', 'hidden', 'exit-drift'):
+            (w.root / 'retired').rename(proc / '42')
+            (proc / '99/mountinfo').write_text(host)
+            if name == 'group-exit':
+                ok = result.state == 'clear_observation' and result.coverage['exited'] == 1 and not gaps
+            elif name == 'exit-drift':
+                ok = result.state == 'unknown' and 'host_mount_unverified' in result.reasons
+            else:
+                ok = result.state == 'unknown' and any(row['errno'] == errno.ENOENT for row in gaps)
+        elif name == 'partial-exit':
+            (w.root / 'workers').rename(proc / '42/task')
+            (w.root / 'leader').rename(proc / '42/stat')
+            ok = result.state == 'unknown' and any(
+                row['pid'] == row['tid'] == '42' and row['comm'] == 'worker'
+                and row['starttime'] == '123' and row['errno'] == errno.ENOENT
+                and 'vanished' in row['reason'] for row in gaps)
+        elif name == 'late-join':
+            ok = worker.exists() and result.state == 'clear_observation' and not gaps
+        elif name == 'late-fd':
+            ok = result.state == 'blocked' and any(
+                hit['kind'] == 'fd' and hit['tid'] == '43' for hit in result.hits)
+            (worker / 'fd/7').unlink()
+        elif name == 'maps-error':
+            ok = result.state == 'unknown' and any(
+                row['pid'] == '42' and row['tid'] == '43' and row['comm'] == 'worker'
+                and row['starttime'] == '123' and row['errno'] == errno.ELOOP
+                and row['reason'] == 'maps_error:42:43' for row in gaps)
+            (worker / 'maps').unlink()
+            (worker / 'maps').touch()
+        elif name in aliases:
             fd = (worker if name == 'alias-join' else thread) / 'fd/7'
             w.check(worker.exists() == (name == 'alias-join') and (fd / 'keep').samefile(src / 'keep'),
                     'N1_fd_reaches_src_' + name)
@@ -1137,6 +1212,10 @@ def n1(w: Witness) -> None:
             ok = result.state == 'blocked' and any(hit['kind'] == name.split('-')[1] for hit in result.hits)
         else:
             ok = result.state == 'unknown' and refusals[name] in result.reasons
+            if name == 'unstable':
+                ok = ok and any(row['pid'] == row['tid'] == '42' and row['comm'] == 'worker'
+                                and row['starttime'] == '123' and row['errno'] is None
+                                and row['reason'] == refusals[name] for row in gaps)
         if not ok:
             failures.append((name, result.state, result.reasons))
         else:
