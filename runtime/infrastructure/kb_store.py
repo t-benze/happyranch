@@ -120,7 +120,7 @@ class KBStore:
         return self._root / f"{slug}.md"
 
     def validate_slug(self, slug: str) -> None:
-        if not SLUG_RE.match(slug):
+        if not SLUG_RE.fullmatch(slug):
             raise InvalidSlug(f"invalid_slug: {slug!r}")
 
     def _validate_entry_structure(self, entry: KBEntry) -> None:
@@ -131,7 +131,7 @@ class KBStore:
         if len(entry.body.encode("utf-8")) > MAX_BODY_BYTES:
             raise InvalidEntry("entry_too_large", f"body exceeds {MAX_BODY_BYTES}B")
         if entry.supersedes is not None:
-            if not SLUG_RE.match(entry.supersedes) or not self.path_for(entry.supersedes).exists():
+            if not SLUG_RE.fullmatch(entry.supersedes) or not self.path_for(entry.supersedes).exists():
                 raise InvalidEntry("invalid_supersedes", f"unknown slug {entry.supersedes!r}")
 
     def prepare(self, entry: KBEntry, agent: str, *, update: bool = False) -> KBWrite:

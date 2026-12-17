@@ -1467,6 +1467,38 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(before == self.publication_snapshot())
         await self.submit("DRM-001", [self.candidate("a"*64, body_markdown=valid)], ["a"*64])
 
+    async def test_dream_rejects_trailing_lf_before_allocation(self) -> None:
+        await self.add("oak")
+        payload = dict(self.mixed(), memory_proposals=[self.proposal()],
+                       kb_candidates=[self.candidate("pine"), self.candidate() | {"slug": "oak\n"}])
+        before = self.publication_snapshot()
+        response = await self.client.post(self.api + "/dreams/DRM-001/complete", json=payload)
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["detail"]["code"], "invalid_slug")
+        self.assertTrue(before == self.publication_snapshot())
+
+    async def test_kb_update_allocated_hyphen_slug(self) -> None:
+        original = await self.add("oak--")
+        await self.submit("DRM-001", ["oak--"], ["oak---2"])
+        root = self.org.root / "kb"
+        target = root / "oak---2.md"
+        before = target.read_bytes()
+        path = self.tmp / "edit.md"
+        path.write_text("---\nslug: oak---2\ntitle: Oak---edited\ntype: precedent\ntopic: ops\n"
+                        "source_task: DRM-001\n---\n\nUpdated\n---\nBody\n")
+        await self.cli("kb", "update", "oak---2", "--agent", "peer", "--from-file", str(path))
+        entry = (await self.client.get(self.api + "/kb/oak---2")).json()
+        self.assertEqual((entry["title"], entry["body"], entry["authored_by"], entry["updated_by"]),
+                         ("Oak---edited", "Updated\n---\nBody\n", "worker", "peer"))
+        self.assertEqual((root / "oak--.md").read_bytes(), original)
+        self.index()
+        published, updated = self.db.get_audit_logs("kb:oak---2")
+        digest = hashlib.sha256(before).hexdigest()
+        self.assertEqual(published["payload"]["revision_sha256"], digest)
+        self.assertEqual((updated["action"], updated["agent"], updated["payload"]), ("kb_updated", "peer",
+            dict(v=1, source="agent", actor_id="peer", slug="oak---2", before_sha256=digest,
+                 revision_sha256=hashlib.sha256(target.read_bytes()).hexdigest())))
+
     async def test_allocates_lowest_free_names(self) -> None:
         stem = "a"*62
         long = stem+"aa"

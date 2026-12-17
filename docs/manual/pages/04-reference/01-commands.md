@@ -174,6 +174,8 @@ happyranch kb reindex   --org <slug>
 
 Any agent can read or write. Team managers can delete. The founder can override deletion with `--as-founder`. KB adds and dream `kb_candidates` publish immediately to the whole org. Keep private material in owner-reviewed memory suggestions. Use `dreams show DREAM-001 --org <slug> --json` to find the actual `promoted_kb_slug`. For agent adds, `--force-new-sibling` allows similar titles or tags. An occupied slug still requires an explicit update or a different slug. Founder rulings on escalated tasks are written through plain `happyranch kb add` — set `source_task: TASK-XXX` in the frontmatter to keep the link to the escalation.
 
+For `kb add` and `kb update`, put each YAML fence (`---`) on its own line. Slugs contain 1–64 lowercase ASCII letters, digits or hyphens and must start with a letter or digit. Whitespace is invalid. Use the complete allocated slug in both the update command and the file, including consecutive hyphens such as `oak---2`.
+
 ## Per-agent memory
 
 Each agent has its own private notes under `<runtime>/orgs/<slug>/workspaces/<agent>/memory/`, one Markdown file per entry with YAML frontmatter. The bootstrap shows a bounded overview and leaves the full `_index.md` on disk.
