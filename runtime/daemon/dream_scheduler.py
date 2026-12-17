@@ -1,17 +1,15 @@
 """Nightly dream scheduling decisions."""
 from __future__ import annotations
 
-from runtime.orchestrator.producer_move import native_writer, native_claim, owner_for
-from runtime.orchestrator.team_move import DeferredTeamMove
-
-
 import asyncio
 import logging
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
 
 from runtime.daemon.dream_queue import DreamJob
+from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.models import DreamRecord, DreamStatus
 from runtime.orchestrator import prompt_loader
@@ -24,6 +22,9 @@ from runtime.orchestrator.org_config import (
     resolve_org_setting_dreaming,
     resolve_timezone_or_local,
 )
+
+from runtime.orchestrator.producer_move import native_writer, owner_for
+from runtime.orchestrator.team_move import DeferredTeamMove
 
 logger = logging.getLogger(__name__)
 
@@ -113,94 +114,135 @@ def _available_agents(org_state) -> list[str]:
     return agents
 
 
-def _window_start(org_state, agent_name: str, window_end):
-    prior = org_state.db.get_last_successful_dream(agent_name)
-    if prior and prior.ended_at:
-        return prior.ended_at
-    return window_end - timedelta(hours=24)
+def _record_batch(org, now: datetime, cfg: DreamingConfig, day: str, slot: datetime,
+                  candidates: set[str], startup_skips: set[str]) -> tuple[list[str], set[str]]:
+    """Caller owns BEGIN IMMEDIATE. Only dated, non-inverted windows decide."""
+    db = org.db
+    undecided = {a for a in candidates if db.get_dream_for_agent_date(a, day) is None}
+    if not undecided:
+        return [], candidates
+    activity = db.dream_activity(undecided, now)
+    used = db.dream_admissions(day)
+    available = max(0, cfg.daily_cap - used)
+    scores = {}
+    skips = {}
+    for agent, (_, tasks, writes) in activity.items():
+        if agent in startup_skips:
+            skips[agent] = "startup_catch_up_disabled"
+        elif not (cfg.min_completed_tasks or cfg.min_memory_writes):
+            skips[agent] = "signals_disabled"
+        elif ((cfg.min_completed_tasks and tasks >= cfg.min_completed_tasks)
+              or (cfg.min_memory_writes and writes >= cfg.min_memory_writes)):
+            scores[agent] = ((tasks if cfg.min_completed_tasks else 0)
+                             + (writes if cfg.min_memory_writes else 0))
+        else:
+            skips[agent] = "idle"
+
+    ranked = sorted(scores, key=lambda agent: (-scores[agent], agent))
+    audit = AuditLogger(db)
+    pending = []
+    for index, agent in enumerate(ranked + sorted(skips), 1):
+        start, tasks, writes = activity[agent]
+        rank = index if agent in scores else None
+        reason = skips.get(agent, "qualified" if index <= available else "daily_cap")
+        did = db.next_dream_id()
+        status = DreamStatus.PENDING if reason == "qualified" else DreamStatus.SKIPPED
+        db.insert_dream_uncommitted(DreamRecord(
+            id=did, agent_name=agent, status=status, local_date=day, scheduled_for=slot,
+            window_start=start, window_end=now,
+        ))
+        audit.log_dream_decision_uncommitted(
+            did, agent, reason=reason, local_date=day, window_start=start.isoformat(),
+            window_end=now.isoformat(), completed_tasks=tasks, memory_writes=writes,
+            min_completed_tasks=cfg.min_completed_tasks, min_memory_writes=cfg.min_memory_writes,
+            daily_cap=cfg.daily_cap, used_before_batch=used, rank=rank,
+        )
+        if status == DreamStatus.PENDING:
+            pending.append(did)
+    return pending, (candidates - undecided) | activity.keys()
 
 
-async def _enqueue(org, dream_id: str) -> None:
-    await org.dream_queue.put(DreamJob(org_slug=org.slug, dream_id=dream_id))
-
-
-def schedule_due_dreams(*, org, now, startup: bool = False) -> int:
-    """Schedule due dreams for an org.
-
-    ``startup`` distinguishes the one-time startup catch-up pass from the
-    steady-state loop. At startup, an already-passed dream is only enqueued
-    when ``catch_up_on_startup`` is true; otherwise a ``skipped`` row is
-    recorded so the steady-state loop will not pick it up later the same day.
-    The steady-state loop (``startup=False``) always enqueues due dreams.
-    """
-    admission = owner_for(org.db)
-    if admission is not None:
-        try:
-            admission.redeliver_after_release(org)
-        except DeferredTeamMove:
-            pass
+def _decide(org, now: datetime, startup: bool, admission) -> list[str]:
+    db = org.db
     org_cfg = load_org_config(OrgPaths(root=org.root))
-    # THR-095 F2: resolve dreaming from DB (override) → dataclass defaults.
-    cfg = resolve_org_setting_dreaming(org.db, code_default=DreamingConfig())
-    # Resolve the effective timezone: dreaming.timezone (from DB-resolved cfg)
-    # → org.timezone (from config.yaml, non-writable) → machine-local → UTC.
+    cfg = resolve_org_setting_dreaming(db, code_default=DreamingConfig())
     tz = _resolve_timezone(cfg.timezone or org_cfg.timezone)[0]
-    selected = select_dream_agents(_available_agents(org), cfg)
-    count = 0
-    for agent in selected:
-        admission = owner_for(org.db)
-        key = ('dream', agent)
-        effective_startup = startup or bool(admission and key in admission.startup_deferred)
-        held = False
-        try:
-            with native_writer(org.db, publisher='dream_scheduler', agents=(agent,), durable=False):
-                local_date, _scheduled = _scheduled_datetime(now, cfg, tz)
-                existing = org.db.get_dream_for_agent_date(agent, local_date)
-                decision = should_schedule_for_agent(
-                    agent_name=agent,
-                    now=now,
-                    config=cfg,
-                    existing_for_date=existing,
-                    tz=tz,
-                )
-                if not decision.should_schedule:
-                    continue
-                dream_id = org.db.next_dream_id()
-                base = dict(
-                    id=dream_id,
-                    agent_name=agent,
-                    local_date=decision.local_date,
-                    scheduled_for=decision.scheduled_for,
-                    window_start=_window_start(org, agent, now),
-                    window_end=now,
-                )
-                if effective_startup and not cfg.catch_up_on_startup:
-                    # Missed run at startup, catch-up disabled: record a skipped row so
-                    # the steady-state loop's existing-row guard suppresses re-scheduling
-                    # today. Not enqueued, not counted.
-                    org.db.insert_dream(DreamRecord(status=DreamStatus.SKIPPED, **base))
-                    continue
-                org.db.insert_dream(DreamRecord(**base))
-                AuditLogger(org.db).log_dream_scheduled(dream_id, agent, local_date=decision.local_date)
+    day, slot = _scheduled_datetime(now, cfg, tz)
+    deferred = admission.startup_deferred if admission is not None else set()
+    # Retain the startup disposition for these owners only, across rollback
+    # or a success racing the sampled tick. Never carry it into another date.
+    for key in deferred.copy():
+        if key[0] == "dream_skip" and key[2] != day:
+            deferred.discard(key)
+    if not cfg.enabled:
+        return []
+    selected = set(select_dream_agents(_available_agents(org), cfg))
+    candidates: set[str] = set()
+    startup_skips: set[str] = set()
+    with ExitStack() as reservations:
+        for agent in sorted(selected):
+            key = ("dream", agent)
+            skip_key = ("dream_skip", agent, day)
+            decision = should_schedule_for_agent(
+                agent_name=agent, now=now, config=cfg, tz=tz,
+                existing_for_date=db.get_dream_for_agent_date(agent, day),
+            )
+            if not decision.should_schedule:
+                deferred.discard(key)
+                deferred.discard(skip_key)
+                continue
+            if (startup or key in deferred) and not cfg.catch_up_on_startup:
+                deferred.add(skip_key)
+            if skip_key in deferred:
+                startup_skips.add(agent)
+            try:
+                reservations.enter_context(native_writer(
+                    db, publisher="dream_scheduler", agents=(agent,), durable=False,
+                ))
+            except DeferredTeamMove:
+                if startup:
+                    deferred.add(key)
+                continue
+            candidates.add(agent)
+        if not candidates:
+            return []
+        with db._lock:
+            # BEGIN outside the rollback scope: never roll back or commit a
+            # transaction belonging to another caller on the shared connection.
+            db._conn.execute("BEGIN IMMEDIATE")
+            try:
+                if resolve_org_setting_dreaming(db, code_default=DreamingConfig()) != cfg:
+                    db._conn.rollback()
+                    return []
+                pending, settled = _record_batch(org, now, cfg, day, slot, candidates, startup_skips)
+                db._conn.commit()
+            except BaseException:
+                db._conn.rollback()
+                raise
+        for agent in settled:
+            deferred.discard(("dream", agent))
+            deferred.discard(("dream_skip", agent, day))
+        return pending
+
+
+async def schedule_due_dreams(*, org, now: datetime, startup: bool = False) -> int:
+    """Publish committed admissions only. Queue ownership stays on the loop."""
+    with org._runner_lifetime() as attached:
+        if not attached:
+            return 0
+        async with org.teams_lock, org.db_lock:
+            admission = await joined_thread(owner_for, org.db)
+            if admission is not None:
                 try:
-                    loop = asyncio.get_running_loop()
-                    loop.create_task(_enqueue(org, dream_id))
-                except RuntimeError:
-                    # No running loop (synchronous callers/tests): enqueue directly via
-                    # the unbounded queue. Avoids asyncio.run(), which resets the
-                    # process-global event loop to None and breaks later sync code that
-                    # calls asyncio.get_event_loop().
-                    org.dream_queue.put_nowait(DreamJob(org_slug=org.slug, dream_id=dream_id))
-                count += 1
-        except DeferredTeamMove:
-            held = True
-            if admission is not None and effective_startup:
-                admission.startup_deferred.add(key)
-            continue
-        finally:
-            if admission is not None and not held:
-                admission.startup_deferred.discard(key)
-    return count
+                    released = await joined_thread(admission._released_sources)
+                except DeferredTeamMove:
+                    pass
+                else:
+                    admission._publish_released_sources(org, released)
+            pending = await joined_thread(_decide, org, now.astimezone(timezone.utc), startup, admission)
+            for did in pending:
+                org.dream_queue.put_nowait(DreamJob(org_slug=org.slug, dream_id=did))
+            return len(pending)
 
 
 def recover_running_dreams(org) -> int:
@@ -233,12 +275,17 @@ async def dream_scheduler_loop(state, *, interval_seconds: int = 60) -> None:
         t0 = time.monotonic()
         now = datetime.now(timezone.utc)
         for org in list(state.orgs_snapshot().values()):
+            if state.orgs_snapshot().get(org.slug) is not org:
+                continue
             try:
-                schedule_due_dreams(org=org, now=now, startup=startup)
+                await schedule_due_dreams(org=org, now=now, startup=startup)
             except OrgConfigError:
-                # A misconfigured org (e.g. unknown include/exclude agent) must
-                # not halt scheduling for every other org. Surface loudly.
-                logger.exception("dream scheduling skipped for org %s: invalid dreaming config", org.slug)
+                logger.error("dream scheduling skipped for org %s: invalid dreaming config", org.slug)
+            except DeferredTeamMove:
+                logger.warning("dream scheduling deferred for org %s", org.slug)
+            except Exception:
+                # No raw storage, config or audit error text in diagnostics.
+                logger.error("dream scheduling failed for org %s", org.slug)
         startup = False
         duration = time.monotonic() - t0
         state.metrics_registry.record_loop_tick("dream_scheduler", interval_seconds, duration)

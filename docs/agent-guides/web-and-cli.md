@@ -3649,11 +3649,21 @@ browser control (nor, since THR-336, does `reviewer_agents`, above). Removing th
 | `PUT` | `/api/v1/orgs/{slug}/settings/teams` | Worker-membership editing for teams |
 | `GET` | `/api/v1/orgs/{slug}/work-hours/next-wakes` | Preview the next N wake timestamps for an agent's resolved effective schedule |
 
-The serializer is an allow-list: no secret fields (permission_mode, codex_sandbox_mode, feishu credentials, daemon bind/port, allow_rules) are ever serialized. `extra='forbid'` on the PUT body rejects unknown/sensitive keys with 422. `save_org_config` deep-merges only allow-listed keys (`dreaming`, `threads`, `session_timeout_seconds`, `working_hours`) and carries through all unmanaged blocks verbatim. Tests recursively assert key-safety invariants (`tests/daemon/test_routes_settings.py`).
+The serializer is an allow-list: no secret fields (permission_mode, codex_sandbox_mode, feishu credentials, daemon bind/port, allow_rules) are ever serialized. `extra='forbid'` on the PUT body rejects unknown/sensitive keys with 422.
+
+The API exposes `org.dreaming.min_completed_tasks` (3), `min_memory_writes`
+(2) and `daily_cap` (5). These integer fields are optional under `dreaming`
+on PUT. Organization and dialog saves omit them, preserving stored policy
+through the recursive merge. Catch-up is a peer of `schedule` on the wire
+and nested under it in storage. Unknown fields are refused with 422.
+See [org settings storage](runtime-and-configuration.md#org-settings-storage-thr-095).
 
 **Work-Hours Config (THR-035):** `working_hours` writes reuse the existing validate-then-atomic-write path in `save_org_config` — the candidate config is validated by `_build_org_config` / `_parse_working_hours` (the same path config-load uses), so an invalid config can never reach disk; the last-known-good keeps running. `enabled` is a single feature-level switch (never a per-tier or per-agent leaf); eligibility (`agents`) is a single org-level gate. A pre-flight validates working_hours agent/team names against the live roster (422 on unknown) before any write. Every working_hours write emits an audit row scoped to `config:working_hours` (who/when/before→after/tiers) via `AuditLogger.log_org_config_write` — reusing the established generic-scope-id convention on `audit_log.task_id` (no column change, no real-TASK-id overload). Validation is server-authoritative; the client does cheap format hints only. Routine-task editing is **read-only in MVP** (Phase 2 is the agent-contract-file write surface).
 
-**Hot-reload:** Changes apply on next consumer read — dreaming scheduler picks up changes within ~1 min; threads/compose read on next request; session timeout applies to next session spawn. No daemon restart required.
+Changes apply on the next consumer read. The dreaming loop sleeps 60 seconds
+after each pass and applies changes to undecided owners on its next read.
+Threads and compose read on the next request. Session timeout applies to the
+next session spawn. No daemon restart is required.
 
 The shipped frontend surface is `web/src/features/settings/SettingsPage.tsx` (left sub-nav + field panel per sub-route) with `lib/api/settings.ts`, `hooks/settings.ts`, and a `settings` domain in `DataContext`; the older `SettingsDialog.tsx` is unmounted retained test-only code.
 

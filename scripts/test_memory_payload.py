@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 import yaml
 
 from cli.commands import learning
+from scripts.test_dream_scheduling import DreamSchedulingTests
 from runtime.daemon.routes import agents
 from runtime.daemon.routes._org_dep import resolve_org
 from runtime.daemon.sessions import SessionTracker

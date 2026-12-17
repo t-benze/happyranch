@@ -5600,6 +5600,11 @@ handlers with a captured HTTP client; it makes no live memory writes. It covers
 rejection of comment-truncated unquoted YAML strings (including intentional
 trailing comments), intact quoted/multiline YAML, comment-free plain strings
 ending in U+00A0/U+3000, and JSON payload files.
+The same command includes `scripts.test_dream_scheduling.DreamSchedulingTests`.
+For scheduling alone use `uv run --frozen python -B -m unittest scripts.test_memory_payload.DreamSchedulingTests -v`.
+These cases use private file-backed SQLite orgs, production ASGI settings,
+owner writes, a real two-org scheduler loop and queues without workers or
+daemon lifespan. Run long replays through jobs.
 This focused script adds no required CI check or retired-suite execution.
 
 ## Linux bundled Python stack checks

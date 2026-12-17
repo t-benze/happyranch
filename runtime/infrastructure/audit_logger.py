@@ -1649,11 +1649,23 @@ class AuditLogger:
 
     # --- Dream audit events ---
 
-    def log_dream_scheduled(self, dream_id: str, agent: str, *, local_date: str) -> None:
-        self._db.insert_audit_log(
+    def log_dream_decision_uncommitted(
+        self, dream_id: str, agent: str, *, reason: str, local_date: str,
+        window_start: str, window_end: str, completed_tasks: int, memory_writes: int,
+        min_completed_tasks: int, min_memory_writes: int, daily_cap: int,
+        used_before_batch: int, rank: int | None,
+    ) -> None:
+        self._db.insert_audit_log_uncommitted(
             task_id=dream_id, agent=agent,
-            action="dream_scheduled",
-            payload={"local_date": local_date},
+            action="dream_scheduled" if reason == "qualified" else "dream_skipped",
+            payload={
+                "reason": reason, "local_date": local_date,
+                "window_start": window_start, "window_end": window_end,
+                "counts": {"completed_tasks": completed_tasks, "memory_writes": memory_writes},
+                "thresholds": {"completed_tasks": min_completed_tasks, "memory_writes": min_memory_writes},
+                "daily_cap": daily_cap, "used_before_batch": used_before_batch,
+                "remaining_before_batch": max(0, daily_cap - used_before_batch), "rank": rank,
+            },
         )
 
     def log_dream_started(

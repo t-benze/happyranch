@@ -1,7 +1,7 @@
 # Nightly Dreaming - Design
 
 > Status: current
-> Current Source: This spec until implementation lands; executable truth will be `runtime/daemon/`, `runtime/orchestrator/org_config.py`, protocol dream skill docs, and tests.
+> Current Source: `runtime/daemon/dream_scheduler.py`, `runtime/orchestrator/org_config.py`, the bundled dream skill and the focused memory replay.
 > Superseded By: None
 > Notes: Design approved for implementation. Dreams are private scheduled reflection runs, not tasks, talks, or threads.
 
@@ -28,11 +28,15 @@ Dreams reuse executor infrastructure where practical, but they have their own li
 
 ## Org Configuration
 
-Dreaming is opt-in per org in `<runtime>/orgs/<slug>/org/config.yaml`:
+Dreaming defaults to disabled. The org settings API owns the DB section
+after the first seed from `org/config.yaml`. This example uses the policy defaults.
 
 ```yaml
 dreaming:
   enabled: true
+  min_completed_tasks: 3
+  min_memory_writes: 2
+  daily_cap: 5
   schedule:
     time: "02:00"
     timezone: "Asia/Shanghai"
@@ -51,12 +55,11 @@ Selection rules:
 4. `exclude` is applied last for both modes.
 5. Unknown names in `include` or `exclude` should fail config validation so typos do not silently skip agents.
 
-Scheduling rules:
-
-- Schedule time is interpreted in the configured timezone using standard timezone data.
-- The daemon schedules at most one dream per selected agent per local date.
-- If `catch_up_on_startup` is true and today's configured time has already passed, startup may enqueue one catch-up dream for each selected agent lacking a successful dream for the local date.
-- If the daemon was offline for multiple days, it does not replay historical days.
+The slot defaults to 02:00 and inherits the org timezone, then machine-local
+time, then UTC. A schedule timezone takes precedence. See [Scheduler](#scheduler)
+for the activity and cap rules. The three new settings are strict integers
+through 2147483647. Thresholds start at zero, the cap at one. Omitted settings
+resolve independently. These defaults have not been calibrated against live usage.
 
 ## Data Model
 
@@ -128,8 +131,17 @@ The transcript file includes frontmatter with dream id, agent, window, status, l
 Each dream uses:
 
 - `window_start`: the prior successful dream's `ended_at` for that agent.
-- fallback `window_start`: 24 hours before `window_end` when there is no prior successful dream.
-- `window_end`: the dream row creation time.
+- fallback `window_start`: 168 elapsed hours before the tick until the first
+  dated success. Older work can age out during this period. Only legacy
+  invocations lacking a stored start retain the 24-hour prompt fallback.
+- `window_end`: the UTC instant sampled for the scheduler pass.
+
+Compare normalized instants with microsecond precision, treating naive times
+as UTC. Use the latest usable completed end, breaking equal instants by ID.
+A success ending at or after this tick defers that owner until a later tick.
+No later failure, skip or unfinished run advances the start. An established
+window has no age limit. Work between a run's input cutoff and its successful
+end falls outside both inputs.
 
 Use UTC and include the start instant but exclude the end. A delayed launch
 keeps the stored window. Parse dates and IDs from the shortened history to
@@ -189,7 +201,7 @@ Store and audit only `dream_prompt_preparation_failed` for those errors.
 Instruction or skill failures use `materialization_failed`, launch specification
 failures use `launch_spec_failed`, and supervised pre-launch failures retain
 the terminal reason. Never include exception text from preparation.
-Scheduling, valid startup output, ranking and budgets stay unchanged.
+The scheduling gate leaves startup output, note ranking and prompt budgets unchanged.
 
 ## Private owner review
 
@@ -306,26 +318,55 @@ The founder thread body should mention candidate ids/slugs and summarize why att
 
 ## Scheduler
 
-Add a daemon `dream_scheduler_loop` started during FastAPI lifespan startup and cancelled during shutdown. It runs alongside task queue workers, thread workers, Feishu listeners, and jobs recovery hooks.
+### Activity and daily cap (THR-438, 2026-12-16)
 
-Loop behavior:
+The daemon checks attached orgs after startup recovery and sleeps 60 seconds
+after each pass. For enabled orgs it deduplicates selected permanent IDs.
+At or after the slot, decide only today's local date and only owners with
+no row of any status for that date. Excluded, absent, disabled, early or
+already-decided owners generate no decision audit. A prior date's pending
+or running occurrence does not veto today's decision.
 
-1. Every minute, load current org config for each loaded org.
-2. Skip orgs where dreaming is disabled.
-3. Resolve selected agents.
-4. For each selected agent, compute the configured local date and scheduled timestamp.
-5. If scheduled time has passed and no dream row exists for `(agent, local_date)`, insert a pending dream and enqueue it.
+Count two signals over the [input window](#input-window) using scalar metadata.
+Ignore unusable event dates. Keep both counts even if a threshold is zero.
 
-Startup behavior:
+- `completed_tasks` counts completed tasks and subtasks assigned to the
+  owner by `completed_at`. The creator and parent do not matter.
+- `memory_writes` counts the owner's `memory_added` and `memory_updated`
+  audit events, regardless of scope. Repeated edits, applied corrections
+  and audited recipient imports count. Lifecycle, search and impression
+  events and unaudited writes do not. Private pending proposals could be
+  a future extension. Scheduling never opens their files or measures backlog.
 
-- During lifespan startup, run the same scheduling check once after orgs are loaded and DB recovery has run.
-- This catches today's missed run only when `catch_up_on_startup=true`.
+Apply these rules in order.
 
-Queue behavior:
+1. Startup with catch-up off records `startup_catch_up_disabled` for due
+   owners. Preserve this disposition through a transient rollback or time
+   deferral for the same date. With catch-up on, use ordinary rules.
+2. Zero disables a signal for qualification and ranking. Both zero gives
+   `signals_disabled`. Otherwise either enabled count reaching its threshold
+   qualifies. Below both enabled thresholds gives `idle`.
+3. Rank qualifying owners by descending sum of enabled raw counts, including
+   subthreshold contributions, then ascending permanent ID. This can favor
+   high-volume agents repeatedly. Fill available slots with `qualified`
+   pending rows in rank order. Overflow gets `daily_cap`. Record other skips
+   in ID order. Skips are visible in recent Dreams and keep null execution
+   times and error. Later work or settings changes cannot reopen a decision.
+4. Count all org admissions for this local date, including agents no longer
+   selected. Every non-skip costs one. A skip costs one if paired with an
+   earlier same-owner scheduled event or bearing a legacy `agent_terminated`
+   or `agent_unavailable` error. No refunds for failure, timeout, cancellation,
+   termination or restart. A lower cap never revokes admissions. A higher one
+   can benefit only undecided owners. The cap limits admissions by date,
+   independently of when workers run.
 
-- Add a `DreamQueue` and a small worker pool, or a single worker for v1.
-- Dream workers run `DreamRunner`.
-- A per-agent lock prevents two dream invocations for the same agent in the same org from running concurrently.
+Under org roster and DB gates, reserve native writers and recheck policy
+and existing dates inside one SQLite `BEGIN IMMEDIATE`. Pair every new
+row with its decision audit. Failure rolls back the cohort. Other orgs
+continue. Notify the queue only after commit. A crash in that gap leaves
+the pending ID eligible for ordinary safe producer redelivery without a
+second admission. Already admitted work and completion remain independent
+of today's settings. See the [bounded restart model](formal/dream-scheduling/DreamScheduling.tla).
 
 ## Failure Handling
 
@@ -381,9 +422,16 @@ Dashboard integration is not required in v1, but audit rows should make future d
 
 ## Audit And Token Usage
 
-Audit actions should include:
+Each decision uses the actual `DREAM-NNN` as audit scope and permanent ID
+as agent. The allow-list is `reason`, `local_date`, UTC `window_start` and
+`window_end`, `counts` and `thresholds` (each with `completed_tasks` and
+`memory_writes`), `daily_cap`, `used_before_batch`, `remaining_before_batch`
+(floored at zero), and `rank` (one-based for qualifiers including overflow,
+null otherwise). The timestamp records the write. No bodies, slugs, evidence,
+task references, paths, exceptions or proposal data. A later termination
+skip is a separate lifecycle event.
 
-- `dream_scheduled`
+- `dream_scheduled` or `dream_skipped`
 - `dream_started` (`payload={"executor": <effective executor>, "model":
   <configured model or null>}` as of THR-272 Usage v1; no inferred
   `"default"` model)
@@ -410,14 +458,16 @@ Agent callback routes, if not browser-callable, should be treated like existing 
 
 ## Test Plan
 
-Unit tests:
+Focused offline checks in `scripts/test_memory_payload.py` and `scripts/test_dream_scheduling.py`:
 
 - `OrgConfig` parses valid `dreaming:` config.
 - Invalid schedule time, timezone, mode, and unknown agent names fail clearly.
 - Agent selection handles all, whitelist, include, and exclude.
 - Scheduler inserts at most one dream per `(agent, local_date)`.
 - Startup catch-up runs only today's missed dream and never replays old dates.
-- Last-successful-dream window calculation falls back to 24 hours.
+- Normalized success boundaries, rolling 168-hour first window, enabled counts,
+  durable cap, startup rollback, two-org loop isolation and audit privacy.
+- Settings seed, defaults on missing row, strict validation and partial saves.
 - Dream callback validation rejects malformed payloads.
 - KB candidate `body_path` expansion happens in CLI, not daemon.
 
@@ -429,7 +479,7 @@ Daemon/route tests:
 - Failed and timed-out dreams do not advance the successful window.
 - Startup recovery marks stale running dreams failed.
 
-Integration tests:
+Historical integration scenarios (suite remains skipped under THR-243):
 
 - Fake executor completes a dream through `happyranch dreams complete`.
 - Nightly scheduler enqueues a dream under controlled time.

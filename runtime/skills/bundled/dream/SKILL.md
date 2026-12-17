@@ -102,7 +102,9 @@ Add optional lessons, candidates or a founder thread only when warranted:
 ## Private memory proposals
 
 Use only the supplied evidence. The UTC window includes its start and
-excludes its end. A missing start means the preceding 24 hours. The prompt
+excludes its end. Scheduled windows start at the previous successful end
+or 168 hours before the tick if there is no dated success yet.
+Only a legacy row with no supplied start uses the preceding 24 hours. The prompt
 contains whole completed tasks for this agent (brief and output summary),
 recent and related notes, and audit context. It fits 65,536 UTF-8 bytes,
 including at most 24,576 for notes. Check omission counts and dates. Do not
