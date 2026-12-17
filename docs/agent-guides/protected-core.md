@@ -83,6 +83,20 @@ The host supervisor listed above also owns host session supervision.
 
 ### DB locking
 
+Hold `Database._lock` from statement creation through the last step and cursor
+close on the shared org connection. `Database.execute` materializes all rows
+before returning. Fetches and iteration share one read position on that result.
+Bound large queries in SQL. Keep borrowed connections and cursors inside the
+owning scope, including `coherent_read_view()`. A connection-wide progress or
+trace callback can run on another thread's statement. Install it under the
+lock, restore any enclosing owner on exit and clear the outermost hook before
+unlock, including on exceptions. Use the scoped `_sql_budget` for sequential
+history reads.
+
+The [source check](../operations/local-ci.md#source-boundary-lint) pins reviewed
+exceptions and tracks remaining #2190 raw access in a separate baseline.
+Existing exceptions confer no permission for new uses.
+
 | Path | Why protected |
 | --- | --- |
 | `runtime/infrastructure/org_access_fence.py` | Owns nonblocking shared/exclusive flock admission before org DB opening, database/inode identity checks and retained uncertain custody. |

@@ -3150,6 +3150,7 @@ python scripts/check_source_boundaries.py
 python scripts/check_source_boundaries.py --source-root <isolated-root>
 python scripts/check_remote_access_policy.py
 python scripts/check_private_operator_endpoints.py
+python scripts/check_shared_connection.py
 python scripts/validate_source_boundaries.py
 python scripts/validate_private_operator_endpoints.py
 scripts/local_ci.sh boundary-lint [--source-root <isolated-root>]
@@ -3163,6 +3164,23 @@ no dependency installation. The unconditional `Source Boundary Lint` hosted job
 in `ci.yml` runs its source-only scripts via `uv run --no-project --python 3.14 python ...`
 on every PR and push to main, without project dependency sync. `Web Lint (Node 24)` is the other unconditional required check. Retained
 canonical/callback sources are not automated merge requirements.
+
+The local and hosted `check_shared_connection.py` scans `runtime/` and `cli/`
+without importing product code. DB001 flags raw handle access, literal
+`getattr` unwrapping and direct saved-handle uses. Connection owners are
+explicit in the script. For other reviewed sites, each signature in
+`scripts/shared_connection_allowlist.txt` pins one reference by module, qualified
+owner and the first 16 SHA-256 hex digits of the enclosing `with` lines and
+access line (stripped and newline-joined). Remove migrated Class B/D sites
+from `scripts/shared_connection_baseline.txt`. Extra and stale references fail.
+Dynamic reflection, transitive aliases and lock ownership across calls still
+require review. DB002 requires the synchronized, closing, eager-fetch shape of
+`Database.execute`. Changes to that contract require reviewing the rule too.
+
+Run `PYTHONPATH=$PWD uv run --frozen pytest scripts/test_shared_connection.py -q -s --tb=short`
+separately for #2190. The subprocess uses a temporary database, a 20-second
+native traceback deadline and a 35-second parent timeout. This focused check
+stays outside required CI.
 
 The hosted job also runs these stdlib-only stability guards and their isolated
 synthetic CLI companions (THR-416). Run them locally in addition to `boundary-lint`;

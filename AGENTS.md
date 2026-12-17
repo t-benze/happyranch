@@ -47,6 +47,10 @@ Fresh orgs include [workflow authoring with team-manager creation and Founder co
 
 Founders can Allow or Disable Coding v3 under Settings → Organization. Optional role-free API cap Save preserves admission. Disable affects only new starts. Each launch requires explicit eligible agents for every role. Original @1 selection stays v2. The @2 discovery and composer paths are read-only. A genuine completion callback admits batches with initiator-owned recovery. Agents own exact-head and merge duties. See [Coding role reports](docs/agent-guides/contracts/coding-workflow.md#coding-v3-role-reports--s8a-staged-registration).
 
+### Load-bearing invariant for shared SQLite
+
+Step and close every shared org statement under `Database._lock`. `Database.execute` returns materialized rows. Keep raw connections and connection-wide hooks inside the owning lock scope and restore or clear hooks before unlock. See [DB locking](docs/agent-guides/protected-core.md#db-locking).
+
 ## Task model rules
 
 - Task-local and manager-handoff `model`/`reasoning_effort`, retry carry and explicit clear: [THR-356 contract](docs/specs/2026-11-13-task-model-reasoning-overrides.md). Shared validation checks built-in model shapes even without effort; [exact-name exceptions](docs/agent-guides/agent-executors-and-permissions.md#per-agent-model-pinning) use optional `builtin_model_aliases` configuration, not a model catalog.

@@ -144,11 +144,9 @@ def validate_final_publication(conn: sqlite3.Connection, *, org_slug: str, run_i
     from runtime.workflows.sequential_repository_subject import read_repository_subject
 
     budget.check()
-    try:
-        read_selected_mixed_history_uncommitted(conn, org_slug=org_slug, task_id=task_id,
-                                                deadline=budget.deadline, settle_records=False)
-    finally:
-        conn.set_progress_handler(budget.progress, 1000)
+    # The mixed reader restores its enclosing meter. Install ours only in scope.
+    read_selected_mixed_history_uncommitted(conn, org_slug=org_slug, task_id=task_id,
+                                            deadline=budget.deadline, settle_records=False)
     with _sql_budget(conn, budget):
         visits = _engine_rows(conn, 'workflow_seq_visits', budget, 'id=?', (visit_id,))
         _require(len(visits) == 1 and visits[0]['result_id'] == result_id, 'final_publication_conflict')

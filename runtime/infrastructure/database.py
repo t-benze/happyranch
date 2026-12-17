@@ -34,9 +34,10 @@ import threading
 import time as _time
 import uuid
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -381,6 +382,28 @@ def _decode_cursor(cursor: str) -> tuple[str, int]:
 
 
 
+@dataclass(frozen=True, slots=True)
+class _ExecuteResult:
+    """One shared read position over detached rows, with no SQLite handle."""
+
+    _rows: Iterator[sqlite3.Row]
+    rowcount: int
+    lastrowid: int | None
+    description: tuple | None
+
+    def fetchone(self) -> sqlite3.Row | None:
+        return next(self._rows, None)
+
+    def fetchmany(self, size: int = 1) -> list[sqlite3.Row]:
+        return list(islice(self._rows, size))
+
+    def fetchall(self) -> list[sqlite3.Row]:
+        return list(self._rows)
+
+    def __iter__(self) -> Iterator[sqlite3.Row]:
+        return self._rows
+
+
 @dataclass(eq=False)
 class _TraceObservation:
     """One registration; callback failures are sticky, without retaining SQL/errors."""
@@ -665,19 +688,13 @@ class Database(
                         primary.add_note("Database trace observer cleanup failed")
 
     @_synchronized
-    def execute(self, sql: str, parameters=()):
-        """Passthrough to the underlying sqlite3 connection's execute().
-
-        Enables lifecycle stores that accept either raw connections (tests)
-        or Database wrappers (production) to call ``db.execute()`` uniformly.
-
-        Lock acquisition is centralized through ``_synchronized`` (same as all
-        other public methods); the lock watchdog also covers raw contexts.
-        RLock reentrancy is preserved —
-        ``execute`` called from within another ``_synchronized`` method
-        re-acquires with near-zero wait.
-        """
-        return self._conn.execute(sql, parameters)
+    def execute(self, sql: str, parameters: tuple | list | dict = ()) -> _ExecuteResult:
+        """Finish the statement before another lock owner can install SQLite hooks."""
+        with closing(self._conn.cursor()) as cursor:
+            cursor.execute(sql, parameters)
+            # RETURNING updates rowcount only after the final step.
+            return _ExecuteResult(iter(cursor.fetchall()), cursor.rowcount,
+                                  cursor.lastrowid, cursor.description)
 
     @property
     def path(self) -> Path:

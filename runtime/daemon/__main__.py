@@ -17,11 +17,13 @@ injected content.
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import logging
 import math
 import os
 import signal
 import socket
+import stat
 import sys
 import time
 from contextlib import contextmanager
@@ -851,6 +853,26 @@ def _bind_port(host: str, port: int = 0) -> tuple[socket.socket, int]:
     return sock, sock.getsockname()[1]
 
 
+def _install_stack_dump() -> None:
+    """Keep a dedicated append fd until process exit, independent of log rotation."""
+    try:
+        logs = paths.daemon_home() / "logs"
+        logs.mkdir(mode=0o700, exist_ok=True)
+        fd = os.open(logs / "daemon-stacks.log",
+                     os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise OSError("invalid stack dump target")
+            faulthandler.register(signal.SIGUSR1, file=fd, all_threads=True)
+        except BaseException:
+            os.close(fd)
+            raise
+    except (OSError, RuntimeError, ValueError):
+        logger.warning("SIGUSR1 stack dumps unavailable")
+    else:
+        logger.info("SIGUSR1 stack dumps enabled in logs/daemon-stacks.log")
+
+
 def _install_signal_handlers(state: DaemonState) -> None:
     def _handle(signum: int, _frame: FrameType | None) -> None:
         logger.info("received signal %s — shutting down", signum)
@@ -1162,6 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
         # Do not close this fd on main's return/error tail: kernel process exit
         # releases it after all shutdown work. Helpers dispatched above skip it.
         proof = lifetime_lock.proof
+        _install_stack_dump()
         logger.info("daemon_lock path=%s proof=%s transition_boot=%s reason=%s previous_pid=%s",
                     paths.daemon_home() / "daemon.lock",
                     "PROVEN" if proof.proven else "NOT_PROVEN",
