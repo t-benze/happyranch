@@ -27,7 +27,9 @@ export function renderKbError(view: KbErrorView, t: (key: MessageKey) => string)
 }
 /** Preserve existing minute/hour/day rounding, with explicit invalid/unavailable display. */
 export function relativeKbAge(iso: string, locale: Locale, t: (key: MessageKey, params?: MessageParams) => string): string {
-  const ms = Date.now() - new Date(iso).getTime();
+  // JS parses a zone-less date-time in the browser's timezone. KB uses UTC.
+  const naive = /^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(iso);
+  const ms = Date.now() - new Date(naive ? iso.replace(/[t ]/, 'T') + 'Z' : iso).getTime();
   if (!Number.isFinite(ms)) return t('kb.age.unavailable');
   const min = Math.round(ms / 60000);
   if (min < 1) return t('kb.age.now');

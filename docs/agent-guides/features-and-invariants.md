@@ -2237,8 +2237,8 @@ as ISO strings at any depth. `2026-01-02` stays that string and
 `2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
 Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
 the source bytes alone. Time comparisons use UTC for naive times and date-only
-midnight. Dashboard creation filters and the combined weekly feed compare
-UTC instants. The store preserves the original creation strings for clients.
+midnight. KB cards, detail panes, dashboard creation filters and the combined
+weekly feed compare UTC instants. The store preserves the original creation strings for clients.
 
 KB add/update check only the YAML header of fenced Markdown. KB and memory
 files accept an unindented opening `---` with an optional comment such as

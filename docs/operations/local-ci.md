@@ -1570,10 +1570,14 @@ Manual admission checks the projected post-eviction index before any writes.
 The payload script compares full file and SQLite snapshots and observes atomic
 writes during refused requests and retries. It covers duplicate IDs, migration,
 dream revisions, imported timestamps, KB views, dashboard order and federation.
+The duplicate-ID cases cover physical destination ownership in both directory
+orders, audit provenance, and the migration index before the first reflection.
+The native Node check renders KB ages in English and Chinese from a non-UTC zone.
 The digest and workspace scripts replay unquoted timestamps with mixed topics,
 historical IDs and unchanged exposure and 4096-byte bootstrap limits.
 
 ```sh
+node --test web/scripts/kb-age.test.mjs
 uv run --frozen python -B -m unittest scripts.test_memory_payload.DreamReviewTests -k test_duplicate_id_ -v
 uv run --frozen python -B -m unittest scripts.test_memory_payload -k yaml_date -v
 uv run python scripts/verify_knowledge_distill.py happy
