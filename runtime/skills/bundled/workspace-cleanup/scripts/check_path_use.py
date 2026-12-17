@@ -97,6 +97,7 @@ class RealProc:
     def __init__(self, proc_root: str = "/proc") -> None:
         self.root = proc_root
         self.host_mount_digest: bytes | None = None
+        self.host_mount_failure: Outcome | None = None
         self.host_mount_rows: list[_MountRow] = []
         self.host_mount_error: str | None = None
         self.visible_proc = False
@@ -317,6 +318,7 @@ class RealProc:
         pid1_mnt = self.readlink("1", "ns/mnt")
         self_mnt = self.readlink(self_pid, "ns/mnt")
         mi = self.read_text(self_pid, "mountinfo", 1 << 20)
+        self.host_mount_failure = mi if mi.kind != OK else None
         self.host_mount_digest = hashlib.sha256(mi.value.encode()).digest() if mi.kind == OK else None
         proc_mounts = 0
         self.host_mount_error = "mountinfo_unavailable"
@@ -1010,6 +1012,7 @@ class _Rec:
     status_kind: str = OK
     stat_kind: str = OK
     identity_failures: tuple[_Failure, ...] = ()
+    exe_failures: tuple[Outcome, ...] = ()
     role: str | None = None
     ev: IdentityEvidence | None = None
     handled: bool = False
@@ -1313,6 +1316,8 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         if hc.get("pid1_comm") not in ("systemd", "init"):
             lost.append("pid1_not_host_init")
         res.reasons.append("host_context_unestablished:" + ",".join(lost))
+        if failure := getattr(proc, "host_mount_failure", None):
+            proc.gap_details(res, res.reasons[-1], self_pid, None, ("mountinfo", failure.errno))
     elif reason := _host_mount_issue(getattr(proc, "host_mount_rows", []), roots, expired):
         # Same-namespace threads share this table, regardless of membership
         # changes. Continue inspecting references so positive hits still win.
@@ -1505,6 +1510,8 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             if rec.ev is not None and _matches_any(rec.ev.exe_path, roots):
                 res.hits.append({"pid": rec.pid, "tid": rec.pid, "kind": "exe",
                                  "evidence": rec.ev.exe_path})
+            for failure in rec.exe_failures:
+                _identity_gap(proc, res, rec.pid, failure.kind, None, ("exe", failure.errno))
             if rec.ev is not None and looks_exceptional(rec.ev):
                 # Name-only or role-only lookalike: no exemption, ordinary scan.
                 res.coverage["role_mismatch"] += 1
@@ -1618,9 +1625,9 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
     revalidate_target()
     mounts.finish(proc, roots, res, expired)
 
-    # Keep the spare membership passes adjacent to each group's final
-    # bracket. An unchanged set costs one census and no reference reads.
-    refreshed = False
+    # Discover every renewal before final validation. Even an earlier,
+    # unchanged group can hold a deleted alias of a candidate file.
+    refreshed: set[str] = set()
     previous_exits = res.coverage["exited"]
     previous_absences = accounting.group_absences
     for pid, rec in records.items():
@@ -1633,8 +1640,21 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             passes = rec.frontier_passes
             _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
                          accounting, mounts)
-            refreshed |= rec.frontier_passes > passes + 1
-        if rec.role == "member" and rec.frontier_complete:
+            if rec.frontier_passes > passes + 1:
+                refreshed.add(pid)
+
+    if refreshed and mounts.inodes is None:
+        res.reasons.append("candidate_inodes_unverified")
+    for pid, rec in records.items():
+        if expired():
+            break
+        if rec.role != "member" or not rec.frontier_complete:
+            continue
+        # Renewed groups just checked every object on both passes.
+        if refreshed and pid not in refreshed and mounts.inodes is not None:
+            _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
+                         accounting, mounts, final_objects=True)
+        else:
             _validate_frontier(proc, pid, rec, bounds, res, accounting)
 
     # Even a host-only refresh can outlive a foreign bind change or a new
@@ -1672,6 +1692,8 @@ def _gather_identity(proc, pid: str, rec: _Rec, agent_uid: int) -> IdentityEvide
     exe = proc.readlink(pid, "exe")
     exe_path = exe.value if exe.kind == OK else None
     exe_stat_out = proc.stat_link(pid, "exe")
+    # Apply failures only after the exact name/cgroup exemptions are known.
+    rec.exe_failures = tuple(out for out in (exe, exe_stat_out) if out.kind not in (OK, VANISHED))
     exe_stat = exe_stat_out.value if exe_stat_out.kind == OK else None
     verified = _exe_is_verified(exe_path, exe_stat)
     exe_readable = (exe.kind == OK) or (exe_stat_out.kind == OK)
@@ -1776,7 +1798,8 @@ def _thread_view(proc, pid: str, tid: str) -> tuple[tuple[str, str, str] | None,
 
 
 def _validate_frontier(proc, pid: str, rec: _Rec, bounds: Bounds,
-                       res: ScanResult, accounting: _TaskAccounting) -> None:
+                       res: ScanResult, accounting: _TaskAccounting,
+                       check_objects: Callable[[_TaskIdentity], None] | None = None) -> None:
     leader, leader_kind, leader_error = _read_task_identity(proc, pid)
     if leader_kind == "gone":
         # Group census is still required: leader absence alone is task evidence.
@@ -1805,6 +1828,11 @@ def _validate_frontier(proc, pid: str, rec: _Rec, bounds: Bounds,
             view, failures = _thread_view(proc, pid, tid)
             if failures or view != rec.views.get(tid):
                 _identity_gap(proc, res, pid, f"view_changed_final:{tid}", tid, *failures)
+            if check_objects is not None:
+                check_objects(current)
+                after_view, failures = _thread_view(proc, pid, tid)
+                if failures or after_view != view:
+                    _identity_gap(proc, res, pid, f"view_changed_final:{tid}", tid, *failures)
             # Include view reads inside the final identity bracket.
             current, state, failure = _thread_bracket(proc, pid, tid)
         if state == "gone":
@@ -2062,8 +2090,11 @@ class _MountProof:
             reason = "host_mount_unverified"
             if reason not in res.reasons:
                 res.reasons.append(reason)
-            proc.gap_details(res, reason, self.host_pid, None,
-                             ("mountinfo", host.errno if host.kind != OK else None))
+            # A successful read cannot restore a missing initial digest.
+            # The initial failure already carries its own field and errno.
+            if host.kind != OK or self.host_digest is not None:
+                proc.gap_details(res, reason, self.host_pid, None,
+                                 ("mountinfo", host.errno if host.kind != OK else None))
             return None
         return host.value
 
@@ -2117,7 +2148,7 @@ def _unverified(proc: _DeadlineProc, res: ScanResult, pid: str, tid: str,
 
 def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                  res: ScanResult, self_mnt: str | None, expired,
-                 accounting: _TaskAccounting, mounts: _MountProof) -> None:
+                 accounting: _TaskAccounting, mounts: _MountProof, *, final_objects: bool = False) -> None:
     # Discover the group before attempting any leader namespace/reference.
     # Each reference resolves through the currently bracketed thread's root.
     observed: _TaskIdentity | None = None
@@ -2181,6 +2212,10 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             res.coverage["unreadable_same_user"] += 1
         else:
             accounting.exit(res, observed, pid, absent=True)
+            if refresh and kind in ("maps", "fd"):
+                # An absent thread cannot supply the required live object
+                # coverage, even if its identity appears again at the bracket.
+                _identity_gap(proc, res, pid, f"{kind}_lost:{tid}", tid, (kind, missing.errno))
 
     def check(rel: str, kind: str, tid: str | None) -> None:
         link = proc.readlink(pid, rel)
@@ -2262,7 +2297,8 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 if bool(dev) != bool(ino):
                     raise ValueError
                 # Host rows still require a pathname even when rechecking identity.
-                if ino and directory_mounts is None and (len(parts) < 6 or not parts[5].startswith("/")):
+                if (ino and directory_mounts is None and not (final_objects and (pid, tid) in mounts.tables)
+                        and (len(parts) < 6 or not parts[5].startswith("/"))):
                     raise ValueError
                 if ((directory_mounts is not None or refresh)
                         and mounts.inodes is not None and (dev, ino) in mounts.inodes):
@@ -2340,6 +2376,19 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
 
     previous_tids = None
     refresh = rec.frontier_complete
+    if final_objects:
+        # Reuse the bounded readers inside the existing final identity and
+        # view bracket. No additional census passes or stored FD lists.
+        def check_objects(task: _TaskIdentity) -> None:
+            nonlocal observed, view
+            observed = task
+            view = f"{pid}/task/{task.tid}"
+            check_maps(f"task/{task.tid}/maps", task.tid)
+            check_fds(f"task/{task.tid}/fd", task.tid)
+
+        _validate_frontier(proc, pid, rec, bounds, res, accounting, check_objects)
+        return
+
     # Reserve two bounded census reads for the final admission bracket.
     for _ in range(2 if refresh else max(0, bounds.max_enum_passes - 2)):
         if expired():

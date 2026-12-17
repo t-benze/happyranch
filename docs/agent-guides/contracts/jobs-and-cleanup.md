@@ -844,7 +844,7 @@ even through an alias or after a rename out of a bind subtree. Two matching
 no-follow inode inventories share the scanner deadline, with at most
 200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
 
-Immediately before each group's final checks, a fully observed group in the
+Before final validation, a fully observed group in the
 scanner's mount namespace can use two spare census passes if membership changed.
 The leader must remain identifiable. A previously observed worker missing
 from the new census must also have an absent task stat. Both passes must
@@ -853,14 +853,21 @@ exe, maps and private FDs again. Prior identities and namespace/root views
 must still match. The shared deadline and both final census checks remain
 in force. On both passes the scanner compares held file descriptors and
 file-backed mappings by device and inode against the same bounded candidate
-inventory used for foreign mount checks. A matching object blocks even if
-its reported name lies outside the tree or ends in ` (deleted)`. A failed
-object check prevents clearance. After renewed collection the scanner
+inventory used for foreign mount checks. If any group needs renewed
+collection, the scanner also checks every other non-exempt same-user
+group's live threads against that inventory. It reads their private FDs
+and mappings within the final identity and namespace/root checks, even
+when membership stayed stable. A matching object blocks even if its
+reported name lies outside the tree or ends in ` (deleted)`. Incomplete
+object coverage prevents clearance. After renewed collection the scanner
 rechecks target identity, the inode inventory, the host mount digest and
 any foreign mount tables under the same limits. Further churn, unproven
 exits, incomplete reads or changed views refuse clearance. Earlier hits
-and errors remain in the result, including a non-exempt member's executable
-seen under the candidate during classification before group exit.
+and errors remain in the result. For a non-exempt member, an executable
+seen under the candidate during classification still blocks after group
+exit. A denied or failed executable read still prevents clearance and
+records `exe` and the available errno. Genuine absence and qualifying
+name-and-cgroup exceptions retain their existing handling.
 
 The scanner rechecks the host mount digest after relying on fresh group
 absence during final checks, even for a previously counted zombie. A later
@@ -881,7 +888,8 @@ the reason and the field and errno of the failing observation. Separate
 failures in one check get separate entries within the same limit, even
 when they count as one unverified mount view for a thread. Pinned directory
 `fdinfo` failures identify the affected reference (such as `cwd` or `root`).
-A failed host mount recheck identifies the scanner's `mountinfo`. A capped
+A failed initial host mount read or recheck identifies the scanner's
+`mountinfo` and retains the available errno even if a later read succeeds. A capped
 read names its field. Logical drift has a null errno, as do read caps
 without a system error. Unobserved values are null.
 These diagnostics never authorize clearance. Clear receipts keep

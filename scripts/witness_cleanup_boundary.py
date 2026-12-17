@@ -842,6 +842,7 @@ sys.exit(int(bool(message)))
 def n1(w: Witness) -> None:
     # RealProc over synthetic proc files. Hard links give the inherited file
     # a different pathname but the same kernel identity as a candidate child.
+    import mmap
     from unittest.mock import patch
 
     sys.dont_write_bytecode = True
@@ -1127,13 +1128,106 @@ def n1(w: Witness) -> None:
         else:
             w.check(ok, 'N1_' + name)
         joining.rename(w.root / name)
-    local_group.rename(w.root / 'host-group')
     (thread / 'fd/6').unlink()
+    (thread / 'ns/mnt').unlink()
+    (thread / 'ns/mnt').symlink_to('mnt:[1]')
+
+    # Both groups now share the host view. Only 32 grows. Group 42
+    # retains an object whose only surviving name may be inside the tree.
+    for path in (leader, thread):
+        (path / 'root').unlink()
+        (path / 'root').symlink_to('/')
+
+    def grow(count: int) -> None:
+        for tid in (32, *range(100, 99 + count)):
+            member = local_group / 'task' / str(tid)
+            if not member.exists():
+                shutil.copytree(leader, member, symlinks=True)
+                (member / 'status').write_text((leader / 'status').read_text().replace('Pid:\t32', f'Pid:\t{tid}'))
+            (member / 'stat').write_text(f'{tid} (worker) S 0 ' + '0 ' * 15 + f'{count} 0 123\n')
+        (local_group / 'stat').write_text((leader / 'stat').read_text())
+
+    for start, end in ((1, 2), (53, 87)):
+        for mode in ('fd', 'maps', 'outside'):
+            name = f'mixed-{mode}-{start}-{end}'
+            grow(start)
+            outside = w.evidence / 'open-name'
+            remaining = (w.evidence if mode == 'outside' else target) / 'remaining'
+            opened = outside.open('x+b')
+            opened.write(b'x')
+            opened.flush()
+            handle = Path(f'/proc/self/fd/{opened.fileno()}')
+            os.link(outside, remaining)
+            outside.unlink()
+            label = os.readlink(handle)
+            if not (handle.samefile(remaining) and handle.stat().st_nlink == 1 and label == f'{outside} (deleted)'):
+                raise AssertionError('unexpected mixed-group object')
+            if mode != 'maps':
+                (thread / 'fd/6').symlink_to(handle)
+            if mode != 'fd':
+                mapping = mmap.mmap(opened.fileno(), 1, access=mmap.ACCESS_READ)
+                row, = (line for line in Path('/proc/self/maps').read_text().splitlines() if line.endswith(label))
+                (thread / 'maps').write_text(row + '\n')
+            if mode == 'maps':
+                opened.close()
+            source = scanner.RealProc(str(proc))
+            read, readlink, stat_link = source.read_text, source.readlink, source.stat_link
+            host_reads = 0
+            checked = set()
+
+            def mixed_read(pid: str, rel: str, limit: int) -> scanner.Outcome:
+                nonlocal host_reads
+                value = read(pid, rel, limit)
+                if pid == '99' and rel == 'mountinfo':
+                    host_reads += 1
+                    if host_reads == 2:
+                        grow(end)
+                if pid == '42' and rel == 'task/42/maps' and host_reads >= 2:
+                    checked.add('maps')
+                return value
+
+            def mixed_stat(pid: str, rel: str) -> scanner.Outcome:
+                if pid == '42' and rel == 'task/42/fd/6' and host_reads >= 2:
+                    checked.add('fd')
+                return stat_link(pid, rel)
+
+            def mixed_link(pid: str, rel: str) -> scanner.Outcome:
+                if pid == '42' and rel == 'task/42/fd/6':
+                    return scanner.Outcome(scanner.OK, os.readlink(handle))
+                return readlink(pid, rel)
+
+            source.read_text = mixed_read
+            source.stat_link = mixed_stat
+            source.readlink = mixed_link
+            result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+            ok = host_reads == 3 and len(list((local_group / 'task').iterdir())) == end
+            if mode == 'outside':
+                ok = ok and result.state == 'clear_observation' and checked == {'fd', 'maps'}
+            else:
+                kind = 'fd_inode' if mode == 'fd' else 'maps'
+                ok = ok and result.state == 'blocked' and any(
+                    hit['pid'] == hit['tid'] == '42' and hit['kind'] == kind and hit['evidence'].rstrip('\n') == label
+                    for hit in result.hits)
+            if not ok:
+                failures.append((name, result.state, result.reasons, sorted(checked)))
+            else:
+                w.check(ok, 'N1_' + name)
+            if mode != 'fd':
+                mapping.close()
+                (thread / 'maps').write_text('')
+            if mode != 'maps':
+                (thread / 'fd/6').unlink()
+                opened.close()
+            remaining.unlink()
+            for member in (local_group / 'task').iterdir():
+                if member != leader:
+                    member.rename(w.root / f'{name}-{member.name}')
+    local_group.rename(w.root / 'host-group')
+    (thread / 'root').unlink()
+    (thread / 'root').symlink_to(tmpfs)
 
     # Change the host group's membership between collection and admission.
     # The real proc reader sees updated stat counts and private task files.
-    (thread / 'ns/mnt').unlink()
-    (thread / 'ns/mnt').symlink_to('mnt:[1]')
     worker = thread.parent / '43'
     parked = w.root / 'parked'
     shutil.copytree(thread, parked, symlinks=True)
@@ -1168,8 +1262,9 @@ def n1(w: Witness) -> None:
     late = ('late-join', 'late-fd', 'late-fd-denied', 'late-fd-error-hit',
             'late-file-maps', 'late-anonymous', 'partial-exit', 'maps-error', 'late-short-maps',
             'late-malformed-hit', 'maps-cap', 'late-host-denied', *held_objects, *retired)
-    stationary = ('closed-exe-view', 'final-errors', 'alias-stable', 'exit-hit', 'many-errors')
-    for name in (*late, 'early-exit', 'exit-hit', 'exit-exe', 'many-errors', 'denied-exit', 'closed-exe-view',
+    stationary = ('closed-exe-view', 'final-errors', 'alias-stable', 'exit-hit', 'many-errors', 'first-host-denied')
+    for name in (*late, 'early-exit', 'exit-hit', 'exit-exe', 'exit-exe-denied', 'first-host-denied',
+                 'many-errors', 'denied-exit', 'closed-exe-view',
                  'final-errors', 'join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
         leaving = name in ('leave', 'unconfirmed', 'first-fd', 'alias-leave', 'denied-exit')
         membership(leaving)
@@ -1201,6 +1296,13 @@ def n1(w: Witness) -> None:
             (thread / 'exe').unlink()
             for path in (proc / '42', thread):
                 (path / 'exe').symlink_to(child)
+        if name == 'exit-exe-denied':
+            (proc / '42/cgroup').write_text('0::/user.slice/user-1000.slice/session-1.scope\n')
+            agent = proc / '44'
+            agent.mkdir()
+            (agent / 'stat').write_text((proc / '42/stat').read_text().replace('42 (worker)', '44 (ssh-agent)'))
+            (agent / 'status').write_text((proc / '42/status').read_text().replace('42', '44').replace('worker', 'ssh-agent'))
+            (agent / 'cgroup').write_text('0::/user.slice/user-1000.slice/user@1000.service/app.slice/ssh-agent.service\n')
         if name in held_objects:
             # Only one hard link survives. Capture the real kernel name
             # and object separately, just as proc readlink and stat do.
@@ -1250,6 +1352,8 @@ def n1(w: Witness) -> None:
         censuses = 0
 
         def link_churn(pid: str, rel: str) -> scanner.Outcome:
+            if name == 'exit-exe-denied' and pid in ('42', '44') and rel == 'exe':
+                return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
             if name in held_objects and rel == f'task/{tid}/fd/6':
                 return scanner.Outcome(scanner.OK, os.readlink(handle))
             if name == 'denied-exit' and rel == 'task/43/ns/user':
@@ -1262,6 +1366,8 @@ def n1(w: Witness) -> None:
             return value
 
         def object_churn(pid: str, rel: str) -> scanner.Outcome:
+            if name == 'exit-exe-denied' and pid in ('42', '44') and rel == 'exe':
+                return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
             if name == 'late-object-denied' and rel == 'task/43/fd/6':
                 return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
             value = stat_link(pid, rel)
@@ -1285,6 +1391,12 @@ def n1(w: Witness) -> None:
         def churn(pid: str, rel: str, limit: int) -> scanner.Outcome:
             nonlocal leader_reads, host_reads
             value = read(pid, rel, limit)
+            if name == 'exit-exe-denied' and pid == '42' and rel == 'cgroup' and value.kind == scanner.OK:
+                (proc / '42').rename(w.root / 'retired')
+            if name == 'first-host-denied' and pid == '99' and rel == 'mountinfo':
+                host_reads += 1
+                if host_reads == 1:
+                    return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
             if name in late and pid == '99' and rel == 'mountinfo':
                 host_reads += 1
                 if name == 'late-host-denied' and host_reads == 3:
@@ -1350,9 +1462,9 @@ def n1(w: Witness) -> None:
         source.read_text = churn
         if name in ('late-fd-denied', 'late-fd-error-hit'):
             source.stat_through_root = lookup
-        if name in ('denied-exit', 'closed-exe-view', *held_objects):
+        if name in ('denied-exit', 'exit-exe-denied', 'closed-exe-view', *held_objects):
             source.readlink = link_churn
-        if name in ('exit-exe', 'late-object-denied'):
+        if name in ('exit-exe', 'exit-exe-denied', 'late-object-denied'):
             source.stat_link = object_churn
         if name == 'final-errors':
             source.listdir = census_churn
@@ -1380,6 +1492,17 @@ def n1(w: Witness) -> None:
             (w.root / 'leader').rename(proc / '42/stat')
             ok = (result.state == 'unknown' and {('task', errno.ELOOP), ('stat', errno.ENOENT)}
                   <= {(row['field'], row['errno']) for row in gaps if row['pid'] == row['tid'] == '42'})
+        elif name == 'exit-exe-denied':
+            (w.root / 'retired').rename(proc / '42')
+            (proc / '42/cgroup').unlink()
+            agent.rename(w.root / 'exempt')
+            ok = (result.state == 'unknown' and result.coverage['exited'] == 1
+                  and [item['role'] for item in result.exempt] == ['ssh-agent'] and gaps
+                  and all(row['pid'] == '42' and row['field'] == 'exe' and row['errno'] == errno.EACCES
+                          for row in gaps))
+        elif name == 'first-host-denied':
+            ok = (host_reads == 2 and result.state == 'unknown'
+                  and [(row['pid'], row['field'], row['errno']) for row in gaps] == [('99', 'mountinfo', errno.EACCES)])
         elif name in ('early-exit', 'exit-hit', 'exit-exe'):
             (w.root / 'retired').rename(proc / '42')
             if name == 'exit-exe':
