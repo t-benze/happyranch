@@ -57,6 +57,22 @@ MAX_BODY_BYTES = 32 * 1024
 NOTE_PARSE_ERRORS = (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError)
 
 
+def normalize_memory_dates(record: dict) -> None:
+    """Convert YAML date values to ISO text, including lists and aliased metadata."""
+    pending: list[dict | list] = [record]
+    seen = set()
+    while pending:
+        container = pending.pop()
+        if id(container) in seen:
+            continue
+        seen.add(id(container))
+        for key, value in (container.items() if isinstance(container, dict) else enumerate(container)):
+            if isinstance(value, date):
+                container[key] = value.isoformat()
+            elif isinstance(value, (dict, list)):
+                pending.append(value)
+
+
 def _check_record_utf8(record: dict) -> None:
     """YAML escapes can produce surrogates even when the source was valid UTF-8."""
     pending: list[object] = [record]
@@ -798,6 +814,9 @@ class MemoryStore:
             last_verified=lv_str,
             body=body,
         )
+        # Keep list construction and strict dream metadata checks on native types.
+        if not self._for_dream:
+            normalize_memory_dates(vars(item))
         if for_retrieval:
             # Validate before scoring or sorting across records. list() above
             # can turn a scalar string or mapping into plausible-looking tags.
@@ -965,16 +984,6 @@ class MemoryStore:
         now = command_time()
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 
-        def check_index() -> None:
-            summaries = [LearningSummary(**{key: getattr(item, key)
-                for key in LearningSummary.__dataclass_fields__})
-                for item in current.values() if item.lifecycle != 'evicted']
-            rendered = self._index_content(summaries)
-            # Admission need not consume any bytes when no secrets are set.
-            # Exercise the writer's encoding before publishing any side effects.
-            rendered.encode("utf-8")
-            self._content(rendered)
-
         def check_compaction() -> None:
             if self._for_dream and not complete:
                 return  # Omitted history can hide references protecting other notes.
@@ -997,19 +1006,25 @@ class MemoryStore:
                     item.lifecycle = 'evicted'
                     item.updated_by, item.updated_at = 'compaction', stamp
                     refs.replace(self.path_for(item.id, item.slug), item)
-            check_index()
+            self._admitted_index(current.values())
 
         if not entries:
-            check_index()
+            self._admitted_index(current.values())
         for entry in entries:
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
             if entry.supersedes is not None:
-                self._content(self.read_entry(entry.supersedes).__dict__)
+                try:
+                    predecessor = self.read_entry(entry.supersedes)
+                except LearningNotFound as exc:
+                    raise InvalidLearningEntry(
+                        "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
+                    ) from exc
+                self._content(predecessor.__dict__)
             count += int(entry.id not in current)
             item = deepcopy(entry)
             current[item.id] = item
-            check_index()
+            self._admitted_index(current.values())
             # write_entry stamps before compaction; simulate those metadata
             # fields without writing files, changing candidates or auditing.
             item.authored_by = item.updated_by = agent if agent is not None else entry.authored_by
@@ -1017,11 +1032,28 @@ class MemoryStore:
             check_compaction()
         return complete
 
+    def _admitted_index(self, entries: Collection[MemoryItem | LearningSummary]) -> str:
+        summaries = [
+            item if isinstance(item, LearningSummary) else LearningSummary(**{
+                key: getattr(item, key) for key in LearningSummary.__dataclass_fields__
+            })
+            for item in entries if item.lifecycle != "evicted"
+        ]
+        rendered = self._index_content(summaries)
+        # Exercise the writer's encoding even when admission consumes no bytes.
+        rendered.encode("utf-8")
+        self._content(rendered)
+        return rendered
+
     @command_scope()
     def regenerate_index(self) -> None:
-        self.check_proposed()
-        summaries = [s for s in self.list_entries(for_write=True) if s.lifecycle != "evicted"]
-        self._atomic_write(self._root / '_index.md', self._index_content(summaries))
+        summaries = self.list_entries(for_write=True)
+        # Preserve batch admission for duplicate IDs as well as checking the
+        # exact file-by-file rendering that will be published.
+        current = {item.id: item for item in summaries}
+        if len(current) != len(summaries):
+            self._admitted_index(current.values())
+        self._atomic_write(self._root / '_index.md', self._admitted_index(summaries))
 
     def _index_content(self, summaries: list[LearningSummary]) -> str:
         groups: dict[str, list[LearningSummary]] = {}
@@ -1547,8 +1579,10 @@ class MemoryStore:
         references = _CompactionReferences()
         for path in self._entry_paths():
             try:
-                entry = self._parse(path.read_text())
+                entry = self._parse(path.read_text(encoding="utf-8"))
             except _MissingFrontmatter:
+                if not dry_run and self._for_dream and self._root.name == "learnings":
+                    raise  # As in _read_index_entry, migration requires every source.
                 entries.append((path, None))
                 continue
             entries.append((path, entry))
@@ -1585,7 +1619,10 @@ class MemoryStore:
                 skipped=skipped,
             )
 
-        self.check_proposed()
+        # The serialized selection already has the strict pre-write snapshot.
+        # Candidate rereads and the final index pass stay fresh.
+        current = {entry.id: entry for _, entry in entries if entry is not None}
+        self._admitted_index(current.values())
         selected_paths = set(candidate_paths)
         self._content([entry.__dict__ for path, entry in entries
                        if path in selected_paths and entry is not None])

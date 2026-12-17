@@ -49,6 +49,8 @@ def _read_yaml_payload(path: str) -> dict:
         )
         sys.exit(1)
     if not is_json:
+        from runtime.infrastructure.learnings_store import normalize_memory_dates
+        normalize_memory_dates(data)
         root = yaml.compose(raw)
         lines = raw.splitlines()
         # Node marks distinguish real top-level, single-line plain strings
