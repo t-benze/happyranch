@@ -148,7 +148,11 @@ class KBStore:
     def list_entries(
         self, topic: Optional[str] = None, type: Optional[str] = None  # noqa: A002
     ) -> list[KBSummary]:
-        out: list[KBSummary] = []
+        return [item for item in self._summaries_by_path().values()
+                if (topic is None or item.topic == topic) and (type is None or item.type == type)]
+
+    def _summaries_by_path(self) -> dict[Path, KBSummary]:
+        out = {}
         for path in sorted(self._root.glob("*.md")):
             if path.name == "_index.md":
                 continue
@@ -156,18 +160,14 @@ class KBStore:
                 entry = self._parse(path.read_text())
             except InvalidEntry:
                 continue
-            if topic is not None and entry.topic != topic:
-                continue
-            if type is not None and entry.type != type:
-                continue
-            out.append(KBSummary(
+            out[path] = KBSummary(
                 slug=entry.slug,
                 title=entry.title,
                 type=entry.type,
                 topic=entry.topic,
                 tags=entry.tags,
                 updated_at=entry.updated_at,
-            ))
+            )
         return out
 
     def _parse_authored_at(self, raw: Optional[str]) -> Optional[datetime]:
@@ -339,12 +339,15 @@ class KBStore:
         Run before an entry write/delete too: discovering a secret in a retained
         index title after that first mutation would leave a partial command.
         """
-        omitted = {remove, entry.slug if entry is not None else None}
-        summaries = [item for item in self.list_entries() if item.slug not in omitted]
+        # Historical frontmatter slugs need not match their filenames.
+        summaries = self._summaries_by_path()
+        if remove is not None:
+            summaries.pop(self.path_for(remove), None)
         if entry is not None:
             admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
-            summaries.append(KBSummary(entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.updated_at))
-        admit(self._root.parent, self._index_content(summaries))
+            summaries[self.path_for(entry.slug)] = KBSummary(
+                entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.updated_at)
+        admit(self._root.parent, self._index_content([summaries[p] for p in sorted(summaries)]))
 
     def _serialize(self, entry: KBEntry) -> str:
         fm: dict = {

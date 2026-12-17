@@ -478,6 +478,30 @@ class MemoryGetTests(PayloadFixture):
                     else:
                         self.assertEqual([c.id for c in result.candidates], [mid])
 
+    def test_yaml_date_rename(self):
+        for raw, mid in ((D, D), (Z, ISO)):
+            with self.subTest(raw=raw), PayloadFixture() as case:
+                for n in (1, 2):
+                    case.store.path_for(f"MEM-{n:03}", f"legacy-{n}").write_text(
+                        f"---\nid: {raw}\nslug: legacy-{n}\ntitle: Advice\ntopic: topic\n---\nOriginal {n}\n")
+                payload = dict(slug="changed", title="Edited", topic="topic", body="First")
+                response = case.client.put(self.entries + "LRN-001", json=payload)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json()["id"], mid)
+                self.assertTrue(case.store.path_for("MEM-001", "changed").is_file())
+                self.assertFalse(case.store.path_for("MEM-001", "legacy-1").exists())
+                self.assertEqual(case.store.next_id(), "MEM-003")
+                self.assertEqual(len(case.store.list_entries()), 2)
+                self.assertIn("Edited", (case.store.root / "_index.md").read_text())
+                self.assertEqual(case.client.get(self.entries + "MEM-001").json()["id"], mid)
+                before = case.snapshot()
+                collision = case.client.put(self.entries + "MEM-002", json=payload | {"body": "Second"})
+                self.assertEqual(collision.status_code, 409)
+                self.assertEqual(collision.json()["detail"]["error"], "slug_exists")
+                self.assertEqual(case.snapshot(), before)
+                self.assertEqual(case.store.read_entry("MEM-001").body, "First\n")
+                self.assertEqual(case.store.read_entry("MEM-002").body, "Original 2\n")
+
     def test_yaml_date_migration_refuses_invalid_id(self):
         from runtime.infrastructure.memory_migration import check_workspace_content, migrate_workspace
         legacy = self.store.root.rename(self.store.root.with_name("learnings"))
@@ -1592,7 +1616,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertGreater(writes.call_count, 0)
         return response.json()
 
-    def check_evictions(self, ids, automatic):
+    def check_evictions(self, ids, automatic, retained_duplicate=False):
         reason = "compaction (auto_trigger)" if automatic else "compaction (dry_run=False)"
         rows = [(r["agent"], r["payload"]) for r in self.db.get_audit_logs("AGENT-worker")
                 if r["action"] == "memory_lifecycle_changed"]
@@ -1600,7 +1624,11 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                                                 reason=reason, source="compaction")) for mid in ids])
         for mid in ids:
             self.assertEqual(self.store.read_entry(mid).lifecycle, "evicted")
-            self.assertNotIn(mid, (self.store.root / "_index.md").read_text())
+            index = (self.store.root / "_index.md").read_text()
+            if retained_duplicate:
+                self.assertEqual(index.count(f"`{mid}`"), 1)
+            else:
+                self.assertNotIn(mid, index)
 
     async def manual(self, marker, target="MEM-003", malformed=False):
         from scripts.test_agent_retirement import rows
@@ -1622,7 +1650,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(args[1].name == "_index.md" for args, _ in writes.call_args_list))
         self.check_evictions([target], False)
 
-    async def reflections(self, marker, payload, first, evicted=()):
+    async def reflections(self, marker, payload, first, evicted=(), *, retained_duplicate=False):
         from scripts.test_agent_retirement import rows
         endpoint = "/dreams/DRM-001/complete"
         await self.admitted(marker, endpoint, payload)
@@ -1640,7 +1668,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(dream.founder_thread_id, Path(dream.transcript_path).read_text())
         self.assertEqual([r["action"] for r in self.db.get_audit_logs("DRM-001")],
                          ["dream_founder_thread_created", "dream_completed"])
-        self.check_evictions(evicted, True)
+        self.check_evictions(evicted, True, retained_duplicate)
         after = self.admission_state()
         replay = await self.client.post(self.api + endpoint, json=payload)
         self.assertEqual((replay.status_code, replay.json()["detail"]["code"]), (400, "dream_not_running"))
@@ -1713,6 +1741,34 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(index.count(f"`MEM-{n:03}`"), 2)
             self.assertEqual(len(list(self.store.root.glob(f"*-{n:03}-*.md"))), 2)
 
+    async def test_duplicate_id_migration_order(self):
+        # Force opposite directory enumerations without changing the files
+        # yielded by the filesystem. The migrated filename breaks the tie.
+        glob = Path.glob
+        for slug, count, reverse in (("alias-7", 4, False), ("z-last", 2, True)):
+            with self.subTest(slug=slug):
+                async with self.fresh() as case:
+                    case.alias(1, slug)
+                    case.stale(1)
+                    case.store.root.rename(case.ws / "learnings")
+                    case.auto()
+                    payload = case.mixed()
+                    payload["learnings"].append(dict(payload["learnings"][0], slug="second", topic="routing"))
+
+                    def ordered(path, pattern, **kwargs):
+                        return iter(sorted(glob(path, pattern, **kwargs), reverse=reverse))
+
+                    with patch.object(Path, "glob", ordered):
+                        await case.reflections(f"## routing ({count})", payload, 3,
+                                               ["MEM-001"] if reverse else [], retained_duplicate=True)
+                    self.assertFalse((case.ws / "learnings").exists())
+                    self.assertEqual(case.store.read_entry("MEM-001").slug, min(slug, "note-1"))
+                    self.assertEqual(case.store.read_entry(slug).lifecycle, "valid")
+                    self.assertEqual(case.store.read_entry("note-1").lifecycle, "evicted" if reverse else "valid")
+                    index = (case.store.root / "_index.md").read_text()
+                    self.assertIn(f"## routing ({3 if reverse else 4})", index)
+                    self.assertEqual(index.count("`MEM-001`"), 1 if reverse else 2)
+
     async def test_yaml_date_historical_layouts(self):
         for layout, count in (("dream", 3), ("manual", 3), ("migration", 4), ("malformed", 5), ("put", 3)):
             for marker in (None, f"## routing ({count})"):
@@ -1762,6 +1818,36 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         index = (self.store.root / "_index.md").read_text()
         self.assertIn(f"## routing ({expected})", index)
         self.assertEqual(index.split(f"## routing ({expected})")[1].split("\n## ")[0].count("- `MEM-"), expected)
+
+    async def test_yaml_date_kb_path_admission(self):
+        for candidate in (False, True):
+            with self.subTest(candidate=candidate):
+                async with self.fresh() as case:
+                    store = KBStore(case.org.root / "kb")
+                    store.root.mkdir(exist_ok=True)
+                    path = store.path_for("legacy")
+                    path.write_text(f"---\nslug: {D}\ntitle: Old\ntopic: retained\ntype: reference\n---\nOld\n")
+                    original = path.read_bytes()
+                    store.regenerate_index()
+                    if candidate:
+                        mixed = case.mixed()
+                        mixed["kb_candidates"][0]["slug"] = D
+                        result = await case.client.post(case.api + "/dreams/DRM-001/complete", json=mixed)
+                        self.assertEqual(result.status_code, 200, result.text)
+                        row, = case.db.list_dream_kb_candidates(dream_id="DRM-001")
+                        endpoint, payload = f"/dreams/candidates/{row.id}/accept", None
+                    else:
+                        endpoint = "/kb"
+                        payload = dict(agent="worker", slug=D, title="New", type="reference", topic="ci", body="Body")
+                    await case.admitted("## retained", endpoint, payload, store=KBStore)
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(store.read_entry(D).title, "Shared" if candidate else "New")
+                    index = (store.root / "_index.md").read_text()
+                    self.assertIn("## retained\n\n- `2026-01-02` — Old", index)
+                    self.assertEqual(index.count("`2026-01-02`"), 2)
+                    if candidate:
+                        row, = case.db.list_dream_kb_candidates(dream_id="DRM-001")
+                        self.assertEqual((row.status, row.promoted_kb_slug), ("promoted", D))
 
     async def test_yaml_date_kb_admission(self):
         for candidate in (False, True):

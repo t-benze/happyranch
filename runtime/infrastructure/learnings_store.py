@@ -371,7 +371,11 @@ class MemoryStore:
             if p.name != "_index.md"
         ]
 
-        return sorted(paths, key=self._path_number)
+        return sorted(paths, key=self._path_order)
+
+    def _path_order(self, path: Path) -> tuple[int, bool, str]:
+        # Keep MEM before LRN for equal numbers, then break ties by filename.
+        return self._path_number(path), path.name.startswith("LRN-"), path.name
 
     def _path_number(self, path: Path) -> int:
         match = self._ID_FILE_RE.match(path.name)
@@ -478,13 +482,24 @@ class MemoryStore:
     def path_for(self, id: str, slug: str) -> Path:
         return self._root / f"{id}-{slug}.md"
 
-    def _find_by_id(self, id: str) -> Optional[Path]:
+    def _find_by_id(self, id: str, *, destinations: Collection[Path] | None = None) -> Optional[Path]:
         # Permanent shim: try the id as given, then its prefix-swapped alias,
         # so `read LRN-061` resolves a migrated MEM-061 file forever (§7.2(b)).
         for variant in _id_variants(id):
-            for path in self._root.glob(f"{variant}-*.md"):
-                return path
+            paths = (self._root.glob(f"{variant}-*.md") if destinations is None else
+                     (p for p in destinations if p.name.startswith(variant + "-")))
+            first = min(paths, key=self._path_order, default=None)
+            if first is not None:
+                return first
         return None
+
+    def _replacement_path(self, path: Path, existing: MemoryItem, slug: str) -> Path:
+        if slug == existing.slug:
+            return path
+        # A historical frontmatter ID can be a date or belong to a sibling.
+        # Preserve the filename ID (including an actual legacy prefix).
+        prefix, number, _ = path.name.split("-", 2)
+        return self.path_for(f"{prefix}-{number}", slug)
 
     def _find_by_slug(
         self, slug: str, *, exact: bool = False, destinations: list[Path] | None = None,
@@ -626,7 +641,7 @@ class MemoryStore:
         stamped.updated_at = now
         stamped.content_updated_at = now
         stamped.lifecycle_recorded = True
-        target = existing_path if stamped.slug == existing.slug else self.path_for(stamped.id, stamped.slug)
+        target = self._replacement_path(existing_path, existing, stamped.slug)
         self._atomic_write(target, self._serialize(stamped))
         # Remove the old file if slug changed
         if existing_path != target and existing_path.exists():
@@ -962,7 +977,10 @@ class MemoryStore:
     def check_proposed(self, entry: MemoryItem | None = None, *, replacing: Path | None = None) -> None:
         self.check_batch([] if entry is None else [entry], sequential_writes=False, replacing=replacing)
 
-    def _check_index(self, items: Collection[MemoryItem]) -> None:
+    def _check_index(self, entries: dict[Path, MemoryItem]) -> None:
+        # A rename or a fresh recheck can change insertion order. Match the
+        # persisted listing even for rows with identical frontmatter IDs.
+        items = (entries[path] for path in sorted(entries, key=self._path_order))
         summaries = [LearningSummary(**{key: getattr(item, key)
                      for key in LearningSummary.__dataclass_fields__})
                      for item in items if item.lifecycle != "evicted"]
@@ -993,7 +1011,7 @@ class MemoryStore:
                 item = self._parse(rewritten)
             current[path] = item
         if sequential_writes and self._root.name == "learnings":
-            current = dict(sorted(current.items(), key=lambda pair: self._path_number(pair[0])))
+            current = dict(sorted(current.items(), key=lambda pair: self._path_order(pair[0])))
             # Reflection IDs are allocated after migration in the write path.
             first = max((self._path_number(p) for p in current), default=0) + 1
             entries = [MemoryItem(**{**item.__dict__, "id": f"MEM-{first + offset:03d}"})
@@ -1022,10 +1040,10 @@ class MemoryStore:
             self._content([current[path].__dict__ for _, path in selected])
             self._plan_evictions(selected, refs, policy, now, [], [], preview=True)
             current.update(refs.entries)
-            self._check_index(current.values())
+            self._check_index(current)
 
         if not entries:
-            self._check_index(current.values())
+            self._check_index(current)
         for entry in entries:
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
@@ -1040,12 +1058,11 @@ class MemoryStore:
             item = deepcopy(entry)
             target = self.path_for(item.id, item.slug)
             if replacing is not None and replacing in current:
-                if current[replacing].slug == item.slug:
-                    target = replacing
-                else:
+                target = self._replacement_path(replacing, current[replacing], item.slug)
+                if target != replacing:
                     del current[replacing]
             current[target] = item
-            self._check_index(current.values())
+            self._check_index(current)
             # write_entry stamps before compaction; simulate those metadata
             # fields without writing files, changing candidates or auditing.
             item.authored_by = item.updated_by = agent if agent is not None else entry.authored_by
@@ -1641,7 +1658,7 @@ class MemoryStore:
         errors: list[str] = []
         planned = self._plan_evictions(list(zip(candidates, candidate_paths)), references,
                                        policy, now, skipped, errors, preview=False)
-        self._check_index(references.entries.values())
+        self._check_index(references.entries)
         for cand, recheck, target, stamped in planned:
             self._atomic_write(target, self._serialize(stamped))
             evicted.append(cand.id)
@@ -1675,11 +1692,7 @@ class MemoryStore:
         planned = []
         staged = set()
         for cand, candidate_path in selected:
-            if preview:
-                existing_path = next((p for mid in _id_variants(cand.id) for p in references.entries
-                                      if p.name.startswith(mid + "-")), None)
-            else:
-                existing_path = self._find_by_id(cand.id)
+            existing_path = self._find_by_id(cand.id, destinations=references.entries if preview else None)
             if existing_path is None:
                 # A historical frontmatter ID need not identify its own file.
                 # Keep that row in the projection unless it really disappeared.

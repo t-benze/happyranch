@@ -375,7 +375,10 @@ send still requires the existing current-snapshot admission and small-file caps.
 Retained titles and authored metadata copied into a new
 memory/KB index or adapter audit are checked before the compound write.
 Memory admission counts files, including MEM and LRN siblings sharing an ID.
-It uses the actual update path and post-migration filenames. Ordinary stored
+A slug change retains the file’s MEM or LRN number even for historical date
+IDs. After migration, preview and apply resolve duplicate numbers within a
+prefix by ascending destination filename. KB admission replaces or removes
+only the destination path, keeping other files with the same slug. Ordinary stored
 YAML dates use ISO strings, including in headings. Manual compaction checks
 both the existing projection and the post-eviction index before any note write,
 then verifies the persisted listing before publishing it.
