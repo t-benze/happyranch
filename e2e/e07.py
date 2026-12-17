@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from checks import e07_sql_state
 from late_transport import LateTransport, process_record, public_stream
 from oracles import require
 from owned import diagnostic_stat, identity
@@ -38,6 +39,11 @@ def frame(c: Controller, parent: str | None = None, child: str | None = None) ->
     record = dict(entered=time.monotonic(), sql={}, public={}, http_indices={})
     for org in ("alpha", "beta"):
         record["sql"][org] = c.stores[org].cancellation_frame()
+        # The text-only prefix has no private attachments. Observe the root
+        # independently even between the inventory reset and its first walk.
+        root = (c.stores[org].path.parent / "threads").lstat()
+        record["sql"][org]["thread_root"] = [root.st_dev, root.st_ino, root.st_mode,
+            root.st_nlink, root.st_size, root.st_mtime_ns, root.st_ctime_ns]
         record["public"][org] = c.get(f"/api/v1/orgs/{org}/tasks?limit=100")
         record["http_indices"][org] = len(c.http)-1
         require(record["public"][org]["next_cursor"] is None, "E07 full public task page")
@@ -325,7 +331,7 @@ def authenticate_public(record: dict, http: list[dict]) -> None:
 
 
 def content(record: dict) -> dict:
-    return dict(sql=record["sql"], public=public_content(record["public"]))
+    return dict(sql=e07_sql_state(record["sql"]), public=public_content(record["public"]))
 
 
 def terminal_cli(c: Controller, task: str, status: str, rationale: str) -> dict:
@@ -629,7 +635,7 @@ def exercise(c: Controller) -> None:
     try:
         try:
             phase("capture",16)
-            baseline, _ = frame(c)
+            baseline, baseline_content = frame(c)
             c.e07["baseline"] = baseline
             host(baseline,H,H,0,point['anchor']['projection']['receipts'])
             c.e07["anchors"].append(dict(name='E05-end-B24' if len(c.results) == 53 else f'E05-checkpoint-{name}-B{H}',samples=[baseline]))
@@ -849,7 +855,7 @@ def exercise(c: Controller) -> None:
             c.e07["anchors"].append(dict(name=f"final-B{H+2}",samples=[final]))
             cancellation_transition(second,final,P,W)
             cancelled(c,final,parent,worker,result)
-            require(final_content == freeze_content and final["sql"]["beta"] == baseline["sql"]["beta"],"E07 final immutable tree/beta")
+            require(final_content == freeze_content and final_content["sql"]["beta"] == baseline_content["sql"]["beta"],"E07 final immutable tree/beta")
             raw, rows = witnesses(c)
             require(len(c.starts) == S+2 and len({s["session"] for s in c.starts}) == S+2 and not c.holds
                     and sum(w["kind"] == "stub" for w in rows) == S+2
