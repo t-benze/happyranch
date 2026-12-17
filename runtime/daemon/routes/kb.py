@@ -181,6 +181,11 @@ def _write_agent(org: OrgState, body: KBAddBody | KBUpdateBody) -> KBEntry:
     writes, index = prepare_writes(store, [entry], body.agent, update=isinstance(body, KBUpdateBody),
                                    force_new_sibling=isinstance(body, KBAddBody) and body.force_new_sibling)
     write, = writes
+    # An unchanged historical supersedes pointer may outlive its active
+    # target. Require the same verified archive as the retired GET.
+    if (entry.supersedes and not store.path_for(entry.supersedes).exists()
+            and not retired_link(org, entry.supersedes)):
+        raise HTTPException(400, detail={"code": "invalid_supersedes"})
     before = hashlib.sha256(write.previous).hexdigest() if write.previous is not None else None
     try:
         store.install(writes, index)

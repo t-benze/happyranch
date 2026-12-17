@@ -265,6 +265,45 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await promote).status_code, 404)
         self.assertIsNone(mem.read_entry("MEM-001").promoted_to)
 
+    async def test_b04_promotion_refusal(self) -> None:
+        self.pairs()
+        await self.apply((await self.call("cleanup-plan"))["plan"])
+        workspace = self.org.root / "workspaces/worker"
+        legacy = workspace / "learnings"
+        (workspace / "memory").rename(legacy)
+        before = {p.name: p.read_bytes() for p in legacy.iterdir()}
+        for target in ("copy", "missing"):
+            r = await self.client.post(self.base + "/agents/worker/memory/entries/MEM-001/promote",
+                                       json={"kb_slug": target})
+            self.assertEqual((r.status_code, r.json()["detail"]["error"]), (404, "kb_slug_not_found"))
+            self.assertFalse((workspace / "memory").exists())
+            self.assertEqual({p.name: p.read_bytes() for p in legacy.iterdir()}, before)
+        self.assertFalse(self.db.get_audit_logs_by_action("memory_promoted"))
+
+    async def test_b07_supersedes_edit(self) -> None:
+        self.seed("old", "Original")
+        self.seed("other", "Unrelated")
+        url = self.base + "/kb"
+        body = dict(agent="worker", slug="new", title="New", topic="ops", type="note",
+                    body="Replacement", supersedes="old")
+        self.assertEqual((await self.client.post(url, json=body)).status_code, 200)
+        before = (self.root / "new.md").read_bytes()
+        p = (await self.call("cleanup-plan"))["plan"]
+        self.assertEqual([a["slug"] for a in p["actions"]], ["old"])
+        await self.apply(p)
+        for path, change in (("/other", {"slug": "other"}), ("/new", {"supersedes": "missing"}),
+                             ("", {"slug": "extra", "force_new_sibling": True})):
+            r = await self.client.post(url + path, json=body | change)
+            self.assertEqual((r.status_code, r.json()["detail"]["code"]), (400, "invalid_supersedes"))
+        r = await self.client.post(url + "/new", json=body | {"body": "Revised"})
+        self.assertEqual(r.status_code, 200, r.text)
+        saved = (await self.client.get(url + "/new")).json()
+        self.assertEqual((saved["supersedes"], saved["body"].strip()), ("old", "Revised"))
+        audit, = self.db.get_audit_logs_by_action("kb_updated")
+        self.assertEqual(audit["task_id"], "kb:new")
+        self.assertEqual(audit["payload"]["before_sha256"], sha256(before).hexdigest())
+        self.assertEqual(audit["payload"]["revision_sha256"], sha256((self.root / "new.md").read_bytes()).hexdigest())
+
     async def test_b05_invalid_graph(self) -> None:
         self.pairs()
         p = (await self.call("cleanup-plan"))["plan"]
@@ -450,6 +489,39 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sha256((self.root / (slug + ".md")).read_bytes()).hexdigest(), data["revision_sha256"])
         self.assertFalse([c for c in self.db.list_dream_kb_candidates() if c.status == "pending"])
         await self.apply(p, 409)
+
+    async def test_b14_manifest_creation(self) -> None:
+        self.pairs()
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"].append(edge("wrong", "right"))
+        mkstemp = tempfile.mkstemp
+        allowed = set()
+
+        def fail_manifest(*args, **kwargs):
+            if kwargs.get("prefix") == "manifest." and Path(kwargs["dir"]) not in allowed:
+                raise OSError("synthetic manifest creation failure")
+            return mkstemp(*args, **kwargs)
+
+        for committed in (0, 1):
+            with patch.object(tempfile, "mkstemp", fail_manifest):
+                failure = await self.apply(p, 500)
+            self.assertEqual((failure["stage"], failure["committed"]), ("archive", committed))
+            self.assertEqual(len(self.db.get_audit_logs_by_action("kb_retired")), committed)
+            self.assertFalse(self.db.get_audit_logs("kb:~cleanup"))
+            empty, = [d for d in (self.root / ".retired").iterdir() if not any(d.iterdir())]
+            unknown = empty / "unknown"
+            unknown.write_text("preserve")
+            self.assertEqual((await self.apply(p, 409))["code"], "kb_plan_stale")
+            unknown.unlink()
+            if not committed:
+                self.assertEqual((await self.call("cleanup-plan", plan=p))["digest"], digest(p))
+            allowed.add(empty)
+
+        receipt = await self.apply(p)
+        self.assertEqual(len(set(receipt["archives"])), 2)
+        self.assertEqual(len(list(self.root.glob(".retired/*/*.md"))), 2)
+        self.assertEqual(len(self.db.get_audit_logs_by_action("kb_retired")), 2)
+        self.assertEqual(len(self.db.get_audit_logs("kb:~cleanup")), 1)
 
     async def test_b14_failure_receipts(self) -> None:
         self.pairs()

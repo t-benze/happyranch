@@ -13,7 +13,7 @@ from fastapi import HTTPException
 
 from runtime.daemon.org_state import OrgState
 from runtime.infrastructure.kb_inventory import (
-    actionable, analyze, canonical, digest, fingerprint, inventory, promoted, read_bytes,
+    actionable, analyze, canonical, children, digest, fingerprint, inventory, promoted, read_bytes,
 )
 from runtime.infrastructure.kb_store import KBEntry, KBStore, KBWrite, SLUG_RE
 from runtime.org_secrets.content import admit, command_time
@@ -342,7 +342,9 @@ class Maintenance:
                 stale()
             encoded = canonical(dict(manifest, checksum=digest(manifest)))
             folder = self.retired / aid
-            if slug not in moved and folder.exists():
+            # mkdir may have succeeded before the manifest's temporary file
+            # could be created. Reuse only that empty, real directory.
+            if slug not in moved and children(folder):
                 stale()
             archived = folder / f"{slug}.md"
             done = any(e["payload"] == payload for e in self.events(slug, "kb_retired"))
