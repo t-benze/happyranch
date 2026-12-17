@@ -1477,6 +1477,37 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.json()["detail"]["code"], "invalid_slug")
         self.assertTrue(before == self.publication_snapshot())
 
+    async def test_kb_exact_legacy_slug_lookup_and_delete(self) -> None:
+        original = await self.add("oak")
+        root = self.org.root / "kb"
+        legacy = root / "oak\n.md"
+        raw = b'---\nslug: "oak\\n"\ntitle: Legacy\ntype: reference\ntopic: ops\n---\n\nOld\n'
+        legacy.write_bytes(raw)
+        url = self.api + "/kb/oak%0A"
+        params = dict(agent="manager", as_founder=True, confirm=True)
+        entry = dict(slug="oak\n", title="New", type="reference", topic="ops", body="New\n", agent="worker")
+        for path in (self.api + "/kb", url):
+            response = await self.client.post(path, json=entry)
+            self.assertEqual((response.status_code, response.json()["detail"]["code"]), (400, "invalid_slug"))
+        for path, slug, body in ((url, "oak\n", "Old\n"), (self.api + "/kb/oak", "oak", "Seed\n")):
+            response = await self.client.get(path)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual((response.json()["slug"], response.json()["body"]), (slug, body))
+        self.assertEqual(legacy.read_bytes(), raw)
+        deleted = await self.client.delete(url, params=params)
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json()["slug"], "oak\n")
+        self.assertFalse(legacy.exists())
+        for path, expected in ((url, 404), (self.api + "/kb/bad%20slug", 400)):
+            for response in (await self.client.get(path), await self.client.delete(path, params=params)):
+                self.assertEqual(response.status_code, expected)
+        self.index()
+        legacy.symlink_to("oak.md")
+        self.assertEqual((await self.client.get(url)).status_code, 404)
+        self.assertEqual((await self.client.delete(url, params=params)).status_code, 404)
+        self.assertTrue(legacy.is_symlink())
+        self.assertEqual((root / "oak.md").read_bytes(), original)
+
     async def test_kb_update_allocated_hyphen_slug(self) -> None:
         original = await self.add("oak--")
         await self.submit("DRM-001", ["oak--"], ["oak---2"])

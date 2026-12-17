@@ -244,12 +244,20 @@ class KBStore:
         self._atomic_write(self.path_for(entry.slug), write.content.decode(), create=True)
         return write.entry
 
-    def read_entry(self, slug: str) -> KBEntry:
-        self.validate_slug(slug)
+    def _existing_path(self, slug: str) -> Path:
+        # The old $ anchor also admitted one final LF. Only look up that
+        # exact filename, never a normalized slug or a new write target.
+        if not SLUG_RE.match(slug):
+            raise InvalidSlug(f"invalid_slug: {slug!r}")
         path = self.path_for(slug)
-        if not path.exists():
+        if slug.endswith("\n") and path.is_symlink():
             raise NotFound(slug)
-        return self._parse(path.read_text())
+        if not path.is_file():
+            raise NotFound(slug)
+        return path
+
+    def read_entry(self, slug: str) -> KBEntry:
+        return self._parse(self._existing_path(slug).read_text())
 
     def list_entries(
         self, topic: Optional[str] = None, type: Optional[str] = None  # noqa: A002
@@ -367,10 +375,7 @@ class KBStore:
 
     @command_scope()
     def delete_entry(self, slug: str) -> None:
-        self.validate_slug(slug)
-        path = self.path_for(slug)
-        if not path.exists():
-            raise NotFound(slug)
+        path = self._existing_path(slug)
         self.check_proposed(remove=slug)
         path.unlink()
 

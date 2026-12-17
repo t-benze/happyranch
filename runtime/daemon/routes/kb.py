@@ -85,6 +85,8 @@ def kb_view_stats(slug: str, org: OrgDep) -> dict:
 def get_kb(slug: str, entry_slug: str, org: OrgDep, request: Request) -> dict:
     try:
         entry = _store(org).read_entry(entry_slug)
+    except InvalidSlug as exc:
+        raise HTTPException(400, detail={"code": "invalid_slug"}) from exc
     except NotFound:
         raise HTTPException(
             status_code=404, detail={"code": "not_found", "slug": entry_slug}
@@ -237,6 +239,8 @@ async def delete_kb(
     async with org.kb_lock:
         try:
             store.delete_entry(entry_slug)
+        except InvalidSlug as exc:
+            raise HTTPException(400, detail={"code": "invalid_slug"}) from exc
         except NotFound:
             raise HTTPException(status_code=404, detail={"code": "not_found", "slug": entry_slug})
         try:
