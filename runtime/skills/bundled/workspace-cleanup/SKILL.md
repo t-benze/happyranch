@@ -382,12 +382,17 @@ from the new census must also have an absent task stat. Both passes must
 agree on membership and counts and inspect every live thread's cwd, root,
 exe, maps and private FDs again. Prior identities and namespace/root views
 must still match. The shared deadline and both final census checks remain
-in force. After all renewed collection, the scanner checks target identity
-and the host mount digest again. For foreign mount exclusions it also
-compares a fresh inode inventory and each thread's mount table with the
-original proofs under the same limits. Further churn, unproven exits,
-incomplete reads or changed views refuse clearance. Earlier hits and errors
-remain in the result.
+in force. On both passes the scanner compares held file descriptors and
+file-backed mappings by device and inode against the same bounded candidate
+inventory used for foreign mount checks. A matching object blocks even if
+its reported name lies outside the tree or ends in ` (deleted)`. A failed
+object check prevents clearance. After renewed collection the scanner
+rechecks target identity, the inode inventory, the host mount digest and
+any foreign mount tables under the same limits. Further churn, unproven
+exits, incomplete reads or changed views refuse clearance. Earlier hits
+and errors remain in the result, including a non-exempt member's executable
+seen under the candidate during classification before group exit.
+
 The scanner rechecks the host mount digest after relying on fresh group
 absence during final checks, even for a previously counted zombie. A later
 exit cannot erase a denied, failed or truncated namespace read. Denial,
@@ -405,7 +410,9 @@ Linux refusals include up to 64 `process_gap` entries in `cycles` and a
 for group failures), last observed `comm` and `starttime` (stat field 22),
 the reason and the field and errno of the failing observation. Separate
 failures in one check get separate entries within the same limit, even
-when they count as one unverified mount view for a thread. A capped
+when they count as one unverified mount view for a thread. Pinned directory
+`fdinfo` failures identify the affected reference (such as `cwd` or `root`).
+A failed host mount recheck identifies the scanner's `mountinfo`. A capped
 read names its field. Logical drift has a null errno, as do read caps
 without a system error. Unobserved values are null.
 These diagnostics never authorize clearance. Clear receipts keep

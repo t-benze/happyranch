@@ -928,6 +928,12 @@ def n1(w: Witness) -> None:
     held = w.evidence / 'outside'
     held.touch()
     real_stat = os.stat
+    real_open = open
+
+    def faulting_open(path, *args, **kwargs):
+        if name == 'foreign-fdinfo-denied' and str(path).startswith('/proc/self/fdinfo/'):
+            raise PermissionError(errno.EACCES, 'denied')
+        return real_open(path, *args, **kwargs)
 
     def faulting_stat(path, *args, **kwargs):
         if name == 'foreign-root-denied' and path == f'{thread}/root{target}':
@@ -967,7 +973,7 @@ def n1(w: Witness) -> None:
         ('proc-stacked-after-context', host, other),
         ('bind-gone-after-context', host + f'5 1 {dev} /other {target} rw - ext4 /dev/test rw\n', other),
         ('unreadable-fd', host, other), ('foreign-root-denied', host, other),
-        ('foreign-object-errors', host, other),
+        ('foreign-object-errors', host, other), ('foreign-fdinfo-denied', host, other),
         ('ancestor', host, other + mount.replace('/usr ', '/ ', 1)),
         ('descendant', host, other + mount.replace('/usr ', str(child) + ' ', 1)),
         ('overlay', host, other.replace('tmpfs', 'overlay')),
@@ -1034,7 +1040,7 @@ def n1(w: Witness) -> None:
             return value
 
         source.read_text = changing
-        with patch.object(os, 'stat', faulting_stat):
+        with patch.object(os, 'stat', faulting_stat), patch('builtins.open', faulting_open):
             result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
         if name.endswith('-after-context'):
             w.check(host_reads >= 2 and result.coverage['host_context']['ok'], 'N1_initial_host_gate_' + name)
@@ -1052,8 +1058,9 @@ def n1(w: Witness) -> None:
         elif name in ('inherited', 'mapping', 'reachable-hit'):
             expected = {'inherited': 'fd_inode', 'mapping': 'maps', 'reachable-hit': 'fd'}[name]
             ok = result.state == 'blocked' and any(hit['kind'] == expected for hit in result.hits)
-        elif name in ('foreign-root-denied', 'foreign-object-errors'):
-            fields = {'root'} if name == 'foreign-root-denied' else {'cwd', 'fd/6'}
+        elif name in ('foreign-root-denied', 'foreign-object-errors', 'foreign-fdinfo-denied'):
+            fields = {'foreign-root-denied': {'root'}, 'foreign-object-errors': {'cwd', 'fd/6'},
+                      'foreign-fdinfo-denied': {'cwd', 'root'}}[name]
             reason = 'mnt_ns_path_unverified:42:42'
             gaps = [row for row in result.to_json()['cycles'] if row['phase'] == 'process_gap']
             ok = (result.state == 'unknown' and result.reasons == [reason]
@@ -1156,13 +1163,14 @@ def n1(w: Witness) -> None:
     (src / 'keep').touch()
     bind = f'7 1 {dev} {target.parent} {parent_alias} rw - ext4 /dev/test rw\n'
     aliases = ('alias-join', 'alias-leave', 'alias-stable')
+    held_objects = ('late-alias-fd', 'late-alias-maps', 'leader-alias-fd', 'late-outside', 'late-object-denied')
     retired = ('group-exit', 'hidden', 'exit-drift', 'zombie-drift')
     late = ('late-join', 'late-fd', 'late-fd-denied', 'late-fd-error-hit',
             'late-file-maps', 'late-anonymous', 'partial-exit', 'maps-error', 'late-short-maps',
-            'late-malformed-hit', 'maps-cap', *retired)
+            'late-malformed-hit', 'maps-cap', 'late-host-denied', *held_objects, *retired)
     stationary = ('closed-exe-view', 'final-errors', 'alias-stable', 'exit-hit', 'many-errors')
-    for name in (*late, 'early-exit', 'exit-hit', 'many-errors', 'denied-exit', 'closed-exe-view', 'final-errors',
-                 'join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
+    for name in (*late, 'early-exit', 'exit-hit', 'exit-exe', 'many-errors', 'denied-exit', 'closed-exe-view',
+                 'final-errors', 'join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
         leaving = name in ('leave', 'unconfirmed', 'first-fd', 'alias-leave', 'denied-exit')
         membership(leaving)
         if name == 'zombie-drift':
@@ -1189,6 +1197,32 @@ def n1(w: Witness) -> None:
             (worker / 'fd/7').symlink_to(child)
         if name == 'exit-hit':
             (thread / 'fd/7').symlink_to(child)
+        if name == 'exit-exe':
+            (thread / 'exe').unlink()
+            for path in (proc / '42', thread):
+                (path / 'exe').symlink_to(child)
+        if name in held_objects:
+            # Only one hard link survives. Capture the real kernel name
+            # and object separately, just as proc readlink and stat do.
+            outside = w.evidence / 'open-name'
+            opened = outside.open('xb')
+            opened.write(b'x')
+            opened.flush()
+            handle = Path(f'/proc/self/fd/{opened.fileno()}')
+            remaining = (w.evidence if name == 'late-outside' else target) / 'remaining'
+            os.link(outside, remaining)
+            outside.unlink()
+            label = os.readlink(handle)
+            obj = handle.stat()
+            if not (handle.samefile(remaining) and obj.st_nlink == 1 and label == f'{outside} (deleted)'):
+                raise AssertionError('unexpected held file identity or kernel name')
+            tid = '42' if name == 'leader-alias-fd' else '43'
+            holder = thread if tid == '42' else parked
+            if name != 'late-alias-maps':
+                (holder / 'fd/6').symlink_to(handle)
+            if name in ('late-alias-maps', 'late-outside'):
+                (holder / 'maps').write_text(
+                    f'1000-2000 r--p 00000000 {os.major(obj.st_dev):x}:{os.minor(obj.st_dev):x} {obj.st_ino} {label}\n')
         if name == 'many-errors':
             for fd in range(100):
                 (thread / 'fd' / str(fd)).touch()
@@ -1197,6 +1231,7 @@ def n1(w: Witness) -> None:
         leader_reads = 0
         host_reads = 0
         readlink = source.readlink
+        stat_link = source.stat_link
         through_root = source.stat_through_root
         fd_lookups = 0
 
@@ -1215,6 +1250,8 @@ def n1(w: Witness) -> None:
         censuses = 0
 
         def link_churn(pid: str, rel: str) -> scanner.Outcome:
+            if name in held_objects and rel == f'task/{tid}/fd/6':
+                return scanner.Outcome(scanner.OK, os.readlink(handle))
             if name == 'denied-exit' and rel == 'task/43/ns/user':
                 worker.rename(parked)
                 return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
@@ -1222,6 +1259,16 @@ def n1(w: Witness) -> None:
             if name == 'closed-exe-view' and rel == 'task/42/exe':
                 (thread / 'root').unlink()
                 (thread / 'root').symlink_to(pts)
+            return value
+
+        def object_churn(pid: str, rel: str) -> scanner.Outcome:
+            if name == 'late-object-denied' and rel == 'task/43/fd/6':
+                return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
+            value = stat_link(pid, rel)
+            if name == 'exit-exe' and pid == '42' and rel == 'exe':
+                if value.kind != scanner.OK or not os.path.samestat(value.value, child.stat()):
+                    raise AssertionError('missing executable observation')
+                (proc / '42').rename(w.root / 'retired')
             return value
 
         def census_churn(pid: str, rel: str, limit: int) -> scanner.Outcome:
@@ -1240,6 +1287,8 @@ def n1(w: Witness) -> None:
             value = read(pid, rel, limit)
             if name in late and pid == '99' and rel == 'mountinfo':
                 host_reads += 1
+                if name == 'late-host-denied' and host_reads == 3:
+                    return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
                 if host_reads == 2:
                     if name in retired:
                         (proc / '42').rename(w.root / 'retired')
@@ -1301,8 +1350,10 @@ def n1(w: Witness) -> None:
         source.read_text = churn
         if name in ('late-fd-denied', 'late-fd-error-hit'):
             source.stat_through_root = lookup
-        if name in ('denied-exit', 'closed-exe-view'):
+        if name in ('denied-exit', 'closed-exe-view', *held_objects):
             source.readlink = link_churn
+        if name in ('exit-exe', 'late-object-denied'):
+            source.stat_link = object_churn
         if name == 'final-errors':
             source.listdir = census_churn
         bounds = scanner.Bounds(max_enum_passes=5) if name == 'no-budget' else scanner.Bounds()
@@ -1329,9 +1380,15 @@ def n1(w: Witness) -> None:
             (w.root / 'leader').rename(proc / '42/stat')
             ok = (result.state == 'unknown' and {('task', errno.ELOOP), ('stat', errno.ENOENT)}
                   <= {(row['field'], row['errno']) for row in gaps if row['pid'] == row['tid'] == '42'})
-        elif name in ('early-exit', 'exit-hit'):
+        elif name in ('early-exit', 'exit-hit', 'exit-exe'):
             (w.root / 'retired').rename(proc / '42')
-            if name == 'exit-hit':
+            if name == 'exit-exe':
+                ok = (result.state == 'blocked' and result.coverage['exited'] == 1 and not result.reasons
+                      and any(hit['kind'] == 'exe' and hit['evidence'] == str(child) for hit in result.hits))
+                (proc / '42/exe').unlink()
+                (thread / 'exe').unlink()
+                (thread / 'exe').symlink_to(sys.executable)
+            elif name == 'exit-hit':
                 ok = (result.state == 'blocked' and any(hit['kind'] == 'fd' for hit in result.hits)
                       and result.coverage['exited'] == 1 and not result.reasons)
                 (thread / 'fd/7').unlink()
@@ -1366,6 +1423,49 @@ def n1(w: Witness) -> None:
                 and 'vanished' in row['reason'] for row in gaps)
         elif name == 'late-join':
             ok = worker.exists() and result.state == 'clear_observation' and not gaps
+        elif name == 'late-host-denied':
+            ok = (worker.exists() and host_reads == 3 and result.state == 'unknown'
+                  and result.reasons == ['host_mount_unverified']
+                  and [(row['pid'], row['field'], row['errno']) for row in gaps] == [('99', 'mountinfo', errno.EACCES)])
+        elif name in held_objects:
+            ok = worker.exists() and host_reads == 3
+            if name == 'late-outside':
+                if not (ok and result.state == 'clear_observation' and not gaps):
+                    failures.append(('late-outside-stable', result.state, result.reasons))
+                    ok = False
+                # Observe the same outside object again, this time adding a
+                # candidate name after the renewed inventory has been taken.
+                membership(False)
+                host_reads = 0
+                source = scanner.RealProc(str(proc))
+                read = source.read_text
+                readlink = source.readlink
+                source.readlink = link_churn
+
+                def add_link(pid: str, rel: str, limit: int) -> scanner.Outcome:
+                    value = churn(pid, rel, limit)
+                    if rel == 'task/43/maps' and not (target / 'late').exists():
+                        os.link(remaining, target / 'late')
+                    return value
+
+                source.read_text = add_link
+                result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+                ok = (ok and host_reads == 3 and handle.samefile(target / 'late')
+                      and result.state == 'unknown' and result.reasons == ['candidate_inodes_unverified'])
+                (target / 'late').unlink()
+            elif name == 'late-object-denied':
+                ok = ok and result.state == 'unknown' and len(result.reasons) == 1 and any(
+                    row['tid'] == tid and row['field'] == 'fd/6' and row['errno'] == errno.EACCES for row in gaps)
+            else:
+                kind = 'maps' if name == 'late-alias-maps' else 'fd_inode'
+                ok = ok and result.state == 'blocked' and any(
+                    hit['tid'] == tid and hit['kind'] == kind and hit['evidence'].rstrip('\n') == label
+                    for hit in result.hits)
+            if name != 'late-alias-maps':
+                (thread.parent / tid / 'fd/6').unlink()
+            (worker / 'maps').write_text('')
+            opened.close()
+            remaining.unlink()
         elif name in ('late-fd-denied', 'late-fd-error-hit'):
             (worker / 'fd/6').unlink()
             number = errno.EACCES if name == 'late-fd-denied' else errno.EIO
