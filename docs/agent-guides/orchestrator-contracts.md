@@ -6699,6 +6699,16 @@ genuine INTEGER callback result and share its native transaction. Public @2
 start/control/wait capabilities remain unadvertised. See
 [reusable workflows](contracts/reusable-workflows.md#s6a-internal-decision-continuations).
 
+## Manual task discussion signals (THR-441)
+
+After the owner, stored terminal and structural root checks,
+`_maybe_post_thread_followup` signals the org loop independently of native
+dispatch handling. The original thread of a root retry retains precedence.
+The existing thread breaker tick also scans 16 pending links per org in
+root-ID order, wrapping to recover missed tails and crashes. Both paths run
+[delivery](contracts/task-orchestration.md#manual-discussion-resolution-and-delivery-thr-441)
+off the event loop. Neither path starts work or changes task state.
+
 ## Thread spawn failure before launch (THR-407 seq88)
 
 A consumed failed spawn with only `launch_uncertain` can retire its unbound

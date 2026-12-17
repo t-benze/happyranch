@@ -6341,6 +6341,15 @@ def _maybe_post_thread_followup(
     if terminal_task.parent_task_id is not None:
         return
 
+    # Independent best-effort signal. A missed signal is covered by the
+    # pending-link sweep, including terminal paths that never reach this tail.
+    signal = getattr(orch, "_signal_task_discussion", None)
+    if signal is not None:
+        try:
+            signal(task_id)
+        except Exception:
+            logger.exception("Task discussion signal failed for %s", task_id)
+
     # Find the original dispatched root via the revisit chain.
     # walk_revisit_chain returns [task, predecessor, ..., original].
     # Use a hop bound large enough to cover any realistic revisit chain

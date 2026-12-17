@@ -389,6 +389,38 @@ refusals and cooperative-bound limits. Complete 200-node lineage remains valid;
 201-node/malformed lineage has null derived origin, with literal direct rows
 preserved on complete successful reads. No cross-snapshot cache is retained.
 
+## Manual discussion resolution and delivery (THR-441)
+
+`resolve_task_discussions` in `runtime/infrastructure/db/task_discussions.py`
+reads one snapshot. It follows stored parents through workflow carriers to a
+NULL parent, ignoring child retry edges. It then checks the root-only revisit
+chain. Each walk allows 200 records. A verified original dispatch wins even
+when a retry has a blank dispatch or a manual link. Only the current structural
+root can supply a manual destination. Revisits, replacements and independent
+successors never inherit a predecessor's manual link.
+
+The reader checks descendant dispatches and the destination, including archived
+history. It shares the native reader's batch, node, row and byte limits.
+Missing, cyclic, conflicting or over-budget evidence yields `unavailable`.
+Only proven absence yields `none`. This lookup leaves native provenance,
+execution, Pause, lineage and resolution checks unchanged.
+
+For a pending link, the terminal signal and periodic recovery sweep use
+`settle_task_discussion`. Under the DB lock and BEGIN IMMEDIATE the writer
+checks the stored root, open thread and recorded audience. Pending, in-progress
+(including waits and holds) and escalated roots do not deliver. Completed,
+failed, cancelled and superseded retain their exact status. The
+[thread guards](threads-and-naming.md#manual-task-discussions-thr-441) permanently
+withhold on archive or reader change. A verified native origin also suppresses
+a competing manual result (`native_thread`). Unresolved evidence cannot post.
+
+A successful writer commits one SYSTEM message, the pending-to-posted change
+with its message ID and sequence, and an audit keyed to the real root together.
+After an uncertain commit it checks the posted receipt against the message.
+A rolled-back append leaves the link pending. Only a committed post can trigger
+thread and inbox cache invalidation. See the
+[delivery model and TLC evidence](../../specs/formal/task-discussion/README.md).
+
 ## Unattached ownership companion@2 reference (THR336 U2a)
 
 TASK-14536 adds `workflow_sequential_ownership.py` as a standalone reference and
