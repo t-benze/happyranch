@@ -1,27 +1,35 @@
 -------------------------- MODULE KBMaintenance --------------------------
 EXTENDS Naturals
 CONSTANT N
-VARIABLES files, rows, summary, stage, installs
-vars == <<files, rows, summary, stage, installs>>
-Init == /\ files = 0 /\ rows = 0 /\ summary = 0 /\ stage = "validate"
+VARIABLES files, rows, summary, stage, installs, reversed
+vars == <<files, rows, summary, stage, installs, reversed>>
+Init == /\ reversed = 0
+        /\ files = 0 /\ rows = 0 /\ summary = 0 /\ stage = "validate"
         /\ installs = [i \in 1..N |-> 0]
 Validate == /\ stage = "validate" /\ summary = 0
             /\ stage' = IF files > rows THEN "commit" ELSE "install"
-            /\ UNCHANGED <<files, rows, summary, installs>>
+            /\ UNCHANGED <<files, rows, summary, installs, reversed>>
 Install == /\ stage = "install" /\ files < N
            /\ files' = files + 1 /\ stage' = "commit"
            /\ installs' = [installs EXCEPT ![files+1] = @ + 1]
-           /\ UNCHANGED <<rows, summary>>
+           /\ UNCHANGED <<rows, summary, reversed>>
 Commit == /\ stage = "commit" /\ rows' = rows + 1 /\ stage' = "install"
-          /\ UNCHANGED <<files, summary, installs>>
+          /\ UNCHANGED <<files, summary, installs, reversed>>
 Finish == /\ stage = "install" /\ files = N
           /\ summary' = summary + 1 /\ stage' = "done"
-          /\ UNCHANGED <<files, rows, installs>>
+          /\ UNCHANGED <<files, rows, installs, reversed>>
 Interrupt == /\ stage \in {"commit", "install", "done"} /\ stage' = "validate"
-             /\ UNCHANGED <<files, rows, summary, installs>>
-Next == Validate \/ Install \/ Commit \/ Finish \/ Interrupt
+             /\ UNCHANGED <<files, rows, summary, installs, reversed>>
+\* Verified archive-only restore after drift. Count historical moves in
+\* files, even when undone. Both audit rows commit together.
+Restore == /\ stage = "validate" /\ files = rows + 1
+           /\ rows' = rows + 1 /\ reversed' = reversed + 1
+           /\ stage' = "restored" /\ UNCHANGED <<files, summary, installs>>
+Next == Validate \/ Install \/ Commit \/ Finish \/ Interrupt \/ Restore
 Spec == Init /\ [][Next]_vars
-Safe == /\ rows <= files /\ files <= rows + 1 /\ files <= N
+Safe == /\ reversed <= 1
+        /\ (reversed = 1 => stage = "restored" /\ summary = 0 /\ rows = files)
+        /\ rows <= files /\ files <= rows + 1 /\ files <= N
         /\ \A i \in 1..N : installs[i] <= 1
         /\ summary <= 1 /\ (summary = 1 => rows = N)
 =============================================================================

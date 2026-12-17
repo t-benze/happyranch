@@ -164,6 +164,39 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         for slug in ("copy", "wrong"):
             self.assertTrue((self.root / f"{slug}.md").is_file())
 
+    async def test_b03_nested_and_encoded_links(self) -> None:
+        self.pairs()
+        self.seed("reader", "> [the recipe][rule]\n>\n> [rule]: ./copy\n\n[previous](./%77rong)")
+        p = (await self.call("cleanup-plan"))["plan"]
+        with self.subTest(check="preview"):
+            self.assertEqual(p["protected"], ["copy", "wrong"])
+        p["actions"] = [edge("copy", "canon", "duplicate"), edge("wrong", "right")]
+        result = await self.apply(p)
+        self.assertEqual((result["counts"]["skipped"], result["counts"]["retired"]), (2, 0))
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
+        for slug in ("copy", "wrong"):
+            self.assertEqual((await self.client.get(self.base + "/kb/" + slug)).status_code, 200)
+
+    async def test_b02_legacy_pointer(self) -> None:
+        self.seed("oak", "ordinary")
+        path = self.seed("oak\n", "historical", title="Legacy")
+        path.write_text(path.read_text().replace("slug: oak\n\n", 'slug: "oak\\n"\n'))
+        mem = MemoryStore(self.org.root / "workspaces/other/memory")
+        mem.write_entry(MemoryItem("MEM-001", "first", "First", "ops", "Advice"), "other")
+        mem.promote("MEM-001", "oak\n", "other")
+        self.assertEqual(mem.read_entry("MEM-001").promoted_to, "oak\n")
+        for op in ("cleanup-plan", "import-plan"):
+            with self.subTest(op=op):
+                p = (await self.call(op))["plan"]
+                self.assertEqual((p["pointers"], p["protected"]), (["oak\n"], ["oak\n"]))
+        r = await self.client.post(self.base + "/kb", json=dict(agent="worker", slug="elm\n",
+            title="Elm", type="note", topic="ops", body="New"))
+        self.assertEqual((r.status_code, r.json()["detail"]["code"]), (400, "invalid_slug"))
+        mem.write_entry(MemoryItem("MEM-002", "bad", "Bad", "ops", "Advice"), "other")
+        mem.promote("MEM-002", "oak\n\n", "other")
+        for op in ("cleanup-plan", "import-plan"):
+            self.assertEqual((await self.call(op, 409))["code"], "kb_plan_stale")
+
     async def test_b02_legacy_names(self) -> None:
         for slug, twin in (("oak", "canon"), ("ash", "zinc")):
             self.seed(twin, twin)
@@ -467,6 +500,21 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
             self.seed("oak", body, extra="source_task: DREAM-001\n", kind="precedent", title="Entry 1")
             await self.call("import-plan", 409)
 
+    async def test_b12_blank_line_accept(self) -> None:
+        self.pending(1)
+        for body in ("\nRule 1", "\n\nRule 1\n", "\r\nRule 1\r\n"):
+            with self.subTest(body=body):
+                self.db.execute("UPDATE dream_kb_candidates SET body_markdown=?", (body,))
+                self.db.commit()
+                self.seed("oak", "Rule 1\n", extra="source_task: DREAM-001\n", kind="precedent", title="Entry 1")
+                plan = (await self.call("import-plan"))["plan"]
+                self.assertEqual(plan["allocations"][0]["slug"], "oak-2")
+                self.seed("oak", body if body.endswith("\n") else body + "\n",
+                          extra="source_task: DREAM-001\n", kind="precedent", title="Entry 1")
+                self.assertEqual((await self.call("import-plan", 409))["code"], "kb_plan_stale")
+                self.assertFalse((self.root / "oak-2.md").exists())
+                self.assertFalse(self.db.get_audit_logs_by_action("kb_published"))
+
     async def test_b13_order(self) -> None:
         self.seed("oak", "original")
         (self.root / ".retired/older").mkdir(parents=True)
@@ -522,6 +570,57 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(list(self.root.glob(".retired/*/*.md"))), 2)
         self.assertEqual(len(self.db.get_audit_logs_by_action("kb_retired")), 2)
         self.assertEqual(len(self.db.get_audit_logs("kb:~cleanup")), 1)
+
+    async def test_b14_drifted_write(self) -> None:
+        await self.drifted_restore(rollover=False)
+
+    async def test_b14_drifted_age(self) -> None:
+        await self.drifted_restore(rollover=True)
+
+    async def drifted_restore(self, *, rollover: bool) -> None:
+        self.pairs()
+        now = datetime.now(timezone.utc)
+        self.seed("other", "Unrelated", extra=f"updated_at: '{now.date() - timedelta(days=90)}'\n")
+        original = (self.root / "wrong.md").read_bytes()
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"] = [edge("wrong", "right"), edge("old", "new")]
+        self.db.execute("CREATE TEMP TRIGGER stop_kb BEFORE INSERT ON audit_log WHEN NEW.action='kb_retired' "
+                        "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        failure = await self.apply(p, 500)
+        self.assertEqual((failure["stage"], failure["committed"]), ("retirement_audit", 0))
+        self.db.execute("DROP TRIGGER stop_kb")
+        r = await self.client.get(self.base + "/kb/wrong")
+        self.assertEqual(r.status_code, 410)
+        aid = r.json()["detail"]["archive_id"]
+        self.assertFalse(self.db.get_audit_logs("kb:wrong"))
+        if rollover:
+            self.enterContext(patch("runtime.daemon.kb_maintenance.command_time", return_value=now + timedelta(days=1)))
+            self.assertIn("other", (await self.call("cleanup-plan"))["plan"]["flags"]["stale"])
+        else:
+            r = await self.client.post(self.base + "/kb", json=dict(agent="worker", slug="fresh", title="Fresh",
+                                        type="note", topic="ops", body="More", force_new_sibling=True))
+            self.assertEqual(r.status_code, 200)
+        self.assertEqual((await self.apply(p, 409))["code"], "kb_plan_stale")
+        archived = self.root / ".retired" / aid / "wrong.md"
+        archived.write_bytes(original + b"!")
+        self.assertEqual((await self.call("restore", 409, archive_id=aid))["code"], "kb_plan_stale")
+        archived.write_bytes(original)
+        store = store_for(self.org.root)
+        store.mutate("create", "SYNTH_NAME", "wrong 界", operation())
+        with self.subTest(check="admission"):
+            self.assertEqual((await self.call("restore", 409, archive_id=aid))["code"], "org_secret_content_refused")
+        store.mutate("replace", "SYNTH_NAME", "unrelated marker", operation())
+        receipt = await self.call("restore", archive_id=aid, params={})
+        self.assertEqual(await self.call("restore", archive_id=aid), receipt)
+        self.assertEqual((self.root / "wrong.md").read_bytes(), original)
+        retired, restored = self.db.get_audit_logs("kb:wrong")
+        self.assertEqual((retired["action"], retired["agent"], retired["payload"]["run_id"]),
+                         ("kb_retired", "manager", digest(p)))
+        self.assertEqual((restored["action"], restored["agent"], restored["payload"]["reverses_audit_id"]),
+                         ("kb_restored", "founder", retired["id"]))
+        self.assertTrue((self.root / "old.md").is_file())
+        self.assertFalse(self.db.get_audit_logs("kb:old"))
+        self.assertFalse(self.db.get_audit_logs("kb:~cleanup"))
 
     async def test_b14_failure_receipts(self) -> None:
         self.pairs()

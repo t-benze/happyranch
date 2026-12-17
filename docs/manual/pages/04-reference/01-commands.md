@@ -194,11 +194,14 @@ Save the exported plan. Review `actions`, supply a survivor and evidence for
 judgments, and preview any edits again before confirming the displayed SHA-256.
 Both apply commands accept an optional `--confirmation-ref`. Obtain explicit
 Founder confirmation before bulk import. Run a separate cleanup preview right
-afterward and weekly. Select at most 30 eligible retirements. Protected sources
-are skipped. Age, similar titles and broken links are hints only. A retired
-slug stays reserved. Follow the successor printed by `kb get` or restore the
+afterward and weekly. Check the survivor again because lexical order can
+reverse the import preview’s choice. Select at most 30 eligible retirements.
+Protected sources are skipped. Age, similar titles and broken links are hints
+only. A retired slug stays reserved. Follow the successor printed by `kb get` or restore the
 archive to a vacant slug. On interruption inspect files and audits before
-retrying the same plan. Keep hidden archives with database backups.
+retrying the same plan. If the plan is stale after an unaudited move, use
+`kb restore` with the archive ID from `kb get`. This records and reverses
+only that move. Keep hidden archives with database backups.
 
 ## Per-agent memory
 

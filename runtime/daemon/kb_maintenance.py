@@ -17,6 +17,7 @@ from runtime.infrastructure.kb_inventory import (
 )
 from runtime.infrastructure.kb_store import KBEntry, KBStore, KBWrite, SLUG_RE
 from runtime.org_secrets.content import admit, command_time
+from runtime.org_secrets.names import SecretError
 
 
 def refuse(code: str = "kb_plan_invalid", status: int = 422, **fields: object) -> NoReturn:
@@ -100,7 +101,8 @@ class Maintenance:
     def check(self, *values: object) -> None:
         admit(self.org.root, *values)
 
-    def audit(self, scope: str, action: str, payload: dict, candidate: int | None = None) -> int:
+    def audit(self, scope: str, action: str, payload: dict, candidate: int | None = None,
+              *, pending_retirement: dict | None = None) -> int:
         with self.db._lock:
             if self.db.in_transaction:
                 raise RuntimeError("maintenance needs its own transaction")
@@ -112,6 +114,12 @@ class Maintenance:
                         (scope, command_time().isoformat(), candidate))
                     if changed.rowcount != 1:
                         raise RuntimeError("candidate drift")
+                if pending_retirement is not None:
+                    # Settle the original move and its reversal in one transaction.
+                    payload["reverses_audit_id"] = self.db.insert_audit_log_uncommitted(
+                        task_id="kb:" + scope, agent=pending_retirement["actor_id"],
+                        action="kb_retired", payload=pending_retirement)
+                    self.check(canonical(payload))
                 key = self.db.insert_audit_log_uncommitted(
                     task_id="kb:" + scope, agent=self.actor, action=action, payload=payload)
                 self.db.commit()
@@ -126,11 +134,21 @@ class Maintenance:
     def restore(self, aid: str) -> dict:
         data = manifest(self.org, aid)
         slug = data["slug"]
-        retired = next((e for e in self.events(slug, "kb_retired") if e["payload"]["archive_id"] == aid), None)
-        if not retired or any(data.get(k) != v for k, v in retired["payload"].items()):
+        retirement = {k: data[k] for k in (
+            "v", "actor_id", "slug", "reason", "survivor_slug", "archive_id", "run_id", "before_sha256")}
+        if (data["v"] != 1 or not isinstance(data["actor_id"], str) or not data["actor_id"]
+                or data["reason"] not in ("duplicate", "superseded", "contradicted")
+                or not actionable(slug) or not actionable(data["survivor_slug"]) or slug == data["survivor_slug"]
+                or not re.fullmatch("[a-f0-9]{64}", data["run_id"])):
             stale()
+        retired = [e for e in self.events(slug, "kb_retired") if e["payload"]["archive_id"] == aid]
+        if len(retired) > 1 or (retired and retired[0]["payload"] != retirement):
+            stale()
+        retirement_id = retired[0]["id"] if retired else None
         for event in self.events(slug, "kb_restored"):
-            if event["payload"]["reverses_audit_id"] == retired["id"]:
+            if event["payload"]["archive_id"] == aid:
+                if not retirement_id or event["payload"]["reverses_audit_id"] != retirement_id:
+                    stale()
                 return event["payload"]
         target = self.store.path_for(slug)
         source = self.retired / aid / target.name
@@ -143,8 +161,10 @@ class Maintenance:
         if entry.slug != slug:
             refuse()
         payload = dict(v=1, actor_id=self.actor, slug=slug, archive_id=aid,
-                       reverses_audit_id=retired["id"], revision_sha256=data["before_sha256"])
+                       reverses_audit_id=retirement_id, revision_sha256=data["before_sha256"])
         self.check(raw.decode(), data, payload, canonical(payload))
+        if not retired:
+            self.check(canonical(retirement))
         self.store.check_proposed(entry)
         self.authorize()
         try:
@@ -152,10 +172,12 @@ class Maintenance:
         except FileExistsError:
             refuse("kb_restore_slug_occupied", 409)
         try:
-            self.audit(slug, "kb_restored", payload)
-        except Exception:
+            self.audit(slug, "kb_restored", payload, pending_retirement=None if retired else retirement)
+        except Exception as exc:
             if target.samefile(source):
                 target.unlink()
+            if isinstance(exc, SecretError):
+                raise
             refuse("kb_maintenance_interrupted", 500, committed=0, stage="restore_audit")
         try:
             source.unlink()
@@ -201,10 +223,15 @@ class Maintenance:
                 if applying and slug not in supplied.get("active", {}):
                     active.pop(slug)
             elif row["slug"] in active:
-                old = self.store._parse(active[row["slug"]].decode().replace("\r\n", "\n"))
-                body = row["body_markdown"]
+                raw = active[row["slug"]]
+                old = self.store._parse(raw.decode().replace("\r\n", "\n"))
+                # _parse strips leading blank lines. Remove just the writer's
+                # framing and preserve every submitted byte, including CRLF.
+                _, framing, stored = raw.partition(b"\n---\n\n")
+                body = row["body_markdown"].encode()
+                serialized = body if body.endswith(b"\n") else body + b"\n"
                 if (old.source_task == row["dream_id"] and old.requested_slug in (None, row["slug"])
-                        and old.body in (body, body + "\n")):
+                        and framing and stored in (body, serialized)):
                     # Legacy Accept could install before its row update. An
                     # ambiguous prior effect requires explicit reconciliation.
                     stale()

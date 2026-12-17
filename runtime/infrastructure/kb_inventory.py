@@ -9,6 +9,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from urllib.parse import unquote
 
 import yaml
 
@@ -52,7 +53,9 @@ def promoted(root: Path) -> set[str]:
                 if path.name.startswith(("MEM-", "LRN-")) and path.suffix == ".md":
                     item, _ = store.parse_revision(read_bytes(path))
                     if item.promoted_to is not None:
-                        if not isinstance(item.promoted_to, str) or not SLUG_RE.fullmatch(item.promoted_to):
+                        # Historical writes used $ with match(), accepting one final LF.
+                        # Keep that exact key, never trim it into a different entry.
+                        if not isinstance(item.promoted_to, str) or not SLUG_RE.match(item.promoted_to):
                             raise ValueError("invalid promoted pointer")
                         targets.add(item.promoted_to)
     return targets
@@ -74,11 +77,18 @@ def inventory(store: KBStore) -> tuple[dict[str, bytes], dict[str, str]]:
 # KB paths, Markdown relative links, explicit CLI references and wiki links.
 _LINK = re.compile(
     r"(?:\bkb(?:://|[/:])|\bkb\s+get\s+(?:--org(?:=|\s+)\S+\s+)?(?:--\s+)?['\"]?"
-    r"|\[\[(?!kb[:/])|See KB precedent: `"
-    r"|(?:\]\(|(?m:^[ \t]{0,3}\[[^\]\n]+\]:))"
-    r"[ \t]*(?:\n[ \t]*)?<?(?:\./)?(?=[a-z0-9-]{1,64}(?:\.md)?(?:[)#?>\s]|$)))"
+    r"|\[\[(?!kb[:/])|See KB precedent: `)"
     r"([a-z0-9][a-z0-9-]{0,63})(?![a-z0-9-])"
 )
+
+
+# Definitions can sit inside quotes and list items. Decode destinations only,
+# leaving ordinary prose and CLI arguments untouched.
+_CONTAINER = r"[ \t]*(?:(?:>|[-+*]|[0-9]{1,9}[.)])[ \t]*)*"
+_DESTINATION = re.compile(
+    rf"(?:\]\(|^{_CONTAINER}\[[^\]\n]+\]:)[ \t]*(?:\r?\n{_CONTAINER})?<?([^\s)>?#]+)", re.M
+)
+_ENTRY_PATH = re.compile(r"(?:\./)?(?:kb(?:://|[/:]))?([a-z0-9][a-z0-9-]{0,63})(?:\.md)?")
 
 
 def actionable(slug: str) -> bool:
@@ -124,7 +134,9 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
             related = [related]
         if not isinstance(related, list) or not all(isinstance(t, str) for t in related):
             raise ValueError("invalid KB references")
-        for target in [*related, *_LINK.findall(entry.body)]:
+        destinations = (unquote(url) for url in _DESTINATION.findall(entry.body))
+        links = [match[1] for url in destinations if (match := _ENTRY_PATH.fullmatch(url))]
+        for target in [*related, *_LINK.findall(entry.body), *links]:
             if target not in entries:
                 flags["dead_reference"].add(slug)
             elif target != slug:
