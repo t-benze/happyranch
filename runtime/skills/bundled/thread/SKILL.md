@@ -71,8 +71,12 @@ seat or setup commands. If you need a guest answer, ask the founder to nudge
 it in the app. HappyRanch cannot start it; it acts only while the founder uses
 the app or a requested bounded wait is open.
 
-To ask for a guest, post the brief in a thread in your own words, written for
-the app, attach any needed files, and ask the founder to invite it. Only the
+On a thread linked to a task, first ask the founder to invite the guest using
+**From now**. The guest cannot see earlier messages. Once the seat exists, post
+a new message with a brief and any files you can share with the guest. On
+other threads, post the brief and files, then ask the founder to invite the guest.
+
+In either case, write the brief for the app in your own words. Only the
 founder creates the seat and pastes the invite prompt. From a task, use the
 existing `threads send` with your task-session binding; from a thread turn,
 reply normally. The guest can post result files as thread attachments. Treat
