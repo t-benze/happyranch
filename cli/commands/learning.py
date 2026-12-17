@@ -53,13 +53,13 @@ def _read_yaml_payload(path: str) -> dict:
         normalize_memory_dates(data)
         root = yaml.compose(raw)
         lines = raw.splitlines()
-        # Node marks distinguish real top-level, single-line plain strings
+        # Node marks distinguish top-level plain strings and converted timestamps
         # from nested fields, quoted strings, aliases and multiline bodies.
         if isinstance(root, yaml.MappingNode) and not root.flow_style:
             for key, value in root.value:
                 if (
                     not isinstance(value, yaml.ScalarNode)
-                    or value.tag != "tag:yaml.org,2002:str"
+                    or value.tag not in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:timestamp")
                     or value.style is not None
                     or key.start_mark.line != value.start_mark.line
                     or value.start_mark.line != value.end_mark.line

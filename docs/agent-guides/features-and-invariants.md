@@ -2464,7 +2464,8 @@ the field. This includes intentional comments such as `topic: ci  # note`:
 remove the comment, or quote the entire value to preserve its text. Quoted
 strings and multiline YAML bodies retain normal YAML behavior.
 The CLI and ordinary memory reader convert YAML date and datetime values to
-ISO text, including values in lists. Quote timestamps to preserve their exact
+ISO text, including values in lists. The same single-line comment check applies
+to top-level dates and datetimes. Quote timestamps to preserve their exact
 spelling. Dream reads retain their stricter metadata checks.
 Comment-free plain strings retain significant trailing Unicode whitespace,
 including U+00A0 (nonbreaking space) and U+3000 (ideographic space).

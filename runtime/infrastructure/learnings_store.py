@@ -14,7 +14,7 @@ import tempfile
 from collections import Counter
 from collections.abc import Collection
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -968,7 +968,7 @@ class MemoryStore:
     @command_scope()
     def check_batch(self, entries: list[MemoryItem], *, sequential_writes: bool = True, agent: str | None = None) -> bool:
         """Admit sequential writes and indexes. Return whether all reference sources were read."""
-        current: dict[str, MemoryItem] = {}
+        current: dict[Path, MemoryItem] = {}
         paths = self._entry_paths()
         complete = True
         for path in paths:
@@ -979,7 +979,8 @@ class MemoryStore:
             if sequential_writes and self._root.name == 'learnings':
                 from runtime.infrastructure.memory_migration import _rewrite_entry_file
                 item = self._parse(_rewrite_entry_file(self, path.read_text())[0])
-            current[item.id] = item
+                path = self.path_for(item.id, item.slug)
+            current[path] = item
         count = len(paths)
         now = command_time()
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -994,22 +995,17 @@ class MemoryStore:
             policy = MemoryCompactionPolicy(salience_floor=cfg.salience_floor, stale_days=cfg.stale_days,
                 superseded_grace_days=cfg.superseded_grace_days, max_evictions_per_run=cfg.max_evictions_per_run)
             refs = _CompactionReferences()
-            for item in current.values():
-                refs.replace(self.path_for(item.id, item.slug), item)
+            for path, item in current.items():
+                refs.replace(path, item)
             # Use the same native protection/eligibility decisions and initial
             # candidate cap as compact(), then the same per-candidate recheck.
             selected = [item for item in current.values()
                 if self._compact_candidate(item, policy, now, references=refs) is not None][:policy.max_evictions_per_run]
             self._content([item.__dict__ for item in selected])
-            for item in selected:
-                if self._compact_candidate(item, policy, now, references=refs) is not None:
-                    item.lifecycle = 'evicted'
-                    item.updated_by, item.updated_at = 'compaction', stamp
-                    refs.replace(self.path_for(item.id, item.slug), item)
-            self._admitted_index(current.values())
+            self._project_evictions(current, [item.id for item in selected], policy, now, refs)
 
-        if not entries:
-            self._admitted_index(current.values())
+        if sequential_writes or not entries:
+            self._admit_index_views(current.values())
         for entry in entries:
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
@@ -1021,16 +1017,32 @@ class MemoryStore:
                         "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                     ) from exc
                 self._content(predecessor.__dict__)
-            count += int(entry.id not in current)
             item = deepcopy(entry)
-            current[item.id] = item
-            self._admitted_index(current.values())
+            path = self.path_for(item.id, item.slug)
+            if not sequential_writes and any(old.id == item.id for old in current.values()):
+                # A slug edit replaces the resolved file. A new filename ID can
+                # also collide with historical frontmatter without replacing it.
+                path = self._preview_path(current, item.id) or path
+                by_id = {old.id: old for old in current.values()}
+                if len(by_id) != len(current):
+                    by_id[item.id] = item
+                    self._admitted_index(by_id.values())
+            count += int(path not in current)
+            current[path] = item
+            self._admit_index_views(current.values())
             # write_entry stamps before compaction; simulate those metadata
             # fields without writing files, changing candidates or auditing.
             item.authored_by = item.updated_by = agent if agent is not None else entry.authored_by
             item.authored_at = item.updated_at = stamp
             check_compaction()
         return complete
+
+    def _admit_index_views(self, entries: Collection[MemoryItem | LearningSummary]) -> str:
+        # Preserve the by-ID check, then admit the exact file-by-file rendering.
+        by_id = {item.id: item for item in entries}
+        if len(by_id) != len(entries):
+            self._admitted_index(by_id.values())
+        return self._admitted_index(entries)
 
     def _admitted_index(self, entries: Collection[MemoryItem | LearningSummary]) -> str:
         summaries = [
@@ -1048,12 +1060,7 @@ class MemoryStore:
     @command_scope()
     def regenerate_index(self) -> None:
         summaries = self.list_entries(for_write=True)
-        # Preserve batch admission for duplicate IDs as well as checking the
-        # exact file-by-file rendering that will be published.
-        current = {item.id: item for item in summaries}
-        if len(current) != len(summaries):
-            self._admitted_index(current.values())
-        self._atomic_write(self._root / '_index.md', self._admitted_index(summaries))
+        self._atomic_write(self._root / '_index.md', self._admit_index_views(summaries))
 
     def _index_content(self, summaries: list[LearningSummary]) -> str:
         groups: dict[str, list[LearningSummary]] = {}
@@ -1547,6 +1554,36 @@ class MemoryStore:
 
         return None
 
+    @staticmethod
+    def _preview_path(current: dict[Path, MemoryItem], mid: str) -> Path | None:
+        """Resolve like _find_by_id, including files projected by earlier writes."""
+        return next((p for variant in _id_variants(mid) for p in current
+                     if p.name.startswith(variant + "-")), None)
+
+    def _eviction_target(self, path: Path, item: MemoryItem) -> Path:
+        # Preserve either filename prefix. A mismatched slug leaves the old file active.
+        if any(path == self.path_for(mid, item.slug) for mid in _id_variants(item.id)):
+            return path
+        return self.path_for(item.id, item.slug)
+
+    def _project_evictions(
+        self, current: dict[Path, MemoryItem], ids: list[str], policy: MemoryCompactionPolicy,
+        now: datetime, refs: _CompactionReferences,
+    ) -> None:
+        """Mirror apply on parsed files, including _find_by_id's prefix preference."""
+        for mid in ids:
+            path = self._preview_path(current, mid)
+            if path is None:
+                continue
+            item = current[path]
+            if self._compact_candidate(item, policy, now, references=refs) is None:
+                continue
+            target = self._eviction_target(path, item)
+            current[target] = replace(item, lifecycle="evicted", updated_by="compaction",
+                                      updated_at=now.strftime("%Y-%m-%dT%H:%M:%SZ"))
+            refs.replace(target, current[target])
+        self._admit_index_views(current.values())
+
     @command_scope()
     def compact(
         self,
@@ -1621,11 +1658,16 @@ class MemoryStore:
 
         # The serialized selection already has the strict pre-write snapshot.
         # Candidate rereads and the final index pass stay fresh.
-        current = {entry.id: entry for _, entry in entries if entry is not None}
-        self._admitted_index(current.values())
+        current = dict(references.entries)
+        self._admit_index_views(current.values())
         selected_paths = set(candidate_paths)
         self._content([entry.__dict__ for path, entry in entries
                        if path in selected_paths and entry is not None])
+        if candidates:
+            projected = _CompactionReferences()
+            for path, entry in current.items():
+                projected.replace(path, entry)
+            self._project_evictions(current, [c.id for c in candidates], policy, now, projected)
         # Phase 2: apply — recompute under same conditions and evict
         evicted: list[str] = []
         errors: list[str] = []
@@ -1661,11 +1703,7 @@ class MemoryStore:
             stamped.lifecycle = "evicted"
             stamped.updated_by = "compaction"
             stamped.updated_at = now_str
-            # Keep either on-disk prefix. A pre-existing filename/slug
-            # mismatch leaves the original reference source active.
-            target = existing_path
-            if not any(existing_path == self.path_for(mid, existing.slug) for mid in _id_variants(existing.id)):
-                target = self.path_for(existing.id, existing.slug)
+            target = self._eviction_target(existing_path, existing)
             self._atomic_write(target, self._serialize(stamped))
             evicted.append(cand.id)
             # Automatic callers audit each persisted eviction before another

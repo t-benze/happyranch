@@ -539,6 +539,8 @@ class MemoryPayloadTests(unittest.TestCase):
             ("title", "title: Fix PR #123 regression\n"),
             ("topic", "topic: ci  # note\n"),
             ("body", "body: Keep #123 intact\n"),
+            ("body", "slug: note\ntitle: Test\ntopic: ci\nbody: 2026-01-02 #123 follow-up\n"),
+            ("title", "title: 2026-01-02T03:04:05Z #123 follow-up\n"),
             ("title", '"title": Fix PR #123 regression\n'),
             ("title", "  title: Fix PR #123 regression\n"),
             ("title", "title: &label Fix PR #123 regression\n"),
@@ -1047,6 +1049,78 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 result = await self.review("apply", f"{did}.{j}", status=409)
                 self.assertEqual(result["detail"]["code"], "protected_memory")
                 self.assertTrue(before == self.snapshot())
+
+    def duplicate_notes(self):
+        for n in (1, 2):
+            item = self.store.read_entry(f"MEM-{n:03}")
+            item.slug = f"old-{n}"
+            self.store.path_for(f"LRN-{n:03}", item.slug).write_text(self.store._serialize(item))
+
+    async def test_duplicate_id_dream_intermediate_index(self):
+        await self.assert_duplicate_dream_refusal(5)
+
+    async def test_duplicate_id_dream_final_index(self):
+        await self.assert_duplicate_dream_refusal(6)
+
+    async def assert_duplicate_dream_refusal(self, count):
+        from scripts.test_agent_retirement import rows
+        from scripts.test_org_secrets import store_for, operation
+        self.duplicate_notes()
+        secrets = store_for(self.org.root)
+        payload = self.mixed()
+        payload["learnings"][0]["topic"] = "routing"
+        payload["learnings"].append(dict(payload["learnings"][0], slug="second"))
+        endpoint = self.api + "/dreams/DRM-001/complete"
+        # By ID the two writes yield 3 then 4. Per file they yield 5 then 6.
+        secrets.mutate("create", "SYNTH_NAME", f"## routing ({count})", operation())
+        before = self.snapshot()
+        response = await self.client.post(endpoint, json=payload)
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "org_secret_content_refused")
+        self.assertTrue(before == self.snapshot())
+        secrets.mutate("replace", "SYNTH_NAME", "unused-marker", operation())
+        response = await self.client.post(endpoint, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.db.get_dream("DRM-001").status, DreamStatus.COMPLETED)
+        self.assertEqual(len(rows(self.org, "threads")), 1)
+        self.assertIn("## routing (6)", (self.store.root / "_index.md").read_text())
+
+    async def test_duplicate_id_manual_compaction(self):
+        await self.assert_duplicate_compaction_refusal(dream=False)
+
+    async def test_duplicate_id_dream_compaction(self):
+        await self.assert_duplicate_compaction_refusal(dream=True)
+
+    async def assert_duplicate_compaction_refusal(self, *, dream):
+        from scripts.test_agent_retirement import rows
+        from scripts.test_org_secrets import store_for, operation
+        self.duplicate_notes()
+        self.note(3, salience=0, authored_at="2020-01-01T00:00:00Z")
+        (self.org.root / "org/config.yaml").write_text(
+            "memory_compaction:\n  enabled: true\n  auto_trigger_entry_count: 1\n")
+        secrets = store_for(self.org.root)
+        # Routing goes from 5 to 4 files but only 3 to 2 distinct IDs.
+        secrets.mutate("create", "SYNTH_NAME", "## routing (4)", operation())
+        endpoint = self.api + ("/dreams/DRM-001/complete" if dream else "/agents/worker/memory/entries/compact")
+        payload = self.mixed() if dream else {"dry_run": False}
+        before = self.snapshot()
+        response = await self.client.post(endpoint, json=payload)
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(response.json()["detail"]["code"], "org_secret_content_refused")
+        self.assertTrue(before == self.snapshot())
+        secrets.mutate("replace", "SYNTH_NAME", "unused-marker", operation())
+        response = await self.client.post(endpoint, json=payload)
+        self.assertEqual(response.status_code, 200, response.text)
+        if dream:
+            self.assertEqual(self.db.get_dream("DRM-001").status, DreamStatus.COMPLETED)
+            self.assertEqual(len(rows(self.org, "threads")), 1)
+        else:
+            self.assertEqual(response.json()["evicted"], ["MEM-003"])
+        self.assertEqual(self.store.read_entry("MEM-003").lifecycle, "evicted")
+        self.assertIn("## routing (4)", (self.store.root / "_index.md").read_text())
+        audits = [r["payload"]["id"] for r in self.db.get_audit_logs("AGENT-worker")
+                  if r["action"] == "memory_lifecycle_changed"]
+        self.assertEqual(audits, ["MEM-003"])
 
     async def test_compound(self):
         from scripts.test_agent_retirement import rows
