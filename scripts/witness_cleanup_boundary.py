@@ -839,6 +839,8 @@ sys.exit(int(bool(message)))
 
 
 def n1(w: Witness) -> None:
+    import mmap
+
     # RealProc over synthetic proc files. Hard links give the inherited file
     # a different pathname but the same kernel identity as a candidate child.
     sys.dont_write_bytecode = True
@@ -1130,7 +1132,8 @@ def n1(w: Witness) -> None:
             w.check(worker.exists() == (name == 'alias-join') and (fd / 'keep').samefile(src / 'keep'),
                     'N1_fd_reaches_src_' + name)
             fd.unlink()
-            ok = result.state == 'unknown' and 'host_mount_alias' in result.reasons
+            ok = (result.state == 'blocked' and 'host_mount_alias' in result.reasons
+                  and any(hit['kind'] == 'fd_inode' for hit in result.hits))
         elif name in ('join', 'leave'):
             ok = result.state == 'clear_observation' and result.coverage['exited'] == int(name == 'leave')
         elif name in ('new-fd', 'old-maps', 'first-fd'):
@@ -1148,6 +1151,90 @@ def n1(w: Witness) -> None:
         if name == 'view':
             (thread / 'root').unlink()
             (thread / 'root').symlink_to(tmpfs)
+
+    membership(False)
+    (proc / '99/mountinfo').write_text(host)
+    (thread / 'root').unlink()
+    (thread / 'root').symlink_to('/')
+    (thread / 'maps').write_text('1000-2000 r--p 00000000 00:00 0\n')
+    for name in ('anonymous', 'unresolved-fd', 'bad-inode', 'short-row', 'tree-drift'):
+        source = scanner.RealProc(str(proc))
+        read = source.read_text
+
+        def local_read(pid: str, rel: str, limit: int) -> scanner.Outcome:
+            if rel == 'task/42/maps':
+                if name == 'bad-inode':
+                    return scanner.Outcome(scanner.OK, '1000-2000 r--p 0 00:00 123\n')
+                if name == 'short-row':
+                    return scanner.Outcome(scanner.OK, '1000-2000 r--p 0 00:00 0')
+                if name == 'tree-drift':
+                    os.link(alias, target / 'late')
+            return read(pid, rel, limit)
+
+        source.read_text = local_read
+        if name == 'unresolved-fd':
+            (thread / 'fd/6').symlink_to(w.root / 'missing')
+        result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+        if name == 'unresolved-fd':
+            (thread / 'fd/6').unlink()
+        if name == 'tree-drift':
+            (target / 'late').unlink()
+        expected = 'clear_observation' if name == 'anonymous' else 'unknown'
+        if result.state != expected:
+            failures.append((name, result.state, result.reasons))
+        else:
+            w.check(result.state == expected, 'N1_local_' + name)
+
+    # The kernel reports the unlinked name. Only the surviving link tells
+    # whether the held object belongs to the tree. Exercise each channel alone.
+    for mode in ('fd', 'maps', 'outside'):
+        outside = w.evidence / 'open-name'
+        remaining = (w.evidence if mode == 'outside' else target) / 'remaining'
+        opened = outside.open('x+b')
+        opened.write(b'x')
+        opened.flush()
+        handle = Path(f'/proc/self/fd/{opened.fileno()}')
+        os.link(outside, remaining)
+        outside.unlink()
+        label = os.readlink(handle)
+        if not (handle.samefile(remaining) and handle.stat().st_nlink == 1 and label == f'{outside} (deleted)'):
+            raise AssertionError('unexpected retained object')
+        if mode != 'maps':
+            (thread / 'fd/6').symlink_to(handle)
+        if mode != 'fd':
+            options = {'trackfd': False} if sys.version_info >= (3, 13) else {}
+            mapping = mmap.mmap(opened.fileno(), 1, access=mmap.ACCESS_READ, **options)
+            row, = (line for line in Path('/proc/self/maps').read_text().splitlines() if line.endswith(label))
+            (thread / 'maps').write_text(row + '\n')
+        if mode == 'maps':
+            opened.close()
+        source = scanner.RealProc(str(proc))
+        readlink = source.readlink
+
+        def retained_link(pid: str, rel: str) -> scanner.Outcome:
+            if pid == '42' and rel == 'task/42/fd/6':
+                return scanner.Outcome(scanner.OK, os.readlink(handle))
+            return readlink(pid, rel)
+
+        source.readlink = retained_link
+        result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+        if mode != 'fd':
+            if mapping[:] != b'x' or int(row.split()[4]) != remaining.stat().st_ino:
+                raise AssertionError('missing retained mapping')
+            mapping.close()
+            (thread / 'maps').write_text('')
+        if mode != 'maps':
+            (thread / 'fd/6').unlink()
+            opened.close()
+        remaining.unlink()
+        expected_hit = 'fd_inode' if mode == 'fd' else 'maps'
+        ok = (result.state == 'clear_observation' if mode == 'outside' else
+              result.state == 'blocked' and any(hit['pid'] == '42' and hit['kind'] == expected_hit
+                                                for hit in result.hits))
+        if not ok:
+            failures.append((mode, result.state, result.reasons))
+        else:
+            w.check(ok, 'N1_retained_' + mode)
     if failures:
         raise AssertionError('N1_failures:' + repr(failures))
 

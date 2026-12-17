@@ -1790,6 +1790,13 @@ never grants an exception. This is a snapshot
 with accepted later-opener/write-interruption residual, never an OS-wide-absence
 or future-non-use guarantee.
 
+On Linux, even threads in the scanner's mount namespace can hold a file
+through an unlinked name. The scanner keeps the path checks and compares
+private FD objects and file-backed maps rows by device and inode against
+the candidate tree, including the containing worktree for a cache. A match
+blocks. Missing object identity or an incomplete or changed inventory
+refuses clearance. Anonymous mappings with `00:00 0` need no file identity.
+
 The current-use scanner treats a parseable leader `Z` as evidence for that task
 only. It independently enumerates the bounded group frontier before requiring
 leader namespaces or references. Repeated PID/TID, Tgid, starttime and complete

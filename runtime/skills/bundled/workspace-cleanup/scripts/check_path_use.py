@@ -1479,6 +1479,13 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             res.reasons.append(f"unclassified_identity:{rec.pid}")
             res.coverage["unreadable_unknown_uid"] += 1
 
+    # Build once, even if the first holder shares our mount namespace.
+    # An incomplete walk cannot exclude a retained alias. Keep path hits.
+    try:
+        mounts.inodes = _tree_inodes(roots, expired)
+    except (OSError, ValueError, TypeError, OverflowError):
+        res.reasons.append("candidate_inventory_unavailable")
+
     # scan non-exempt members. F2: bracket each leader observation with PID
     # starttime plus all four UID credentials; a reuse or credential change is
     # unknown. F3: revalidate the target/containing identity with uncached reads
@@ -1906,12 +1913,23 @@ def _disjoint_mounts(host: str, other: str, roots: dict,
             if dev_id != device}
 
 
-def _tree_inodes(roots: dict, expired: Callable[[], bool]) -> set[tuple[int, int]]:
-    """Include descendants and hard links. Never follow a child symlink."""
+def _tree_inodes(roots: dict, expired: Callable[[], bool],
+                 verify: dict[tuple[int, int], int] | None = None) -> dict[tuple[int, int], int]:
+    """Build one no-follow index or consume its link counts on the final walk."""
     path = min(roots, key=len)  # containing worktree for a cache
     device = roots[path][0]
-    found = set()
+    found = {} if verify is None else verify
     count = 0
+
+    def observe(identity: tuple[int, int]) -> None:
+        if verify is None:
+            found[identity] = found.get(identity, 0) + 1
+        elif identity not in found:
+            raise ValueError
+        elif found[identity] == 1:
+            del found[identity]
+        else:
+            found[identity] -= 1
 
     def visit(parent: int | None, name: str, expected: tuple[int, int], depth: int) -> None:
         nonlocal count
@@ -1924,7 +1942,7 @@ def _tree_inodes(roots: dict, expired: Callable[[], bool]) -> set[tuple[int, int
             before = os.fstat(fd)
             if expired() or (before.st_dev, before.st_ino) != expected:
                 raise ValueError
-            found.add(expected)
+            observe(expected)
             with os.scandir(fd) as entries:
                 while not expired():
                     entry = next(entries, None)
@@ -1937,26 +1955,30 @@ def _tree_inodes(roots: dict, expired: Callable[[], bool]) -> set[tuple[int, int
                     if st.st_dev != device or not st.st_ino:
                         raise ValueError
                     identity = (st.st_dev, st.st_ino)
-                    found.add(identity)
                     if stat_mod.S_ISDIR(st.st_mode):
                         visit(fd, entry.name, identity, depth + 1)
+                    else:
+                        observe(identity)
             if expired() or os.fstat(fd).st_ctime_ns != before.st_ctime_ns:
                 raise ValueError
         finally:
             os.close(fd)
 
     visit(None, path, roots[path], 0)
-    if not found.issuperset(roots.values()):
+    if verify is not None:
+        if found:
+            raise ValueError
+    elif not all(identity in found for identity in roots.values()):
         raise ValueError
     return found
 
 
 @dataclass
 class _MountProof:
-    """Share one bounded candidate index across foreign thread observations."""
+    """Share one bounded candidate index across all thread observations."""
     host_pid: str
     host_digest: bytes | None
-    inodes: set[tuple[int, int]] | None = None
+    inodes: dict[tuple[int, int], int] | None = None
     tables: dict[tuple[str, str], bytes] = field(default_factory=dict)
 
     def host_unchanged(self, proc: _DeadlineProc) -> str | None:
@@ -1974,17 +1996,20 @@ class _MountProof:
                 return None
             directories = _disjoint_mounts(host, other.value, roots, expired)
             if self.inodes is None:
-                self.inodes = _tree_inodes(roots, expired)
+                return None
             self.tables[pid, tid] = hashlib.sha256(other.value.encode()).digest()
             return directories
         except (OSError, ValueError, OverflowError, TypeError):
             return None
 
     def finish(self, proc: _DeadlineProc, roots: dict, res: ScanResult, expired: Callable[[], bool]) -> None:
-        try:
-            stable = not self.tables or self.inodes == _tree_inodes(roots, expired)
-        except (OSError, ValueError):
-            stable = False
+        stable = self.inodes is not None
+        if stable:
+            try:
+                _tree_inodes(roots, expired, verify=self.inodes)
+            except (OSError, ValueError, TypeError, OverflowError):
+                stable = False
+                res.reasons.append("candidate_inventory_unverified")
         host = self.host_unchanged(proc)
         if host is None:
             res.reasons.append("host_mount_unverified")
@@ -2019,9 +2044,9 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
         st = proc.stat_link(pid, rel)
         if st.kind != OK or not getattr(st.value, "st_ino", None) or not getattr(st.value, "st_dev", None):
             _unverified(res, pid, tid)
-        elif (st.value.st_dev, st.value.st_ino) in mounts.inodes:
+        elif mounts.inodes is not None and (st.value.st_dev, st.value.st_ino) in mounts.inodes:
             res.hits.append({"pid": pid, "tid": tid, "kind": kind + "_inode", "evidence": value})
-        elif stat_mod.S_ISDIR(st.value.st_mode):
+        elif directory_mounts is not None and stat_mod.S_ISDIR(st.value.st_mode):
             # A retained ancestor can resolve the candidate relative to the
             # handle. Only mounts in this thread's disjoint view are covered.
             mount_id = proc.directory_mount(pid, rel, st.value)
@@ -2114,26 +2139,25 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 res.coverage["truncated"] += 1
                 return
             parts = line.split(None, 5)
-            if directory_mounts is not None:
-                # maps publishes the kernel device (hex) and inode (decimal),
-                # including mappings whose original path is now inaccessible.
-                try:
-                    if (not line.endswith("\n") or len(parts) < 5
-                            or not re.fullmatch(r"[0-9a-f]+-[0-9a-f]+", parts[0])
-                            or not re.fullmatch(r"[r-][w-][x-][ps]", parts[1])
-                            or not re.fullmatch(r"[0-9a-f]+", parts[2])
-                            or not re.fullmatch(r"[0-9a-f]+:[0-9a-f]+", parts[3])
-                            or not _decimal(parts[4])):
-                        raise ValueError
-                    dev = os.makedev(*(int(x, 16) for x in parts[3].split(":")))
-                    ino = int(parts[4])
-                    if bool(dev) != bool(ino):
-                        raise ValueError
-                    if (dev, ino) in mounts.inodes:
-                        res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
-                                         "evidence": parts[5] if len(parts) >= 6 else parts[4]})
-                except (ValueError, OverflowError):
-                    _unverified(res, pid, tid)
+            # maps publishes the kernel device (hex) and inode (decimal),
+            # including mappings whose original path is now inaccessible.
+            try:
+                if (not line.endswith("\n") or len(parts) < 5
+                        or not re.fullmatch(r"[0-9a-f]+-[0-9a-f]+", parts[0])
+                        or not re.fullmatch(r"[r-][w-][x-][ps]", parts[1])
+                        or not re.fullmatch(r"[0-9a-f]+", parts[2])
+                        or not re.fullmatch(r"[0-9a-f]+:[0-9a-f]+", parts[3])
+                        or not _decimal(parts[4])):
+                    raise ValueError
+                dev = os.makedev(*(int(x, 16) for x in parts[3].split(":")))
+                ino = int(parts[4])
+                if bool(dev) != bool(ino):
+                    raise ValueError
+                if mounts.inodes is not None and (dev, ino) in mounts.inodes:
+                    res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
+                                     "evidence": parts[5] if len(parts) >= 6 else parts[4]})
+            except (ValueError, OverflowError):
+                _unverified(res, pid, tid)
             if len(parts) >= 6 and _matches_any(parts[5], roots):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
                                  "evidence": parts[5]})
@@ -2184,8 +2208,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                     res.coverage["unreadable_same_user"] += 1
                 continue
             accounting.opened(observed.key, f"{rel}/{fd}")
-            if directory_mounts is not None:
-                object_hit(f"{rel}/{fd}", "fd", tid, link.value)
+            object_hit(f"{rel}/{fd}", "fd", tid, link.value)
             if _matches_any(link.value, roots):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "fd",
                                  "evidence": link.value})

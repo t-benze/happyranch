@@ -101,7 +101,9 @@ is reaped and a lingering child refuses preservation. `B9` checks a
 `N1` uses a synthetic Linux proc tree and a fresh evidence directory on a
 block-backed filesystem to exercise mount exclusion, changes after the host
 population check, root mismatches, retained ancestor directories and file
-or mapping hits. It reads directory metadata for /dev/shm and /dev/pts and
+or mapping hits. Same-mount cases include a retained FD or mapping whose
+only remaining name is inside the candidate, an outside control, invalid
+identities, anonymous maps and inventory drift. It reads directory metadata for /dev/shm and /dev/pts and
 mount IDs from /proc/self/fdinfo. No live scan or action runs.
 
 For the read policy model, use the [pinned TLC command](../specs/formal/task-lifecycle/README.md#run-tlc)

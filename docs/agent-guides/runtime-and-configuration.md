@@ -2833,6 +2833,13 @@ ssh-agent, gpg-agent, gcr-ssh-agent) qualifies only by exact readable process
 name AND exact bounded cgroup role and is deliberately uninspected; any other
 unreadable same-user process is `unknown` and skips.
 
+On Linux, even threads in the scanner's mount namespace can hold a file
+through an unlinked name. The scanner keeps the path checks and compares
+private FD objects and file-backed maps rows by device and inode against
+the candidate tree, including the containing worktree for a cache. A match
+blocks. Missing object identity or an incomplete or changed inventory
+refuses clearance. Anonymous mappings with `00:00 0` need no file identity.
+
 Preparation and outer-batch evidence use the packaged `prepare_cleanup.py` and
 `observe_cleanup_batch.py` (THR-259 seq506). Compare explicit aware terminal
 instants, preserving original strings, exact inclusive604800/86400-second floors

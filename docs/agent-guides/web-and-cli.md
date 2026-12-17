@@ -2884,6 +2884,13 @@ read-only `scripts/check_path_use.py` returns only `clear_observation`,
 process name AND bounded cgroup role for fixed daemons; any other unreadable
 same-user process is `unknown`).
 
+On Linux, even threads in the scanner's mount namespace can hold a file
+through an unlinked name. The scanner keeps the path checks and compares
+private FD objects and file-backed maps rows by device and inode against
+the candidate tree, including the containing worktree for a cache. A match
+blocks. Missing object identity or an incomplete or changed inventory
+refuses clearance. Anonymous mappings with `00:00 0` need no file identity.
+
 Cleanup history reads use the backward-compatible `tasks --agent --all-pages
 --json` and `audit --all-pages --json` surfaces to exhaust candidate-specific
 keyset pages. Scanner execution is job-only and fail-closed on any non-exact,

@@ -307,6 +307,13 @@ It returns exactly one of `clear_observation`, `blocked`, or `unknown`
   admitted against one shared deadline; an already admitted syscall is not
   hard-preempted, and a scan that exhausts the deadline never claims success.
 
+On Linux, even threads in the scanner's mount namespace can hold a file
+through an unlinked name. The scanner keeps the path checks and compares
+private FD objects and file-backed maps rows by device and inode against
+the candidate tree, including the containing worktree for a cache. A match
+blocks. Missing object identity or an incomplete or changed inventory
+refuses clearance. Anonymous mappings with `00:00 0` need no file identity.
+
 The current-use scanner treats a parseable leader `Z` as evidence for that task
 only. It independently enumerates the bounded group frontier before requiring
 leader namespaces or references. Repeated PID/TID, Tgid, starttime and complete
@@ -368,9 +375,10 @@ rechecks its identity and requires its mount ID (from at most 4096 bytes
 of fdinfo) and device to match a verified foreign mount. The root must
 match the mount at `/`. A directory on the candidate device always
 prevents exclusion because a retained ancestor can still reach the tree,
-even through an alias or after a rename out of a bind subtree. Two matching
-no-follow inode inventories share the scanner deadline, with at most
-200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
+even through an alias or after a rename out of a bind subtree. All groups
+share one no-follow inventory per observation. A second walk verifies
+the same identities and link counts in place. Both walks share the scanner
+deadline and refuse at 200000 entries or beyond depth 128.
 
 Before final validation, a fully observed group in the scanner's mount
 namespace can use two spare census passes if its thread membership changed.
