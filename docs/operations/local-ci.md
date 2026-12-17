@@ -1452,6 +1452,17 @@ It starts no live daemon, provider or general integration.
 uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests -v
 ```
 
+For #2210, run the synthetic startup and shutdown cases together:
+
+```bash
+uv run --frozen python -B -m unittest scripts.test_thread_startup_release.HostCleanupRecoveryTests.test_queued_reply_after_spawn_cleanup_clears scripts.test_thread_startup_release.ThreadQueuedDrainTests.test_pair_waiter_shutdown_proof -v
+```
+
+These cover the fenced pair waiter, scoped FIFO hold, startup and scheduler
+deduplication, lost notification, coalesced claim, Founder abort, unfenced
+cancellation, submitted work, stop dispatch and certificate readback failure.
+The restart-copy launcher parks the scheduler and exchange producers.
+
 C05/C08/C07 use the existing standalone synthetic-org fixture and private SQLite,
 real original runner/abort route, production preparation/materialization,
 supervisor, spool, publisher and predecessor admission. Only native/provider I/O

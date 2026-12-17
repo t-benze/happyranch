@@ -788,6 +788,24 @@ marker it preserves partial cap/mint/queue effects without redelivery. Unreadabl
 or over-budget evidence refuses another tail. This is not an exactly-once
 eventual delivery claim. See the [R1a contract](reusable-workflows.md#r1a-thread-originated-ordinary-sources-and-terminal-return).
 
+## Queued reply reachability (#2210)
+
+A queued REPLY covers the range through the latest required sequence at
+claim. Coalescing extends that range without minting or posting a token.
+Startup unions pair recovery with the runnable receipt census. On an attached
+org with ready secrets, the breaker scheduler also runs this census before
+probe processing. A clean settled deferral with known retry state can thus
+reach a worker even when recovery preserved the pair because of a sibling.
+See [shutdown proof](runtime-lifecycle.md#queued-thread-drain-1944-slice-4).
+
+`put_once` retains one notification across queueing and consumption.
+A scoped hold may keep that worker waiting in the host FIFO. Clearing it
+wakes admission without granting a claim. If the notification was released,
+a later successful scan can post it again. A stale range must defer at final
+validation. Only the queued-to-running transaction claims the range. This
+requires continued scans, readable evidence, stable eligibility and capacity.
+TASK_FOLLOWUP and BOOTSTRAP keep separate receipts without reply slots.
+
 ## Thread spawn failure before launch (THR-407 seq88)
 
 A consumed failed spawn with only `launch_uncertain` can retire its unbound

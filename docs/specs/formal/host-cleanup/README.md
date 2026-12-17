@@ -1,5 +1,24 @@
 # Host cleanup recovery: bounded Model F
 
+## Pre-claim reply cancellation (#2210)
+
+`ReplyWaiter.tla` follows one fenced pair-lock cancellation through restart.
+The sibling prevents ordinary pair recovery. The only variable admission
+block is an agent cleanup hold. Startup and periodic publication share a
+ticket through reservation. The model allows one lost notification, one
+coalesced arrival and stale-range deferral. It abstracts validated closure
+and atomic claim, leaving dispatch and storage faults to the standalone cases.
+Weak fairness covers the runner, restart, scheduler and worker. Clearance is
+optional. Once clear, the original reply must reach one claim at the latest
+range, with no double ownership or launch under the hold.
+
+Use the pinned command below with `-config reply-waiter.cfg ReplyWaiter`
+and a fresh scratch metadir for each config. TLC 2.19 on OpenJDK 21.0.13.1
+with one worker, fp 0 and seed 1 checked 52 generated states, 34 distinct,
+depth 10, exit 0. With `reply-waiter-missing.cfg` the missing deferral
+violates reachability (exit 13). After clearance and coalescing, the range
+ends at 2 with no ticket and no claim.
+
 ## Unbound thread spawn failure (THR-407 seq88)
 
 `SpawnFailure.tla` checks one reservation with current original return,

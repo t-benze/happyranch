@@ -2240,6 +2240,22 @@ unchanged. Later preparation/launch uncertainty retains those same rules.
 
 ### Queued thread drain (#1944 slice 4)
 
+For an unclaimed REPLY, the first cancellation while acquiring the local
+pair lock must observe runner admission already fenced and the original
+control unsignalled. The runner signals that control, acquires the lock and
+joins stop dispatch. With zero submitted workers, no attempts or uncertainty,
+and the same pending unstarted receipt alone in the queued slot, it can
+certify `refused_before_submit`. The move and DB locks protect the existing
+owner, preparation, predecessor, release, open-thread and membership checks.
+The runner appends and reads back the exact `thread_no_launch_closed` row in
+one transaction before the DB-only deferred and producer-settled finish.
+Failed proof retains custody. Cancellation still propagates and the old
+control stays signalled. A new boot reconstructs ownership.
+
+Founder abort stays terminal. Generic cancellation and submitted work gain
+no such proof. A settled nondeferred historical receipt cannot be adopted
+on restart. Retiring a sibling's failed spawn only clears its host cause.
+
 Original no-launch drain now preserves the same pending TASK_FOLLOWUP as a real
 deferral, including through shutdown's closed native admission. The original
 owner joins submitted workers/dispatch, writes a bounded exact-row

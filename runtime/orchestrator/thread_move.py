@@ -524,10 +524,11 @@ class ThreadPreparation:
         inventory = ClosedInventory.model_validate_json(json.dumps(_repo_effect_inventory(self)), strict=True)
         a, c = self.admission, self.abort_control
         with a.move.gate, a.db._lock:
+            cancelled_reply_waiter = False
             if not c.token.cancelled:
                 a.revalidate_uncommitted(self)
             else:
-                # Shutdown may cancel the waiter after FIFO drain. Only the
+                # Shutdown may cancel a pair or FIFO waiter. Only the
                 # still-pending exact original can close; founder abort is terminal.
                 pending = a.db.get_pending_invocation(self.inv.invocation_token)
                 a.check_agent_uncommitted(self.inv.agent_name)
@@ -539,6 +540,14 @@ class ThreadPreparation:
                         or thread is None or thread.status != "open"
                         or not a.db.is_thread_participant(self.inv.thread_id, self.inv.agent_name)):
                     raise DeferredTeamMove("thread_no_launch_owner_changed")
+                cancelled_reply_waiter = (self.inv.purpose is ThreadInvocationPurpose.REPLY
+                    and not self._invocation_workers)
+                if cancelled_reply_waiter:
+                    slot = a.db.get_reply_delivery_state(self.inv.thread_id, self.inv.agent_name)
+                    if (pending != self.inv or pending.started_at is not None
+                            or slot is None or slot.queued_invocation_token != self.inv.invocation_token
+                            or slot.running_invocation_token is not None or c.dispatch_future is None):
+                        raise DeferredTeamMove("thread_no_launch_reply_changed")
             workers = self._invocation_workers
             if (not self.owner_live or self._repository_worker_active or self.attempt_open
                     or any(not v.closed for v in self._repository_preparations.values())
@@ -565,7 +574,9 @@ class ThreadPreparation:
                 schedule=self.state.schedule)
             a.db._conn.execute("BEGIN IMMEDIATE")
             try:
-                a.store.append_fact_uncommitted(self.inv, NO_LAUNCH_ACTION, fact)
+                audit_id = a.store.append_fact_uncommitted(self.inv, NO_LAUNCH_ACTION, fact)
+                if cancelled_reply_waiter and (audit_id, fact) not in a.store.no_launch_closures_uncommitted(self.inv):
+                    raise DeferredTeamMove("thread_no_launch_readback_failed")
                 a.db._conn.commit()
             except BaseException:
                 a.db._conn.rollback()
