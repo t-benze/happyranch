@@ -1152,7 +1152,8 @@ def returned_tail_cases(selected):
         if case == 'marker_read_unavailable':
             variants = ('unreadable', 'malformed', 'over_budget')
         for variant in variants:
-            with sequential_fixture() as (db, root, sql):
+            # Delivery runs on competing threads. No parent trace may own their lock.
+            with sequential_fixture(trace=False) as (db, root, _):
                 audit = AuditLogger(db)
                 db.insert_thread(ThreadRecord(id='THR-original', subject='Private original', turn_cap=1, turns_used=1))
                 if case in ('thread_source', 'thread_ancestor'):
@@ -14661,8 +14662,9 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                 orch = copy.copy(f.org.orchestrator)
                 orch._db = other
                 def ordinary():
-                    entered.set()
-                    return orch.create_task('Concurrent ordinary task', team='engineering')
+                    with other.observe_trace(trace):
+                        entered.set()
+                        return orch.create_task('Concurrent ordinary task', team='engineering')
                 def trace(value):
                     sql.append(value)
                     if 'MAX(CAST(SUBSTR(id, 6)' in value:
@@ -14678,7 +14680,7 @@ if visit_jobs_case or s4a_case or s4b_case or s5_case or s6a_case or s6b_case or
                             assert not allocated.wait(0.1), 'ordinary allocator ran before acquiring its SQLite writer'
                         return real_write(conn, db, prepared)
                     try:
-                        with other.observe_trace(trace), patch.object(sequential_engine, '_write_generic_admission', side_effect=interleave):
+                        with patch.object(sequential_engine, '_write_generic_admission', side_effect=interleave):
                             run = (await dr_start(f))[0]
                             task_id = await asyncio.to_thread(pending[0].result, 5)
                         assert task_id == 'TASK-10002', task_id
@@ -20084,29 +20086,42 @@ if sys.argv[1:] in ([], ['--sequential-reuse'], ['--sequential-load'], ['--seque
 
             import asyncio
             import threading
-            for execution in ('thread', 'async task'):
-                before = []
-                with org_load_validation(db, org_slug='scratch'):
-                    seq_read(db)
+            # A trace now retains its RLock. Use a separate fixture without a
+            # parent observer so the foreign thread can finish after load exit.
+            with sequential_fixture(trace=False) as (shared, _, observed):
+                populate_sequential(shared)
+                attempted = threading.Event()
+                errors = []
+                def foreign():
+                    try:
+                        if shared._lock.acquire(blocking=False):
+                            shared._lock.release()
+                            raise AssertionError('foreign thread entered active load')
+                        attempted.set()
+                        with shared.observe_trace(observed.append):
+                            seq_read(shared)
+                    except BaseException as exc:
+                        errors.append(exc)
+                        attempted.set()
+                with org_load_validation(shared, org_slug='scratch'):
+                    seq_read(shared)
+                    assert load_guard._current.get().sequential_saved is not None
                     context = copy_context()
-                    count = sql.count('PRAGMA foreign_key_check')
-                    errors = []
-                    def foreign():
-                        try:
-                            seq_read(db)
-                        except BaseException as exc:
-                            errors.append(exc)
-                    if execution == 'thread':
-                        worker = threading.Thread(target=lambda: context.run(foreign))
-                        worker.start()
-                        worker.join(10)
-                        assert not worker.is_alive(), 'foreign execution did not return'
-                    else:
-                        async def foreign_task():
-                            foreign()
-                        asyncio.run(foreign_task())
-                    assert not errors and sql.count('PRAGMA foreign_key_check') == count + 1, 'sequential certificate crossed ' + execution
-                print('PASS A0b sequential exclusion: foreign', execution)
+                    worker = threading.Thread(target=lambda: context.run(foreign))
+                    worker.start()
+                    assert attempted.wait(10), 'foreign execution never attempted entry'
+                worker.join(10)
+                assert not worker.is_alive(), 'foreign execution did not return'
+                assert not errors and observed.count('PRAGMA foreign_key_check') == 1, 'sequential certificate crossed thread'
+                print('PASS A0b sequential exclusion: foreign thread')
+            with org_load_validation(db, org_slug='scratch'):
+                seq_read(db)
+                count = sql.count('PRAGMA foreign_key_check')
+                async def foreign_task():
+                    seq_read(db)
+                asyncio.run(foreign_task())
+                assert sql.count('PRAGMA foreign_key_check') == count + 1, 'sequential certificate crossed async task'
+                print('PASS A0b sequential exclusion: foreign async task')
 
             with org_load_validation(db, org_slug='scratch'):
                 seq_read(db)
@@ -20960,22 +20975,22 @@ for first, second in (('convert','convert'), ('convert','clear'), ('clear','conv
         def trace_second(sql):
             if sql == 'BEGIN IMMEDIATE':
                 waiting.set()
-        trace_observers = ExitStack()
-        trace_observers.enter_context(dbs[0].observe_trace(trace_first))
-        trace_observers.enter_context(dbs[1].observe_trace(trace_second))
         def act(db, action):
             try:
-                if action == 'convert':
-                    db.establish_reviewer_agents_policy(['code_reviewer'])
-                elif action == 'legacy-configure':
-                    db._conn.execute('BEGIN IMMEDIATE')
-                    db._conn.execute("UPDATE org_settings SET value_json='[\"other\"]' WHERE section='reviewer_agents'")
-                    db.get_reviewer_agents_pair()  # Hold the real SQLite owner until the contender enters.
-                    db._conn.commit()
-                else:
-                    db.replace_reviewer_agents([] if action == 'clear' else ['other'])
+                with db.observe_trace(trace_first if db is dbs[0] else trace_second):
+                    write(db, action)
             except BaseException as exc:
                 errors.append(repr(exc))
+        def write(db, action):
+            if action == 'convert':
+                db.establish_reviewer_agents_policy(['code_reviewer'])
+            elif action == 'legacy-configure':
+                db._conn.execute('BEGIN IMMEDIATE')
+                db._conn.execute("UPDATE org_settings SET value_json='[\"other\"]' WHERE section='reviewer_agents'")
+                db.get_reviewer_agents_pair()  # Hold the real SQLite owner until the contender enters.
+                db._conn.commit()
+            else:
+                db.replace_reviewer_agents([] if action == 'clear' else ['other'])
         threads = [threading.Thread(target=act,args=(dbs[0],first)), threading.Thread(target=act,args=(dbs[1],second))]
         try:
             threads[0].start()
@@ -20987,7 +21002,6 @@ for first, second in (('convert','convert'), ('convert','clear'), ('clear','conv
             for thread in threads:
                 if thread.ident is not None:
                     thread.join(10)
-            trace_observers.close()
         expected = [] if 'clear' in (first,second) else ['other'] if any('configure' in action for action in (first,second)) else ['code_reviewer']
         startup_expect(not errors and not any(t.is_alive() for t in threads)
                        and json.loads(dbs[0].get_org_setting('reviewer_agents')) == expected

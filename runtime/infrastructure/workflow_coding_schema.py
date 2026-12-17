@@ -118,10 +118,11 @@ def has_coding_schema_objects(conn: sqlite3.Connection) -> bool:
     tbl_name also covers indexes/triggers with unrelated names on coding tables.
     This is a validation trigger, never a filtered schema compatibility reader.
     """
-    return any(str(name).casefold().startswith('workflow_coding_')
-               or str(name).casefold() == 'workflow_coding'
-               for row in conn.execute('SELECT name,tbl_name FROM sqlite_schema')
-               for name in row)
+    with closing(conn.execute('SELECT name,tbl_name FROM sqlite_schema')) as statement_rows:
+        return any(str(name).casefold().startswith('workflow_coding_')
+                   or str(name).casefold() == 'workflow_coding'
+                   for row in statement_rows
+                   for name in row)
 
 
 def _validate_coding_dependencies(conn: sqlite3.Connection) -> None:

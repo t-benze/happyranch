@@ -44,7 +44,7 @@ from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from runtime.infrastructure.db._shared import _parse_dt, _synchronized
+from runtime.infrastructure.db._shared import _parse_dt, _restore_progress_handler, _synchronized
 from runtime.infrastructure.db.lock_diagnostics import DiagnosticRLock
 from runtime.infrastructure.db.audit import AuditMixin
 from runtime.infrastructure.db.attachments import AttachmentsMixin
@@ -628,6 +628,20 @@ class Database(
                 for current in self._trace_observers:
                     current.failed = True
 
+    @property
+    @_synchronized
+    def in_transaction(self) -> bool:
+        """Observe transaction state without starting a new read snapshot."""
+        return self._conn.in_transaction
+
+    @staticmethod
+    def _clear_trace(connection: sqlite3.Connection) -> None:
+        try:
+            connection.set_trace_callback(None)
+        except BaseException:
+            connection.close()
+            raise
+
     @contextmanager
     def observe_trace(self, callback: Callable[[str], None]) -> Iterator[_TraceObservation]:
         """Compose execution observers on this Database's exact native connection.
@@ -637,6 +651,7 @@ class Database(
         dispatcher serves registrations in order; only the final exit clears it.
         The caller must check the yielded registration's sticky ``failed`` flag
         before relying on observations: SQLite cannot propagate callback errors.
+        Keep the entire synchronous observation on the owning thread.
         This API owns neither the authorizer nor the progress slot.
         """
         if not callable(callback):
@@ -661,25 +676,24 @@ class Database(
                 observation.failed = True
                 if first:
                     try:
-                        connection.set_trace_callback(None)
+                        self._clear_trace(connection)
                     except BaseException:
                         self._trace_custody_failed = True
                         exc.add_note("Database trace installation cleanup failed")
                 raise
-        primary: BaseException | None = None
-        try:
-            yield observation
-        except BaseException as exc:
-            primary = exc
-            raise
-        finally:
-            with self._lock:
+            primary: BaseException | None = None
+            try:
+                yield observation
+            except BaseException as exc:
+                primary = exc
+                raise
+            finally:
                 # Identity removal also permits independently nested owners to
                 # leave out of order without removing an equal callback's lease.
                 observers.remove(observation)
                 if not observers:
                     try:
-                        connection.set_trace_callback(None)
+                        self._clear_trace(connection)
                     except BaseException:
                         observation.failed = True
                         self._trace_custody_failed = True
@@ -785,10 +799,10 @@ class Database(
 
     @_synchronized
     def list_tables(self) -> list[str]:
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        )
-        return [row["name"] for row in cursor.fetchall()]
+        ).fetchall()
+        return [row["name"] for row in rows]
 
     # --- Tasks ---
 
@@ -1270,7 +1284,7 @@ class Database(
                 # Attempt EVERY restoration even if another one failed. None is
                 # the known previous handler, after competing ownership refusal.
                 try:
-                    self._conn.set_progress_handler(None, 0)
+                    _restore_progress_handler(self._conn)
                 except BaseException:
                     restored = False
                 try:
@@ -1531,19 +1545,26 @@ class Database(
                     return int(budget.sql_work > 50_000_000 or _time.monotonic() > self._collection_read_deadline)
 
                 def bounded_row(cursor: sqlite3.Cursor, values: tuple) -> object:
-                    # SQLite's length limit rejects huge TEXT/BLOB/records before
-                    # Python allocation. Charge every fetched row before caller
-                    # JSON/Pydantic decoding, including nested projections.
-                    amount = sum(len(v.encode("utf-8")) if isinstance(v, str)
-                                 else len(v) if isinstance(v, bytes) else 8 for v in values)
-                    budget.sql_rows += 1
-                    budget.sql_bytes += amount
-                    if (amount > MAX_CENSUS_ROW_BYTES or budget.sql_rows > MAX_CENSUS_READ_ROWS
-                            or budget.sql_bytes > MAX_CENSUS_READ_BYTES):
-                        raise CensusReadUnavailable("census_database_size_limit")
-                    if _time.monotonic() > self._collection_read_deadline:
-                        raise CensusReadUnavailable("census_database_deadline")
-                    return old_factory(cursor, values) if old_factory else values
+                    try:
+                        # SQLite's length limit rejects huge TEXT/BLOB/records before
+                        # Python allocation. Charge every fetched row before caller
+                        # JSON/Pydantic decoding, including nested projections.
+                        amount = sum(len(v.encode("utf-8")) if isinstance(v, str)
+                                     else len(v) if isinstance(v, bytes) else 8 for v in values)
+                        budget.sql_rows += 1
+                        budget.sql_bytes += amount
+                        if (amount > MAX_CENSUS_ROW_BYTES or budget.sql_rows > MAX_CENSUS_READ_ROWS
+                                or budget.sql_bytes > MAX_CENSUS_READ_BYTES):
+                            raise CensusReadUnavailable("census_database_size_limit")
+                        if _time.monotonic() > self._collection_read_deadline:
+                            raise CensusReadUnavailable("census_database_deadline")
+                        return old_factory(cursor, values) if old_factory else values
+                    except BaseException:
+                        # Even an inline fetchall can leave unread rows pinned
+                        # by this frame. Close under the meter before unwinding.
+                        cursor.close()
+                        del cursor
+                        raise
 
                 self._conn.row_factory = bounded_row
                 self._conn.set_progress_handler(progress, 1000)
@@ -1565,7 +1586,7 @@ class Database(
         finally:
             try:
                 if not nested:
-                    self._conn.set_progress_handler(None, 0)
+                    _restore_progress_handler(self._conn)
                     self._conn.row_factory = old_factory
                     if old_length is not None:
                         self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old_length)
@@ -1594,12 +1615,12 @@ class Database(
         with _census_budget() as budget, self._memory_collection_read_budget(), self.coherent_read_view() as conn:
             def read(sql, params=()):
                 budget.check()
-                cursor = conn.execute(sql, params)
-                result = []
-                for raw in cursor:
-                    row = dict(raw)
-                    budget.record(row)
-                    result.append(row)
+                with closing(conn.execute(sql, params)) as cursor:
+                    result = []
+                    for raw in cursor:
+                        row = dict(raw)
+                        budget.record(row)
+                        result.append(row)
                 return result
             # Only this invocation's coherent SQLite snapshot owns these rows.
             # Completed global reads can overlap later action/owner queries.
@@ -1666,21 +1687,21 @@ class Database(
                 if ending < beginning:
                     raise CensusReadUnavailable("census_probe_window")
                 found, anchor = [], None
-                cursor = conn.execute(
+                with closing(conn.execute(
                     "SELECT id, created_at FROM tasks WHERE assigned_agent=? ORDER BY created_at DESC, id DESC LIMIT ?",
-                    (agent, MAX_CENSUS_READ_ROWS + 1))
-                for raw in cursor:
-                    row = dict(raw)
-                    budget.record(row)
-                    stamp = aware_utc(row["created_at"])
-                    key = (stamp, row["id"])
-                    if anchor is not None and key >= anchor:
-                        raise CensusReadUnavailable("census_probe_order")
-                    if stamp < beginning:
-                        break
-                    if stamp <= ending:
-                        found.append(row["id"])
-                    anchor = key
+                    (agent, MAX_CENSUS_READ_ROWS + 1))) as cursor:
+                    for raw in cursor:
+                        row = dict(raw)
+                        budget.record(row)
+                        stamp = aware_utc(row["created_at"])
+                        key = (stamp, row["id"])
+                        if anchor is not None and key >= anchor:
+                            raise CensusReadUnavailable("census_probe_order")
+                        if stamp < beginning:
+                            break
+                        if stamp <= ending:
+                            found.append(row["id"])
+                        anchor = key
                 return found
             def job(jid):
                 records = read("SELECT * FROM jobs WHERE id=?", (jid,))
@@ -1859,8 +1880,7 @@ class Database(
             else:
                 sql = f"SELECT * FROM audit_log {where} ORDER BY timestamp DESC, id DESC"
 
-            db_cursor = self._conn.execute(sql, tuple(params))
-            rows = db_cursor.fetchall()
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
 
             result: list[dict] = []
             for row in rows:

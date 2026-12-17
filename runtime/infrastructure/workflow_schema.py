@@ -16,7 +16,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -391,17 +391,15 @@ def _execute_ddl(conn: sqlite3.Connection, ddl: str) -> None:
 
 
 def _layout(conn: sqlite3.Connection) -> tuple[object, ...]:
-    objects = tuple(
-        tuple(row)
-        for row in conn.execute(
+    with closing(conn.execute(
             r"""SELECT type,name,tbl_name,sql
                FROM sqlite_schema
                WHERE type IN ('table','index','trigger','view')
                  AND (name LIKE 'workflow\_%' ESCAPE '\'
                       OR tbl_name LIKE 'workflow\_%' ESCAPE '\')
                ORDER BY type,name,tbl_name"""
-        )
-    )
+        )) as statement_rows:
+        objects = tuple(tuple(row) for row in statement_rows)
     normalized_objects = tuple(
         (kind, name, table, None if sql is None else " ".join(str(sql).split()))
         for kind, name, table, sql in objects
@@ -411,36 +409,17 @@ def _layout(conn: sqlite3.Connection) -> tuple[object, ...]:
     index_metadata: list[tuple[object, ...]] = []
     for table in tables:
         quoted_table = str(table).replace('"', '""')
-        table_metadata.append(
-            (
-                table,
-                tuple(
-                    tuple(row)
-                    for row in conn.execute(f'PRAGMA table_xinfo("{quoted_table}")')
-                ),
-                tuple(
-                    tuple(row)
-                    for row in conn.execute(
-                        f'PRAGMA foreign_key_list("{quoted_table}")'
-                    )
-                ),
-            )
-        )
-        for index in conn.execute(f'PRAGMA index_list("{quoted_table}")'):
-            index_tuple = tuple(index)
-            quoted_index = str(index_tuple[1]).replace('"', '""')
-            index_metadata.append(
-                (
-                    table,
-                    index_tuple,
-                    tuple(
-                        tuple(row)
-                        for row in conn.execute(
-                            f'PRAGMA index_xinfo("{quoted_index}")'
-                        )
-                    ),
-                )
-            )
+        with closing(conn.execute(f'PRAGMA table_xinfo("{quoted_table}")')) as rows:
+            columns = tuple(tuple(row) for row in rows)
+        with closing(conn.execute(f'PRAGMA foreign_key_list("{quoted_table}")')) as rows:
+            foreign_keys = tuple(tuple(row) for row in rows)
+        table_metadata.append((table, columns, foreign_keys))
+        with closing(conn.execute(f'PRAGMA index_list("{quoted_table}")')) as index_rows:
+            for index in index_rows:
+                index_tuple = tuple(index)
+                quoted_index = str(index_tuple[1]).replace('"', '""')
+                with closing(conn.execute(f'PRAGMA index_xinfo("{quoted_index}")')) as rows:
+                    index_metadata.append((table, index_tuple, tuple(tuple(row) for row in rows)))
     return normalized_objects, tuple(table_metadata), tuple(index_metadata)
 
 
@@ -1072,9 +1051,9 @@ def draft_migration_guidance(*, org_slug: str, runtime_root: str = '<absolute-ro
 
 
 def _records(conn: sqlite3.Connection, sql: str, args: tuple = ()) -> list[dict]:
-    cursor = conn.execute(sql, args)
-    names = [column[0] for column in cursor.description]
-    return [dict(zip(names, tuple(row), strict=True)) for row in cursor]
+    with closing(conn.execute(sql, args)) as cursor:
+        names = [column[0] for column in cursor.description]
+        return [dict(zip(names, tuple(row), strict=True)) for row in cursor]
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -1203,25 +1182,26 @@ def initialize_complete_org_schema(database: Database, *, expected_org_slug: str
             )
             validate_identity_enrollment_schema_preflight(conn)
             validate_remote_job_schema_preflight(conn)
-            for table, in conn.execute("SELECT name FROM sqlite_schema WHERE type='table'"):
-                quoted = str(table).replace('"', '""')
-                if table == 'remote_runner_schema_migrations':
-                    markers = [tuple(row) for row in conn.execute(f'SELECT * FROM "{quoted}" ORDER BY name')]
-                    if (len(markers) != 2 or {(row[0], row[1]) for row in markers} !=
-                            {(IDENTITY_MIGRATION_NAME, COMPLETE_STAGE), (MIGRATION_NAME, COMPLETE_STAGE)}):
-                        raise ValueError('workflow_coding_fresh_creation_native_marker_mismatch')
-                    for row in markers:
-                        timestamp = datetime.fromisoformat(row[2])
-                        if timestamp.tzinfo is None or timestamp.utcoffset().total_seconds() != 0:
+            with closing(conn.execute("SELECT name FROM sqlite_schema WHERE type='table'")) as statement_rows:
+                for table, in statement_rows:
+                    quoted = str(table).replace('"', '""')
+                    if table == 'remote_runner_schema_migrations':
+                        markers = [tuple(row) for row in conn.execute(f'SELECT * FROM "{quoted}" ORDER BY name')]
+                        if (len(markers) != 2 or {(row[0], row[1]) for row in markers} !=
+                                {(IDENTITY_MIGRATION_NAME, COMPLETE_STAGE), (MIGRATION_NAME, COMPLETE_STAGE)}):
                             raise ValueError('workflow_coding_fresh_creation_native_marker_mismatch')
-                elif table == 'shared_artifact_org_state':
-                    # Only the constructor's pristine singleton is metadata.
-                    # LIMIT 2 also rejects an extra row in a corrupt database.
-                    rows = [tuple(row) for row in conn.execute(f'SELECT * FROM "{quoted}" LIMIT 2')]
-                    if rows and rows != [(1, 0, 0, 'incomplete', None, None, None, None, 0)]:
+                        for row in markers:
+                            timestamp = datetime.fromisoformat(row[2])
+                            if timestamp.tzinfo is None or timestamp.utcoffset().total_seconds() != 0:
+                                raise ValueError('workflow_coding_fresh_creation_native_marker_mismatch')
+                    elif table == 'shared_artifact_org_state':
+                        # Only the constructor's pristine singleton is metadata.
+                        # LIMIT 2 also rejects an extra row in a corrupt database.
+                        rows = [tuple(row) for row in conn.execute(f'SELECT * FROM "{quoted}" LIMIT 2')]
+                        if rows and rows != [(1, 0, 0, 'incomplete', None, None, None, None, 0)]:
+                            raise ValueError('workflow_coding_fresh_creation_requires_empty_native_database')
+                    elif conn.execute(f'SELECT 1 FROM "{quoted}" LIMIT 1').fetchone() is not None:
                         raise ValueError('workflow_coding_fresh_creation_requires_empty_native_database')
-                elif conn.execute(f'SELECT 1 FROM "{quoted}" LIMIT 1').fetchone() is not None:
-                    raise ValueError('workflow_coding_fresh_creation_requires_empty_native_database')
         _install_foundation(conn, expected_org_slug=expected_org_slug)
         _execute_ddl(conn, _revision_draft_ddl() if layout in ("I", "J") else CANONICAL_WORKFLOW_DRAFT_DDL)
         conn.execute("INSERT INTO workflow_draft_adapter_versions VALUES (1)")

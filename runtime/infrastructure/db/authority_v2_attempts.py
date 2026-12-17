@@ -5,7 +5,7 @@ import json
 import logging
 import sqlite3
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, TypeVar
 
@@ -352,7 +352,8 @@ class _V2StartupReads:
             # The supported Database uses default DEFERRED isolation, no
             # attachments, and ordinary isolated reads. Workflow integrity
             # validation can leave an empty connection-local TEMP schema.
-            databases = tuple(tuple(row) for row in self.conn.execute("PRAGMA database_list"))
+            with closing(self.conn.execute("PRAGMA database_list")) as statement_rows:
+                databases = tuple(tuple(row) for row in statement_rows)
             if self.conn.isolation_level != "":
                 self.count("metadata_isolation")
                 return None
@@ -1459,21 +1460,22 @@ class AuthorityV2AttemptsMixin:
             separators=(",", ":"), allow_nan=False,
         ).encode()).hexdigest()
         submissions, terminals = [], []
-        for row in self._conn.execute(
+        with closing(self._conn.execute(
             """SELECT id,agent,action,payload FROM audit_log WHERE task_id=?
                AND action IN ('job_submitted','job_run_failed','job_run_completed') ORDER BY id""",
             (job["task_id"],),
-        ):
-            payload = self._v2_retained_json(row["payload"])
-            if not isinstance(payload, dict):
-                return False
-            if payload.get("script_request_id") != job["id"]:
-                continue
-            if row["agent"] != job["agent_name"]:
-                return False
-            (submissions if row["action"] == "job_submitted" else terminals).append(
-                (row["id"], row["action"], payload)
-            )
+        )) as statement_rows:
+            for row in statement_rows:
+                payload = self._v2_retained_json(row["payload"])
+                if not isinstance(payload, dict):
+                    return False
+                if payload.get("script_request_id") != job["id"]:
+                    continue
+                if row["agent"] != job["agent_name"]:
+                    return False
+                (submissions if row["action"] == "job_submitted" else terminals).append(
+                    (row["id"], row["action"], payload)
+                )
         if len(submissions) != 1 or len(terminals) != 1:
             return False
         submit_id, _, submission = submissions[0]
@@ -1530,8 +1532,9 @@ class AuthorityV2AttemptsMixin:
                 jobs[jid] = job
             # Complete owned counterexamples, including omitted terminal jobs
             # whose producer has not settled. No descendants/UI projection.
-            for job in self._conn.execute("SELECT * FROM jobs WHERE task_id=?", (task["id"],)):
-                jobs[job["id"]] = job
+            with closing(self._conn.execute("SELECT * FROM jobs WHERE task_id=?", (task["id"],))) as statement_rows:
+                for job in statement_rows:
+                    jobs[job["id"]] = job
             if any(
                 job["status"] not in {"completed", "failed", "rejected"}
                 or not isinstance(job["agent_name"], str) or not job["agent_name"]
@@ -4202,19 +4205,20 @@ class AuthorityV2AttemptsMixin:
         ).fetchone()
         if root is None or root["status"] not in ("completed", "failed", "cancelled", "superseded"):
             return "root_not_terminal"
-        for obligation in self._conn.execute(
+        with closing(self._conn.execute(
             "SELECT payload FROM audit_log WHERE task_id=? AND agent=? AND action=?",
             (attempt.root_task_id, attempt.manager_agent,
              AUTHORITY_POLICY_V2_HOUSEKEEPING_OBLIGATION_ACTION),
-        ):
-            try:
-                payload = json.loads(obligation["payload"])
-            except (ValueError, TypeError):
-                return "obligation_unattributable"
-            if not isinstance(payload, dict) or not isinstance(payload.get("attempt_id"), str):
-                return "obligation_unattributable"
-            if payload["attempt_id"] == attempt.attempt_id:
-                return "obligation_present"
+        )) as statement_rows:
+            for obligation in statement_rows:
+                try:
+                    payload = json.loads(obligation["payload"])
+                except (ValueError, TypeError):
+                    return "obligation_unattributable"
+                if not isinstance(payload, dict) or not isinstance(payload.get("attempt_id"), str):
+                    return "obligation_unattributable"
+                if payload["attempt_id"] == attempt.attempt_id:
+                    return "obligation_present"
         try:
             live = self._v2_live_attempt_owners
             failed = self._v2_refusal_failed_owners
@@ -4713,27 +4717,28 @@ class AuthorityV2AttemptsMixin:
             refusal_failure_recorded = attempt.attempt_id in self._v2_refusal_failed_owners
             obligation = self._authenticate_v2_obligation_uncommitted(attempt_row)
             related_obligations = 0
-            for obligation_row in self._conn.execute(
+            with closing(self._conn.execute(
                 "SELECT payload FROM audit_log WHERE task_id=? AND agent=? AND action=? ORDER BY id",
                 (root_task_id, manager_agent, AUTHORITY_POLICY_V2_HOUSEKEEPING_OBLIGATION_ACTION),
-            ):
-                try:
-                    payload = self._v2_retained_json(obligation_row["payload"])
-                except Exception as primary:
+            )) as statement_rows:
+                for obligation_row in statement_rows:
                     try:
-                        _rollback()
-                    except BaseException:
+                        payload = self._v2_retained_json(obligation_row["payload"])
+                    except Exception as primary:
                         try:
-                            primary.add_note("authority refusal rollback also failed; custody remains uncertain")
+                            _rollback()
                         except BaseException:
-                            pass
-                        raise primary
-                    return _pending("identity_mismatch")
-                if not isinstance(payload, dict) or "attempt_id" not in payload:
-                    _rollback()
-                    return _pending("identity_mismatch")
-                if payload["attempt_id"] == attempt.attempt_id:
-                    related_obligations += 1
+                            try:
+                                primary.add_note("authority refusal rollback also failed; custody remains uncertain")
+                            except BaseException:
+                                pass
+                            raise primary
+                        return _pending("identity_mismatch")
+                    if not isinstance(payload, dict) or "attempt_id" not in payload:
+                        _rollback()
+                        return _pending("identity_mismatch")
+                    if payload["attempt_id"] == attempt.attempt_id:
+                        related_obligations += 1
             if related_obligations and obligation is None:
                 _rollback()
                 return _pending("identity_mismatch")

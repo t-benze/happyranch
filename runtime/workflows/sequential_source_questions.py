@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from contextlib import closing
 from runtime.workflows.sequential_history import _ReadBudget, _require
 
 
@@ -100,16 +101,17 @@ def unfinished_keys(conn: sqlite3.Connection, source: str, budget: _ReadBudget, 
     The 33rd key is only a lookahead; every displayed member is authenticated.
     """
     keys = []
-    for row in conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
+    with closing(conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
             "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END "
             "FROM workflow_seq_runs INDEXED BY workflow_seq_unfinished_source "
             "WHERE source_task_id=? AND state IN ('running','held') AND rowid>? "
-            "ORDER BY rowid LIMIT 33", (source, after)):
-        budget.candidate()
-        _require(type(row[0]) is int and row[0] > 0 and type(row[1]) is str
-            and '\x00' not in row[1], 'initiator_membership_conflict')
-        budget.reserve(512 + 4 * len(row[1].encode('utf8')))
-        keys.append(tuple(row))
+            "ORDER BY rowid LIMIT 33", (source, after))) as cursor:
+        for row in cursor:
+            budget.candidate()
+            _require(type(row[0]) is int and row[0] > 0 and type(row[1]) is str
+                and '\x00' not in row[1], 'initiator_membership_conflict')
+            budget.reserve(512 + 4 * len(row[1].encode('utf8')))
+            keys.append(tuple(row))
     ids = tuple(key for _, key in keys[:32])
     return ids, keys[31][0] if len(keys) > 32 else None
 

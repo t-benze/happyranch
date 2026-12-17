@@ -49,7 +49,7 @@ Founders can Allow or Disable Coding v3 under Settings → Organization. Optiona
 
 ### Load-bearing invariant for shared SQLite
 
-Step and close every shared org statement under `Database._lock`. `Database.execute` returns materialized rows. Keep raw connections, borrowed cursors and connection-wide hooks inside the owning lock scope and restore or clear hooks before unlock. The source-only DB001 whitelist requires direct cursor consumption or a scoped `closing` binding in `coherent_read_view()`. See [DB locking](docs/agent-guides/protected-core.md#db-locking).
+Step and close every shared org statement under `Database._lock`. Use `closing` or `finally` for streaming reads, including on refusal. `Database.execute` returns materialized rows. Read transaction state through `db.in_transaction` or under the lock. Keep borrowed handles and callbacks inside one synchronous lock scope. Restore or clear hooks before unlock and close the connection if restoration fails. The source-only DB001 whitelist requires direct cursor consumption or a scoped `closing` binding in `coherent_read_view()`. See [DB locking](docs/agent-guides/protected-core.md#db-locking).
 
 ## Task model rules
 

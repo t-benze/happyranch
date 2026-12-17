@@ -19,7 +19,7 @@ import time
 import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -307,8 +307,9 @@ class ThreadFileUploads:
             validate_thread_file_schema(db._conn)
             cursor = db._conn.execute("SELECT * FROM thread_file_operations_v1 "
                                      "WHERE state NOT IN ('failed','cancelled','expired','bound')")
-            columns = [d[0] for d in cursor.description]
-            rows = [_ManifestRow(zip(columns, row)) for row in cursor]
+            with closing(cursor):
+                columns = [d[0] for d in cursor.description]
+                rows = [_ManifestRow(zip(columns, row)) for row in cursor]
         self._recovery = deque(row["operation_id"] for row in rows)
         self._recovery_lock = threading.Lock()
         self._recovery_counts = dict(settled=0, held=0, pinned=0)
@@ -485,7 +486,7 @@ class ThreadFileUploads:
         revisions/stat proofs; this cursor alone grants no SQL authority.
         """
         if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
-                or self.db._conn.in_transaction):
+                or self.db.in_transaction):
             raise UploadError(UploadCode.CONFLICT)
         _uuid(operation_id)
         _uuid(send_id)
@@ -510,7 +511,7 @@ class ThreadFileUploads:
         be preempted. A crash discards only this cursor, never file ownership.
         """
         if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
-                or self.db._conn.in_transaction or type(work) is not UnpinPreparation
+                or self.db.in_transaction or type(work) is not UnpinPreparation
                 or work.issuer is not self._unpin_issuer or work.closed
                 or type(max_bytes) is not int or not 1 <= max_bytes <= CHUNK_BYTES
                 or type(max_seconds) not in (int, float) or not 0 <= max_seconds <= 10):
@@ -898,11 +899,11 @@ class ThreadFileUploads:
 
     @staticmethod
     def _read(conn: sqlite3.Connection, operation_id: str) -> dict[str, Any]:
-        cursor = conn.execute("SELECT * FROM thread_file_operations_v1 WHERE operation_id=?", (operation_id,))
-        row = cursor.fetchone()
-        if row is None:
-            raise UploadError(UploadCode.NOT_FOUND)
-        return _ManifestRow(zip((d[0] for d in cursor.description), row))
+        with closing(conn.execute("SELECT * FROM thread_file_operations_v1 WHERE operation_id=?", (operation_id,))) as cursor:
+            row = cursor.fetchone()
+            if row is None:
+                raise UploadError(UploadCode.NOT_FOUND)
+            return _ManifestRow(zip((d[0] for d in cursor.description), row))
 
     def _row(self, operation_id: str) -> dict[str, Any]:
         with self.db._lock:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import logging
+from contextlib import closing
 from pathlib import Path
 import threading
 import time
@@ -113,17 +114,18 @@ class HostCleanupRecovery:
                     rows = org.db._conn.execute("SELECT id,agent,task_id,CASE WHEN typeof(payload)='text' AND "
                         "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
                         "WHERE action=? ORDER BY id LIMIT 4097", (CLOSURE_ACTION,))
-                    for row in rows:
-                        raw = row["payload"]
-                        if type(raw) is not str or len(raw.encode()) > 16384 or len(captured) >= 4096:
-                            raise ValueError("closure population bound")
-                        size += len(raw.encode())
-                        if size > 2 * 1024 * 1024:
-                            raise ValueError("closure population bytes")
-                        fact = ThreadProducerClosure.model_validate_json(raw, strict=True)
-                        if (fact.org_slug, fact.thread_id, fact.agent_id) != (org.slug, row["task_id"], row["agent"]):
-                            raise ValueError("closure population owner")
-                        captured[row["id"]] = fact
+                    with closing(rows):
+                        for row in rows:
+                            raw = row["payload"]
+                            if type(raw) is not str or len(raw.encode()) > 16384 or len(captured) >= 4096:
+                                raise ValueError("closure population bound")
+                            size += len(raw.encode())
+                            if size > 2 * 1024 * 1024:
+                                raise ValueError("closure population bytes")
+                            fact = ThreadProducerClosure.model_validate_json(raw, strict=True)
+                            if (fact.org_slug, fact.thread_id, fact.agent_id) != (org.slug, row["task_id"], row["agent"]):
+                                raise ValueError("closure population owner")
+                            captured[row["id"]] = fact
                 previous[(org.slug, str(Path(org.db.db_path).resolve(strict=True)))] = captured
             except Exception:
                 logger.warning("Cleanup previous-producer population unavailable")

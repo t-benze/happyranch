@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import closing
 from runtime.infrastructure.thread_archive import after_thread_invocations_commit
 
 import base64
@@ -110,18 +111,18 @@ class ThreadsMixin:
 
     def _thread_has_founder_hold_uncommitted(self, thread_id: str) -> bool:
         """Current pending founder addresses; NULL history uses lexical IDs only."""
-        rows = self._conn.execute(
+        with closing(self._conn.execute(
             "SELECT addresses_founder, body_markdown FROM thread_messages "
             "WHERE thread_id = ? AND kind = 'message' AND speaker != 'founder' "
             "AND seq > (SELECT COALESCE(MAX(seq), 0) FROM thread_messages "
             "WHERE thread_id = ? AND kind = 'message' AND speaker = 'founder')",
             (thread_id, thread_id),
-        )
-        return any(
-            bool(row["addresses_founder"]) if row["addresses_founder"] is not None
-            else any(token.casefold() == "founder" for token in parse_mentions(row["body_markdown"]))
-            for row in rows
-        )
+        )) as rows:
+            return any(
+                bool(row["addresses_founder"]) if row["addresses_founder"] is not None
+                else any(token.casefold() == "founder" for token in parse_mentions(row["body_markdown"]))
+                for row in rows
+            )
 
     def _validate_thread_resolution_uncommitted(
         self, thread_id: str, speaker: str, *, founder_addressed: bool,
@@ -476,10 +477,9 @@ class ThreadsMixin:
 
     @_synchronized
     def get_thread(self, thread_id: str) -> ThreadRecord | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM threads WHERE id = ?", (thread_id,)
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         return self._row_to_thread(row) if row else None
 
     @_synchronized
@@ -521,8 +521,8 @@ class ThreadsMixin:
         else:
             query += f"ORDER BY t.started_at DESC LIMIT ?"
             params = (limit,)
-        cursor = self._conn.execute(query, params)
-        return [self._row_to_thread(r) for r in cursor.fetchall()]
+        rows = self._conn.execute(query, params).fetchall()
+        return [self._row_to_thread(r) for r in rows]
 
     @_synchronized
     def list_threads_page(
@@ -608,12 +608,12 @@ class ThreadsMixin:
         thread no matter how many newer threads exist. Ordered newest-started
         first.
         """
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM threads WHERE composed_from_task_id = ? "
             "ORDER BY started_at DESC",
             (task_id,),
-        )
-        return [self._row_to_thread(r) for r in cursor.fetchall()]
+        ).fetchall()
+        return [self._row_to_thread(r) for r in rows]
 
     @_synchronized
     def is_thread_participant(self, thread_id: str, agent_name: str) -> bool:
@@ -625,11 +625,11 @@ class ThreadsMixin:
 
     @_synchronized
     def list_thread_participants(self, thread_id: str) -> list[ThreadParticipant]:
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT thread_id, agent_name, added_at, added_by "
             "FROM thread_participants WHERE thread_id = ? ORDER BY added_at",
             (thread_id,),
-        )
+        ).fetchall()
         return [
             ThreadParticipant(
                 thread_id=r["thread_id"],
@@ -637,7 +637,7 @@ class ThreadsMixin:
                 added_at=datetime.fromisoformat(r["added_at"]),
                 added_by=r["added_by"],
             )
-            for r in cursor.fetchall()
+            for r in rows
         ]
 
     @_synchronized
@@ -660,12 +660,12 @@ class ThreadsMixin:
         for start in range(0, len(thread_ids), 500):
             batch = thread_ids[start:start + 500]
             placeholders = ", ".join("?" for _ in batch)
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
                 "SELECT thread_id, agent_name FROM thread_participants "
                 f"WHERE thread_id IN ({placeholders}) ORDER BY thread_id, added_at",
                 tuple(batch),
-            )
-            for row in cursor.fetchall():
+            ).fetchall()
+            for row in rows:
                 result[row["thread_id"]].append(row["agent_name"])
         return result
 
@@ -802,14 +802,14 @@ class ThreadsMixin:
         if not seqs:
             return {}
         placeholders = ",".join("?" for _ in seqs)
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM thread_message_attachments "
             f"WHERE thread_id = ? AND message_seq IN ({placeholders}) "
             "ORDER BY message_seq, ordinal",
             (thread_id, *seqs),
-        )
+        ).fetchall()
         out: dict[int, list[ThreadAttachment]] = {seq: [] for seq in seqs}
-        for row in cursor.fetchall():
+        for row in rows:
             out.setdefault(row["message_seq"], []).append(
                 ThreadAttachment(
                     artifact_name=row["artifact_name"],
@@ -840,8 +840,7 @@ class ThreadsMixin:
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
-        cursor = self._conn.execute(sql, params)
-        rows = cursor.fetchall()
+        rows = self._conn.execute(sql, params).fetchall()
         attachments_by_seq = self._attachments_for_messages(
             thread_id,
             [r["seq"] for r in rows],
@@ -878,11 +877,10 @@ class ThreadsMixin:
     def get_thread_message_by_seq(
         self, thread_id: str, seq: int
     ) -> ThreadMessage | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM thread_messages WHERE thread_id = ? AND seq = ?",
             (thread_id, seq),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         if not row:
             return None
         attachments_by_seq = self._attachments_for_messages(thread_id, [seq])
@@ -994,21 +992,19 @@ class ThreadsMixin:
 
     @_synchronized
     def get_pending_invocation(self, token: str) -> ThreadInvocation | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM thread_invocations "
             "WHERE invocation_token = ? AND status = 'pending'",
             (token,),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         return self._row_to_invocation(row) if row else None
 
     @_synchronized
     def get_invocation_any_status(self, token: str) -> ThreadInvocation | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM thread_invocations WHERE invocation_token = ?",
             (token,),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         return self._row_to_invocation(row) if row else None
 
     @_synchronized
@@ -1078,17 +1074,17 @@ class ThreadsMixin:
         status: ThreadInvocationStatus | None = None,
     ) -> list[ThreadInvocation]:
         if status is not None:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
                 "SELECT * FROM thread_invocations "
                 "WHERE thread_id = ? AND status = ? ORDER BY id",
                 (thread_id, status.value),
-            )
+            ).fetchall()
         else:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
                 "SELECT * FROM thread_invocations WHERE thread_id = ? ORDER BY id",
                 (thread_id,),
-            )
-        return [self._row_to_invocation(r) for r in cursor.fetchall()]
+            ).fetchall()
+        return [self._row_to_invocation(r) for r in rows]
 
     @_synchronized
     def list_pending_thread_invocations(self) -> list[ThreadInvocation]:
@@ -1097,12 +1093,12 @@ class ThreadsMixin:
         Used by the portability preflight quiescence check: a pending reply/
         bootstrap/task-followup invocation is in-flight work and must block.
         """
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM thread_invocations "
             "WHERE status = ? ORDER BY id",
             (ThreadInvocationStatus.PENDING.value,),
-        )
-        return [self._row_to_invocation(r) for r in cursor.fetchall()]
+        ).fetchall()
+        return [self._row_to_invocation(r) for r in rows]
 
     @_synchronized
     def list_started_invocations_for_agent(
@@ -1111,12 +1107,12 @@ class ThreadsMixin:
         """Return (invocation_token, thread_id) for pending invocations that
         have already started (``started_at`` is set) for ``agent_name``.
         """
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT invocation_token, thread_id FROM thread_invocations "
             "WHERE agent_name = ? AND status = 'pending' AND started_at IS NOT NULL",
             (agent_name,),
-        )
-        return [(row["invocation_token"], row["thread_id"]) for row in cursor.fetchall()]
+        ).fetchall()
+        return [(row["invocation_token"], row["thread_id"]) for row in rows]
 
     @_synchronized
     def list_invocations_for_thread_grouped_by_seq(
@@ -1186,10 +1182,10 @@ class ThreadsMixin:
     @_synchronized
     def list_open_thread_ids(self) -> list[str]:
         """Every OPEN thread id (activation cutover sweep at startup)."""
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT id FROM threads WHERE status = 'open' ORDER BY id",
-        )
-        return [r["id"] for r in cursor.fetchall()]
+        ).fetchall()
+        return [r["id"] for r in rows]
 
     @_synchronized
     def increment_thread_turns_used(self, thread_id: str, *, by: int = 1) -> None:
@@ -1415,11 +1411,10 @@ class ThreadsMixin:
         safe — the same thread can re-acquire the lock without deadlock.
         """
         # Read thread state under the @_synchronized lock.
-        cur = self._conn.execute(
+        row = self._conn.execute(
             "SELECT turns_used, turn_cap FROM threads WHERE id = ?",
             (thread_id,),
-        )
-        row = cur.fetchone()
+        ).fetchone()
         if row is None:
             raise KeyError(f"thread {thread_id} not found")
         turns_used = int(row["turns_used"])

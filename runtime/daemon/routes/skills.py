@@ -490,8 +490,7 @@ def agent_skills_effective(
             EligibilityRecipient, EligibilityRule, SkillEligibilityState,
             resolve_custom_skill_eligibility,
         )
-        conn = getattr(org.db, "_conn", org.db)
-        rows = conn.execute("""SELECT s.*, v.id AS version_id, v.content_hash,
+        rows = org.db.fetch_all_readonly("""SELECT s.*, v.id AS version_id, v.content_hash,
             v.validation_state, m.created_at AS materialized_at,
             m.session_id AS materialized_session_id
             FROM custom_skills s JOIN custom_skill_versions v ON v.id=s.current_version_id
@@ -500,7 +499,7 @@ def agent_skills_effective(
                 WHERE latest.skill_id=s.id AND latest.agent_name=?
                   AND latest.version_id=v.id AND latest.success=1
                 ORDER BY latest.created_at DESC, latest.id DESC LIMIT 1
-            ) WHERE s.org_slug=?""", (agent_id, slug)).fetchall()
+            ) WHERE s.org_slug=?""", (agent_id, slug))
         recipient = EligibilityRecipient(agent_id, (team,))
         for row in rows:
             rules = [EligibilityRule(**dict(rule)) for rule in custom_service.current_rules(org.db, row["id"])]
@@ -1315,14 +1314,13 @@ def skill_recover(body: SkillRecoverRequest, org: OrgDep) -> dict:
         if str(int(body.version)) != body.version:
             with writer.validation():
                 raise HTTPException(status_code=400, detail="version must be the B2 version ID")
-        conn = getattr(org.db, "_conn", org.db)
-        record = conn.execute(
+        record = org.db.fetch_one_readonly(
             """SELECT s.id AS skill_id, s.current_version_id, s.retired_at,
                       v.content_hash, v.content_artifact_key, v.validation_state
                  FROM custom_skills s JOIN custom_skill_versions v ON v.skill_id = s.id
                 WHERE s.org_slug = ? AND s.slug = ? AND v.id = ?""",
             (org.slug, body.slug, int(body.version)),
-        ).fetchone()
+        )
         if record is None:
             _recover_audit_event_mandatory(org.db, slug=body.slug, agent="operator", ok=False,
                 detail=f"No B2 custom-skill version found for {body.slug}@{body.version}", reason_codes=["b2_provenance_not_found"])
