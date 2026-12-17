@@ -382,21 +382,30 @@ from the new census must also have an absent task stat. Both passes must
 agree on membership and counts and inspect every live thread's cwd, root,
 exe, maps and private FDs again. Prior identities and namespace/root views
 must still match. The shared deadline and both final census checks remain
-in force. Renewed collection also rechecks target identity and the host
-mount digest. Further churn, unproven exits, incomplete reads or changed
-views refuse clearance. Earlier hits and errors remain in the result.
+in force. After all renewed collection, the scanner checks target identity
+and the host mount digest again. For foreign mount exclusions it also
+compares a fresh inode inventory and each thread's mount table with the
+original proofs under the same limits. Further churn, unproven exits,
+incomplete reads or changed views refuse clearance. Earlier hits and errors
+remain in the result.
 The scanner rechecks the host mount digest after relying on fresh group
 absence during final checks, even for a previously counted zombie. A later
-exit cannot erase a denied, failed or truncated namespace read. In both
-local and foreign mount namespaces, malformed or unterminated `maps`
-records prevent clearance. The scanner continues looking for hits within
-the existing limits.
+exit cannot erase a denied, failed or truncated namespace read. Denial,
+I/O error or truncation during identity lookup through a thread's root
+prevents clearance, including for absolute FD paths outside the literal
+target. Absent paths retain their existing handling. Links such as pipes
+need no pathname lookup. In both local and foreign mount namespaces,
+malformed or unterminated `maps` records prevent clearance. File-backed
+rows need an absolute pathname unless the foreign inode comparison covers
+them. Anonymous `00:00 0` rows may omit the pathname. The scanner continues
+looking for hits within the existing limits.
 
 Linux refusals include up to 64 `process_gap` entries in `cycles` and a
 `process_gaps_truncated` marker on overflow. Each records PID, TID (leader
 for group failures), last observed `comm` and `starttime` (stat field 22),
 the reason and the field and errno of the failing observation. Separate
-failures in one check get separate entries within the same limit. A capped
+failures in one check get separate entries within the same limit, even
+when they count as one unverified mount view for a thread. A capped
 read names its field. Logical drift has a null errno, as do read caps
 without a system error. Unobserved values are null.
 These diagnostics never authorize clearance. Clear receipts keep

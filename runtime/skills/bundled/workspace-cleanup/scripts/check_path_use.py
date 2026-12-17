@@ -291,12 +291,12 @@ class RealProc:
         p = f"{self.root}/{pid}/root{path}"
         try:
             out = Outcome(OK, os.stat(p), p)
-        except FileNotFoundError:
-            out = Outcome(VANISHED, None, p)
-        except PermissionError:
-            out = Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            out = Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            out = Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            out = Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            out = Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
         self._stat_cache[key] = out
         return out
 
@@ -992,8 +992,7 @@ def _matches_any(path: str | None, roots: dict) -> bool:
 CACHE_BASENAMES = ("node_modules", ".venv")
 
 
-def _path_identity(proc, pid: str, path: str, same_ns: bool):
-    st = proc.stat_path(path) if same_ns else proc.stat_through_root(pid, path)
+def _path_identity(st: Outcome):
     if st.kind != OK:
         return None
     return (getattr(st.value, "st_dev", None), getattr(st.value, "st_ino", None))
@@ -1050,6 +1049,10 @@ class _DeadlineProc:
     def gap(self, res: ScanResult, reason: str, pid: str, tid: str | None = None,
             *failures: _Failure | None) -> None:
         res.reasons.append(reason)
+        self.gap_details(res, reason, pid, tid, *failures)
+
+    def gap_details(self, res: ScanResult, reason: str, pid: str, tid: str | None,
+                    *failures: _Failure | None) -> None:
         key = pid, tid or pid
         comm, start = self.identities.get(key, (None, None))
         # Only failures supplied by this observation can explain this gap.
@@ -1627,14 +1630,14 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         if rec.role == "member" and rec.frontier_complete:
             _validate_frontier(proc, pid, rec, bounds, res, accounting)
 
-    # A successful refresh can only use the scanner's mount namespace.
-    # Recheck shared evidence after renewed reference collection. Foreign
-    # proofs are never refreshed and a switch of namespace is a refusal.
+    # Even a host-only refresh can outlive a foreign bind change or a new
+    # hard link to an already-held file. Compare against the original proofs.
     if refreshed:
         revalidate_target()
+        mounts.finish(proc, roots, res, expired)
     # A reaped zombie was already counted as exited before this phase.
-    if ((refreshed or accounting.group_absences != previous_absences
-         or res.coverage["exited"] != previous_exits) and mounts.host_unchanged(proc) is None):
+    elif ((accounting.group_absences != previous_absences or res.coverage["exited"] != previous_exits)
+          and mounts.host_unchanged(proc) is None):
         res.reasons.append("host_mount_unverified")
 
     # The last enumeration that contained no unprocessed process defines the
@@ -2094,6 +2097,8 @@ def _unverified(proc: _DeadlineProc, res: ScanResult, pid: str, tid: str,
     if reason not in res.reasons:
         proc.gap(res, reason, pid, tid, failure)
         res.coverage["mnt_ns_path_unverified"] += 1
+    elif failure is not None:
+        proc.gap_details(res, reason, pid, tid, failure)
 
 
 def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
@@ -2124,10 +2129,23 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
         elif kind in ("root", "cwd"):
             _unverified(proc, res, pid, tid)
 
-    def _inode_hit(value: str | None) -> bool:
+    def _inode_hit(value: str | None, tid: str | None, field: str) -> bool:
         if not value or not value.startswith("/"):
             return False
-        ident = _path_identity(proc, view, value, False)
+        st = proc.stat_through_root(view, value)
+        # Absent paths and deliberately skipped pseudo-files yield VANISHED.
+        # A failed lookup cannot exclude an alias.
+        if st.kind not in (OK, VANISHED):
+            reason = f"path_{st.kind}:{pid}:{tid}"
+            if reason not in res.reasons:
+                proc.gap(res, reason, pid, tid, (field, st.errno))
+                res.coverage["unreadable_same_user"] += 1
+                counter = {DENIED: "denied", TRUNCATED: "truncated"}.get(st.kind, "errors")
+                res.coverage[counter] += 1
+            else:
+                proc.gap_details(res, reason, pid, tid, (field, st.errno))
+            return False
+        ident = _path_identity(st)
         return any(rid is not None and ident == rid for rid in roots.values())
 
     def vanished_ref(kind: str, tid: str | None, missing: Outcome) -> None:
@@ -2170,7 +2188,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             rec.views[tid] = (mnt.value, usr.value, link.value)
         if _matches_any(link.value, roots):
             res.hits.append({"pid": pid, "tid": tid, "kind": kind, "evidence": link.value})
-        elif _inode_hit(link.value):
+        elif _inode_hit(link.value, tid, kind):
             res.hits.append({"pid": pid, "tid": tid, "kind": kind + "_inode",
                              "evidence": link.value})
 
@@ -2218,6 +2236,9 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 dev = os.makedev(*(int(x, 16) for x in parts[3].split(":")))
                 ino = int(parts[4])
                 if bool(dev) != bool(ino):
+                    raise ValueError
+                # Only a disjoint view has an independent descendant index.
+                if ino and directory_mounts is None and (len(parts) < 6 or not parts[5].startswith("/")):
                     raise ValueError
                 if directory_mounts is not None and (dev, ino) in mounts.inodes:
                     res.hits.append({"pid": pid, "tid": tid, "kind": "maps",
@@ -2284,7 +2305,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             if _matches_any(link.value, roots):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "fd",
                                  "evidence": link.value})
-            elif _inode_hit(link.value):
+            elif _inode_hit(link.value, tid, f"fd/{fd}"):
                 res.hits.append({"pid": pid, "tid": tid, "kind": "fd_inode",
                                  "evidence": link.value})
 
@@ -2399,12 +2420,21 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
                 prior_reasons = len(res.reasons)
                 if not same_ns:
                     res.coverage["mnt_ns_differs"] += 1
-                    unresolved = [root for root, rid in roots.items()
-                                  if rid is None or _path_identity(proc, view, root, False) != rid]
+                    unresolved = []
+                    for root, rid in roots.items():
+                        lookup = proc.stat_through_root(view, root)
+                        if rid is not None and _path_identity(lookup) == rid:
+                            continue
+                        # Preserve the absence check before mount exclusion.
+                        # Never retry a failed lookup into apparent absence.
+                        if lookup.kind == VANISHED:
+                            lookup = proc.stat_through_root(view, root)
+                        if lookup.kind not in (OK, VANISHED):
+                            _unverified(proc, res, pid, tid, ("root", lookup.errno))
+                        unresolved.append(lookup)
                     if unresolved:
                         if (self_mnt is not None and mnt.kind == OK and usr.kind == OK
-                                and all(proc.stat_through_root(view, root).kind == VANISHED
-                                        for root in unresolved)):
+                                and all(lookup.kind == VANISHED for lookup in unresolved)):
                             directory_mounts = mounts.begin(proc, pid, tid, roots, expired, res)
                         if directory_mounts is None:
                             _unverified(proc, res, pid, tid)
