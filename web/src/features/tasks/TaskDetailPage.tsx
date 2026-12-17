@@ -69,9 +69,9 @@ import { CancelTaskDialog } from './CancelTaskDialog';
 import { RevisitTaskDialog } from './RevisitTaskDialog';
 import { TaskSelectionSummary, latestSessionSelection, type LastRunSelection, type LastRunState } from './TaskSelectionSummary';
 import { ResolveEscalationDialog } from './ResolveEscalationDialog';
-import { DiscussTaskDialog, discussionWinner } from './DiscussTaskDialog';
+import { DiscussTaskDialog } from './DiscussTaskDialog';
 import { DiscussionRecovery } from './DiscussionRecovery';
-import { usePendingDiscussions, type DiscussionFormDraft } from './discussionStore';
+import { usePendingDiscussions, type PendingDiscussionSend } from './discussionStore';
 import { threadRef } from './TaskListRow';
 import { useTargetIdentity } from '@/lib/native/hooks';
 import { features } from '@/config/features';
@@ -1014,8 +1014,18 @@ export function TaskDetailPage(): JSX.Element {
   // Stored sends for this step on the current target are recovered whatever the link state.
   const targetIdentity = useTargetIdentity();
   const pendingDiscussions = usePendingDiscussions(targetIdentity, slug ?? '', taskId);
-  // A reopened undelivered draft stays bound to the target it was stored under.
-  const [discussInitial, setDiscussInitial] = useState<{ target: string | null; form: DiscussionFormDraft } | undefined>(undefined);
+  // The composer (and any reopened draft) belongs to the target, org and step
+  // it was opened for. This route component is reused across task IDs, so a
+  // change of any of them closes it instead of carrying it to another scope.
+  const discussScopeKey = `${targetIdentity ?? ''}:${slug ?? ''}:${taskId}`;
+  const [discussFor, setDiscussFor] = useState<{ scopeKey: string; editing?: PendingDiscussionSend } | null>(null);
+  const discussOpen = dialog === 'discuss' && discussFor?.scopeKey === discussScopeKey;
+  useEffect(() => {
+    if (discussFor && discussFor.scopeKey !== discussScopeKey) {
+      setDiscussFor(null);
+      setDialog((current) => (current === 'discuss' ? null : current));
+    }
+  }, [discussFor, discussScopeKey]);
   const dialogOrigin = useRef<HTMLButtonElement | null>(null);
   const openDialog = (next: Exclude<typeof dialog, null>, origin: HTMLButtonElement) => {
     dialogOrigin.current = origin;
@@ -1119,7 +1129,7 @@ export function TaskDetailPage(): JSX.Element {
           </Link>
         </Button>
       ) : discussion?.kind === 'none' ? (
-        <Button size="sm" variant="outline" onClick={(event) => openDialog('discuss', event.currentTarget)}>
+        <Button size="sm" variant="outline" onClick={(event) => { setDiscussFor({ scopeKey: discussScopeKey }); openDialog('discuss', event.currentTarget); }}>
           {t('tasks.discuss.action')}
         </Button>
       ) : discussion?.kind === 'unavailable' ? (
@@ -1308,11 +1318,13 @@ export function TaskDetailPage(): JSX.Element {
             )}
             <TaskPauseControls task={task.data} routes={routes} actions={headerActions} />
             <div className="mt-3 empty:hidden">
-              <DiscussionRecovery
-                records={pendingDiscussions}
-                winnerThreadId={discussionWinner(task.data)}
-                onEdit={discussion?.kind === 'none' ? (form) => { setDiscussInitial({ target: targetIdentity, form }); setDialog('discuss'); } : undefined}
-              />
+              {targetIdentity && (
+                <DiscussionRecovery
+                  scope={{ target: targetIdentity, slug: slug ?? '', taskId }}
+                  records={pendingDiscussions}
+                  onEdit={(record) => { setDiscussFor({ scopeKey: discussScopeKey, editing: record }); setDialog('discuss'); }}
+                />
+              )}
             </div>
           </header>
 
@@ -1438,13 +1450,13 @@ export function TaskDetailPage(): JSX.Element {
       {dialog === 'revisit' && (
         <RevisitTaskDialog taskId={taskId} onClose={() => setDialog(null)} />
       )}
-      {dialog === 'discuss' && task.data && (
+      {discussOpen && task.data?.task_id === taskId && (
         <DiscussTaskDialog
-          key={`${targetIdentity ?? ''}:${slug ?? ''}:${taskId}`}
+          key={discussScopeKey}
           task={task.data}
-          initialForm={discussInitial?.target === targetIdentity ? discussInitial.form : undefined}
-          onClose={() => { setDialog(null); setDiscussInitial(undefined); }}
-          onCommitted={(threadId) => { setDialog(null); setDiscussInitial(undefined); navigate(threadRoutes.detail(threadId)); }}
+          editing={discussFor?.editing}
+          onClose={() => { setDialog(null); setDiscussFor(null); }}
+          onCommitted={(threadId) => { setDialog(null); setDiscussFor(null); navigate(threadRoutes.detail(threadId)); }}
         />
       )}
       {dialog === 'resolve-continue' && (

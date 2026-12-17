@@ -445,7 +445,14 @@ function useTaskDiscussion(taskId: string): TaskDiscussionActions {
   return useMemo(() => ({
     preview: (body, signal) => tasksApi.previewTaskDiscussion(slug, taskId, body, signal),
     commit: (body) => tasksApi.commitTaskDiscussion(slug, taskId, body),
-    receipt: (key) => tasksApi.getTaskDiscussionReceipt(slug, taskId, key),
+    receipt: (key, generation) => tasksApi.getTaskDiscussionReceipt(slug, taskId, key, generation),
+    destination: async (generation) => {
+      const response = await tasksApi.getTask(slug, taskId, { pinnedRead: generation });
+      qc.setQueryData(['task', slug, taskId], response);
+      // The Tasks list shows the same tree: refresh it (other steps' details refetch when shown).
+      void invalidateTaskViews(qc, slug);
+      return response.task.discussion ?? null;
+    },
     settled: async (threadId) => {
       // Every task in the tree may now show the link: refresh all task details.
       await Promise.all([

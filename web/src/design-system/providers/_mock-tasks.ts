@@ -166,6 +166,7 @@ const MOCK_DISCUSSION: TaskDiscussionActions = {
   preview: async () => { throw { code: 'discussion_unavailable' }; },
   commit: async () => { throw { code: 'discussion_unavailable' }; },
   receipt: async () => ({ state: 'uncertain' }),
+  destination: async () => ({ kind: 'unavailable', root_id: null }),
   settled: async () => undefined,
   refresh: async () => undefined,
 };

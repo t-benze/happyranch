@@ -31,6 +31,7 @@ import type {
   ThreadMessagesPage,
   ThreadRecord,
   ThreadListPage,
+  TaskDiscussion,
 } from '@/lib/api/types';
 import type { threads as threadsApi } from '@/lib/api';
 import type { tasks as tasksApi } from '@/lib/api';
@@ -209,7 +210,14 @@ export type DiscussionReceiptLookup = Awaited<ReturnType<typeof tasksApi.getTask
 export interface TaskDiscussionActions {
   preview: (body: DiscussionDraftArgs, signal?: AbortSignal) => Promise<DiscussionPreviewResult>;
   commit: (body: DiscussionCommitArgs) => Promise<DiscussionReceiptResult>;
-  receipt: (key: string) => Promise<DiscussionReceiptLookup>;
+  /** Receipt read pinned to `generation` (the storing target's current one); never repinned. */
+  receipt: (key: string, generation: string) => Promise<DiscussionReceiptLookup>;
+  /**
+   * Fresh server read of this task's discussion projection, pinned to
+   * `generation`; updates the cached task views. Used after a receipt proved
+   * a send absent, before any action is offered.
+   */
+  destination: (generation: string) => Promise<TaskDiscussion | null>;
   settled: (threadId: string) => Promise<void>;
   /** Re-read the task views (retry after "Discussion unavailable"). */
   refresh: () => Promise<void>;

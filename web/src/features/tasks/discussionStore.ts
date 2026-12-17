@@ -12,7 +12,9 @@
  * draft and never resends automatically.
  */
 import { useMemo, useSyncExternalStore } from 'react';
-import type { DiscussionCommitArgs } from '@/hooks/tasks';
+import type { DiscussionCommitArgs, TaskDiscussionActions } from '@/hooks/tasks';
+import type { TaskDiscussion } from '@/lib/api/types';
+import { currentTargetIdentity, verifiedRepin } from '@/lib/native/target';
 
 export type DiscussionMode = 'new' | 'existing';
 
@@ -142,4 +144,145 @@ export function usePendingDiscussions(target: string | null, slug: string, taskI
     () => (JSON.parse(snapshot) as [PendingDiscussionSend, boolean][]).filter(([, flying]) => !flying).map(([p]) => p),
     [snapshot],
   );
+}
+
+// ---------------------------------------------------------------------------
+// Shared recovery resolution (one per stored command, per tab)
+//
+// Every surface that shows a stored command (task detail header, composer)
+// reads the same in-memory resolution, so a command is looked up once per
+// tab however many panels show it. A resolution only ever updates what those
+// panels display; it never closes a composer or navigates (only the send that
+// owns an active composer does that).
+// ---------------------------------------------------------------------------
+
+/** Display state of one stored command. */
+export type DiscussionResolution =
+  | { state: 'checking' }
+  | { state: 'uncertain' }
+  /** Proven absent (or stored as undelivered); reading the task's current destination. */
+  | { state: 'reconciling' }
+  /** Not delivered. `discussion` is the fresh server projection, null when that read failed. */
+  | { state: 'undelivered'; discussion: TaskDiscussion | null };
+
+/** A command a receipt proved committed (its stored record is already removed). */
+export interface DeliveredDiscussion {
+  id: string;
+  scope: DiscussionScope;
+  question: string;
+  threadId: string;
+}
+
+const recordId = (scope: DiscussionScope, requestKey: string) => keyFor(scope, requestKey);
+export const pendingDiscussionId = (record: PendingDiscussionSend) => recordId(record.scope, record.command.request_key);
+
+const resolutions = new Map<string, DiscussionResolution>();
+const delivered = new Map<string, DeliveredDiscussion>();
+const running = new Map<string, Promise<void>>();
+const autoStarted = new Set<string>();
+
+function setResolution(id: string, next: DiscussionResolution | null): void {
+  if (next) resolutions.set(id, next);
+  else resolutions.delete(id);
+  notify();
+}
+
+const subscribeLocal = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+
+export function useDiscussionResolution(record: PendingDiscussionSend): DiscussionResolution | null {
+  const id = pendingDiscussionId(record);
+  const raw = useSyncExternalStore(subscribeLocal, () => JSON.stringify(resolutions.get(id) ?? null), () => 'null');
+  return useMemo(() => JSON.parse(raw) as DiscussionResolution | null, [raw]);
+}
+
+/** Commands proven delivered in this tab for one target + org + step, until dismissed. */
+export function useDeliveredDiscussions(target: string | null, slug: string, taskId: string): DeliveredDiscussion[] {
+  const raw = useSyncExternalStore(
+    subscribeLocal,
+    () => JSON.stringify(target ? [...delivered.values()].filter((d) => d.scope.target === target && d.scope.slug === slug && d.scope.taskId === taskId) : []),
+    () => '[]',
+  );
+  return useMemo(() => JSON.parse(raw) as DeliveredDiscussion[], [raw]);
+}
+
+export function dismissDeliveredDiscussion(id: string): void {
+  delivered.delete(id);
+  notify();
+}
+
+/**
+ * Resolve one stored command: its own receipt (skipped once it is known to be
+ * undelivered), then, when absent, a fresh read of the task's discussion
+ * projection before any action is offered. Concurrent calls share one run;
+ * `auto` runs at most once per command per tab. Both reads are pinned to the
+ * storing target's generation; off that target nothing is read.
+ */
+export function resolveDiscussion(
+  record: PendingDiscussionSend,
+  actions: TaskDiscussionActions,
+  auto: boolean,
+): Promise<void> {
+  const id = pendingDiscussionId(record);
+  const existing = running.get(id);
+  // Share the running read; an automatic request is reconsidered once it ends
+  // (a no-op unless the stored state changed meanwhile).
+  if (existing) return auto ? existing.then(() => resolveDiscussion(record, actions, true)) : existing;
+  if (auto) {
+    // Once per command and stored state: a record another tab marked
+    // undelivered still gets its destination read here.
+    const autoKey = `${id}:${record.undelivered ? 'draft' : 'sent'}`;
+    if (autoStarted.has(autoKey)) return Promise.resolve();
+    autoStarted.add(autoKey);
+  }
+  const run = (async () => {
+    const generation = verifiedRepin(record.scope.target);
+    if (generation === null) {
+      setResolution(id, record.undelivered ? { state: 'undelivered', discussion: null } : { state: 'uncertain' });
+      return;
+    }
+    const key = record.command.request_key;
+    if (!record.undelivered) {
+      setResolution(id, { state: 'checking' });
+      let result: Awaited<ReturnType<TaskDiscussionActions['receipt']>> | null = null;
+      try {
+        result = await actions.receipt(key, generation);
+      } catch {
+        // A failed or stale lookup never proves absence.
+      }
+      if (result?.state === 'committed' && currentTargetIdentity() === record.scope.target) {
+        delivered.set(id, { id, scope: record.scope, question: record.form.question, threadId: result.thread_id });
+        setResolution(id, null);
+        clearPendingDiscussion(record.scope, key);
+        await actions.settled(result.thread_id).catch(() => undefined);
+        return;
+      }
+      if (result?.state !== 'absent') {
+        setResolution(id, { state: 'uncertain' });
+        return;
+      }
+      try {
+        writePendingDiscussion({ ...record, undelivered: true });
+      } catch {
+        // The draft stays visible in this tab even if the browser refuses the write.
+      }
+    }
+    // Absent: the tree may have been linked by another send meanwhile. Read
+    // its current destination before offering Edit and send.
+    setResolution(id, { state: 'reconciling' });
+    let discussion: TaskDiscussion | null = null;
+    try {
+      discussion = await actions.destination(generation);
+    } catch {
+      discussion = null;
+    }
+    setResolution(id, { state: 'undelivered', discussion });
+  })().finally(() => {
+    running.delete(id);
+    notify();
+  });
+  running.set(id, run);
+  return run;
 }

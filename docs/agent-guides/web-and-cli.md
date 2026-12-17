@@ -422,7 +422,10 @@ custody per composer instance) and `web/src/shared/threads/ThreadUploadQueue.tsx
 `web/src/shared/threads/unresolvedUploadCustody.ts` (page-level custody of detached
 uncertain work). `request()` gained a `rawBody` option for `application/octet-stream`
 chunks and a `pinnedTarget` option: a non-GET pinned to an earlier native target
-generation is Not sent after a target switch instead of being repinned.
+generation is Not sent after a target switch instead of being repinned. THR-441
+added `pinnedRead`, the GET counterpart: the read keeps that generation through
+the 401 bearer re-send and fails as a stale read after a switch instead of being
+repinned (used by task discussion receipt and destination reads).
 
 Behaviour:
 
@@ -6099,27 +6102,47 @@ defines the disclosure and delivery rules.
 - **Recovery.** Before sending, the exact command is stored in `localStorage`
   under its stable target identity (`browser` or desktop `kind:id`), org,
   selected step and request key, so tabs never overwrite each other and
-  another Host never sees or resolves it. A definitive refusal (4xx, or a coded
-  503) clears only that record, keeps the text and shows the reason.
-  `preview_changed` and `already_linked` require a fresh preview. A former name
-  refreshes identities and names the current name and permanent ID; a
-  code-only `invalid_body_mention` uses the localized fallback. Any other
-  failure is resolved by one receipt read, never by resending; a completion
-  that arrives after a target switch is ignored. Stored records are shown on
-  task detail whatever the link state (and listed on the Tasks page), each
-  read once by its own receipt: `committed` reports delivery and refreshes
-  task and thread views, `uncertain` keeps **Check again**, and `absent` keeps
-  the draft as undelivered. If the tree is already linked, that draft is shown
-  with the server-read winning thread (copy or discard); otherwise it can be
-  edited and sent after a fresh preview. The link itself never counts as
-  delivery, and a new send waits while an earlier one is unresolved.
+  another Host never sees or resolves it. A definitive refusal (a 4xx other
+  than 408 or 499, or a coded 503) clears only that record, keeps the text and
+  shows the reason. `preview_changed` and `already_linked` require a fresh
+  preview. A former name refreshes identities and names the current name and
+  permanent ID; a code-only `invalid_body_mention` uses the localized
+  fallback. Any other failure is resolved by the receipt read, never by
+  resending. Only the composer that sent a command, while it is still open and
+  on its original target, closes and opens the thread after the commit; a
+  completion that arrives after a target switch or dismissal changes nothing.
+  Stored records are shown on task detail whatever the link state and inside
+  the composer. Both share one resolution per command and tab
+  (`discussionStore.ts`): the record is read automatically at most once per
+  tab, with **Check again** for more, and concurrent reads of the same record
+  share one request. A receipt read (and the destination read below) is pinned
+  to the generation of the target that stored the command, including across a
+  401 bearer refresh (`pinnedRead`); after a target switch it fails as a stale
+  read and the record stays unresolved. A different tab still reads the record
+  itself. `committed` is reported in place with the thread link and refreshes
+  task and thread views. It never closes a composer, discards its text or
+  navigates. `uncertain` keeps **Check again**. `absent` keeps the draft as not
+  sent and then reads the task again from the server before offering any
+  action: a linked tree shows the winning thread (copy or discard), an
+  unlinked tree offers **Edit and send**, and a failed or unavailable read
+  offers **Check again**. Edit and send keeps the stored draft until the
+  composer stores its new command. The Tasks page counts unconfirmed sends and
+  saved unsent drafts separately, per command, with links to each step. The
+  link itself never counts as delivery, and a new send waits while an earlier
+  one is unresolved. The composer on task detail belongs to the target, org
+  and step it was opened for; changing any of them closes it, and the list
+  composer is not shown under another target or org.
 - **Thread transcript.** A Founder question with `discussion_card` shows the
   frozen card beneath it. The step link opens the selected task, the top-level
   task is listed when different, and the inline outcome or the conditional
   delayed rule follows (status and link once on finish, skipped if readers
   changed or the thread was archived). Tail replay rows never move the REST
-  page cursor and are not appended while REST pages remain; a replayed
-  card-less Founder row triggers a `/messages` re-read, and rows are merged by
+  page cursor and are not appended while REST pages remain. A replay row that
+  arrives before the first REST page, and a card-less Founder row that no REST
+  read has returned yet (including a duplicate replayed on reconnect), are
+  reconciled by one coalesced `/messages` read once no other read of that
+  transcript is running. A failed read is retried on the next tail event or
+  reconnect, not in a loop. Rows are deduplicated by seq and merged by
   transcript key without dropping card data. A `task_discussion_result` SYSTEM
   row reads "Top-level task … finished" with its status. A withheld delivery
   shows **Result not shared** and the reason in the task detail rail.

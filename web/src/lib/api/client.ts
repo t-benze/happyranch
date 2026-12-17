@@ -54,6 +54,13 @@ export interface RequestOptions {
    */
   pinnedTarget?: string;
   /**
+   * Pin a GET to one generation for its whole life, including the bearer
+   * re-send after a 401 (THR-441 receipt lookups). A changed generation is a
+   * `StaleTargetError`; unlike an ordinary read it is never repinned to the
+   * replacement target. Ignored for non-GET requests.
+   */
+  pinnedRead?: string;
+  /**
    * Raw binary body (THR-413 P8 upload chunks). Sent verbatim as
    * `application/octet-stream`; mutually exclusive with `body`.
    */
@@ -271,6 +278,12 @@ export async function repinBeforeSend(pinned: string, read: boolean): Promise<st
   return pinTarget(true);
 }
 
+/** A strict pin (`pinnedRead`): a changed generation is stale, never repinned. */
+function strictPin(pinned: string, read: boolean): string {
+  if (isStaleTarget(pinned)) throw staleOutcome(read);
+  return pinned;
+}
+
 /**
  * The bearer for an operation pinned under the current generation. A failed
  * bootstrap whose error body arrived after a target switch (R2-3) published
@@ -335,9 +348,11 @@ export interface Fenced {
  *   the generation changed before its headers or body (S8-2b; never unknown).
  * Everything else is returned for the caller's existing error handling.
  */
-export async function schemeFetch(url: string, init: RequestInit, pinned?: string): Promise<Fenced> {
+export async function schemeFetch(url: string, init: RequestInit, pinned?: string, strict = false): Promise<Fenced> {
   const read = (init.method ?? 'GET').toUpperCase() === 'GET';
-  const captured = pinned === undefined ? await pinTarget(read) : await repinBeforeSend(pinned, read);
+  const captured = pinned === undefined
+    ? await pinTarget(read)
+    : strict ? strictPin(pinned, read) : await repinBeforeSend(pinned, read);
   // F2 editor custody: while an editor still shows an older target's data,
   // no change is sent to the current target (the draft stays, Not sent).
   if (!read && targetCustodyHeld()) throw notSent();
@@ -472,6 +487,7 @@ async function doFetch(
   init: RequestInit,
   token: string,
   pinned: string,
+  strict = false,
 ): Promise<Fenced> {
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
@@ -479,7 +495,7 @@ async function doFetch(
     headers.set('Content-Type', 'application/json');
   }
   headers.set('Accept', 'application/json');
-  return schemeFetch(url, { ...init, headers, credentials: 'same-origin' }, pinned);
+  return schemeFetch(url, { ...init, headers, credentials: 'same-origin' }, pinned, strict);
 }
 
 export async function request<T = unknown>(
@@ -504,9 +520,12 @@ export async function request<T = unknown>(
   const read = (init.method ?? 'GET') === 'GET';
   // F1: one generation for the whole logical operation, pinned before the
   // bearer bootstrap and kept across the 401 re-send.
-  const pinned = opts.pinnedTarget !== undefined && !read
-    ? await repinBeforeSend(opts.pinnedTarget, read)
-    : await pinTarget(read);
+  const strict = opts.pinnedRead !== undefined && read;
+  const pinned = strict
+    ? strictPin(opts.pinnedRead as string, read)
+    : opts.pinnedTarget !== undefined && !read
+      ? await repinBeforeSend(opts.pinnedTarget, read)
+      : await pinTarget(read);
   let token: string;
   if (opts.auth) {
     // Scoped-token path: use the caller-supplied token (prepared under the pin).
@@ -515,7 +534,7 @@ export async function request<T = unknown>(
   } else {
     token = await pinnedToken(read);
   }
-  let fenced = await doFetch(url, init, token, pinned);
+  let fenced = await doFetch(url, init, token, pinned, strict);
 
   if (fenced.res.status === 401 && !opts.auth) {
     // Master-bearer retry (scoped tokens are single-use, so skip).
@@ -523,7 +542,7 @@ export async function request<T = unknown>(
     token = await pinnedToken(read);
     if (opts.replayOnUnauthorized !== false) {
       // A change is never re-sent to a different target (repinBeforeSend).
-      fenced = await doFetch(url, init, token, fenced.captured);
+      fenced = await doFetch(url, init, token, fenced.captured, strict);
     }
   }
   const res = fenced.res;

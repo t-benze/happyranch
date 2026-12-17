@@ -395,10 +395,71 @@ function useThreadTailSSE(threadId: string | undefined): void {
 
     const ctl = new AbortController();
     const { path, query } = threadsApi.threadTailPath(slug, threadId, sinceSeqRef.current);
+    const messagesKey = ['thread-messages', slug, threadId];
+    const messagesHash = JSON.stringify(messagesKey);
+
+    // Replay reconciliation. Replay rows omit REST-only fields (e.g. the
+    // THR-441 `discussion_card`) and can arrive before the first REST page.
+    // `outstanding` holds replayed sequences that still need an authoritative
+    // REST copy (seq -> time recorded); `replayOnly` holds sequences shown
+    // from replay that no REST read has returned yet. One coalesced
+    // /messages read (never more than one in flight, and never while another
+    // read of the same query is running) settles them. A failed read keeps
+    // them for the next tail event or reconnect; dedupe stays by seq.
+    const outstanding = new Map<number, number>();
+    const replayOnly = new Set<number>();
+    let reading = false;
+    let afterSettle = false;
+    const restHas = (data: InfiniteData<ThreadMessagesPage>, seq: number): boolean => {
+      if (replayOnly.has(seq)) return false;
+      if (data.pages.some((page) => page.messages.some((m) => m.seq === seq))) return true;
+      // Beyond a page that still has more: REST pagination will return it.
+      const last = data.pages[data.pages.length - 1];
+      return !!last?.has_more;
+    };
+    const reconcile = (): void => {
+      if (outstanding.size === 0 || reading || ctl.signal.aborted) return;
+      const state = qc.getQueryState(messagesKey);
+      if (state?.fetchStatus === 'fetching') {
+        // That read may predate these rows: check again once it settles.
+        afterSettle = true;
+        return;
+      }
+      const data = qc.getQueryData<InfiniteData<ThreadMessagesPage>>(messagesKey);
+      if (!data) {
+        // The initial load owns the first read; check after it settles.
+        afterSettle = true;
+        return;
+      }
+      for (const seq of [...outstanding.keys()]) if (restHas(data, seq)) outstanding.delete(seq);
+      if (outstanding.size === 0) return;
+      reading = true;
+      const started = Date.now();
+      qc.refetchQueries({ queryKey: messagesKey, exact: true }, { throwOnError: true }).then(
+        () => {
+          // Authoritative: whatever REST returned for rows recorded before this read stands.
+          for (const [seq, at] of [...outstanding]) if (at <= started) outstanding.delete(seq);
+        },
+        () => undefined,
+      ).finally(() => { reading = false; });
+    };
+    const unsubscribeCache = qc.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated' || JSON.stringify(event.query.queryKey) !== messagesHash) return;
+      if (event.action.type !== 'success' || event.action.manual) return;
+      // A REST read replaced the pages: its rows are authoritative.
+      const data = event.query.state.data as InfiniteData<ThreadMessagesPage> | undefined;
+      for (const page of data?.pages ?? []) for (const m of page.messages) replayOnly.delete(m.seq);
+      if (afterSettle) {
+        afterSettle = false;
+        queueMicrotask(reconcile);
+      }
+    });
 
     subscribeSSE<ThreadTailEvent | ThreadMessage>(path, {
       signal: ctl.signal,
       query,
+      // A (re)connect retries anything a failed read left outstanding.
+      onOpen: () => reconcile(),
       onMessage: (ev) => {
         // Replay events are full ThreadMessage objects (kind ∈ {message,
         // decline, system}); live events are ThreadTailEvent previews or
@@ -416,23 +477,31 @@ function useThreadTailSSE(threadId: string | undefined): void {
           // Full ThreadMessage from replay. The REST pages own pagination:
           // a replayed row never moves their `next_since_seq` cursor, and
           // while REST pages remain (has_more) it is not appended at all —
-          // the next REST page returns the authoritative copy. Replay rows
-          // omit REST-only fields (e.g. the THR-441 `discussion_card`), so a
-          // founder row is re-read from /messages to hydrate it.
+          // the next REST page returns the authoritative copy. A card-less
+          // founder row (or any row seen before REST data exists) is
+          // reconciled by the coalesced /messages read above.
           const msg = ev as ThreadMessage;
-          let appended = false;
+          const cardless = msg.speaker === 'founder' && msg.kind === 'message' && !msg.discussion_card;
           qc.setQueryData<InfiniteData<ThreadMessagesPage>>(
             ['thread-messages', slug, threadId],
             (prev) => {
-              // No REST data yet: the initial /messages load is authoritative.
-              if (!prev || prev.pages.length === 0) return prev;
-              // Check if already present across all pages
+              // No REST data yet: the in-flight initial read may predate this
+              // row, so it is reconciled once that read settles.
+              if (!prev || prev.pages.length === 0) {
+                outstanding.set(msg.seq, Date.now());
+                return prev;
+              }
+              // Already present: a replay-only card-less copy still needs hydration.
               for (const page of prev.pages) {
-                if (page.messages.some((m) => m.seq === msg.seq)) return prev;
+                if (page.messages.some((m) => m.seq === msg.seq)) {
+                  if (cardless && replayOnly.has(msg.seq)) outstanding.set(msg.seq, Date.now());
+                  return prev;
+                }
               }
               const last = prev.pages[prev.pages.length - 1];
               if (last.has_more) return prev;
-              appended = true;
+              replayOnly.add(msg.seq);
+              if (cardless) outstanding.set(msg.seq, Date.now());
               const lastPage = {
                 ...last,
                 messages: [...last.messages, msg].sort((a, b) => a.seq - b.seq),
@@ -446,9 +515,6 @@ function useThreadTailSSE(threadId: string | undefined): void {
               };
             },
           );
-          if (appended && msg.speaker === 'founder' && msg.kind === 'message' && !msg.discussion_card) {
-            qc.invalidateQueries({ queryKey: ['thread-messages', slug, threadId] });
-          }
         } else {
           // Preview, invocation-lifecycle, or system event — invalidate to
           // refetch the canonical rows (responder_status lives in messages;
@@ -460,11 +526,15 @@ function useThreadTailSSE(threadId: string | undefined): void {
           qc.invalidateQueries({ queryKey: ['thread-tasks', slug, threadId] });
           qc.invalidateQueries({ queryKey: ['thread', slug, threadId] });
         }
+        reconcile();
       },
     }).catch(() => {
       /* swallow */
     });
-    return () => ctl.abort();
+    return () => {
+      ctl.abort();
+      unsubscribeCache();
+    };
   }, [slug, threadId, qc]);
 }
 

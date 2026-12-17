@@ -331,20 +331,27 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
   const orgSlug = useOrgSlugOptional();
   const navigate = useNavigate();
   const targetIdentity = useTargetIdentity();
-  // THR-441: one Discuss task composer, opened from an empty Thread cell.
-  const [discussTask, setDiscussTask] = useState<TaskRecord | null>(null);
+  // THR-441: one Discuss task composer, opened from an empty Thread cell. It
+  // belongs to the target and org it was opened under; it is not shown under
+  // another one.
+  const discussScope = `${targetIdentity ?? ''}:${orgSlug ?? ''}`;
+  const [discussFor, setDiscussFor] = useState<{ task: TaskRecord; scope: string } | null>(null);
+  const discussTask = discussFor?.scope === discussScope ? discussFor.task : null;
+  const setDiscussTask = useCallback((task: TaskRecord | null) => {
+    setDiscussFor(task ? { task, scope: discussScope } : null);
+  }, [discussScope]);
   const discussOrigin = useRef<HTMLButtonElement | null>(null);
   const openDiscuss = useCallback((task: TaskRecord, origin: HTMLButtonElement) => {
     discussOrigin.current = origin;
     setDiscussTask(task);
-  }, []);
+  }, [setDiscussTask]);
   const closeDiscuss = useCallback(() => {
     setDiscussTask(null);
     const origin = discussOrigin.current;
     discussOrigin.current = null;
     // Radix restores focus to its trigger; this composer has none.
     window.setTimeout(() => { if (origin?.isConnected) origin.focus(); }, 0);
-  }, []);
+  }, [setDiscussTask]);
   // One owner per selected ordinary status plus the independent attention
   // traversal. Each owner keeps its own cursor, errors and Retry; the page owns
   // only presentation, grouping and scroll demand.

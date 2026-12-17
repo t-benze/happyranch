@@ -61,10 +61,13 @@ interface Props {
   /** The selected task (any step of the tree). */
   task: TaskRecord;
   onClose: () => void;
-  /** Called once with the destination after a committed receipt. */
+  /** Called once with the destination after THIS dialog's own send committed. */
   onCommitted: (threadId: string) => void;
-  /** A proven-undelivered draft reopened for editing (fresh preview required). */
-  initialForm?: DiscussionFormDraft;
+  /**
+   * A proven-undelivered stored draft reopened for editing (fresh preview
+   * required). Its record is kept until this dialog stores a new command.
+   */
+  editing?: PendingDiscussionSend;
 }
 
 type Notice =
@@ -178,13 +181,7 @@ function emptyForm(task: TaskRecord, agents: AgentSummary[], subject: string): D
   return { mode: 'new', subject, agents: owner, threadId: null, question: '' };
 }
 
-/** The tree's server-read destination, if any (display only; never proof of a send). */
-export function discussionWinner(task: TaskRecord | undefined): string | null {
-  const d = task?.discussion;
-  return d && (d.kind === 'native' || d.kind === 'manual') && d.thread_id ? d.thread_id : null;
-}
-
-export function DiscussTaskDialog({ task, onClose, onCommitted, initialForm }: Props): JSX.Element {
+export function DiscussTaskDialog({ task, onClose, onCommitted, editing }: Props): JSX.Element {
   const { t, render } = useTranslation();
   const slug = useOrgSlug() ?? '';
   const taskId = task.task_id;
@@ -196,11 +193,15 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, initialForm }: P
   const agents = useMemo(() => agentsQuery.data?.agents ?? [], [agentsQuery.data]);
   const agentOptions = useIdentityOptions(agents);
   const idBase = useId();
-  const records = usePendingDiscussions(target, slug, taskId);
+  // The draft being edited here (if any) stays stored until a new command replaces it.
+  const [source, setSource] = useState<PendingDiscussionSend | undefined>(editing);
+  const sourceKey = source?.command.request_key ?? null;
+  const allRecords = usePendingDiscussions(target, slug, taskId);
+  const records = useMemo(() => allRecords.filter((r) => r.command.request_key !== sourceKey), [allRecords, sourceKey]);
   // An earlier command for this step is still unresolved: no second send until its receipt is known.
   const blocked = records.some((r) => !r.undelivered);
 
-  const [form, setForm] = useState<DiscussionFormDraft | null>(initialForm ?? null);
+  const [form, setForm] = useState<DiscussionFormDraft | null>(editing?.form ?? null);
   const [phase, setPhase] = useState<Phase>('edit');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [search, setSearch] = useState('');
@@ -325,6 +326,9 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, initialForm }: P
       submittingRef.current = false;
       return;
     }
+    // The new stored command now holds this text: the edited draft is replaced.
+    if (source) clearPendingDiscussion(source.scope, source.command.request_key);
+    setSource(undefined);
     setNotice(null);
     setPhase('sending');
     const onTarget = () => currentTargetIdentity() === target;
@@ -334,7 +338,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, initialForm }: P
       if (!onTarget()) return;
       clearPendingDiscussion(scope, key);
       await actions.settled(receipt.thread_id).catch(() => undefined);
-      if (aliveRef.current) onCommitted(receipt.thread_id);
+      // Only this still-open composer, on its original target, closes and navigates.
+      if (aliveRef.current && onTarget()) onCommitted(receipt.thread_id);
     } catch (err) {
       if (!onTarget()) return;
       if (isDefinitiveRefusal(err)) {
@@ -388,12 +393,18 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, initialForm }: P
         </DialogHeader>
 
         <div className="flex min-w-0 flex-col gap-3">
-          <DiscussionRecovery
-            records={records}
-            winnerThreadId={discussionWinner(task)}
-            onCommitted={onCommitted}
-            onEdit={(restored) => { setNotice(null); setForm(restored); }}
-          />
+          {target && (
+            <DiscussionRecovery
+              scope={{ target, slug, taskId }}
+              records={records}
+              onEdit={(restored) => {
+                if (locked) return;
+                setNotice(null);
+                setForm(restored.form);
+                setSource(restored);
+              }}
+            />
+          )}
           {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
 
           <fieldset className="flex min-w-0 flex-col gap-2">
