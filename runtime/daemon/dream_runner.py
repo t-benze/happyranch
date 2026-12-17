@@ -487,19 +487,17 @@ async def _run_dream(
         elif adapter_check is not None and adapter_check.failure is not None:
             result = adapter_check.failure
         else:
-            # Pre-launch terminal winner (validator failure / prepare or spawn
-            # failure): nothing ran — fail closed with the durable first-wins
-            # reason, mirroring the materialization-failure path.
+            # A missing launch result can also mean the executor raised after
+            # submitting its callback. Let an admitted completion finish first.
             reason = f"session {outcome.terminal_reason.value} before launch"
-            org_state.db.update_dream(
-                dream_id,
-                status=DreamStatus.FAILED,
-                ended_at=datetime.now(timezone.utc),
-                error=reason,
-            )
-            AuditLogger(org_state.db).log_dream_failed(
-                dream_id, dream.agent_name, reason=reason,
-            )
+            async with org_state.db_lock:
+                if org_state.db.update_dream_status_if(
+                    dream_id, DreamStatus.RUNNING, DreamStatus.FAILED,
+                    ended_at=datetime.now(timezone.utc), error=reason,
+                ):
+                    AuditLogger(org_state.db).log_dream_failed(
+                        dream_id, dream.agent_name, reason=reason,
+                    )
             return
 
     from runtime.skills.usage import observe_skill_use

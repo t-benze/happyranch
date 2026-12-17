@@ -1732,21 +1732,27 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_dream_executor_settlement_during_publication(self) -> None:
         from runtime.daemon import dream_runner
         from runtime.infrastructure.kb_store import KBStore
+        from runtime.orchestrator.host_supervisor import build_default_host_supervisor
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        from runtime.platform.session_backend import BackendPrepareError, LaunchSpec
 
         loop = asyncio.get_running_loop()
         install = KBStore.install
         acquire = self.org.db_lock.acquire
-        for n, (error, status, action) in enumerate((
-            ("timed out", DreamStatus.TIMEOUT, "dream_timeout"),
-            ("executor failed", DreamStatus.FAILED, "dream_failed"),
-            ("", DreamStatus.FAILED, "dream_failed"),
+        for n, (error, status, action, supervised) in enumerate((
+            ("timed out", DreamStatus.TIMEOUT, "dream_timeout", False),
+            ("executor failed", DreamStatus.FAILED, "dream_failed", False),
+            ("", DreamStatus.FAILED, "dream_failed", False),
+            ("session prepare_failure before launch", DreamStatus.FAILED, "dream_failed", True),
         )):
             result = SimpleNamespace(success=not error, error=error, session_id="synthetic")
-            item = self.candidate(f"oak-{n}")
-            payload = dict(summary="Quiet", kb_candidates=[item], memory_proposals=[self.proposal()])
-            for callback_first in (False, True):
-                with self.subTest(reason=error or "no_callback", callback_first=callback_first):
-                    did = f"DREAM-{101 + 2*n + int(callback_first)}"
+            timings = ("late", "installing", "completed") if supervised else ("late", "installing")
+            for i, timing in enumerate(timings):
+                callback_first = timing != "late"
+                with self.subTest(reason="supervisor" if supervised else error or "no_callback", timing=timing):
+                    did = f"DREAM-{101 + 3*n + i}"
+                    item = self.candidate(f"oak-{n}-{i}")
+                    payload = dict(summary="Quiet", kb_candidates=[item], memory_proposals=[self.proposal()])
                     self.dream(did, status=DreamStatus.PENDING)
                     url = f"{self.api}/dreams/{did}/complete"
                     installed, release = threading.Event(), threading.Event()
@@ -1754,14 +1760,20 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
 
                     def pause(store, writes, index):
                         install(store, writes, index)
-                        installed.set()
-                        self.assertTrue(release.wait(8))
+                        if timing == "installing":
+                            installed.set()
+                            self.assertTrue(release.wait(8))
 
                     def execute(**kwargs):
                         if callback_first:
                             callbacks.append(asyncio.run_coroutine_threadsafe(
                                 self.client.post(url, json=payload), loop))
-                            self.assertTrue(installed.wait(8))
+                            if timing == "completed":
+                                callbacks[0].result(8)
+                            else:
+                                self.assertTrue(installed.wait(8))
+                            if supervised:
+                                raise OSError("synthetic executor failure after callback submission")
                         return result
 
                     async def contend():
@@ -1770,13 +1782,23 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                             release.set()
                         return await acquire()
 
+                    executor = SimpleNamespace(run=Mock(side_effect=execute),
+                        build_launch_spec=lambda **kw: LaunchSpec(argv=("synthetic",)))
+                    host = None
+                    if supervised:
+                        backend = PassthroughBackend()
+                        if not callback_first:
+                            backend.prepare = Mock(side_effect=BackendPrepareError("synthetic"))
+                        host = build_default_host_supervisor(backend=backend, publisher=lambda receipt: None)
                     with patch.object(KBStore, "install", pause), patch.object(self.org.db_lock, "acquire", contend), \
                             patch.object(dream_runner, "resolve_managed_skills_index", return_value="SKILLS"):
                         try:
                             await dream_runner.run_dream(org_state=self.org, dream_id=did,
-                                settings=self.org.settings, executor_factory=lambda *_: SimpleNamespace(run=execute))
+                                settings=self.org.settings, executor_factory=lambda *_: executor, host_supervisor=host)
                         finally:
                             release.set()
+                        if supervised and not callback_first:
+                            executor.run.assert_not_called()
                         if callback_first:
                             self.assertEqual(len(callbacks), 1)
                             response = await asyncio.wrap_future(callbacks[0])
