@@ -1132,7 +1132,7 @@ def n1(w: Witness) -> None:
     (thread / 'ns/mnt').unlink()
     (thread / 'ns/mnt').symlink_to('mnt:[1]')
 
-    # Both groups now share the host view. Only 32 grows. Group 42
+    # Both groups now share the host view. Only 32 grows or exits. Group 42
     # retains an object whose only surviving name may be inside the tree.
     for path in (leader, thread):
         (path / 'root').unlink()
@@ -1147,12 +1147,22 @@ def n1(w: Witness) -> None:
             (member / 'stat').write_text(f'{tid} (worker) S 0 ' + '0 ' * 15 + f'{count} 0 123\n')
         (local_group / 'stat').write_text((leader / 'stat').read_text())
 
-    for start, end in ((1, 2), (53, 87)):
-        for mode in ('fd', 'maps', 'outside'):
+    exits = ((size, 0, stage, reverse) for size in (1, 53)
+             for stage in ('classified', 'mount', 'last') for reverse in (False, True))
+    for start, end, stage, reverse in ((1, 2, 'grow', False), (53, 87, 'grow', False), *exits):
+        modes = ('fd', 'maps', 'outside')
+        # Exercise incomplete proof after the holder goes first, when no
+        # further peer census can discover the newly added hard link.
+        if stage == 'last' and reverse and start == 53:
+            modes += ('fd-denied', 'maps-denied', 'drift')
+        for mode in modes:
             name = f'mixed-{mode}-{start}-{end}'
+            if not end:
+                order = 'holder-first' if reverse else 'peer-first'
+                name = f'exit-{stage}-{order}-{mode}-{start}'
             grow(start)
             outside = w.evidence / 'open-name'
-            remaining = (w.evidence if mode == 'outside' else target) / 'remaining'
+            remaining = (target if mode in ('fd', 'maps') else w.evidence) / 'remaining'
             opened = outside.open('x+b')
             opened.write(b'x')
             opened.flush()
@@ -1165,30 +1175,62 @@ def n1(w: Witness) -> None:
             if mode != 'maps':
                 (thread / 'fd/6').symlink_to(handle)
             if mode != 'fd':
-                mapping = mmap.mmap(opened.fileno(), 1, access=mmap.ACCESS_READ)
+                options = {'trackfd': False} if sys.version_info >= (3, 13) else {}
+                mapping = mmap.mmap(opened.fileno(), 1, access=mmap.ACCESS_READ, **options)
                 row, = (line for line in Path('/proc/self/maps').read_text().splitlines() if line.endswith(label))
                 (thread / 'maps').write_text(row + '\n')
             if mode == 'maps':
                 opened.close()
             source = scanner.RealProc(str(proc))
             read, readlink, stat_link = source.read_text, source.readlink, source.stat_link
+            list_pids, listdir = source.list_pids, source.listdir
+            retired_group = w.root / 'retired-peer'
+            enumerations = censuses = 0
             host_reads = 0
             checked = set()
+
+            def mixed_pids(limit: int) -> scanner.Outcome:
+                nonlocal enumerations
+                enumerations += 1
+                # The first enumeration has been classified before the next one.
+                if stage == 'classified' and enumerations == 2:
+                    local_group.rename(retired_group)
+                value = list_pids(limit)
+                if reverse:
+                    value.value.reverse()
+                return value
+
+            def mixed_census(pid: str, rel: str, limit: int) -> scanner.Outcome:
+                nonlocal censuses
+                if pid == '32' and rel == 'task':
+                    censuses += 1
+                    # Two collection passes, one unchanged probe, then the final pair.
+                    if stage == 'last' and censuses == 5:
+                        local_group.rename(retired_group)
+                        if mode == 'drift':
+                            os.link(remaining, target / 'late')
+                return listdir(pid, rel, limit)
 
             def mixed_read(pid: str, rel: str, limit: int) -> scanner.Outcome:
                 nonlocal host_reads
                 value = read(pid, rel, limit)
                 if pid == '99' and rel == 'mountinfo':
                     host_reads += 1
-                    if host_reads == 2:
+                    if host_reads == 2 and stage == 'grow':
                         grow(end)
+                    elif host_reads == 2 and stage == 'mount':
+                        local_group.rename(retired_group)
                 if pid == '42' and rel == 'task/42/maps' and host_reads >= 2:
                     checked.add('maps')
+                    if mode == 'maps-denied':
+                        return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
                 return value
 
             def mixed_stat(pid: str, rel: str) -> scanner.Outcome:
                 if pid == '42' and rel == 'task/42/fd/6' and host_reads >= 2:
                     checked.add('fd')
+                    if mode == 'fd-denied':
+                        return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
                 return stat_link(pid, rel)
 
             def mixed_link(pid: str, rel: str) -> scanner.Outcome:
@@ -1196,13 +1238,31 @@ def n1(w: Witness) -> None:
                     return scanner.Outcome(scanner.OK, os.readlink(handle))
                 return readlink(pid, rel)
 
+            source.list_pids = mixed_pids
+            source.listdir = mixed_census
             source.read_text = mixed_read
             source.stat_link = mixed_stat
             source.readlink = mixed_link
             result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
-            ok = host_reads == 3 and len(list((local_group / 'task').iterdir())) == end
+            if end:
+                ok = host_reads == 3 and len(list((local_group / 'task').iterdir())) == end
+            else:
+                ok = (retired_group.exists() and not local_group.exists()
+                      and result.coverage['exited'] == (1 if stage == 'classified' else start)
+                      and len(list((retired_group / 'task').iterdir())) == start)
+                retired_group.rename(local_group)
             if mode == 'outside':
                 ok = ok and result.state == 'clear_observation' and checked == {'fd', 'maps'}
+            elif mode == 'drift':
+                ok = (ok and handle.samefile(target / 'late') and result.state == 'unknown'
+                      and result.reasons == ['candidate_inodes_unverified']
+                      and any(row.get('field') == 'target' for row in result.cycles))
+                (target / 'late').unlink()
+            elif mode in ('fd-denied', 'maps-denied'):
+                field = 'fd/6' if mode == 'fd-denied' else 'maps'
+                ok = ok and result.state == 'unknown' and any(
+                    row['phase'] == 'process_gap' and row['pid'] == row['tid'] == '42'
+                    and row['field'] == field and row['errno'] == errno.EACCES for row in result.cycles)
             else:
                 kind = 'fd_inode' if mode == 'fd' else 'maps'
                 ok = ok and result.state == 'blocked' and any(

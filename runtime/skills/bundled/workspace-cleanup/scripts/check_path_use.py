@@ -1021,6 +1021,7 @@ class _Rec:
     dead_refs: set[str] = field(default_factory=set)
     frontier_complete: bool = False
     frontier_passes: int = 0
+    renewed_objects: bool = False
     views: dict[str, tuple[str, str, str]] = field(default_factory=dict)
 
 
@@ -1625,9 +1626,17 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
     revalidate_target()
     mounts.finish(proc, roots, res, expired)
 
-    # Discover every renewal before final validation. Even an earlier,
-    # unchanged group can hold a deleted alias of a candidate file.
-    refreshed: set[str] = set()
+    # A peer can disappear as late as the last admission census, after
+    # earlier groups have spent their pass budget. Prepare one inventory
+    # before renewal so even apparently stable survivors can be checked.
+    if (mounts.host_verified and mounts.inodes is None
+            and any(rec.frontier_complete for rec in records.values())):
+        try:
+            mounts.inodes = _tree_inodes(roots, expired)
+        except (OSError, ValueError, TypeError) as exc:
+            proc.gap(res, "candidate_inodes_unverified", self_pid, None,
+                     ("target", getattr(exc, "errno", None)))
+
     previous_exits = res.coverage["exited"]
     previous_absences = accounting.group_absences
     for pid, rec in records.items():
@@ -1637,29 +1646,29 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
                 and self_mnt is not None and not rec.dead_refs
                 and rec.views.keys() == rec.frontier.keys()
                 and all(view[0] == self_mnt for view in rec.views.values())):
-            passes = rec.frontier_passes
             _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
                          accounting, mounts)
-            if rec.frontier_passes > passes + 1:
-                refreshed.add(pid)
 
-    if refreshed and mounts.inodes is None:
-        res.reasons.append("candidate_inodes_unverified")
+    # Every potentially clear observation takes this gate, regardless of
+    # when membership changed. Keep collecting peer hits on renewal even
+    # if another read already refused clearance.
+    check_objects = not res.reasons or any(rec.renewed_objects for rec in records.values())
+    if (check_objects and mounts.inodes is None
+            and any(rec.frontier_complete for rec in records.values())):
+        proc.gap(res, "candidate_inodes_unverified", self_pid, None, ("target", None))
     for pid, rec in records.items():
         if expired():
             break
         if rec.role != "member" or not rec.frontier_complete:
             continue
-        # Renewed groups just checked every object on both passes.
-        if refreshed and pid not in refreshed and mounts.inodes is not None:
+        if check_objects and not rec.renewed_objects and mounts.inodes is not None:
             _scan_member(proc, pid, rec, roots, bounds, res, self_mnt, expired,
                          accounting, mounts, final_objects=True)
         else:
             _validate_frontier(proc, pid, rec, bounds, res, accounting)
 
-    # Even a host-only refresh can outlive a foreign bind change or a new
-    # hard link to an already-held file. Compare against the original proofs.
-    if refreshed:
+    # Compare against the same inventory even if the last group exited.
+    if check_objects and mounts.inodes is not None:
         revalidate_target()
         mounts.finish(proc, roots, res, expired)
     # A reaped zombie was already counted as exited before this phase.
@@ -2077,7 +2086,7 @@ def _tree_inodes(roots: dict, expired: Callable[[], bool]) -> set[tuple[int, int
 
 @dataclass
 class _MountProof:
-    """Share one bounded candidate index across foreign and renewed observations."""
+    """Share one bounded candidate index across all groups."""
     host_pid: str
     host_digest: bytes | None
     host_verified: bool
@@ -2109,29 +2118,36 @@ class _MountProof:
             if host is None:
                 return None
             directories = _disjoint_mounts(host, other.value, roots, expired)
-            if self.inodes is None:
-                self.inodes = _tree_inodes(roots, expired)
-            self.tables[pid, tid] = hashlib.sha256(other.value.encode()).digest()
-            return directories
+            digest = hashlib.sha256(other.value.encode()).digest()
         except (OSError, ValueError, OverflowError, TypeError):
             return None
+        if self.inodes is None:
+            try:
+                self.inodes = _tree_inodes(roots, expired)
+            except (OSError, ValueError, OverflowError, TypeError) as exc:
+                _unverified(proc, res, pid, tid, ("target", getattr(exc, "errno", None)))
+                return None
+        self.tables[pid, tid] = digest
+        return directories
 
     def finish(self, proc: _DeadlineProc, roots: dict, res: ScanResult, expired: Callable[[], bool]) -> None:
         failure = None
         try:
             stable = self.inodes is None or self.inodes == _tree_inodes(roots, expired)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, TypeError) as exc:
             stable = False
             failure = getattr(exc, "errno", None)
         if not stable and not self.tables:
             proc.gap(res, "candidate_inodes_unverified", self.host_pid, None, ("target", failure))
         host = self.host_unchanged(proc, res)
         for (pid, tid), digest in self.tables.items():
+            if not stable:
+                _unverified(proc, res, pid, tid, ("target", failure))
             if expired():
                 _unverified(proc, res, pid, tid)
                 return
             other = proc.read_text(pid, f"task/{tid}/mountinfo", 1 << 20)
-            if (not stable or host is None or other.kind != OK
+            if (host is None or other.kind != OK
                     or hashlib.sha256(other.value.encode()).digest() != digest):
                 _unverified(proc, res, pid, tid, ("mountinfo", other.errno) if other.kind != OK else None)
 
@@ -2422,14 +2438,6 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
             if set(tids) == set(rec.frontier):
                 return
             rec.frontier_complete = False
-            # A changed host group needs object coverage for both passes.
-            # Do not walk an unverified host layout (already a refusal).
-            if mounts.host_verified and mounts.inodes is None:
-                try:
-                    mounts.inodes = _tree_inodes(roots, expired)
-                except (OSError, ValueError, TypeError) as exc:
-                    _identity_gap(proc, res, pid, "refresh_inodes", None,
-                                  ("target", getattr(exc, "errno", None)))
             # Only previously bracketed nonleaders independently confirmed
             # absent can retire. A lost group census never proves group exit.
             for tid in rec.frontier.keys() - set(tids):
@@ -2582,6 +2590,7 @@ def _scan_member(proc, pid: str, rec: _Rec, roots: dict, bounds: Bounds,
         if (compatible and previous_tids == tids
                 and set(rec.frontier) == set(tids)):
             rec.frontier_complete = True
+            rec.renewed_objects = refresh and mounts.inodes is not None
             return
         previous_tids = tids
     _identity_gap(proc, res, pid, "frontier_nonconvergent")

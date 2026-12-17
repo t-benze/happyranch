@@ -384,16 +384,21 @@ exe, maps and private FDs again. Prior identities and namespace/root views
 must still match. The shared deadline and both final census checks remain
 in force. On both passes the scanner compares held file descriptors and
 file-backed mappings by device and inode against the same bounded candidate
-inventory used for foreign mount checks. If any group needs renewed
-collection, the scanner also checks every other non-exempt same-user
-group's live threads against that inventory. It reads their private FDs
-and mappings within the final identity and namespace/root checks, even
-when membership stayed stable. A matching object blocks even if its
-reported name lies outside the tree or ends in ` (deleted)`. Incomplete
-object coverage prevents clearance. After renewed collection the scanner
-rechecks target identity, the inode inventory, the host mount digest and
-any foreign mount tables under the same limits. Further churn, unproven
-exits, incomplete reads or changed views refuse clearance. Earlier hits
+inventory used for foreign mount checks.
+
+Clearance requires FD and mapping identities for every live thread in
+every surviving non-exempt same-user group. A peer can disappear as late
+as the last census. The scanner therefore checks even apparently stable
+groups within the final identity and namespace/root checks, reusing both
+full passes for groups that renewed collection. This covers new processes,
+thread growth, worker exit and whole-group loss at any stage, in either
+group order. A matching object blocks even if its reported name lies
+outside the tree or ends in ` (deleted)`. After these checks the scanner
+revalidates the target, the same inode inventory, the host mount digest
+and any foreign mount tables within the existing limits and deadline.
+Incomplete coverage prevents clearance and records the failed field and
+available errno. Further churn, unproven exits, incomplete reads or
+changed views also prevent clearance. Earlier hits
 and errors remain in the result. For a non-exempt member, an executable
 seen under the candidate during classification still blocks after group
 exit. A denied or failed executable read still prevents clearance and
