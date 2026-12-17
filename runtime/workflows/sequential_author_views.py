@@ -1,6 +1,7 @@
 """Founder-only views of immutable original receipts and active heads."""
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import ExitStack
 from typing import Any, Callable
@@ -96,8 +97,35 @@ def _project(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, row: dict
     return result
 
 
-def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, key: str) -> dict:
-    _require(read_sequential_layout(conn, deadline=budget.deadline).authoring, 'migration_required')
+def _list_revision(conn: sqlite3.Connection, slug: str) -> tuple | None:
+    """Observe the whole pinned database, including native and retained readers."""
+    from runtime.infrastructure.workflow_schema_load import _bookend, _default_policy
+
+    # Compare data_version only on the very same connection. total_changes
+    # covers its own DML. The bookend also binds schema, attachments, SQLite
+    # options and limits. File stamps are extra invalidators, never the proof.
+    state = _bookend(conn)
+    if (state is None or not conn.in_transaction or not _default_policy()
+            or conn.row_factory not in (None, sqlite3.Row)):
+        return None
+    try:
+        if (conn.execute('PRAGMA main.journal_mode').fetchone()[0] != 'wal'
+                or conn.execute('SELECT 1 FROM sqlite_temp_schema LIMIT 1').fetchone()):
+            return None
+        path = conn.execute('PRAGMA database_list').fetchone()[2]
+        files = []
+        for name in (path, path + '-wal'):
+            info = os.stat(name)
+            files.append((info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns))
+    except (OSError, sqlite3.Error, TypeError, IndexError, ValueError):
+        return None
+    return os.getpid(), slug, state, tuple(files)
+
+
+def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, key: str,
+          *, cache_owner: Any = None) -> dict:
+    layout = read_sequential_layout(conn, deadline=budget.deadline)
+    _require(layout.authoring, 'migration_required')
     full_checked = False
 
     def _check(ids: set[str], *, catalog: bool = False, include_current: bool = True) -> None:
@@ -106,7 +134,15 @@ def _read(conn: sqlite3.Connection, slug: str, budget: _ReadBudget, kind: str, k
                                      definition_ids=frozenset(ids), catalog=catalog, include_current=include_current)
         # The compatibility reader covers every definition in this request's pinned snapshot.
         if checked is None and not full_checked:
-            read_sequential_history(conn, expected_org_slug=slug, deadline=budget.deadline)
+            revision = previous = None
+            if kind == 'list' and not layout.pending and cache_owner is not None:
+                revision = _list_revision(conn, slug)
+                previous = getattr(cache_owner, '_author_list_revision', None)
+                cache_owner._author_list_revision = None
+            if revision is None or revision != previous:
+                read_sequential_history(conn, expected_org_slug=slug, deadline=budget.deadline)
+            if revision is not None and revision == _list_revision(conn, slug):
+                cache_owner._author_list_revision = revision
             full_checked = True
 
     if kind == 'operation':
@@ -149,11 +185,18 @@ async def read_authoring(org: Any, kind: str, key: str, revalidate: Callable[[],
             for name in capture.profile_names:
                 locks.enter_context(authority._profile_coordinator.profile_read(name))
             locks.enter_context(authority._publisher_lock)
+            # A joined transaction may contain writes that later roll back
+            # without changing total_changes. Never reuse or publish from it.
+            cache_owner = None
+            if kind == 'list':
+                locks.enter_context(org.db._lock)
+                if not org.db._conn.in_transaction:
+                    cache_owner = authority
             conn = locks.enter_context(org.db.coherent_read_view())
             locks.enter_context(_sql_budget(conn, budget))
             revalidate()
             _current_authority(conn, authority, capture, budget)
-            result = _read(conn, org.slug, budget, kind, key)
+            result = _read(conn, org.slug, budget, kind, key, cache_owner=cache_owner)
             budget.reserve(96 * len(_bytes(result)) + 4096)
             _current_authority(conn, authority, capture, budget)
             revalidate()
