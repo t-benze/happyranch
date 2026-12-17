@@ -1,0 +1,335 @@
+"""Digest-bound KB maintenance under the org DB and KB writer gates."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from hashlib import sha256
+import json
+import os
+import re
+from typing import NoReturn
+
+from fastapi import HTTPException
+
+from runtime.daemon.org_state import OrgState
+from runtime.infrastructure.kb_inventory import (
+    analyze, canonical, digest, fingerprint, inventory, promoted, read_bytes,
+)
+from runtime.infrastructure.kb_store import KBEntry, KBStore, KBWrite, SLUG_RE
+from runtime.org_secrets.content import admit, command_time
+
+
+def refuse(code: str = "kb_plan_invalid", status: int = 422, **fields: object) -> NoReturn:
+    raise HTTPException(status, detail=dict(code=code, **fields))
+
+
+def stale() -> NoReturn:
+    refuse("kb_plan_stale", 409)
+
+
+def validate(actions: list, entries: dict[str, KBEntry]) -> None:
+    sources = set()
+    for row in actions:
+        if not isinstance(row, dict) or set(row) - {"slug", "survivor_slug", "reason", "evidence"}:
+            refuse()
+        source, target = row.get("slug"), row.get("survivor_slug")
+        reason, evidence = row.get("reason"), row.get("evidence", "")
+        if (not isinstance(source, str) or not isinstance(target, str) or not isinstance(evidence, str)
+                or not SLUG_RE.fullmatch(source) or not SLUG_RE.fullmatch(target)
+                or source not in entries or target not in entries or source in sources
+                or reason not in ("duplicate", "superseded", "contradicted") or len(evidence) > 2048):
+            refuse()
+        if reason == "duplicate":
+            key = fingerprint(entries[source])
+            if not key[1] or key != fingerprint(entries[target]):
+                refuse()
+        elif not evidence.strip():
+            refuse()
+        sources.add(source)
+    if any(row["survivor_slug"] in sources for row in actions):
+        refuse()
+
+
+def archive_id(run: str, slug: str) -> str:
+    return digest([run, slug])
+
+
+class Maintenance:
+    def __init__(self, org: OrgState, authorize: Callable[[], str]) -> None:
+        self.org = org
+        self.db = org.db
+        self.authorize = authorize
+        self.actor = authorize()
+        self.store = KBStore(org.root / "kb")
+        self.retired = self.store.root / ".retired"
+
+    def check(self, *values: object) -> None:
+        admit(self.org.root, *values)
+
+    def audit(self, scope: str, action: str, payload: dict, candidate: int | None = None) -> int:
+        with self.db._lock:
+            if self.db.in_transaction:
+                raise RuntimeError("maintenance needs its own transaction")
+            try:
+                if candidate is not None:
+                    changed = self.db.execute(
+                        "UPDATE dream_kb_candidates SET status='promoted',promoted_kb_slug=?,updated_at=? "
+                        "WHERE id=? AND status='pending'",
+                        (scope, command_time().isoformat(), candidate))
+                    if changed.rowcount != 1:
+                        raise RuntimeError("candidate drift")
+                key = self.db.insert_audit_log_uncommitted(
+                    task_id="kb:" + scope, agent=self.actor, action=action, payload=payload)
+                self.db.commit()
+                return key
+            except BaseException:
+                self.db.rollback()
+                raise
+
+    def events(self, slug: str, action: str) -> list[dict]:
+        return [r for r in self.db.get_audit_logs("kb:" + slug) if r["action"] == action]
+
+    def manifest(self, aid: str) -> dict:
+        folder = self.retired / aid
+        if self.retired.is_symlink() or folder.is_symlink():
+            refuse()
+        data = json.loads(read_bytes(folder / "manifest.json"))
+        if (not isinstance(data, dict) or data.get("org") != self.org.slug or data.get("archive_id") != aid
+                or not SLUG_RE.fullmatch(data["slug"]) or archive_id(data["run_id"], data["slug"]) != aid
+                or data.pop("checksum") != digest(data)):
+            refuse()
+        return data
+
+    def restore(self, aid: str) -> dict:
+        if not isinstance(aid, str) or not re.fullmatch("[a-f0-9]{64}", aid):
+            refuse()
+        data = self.manifest(aid)
+        slug = data["slug"]
+        retired = next((e for e in self.events(slug, "kb_retired") if e["payload"]["archive_id"] == aid), None)
+        if not retired or any(data.get(k) != v for k, v in retired["payload"].items()):
+            stale()
+        for event in self.events(slug, "kb_restored"):
+            if event["payload"]["reverses_audit_id"] == retired["id"]:
+                return event["payload"]
+        target = self.store.path_for(slug)
+        source = self.retired / aid / target.name
+        if target.exists() or target.is_symlink():
+            refuse("kb_restore_slug_occupied", 409)
+        raw = read_bytes(source)
+        if sha256(raw).hexdigest() != data["before_sha256"]:
+            stale()
+        entry = self.store._parse(raw.decode().replace("\r\n", "\n"))
+        if entry.slug != slug:
+            refuse()
+        payload = dict(v=1, actor_id=self.actor, slug=slug, archive_id=aid,
+                       reverses_audit_id=retired["id"], revision_sha256=data["before_sha256"])
+        self.check(raw.decode(), data, payload)
+        self.store.check_proposed(entry)
+        self.authorize()
+        try:
+            os.link(source, target)
+        except FileExistsError:
+            refuse("kb_restore_slug_occupied", 409)
+        try:
+            self.audit(slug, "kb_restored", payload)
+        except Exception:
+            if target.samefile(source):
+                target.unlink()
+            refuse("kb_maintenance_interrupted", 500, committed=0, stage="restore_audit")
+        source.unlink()
+        self.store.regenerate_index()
+        return payload
+
+    def imports(self, supplied: dict, active: dict, applying: bool) -> tuple[list, list, int]:
+        # Include already promoted members only for a verified interrupted run.
+        prior = supplied.get("allocations", []) if applying else []
+        ids = [item["id"] for item in prior]
+        candidates = self.db.execute(
+            "SELECT c.*, d.agent_name AS owner, d.status AS dream_status FROM dream_kb_candidates c "
+            "LEFT JOIN dreams d ON d.id=c.dream_id WHERE c.status='pending' "
+            "OR c.id IN (SELECT value FROM json_each(?)) ORDER BY c.id", (canonical(ids),)).fetchall()
+        submissions = []
+        allocations = []
+        for item in candidates:
+            row = dict(item)
+            if row["dream_status"] != "completed" or row["owner"] != row["agent_name"]:
+                stale()
+            self.check(row)
+            entry = KBEntry(row["slug"], row["title"], "precedent", row["topic"], row["body_markdown"])
+            submissions.append((entry, row["owner"], row["dream_id"]))
+            allocations.append(dict(id=row["id"], dream_id=row["dream_id"], author_id=row["owner"],
+                requested_slug=row["slug"], source_sha256=digest({k: v for k, v in row.items()
+                    if k not in ("status", "promoted_kb_slug", "updated_at")})))
+        prepared = list(self.store.prepare_sequence(submissions))
+        committed = 0
+        for n, ((write, _), item, row) in enumerate(zip(prepared, allocations, candidates, strict=True)):
+            slug = write.entry.slug
+            item["slug"] = slug
+            if write.reused and slug not in supplied.get("active", {}):
+                if write.entry.authored_by != row["owner"] or write.entry.title != row["title"] or write.entry.topic != row["topic"]:
+                    stale()
+                if applying:
+                    active.pop(slug)
+            if row["status"] != "pending":
+                if (n != committed or row["status"] != "promoted" or row["promoted_kb_slug"] != slug
+                        or not write.reused or not any(e["payload"] == self.publication(item, write)
+                                                     for e in self.events(slug, "kb_published"))):
+                    stale()
+                committed += 1
+        return allocations, prepared, committed
+
+    def publication(self, item: dict, write: KBWrite) -> dict:
+        return dict(v=1, source="import", actor_id=self.actor, author_id=item["author_id"],
+                    requested_slug=item["requested_slug"], slug=item["slug"], dream_id=item["dream_id"],
+                    candidate_id=item["id"], revision_sha256=write.digest)
+
+    def recover_moves(self, supplied: dict, run: str, active: dict, archives: dict) -> dict:
+        moved = {}
+        for action in supplied["actions"]:
+            slug = action["slug"]
+            if not SLUG_RE.fullmatch(slug):
+                refuse()
+            aid = archive_id(run, slug)
+            if f"{aid}/manifest.json" not in archives:
+                continue
+            data = self.manifest(aid)
+            archives.pop(f"{aid}/manifest.json")
+            if f"{aid}/{slug}.md" in archives:
+                if slug in active:
+                    stale()
+                active[slug] = read_bytes(self.retired / aid / f"{slug}.md")
+                archives.pop(f"{aid}/{slug}.md")
+            moved[slug] = data
+        return moved
+
+    def plan(self, kind: str, applying: bool, body: dict) -> dict:
+        supplied = body.get("plan", {})
+        confirmation = body.get("confirmation_ref")
+        if (not isinstance(supplied, dict) or set(body) - {"plan", "expect_digest", "confirmation_ref"}
+                or confirmation is not None and (not isinstance(confirmation, str) or len(confirmation) > 1024)):
+            refuse()
+        self.check(body, canonical(body))
+        run = digest(supplied)
+        if applying:
+            if not isinstance(body.get("expect_digest"), str) or not isinstance(supplied.get("actions"), list):
+                refuse()
+            if body["expect_digest"] != run or supplied.get("org") != self.org.slug:
+                stale()
+            if any(e["payload"]["plan_digest"] == run for e in self.events("~" + kind, f"kb_{kind}_completed")):
+                stale()
+        try:
+            pointers = promoted(self.org.root)
+            active, archives = inventory(self.store)
+        except (OSError, ValueError):
+            stale()
+        moved, allocations, writes, committed = {}, [], [], 0
+        if kind == "import":
+            allocations, writes, committed = self.imports(supplied, active, applying)
+        elif applying:
+            moved = self.recover_moves(supplied, run, active, archives)
+        revisions = {s: sha256(raw).hexdigest() for s, raw in active.items()}
+        if applying and (revisions != supplied.get("active") or archives != supplied.get("archives")
+                         or allocations != supplied.get("allocations") or sorted(pointers) != supplied.get("pointers")):
+            stale()
+        entries = {s: self.store._parse(raw.decode().replace("\r\n", "\n")) for s, raw in sorted(active.items())}
+        if any(s != e.slug for s, e in entries.items()):
+            refuse()
+        for write, _ in writes:
+            entries[write.entry.slug] = write.entry
+        analysis = analyze(entries, pointers, command_time().date())
+        actions = supplied.get("actions", analysis["proposed"])
+        if not isinstance(actions, list):
+            refuse()
+        validate(actions, entries)
+        selected = [a for a in actions if a["slug"] not in analysis["protected"]]
+        counts = dict(scanned=len(entries), protected=len(analysis["protected"]),
+                      flagged=len(set().union(*analysis["flags"].values())))
+        if kind == "import":
+            counts.update(publish=len(writes), blocked=0,
+                          collisions=sum(a["requested_slug"] != a["slug"] for a in allocations))
+        plan = dict(v=1, kind=kind, org=self.org.slug, active=revisions, archives=archives, pointers=sorted(pointers),
+                    allocations=allocations, counts=counts, actions=actions, **analysis)
+        self.check(plan, canonical(plan))
+        if not applying:
+            return {"plan": plan, "digest": digest(plan)}
+        if digest(plan) != run:
+            stale()
+        if kind == "cleanup":
+            if len(selected) > 30:
+                refuse("kb_plan_over_cap")
+            remaining = {a["slug"] for a in analysis["proposed"]} - {a["slug"] for a in actions}
+            counts.update(retired=len(selected), skipped=len(actions) - len(selected),
+                          remaining=len(remaining.difference(analysis["protected"])))
+        summary = dict(v=1, actor_id=self.actor, run_id=run, plan_digest=run, counts=counts,
+                       confirmation_ref=confirmation)
+        self.check(summary, canonical(summary))
+        if kind == "import":
+            steps = []
+            for item, (write, index) in zip(allocations, writes, strict=True):
+                payload = self.publication(item, write)
+                self.check(payload, canonical(payload))
+                steps.append((write, index, payload))
+            return self.apply_import(steps, committed, summary)
+        return self.cleanup(active, entries, moved, selected, summary)
+
+    def apply_import(self, steps: list, committed: int, summary: dict) -> dict:
+        self.authorize()
+        stage = "summary"
+        try:
+            for write, index, payload in steps[committed:]:
+                stage = "install"
+                self.store.install([write], index)
+                stage = "publication_audit"
+                self.audit(write.entry.slug, "kb_published", payload, payload["candidate_id"])
+                committed += 1
+            stage = "summary"
+            self.audit("~import", "kb_import_completed", summary)
+        except Exception:
+            refuse("kb_maintenance_interrupted", 500, committed=committed, stage=stage)
+        return summary
+
+    def cleanup(self, active: dict, entries: dict, moved: dict, actions: list, summary: dict) -> dict:
+        run = summary["run_id"]
+        steps = []
+        remaining = dict(entries)
+        for action in actions:
+            slug = action["slug"]
+            aid = archive_id(run, slug)
+            payload = dict(v=1, actor_id=self.actor, slug=slug, reason=action["reason"],
+                           survivor_slug=action["survivor_slug"], archive_id=aid, run_id=run,
+                           before_sha256=sha256(active[slug]).hexdigest())
+            manifest = dict(payload, org=self.org.slug, evidence=action.get("evidence"),
+                            survivor_sha256=sha256(active[action["survivor_slug"]]).hexdigest())
+            if slug in moved and moved[slug] != manifest:
+                stale()
+            encoded = canonical(dict(manifest, checksum=digest(manifest)))
+            folder = self.retired / aid
+            if slug not in moved and folder.exists():
+                stale()
+            archived = folder / f"{slug}.md"
+            done = any(e["payload"] == payload for e in self.events(slug, "kb_retired"))
+            if done and not archived.exists():
+                stale()
+            del remaining[slug]
+            index = self.store._index_content(list(remaining.values()))
+            self.check(active[slug].decode(), manifest, encoded, index, canonical(payload))
+            steps.append((slug, archived, encoded, payload, done, index))
+        self.authorize()
+        committed = 0
+        stage = "summary"
+        try:
+            for slug, archived, encoded, payload, done, index in steps:
+                if not done:
+                    stage = "archive"
+                    if slug not in moved:
+                        self.store._atomic_write(archived.parent / "manifest.json", encoded, create=True)
+                    if not archived.exists():
+                        self.store.path_for(slug).rename(archived)
+                    self.store.install_index(index)
+                    stage = "retirement_audit"
+                    self.audit(slug, "kb_retired", payload)
+                committed += 1
+            stage = "summary"
+            self.audit("~cleanup", "kb_cleanup_completed", summary)
+        except Exception:
+            refuse("kb_maintenance_interrupted", 500, stage=stage, committed=committed)
+        return dict(summary, archives=[step[3]["archive_id"] for step in steps])

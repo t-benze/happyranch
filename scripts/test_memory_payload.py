@@ -44,7 +44,7 @@ class MemoryGetTests(unittest.TestCase):
         self.store.root.mkdir(parents=True)
         self.db = Database(root / "audit.db")
         self.addCleanup(self.db.close)
-        org = SimpleNamespace(root=root, db=self.db, sessions=SessionTracker(), db_lock=asyncio.Lock())
+        org = SimpleNamespace(root=root, db=self.db, sessions=SessionTracker(), db_lock=asyncio.Lock(), kb_lock=asyncio.Lock())
         app = FastAPI()
         app.include_router(agents.router, prefix="/api/v1/orgs/{slug}")
         app.dependency_overrides[resolve_org] = lambda: org

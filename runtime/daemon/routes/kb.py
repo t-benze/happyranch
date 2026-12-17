@@ -8,6 +8,13 @@ import hashlib
 import logging
 from typing import Optional
 
+import yaml
+
+from runtime.daemon.kb_maintenance import Maintenance, refuse
+from runtime.daemon.routes.identities import _BINDING_FIELDS
+from runtime.daemon.routes.task_attributes import _context, _roster, _session_reason
+from runtime.orchestrator.canonical_roster import canonical_roster
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -81,13 +88,20 @@ def kb_view_stats(slug: str, org: OrgDep) -> dict:
     return {"entries": org.db.kb_view_stats()}
 
 
-@router.get("/kb/{entry_slug}")
+@router.get("/kb/{entry_slug}", responses={410: {"description": "kb_entry_retired with survivor_slug and archive_id"}})
 def get_kb(slug: str, entry_slug: str, org: OrgDep, request: Request) -> dict:
     try:
         entry = _store(org).read_entry(entry_slug)
     except InvalidSlug as exc:
         raise HTTPException(400, detail={"code": "invalid_slug"}) from exc
     except NotFound:
+        for event in reversed(org.db.get_audit_logs("kb:" + entry_slug)):
+            if event["action"] == "kb_restored":
+                break
+            if event["action"] == "kb_retired":
+                data = event["payload"]
+                raise HTTPException(410, detail=dict(code="kb_entry_retired", survivor_slug=data["survivor_slug"],
+                                                      archive_id=data["archive_id"]))
         raise HTTPException(
             status_code=404, detail={"code": "not_found", "slug": entry_slug}
         )
@@ -149,7 +163,7 @@ def prepare_writes(store: KBStore, entries: list[KBEntry], agent: str, *, dream_
             entry, = entries
             admit(store.root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
             store.validate_slug(entry.slug)
-            if store.path_for(entry.slug).exists():
+            if store.path_for(entry.slug).exists() or store.reserved(entry.slug):
                 raise HTTPException(409, detail={"code": "slug_exists"})
             if not force_new_sibling and store.find_near_duplicates(title=entry.title, tags=entry.tags):
                 raise HTTPException(409, detail={"code": "near_duplicate", "suggestion": "update"})
@@ -248,3 +262,74 @@ async def delete_kb(
         except Exception:  # noqa: BLE001 — regen is non-fatal per spec §6.3
             _log.warning("kb _index.md regeneration failed after write", exc_info=True)
     return {"ok": True, "slug": entry_slug}
+
+
+async def _maintenance(request: Request, org: OrgState, operation: str, body: dict) -> dict:
+    params = request.query_params
+    sid = params.get("session_id")
+    if (set(params) - {"session_id"} or len(params.getlist("session_id")) > 1
+            or body.keys() & (_BINDING_FIELDS | {"as_founder", "as_agent"})):
+        refuse("kb_manager_required", 403)
+
+    def authorize() -> str:
+        if sid is None:
+            return "founder"  # router already required the shared bearer
+        context = _context(org, sid)
+        if not context:
+            refuse("kb_manager_required", 403)
+        _, task, agent = context
+        with canonical_roster(org.root), org.sessions.binding_lease(task, agent), org.db._lock:
+            if _session_reason(request, org, sid, context):
+                refuse("kb_manager_required", 403)
+            teams, actor = _roster(org, agent)
+            if (not teams or actor.role != "manager" or teams.teams_for_manager(agent) != (actor.team,)
+                    or teams.executable_manager_for_team(actor.team) != agent):
+                refuse("kb_manager_required", 403)
+        return agent
+
+    def execute() -> dict:
+        manager = Maintenance(org, authorize)
+        try:
+            if operation == "restore":
+                if set(body) != {"archive_id"}:
+                    refuse()
+                return manager.restore(body["archive_id"])
+            kind, mode = operation.split("-")
+            return manager.plan(kind, mode == "apply", body)
+        except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError, IndexError):
+            refuse()
+        except OSError:
+            refuse("kb_maintenance_unavailable", 503)
+
+    async with org.teams_lock, org.db_lock, org.kb_lock:
+        return await _finish_consumer_write(asyncio.to_thread(execute))
+
+
+_MAINTENANCE = {403: {"description": "Manager task session required for agent context"},
+                409: {"description": "kb_plan_stale or kb_restore_slug_occupied"},
+                422: {"description": "kb_plan_invalid or kb_plan_over_cap"}}
+
+
+@router.post("/kb/~maintenance/cleanup-plan", responses=_MAINTENANCE)
+async def kb_cleanup_plan(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "cleanup-plan", body)
+
+
+@router.post("/kb/~maintenance/cleanup-apply", responses=_MAINTENANCE)
+async def kb_cleanup_apply(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "cleanup-apply", body)
+
+
+@router.post("/kb/~maintenance/restore", responses=_MAINTENANCE)
+async def kb_restore(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "restore", body)
+
+
+@router.post("/kb/~maintenance/import-plan", responses=_MAINTENANCE)
+async def kb_import_plan(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "import-plan", body)
+
+
+@router.post("/kb/~maintenance/import-apply", responses=_MAINTENANCE)
+async def kb_import_apply(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "import-apply", body)

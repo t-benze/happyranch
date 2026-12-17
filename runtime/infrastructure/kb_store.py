@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
@@ -134,6 +135,10 @@ class KBStore:
             if not SLUG_RE.fullmatch(entry.supersedes) or not self.path_for(entry.supersedes).exists():
                 raise InvalidEntry("invalid_supersedes", f"unknown slug {entry.supersedes!r}")
 
+    def reserved(self, slug: str) -> bool:
+        self.validate_slug(slug)
+        return any((self.root / ".retired").glob(f"*/{slug}.md"))
+
     def prepare(self, entry: KBEntry, agent: str, *, update: bool = False) -> KBWrite:
         admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags,
               entry.body, entry.supersedes, entry.source_task)
@@ -152,6 +157,8 @@ class KBStore:
             stamped.authored_at = existing.authored_at
             if existing.source_task == entry.source_task:
                 stamped.requested_slug = existing.requested_slug
+        elif self.reserved(entry.slug):
+            raise SlugExists(entry.slug, "")
         elif target.exists() or target.is_symlink():
             raise SlugExists(entry.slug, self.read_entry(entry.slug).title)
         rendered = self._serialize(stamped)
@@ -161,25 +168,34 @@ class KBStore:
     def prepare_batch(self, entries: list[KBEntry], agent: str, *, dream_id: str | None = None,
                       update: bool = False) -> tuple[list[KBWrite], str]:
         """Caller holds the org writer interval through install. No staging on disk."""
-        if not entries:
-            return [], ""
-        active = self.list_entries()
-        occupied = {p.stem for p in self.root.glob("*.md")} | {"search", "stats", "reindex"}
-        reusable: dict[str, list[str]] = {}
-        if dream_id:
-            occupied.update(p.stem for p in (self.root / ".retired").glob("*/*.md"))
-            for summary in active:
-                if summary.source_task == dream_id and isinstance(summary.requested_slug, str):
-                    reusable.setdefault(summary.requested_slug, []).append(summary.slug)
         writes = []
         index = ""
-        for entry in entries:
+        for write, index in self.prepare_sequence(
+            [(entry, agent, dream_id) for entry in entries], update=update,
+        ):
+            writes.append(write)
+        return writes, index
+
+    def prepare_sequence(
+        self, submissions: list[tuple[KBEntry, str, str | None]], *, update: bool = False,
+    ) -> Iterator[tuple[KBWrite, str]]:
+        """Preflight in publication order, sharing allocations across dream owners."""
+        if not submissions:
+            return
+        active = self.list_entries()
+        occupied = {p.stem for p in self.root.glob("*.md")} | {"search", "stats", "reindex"}
+        occupied.update(p.stem for p in (self.root / ".retired").glob("*/*.md"))
+        reusable: dict[tuple[str, str], list[str]] = {}
+        for summary in active:
+            if isinstance(summary.source_task, str) and isinstance(summary.requested_slug, str):
+                reusable.setdefault((summary.source_task, summary.requested_slug), []).append(summary.slug)
+        for entry, agent, dream_id in submissions:
             self.validate_slug(entry.slug)
             self._validate_entry_structure(entry)
             write = None
             if dream_id:
                 requested = entry.slug
-                for target in reusable.get(requested, []):
+                for target in reusable.get((dream_id, requested), []):
                     self.validate_slug(target)
                     raw = self.path_for(target).read_bytes()
                     body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
@@ -198,14 +214,13 @@ class KBStore:
                         number += 1
                     entry = replace(entry, slug=slug, requested_slug=requested, source_task=dream_id)
             write = write or self.prepare(entry, agent, update=update)
-            writes.append(write)
             item = write.entry
             occupied.add(item.slug)
             active = [s for s in active if s.slug != item.slug]
             active.append(KBSummary(item.slug, item.title, item.type, item.topic, item.tags, item.updated_at))
             index = self._index_content(active)
             admit(self._root.parent, index)
-        return writes, index
+            yield write, index
 
     def install(self, writes: list[KBWrite], index: str) -> None:
         if not writes:
@@ -220,6 +235,9 @@ class KBStore:
         except Exception:
             self.undo(installed)
             raise
+        self.install_index(index)
+
+    def install_index(self, index: str) -> None:
         try:
             self._atomic_write(self.root / "_index.md", index)
         except Exception:  # the admitted index is a repairable projection
@@ -423,8 +441,8 @@ class KBStore:
         self.check_proposed()
         self._atomic_write(self._root / '_index.md', self._index_content(self.list_entries()))
 
-    def _index_content(self, summaries: list[KBSummary]) -> str:
-        groups: dict[str, list[KBSummary]] = {}
+    def _index_content(self, summaries: list[KBSummary] | list[KBEntry]) -> str:
+        groups: dict[str, list[KBSummary | KBEntry]] = {}
         for s in summaries:
             groups.setdefault(s.topic, []).append(s)
         for topic in groups:

@@ -71,6 +71,8 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    happyranch kb get --org {ORG_SLUG} <slug>
    ```
 
+   If `kb get` reports `kb_entry_retired`, follow the survivor slug. Never recreate a retired slug. Managers preview cleanup weekly and after a confirmed legacy import. Use your own live manager task `--session-id` for maintenance. Workers cannot perform it.
+
    **Consult triggers** — scan the KB whenever your brief touches:
    - regulatory / compliance rules that bind your org;
    - partner / vendor APIs, integration quirks, rate limits;

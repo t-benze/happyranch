@@ -176,6 +176,30 @@ Any agent can read or write. Team managers can delete. The founder can override 
 
 For `kb add` and `kb update`, put each YAML fence (`---`) on its own line. Slugs contain 1–64 lowercase ASCII letters, digits or hyphens and must start with a letter or digit. Whitespace is invalid. Use the complete allocated slug in both the update command and the file, including consecutive hyphens such as `oak---2`.
 
+### KB maintenance
+
+Use a live manager task session for every command. Only the Founder omits
+`--session-id`. The shared bearer cannot identify a human. Preview is the default.
+
+```bash
+happyranch kb cleanup --org ORG --session-id SID --dry-run --out plan.json
+happyranch kb cleanup --org ORG --session-id SID --from-file plan.json --out reviewed.json
+happyranch kb cleanup --org ORG --session-id SID --apply --from-file reviewed.json --expect-digest SHA
+happyranch kb restore ARCHIVE_ID --org ORG --session-id SID
+happyranch kb import-legacy --org ORG --session-id SID --dry-run --out import.json
+happyranch kb import-legacy --org ORG --session-id SID --apply --from-file import.json --expect-digest SHA --confirmation-ref REFERENCE
+```
+
+Save the exported plan. Review `actions`, supply a survivor and evidence for
+judgments, and preview any edits again before confirming the displayed SHA-256.
+Both apply commands accept an optional `--confirmation-ref`. Obtain explicit
+Founder confirmation before bulk import. Run a separate cleanup preview right
+afterward and weekly. Select at most 30 eligible retirements. Protected sources
+are skipped. Age, similar titles and broken links are hints only. A retired
+slug stays reserved. Follow the successor printed by `kb get` or restore the
+archive to a vacant slug. On interruption inspect files and audits before
+retrying the same plan. Keep hidden archives with database backups.
+
 ## Per-agent memory
 
 Each agent has its own private notes under `<runtime>/orgs/<slug>/workspaces/<agent>/memory/`, one Markdown file per entry with YAML frontmatter. The bootstrap shows a bounded overview and leaves the full `_index.md` on disk.
