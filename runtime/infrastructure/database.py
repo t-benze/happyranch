@@ -44,7 +44,7 @@ from typing import Any, Callable
 
 from pydantic import ValidationError
 
-from runtime.infrastructure.db._shared import _parse_dt, _synchronized
+from runtime.infrastructure.db._shared import _parse_dt, _restore_progress_handler, _synchronized
 from runtime.infrastructure.db.lock_diagnostics import DiagnosticRLock
 from runtime.infrastructure.db.audit import AuditMixin
 from runtime.infrastructure.db.attachments import AttachmentsMixin
@@ -628,6 +628,20 @@ class Database(
                 for current in self._trace_observers:
                     current.failed = True
 
+    @property
+    @_synchronized
+    def in_transaction(self) -> bool:
+        """Observe transaction state without starting a new read snapshot."""
+        return self._conn.in_transaction
+
+    @staticmethod
+    def _clear_trace(connection: sqlite3.Connection) -> None:
+        try:
+            connection.set_trace_callback(None)
+        except BaseException:
+            connection.close()
+            raise
+
     @contextmanager
     def observe_trace(self, callback: Callable[[str], None]) -> Iterator[_TraceObservation]:
         """Compose execution observers on this Database's exact native connection.
@@ -637,6 +651,7 @@ class Database(
         dispatcher serves registrations in order; only the final exit clears it.
         The caller must check the yielded registration's sticky ``failed`` flag
         before relying on observations: SQLite cannot propagate callback errors.
+        Keep the entire synchronous observation on the owning thread.
         This API owns neither the authorizer nor the progress slot.
         """
         if not callable(callback):
@@ -661,25 +676,24 @@ class Database(
                 observation.failed = True
                 if first:
                     try:
-                        connection.set_trace_callback(None)
+                        self._clear_trace(connection)
                     except BaseException:
                         self._trace_custody_failed = True
                         exc.add_note("Database trace installation cleanup failed")
                 raise
-        primary: BaseException | None = None
-        try:
-            yield observation
-        except BaseException as exc:
-            primary = exc
-            raise
-        finally:
-            with self._lock:
+            primary: BaseException | None = None
+            try:
+                yield observation
+            except BaseException as exc:
+                primary = exc
+                raise
+            finally:
                 # Identity removal also permits independently nested owners to
                 # leave out of order without removing an equal callback's lease.
                 observers.remove(observation)
                 if not observers:
                     try:
-                        connection.set_trace_callback(None)
+                        self._clear_trace(connection)
                     except BaseException:
                         observation.failed = True
                         self._trace_custody_failed = True
@@ -1270,7 +1284,7 @@ class Database(
                 # Attempt EVERY restoration even if another one failed. None is
                 # the known previous handler, after competing ownership refusal.
                 try:
-                    self._conn.set_progress_handler(None, 0)
+                    _restore_progress_handler(self._conn)
                 except BaseException:
                     restored = False
                 try:
@@ -1565,7 +1579,7 @@ class Database(
         finally:
             try:
                 if not nested:
-                    self._conn.set_progress_handler(None, 0)
+                    _restore_progress_handler(self._conn)
                     self._conn.row_factory = old_factory
                     if old_length is not None:
                         self._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old_length)

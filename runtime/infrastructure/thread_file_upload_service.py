@@ -485,7 +485,7 @@ class ThreadFileUploads:
         revisions/stat proofs; this cursor alone grants no SQL authority.
         """
         if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
-                or self.db._conn.in_transaction):
+                or self.db.in_transaction):
             raise UploadError(UploadCode.CONFLICT)
         _uuid(operation_id)
         _uuid(send_id)
@@ -510,7 +510,7 @@ class ThreadFileUploads:
         be preempted. A crash discards only this cursor, never file ownership.
         """
         if (getattr(self.capacity._local, "fenced", False) or self.db._lock._is_owned()
-                or self.db._conn.in_transaction or type(work) is not UnpinPreparation
+                or self.db.in_transaction or type(work) is not UnpinPreparation
                 or work.issuer is not self._unpin_issuer or work.closed
                 or type(max_bytes) is not int or not 1 <= max_bytes <= CHUNK_BYTES
                 or type(max_seconds) not in (int, float) or not 0 <= max_seconds <= 10):

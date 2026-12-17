@@ -2250,13 +2250,14 @@ class TasksMixin:
         """Actual native two-clock writer and its fixed audit commit together."""
         from runtime.workflows.coding_saved_records import _check
         from runtime.workflows.coding_start_history import same
-        _check(self._conn.in_transaction and before['id'] == task_id and after['id'] == task_id
+        _check(self._lock._is_owned() and self.in_transaction
+               and before['id'] == task_id and after['id'] == task_id
                and same(after, {**before, 'updated_at': payload['observed_at'], 'last_heartbeat': payload['observed_at']}))
-        self._conn.execute('UPDATE tasks SET updated_at=?,last_heartbeat=? WHERE id=?',
-                           (after['updated_at'], after['last_heartbeat'], task_id))
+        self.execute('UPDATE tasks SET updated_at=?,last_heartbeat=? WHERE id=?',
+                     (after['updated_at'], after['last_heartbeat'], task_id))
         audit_id = self.insert_audit_log_uncommitted(task_id, 'orchestrator', 'coding_task_heartbeat', payload)
         from runtime.workflows.coding_saved_records import _canonical
-        self._conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (_canonical(payload).decode('utf8'), audit_id))
+        self.execute('UPDATE audit_log SET payload=? WHERE id=?', (_canonical(payload).decode('utf8'), audit_id))
 
     @_synchronized
     def update_task(self, task_id: str, **fields: object) -> None:

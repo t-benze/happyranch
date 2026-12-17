@@ -480,8 +480,10 @@ class OrgState:
                     from runtime.infrastructure.team_move_store import install_team_move_schema, validate_team_move_schema
                     if deferred_coding is None:
                         install_team_move_schema(db, org_slug=slug)
-                    elif not validate_team_move_schema(db._conn, org_slug=slug):
-                        raise ValueError('team_move_schema_missing')
+                    else:
+                        with db.coherent_read_view() as team_view:
+                            if not validate_team_move_schema(team_view, org_slug=slug):
+                                raise ValueError('team_move_schema_missing')
                 with _startup_span("org_cutover_recovery", org=slug):
                     if deferred_coding is None:
                         WorkflowCutoverStore(db, org_slug=slug).recover_authorized()

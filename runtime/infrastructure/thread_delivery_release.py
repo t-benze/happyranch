@@ -21,6 +21,7 @@ from typing import Annotated, Any, Iterator, Literal
 
 from pydantic import BeforeValidator, Field, ValidationError
 
+from runtime.infrastructure.db._shared import _restore_progress_handler
 from runtime.infrastructure.thread_admission import Closed, ThreadAdmissionStore
 
 ACTION = "thread_delivery_release"
@@ -451,7 +452,7 @@ def native_read(db: Any, budget: Budget) -> Iterator[NativeRead]:
         restored = True
         if changed:
             for restore in (
-                lambda: db._conn.set_progress_handler(None, 0),
+                lambda: _restore_progress_handler(db._conn),
                 lambda: setattr(db._conn, "row_factory", old_factory),
                 lambda: db._conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, old_length) if old_length is not None else None,
                 lambda: db._conn.execute(f"PRAGMA busy_timeout={int(old_timeout)}").close() if old_timeout is not None else None,

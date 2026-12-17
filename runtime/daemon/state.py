@@ -664,7 +664,7 @@ class DaemonState:
             state.profile_coordinator.reconcile_startup()
             for org in state.orgs_snapshot().values():
                 try:
-                    org.db._conn.execute('PRAGMA busy_timeout=5000')
+                    org.db.execute('PRAGMA busy_timeout=5000')
                 except Exception as exc:
                     reason = _startup_failure_reason(exc)
                     state.broken_orgs[org.slug] = reason

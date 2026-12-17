@@ -91,7 +91,15 @@ owning scope, including `coherent_read_view()`. A connection-wide progress or
 trace callback can run on another thread's statement. Install it under the
 lock, restore any enclosing owner on exit and clear the outermost hook before
 unlock, including on exceptions. Use the scoped `_sql_budget` for sequential
-history reads.
+history reads. A failed progress or trace restore closes the native handle
+before another owner can use it. Keep `observe_trace` on the SQL thread and
+never wait inside it for a different thread to use that handle.
+
+Use `db.in_transaction` for a synchronized observation outside a writer. This
+is a point-in-time check. Only the owning lock together with a live transaction
+permits uncommitted writes. A writer reservation or validation block alone
+does not protect SQLite. Pass the Database facade to standalone skill readers
+and bind a raw writer only after taking the lock.
 
 The [source-only DB001 check](../operations/local-ci.md#source-boundary-lint)
 checks direct `_conn` imports and uses a syntactic whitelist for

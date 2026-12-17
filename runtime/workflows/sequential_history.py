@@ -23,6 +23,7 @@ from pydantic import BeforeValidator, Field, WithJsonSchema, field_serializer, m
 
 from runtime.workflows._read_exhaustion import ReadExhaustion, check as _budget_check
 
+from runtime.infrastructure.db._shared import _restore_progress_handler
 from runtime.infrastructure.workflow_schema import (
     _candidate_reserve, _candidate_structure, _canonical_connection, _execute_ddl, _read_workflow_schema,
     _sequential_legacy_read,
@@ -253,9 +254,9 @@ def _sql_budget(conn: sqlite3.Connection, budget: _ReadBudget) -> Iterator[None]
     enclosing = next((owner for connection, owner in reversed(_sql_budgets.get()) if connection is conn), None)
     if enclosing is not None:
         budget.deadline = min(budget.deadline, enclosing.deadline)
-    conn.set_progress_handler(budget.progress, 1000)
     token = _sql_budgets.set((*_sql_budgets.get(), (conn, budget)))
     try:
+        conn.set_progress_handler(budget.progress, 1000)
         from runtime.infrastructure.task_pause_journal import journal_read_scope
         with journal_read_scope(conn, budget):
             yield
@@ -265,11 +266,12 @@ def _sql_budget(conn: sqlite3.Connection, budget: _ReadBudget) -> Iterator[None]
             raise exc from budget._sql_exhaustion
         raise
     finally:
-        _sql_budgets.reset(token)
-        # A nested layout selector must not clear the retained reader's L meter
-        # or its original deadline on the no-sequential fallback.
-        conn.set_progress_handler(enclosing.progress if enclosing is not None else None,
-                                  1000 if enclosing is not None else 0)
+        try:
+            _sql_budgets.reset(token)
+        finally:
+            # A nested layout selector must not clear the retained reader's L meter
+            # or its original deadline on the no-sequential fallback.
+            _restore_progress_handler(conn, enclosing.progress if enclosing is not None else None)
 
 
 def _rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, ...],

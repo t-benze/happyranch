@@ -143,7 +143,7 @@ def rollback_refusals(db: Any, writer: Any) -> Iterator[Any]:
                 raise
             complete = True
     except Exception as exc:
-        if complete or body_error is not None and exc is not body_error or db._conn.in_transaction:
+        if complete or body_error is not None and exc is not body_error or db.in_transaction:
             raise
         cause = diagnostic(exc)
         if cause is None:

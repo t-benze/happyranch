@@ -65,7 +65,12 @@ Existing-org startup does not install workflow storage; see the
 slot on Database-owned connections. Production callers register through this
 owner; raw `set_trace_callback` is unsupported. One dispatcher delivers in
 registration order, preserves outer observers when inner scopes leave, and clears
-the native slot only on the last exit. Callers must check the yielded sticky
+the native slot only on the last exit. The observer holds the database RLock
+through that exit. Register on the thread executing the SQL. A parent waiting
+for an observed worker while holding this lock would block the worker.
+If trace removal or progress restoration fails, the owner closes the native
+connection before unlocking to prevent later SQL from invoking a stale callback.
+Callers must check the yielded sticky
 `failed` flag before trusting observations: SQLite suppresses callback exceptions.
 Delivery failures poison current registrations; failed native cleanup makes
 custody unavailable. Primary BaseExceptions survive cleanup failure. Constructor

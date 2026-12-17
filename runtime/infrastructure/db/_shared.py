@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import logging
+import sqlite3
 import sys
 from datetime import datetime
 
@@ -13,6 +14,15 @@ def _parse_dt(value: str) -> datetime:
 def _late_database_now() -> datetime:
     """Resolve the facade clock late for patched-global rule 3."""
     return sys.modules["runtime.infrastructure.database"]._now()
+
+
+def _restore_progress_handler(conn: sqlite3.Connection, handler=None) -> None:
+    """Never lend another lock owner a connection with a stale Python hook."""
+    try:
+        conn.set_progress_handler(handler, 1000 if handler is not None else 0)
+    except BaseException:
+        conn.close()
+        raise
 
 
 def _synchronized(method):

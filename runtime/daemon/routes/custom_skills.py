@@ -404,7 +404,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                 # THR-210 PR 1: a document-contract validation failure is appended as
                 # immutable evidence, never silently discarded — but a protected-slug
                 # candidate is still hard-rejected above (policy gate, not evidence).
-                conn = getattr(org.db, "_conn", org.db); existing = conn.execute("SELECT * FROM custom_skills WHERE org_slug=? AND slug=?", (slug, skill_slug)).fetchone()
+                existing = org.db.fetch_one_readonly("SELECT * FROM custom_skills WHERE org_slug=? AND slug=?", (slug, skill_slug))
                 if existing: _append_basis(org, existing, agent)
                 if existing:
                     _mutable(existing)
@@ -415,6 +415,7 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                 digest = hashlib.sha256(brief.encode()).hexdigest()
             # Roster precedes DB ownership; keep leaf authority coherent through commit.
             with canonical_roster(org.root), org.db._lock:
+                conn = org.db._conn
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     with writer.validation():
@@ -454,8 +455,8 @@ def create_agent_custom_skill(slug: str, session_id: str, org: OrgDep, request: 
                 except Exception as exc:
                     _rollback_compensating_artifact(conn, org, exc, actor=agent)
                     raise
-        version_row = conn.execute("SELECT * FROM custom_skill_versions WHERE id=?", (version,)).fetchone()
-        skill_row = service.current(conn, skill_id)
+        version_row = org.db.fetch_one_readonly("SELECT * FROM custom_skill_versions WHERE id=?", (version,))
+        skill_row = service.current(org.db, skill_id)
         return {
             "skill": dict(skill_row),
             "version": dict(version_row),
@@ -483,19 +484,18 @@ def catalog(
         description="Omit for current custom skills, or use 'removed' for permanent tombstones only.",
     ),
 ):
-    conn = getattr(org.db, "_conn", org.db)
     removed_clause = "s.purged_at IS NOT NULL" if view == "removed" else "s.purged_at IS NULL"
-    rows = conn.execute(
+    rows = org.db.fetch_all_readonly(
         "SELECT s.*,v.content_hash,v.validation_state "
         "FROM custom_skills s JOIN custom_skill_versions v ON v.id=s.current_version_id "
         f"WHERE s.org_slug=? AND {removed_clause} ORDER BY s.name",
         (slug,),
-    ).fetchall()
+    )
     skills = []
     for row in rows:
         skill = dict(row)
         skill["state"] = "permanently_removed" if row["purged_at"] else "retired" if row["retired_at"] else "active"
-        skill["hidden_reason"] = "purged" if row["purged_at"] else "no_eligibility_policy" if not service.current_rules(conn, row["id"]) else None
+        skill["hidden_reason"] = "purged" if row["purged_at"] else "no_eligibility_policy" if not service.current_rules(org.db, row["id"]) else None
         skills.append(skill)
     return {"skills": skills}
 
@@ -514,14 +514,14 @@ def create_human(slug: str, body: dict = Body(...), org: OrgDep = None, _: None 
         with writer.validation():
             if "slug_collision" in validation_result["reason_codes"]:
                 _error("protected_slug", 409)
-            conn = getattr(org.db, "_conn", org.db)
-            existing = conn.execute(
+            existing = org.db.fetch_one_readonly(
                 "SELECT purged_at FROM custom_skills WHERE org_slug=? AND slug=?",
                 (slug, skill_slug),
-            ).fetchone()
+            )
             if existing:
                 _error("slug_permanently_reserved" if existing["purged_at"] else "slug_exists", 409)
         with org.db._lock:  # Same connection fence as artifact readers/writers.
+            conn = org.db._conn
             skill_id = f"custom:{uuid.uuid4()}"; conn.execute("BEGIN IMMEDIATE")
             try:
                 with writer.validation():
@@ -681,20 +681,19 @@ def versions(skill_id: str, org: OrgDep, _: None = Depends(_require_human)):
     row = service.current(org.db, skill_id)
     if row is None: _error("not_found", 404)
     _mutable(row)
-    return {"versions": [dict(r) for r in getattr(org.db, "_conn", org.db).execute("SELECT * FROM custom_skill_versions WHERE skill_id=? ORDER BY id DESC", (skill_id,)).fetchall()]}
+    return {"versions": [dict(r) for r in org.db.fetch_all_readonly("SELECT * FROM custom_skill_versions WHERE skill_id=? ORDER BY id DESC", (skill_id,))]}
 
 @router.get("/{skill_id}/versions/{a}/diff/{b}")
 def version_diff(skill_id: str, a: int, b: int, org: OrgDep, _: None = Depends(_require_human)):
-    conn = getattr(org.db, "_conn", org.db)
-    row = service.current(conn, skill_id)
+    row = service.current(org.db, skill_id)
     if row is None: _error("not_found", 404)
     _mutable(row)
     versions_by_id = {
         row["id"]: row
-        for row in conn.execute(
+        for row in org.db.fetch_all_readonly(
             "SELECT * FROM custom_skill_versions WHERE skill_id=? AND id IN (?, ?)",
             (skill_id, a, b),
-        ).fetchall()
+        )
     }
     if a not in versions_by_id or b not in versions_by_id:
         _error("version_not_found", 404)
@@ -757,11 +756,11 @@ def purge(slug: str, skill_id: str, body: dict = Body(...), org: OrgDep = None, 
     retry returns the stable tombstone.
     """
     with native_writer(org.db, publisher='custom_skill:purge') as writer:
-        conn = getattr(org.db, "_conn", org.db)
         with writer.validation():
-            _purge_contract(conn)
+            _purge_contract(org.db)
         with service.canonical_publication_barrier(slug):
             with org.db._lock:  # Same connection fence as artifact readers/writers.
+                conn = org.db._conn
                 conn.execute("BEGIN IMMEDIATE")
                 try:
                     with writer.validation():
