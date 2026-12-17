@@ -3425,7 +3425,7 @@ async def search_learnings(
         except Exception as exc:
             warnings.append("kb_search_unavailable")
     # THR-032 P4b: merge + sort combined memory+KB hits, then truncate
-    hits.sort(key=lambda h: (-h.score, h.updated_at or "", h.title, str(h.id)))
+    store.sort_search_hits(hits)
     hits = hits[:limit]
     # THR-091 Slice 2: log privacy-preserving search telemetry.
     # Store only memory IDs (exclude KB hits), plus counts/correlation.

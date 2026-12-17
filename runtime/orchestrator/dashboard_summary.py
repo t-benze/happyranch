@@ -418,6 +418,12 @@ def compute_updates_this_week(
     week_start = now - timedelta(days=7)
     items: list[UpdateRow] = []
 
+    def feed_time(raw: str) -> datetime:
+        stamp = datetime.fromisoformat(raw)
+        if stamp.tzinfo is None:
+            return stamp.replace(tzinfo=timezone.utc)
+        return stamp.astimezone(timezone.utc)
+
     # KB entries created this week (from the KB store, not audit_log).
     # Exclude operational artifact types that agents write for task-state
     # persistence — they are not knowledge contributions.
@@ -425,7 +431,7 @@ def compute_updates_this_week(
     for entry in kb_store.list_entries_created_since(week_start):
         if entry.get("type") in _OPERATIONAL_KB_TYPES:
             continue
-        ts = datetime.fromisoformat(entry["created_at"])
+        ts = feed_time(entry["created_at"])
         items.append(UpdateRow(
             marker="add",
             text="KB +1",
@@ -446,7 +452,7 @@ def compute_updates_this_week(
             marker="info",
             text="Learning promoted to KB",
             meta=payload.get("kb_slug", ""),
-            timestamp=datetime.fromisoformat(r["timestamp"]),
+            timestamp=feed_time(r["timestamp"]),
         ))
 
     items.sort(key=lambda x: x.timestamp, reverse=True)

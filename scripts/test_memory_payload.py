@@ -533,6 +533,27 @@ class MemoryGetTests(PayloadFixture):
         self.assertEqual((replay["reason"], replay["count"]), ("already_migrated", 0))
         self.assertEqual(after, self.snapshot())
 
+    def test_yaml_date_search_order(self):
+        older = "2026-01-02T01:00:00+02:00"
+        newer = "2026-01-02T01:00:00"
+        for n, stamp in enumerate((older, D, newer), 1):
+            self.store.path_for(f"MEM-{n:03}", f"note-{n}").write_text(
+                f"---\nid: MEM-{n:03}\nslug: note-{n}\ntitle: Advice\ntopic: ci\nupdated_at: {stamp}\n---\nBody\n")
+        self.kb.write_entry(KBEntry("peer", "Advice", "reference", "ci", "Body"), "synthetic")
+        expected = [("MEM-003", newer), ("MEM-002", D), ("MEM-001", older)]
+        for limit in (1, 2, 3, 4):
+            with self.subTest(store_limit=limit):
+                hits = self.store.search("Advice", limit=limit)
+                self.assertEqual([(h.id, h.updated_at) for h in hits], expected[:limit])
+            with self.subTest(http_limit=limit):
+                result = self.client.post(self.entries + "search", json=dict(query="Advice", limit=limit, include_kb=True))
+                self.assertEqual(result.status_code, 200)
+                rows = result.json()["hits"]
+                self.assertEqual([(r["id"], r["updated_at"]) for r in rows], (expected + [("peer", None)])[:limit])
+                audit = self.db.get_audit_logs("AGENT-synthetic")[-1]
+                self.assertEqual(audit["payload"], dict(agent="synthetic", memory_ids=[mid for mid, _ in expected[:limit]],
+                                                        hit_count=min(limit, 3), kb_hit_count=int(limit == 4)))
+
     def test_yaml_date_index_and_recency(self):
         self.post_note(1)
         path = self.store.path_for("MEM-002", "later")
@@ -853,6 +874,33 @@ def historical_kb(root):
 
 class KBPayloadTests(PayloadFixture):
     endpoint = "/api/v1/orgs/synthetic/kb"
+
+    def test_yaml_date_dashboard_refresh(self):
+        from runtime.infrastructure.audit_logger import AuditLogger
+        from runtime.orchestrator.dashboard_projection import DashboardProjectionManager
+
+        manager = DashboardProjectionManager("synthetic", self.root)
+        teams = SimpleNamespace(teams=lambda: [])
+        day = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+
+        def seed(slug, suffix):
+            self.kb.path_for(slug).write_text(
+                f"---\nslug: {slug}\ntitle: Advice\ntopic: ci\ntype: reference\nauthored_at: {day}{suffix}\n---\nBody\n")
+
+        seed("aware", "T03:04:05Z")
+        self.assertTrue(asyncio.run(manager.warm(self.db, self.kb, teams)))
+        self.assertEqual([r["meta"] for r in manager.get_projection().payload["updates_this_week"]], ["aware"])
+        seed("date", "")
+        seed("naive", "T04:00:00")
+        seed("offset", "T01:00:00+02:00")
+        AuditLogger(self.db).log_learning_promoted(agent="synthetic", id="MEM-001", kb_slug="promoted")
+        self.assertTrue(asyncio.run(manager.warm(self.db, self.kb, teams)))
+        for projection in (manager.get_projection(), manager.load_from_disk()):
+            rows = projection.payload["updates_this_week"]
+            self.assertEqual([r["meta"] for r in rows], ["promoted", "naive", "aware", "date", "offset"])
+            self.assertTrue(all(datetime.fromisoformat(r["timestamp"]).tzinfo for r in rows))
+        self.assertEqual(self.kb.read_entry("date").authored_at, day)
+        self.assertEqual(self.kb.read_entry("offset").authored_at, day + "T01:00:00+02:00")
 
     def test_yaml_date_store(self):
         from scripts.test_agent_retirement import files

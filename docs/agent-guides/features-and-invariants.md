@@ -2237,7 +2237,8 @@ as ISO strings at any depth. `2026-01-02` stays that string and
 `2026-01-02T03:04:05Z` becomes `2026-01-02T03:04:05+00:00`.
 Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
 the source bytes alone. Time comparisons use UTC for naive times and date-only
-midnight. Dashboard creation filters and ordering compare instants.
+midnight. Dashboard creation filters and the combined weekly feed compare
+UTC instants. The store preserves the original creation strings for clients.
 
 KB add/update check only the YAML header of fenced Markdown. Only standalone
 unindented `---` lines delimit the header. Inline dashes stay in the value.
@@ -2470,6 +2471,9 @@ ordering puts them after valid numeric IDs without rewriting entry files.
 Historical dates follow the KB ISO projection above, including nested origin
 dates, tags and IDs. Search and read audits carry those same strings. A date
 ID still cannot count as a digest exposure or pass migration ID validation.
+Before limiting results and after KB federation, memory search ranks by score,
+salience and newest UTC instant, then by title and ID. Hits keep their stored
+timestamp spelling and search audits follow the returned memory order.
 The task digest, search and listings skip individual records that fail YAML
 construction, normalization or UTF-8 rendering. Ordinary writes and compaction
 still refuse these failures because an unreadable note can hide a reference.

@@ -1548,6 +1548,9 @@ python -B -m unittest scripts.test_memory_compaction scripts.test_memory_payload
 
 These standalone checks drive real memory write/lifecycle/compaction route
 functions, file-backed storage and SQLite audit rows in temporary synthetic orgs.
+The payload cases also exercise anchored and folded timestamps, inline KB
+dashes, migration filename ties, historical ID renames, retained KB paths,
+dashboard refresh and federated search limits with mixed UTC offsets.
 They cover writer salience/clamping, creation-age eviction after a metadata edit,
 both supersession paths and grace, protections, caps, dry-run and restoration.
 The timestamp table includes YAML datetime/date/integer values, UTC boundaries

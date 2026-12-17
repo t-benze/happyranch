@@ -1809,7 +1809,7 @@ class MemoryStore:
 
         terms = self._search_terms(q)
 
-        hits: list[tuple[int, LearningSearchHit]] = []
+        hits: list[LearningSearchHit] = []
 
         for path in self._entry_paths():
             entry = self._read_index_entry(path, for_listing=True)
@@ -1849,7 +1849,7 @@ class MemoryStore:
             # Snippet: prefer matching portion of body, else title
             snippet = self._snippet(entry.body, q)
 
-            hits.append((score, LearningSearchHit(
+            hits.append(LearningSearchHit(
                 id=entry.id,
                 slug=entry.slug,
                 title=entry.title,
@@ -1862,23 +1862,18 @@ class MemoryStore:
                 updated_at=entry.updated_at.isoformat() if isinstance(entry.updated_at, date) else entry.updated_at,
                 inherited_from=entry.inherited_from,
                 imported_at=entry.imported_at,
-            )))
+            ))
 
-        # Deterministic sort: score desc, salience desc, updated_at desc,
-        # title asc, id asc. Multi-pass stable sort with least-significant
-        # key first so most-significant key wins on ties.
-        hits.sort(key=lambda item: str(item[1].id))                     # id asc
-        hits.sort(key=lambda item: item[1].title)                   # title asc
-        # updated_at desc: None/empty → last; ISO 8601 lexicographic = chronological
-        hits.sort(
-            key=lambda item: (1 if (item[1].updated_at or "") else 0,
-                              item[1].updated_at or ""),
-            reverse=True,
-        )
-        hits.sort(key=lambda item: (item[1].salience or 0,), reverse=True)   # salience desc
-        hits.sort(key=lambda item: (item[0],), reverse=True)                  # score desc
+        self.sort_search_hits(hits)
+        return hits[:limit]
 
-        return [h[1] for h in hits[:limit]]
+    @staticmethod
+    def sort_search_hits(hits: list[LearningSearchHit]) -> None:
+        """Use the same stable ranking before truncation and after KB federation."""
+        oldest = datetime.min.replace(tzinfo=timezone.utc)
+        hits.sort(key=lambda hit: (hit.title, str(hit.id)))
+        hits.sort(key=lambda hit: _compaction_timestamp(hit.updated_at) or oldest, reverse=True)
+        hits.sort(key=lambda hit: (hit.score, hit.salience or 0), reverse=True)
 
 
 # Back-compat aliases (THR-032 Phase 1). The class + dataclass are renamed to
