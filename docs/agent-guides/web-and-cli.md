@@ -6038,6 +6038,10 @@ no-store responses.
    absent owner, selected and root cards, permanent whole-tree warning,
    later internal history access and inline or delayed outcome. Only an
    eligible preview returns a digest and Unix-second expiry five minutes out.
+   A former name anywhere in the question takes precedence over unknown
+   mentions on preview and confirmation. HTTP 409 `former_name` provides
+   `current_name` and `canonical_id`. Edit the draft and preview again.
+   Other changes to confirmation facts can return HTTP 409 `preview_changed`.
 2. On explicit confirmation POST to the base path with the same draft,
    `preview_digest` and `request_key` formed as `<expires_at>.<random UUID>`.
    Persist the key with the selected task and org before sending. Changed
@@ -6049,7 +6053,8 @@ no-store responses.
    gives the thread, selected and root IDs, question message ID, sequence
    and original delivery decision. While the operation may still commit,
    `uncertain` means retain the draft and check again. Only a serialized
-   read after expiry can return `absent`. Preview and confirm again before
+   read at or after expiry can return `absent`. A backward clock adjustment
+   cannot reopen the expired preview. Preview and confirm again before
    any new send. A transport or evidence error never proves absence.
 
 The API mirrors in `web/src/lib/api/tasks.ts` are `previewTaskDiscussion`,

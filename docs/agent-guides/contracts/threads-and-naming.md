@@ -131,11 +131,19 @@ the real root task ID. Queue publication and thread events follow commit.
 
 The frozen card includes the selected and root IDs, links, statuses and
 screened first nonblank headings. An unsafe, empty or over-160-character
-heading falls back to its ID. An inline result uses the terminal root's recall
-`output_summary` (stored note), with exact whitespace. Missing or screened
-summaries carry “Summary not available”. No working notes, output directories,
-attachments or full brief fields are copied. Only the question enters mention
-routing. Full and resumed prompts include the card within the usual byte bound.
+heading falls back to its ID. Preview and confirmation check the latest
+completion report for the completed root and its assigned agent. The session
+must match when recorded. The terminal note must match the report's
+`output_summary` or the final `done` decision summary. Without a recorded
+task session, only an exact match to `output_summary` qualifies. Only the
+report's `output_summary` can appear on the card, with exact whitespace.
+
+Both headings and summaries undergo org-secret and reserved-header screening.
+Path separators, diagnostic or log markers and fenced blocks also prevent
+sharing. Missing, unverified or screened summaries and failure notes yield
+“Summary not available” with status and link. Only the question enters
+mention routing. The full card remains on the message even if the prompt
+has room for only the IDs, statuses and links or just the question.
 The link grants no dispatch, retry, resolution or additional reader rights.
 
 A link requires an open internal thread with no invited, joined or unresolved
@@ -611,6 +619,8 @@ launch. `THREAD_PROMPT_MAX_BYTES` is a fixed 512 KiB UTF-8 limit, matching the
 documented stdin canary floor rather than promising a provider context limit.
 Sizing reserves the UTF-8 length of the actual shared executor preamble for
 both acceptance and optional-history candidates.
+Discussion cards use spare bytes after rendering whole messages. The runner
+can compact them to task references or omit them before dropping history.
 Under-bound prompts remain unchanged. Only older optional history before the
 claimed range can be omitted, retaining whole messages most-recent-first with
 an explicit omission marker. All messages from the claimed start onward remain;

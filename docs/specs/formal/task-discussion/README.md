@@ -5,7 +5,12 @@ the serialized expiry and state check plus atomic publication. A refusal or
 rollback leaves no effect. Only the winning key has a receipt, even if the
 response was lost. `Recover` covers receipt reads and identical retries.
 Command 3 reuses key 1 with different input. `ExpireOrCheck` separates expiry
-from a serialized absence observation. Time advances monotonically. A new
+from a serialized absence observation. The irreversible expiry bit models
+the server clock for one preview key. Issuance, confirmation and receipt reads
+use monotonic elapsed time plus the greatest wall-clock offset observed under
+one process lock. A backward wall adjustment cannot undo expiry. Restart
+replaces the key, invalidating old previews. Stored receipts take precedence
+over expiry in both recovery and replay. A new
 preview starts a new run. The Boolean preview abstracts status and digest
 equality across completion. Other changed inputs are checked by handler probes.
 

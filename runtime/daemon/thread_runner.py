@@ -87,6 +87,7 @@ def _bound_thread_prompt(
     prompt: str, *, messages: list[ThreadMessage], mandatory_from_seq: int,
     rebuild: Callable[[list[ThreadMessage]], str] | None,
     preamble: str = _SESSION_LIFETIME_PREAMBLE,
+    has_cards: bool = False,
 ) -> tuple[str, list[int]] | None:
     """Keep the newest optional prefix history that fits, never a partial message.
 
@@ -102,6 +103,12 @@ def _bound_thread_prompt(
         return prompt, [m.seq for m in messages]
     if rebuild is None:
         return None
+    # Rebuilds omit optional cards. The actual preamble and phase notes
+    # may require this even when every message is owed.
+    if has_cards:
+        plain = rebuild(messages)
+        if len(plain.encode("utf-8")) <= available:
+            return plain, [m.seq for m in messages]
     optional = next((i for i, m in enumerate(messages) if m.seq >= mandatory_from_seq), len(messages))
     if optional == 0:
         return None
@@ -292,6 +299,40 @@ def _render_message(m: ThreadMessage, card: dict | None = None) -> str:
     payload = m.system_payload or {}
     tag = payload.get("kind_tag", "system")
     return f"[Message {m.seq} — {speaker} · {ts}]\nsystem: {tag} · {payload}\n---"
+
+
+def _prompt_with_history(
+    prefix: str, suffix: str, messages: list[ThreadMessage], cards: dict[int, dict] | None,
+    *, source: str,
+) -> str:
+    """Spend only space left by the complete messages on optional card text."""
+    from runtime.orchestrator.active_authority_policy import assert_no_reserved_team_policy_header
+
+    lines = [_render_message(m) for m in messages]
+    if cards:
+        remaining = THREAD_PROMPT_MAX_BYTES - len((_SESSION_LIFETIME_PREAMBLE + prefix + suffix).encode())
+        remaining -= sum(len(line.encode()) for line in lines) + len(lines) - 1
+        for i in reversed(range(len(messages))):
+            message = messages[i]
+            card = cards.get(message.id)
+            if not card or remaining <= 0:
+                continue
+            # Measure actual escaped JSON in UTF-8. Keep a reference if the
+            # frozen outcome would displace a question, or omit even that.
+            reference = {
+                part: {k: card[part][k] for k in ("task_id", "status", "href")}
+                for part in ("selected", "root")
+            }
+            for candidate in (card, reference):
+                rendered = _render_message(message, candidate)
+                cost = len(rendered.encode()) - len(lines[i].encode())
+                if cost <= remaining:
+                    lines[i] = rendered
+                    remaining -= cost
+                    break
+    history = "\n".join(lines)
+    assert_no_reserved_team_policy_header(history, source=source)
+    return prefix + history + suffix
 
 
 def _purpose_note(
@@ -898,9 +939,7 @@ def build_thread_prompt(
     from runtime.orchestrator.active_authority_policy import assert_no_reserved_team_policy_header
     triggering = next((m for m in messages if m.seq == triggering_seq), None)
     parts_str = ", ".join(identity_display(name_metadata, p.agent_name) for p in participants)
-    history = "\n".join(_render_message(m, (cards or {}).get(m.id)) for m in messages)
     assert_no_reserved_team_policy_header(thread.subject, source="thread subject")
-    assert_no_reserved_team_policy_header(history, source="thread history")
     forwarded = (
         f"Forwarded from {thread.forwarded_from_id}."
         if thread.forwarded_from_id else ""
@@ -917,7 +956,7 @@ def build_thread_prompt(
     current_time = render_current_time_line(tz, label, now)
     skills_block = f"\n{managed_skills_index}\n" if managed_skills_index else ""
     repo_refresh_block = f"\n{repo_refresh_note}\n" if repo_refresh_note else ""
-    return (
+    return _prompt_with_history(
         f"{doctrine}"
         f"{prompt_name_context(name_metadata, invoked_agent)}"
         f"You are participating in thread {thread.id}: \"{thread.subject}\".\n\n"
@@ -926,14 +965,16 @@ def build_thread_prompt(
         f"current_time: {current_time}{skills_block}{repo_refresh_block}\n"
         f"Started: {thread.started_at.isoformat()}. {forwarded}\n\n"
         f"{'Retained' if history_omitted else 'Full'} message history follows. Most recent message is at the bottom.\n\n"
-        f"---\n{history}\n\n"
+        "---\n",
+        "\n\n"
         f"You have been invoked because:\n  {note}\n\n"
         f"Your invocation_token for this turn is: {invocation_token}\n"
         f"Include this token in every callback payload (reply, decline,\n"
         f"dispatch). It authorizes this single turn and is single-use for the\n"
         f"terminal callback (reply/decline).\n\n"
         f"Consult the **thread** skill in your skill index and respond.\n"
-        f"{active_policy_section}"
+        f"{active_policy_section}",
+        messages, cards, source="thread history",
     )
 
 
@@ -974,28 +1015,28 @@ def build_thread_delta_prompt(
         triggering_message=triggering_message,
     )
     doctrine = _decline_by_default_doctrine() if purpose == "reply" else ""
-    delta = "\n".join(_render_message(m, (cards or {}).get(m.id)) for m in new_messages)
     assert_no_reserved_team_policy_header(thread.subject, source="thread subject")
-    assert_no_reserved_team_policy_header(delta, source="thread delta")
     tz, label = resolve_org_timezone_display(org_config)
     current_time = render_current_time_line(tz, label, now)
     skills_block = f"\n{managed_skills_index}\n" if managed_skills_index else ""
     repo_refresh_block = f"\n{repo_refresh_note}\n" if repo_refresh_note else ""
-    return (
+    return _prompt_with_history(
         f"{doctrine}"
         f"{prompt_name_context(name_metadata, invoked_agent, participant_ids)}"
         f"Continuing thread {thread.id}: \"{thread.subject}\". "
         f"New activity since your last turn follows.\n\n"
         f"{_guest_prompt_roster(guests)}"
         f"current_time: {current_time}{skills_block}{repo_refresh_block}\n\n"
-        f"---\n{delta}\n\n"
+        "---\n",
+        "\n\n"
         f"You have been invoked because:\n  {note}\n\n"
         f"Your invocation_token for this turn is: {invocation_token}\n"
         f"Include this token in every callback payload (reply, decline,\n"
         f"dispatch). It authorizes this single turn and is single-use for the\n"
         f"terminal callback (reply/decline).\n\n"
         f"Consult the **thread** skill in your skill index and respond.\n"
-        f"{active_policy_section}"
+        f"{active_policy_section}",
+        new_messages, cards, source="thread delta",
     )
 
 
@@ -1705,6 +1746,7 @@ async def _run_invocation_owned(
 
         def _full_prompt(
             selected: list[ThreadMessage], *, suffix: str = "", note: str = escalation_note,
+            include_cards: bool = True,
         ) -> str:
             body = build_thread_prompt(
                 thread=thread, participants=participants, messages=selected,
@@ -1716,15 +1758,15 @@ async def _run_invocation_owned(
                 active_policy_section=active_policy_section,
                 name_metadata=read_name_metadata(org_state),
                 history_omitted=len(selected) < len(messages),
-                guests=org_state.db.list_thread_guests(inv.thread_id), cards=cards,
+                guests=org_state.db.list_thread_guests(inv.thread_id), cards=cards if include_cards else None,
             )
             if suffix:
                 return body + "\n" + (note + "\n" if note else "") + range_note + suffix
             return body + ("\n" + note if note else "") + range_note
 
-        def _initial_prompt(selected: list[ThreadMessage]) -> str:
+        def _initial_prompt(selected: list[ThreadMessage], *, include_cards: bool = True) -> str:
             if not can_resume:
-                return _full_prompt(selected)
+                return _full_prompt(selected, include_cards=include_cards)
             return build_thread_delta_prompt(
                 thread=thread, new_messages=selected,
                 invocation_token=invocation_token, invoked_agent=inv.agent_name,
@@ -1734,7 +1776,7 @@ async def _run_invocation_owned(
                 repo_refresh_note=repo_refresh_note, active_policy_section=active_policy_section,
                 name_metadata=read_name_metadata(org_state),
                 participant_ids=[p.agent_name for p in participants],
-                guests=org_state.db.list_thread_guests(inv.thread_id), cards=cards,
+                guests=org_state.db.list_thread_guests(inv.thread_id), cards=cards if include_cards else None,
             ) + ("\n" + escalation_note if escalation_note else "") + range_note
 
         prompt_messages = [m for m in messages if m.seq > last_seq] if can_resume else messages
@@ -1802,7 +1844,7 @@ async def _run_invocation_owned(
             def admitted_prompt() -> str:
                 nonlocal shown_seqs
                 bounded = _bound_thread_prompt(
-                    source_prompt, messages=run_messages or [], rebuild=rebuild,
+                    source_prompt, messages=run_messages or [], rebuild=rebuild, has_cards=bool(cards),
                     mandatory_from_seq=claim.running_from_seq if claim else inv.triggering_seq,
                     preamble=_session_preamble(org_state.slug, Path(workspace)),
                 )
@@ -2118,7 +2160,7 @@ async def _run_invocation_owned(
             loop = asyncio.get_running_loop()
             phase = await _await_invocation_worker(org_state, move_owner, lambda: _invoke(
                 prompt, resume_sid, run_messages=prompt_messages,
-                rebuild=lambda selected: _initial_prompt(selected) + phase_suffix))
+                rebuild=lambda selected: _initial_prompt(selected, include_cards=False) + phase_suffix))
             if await _settle_prompt_too_large(phase):
                 return
             if phase.terminal_reason in _INTERRUPTED_TERMINALS:
@@ -2164,7 +2206,7 @@ async def _run_invocation_owned(
                 phase = await _await_invocation_worker(
                     org_state, move_owner, lambda: _invoke(
                         full_prompt, None, run_messages=messages,
-                        rebuild=lambda selected: _full_prompt(selected, note=escalation_note2)))
+                        rebuild=lambda selected: _full_prompt(selected, note=escalation_note2, include_cards=False)))
                 if await _settle_prompt_too_large(phase):
                     return
                 if phase.terminal_reason in _INTERRUPTED_TERMINALS:
@@ -2285,8 +2327,8 @@ async def _run_invocation_owned(
             # The suspect provider session must not receive another resume.
             # Rebuild canonical context for every executor; _invoke applies
             # the existing single bound, including the corrective suffix.
-            retry_rebuild = lambda selected: _full_prompt(selected, suffix=nudge_prompt)
-            retry_prompt = retry_rebuild(messages)
+            retry_rebuild = lambda selected: _full_prompt(selected, suffix=nudge_prompt, include_cards=False)
+            retry_prompt = _full_prompt(messages, suffix=nudge_prompt)
 
             logger.info(
                 "run_invocation: token %s clean exit without callback — "

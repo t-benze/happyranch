@@ -7,7 +7,9 @@ import json
 import re
 import secrets
 import sqlite3
+import threading
 import time
+from time import monotonic
 from typing import TYPE_CHECKING, Self
 
 from fastapi import HTTPException, Request, Response
@@ -15,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from runtime.daemon.task_discussion_reads import task_href
 from runtime.daemon.thread_queue import ThreadJob
-from runtime.identities.registry import classify_message_addresses
+from runtime.identities.registry import FormerNameError, classify_message_addresses
 from runtime.identities.schema import NamingError
 from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.database import Database
@@ -40,8 +42,28 @@ if TYPE_CHECKING:
 # A restart invalidates outstanding previews, never stored receipts. Keying also
 # keeps the digest of withheld summary bytes out of the public response.
 _PREVIEW_KEY = secrets.token_bytes(32)
+_CLOCK_LOCK = threading.Lock()
+_clock_offset = time.time() - monotonic()
 _KEY = r"^[0-9]{10}\.[A-Za-z0-9_-]{16,96}$"
 _TERMINAL = {"completed", "failed", "cancelled", "superseded"}
+# Reject path separators and diagnostic markers even in an otherwise genuine
+# report. Never redact a substring and present the remainder as the original.
+_UNSHAREABLE = re.compile(
+    r"[/\\]|\b(?:stdout|stderr|terminal_error|traceback|stack trace|agent session failed)\b"
+    r"|^[ \t]*(?:\d{4}-\d\d-\d\d[ T]\d\d:\d\d|\d\d:\d\d:\d\d"
+    r"|\[?(?:DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL|FATAL)\b[:\]\s])"
+    r"|\.log\b|\x60{3}",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _preview_time() -> float:
+    """Track forward wall adjustments without rewinding this preview key's clock."""
+    global _clock_offset
+    with _CLOCK_LOCK:
+        ticks = monotonic()
+        _clock_offset = max(_clock_offset, time.time() - ticks)
+        return ticks + _clock_offset
 
 
 class NewDiscussionThread(BaseModel):
@@ -99,7 +121,7 @@ def _canonical(value: object) -> str:
 
 
 def _screen(snapshot: Snapshot, text: str | None) -> str | None:
-    if not text or not text.strip():
+    if not text or not text.strip() or _UNSHAREABLE.search(text):
         return None
     try:
         refuse(snapshot, text)
@@ -111,6 +133,40 @@ def _screen(snapshot: Snapshot, text: str | None) -> str | None:
     except ActiveAuthorityPolicyError:
         return None
     return text
+
+
+def _completion_summary(db: Database, root: TaskRecord) -> str | None:
+    # Only a completed callback can supply an inline summary. A terminal
+    # note alone may be an executor diagnostic or an earlier step's text.
+    if root.status.value != "completed" or not root.assigned_agent or not root.note:
+        return None
+    row = db.execute(
+        """SELECT session_id, status, output_summary, decision_json FROM task_results
+           WHERE task_id=? AND agent=? ORDER BY id DESC LIMIT 1""",
+        (root.id, root.assigned_agent),
+    ).fetchone()
+    if not row or row["status"] != "completed" or not row["session_id"]:
+        return None
+    if root.current_session_id and row["session_id"] != root.current_session_id:
+        return None
+    # run_step stores decision.summary in preference to output_summary.
+    # Check that terminal projection, but only share the report field.
+    summary = row["output_summary"]
+    if not isinstance(summary, str):
+        return None
+    if row["decision_json"]:
+        try:
+            decision = json.loads(row["decision_json"])
+        except (TypeError, ValueError):
+            return None
+        if not isinstance(decision, dict) or decision.get("action") != "done":
+            return None
+        if decision.get("summary"):
+            if decision["summary"] != root.note:
+                return None
+            if root.current_session_id:
+                return summary
+    return summary if summary == root.note else None
 
 
 def _card(slug: str, task: TaskRecord, snapshot: Snapshot) -> dict:
@@ -173,9 +229,7 @@ def _preview(org: OrgState, selected: str, draft: DiscussionDraft, expires: int,
     for value in (draft.question, destination["subject"]):
         assert_no_reserved_team_policy_header(value, source="discussion")
     finished = root.status.value in _TERMINAL
-    # Same stored output_summary as get_recall_payload. Never use a child
-    # result, a work-in-progress note, or the output directory.
-    summary = root.note if finished else None
+    summary = _completion_summary(db, root)
     safe = _screen(snapshot, summary)
     outcome = (dict(kind="inline", summary=safe, label=None if safe else "Summary not available")
                if finished else dict(kind="delayed", rule="final_status_and_link_if_unchanged_and_open"))
@@ -201,7 +255,8 @@ def _preview(org: OrgState, selected: str, draft: DiscussionDraft, expires: int,
         "SELECT agent_name, added_at FROM thread_participants WHERE thread_id=? ORDER BY agent_name",
         (destination["thread_id"],),
     )] if draft.existing else []
-    facts = [org.slug, command, path, preview, resumed, membership, summary, expires,
+    facts = [org.slug, command, path, preview, resumed, membership, root.note if finished else None,
+             summary, expires,
              addresses.agents, addresses.founder_only]
     preview["expires_at"] = expires
     preview["preview_digest"] = hmac.digest(_PREVIEW_KEY, _canonical(facts).encode(), "sha256").hex()
@@ -276,7 +331,7 @@ def _run(org: OrgState, selected: str, body: DiscussionDraft | str) -> tuple[dic
             receipt = _receipt(db, selected, body)
             if receipt:
                 return receipt, None
-            return {"state": "absent" if time.time() >= int(body[:10]) else "uncertain"}, None
+            return {"state": "absent" if _preview_time() >= int(body[:10]) else "uncertain"}, None
 
     commit = isinstance(body, DiscussionCommit)
     if commit:
@@ -303,7 +358,7 @@ def _run(org: OrgState, selected: str, body: DiscussionDraft | str) -> tuple[dic
     )
     if not commit:
         with db._memory_collection_read_budget(), db.coherent_read_view():
-            return _preview(org, selected, body, int(time.time()) + 300, active, snapshot, addresses), None
+            return _preview(org, selected, body, int(_preview_time()) + 300, active, snapshot, addresses), None
 
     expires = int(body.request_key[:10])
     # Reuse thread composition's synchronous BEGIN IMMEDIATE owner. No
@@ -314,7 +369,7 @@ def _run(org: OrgState, selected: str, body: DiscussionDraft | str) -> tuple[dic
             return prior, None
         with db._memory_collection_read_budget():
             preview = _preview(org, selected, body, expires, active, snapshot, addresses)
-        if time.time() >= expires or not hmac.compare_digest(preview.get("preview_digest", ""), body.preview_digest):
+        if _preview_time() >= expires or not hmac.compare_digest(preview.get("preview_digest", ""), body.preview_digest):
             raise HTTPException(409, {"code": "preview_changed"})
         return _insert(db, conn, selected, body, digest, preview, addresses)
 
@@ -330,8 +385,10 @@ async def discuss(org: OrgState, selected: str, body: DiscussionDraft | str) -> 
     try:
         async with org.teams_lock, org.db_lock:
             await joined_thread(execute)
+    except FormerNameError as exc:
+        raise HTTPException(409, {"code": exc.code, **exc.details}) from exc
     except NamingError as exc:
-        if exc.code not in {"former_name", "naming_classification_changed"}:
+        if exc.code != "naming_classification_changed":
             raise HTTPException(503, {"code": "discussion_unavailable"}) from exc
         if isinstance(body, DiscussionCommit):
             raise HTTPException(409, {"code": "preview_changed"}) from exc

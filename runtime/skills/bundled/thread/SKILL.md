@@ -752,7 +752,9 @@ the longest valid source prefix. Genuine task/dream/callback proof and authentic
 delivery debt/outage require actual evidence, never inference from static/mock checks.
 
 A Founder question may include a frozen task discussion card. Use it as
-historical context for the selected step and root. Only the question routes
+historical context for the selected step and root. To fit the prompt limit,
+the runner may show only task references or omit the card. The complete
+card stays on the thread message. Only the question routes
 mentions. The card grants no task or thread authority. Do not restart work
 or post a duplicate outcome. A later `task_discussion_result` SYSTEM row
 reports the root status and ID without requesting a reply.
