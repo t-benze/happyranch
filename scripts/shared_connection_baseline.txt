@@ -1,0 +1,34 @@
+# #2190 PR2 only. One line per Class B/D site, including handle extraction and use.
+# Location hints are advisory. Repeated signatures on a line count separate references.
+runtime/daemon/__main__.py:_initialize_runnable_startup 83bdcd2d81b99541 # 765 org.db._conn.execute('PRAGMA busy_timeout=0')
+runtime/daemon/__main__.py:_initialize_runnable_startup 83bdcd2d81b99541 # 781 org.db._conn.execute('PRAGMA busy_timeout=0')
+runtime/daemon/__main__.py:_initialize_runnable_startup 650f424950d5b410 # 836 org.db._conn.execute('PRAGMA busy_timeout=5000')
+runtime/daemon/org_state.py:OrgState._load_fenced b89f5d138fadbafe # 483 elif not validate_team_move_schema(db._conn, org_slug=slug):
+runtime/daemon/routes/custom_skills.py:create_agent_custom_skill 536d7b42bdd3d89d 536d7b42bdd3d89d # 407 conn = getattr(org.db, "_conn", org.db); existing = conn.execute("
+runtime/daemon/routes/custom_skills.py:create_agent_custom_skill 60b30f755ddf4283 # 457 version_row = conn.execute("SELECT * FROM custom_skill_versions WH
+runtime/daemon/routes/custom_skills.py:create_agent_custom_skill 70bc433b273ed779 # 458 skill_row = service.current(conn, skill_id)
+runtime/daemon/routes/custom_skills.py:catalog b242dabb33e7ad16 # 486 conn = getattr(org.db, "_conn", org.db)
+runtime/daemon/routes/custom_skills.py:catalog 3fceb68b32ed79d3 # 488 rows = conn.execute(
+runtime/daemon/routes/custom_skills.py:catalog 50d2159345117426 # 498 skill["hidden_reason"] = "purged" if row["purged_at"] else "no_eli
+runtime/daemon/routes/custom_skills.py:create_human 4d3764a520aed99a # 517 conn = getattr(org.db, "_conn", org.db)
+runtime/daemon/routes/custom_skills.py:create_human 7a7d1827504deb30 # 518 existing = conn.execute(
+runtime/daemon/routes/custom_skills.py:versions 60127910d47e25ae # 684 return {"versions": [dict(r) for r in getattr(org.db, "_conn", org
+runtime/daemon/routes/custom_skills.py:version_diff b242dabb33e7ad16 # 688 conn = getattr(org.db, "_conn", org.db)
+runtime/daemon/routes/custom_skills.py:version_diff 3502f181aef82b48 # 689 row = service.current(conn, skill_id)
+runtime/daemon/routes/custom_skills.py:version_diff ac219b2325157968 # 694 for row in conn.execute(
+runtime/daemon/routes/custom_skills.py:purge 5f75fdcc504746af # 760 conn = getattr(org.db, "_conn", org.db)
+runtime/daemon/routes/custom_skills.py:purge 9e5765dc12422ce7 # 762 _purge_contract(conn)
+runtime/daemon/routes/skills.py:agent_skills_effective b242dabb33e7ad16 # 493 conn = getattr(org.db, "_conn", org.db)
+runtime/daemon/routes/skills.py:agent_skills_effective 0ab4318acb778484 # 494 rows = conn.execute("""SELECT s.*, v.id AS version_id, v.content_h
+runtime/daemon/routes/skills.py:skill_recover a5cd26395ccf8c3c # 1318 conn = getattr(org.db, "_conn", org.db)
+runtime/daemon/routes/skills.py:skill_recover 22b9b2ebd87c2b80 # 1319 record = conn.execute(
+runtime/daemon/state.py:DaemonState.from_runtime 650f424950d5b410 # 667 org.db._conn.execute('PRAGMA busy_timeout=5000')
+runtime/infrastructure/db/tasks.py:TasksMixin.record_coding_heartbeat_uncommitted 85e870270c57de87 # 2253 _check(self._conn.in_transaction and before['id'] == task_id and a
+runtime/infrastructure/db/tasks.py:TasksMixin.record_coding_heartbeat_uncommitted 0548f3355e3c5b40 # 2255 self._conn.execute('UPDATE tasks SET updated_at=?,last_heartbeat=?
+runtime/infrastructure/db/tasks.py:TasksMixin.record_coding_heartbeat_uncommitted cb7e1c315be07160 # 2259 self._conn.execute('UPDATE audit_log SET payload=? WHERE id=?', (_
+runtime/orchestrator/run_step.py:_attachment_stop_owner_current f2cdb127ab0dd32d # 4063 row = db._conn.execute("SELECT * FROM tasks WHERE id=?", (stopped.
+runtime/orchestrator/run_step.py:_attachment_stop_owner_current 4eeb5b5711afa729 # 4066 result = db._conn.execute("SELECT * FROM task_results WHERE id=?",
+runtime/orchestrator/run_step.py:_attachment_stop_owner_current 7195e79caec13714 # 4071 current = db._conn.execute("SELECT * FROM audit_log WHERE id=?", (
+runtime/workflows/coding_builtin.py:_RegistrationPhase.rolled_back 39dac163a6e7bbb4 39dac163a6e7bbb4 39dac163a6e7bbb4 # 132 and self.conn is db._conn and type(self.conn) is sqlite3.Connectio
+runtime/workflows/coding_builtin.py:_RegistrationPhase.rolled_back 700f8a87e57ab544 # 133 and not self.conn.in_transaction)
+runtime/workflows/sequential_refusals.py:rollback_refusals 5e3456f3e7318388 # 146 if complete or body_error is not None and exc is not body_error or
