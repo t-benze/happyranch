@@ -10,7 +10,7 @@ from typing import Optional
 
 import yaml
 
-from runtime.daemon.kb_maintenance import Maintenance, refuse
+from runtime.daemon.kb_maintenance import Maintenance, refuse, retired_link
 from runtime.daemon.routes.identities import _BINDING_FIELDS
 from runtime.daemon.routes.task_attributes import _context, _roster, _session_reason
 from runtime.orchestrator.canonical_roster import canonical_roster
@@ -95,13 +95,9 @@ def get_kb(slug: str, entry_slug: str, org: OrgDep, request: Request) -> dict:
     except InvalidSlug as exc:
         raise HTTPException(400, detail={"code": "invalid_slug"}) from exc
     except NotFound:
-        for event in reversed(org.db.get_audit_logs("kb:" + entry_slug)):
-            if event["action"] == "kb_restored":
-                break
-            if event["action"] == "kb_retired":
-                data = event["payload"]
-                raise HTTPException(410, detail=dict(code="kb_entry_retired", survivor_slug=data["survivor_slug"],
-                                                      archive_id=data["archive_id"]))
+        link = retired_link(org, entry_slug)
+        if link:
+            raise HTTPException(410, detail=link)
         raise HTTPException(
             status_code=404, detail={"code": "not_found", "slug": entry_slug}
         )

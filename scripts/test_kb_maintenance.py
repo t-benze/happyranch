@@ -15,6 +15,9 @@ import unittest
 from unittest.mock import patch
 
 from cli.commands import kb
+from runtime.daemon import dream_inputs
+from runtime.infrastructure.kb_store import KBStore
+from runtime.org_secrets.names import SecretError
 from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
 from runtime.models import DreamKbCandidate, DreamRecord, DreamStatus, TaskRecord, TaskStatus
 from runtime.org_secrets.store import store_for
@@ -94,10 +97,16 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
 
     async def test_b01_actor_and_org(self) -> None:
         self.pairs()
+        self.org.sessions.set_active("TASK-test", "manager", "foreign", org_slug="beta")
+        self.org.sessions.set_active("TASK-recovery", "manager", "recovery", org_slug="alpha")
+        self.db.insert_task(TaskRecord(id="TASK-recovery", assigned_agent="manager", team="retiring",
+            brief="Recovery", status=TaskStatus.IN_PROGRESS, current_session_id="recovery"))
+        self.assertTrue(self.org.sessions.mark_recovery_session("TASK-recovery", "manager", "recovery"))
         for op in ("cleanup-plan", "cleanup-apply", "import-plan", "import-apply", "restore"):
             r = await self.client.post(self.prefix + op, headers={"Authorization": ""}, json={})
             self.assertEqual(r.status_code, 401)
             for proof in ({"session_id": "synthetic-worker"}, {"session_id": "stale"}, {"agent": "manager"},
+                          {"session_id": "foreign"}, {"session_id": "recovery"},
                           {"session_id": ""}, {"thread_id": "partial"}, {"invocation_token": "synthetic"}):
                 await self.call(op, 403, params=proof)
             await self.call(op, 403, params={}, agent="founder")
@@ -137,6 +146,8 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.seed("linked", "Recipe")
         self.seed("pointer", "Recipe")
         self.seed("zz-last", "[see](linked.md)")
+        for n in range(65):
+            self.seed(f"page-{n}", f"distinct {n}")
         mem = MemoryStore(self.org.root / "workspaces/other/memory")
         mem.write_entry(MemoryItem("MEM-001", "first", "First", "ops", "Advice"), "other")
         r = await self.client.post(self.base + "/agents/other/memory/entries/MEM-001/promote",
@@ -150,7 +161,9 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e["task_id"] for e in self.db.get_audit_logs_by_action("kb_retired")], ["kb:copy"])
         for slug in p["protected"]:
             self.assertTrue((self.root / (slug + ".md")).exists())
+        current = (await self.call("cleanup-plan"))["plan"]
         (mem.root / "MEM-002-bad.md").write_text("broken")
+        await self.apply(current, 409)
         await self.call("cleanup-plan", 409)
 
     async def test_b04_locked_drift(self) -> None:
@@ -162,9 +175,28 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(task.done())
             path = self.root / "canon.md"
             path.write_bytes(path.read_bytes() + b" ")
-        # Compare after the concurrent write in a separate request.
+        after = self.snapshot()
         self.assertEqual((await task).json()["detail"]["code"], "kb_plan_stale")
+        self.assertEqual(after, self.snapshot())
         await self.apply(p, 409)
+
+        # Queue retirement ahead of promotion while both wait for the DB gate.
+        p = (await self.call("cleanup-plan"))["plan"]
+        mem = MemoryStore(self.org.root / "workspaces/worker/memory")
+        mem.write_entry(MemoryItem("MEM-001", "race", "Race", "ops", "Advice"), "worker")
+        async with self.org.db_lock:
+            retire = asyncio.create_task(self.apply(p))
+            for _ in range(100):
+                if self.org.teams_lock.locked():
+                    break
+                await asyncio.sleep(.01)
+            self.assertTrue(self.org.teams_lock.locked())
+            promote = asyncio.create_task(self.client.post(self.base + "/agents/worker/memory/entries/MEM-001/promote",
+                                                         json={"kb_slug": "copy"}))
+            await asyncio.sleep(.04)
+        await retire
+        self.assertEqual((await promote).status_code, 404)
+        self.assertIsNone(mem.read_entry("MEM-001").promoted_to)
 
     async def test_b05_invalid_graph(self) -> None:
         self.pairs()
@@ -212,8 +244,26 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.db.get_audit_logs("kb:~cleanup")[0]["payload"]["confirmation_ref"], "Synthetic review")
 
     async def test_b08_visibility(self) -> None:
-        await self.retire()
+        self.pairs()
+        self.seed("wrong", "Vanished77", extra=f"authored_at: '{datetime.now(timezone.utc).isoformat()}'\n")
         url = self.base + "/kb"
+        async def visibility(expected: int) -> None:
+            self.assertTrue(await self.org.dashboard_projection.warm(self.db, KBStore(self.root), self.org.teams))
+            projection = (await self.client.get(self.base + "/dashboard/summary")).json()
+            self.assertEqual(projection["narrative_counts"]["kb_added_today"], expected)
+            self.assertEqual(sum(x["meta"] == "wrong" for x in projection["updates_this_week"]), expected)
+            self.assertEqual(sum(e["slug"] == "wrong" for e in (await self.client.get(url)).json()["entries"]), expected)
+            for query, count in (("Vanished77", expected), ("right", 1)):
+                search = await self.client.post(self.base + "/agents/worker/memory/entries/search",
+                                               json={"query": query, "include_kb": True})
+                self.assertEqual(len(search.json()["hits"]), count)
+                self.assertEqual(len((await self.client.get(url + "/search?q=" + query)).json()["hits"]), count)
+        await visibility(1)
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"].append(edge("wrong", "right"))
+        await self.apply(p)
+        self.assertEqual((await self.client.post(url + "/reindex")).status_code, 200)
+        await visibility(0)
         r = await self.client.get(url + "/wrong", headers={"X-HappyRanch-Surface": "cli"})
         self.assertEqual(r.status_code, 410)
         self.assertEqual(set(r.json()["detail"]), {"code", "survivor_slug", "archive_id"})
@@ -258,6 +308,8 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         clean["actions"].append(edge("wrong", "right"))
         imp = (await self.call("import-plan"))["plan"]
         store = store_for(self.org.root)
+        with patch.object(store, "_read", side_effect=SecretError("store_unavailable", 503)):
+            self.assertEqual((await self.apply(clean, 503))["code"], "store_unavailable")
         for n, (p, value) in enumerate(((clean, "wrong 界"), (clean, "Reviewed E3"), (clean, "`canon` — canon"),
                                        (imp, "Rationale 2"), (imp, "oak-2"), (imp, "requested_slug: oak"),
                                        (imp, "`oak-2` — Entry 2"))):
@@ -271,13 +323,22 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.call("restore", 409, archive_id=aid))["code"], "org_secret_content_refused")
 
     async def test_b11_inventory(self) -> None:
-        for n in range(61):
+        for n in range(201):
             self.pending(n)
         p = (await self.call("import-plan"))["plan"]
         self.assertEqual(p, (await self.call("import-plan"))["plan"])
-        self.assertEqual([a["id"] for a in p["allocations"]], list(range(1, 62)))
-        self.assertEqual(p["counts"]["collisions"], 60)
+        self.assertEqual([a["id"] for a in p["allocations"]], list(range(1, 202)))
+        self.assertEqual(p["counts"]["collisions"], 200)
         self.assertNotIn("Rationale", str(p))
+        await self.apply(p)
+        end = datetime.now(timezone.utc) + timedelta(seconds=1)
+        prompt = dream_inputs.assemble("", "", SimpleNamespace(window_start=end-timedelta(hours=1),
+            window_end=end, agent_name="manager"), self.org.root / "workspaces/manager", "", self.db, 200)
+        self.assertLessEqual(len(prompt.encode()), 65536)
+        self.assertIn("audit omitted", prompt)
+        self.assertLessEqual(prompt.count("kb_published") + prompt.count("kb_import_completed"), 200)
+        self.assertNotIn("Rationale", prompt)
+        self.assertFalse(self.db.get_audit_logs_by_action("dream_completed"))
 
     async def test_b12_digest(self) -> None:
         self.pending(1)
@@ -326,11 +387,29 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
                             f"AND NEW.task_id='kb:{target}' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
             self.assertEqual((await self.apply(p, 500))["committed"], 1)
             self.assertFalse(self.db.get_audit_logs("kb:~" + kind))
+            if kind == "cleanup":
+                self.assertEqual((await self.client.get(self.base + "/kb/wrong")).status_code, 410)
+            else:
+                residual = (await self.call("import-plan"))["plan"]["allocations"]
+                self.assertEqual([a["slug"] for a in residual], ["oak-2"])
             self.db.execute("DROP TRIGGER stop_kb")
+            self.db.execute(f"CREATE TEMP TRIGGER stop_summary BEFORE INSERT ON audit_log "
+                            f"WHEN NEW.action='kb_{kind}_completed' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+            self.assertEqual((await self.apply(p, 500))["committed"], 2)
+            self.assertFalse(self.db.get_audit_logs("kb:~" + kind))
+            self.db.execute("DROP TRIGGER stop_summary")
             await self.apply(p)
             self.assertEqual(len(self.db.get_audit_logs_by_action(action)), 2)
         self.assertEqual(len(list(self.root.glob(".retired/*/*.md"))), 2)
         self.assertFalse((self.root / "oak-3.md").exists())
+        aid = self.db.get_audit_logs("kb:wrong")[0]["payload"]["archive_id"]
+        self.db.execute("CREATE TEMP TRIGGER stop_restore BEFORE INSERT ON audit_log "
+                        "WHEN NEW.action='kb_restored' BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        before = self.snapshot()
+        self.assertEqual((await self.call("restore", 500, archive_id=aid))["stage"], "restore_audit")
+        self.assertEqual(self.snapshot(), before)
+        self.db.execute("DROP TRIGGER stop_restore")
+        await self.call("restore", archive_id=aid)
 
     async def test_b15_cli(self) -> None:
         self.pairs()

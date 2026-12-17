@@ -446,7 +446,7 @@ There is no journal. Inspect the files, index, candidate rows and audit IDs befo
 | Last durable effect | Recovery |
 | --- | --- |
 | Manifest created, source still active | Verify the generation against the same plan and continue its move. |
-| Archive moved without audit | The source is absent from active files. Revalidate the manifest and exact bytes, then commit the missing audit without another move. |
+| Archive moved without audit | The source is absent from active files. The verified manifest still supplies the 410 survivor link. Revalidate the manifest and exact bytes, then commit the missing audit without another move. |
 | Imported file without row commit | The file is active, its candidate pending. Reuse the matching dream, requested slug and exact body through the shared writer. Commit the original row and audit together. |
 | Earlier actions committed, later action or summary failed | Preserve earlier audits. Recheck the prefix and complete missing work only. An existing completion summary prevents replay. |
 | Restore audit failed | Remove the newly linked copy if still identical to the archive inode. A crash can leave both links. Preserve both and reconcile with the audit before operator repair. |
