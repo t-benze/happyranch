@@ -2898,6 +2898,15 @@ cgroup unit. Reappearance, drift or failed verification refuses the scan.
 The first 64 such gaps include PID, reason, field and available errno in
 `cycles`. Coverage counts any additional gaps in `gap_overflow`.
 
+Linux may repeat the whole scan up to twice under the original deadline.
+Only final worker census changes qualify (`thread_coverage_frontier_changed_final`,
+`thread_coverage_frontier_lost_final` or `thread_coverage_frontier_changed_at_admission`
+with a PID). Each attempt starts with fresh process reads and a new
+inventory. Any hit blocks immediately. Other gaps, including identity
+or exclusion drift, denied or failed reads and cap exhaustion, are binding.
+Only a complete clear attempt can clear. Three churn refusals or expiry
+return unknown. Coverage describes the returned attempt.
+
 Cleanup history reads use the backward-compatible `tasks --agent --all-pages
 --json` and `audit --all-pages --json` surfaces to exhaust candidate-specific
 keyset pages. Scanner execution is job-only and fail-closed on any non-exact,

@@ -839,7 +839,9 @@ sys.exit(int(bool(message)))
 
 
 def n1(w: Witness) -> None:
+    import errno
     import mmap
+    from unittest.mock import patch
 
     # RealProc over synthetic proc files. Hard links give the inherited file
     # a different pathname but the same kernel identity as a candidate child.
@@ -1045,9 +1047,66 @@ def n1(w: Witness) -> None:
     # Change the host group's membership between collection and admission.
     # The real proc reader sees updated stat counts and private task files.
     (proc / '99/mountinfo').write_text(host)
+    # Retain the foreign holder while a different group refreshes. A new
+    # hard link or changed mount table must invalidate the earlier proof.
+    held = w.evidence / 'outside'
+    held.touch()
+    (thread / 'fd/5').unlink()
+    (thread / 'mountinfo').write_text(other)
+    local_group = proc / '32'
+    leader = local_group / 'task/32'
+    joining = local_group / 'task/33'
+    shutil.copytree(thread, leader, symlinks=True)
+    (leader / 'ns/mnt').unlink()
+    (leader / 'ns/mnt').symlink_to('mnt:[1]')
+    for path in (local_group, leader):
+        (path / 'status').write_text((thread / 'status').read_text().replace('42', '32'))
+    (thread / 'fd/6').symlink_to(held)
+    for name in ('refresh-stable', 'refresh-hardlink', 'refresh-bind'):
+        for path in (local_group, leader):
+            (path / 'stat').write_text('32 (worker) S 0 ' + '0 ' * 15 + '1 0 123\n')
+        source = scanner.RealProc(str(proc))
+        read = source.read_text
+        leader_reads = maps_reads = 0
+
+        def mixed(pid: str, rel: str, limit: int) -> scanner.Outcome:
+            nonlocal leader_reads, maps_reads
+            value = read(pid, rel, limit)
+            if pid == '32' and rel == 'stat':
+                leader_reads += 1
+                if leader_reads == 6:
+                    shutil.copytree(leader, joining, symlinks=True)
+                    (joining / 'status').write_text((leader / 'status').read_text().replace('Pid:\t32', 'Pid:\t33'))
+                    for tid, path in ((32, local_group), (32, leader), (33, joining)):
+                        (path / 'stat').write_text(f'{tid} (worker) S 0 ' + '0 ' * 15 + '2 0 123\n')
+            if pid == '32' and rel == 'task/33/maps':
+                maps_reads += 1
+                if maps_reads == 1 and name == 'refresh-hardlink':
+                    os.link(held, target / 'late')
+                if maps_reads == 1 and name == 'refresh-bind':
+                    (thread / 'mountinfo').write_text(other + mount.replace('/usr ', f'{target} ', 1))
+            return value
+
+        source.read_text = mixed
+        with held.open() as opened:
+            result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+            ok = maps_reads == 2 and os.path.samefile(opened.fileno(), thread / 'fd/6')
+            if name == 'refresh-hardlink':
+                ok = ok and os.path.samefile(opened.fileno(), target / 'late')
+                (target / 'late').unlink()
+        if name == 'refresh-stable':
+            ok = ok and result.state == 'clear_observation'
+        else:
+            ok = ok and result.state == 'unknown' and 'mnt_ns_path_unverified:42:42' in result.reasons
+        if not ok:
+            failures.append((name, result.state, result.reasons))
+        else:
+            w.check(ok, 'N1_' + name)
+        joining.rename(w.root / name)
+    local_group.rename(w.root / 'refreshed')
+    (thread / 'fd/6').unlink()
     (thread / 'ns/mnt').unlink()
     (thread / 'ns/mnt').symlink_to('mnt:[1]')
-    (thread / 'fd/5').unlink()
     worker = thread.parent / '43'
     parked = w.root / 'parked'
     shutil.copytree(thread, parked, symlinks=True)
@@ -1249,7 +1308,7 @@ def n1(w: Witness) -> None:
             expected = f'convergence_{reason}:42'
             ok = result.state == 'unknown' and expected in result.reasons
             if change.endswith('missing'):
-                ok = ok and any(row.get('reason') == expected and row['errno'] == 2
+                ok = ok and any(row.get('reason') == expected and row['errno'] == errno.ENOENT
                                 and row['field'] == ('status' if change == 'missing' else 'cgroup')
                                 for row in result.cycles)
         else:
@@ -1259,6 +1318,233 @@ def n1(w: Witness) -> None:
         else:
             failures.append((change, result.state, result.reasons))
     credentials(1000)
+
+    # Denials followed by exit, and a dead leader whose group and host
+    # view disappear together. None may be mistaken for clean census churn.
+    for case in ('denied-exit', 'exit-exe-denied', 'zombie-drift', 'late-fd-denied',
+                 'late-object-denied', 'late-alias-fd', 'late-alias-maps', 'late-malformed-hit',
+                 'late-short-maps', 'maps-cap', 'late-fd-error-hit', 'maps-error'):
+        membership(case == 'denied-exit')
+        if case == 'zombie-drift':
+            for path in (group, thread):
+                (path / 'stat').write_text((path / 'stat').read_text().replace(' S ', ' Z '))
+                (path / 'status').write_text((path / 'status').read_text().replace('S (sleeping)', 'Z (zombie)'))
+        if case == 'exit-exe-denied':
+            agent = proc / '44'
+            agent.mkdir()
+            (agent / 'stat').write_text((group / 'stat').read_text().replace('42 (worker)', '44 (ssh-agent)'))
+            (agent / 'status').write_text((group / 'status').read_text().replace('42', '44').replace('worker', 'ssh-agent'))
+            (agent / 'cgroup').write_text(unit)
+        events = []
+
+        def adversary() -> scanner.RealProc:
+            source = real_proc(str(proc))
+            read, link, stat_link = source.read_text, source.readlink, source.stat_link
+            through_root = source.stat_through_root
+            host_reads = leader_reads = 0
+            late = case not in ('denied-exit', 'exit-exe-denied', 'zombie-drift')
+            events.append('attempt')
+
+            def lookup(view: str, path: str) -> scanner.Outcome:
+                if view == '42/task/43' and path == str(held) and case in ('late-fd-denied', 'late-fd-error-hit'):
+                    events.append('lookup')
+                    return scanner.Outcome(scanner.DENIED if case == 'late-fd-denied' else scanner.ERROR)
+                return through_root(view, path)
+
+            def links(pid: str, rel: str) -> scanner.Outcome:
+                if case == 'exit-exe-denied' and rel == 'exe':
+                    events.append('exe')
+                    return scanner.Outcome(scanner.DENIED)
+                if case == 'denied-exit' and rel == 'task/43/ns/user':
+                    worker.rename(parked)
+                    events.append('namespace')
+                    return scanner.Outcome(scanner.DENIED)
+                return link(pid, rel)
+
+            def objects(pid: str, rel: str) -> scanner.Outcome:
+                if case == 'exit-exe-denied' and rel == 'exe':
+                    return scanner.Outcome(scanner.DENIED)
+                if case == 'late-object-denied' and rel == 'task/43/fd/6':
+                    events.append('object')
+                    return scanner.Outcome(scanner.DENIED)
+                return stat_link(pid, rel)
+
+            def churn_read(pid: str, rel: str, limit: int) -> scanner.Outcome:
+                nonlocal host_reads, leader_reads
+                value = read(pid, rel, limit)
+                if case == 'maps-error' and rel == 'task/43/maps':
+                    events.append('maps')
+                    return scanner.Outcome(scanner.ERROR)
+                if pid == '42':
+                    leader_reads += int(rel == 'stat')
+                    if ((case == 'exit-exe-denied' and rel == 'cgroup')
+                            or (case == 'denied-exit' and leader_reads == 4 and rel == 'status')):
+                        group.rename(hidden)
+                if pid == '99' and rel == 'mountinfo':
+                    host_reads += 1
+                    if host_reads == 2 and case == 'zombie-drift':
+                        group.rename(hidden)
+                        (proc / '99/mountinfo').write_text(host.replace('proc rw', 'proc rw,hidepid=2'))
+                    if host_reads == 2 and late and not worker.exists():
+                        membership(True)
+                        row = f'1000-2000 r--p 0 {major:x}:{minor:x} {child.stat().st_ino}'
+                        if case in ('late-fd-denied', 'late-object-denied', 'late-fd-error-hit'):
+                            (worker / 'fd/6').symlink_to(held)
+                            if case == 'late-fd-error-hit':
+                                (worker / 'fd/7').symlink_to(child)
+                        elif case == 'late-alias-fd':
+                            (worker / 'fd/6').symlink_to(alias)
+                        elif case == 'late-short-maps':
+                            (worker / 'maps').write_text(row)
+                        elif case != 'maps-error':
+                            prefix = 'bad\n' if case == 'late-malformed-hit' else ''
+                            (worker / 'maps').write_text(prefix + row + f' {alias}\n')
+                return value
+
+            source.read_text, source.stat_through_root = churn_read, lookup
+            source.readlink, source.stat_link = links, objects
+            return source
+
+        bounds = scanner.Bounds(max_maps_bytes=16) if case == 'maps-cap' else scanner.Bounds()
+        (thread / 'maps').write_text('')
+        with patch.object(scanner, 'RealProc', adversary):
+            result = scanner.scan(target, self_pid=99, agent_uid=1000, bounds=bounds)
+        if hidden.exists():
+            hidden.rename(group)
+        (proc / '99/mountinfo').write_text(host)
+        if case == 'exit-exe-denied':
+            agent.rename(w.root / 'exempt')
+        if case == 'denied-exit':
+            ok = 'namespace' in events and result.state == 'unknown'
+        elif case == 'exit-exe-denied':
+            ok = ('exe' in events and result.state == 'unknown'
+                  and [e['role'] for e in result.exempt] == ['ssh-agent'])
+        elif case == 'zombie-drift':
+            ok = result.state == 'unknown' and 'thread_coverage_final_vanished:42' in result.reasons
+        else:
+            ok = events.count('attempt') == 2
+            if case in ('late-alias-fd', 'late-alias-maps', 'late-malformed-hit', 'late-fd-error-hit'):
+                ok = ok and result.state == 'blocked' and any(h['tid'] == '43' for h in result.hits)
+            else:
+                ok = ok and result.state == 'unknown'
+            if case in ('late-fd-denied', 'late-fd-error-hit'):
+                ok = ok and 'lookup' in events
+            if case == 'late-object-denied':
+                ok = ok and 'object' in events
+            if case == 'maps-error':
+                ok = ok and 'maps' in events
+            if worker.exists():
+                (worker / 'maps').write_text('')
+                for fd in (worker / 'fd').iterdir():
+                    fd.unlink()
+        if ok:
+            w.check(ok, 'N1_' + case)
+        else:
+            failures.append((case, result.state, events, result.reasons))
+        credentials(1000)
+    membership(False)
+
+    shutil.copytree(thread, leader, symlinks=True)
+    for path in (local_group, leader):
+        (path / 'status').write_text((thread / 'status').read_text().replace('42', '32'))
+
+    def population(count: int) -> None:
+        members = local_group / 'task'
+        for path in members.iterdir():
+            if int(path.name) >= 99 + count:
+                shutil.rmtree(path)
+        for tid in (32, *range(100, 99 + count)):
+            member = members / str(tid)
+            if not member.exists():
+                shutil.copytree(leader, member, symlinks=True)
+                (member / 'status').write_text((leader / 'status').read_text().replace('Pid:\t32', f'Pid:\t{tid}'))
+            (member / 'stat').write_text(f'{tid} (worker) S 0 ' + '0 ' * 15 + f'{count} 0 123\n')
+        (local_group / 'stat').write_text((leader / 'stat').read_text())
+
+    # A peer changes at the final mount read. Each factory call serves a
+    # new scan of the real fixture, including any surviving references.
+    def run_peer(case: str, start: int = 2, end: int = 1) -> tuple:
+        population(start)
+        attempts = 0
+        elapsed = 0
+        retired = w.root / 'retired-peer'
+
+        def factory() -> scanner.RealProc:
+            nonlocal attempts, elapsed
+            attempts += 1
+            if attempts == 1 and case in ('drop', 'reappear'):
+                credentials(0)
+            if attempts == 2 and case in ('drop', 'reappear'):
+                return slot_source(case)
+            source = real_proc(str(proc))
+            read, link, listing = source.read_text, source.readlink, source.listdir
+            host_reads = censuses = 0
+
+            def observe(pid: str, rel: str, limit: int) -> scanner.Outcome:
+                nonlocal host_reads, elapsed
+                value = read(pid, rel, limit)
+                if attempts == 1 and rel == 'task/32/maps' and case == 'error':
+                    return scanner.Outcome(scanner.ERROR)
+                if pid == '99' and rel == 'mountinfo':
+                    host_reads += 1
+                    if host_reads == 2 and (attempts == 1 or case == 'exhaust'):
+                        if end == 0:
+                            local_group.rename(retired)
+                        else:
+                            population(end if attempts % 2 else start)
+                        if case == 'deadline':
+                            elapsed = 20
+                    if attempts == 2 and case == 'deadline':
+                        elapsed = 31
+                return value
+
+            def census(pid: str, rel: str, limit: int) -> scanner.Outcome:
+                nonlocal censuses
+                if pid == '32' and rel == 'task':
+                    censuses += 1
+                    if attempts == 1 and censuses == 5:
+                        if case == 'denied':
+                            return scanner.Outcome(scanner.DENIED)
+                        if case == 'cap':
+                            return scanner.Outcome(scanner.TRUNCATED)
+                        if case == 'malformed':
+                            return scanner.Outcome(scanner.OK, ['32', '32'])
+                return listing(pid, rel, limit)
+
+            def reference(pid: str, rel: str) -> scanner.Outcome:
+                if case == 'hit' and attempts == 1 and rel == 'task/32/cwd':
+                    return scanner.Outcome(scanner.OK, str(target))
+                if pid == '42' and rel == 'task/42/fd/6':
+                    return scanner.Outcome(scanner.OK, os.readlink(handle))
+                return link(pid, rel)
+
+            source.read_text = observe
+            source.listdir = census
+            source.readlink = reference
+            return source
+
+        with patch.object(scanner, 'RealProc', factory):
+            result = scanner.scan(target, self_pid=99, agent_uid=1000, clock=lambda: elapsed)
+        if retired.exists():
+            retired.rename(local_group)
+        population(1)
+        return result, attempts
+
+    for case, state, count, reason in (
+            ('stable', 'clear_observation', 2, None), ('hit', 'blocked', 1, None),
+            ('error', 'unknown', 1, 'maps_error:32:32'),
+            ('denied', 'unknown', 1, 'thread_coverage_admission_unverified:32'),
+            ('cap', 'unknown', 1, 'thread_coverage_admission_unverified:32'),
+            ('malformed', 'unknown', 1, 'thread_coverage_admission_unverified:32'),
+            ('exhaust', 'unknown', 3, 'thread_coverage_frontier_changed_final:32'),
+            ('deadline', 'unknown', 2, 'deadline_exceeded')):
+        result, attempts = run_peer(case)
+        ok = (result.state == state and attempts == count and (not reason or reason in result.reasons)
+              and (case != 'hit' or any(h['kind'] == 'cwd' for h in result.hits)))
+        if ok:
+            w.check(ok, 'N1_retry_' + case)
+        else:
+            failures.append((case, result.state, attempts, result.reasons))
 
     # The kernel reports the unlinked name. Only the surviving link tells
     # whether the held object belongs to the tree. Exercise each channel alone.
@@ -1302,6 +1588,28 @@ def n1(w: Witness) -> None:
                 w.check(ok, f'N1_single_{change}_{mode}')
             else:
                 failures.append((change, mode, single.state, fresh.state))
+            wrapped, count = run_peer(change)
+            ok = (wrapped.state == 'unknown' and count == 2
+                  and f'convergence_{changes[change]}:42' in wrapped.reasons)
+            if ok:
+                w.check(ok, f'N1_wrapped_{change}_{mode}')
+            else:
+                failures.append((change, mode, wrapped.state, count, wrapped.reasons))
+        credentials(1000)
+        for start, end in ((1, 2), (2, 1), (53, 87), (53, 52), (1, 0), (53, 0)):
+            name = f'N1_peer_{start}_{end}_{mode}'
+            wrapped, count = run_peer('peer', start, end)
+            if mode == 'outside':
+                ok = ((wrapped.state == 'clear_observation' and count == 2) if end else
+                      wrapped.state == 'unknown' and count == 1)
+            else:
+                kind = 'fd_inode' if mode == 'fd' else 'maps'
+                ok = (wrapped.state == 'blocked' and count == 1
+                      and any(h['pid'] == '42' and h['kind'] == kind for h in wrapped.hits))
+            if ok:
+                w.check(ok, name)
+            else:
+                failures.append((name, wrapped.state, count, wrapped.reasons[:5]))
         if mode != 'fd':
             if mapping[:] != b'x' or int(row.split()[4]) != remaining.stat().st_ino:
                 raise AssertionError('missing retained mapping')

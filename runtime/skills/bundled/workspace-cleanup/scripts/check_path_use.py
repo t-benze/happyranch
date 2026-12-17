@@ -796,6 +796,7 @@ class ScanResult:
     coverage: dict = field(default_factory=dict)
     exempt: list[dict] = field(default_factory=list)
     cycles: list[dict] = field(default_factory=list)
+    read_failure: bool = False  # private retry veto, not a receipt field
 
     def to_json(self) -> dict:
         return {"state": self.state, "target": self.target, "hits": self.hits,
@@ -1028,6 +1029,8 @@ class _DeadlineProc:
 
     def __init__(self, inner, admit) -> None:
         self._inner = inner
+        self.read_failure = False
+        self.exe_failures: set[str] = set()
         self._admit = admit
 
     def __getattr__(self, name):
@@ -1042,7 +1045,14 @@ class _DeadlineProc:
             def read(*args, **kwargs):
                 if not self._admit():
                     return Outcome(TRUNCATED, None, "deadline_exceeded")
-                return value(*args, **kwargs)
+                outcome = value(*args, **kwargs)
+                if outcome.kind not in (OK, VANISHED):
+                    # Leader exe evidence is optional for a qualifying exception.
+                    if name in ("readlink", "stat_link") and len(args) >= 2 and args[1] == "exe":
+                        self.exe_failures.add(args[0])
+                    else:
+                        self.read_failure = True
+                return outcome
             return read
         return value
 
@@ -1210,15 +1220,46 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
     if sys.platform == "darwin" and proc is None:
         return _darwin_scan(os.fspath(target), containing_worktree, bounds or Bounds(),
                             os.getuid() if agent_uid is None else agent_uid, clock)
-    raw_proc = proc or RealProc()
     bounds = bounds or Bounds()
+    started = clock()
+    # An explicitly supplied accessor describes one observation. Production
+    # callers always construct a fresh accessor (including caches) per attempt.
+    for _ in range(3):
+        result = _scan_linux(target, proc if proc is not None else RealProc(), self_pid,
+                             agent_uid, bounds, clock, started, containing_worktree)
+        if result.hits or result.state == "blocked":
+            return result
+        if clock() - started >= bounds.deadline_seconds:
+            result.state = "unknown"
+            if "deadline_exceeded" not in result.reasons:
+                result.reasons.append("deadline_exceeded")
+            return result
+        if result.read_failure:
+            result.state = "unknown"
+            result.reasons.append("retry_read_failure")
+            return result
+        if proc is not None or not _population_churn(result):
+            return result
+    return result
+
+
+def _population_churn(result: ScanResult) -> bool:
+    """Retry only a changed final worker census or a confirmed task loss."""
+    return (result.state == "unknown" and not result.hits and not result.read_failure
+            and bool(result.reasons)
+            and all(re.fullmatch(r"thread_coverage_frontier_(changed_final|lost_final|changed_at_admission):[1-9][0-9]*",
+                                 reason) for reason in result.reasons))
+
+
+def _scan_linux(target: str | os.PathLike, raw_proc: RealProc, self_pid: int | None,
+                agent_uid: int | None, bounds: Bounds, clock: Callable[[], float],
+                started: float, containing_worktree: str | os.PathLike | None) -> ScanResult:
     self_pid = str(self_pid if self_pid is not None else os.getpid())
     agent_uid = agent_uid if agent_uid is not None else os.getuid()
-    started = clock()
     res = ScanResult(state="unknown", target=os.fspath(target))
 
     def expired() -> bool:
-        return (clock() - started) > bounds.deadline_seconds
+        return (clock() - started) >= bounds.deadline_seconds
 
     def admit() -> bool:
         if not expired():
@@ -1658,6 +1699,8 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
     if not stable:
         res.reasons.append("enumeration_churn")
 
+    res.read_failure = proc.read_failure or bool(proc.exe_failures - {e["pid"] for e in res.exempt})
+
     # F6: a scan that exhausted its shared deadline never claims success.
     if not res.hits and expired():
         res.reasons.append("deadline_exceeded")
@@ -1766,25 +1809,37 @@ def _validate_frontier(proc, pid: str, rec: _Rec, bounds: Bounds,
     if kind != "ok":
         _identity_gap(res, pid, "final_" + kind)
         return
+    if leader is None or pid not in tids or leader.threads > bounds.max_threads:
+        _identity_gap(res, pid, "leader_unverified_final")
     if (set(tids) != set(rec.frontier) or pid not in tids
             or leader is None or leader.threads != len(tids)):
         _identity_gap(res, pid, "frontier_changed_final")
     for tid in tids:
         current, state = _thread_bracket(proc, pid, tid)
         previous = rec.frontier.get(tid)
+        observed = previous
         if state == "ok" and tid not in rec.dead_refs:
-            if (previous is None or current.key != previous.key
-                    or current.threads != len(tids)):
-                _identity_gap(res, pid, f"identity_before_final:{tid}")
-            if _thread_view(proc, pid, tid) != rec.views.get(tid):
-                _identity_gap(res, pid, f"view_changed_final:{tid}")
+            view = _thread_view(proc, pid, tid)
+            if previous is None:
+                # The changed set already refuses this attempt. A readable
+                # new worker has no old view to compare. Still bracket its
+                # identity so drift or a failed read cannot look like churn.
+                if (view is None or rec.identity is None or current.uid != rec.identity.uid
+                        or current.threads != len(tids) or current.zombie):
+                    _identity_gap(res, pid, f"join_unverified:{tid}")
+                observed = current
+            else:
+                if current.key != previous.key or current.threads != len(tids):
+                    _identity_gap(res, pid, f"identity_before_final:{tid}")
+                if view != rec.views.get(tid):
+                    _identity_gap(res, pid, f"view_changed_final:{tid}")
             # Include view reads inside the final identity bracket.
             current, state = _thread_bracket(proc, pid, tid)
         if state == "gone":
             if previous is not None:
                 accounting.exit(res, previous, pid, absent=True)
             _identity_gap(res, pid, "frontier_lost_final")
-        elif (state != "ok" or previous is None or current.key != previous.key
+        elif (state != "ok" or observed is None or current.key != observed.key
               or current.threads != len(tids)
               or (tid in rec.dead_refs and not current.zombie)):
             _identity_gap(res, pid, f"identity_final_{state}:{tid}")
@@ -1793,11 +1848,12 @@ def _validate_frontier(proc, pid: str, rec: _Rec, bounds: Bounds,
 
     final_tids, final_kind = _thread_frontier(proc, pid, bounds)
     final_leader, final_state = _read_task_identity(proc, pid)
-    if (final_kind != "ok" or final_tids != tids
-            or final_state != "ok" or rec.identity is None
+    if (final_kind != "ok" or final_state != "ok" or rec.identity is None
             or final_leader.key != rec.identity.key
-            or final_leader.threads != len(tids)
+            or final_leader.threads > bounds.max_threads or pid not in final_tids
             or (pid in rec.dead_refs and not final_leader.zombie)):
+        _identity_gap(res, pid, "admission_unverified")
+    elif final_tids != tids or final_leader.threads != len(tids):
         _identity_gap(res, pid, "frontier_changed_at_admission")
 
 

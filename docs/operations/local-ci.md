@@ -105,12 +105,18 @@ or mapping hits. Same-mount cases include a retained FD or mapping whose
 only remaining name is inside the candidate, an outside control, invalid
 identities, anonymous maps and inventory drift. N1 checks reappearance,
 UID changes, PID reuse and exemption drift at convergence alongside true
-absence and stable root and exempt controls. It reads directory metadata for /dev/shm and /dev/pts and
+absence and stable root and exempt controls. It also drives a fresh scan
+after worker churn, binding hits and read failures, exhaustion and a
+shared deadline. It reads directory metadata for /dev/shm and /dev/pts and
 mount IDs from /proc/self/fdinfo. No live scan or action runs.
 
 For the read policy model, use the [pinned TLC command](../specs/formal/task-lifecycle/README.md#run-tlc)
 in `docs/specs/formal/workspace-cleanup` with `CensusRead.cfg`, module
-`CensusRead` and a fresh scratch metadir.
+`CensusRead` and a fresh scratch metadir. For the Linux current-use
+scanner, substitute `PathUseRetry.cfg` and `PathUseRetry`. The model checks
+the three-attempt bound, binding hits and gaps, and complete clearance
+within one elapsed budget. It abstracts individual proc reads and uses
+ticks for time. N1 exercises the actual classification and observations.
 
 D33 cap removal renews `--start2=capacity` (real atomic HTTP batches4/8),
 `--s7a=start_preflight` (eight independent prospective meters and exact replay),
