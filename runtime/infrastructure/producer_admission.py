@@ -108,10 +108,14 @@ class ProducerAdmissionStore:
             if old.launched and not new.launched or old.possible_launch and not new.possible_launch or old.no_launch_deferred and not new.no_launch_deferred:
                 raise ValueError('producer launch erased')
 
-    def history_uncommitted(self):
+    def history_uncommitted(self, *, dream_id: str | None = None) -> dict[tuple[str, str, str], ProducerLifecycle]:
         states = {}
-        # Exhaustive, including terminal source rows and older uncertain attempts.
-        with closing(self.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='producer_move_lifecycle' ORDER BY id")) as cursor:
+        # Startup validates the entire history once. Recheck every occurrence
+        # of the affected source under its restart writer, using the same decoder.
+        query = "SELECT task_id,agent,payload FROM audit_log WHERE action='producer_move_lifecycle'"
+        if dream_id is not None:
+            query += " AND task_id=?"
+        with closing(self.db._conn.execute(query + " ORDER BY id", () if dream_id is None else (dream_id,))) as cursor:
             for row in cursor:
                 raw = row['payload']
                 if not isinstance(raw, str) or len(raw.encode('utf8')) > 16384:
@@ -131,14 +135,23 @@ class ProducerAdmissionStore:
                 states[key] = state
         return states
 
-    def save_uncommitted(self, state):
+    def save_uncommitted(self, state: ProducerLifecycle, *, dream_restart_from: ProducerLifecycle | None = None) -> None:
         raw = state.model_dump_json()
         state = ProducerLifecycle.model_validate_json(raw, strict=True)
         payload = json.loads(raw)
         durable = json.dumps(payload)  # actual AuditMixin serializer, not compact JSON
         if len(durable.encode('utf8')) > 16384 or ProducerLifecycle.model_validate_json(durable, strict=True) != state:
             raise ValueError('producer audit representation bound')
-        prior = self.history_uncommitted().get((state.kind, state.source_id, state.occurrence_id))
+        key = (state.kind, state.source_id, state.occurrence_id)
+        if dream_restart_from is None:
+            prior = self.history_uncommitted().get(key)
+        else:
+            states = self.history_uncommitted(dream_id=state.source_id)
+            prior = states.get(key)
+            if (state.kind != 'dream' or not self.db.in_transaction or prior != dream_restart_from
+                    or state != prior.model_copy(update={'producer_settled': True})
+                    or any(k != key and k[0] == 'dream' for k in states)):
+                raise ValueError('dream restart evidence changed')
         if prior is not None:
             self.append(prior, state)
             if prior == state:

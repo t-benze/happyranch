@@ -23,7 +23,9 @@ from runtime.daemon.app import create_app
 from runtime.daemon.dream_scheduler import (
     dream_scheduler_loop, recover_running_dreams, schedule_due_dreams,
 )
+from runtime.daemon.lifetime_lock import LockProof
 from runtime.daemon.state import DaemonState
+from runtime.infrastructure.db.tasks import repository_preparation_event
 from runtime.infrastructure.audit_logger import AuditLogger
 from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
 from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
@@ -78,7 +80,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.raw.update(policy)
         self.db.upsert_org_setting("dreaming", json.dumps(self.raw))
 
-    async def reopen(self, *, second: bool = False) -> int:
+    async def reopen(self, *, second: bool = False, proof: LockProof | None = None) -> int:
         path = self.db.db_path
         await self.stack.aclose()
         runtime = RuntimeDir.load(self.root / "runtime")
@@ -88,7 +90,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
             source.rename(runtime.orgs_dir / "beta")
         self.stack.enter_context(guardian_test_scope())
         self.stack.enter_context(patch.dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(self.root / "home")))
-        self.state = DaemonState.from_runtime(runtime, Settings())
+        self.state = DaemonState.from_runtime(runtime, Settings(), startup_lock_proof=proof)
         self.stack.push_async_callback(self.state.close_all)
         self.org = self.state.orgs["alpha"]
         self.db = self.org.db
@@ -434,6 +436,70 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 free = status in ("legacy_start", "idle")
                 await self.tick([("b", Q if free else FULL, 3, 0)], policy=(3, 2, 1),
                                 used=int(not free), old=(did,) if status == "pending" else ())
+
+    async def test_restart_prelaunch(self) -> None:
+        await self.fresh()
+        did = self.prior("a", E, "pending")
+        owner_for(self.db).reserve("dream", did)
+        self.db.update_dream(did, status=DreamStatus.RUNNING, started_at=E)
+        initial = self.db.get_audit_logs(did)[0]["payload"]
+        self.assertEqual(await self.reopen(proof=LockProof(False, True, "previous_pid_alive", 123)), 0)
+        self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
+        self.assertEqual(await self.reopen(proof=LockProof(True, False, "earlier_lock_holders_gone", None)), 1)
+        dream = self.db.get_dream(did)
+        self.assertEqual((dream.status, dream.error), (DreamStatus.FAILED, "daemon_restart"))
+        self.assertIsNotNone(dream.ended_at)
+        self.assertEqual(recover_running_dreams(self.org), 0)
+        self.assertEqual([(r["action"], r["payload"]) for r in self.db.get_audit_logs(did)], [
+            ("producer_move_lifecycle", initial),
+            ("producer_move_lifecycle", dict(initial, producer_settled=True)),
+        ])
+        with self.db._lock:
+            self.assertFalse(owner_for(self.db).preserve_uncommitted("dream", did, "a"))
+
+    async def test_restart_preserves_uncertain_dreams(self) -> None:
+        await self.fresh()
+        before = {}
+        for agent, case in zip(WORKERS, ("failed_cleanup", "possible", "deferred", "open_repo", "quiescent")):
+            did = self.prior(agent, E, "pending")
+            owner = owner_for(self.db).reserve("dream", did)
+            self.db.update_dream(did, status=DreamStatus.RUNNING)
+            if case == "failed_cleanup":
+                owner.finish(failed=True)
+            elif case == "deferred":
+                owner.finish(deferred=True)
+            elif case == "open_repo":
+                binding, db = owner.repository_preparation_binding()
+                with db._lock:
+                    db.append_repository_preparation_uncommitted(repository_preparation_event(
+                        binding, dict(path="/synthetic", device=1, inode=2), "a"*32, 0, "opened"))
+                    db.commit()
+            else:
+                owner.commit()
+                if case == "quiescent":
+                    owner.defer_selflaunch()
+                    owner.direct_terminal()  # possible launch settled cleanly, producer still open
+            before[case] = (self.db.get_dream(did), self.db.get_audit_logs(did))
+        changed = await self.reopen(proof=LockProof(True, False, "earlier_lock_holders_gone", None))
+        for case, (dream, history) in before.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.db.get_dream(dream.id), dream)
+                self.assertEqual(self.db.get_audit_logs(dream.id), history)
+        self.assertEqual(changed, 0)
+
+    async def test_restart_rolls_back_settlement_on_dream_failure(self) -> None:
+        await self.fresh()
+        did = self.prior("a", E, "pending")
+        owner_for(self.db).reserve("dream", did)
+        self.db.update_dream(did, status=DreamStatus.RUNNING)
+        before = self.db.get_audit_logs(did)
+        self.db.execute("""CREATE TRIGGER refuse_restart BEFORE UPDATE ON dreams
+                           BEGIN SELECT RAISE(ABORT, 'refused restart'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "refused restart"):
+            await self.reopen(proof=LockProof(True, False, "earlier_lock_holders_gone", None))
+        self.assertFalse(self.db.in_transaction)
+        self.assertEqual(self.db.get_dream(did).status, DreamStatus.RUNNING)
+        self.assertEqual(self.db.get_audit_logs(did), before)
 
     async def test_13_startup(self) -> None:
         for catch in (True, False):

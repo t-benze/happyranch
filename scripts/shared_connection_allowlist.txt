@@ -7,7 +7,6 @@ runtime/daemon/coding_startup_validation.py:CodingStartupValidation.event.Writer
 runtime/daemon/coding_startup_validation.py:CodingStartupValidation.finish c04f105905b56e35
 runtime/daemon/disk_sweeper.py:_manual_audit.SummaryWriter.__init__ fd35fe78551095b5
 runtime/daemon/dream_scheduler.py:_decide 9828f49e27e76045 de2f932a83d4b246 21ce23159db1cbfe de2f932a83d4b246
-runtime/daemon/dream_scheduler.py:recover_running_dreams 22f212e21023e18a
 runtime/daemon/host_cleanup_recovery.py:HostCleanupRecovery.bind_orgs 3f7ff0366887d6a0
 runtime/daemon/jobs_runner.py:fire_resume_check_for_job bc06b5b9814eaaa6
 runtime/daemon/org_integrity_monitor.py:_audit_fenced.Writer.__init__ fd35fe78551095b5
@@ -71,7 +70,7 @@ runtime/infrastructure/db/authority_v2_attempts.py:_V2StartupReads.check 913c76a
 runtime/infrastructure/db/task_reconciliation.py:TaskReconciliation.__init__ bf8d84ff0d046591
 runtime/infrastructure/db/task_reconciliation.py:TaskReconciliation.reconcile e2cf92d127561101 bc7c4001d87633c7
 runtime/infrastructure/producer_admission.py:NativeWriterStore.history_uncommitted 0f09460eb9c6e986
-runtime/infrastructure/producer_admission.py:ProducerAdmissionStore.history_uncommitted 0d12c791a9de9baa
+runtime/infrastructure/producer_admission.py:ProducerAdmissionStore.history_uncommitted 159aca46124048f4
 runtime/infrastructure/producer_admission.py:native_owner_uncommitted 6a2b63cb995099d0
 runtime/infrastructure/shared_artifact_policy.py:configured_cleanup 07aa61a45c2a5cd8
 runtime/infrastructure/shared_artifact_policy.py:settings_view c96e619c4e5c70ba

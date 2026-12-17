@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from runtime.daemon.lifetime_lock import LockProof
     from runtime.infrastructure.thread_file_upload_service import ThreadFileUploads
     from runtime.daemon.thread_file_lifecycle import ThreadFileLifecycle
     from runtime.infrastructure.org_access_fence import OrgAccessFence
@@ -103,6 +104,7 @@ class OrgState:
     thread_file_uploads: ThreadFileUploads | None = field(init=False, default=None)
     _thread_file_lifecycle: ThreadFileLifecycle | None = field(init=False, default=None, repr=False)
     _thread_file_startup_proof: Any = field(init=False, default=None, repr=False)
+    _dream_startup_proof: LockProof | None = field(init=False, default=None, repr=False)
     # Dashboard projection: per-org durable last-known-good cache, refreshed
     # every 10s by a coalesced asyncio scheduler. The HTTP route reads ONLY
     # from this projection; it never calls compose_dashboard_summary directly.
@@ -575,6 +577,7 @@ class OrgState:
                     root.parent.parent, root, db, read_configuration(paths.org_config_path),
                     reference_check=reference_check_for(state))
                 state._thread_file_startup_proof = startup_lock_proof
+                state._dream_startup_proof = startup_lock_proof
                 from runtime.identities.registry import read_name_metadata, load_names
                 # Binding reads current validated org metadata at prompt construction;
                 # no cached snapshot, reconciliation or new launch/readiness gate.

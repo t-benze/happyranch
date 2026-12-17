@@ -381,14 +381,16 @@ owner: one complete validation precedes the lock-held per-source decisions;
 invalid history changes no source; all preserved occurrences remain owned.
 The original worker must finish before its caller retires or readiness opens,
 including when cancellation arrives during validation or updates. The finite
-three-source abstraction checks one scan, exact recovery, invalid-data retention,
-joined retirement and ordered readiness for both valid and invalid histories.
+four-source abstraction adds one unsettled dream and all combinations of its
+seven blockers. It checks one exhaustive scan, exact recovery, invalid-data
+retention, atomic dream failure and producer settlement, joined retirement and
+ordered readiness for both valid and invalid histories.
 It abstracts strict JSON/append validation, SQLite locking, GIL scheduling and
 real-time loop gaps; standalone regressions and private restart-copy QA cover
 those boundaries. Use the pinned command below with module `ProducerRecovery`,
 config `producer-recovery.cfg` and a fresh task-scratch metadir.
-Author check (TLC2.19 / Java21.0.13.1): exit 0, 48 generated / 30 distinct
-states, depth 9; all six invariants passed. This is finite model evidence.
+Author check (TLC2.19 / Java21.0.13.1) passed all seven invariants with exit 0,
+12,288 generated states, 5,888 distinct states and depth 10.
 
 `CodingStartup.tla` / `coding-startup.cfg` model the #2079 startup consequence:
 the original five-second attempt either validates, refuses, or degrades only on
