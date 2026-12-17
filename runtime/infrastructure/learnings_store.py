@@ -288,10 +288,12 @@ class _RetainedMemoryItem(MemoryItem):
     """Read-only historical projection. Keep its references, never rewrite it."""
 
 
-def _indexable(topic: object, tags: Collection[object]) -> bool:
-    return isinstance(topic, str) and all(isinstance(tag, str) for tag in tags)
+def _indexable(topic: object, tags: Collection[object], origin: object) -> bool:
+    return (isinstance(topic, str) and all(isinstance(tag, str) for tag in tags)
+            and (origin is None or (isinstance(origin, dict) and _INDEX_ORIGIN_KEYS.issubset(origin))))
 
 
+_INDEX_ORIGIN_KEYS = {"source_id", "archive_id", "archive_version", "archive_item_id"}
 _IndexReads = dict[Path, tuple[str, MemoryItem]]
 
 
@@ -549,10 +551,15 @@ class MemoryStore:
                 raise InvalidLearningEntry(
                     "self_reference", f"supersedes cannot reference self: {entry.supersedes!r}",
                 )
-            if not ID_RE.match(entry.supersedes) or self._find_by_id(entry.supersedes) is None:
+            path = self._find_by_id(entry.supersedes) if ID_RE.match(entry.supersedes) else None
+            if path is None:
                 raise InvalidLearningEntry(
                     "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                 )
+            # Only explicit add/update supersession rewrites the predecessor.
+            predecessor = self._parse_target(path.read_text())
+            if not isinstance(predecessor.lifecycle, str) or predecessor.lifecycle not in LIFECYCLE_VALUES:
+                raise InvalidLearningEntry("invalid_lifecycle", "Invalid predecessor lifecycle")
 
     @command_scope()
     def write_entry(self, entry: MemoryItem, agent: str) -> MemoryItem:
@@ -831,8 +838,12 @@ class MemoryStore:
                     if isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:timestamp":
                         # Keep one complete label or link, even for YAML spellings like off.
                         legacy[name] = [node.value] if node.value else []
-                    elif node.tag == "tag:yaml.org,2002:map" and not node.value:
-                        legacy[name] = []
+                    elif node.tag == "tag:yaml.org,2002:map":
+                        # Historical list(mapping) exposed the keys, including references.
+                        loader.flatten_mapping(node)
+                        if any(key.tag != "tag:yaml.org,2002:str" for key, _ in node.value):
+                            raise InvalidLearningEntry("invalid_metadata", f"{name} requires text keys")
+                        legacy[name] = list(dict.fromkeys(key.value for key, _ in node.value))
                     else:
                         raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
             fm = (loader.construct_document(root) or {}) if root is not None else {}
@@ -841,7 +852,7 @@ class MemoryStore:
         if legacy:
             fm.update(legacy)
         tags = list(fm.get("tags") or [])
-        retained = bool(legacy) or (native and not _indexable(fm.get("topic", ""), tags))
+        retained = bool(legacy) or (native and not _indexable(fm.get("topic", ""), tags, fm.get("inherited_from")))
         item_type = _RetainedMemoryItem if retained else MemoryItem
         item = item_type(
             id=fm.get("id", ""),
@@ -881,8 +892,7 @@ class MemoryStore:
                 raise InvalidLearningEntry("invalid_metadata", "Malformed memory metadata")
             origin = item.inherited_from
             if origin is not None:
-                required = {"source_id", "archive_id", "archive_version", "archive_item_id"}
-                if not isinstance(origin, dict) or not required.issubset(origin):
+                if not isinstance(origin, dict) or not _INDEX_ORIGIN_KEYS.issubset(origin):
                     raise InvalidLearningEntry("invalid_inherited_from", "Incomplete index attribution")
                 sources = origin.get("source_dates")
                 if isinstance(sources, list):
@@ -1111,15 +1121,12 @@ class MemoryStore:
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
             if entry.supersedes is not None:
                 try:
-                    # Supersession can rewrite the predecessor after the
-                    # primary write, so validate it as a target here.
-                    predecessor = self._parse_target(self._entry_path(entry.supersedes).read_text())
+                    # Admit predecessor content even for a carried link on restore or promotion.
+                    predecessor = self.read_entry(entry.supersedes)
                 except LearningNotFound as exc:
                     raise InvalidLearningEntry(
                         "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
                     ) from exc
-                if not isinstance(predecessor.lifecycle, str) or predecessor.lifecycle not in LIFECYCLE_VALUES:
-                    raise InvalidLearningEntry("invalid_lifecycle", "Invalid predecessor lifecycle")
                 self._content(predecessor.__dict__)
             item = deepcopy(entry)
             target = self.path_for(item.id, item.slug)
@@ -1152,7 +1159,7 @@ class MemoryStore:
         for s in summaries:
             # Filter only the rendered row. Both admission and publication
             # still need this file in the compaction reference graph.
-            if not _indexable(s.topic, s.tags):
+            if not _indexable(s.topic, s.tags, s.inherited_from):
                 if self._root.name == "learnings":
                     raise InvalidLearningEntry("invalid_metadata", "Cannot migrate unusable index fields")
                 continue

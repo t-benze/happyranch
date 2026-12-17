@@ -192,14 +192,18 @@ Memory frontmatter starts with `---` or a commented opening fence such as
 merges and overrides, missing or null `tags` and `related_to` mean empty lists.
 Edits and migration require lists before timestamp conversion. Native GET,
 index and reference scans keep legacy non-date scalars as a single tag or
-link, or no items for empty text or an empty map. Search and digest still
+link, or no items for empty text or an empty map. Historical maps with
+text keys contribute those keys as read-only tags or links. Search and digest still
 require list-shaped tags and can surface directives with a scalar link.
-Index rendering skips rows with non-text topics or tag elements. Their
+Index preview and publication skip rows with non-text topics or tag elements
+or incomplete inherited attribution for the index. Their
 files and references remain protected. GET rejects scalar timestamps in
 collection fields and PUT rejects these historical shapes with HTTP 400.
 On add or update, an explicit `supersedes` rejects a null or unknown
 predecessor lifecycle before writes and audits. Only a valid predecessor
 (including an omitted lifecycle) can transition to superseded.
+Lifecycle changes and promotion check the content of an already linked
+predecessor without validating it for rewrite, modifying it or auditing it.
 Inline dashes in titles, slugs and other YAML values
 are data. Later separator lines stay in the body. Edits, retirement,
 restoration, promotion and compaction rewrite a matching file in place

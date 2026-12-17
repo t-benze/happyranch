@@ -1553,12 +1553,16 @@ dashes, migration filename ties, historical ID renames, retained KB paths,
 dashboard refresh and federated search limits with mixed UTC offsets.
 The retained collection cases check bootstrap, unrelated writes, reference
 protection and strict target and migration refusals for scalar collections,
-empty maps and unusable index rows. Direct GET and PUT check HTTP responses
+empty and text-keyed maps, incomplete attribution and unusable index rows.
+The link map alone must protect its peer during compaction. Strict dream
+reads reject malformed collections and attribution. Direct GET and PUT check HTTP responses
 with server exceptions disabled in the test client. Search and digest must
 keep directives with historical links visible. The lifecycle tables check
 commented frontmatter with a date, null, unknown or absent lifecycle against
 dry-run candidates, manual and automatic writes, explicit supersession on
-add and update, and SQLite audits.
+add and update, and SQLite audits. Restoration and promotion with a stored
+`supersedes` link must leave predecessor bytes unchanged and audit only the
+restored or promoted note.
 They cover writer salience/clamping, creation-age eviction after a metadata edit,
 both supersession paths and grace, protections, caps, dry-run and restoration.
 The timestamp table includes YAML datetime/date/integer values, UTC boundaries

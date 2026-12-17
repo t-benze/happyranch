@@ -2475,9 +2475,11 @@ dates, tags and IDs. After YAML merges and overrides, missing or null memory
 `tags` and `related_to` mean empty lists. Edits and migration require lists
 for other values. Native GET, index and reference scans treat a legacy
 non-date scalar as one whole tag or link and empty text or an empty map as
-no items. Search, listings and the digest accept these legacy links but
-still skip malformed tags. Both index preview and publication omit rows
-with a non-text topic or tag. Compaction keeps these files and protects
+no items. For historical maps with text keys, the keys supply read-only
+tags or links. Search, listings and the digest accept these legacy links
+but still skip malformed tags. Index preview and publication omit rows
+with a non-text topic or tag or missing inherited attribution keys.
+Compaction keeps these files and protects
 their references. Scalar YAML timestamps in collection fields still fail
 validation. GET and PUT report invalid metadata as HTTP 400 before auditing.
 KB still accepts a single tag as a scalar. Search and read audits carry those same strings. A date
@@ -2943,6 +2945,9 @@ explicit lifecycle route. Promoted entries remain locked against content edits
 (HTTP 409). An explicit `supersedes` on add or update checks the predecessor
 before either file changes. A missing lifecycle defaults to valid. Explicit
 null or unknown states return HTTP 400 without a write or success audit.
+Lifecycle changes and promotion retain a stored link and check predecessor
+content without requiring the predecessor to be writable. Only the changed
+note receives an audit.
 Runtime-owned task children automatically forward their actual invocation
 session as a private CLI hint for get/search attribution. The route still
 derives org, agent, and task from `SessionTracker`; nonempty explicit CLI session

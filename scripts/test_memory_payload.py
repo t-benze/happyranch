@@ -607,6 +607,34 @@ class MemoryGetTests(PayloadFixture):
                 self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
                 self.assertEqual(case.snapshot(), snapshot)
 
+    def test_carried_supersedes_on_restore_and_promotion(self):
+        for field in (f"lifecycle: {D}", "lifecycle: paused", "tags: ci", "lifecycle: valid"):
+            for operation in ("restore", "promote"):
+                with self.subTest(field=field, operation=operation), PayloadFixture() as case:
+                    source = case.store.path_for("MEM-001", "legacy")
+                    source.write_text("---\nid: MEM-001\nslug: legacy\ntitle: Legacy\ntopic: ci\n"
+                                      f"{field}\n---\nAdvice\n")
+                    before = source.read_bytes()
+                    state = "evicted" if operation == "restore" else "valid"
+                    case.store.path_for("MEM-002", "peer").write_text(
+                        "---\nid: MEM-002\nslug: peer\ntitle: Peer\ntopic: ci\n"
+                        f"supersedes: MEM-001\nlifecycle: {state}\n---\nPeer\n")
+                    url = self.entries + "MEM-002"
+                    if operation == "restore":
+                        response = case.client.patch(url + "/lifecycle", json=dict(lifecycle="valid", reason="Review"))
+                        action = "memory_lifecycle_changed"
+                    else:
+                        case.kb.write_entry(KBEntry("current", "Current", "reference", "ci", "Body"), "synthetic")
+                        response = case.client.post(url + "/promote", json={"kb_slug": "current"})
+                        action = "memory_promoted"
+                    self.assertEqual(response.status_code, 200, response.text)
+                    saved = case.store.read_entry("MEM-002")
+                    self.assertEqual((saved.supersedes, saved.lifecycle), ("MEM-001", "valid"))
+                    self.assertEqual(saved.promoted_to, "current" if operation == "promote" else None)
+                    self.assertEqual(source.read_bytes(), before)
+                    rows = case.db.get_audit_logs("AGENT-synthetic")
+                    self.assertEqual([(r["action"], r["payload"]["id"]) for r in rows], [(action, "MEM-002")])
+
     def test_supersession_requires_known_lifecycle(self):
         for state in (D, "paused", "null", "valid", None):
             for verb in ("post", "put"):
@@ -642,14 +670,23 @@ class MemoryGetTests(PayloadFixture):
         from runtime.infrastructure.memory_migration import migrate_workspace
         from runtime.orchestrator.workspace_adapters import PersistentWorkspaceSetup
 
-        for fields, visible in (("topic: ci\ntags: {}", True), ("topic: ci\nrelated_to: {}", True),
-                                ("topic: ci\ntags: [ci, 7]", False), ("topic: off", False)):
+        for fields, visible, dream_error in (
+            ("topic: ci\ntags: {}", True, "invalid_metadata"),
+            ("topic: ci\nrelated_to: {}", True, "invalid_metadata"),
+            ("topic: ci\ntags: {ci: true}", True, "invalid_metadata"),
+            ("topic: ci\nrelated_to: {MEM-002: peer}", True, "invalid_metadata"),
+            ("topic: ci\ninherited_from: {}", False, "invalid_inherited_from"),
+            ("topic: ci\ninherited_from: {source_id: 2026-01-02}", False, "invalid_inherited_from"),
+            ("topic: ci\ntags: [ci, 7]", False, "invalid_metadata"),
+            ("topic: off", False, "invalid_metadata"),
+        ):
             with PayloadFixture() as case, TestClient(case.client.app, headers=case.client.headers,
                                                       raise_server_exceptions=False) as client:
                 opening = "---" if visible else "--- # frontmatter"
+                body = "Advice" if "related_to: {MEM-002:" in fields else "See MEM-002"
                 source = case.store.path_for("MEM-001", "legacy")
                 source.write_text(f"{opening}\nid: MEM-001\nslug: legacy\ntitle: Legacy\n{fields}\n"
-                                  "salience: 0\nauthored_at: 2020-01-01\n---\nSee MEM-002\n")
+                                  f"salience: 0\nauthored_at: 2020-01-01\n---\n{body}\n")
                 before = source.read_bytes()
                 case.store.path_for("MEM-002", "peer").write_text(
                     "---\nid: MEM-002\nslug: peer\ntitle: Peer\ntopic: ci\n"
@@ -668,8 +705,15 @@ class MemoryGetTests(PayloadFixture):
                             self.assertEqual(case.store.read_entry("MEM-002").body, "New\n")
                         index = (source.parent / "_index.md").read_text()
                         self.assertEqual("MEM-001" in index, visible)
+                        if "tags: {ci:" in fields:
+                            self.assertIn("`MEM-001` — Legacy  [tags: ci]", index)
                         self.assertIn("MEM-002", index)
                         self.assertEqual(source.read_bytes(), before)
+                with self.subTest(fields=fields, action="dream"):
+                    strict = MemoryStore(source.parent, for_dream=True)
+                    with self.assertRaises(InvalidLearningEntry) as error:
+                        strict.read_revision(source)
+                    self.assertEqual(error.exception.code, dream_error)
                 with self.subTest(fields=fields, action="reference"):
                     result = case.store.compact(dry_run=False)
                     self.assertIn(dict(id="MEM-002", reason="referenced_by_others"), result.skipped)
