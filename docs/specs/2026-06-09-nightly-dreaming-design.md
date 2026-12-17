@@ -381,7 +381,15 @@ of today's settings. See the [bounded restart model](formal/dream-scheduling/Dre
 - Timeout: mark `timeout`, preserve timeout error, do not advance the successful-dream window.
 - Missing callback: mark `failed` or `timeout` using the same timeout boundary as invocation timeout.
 - Callback validation refusal leaves the dream running and writes no companion effects. Correct the request within the same invocation.
-- Daemon restart while running: startup recovery marks stale `running` dreams as `failed` with reason `daemon_restart`.
+- Daemon restart while running: startup marks stale `running` dreams `failed` with
+  `daemon_restart` and an end time if unowned or cleanly settled. A live owner,
+  deferral, failed cleanup or unknown attempt keeps the dream running.
+  For an unsettled producer, startup requires proven exclusion of the old
+  daemon, one matching dream occurrence and agent, no attempt with
+  `possible_launch` (even if now quiescent), and absent or strictly validated,
+  matching, explicitly closed repository preparations. Otherwise it preserves
+  the row. On recovery it appends the original lifecycle with only
+  `producer_settled` set to true in the same transaction as the dream failure.
 - Duplicate scheduling: DB uniqueness on `(agent_name, local_date)` is authoritative.
 
 If a dream fails for today's date, the unique row prevents repeated automatic attempts in the same day unless the implementation adds an explicit retry command. This avoids runaway nightly retry loops.

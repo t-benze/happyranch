@@ -15,12 +15,21 @@ Stale dream, work-hour and schedule recovery runs in that order in one joined
 native worker before their workers/schedulers start and before startup is ready.
 Cancellation waits for the same worker to retire. Each nonempty source pass
 validates the complete producer lifecycle history once under its existing DB
-lock and reuses that snapshot only until the pass releases the lock. Source
-status updates append no producer evidence. Every occurrence still participates
-in preservation: unsettled, deferred or unknown history keeps its source intact.
-Malformed history retains the original refusal before any source update; empty
-passes do not read history. Validation, audit shapes, holds and deadlines are
-unchanged. Real-history loop responsiveness is measured by protected-core copy QA.
+lock and reuses that snapshot only until the pass releases the lock. Malformed
+producer history refuses before any source update. Empty passes skip history.
+Every occurrence participates in preservation. Unsettled, deferred or unknown
+history keeps its source intact with one exception for pre-launch dreams.
+
+Before dream workers start, a proven daemon lifetime lock excludes the old
+daemon. A running dream with no live owner and one matching unsettled producer
+can then fail with `daemon_restart` if no attempt ever recorded possible launch,
+no deferral or unknown state (including failed cleanup) remains, and each
+repository preparation has a validated matching `closed` event or none exist.
+Missing lock proof, ambiguous ownership or unreadable preparation evidence
+preserves that owner. The strict writer rechecks the dream's scoped history
+and appends only the `producer_settled=true` change in the same transaction as
+the failure. Other source updates append no producer evidence. Real-history
+loop responsiveness is measured by protected-core copy QA.
 
 The mounted load and cutover readers no longer reconstruct the retired
 initial-draft, submission, author-handoff, revision or review dispatch graphs.

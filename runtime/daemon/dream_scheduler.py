@@ -7,10 +7,13 @@ import time
 from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone, tzinfo
+from typing import TYPE_CHECKING
 
 from runtime.daemon.dream_queue import DreamJob
+from runtime.daemon.lifetime_lock import LockProof
 from runtime.infrastructure.async_work import joined_thread
 from runtime.infrastructure.audit_logger import AuditLogger
+from runtime.infrastructure.db.tasks import RepositoryPreparationError
 from runtime.models import DreamRecord, DreamStatus
 from runtime.orchestrator import prompt_loader
 from runtime.orchestrator._paths import OrgPaths
@@ -27,6 +30,11 @@ from runtime.orchestrator.producer_move import native_writer, owner_for
 from runtime.orchestrator.team_move import DeferredTeamMove
 
 logger = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from runtime.daemon.org_state import OrgState
+    from runtime.infrastructure.database import Database
+    from runtime.infrastructure.producer_admission import ProducerLifecycle
 
 
 def select_dream_agents(
@@ -245,24 +253,68 @@ async def schedule_due_dreams(*, org, now: datetime, startup: bool = False) -> i
             return len(pending)
 
 
-def recover_running_dreams(org) -> int:
-    with org.db._lock:
+def _preparations_closed(db: Database, state: ProducerLifecycle) -> bool:
+    try:
+        history = db.repository_preparation_history_uncommitted(state.source_id)
+    except RepositoryPreparationError:
+        return False
+    # The strict reader verifies each stream, including the proof behind a
+    # closed event. A complete prefix without that final event is still open.
+    phases = {}
+    for row in history:
+        event = row["event"]
+        owner = event["owner"]
+        if (owner["org"], owner["kind"], owner["agent"], owner["native_id"],
+                owner["session_id"], owner["invocation_id"]) != (
+                state.org_slug, "dream", state.agent_id, state.occurrence_id,
+                state.session_id, state.preparation_id):
+            return False
+        phases[event["obligation"]] = event["phase"]
+    return all(phase == "closed" for phase in phases.values())
+
+
+def recover_running_dreams(org: OrgState) -> int:
+    db = org.db
+    with db._lock:
         changed = 0
-        dreams = [org.db.get_dream(row['id']) for row in org.db._conn.execute("SELECT id FROM dreams WHERE status='running'")]
-        admission = owner_for(org.db) if dreams else None
-        states = admission.history_uncommitted() if admission is not None else None
-        for dream in dreams:
-            if admission is not None:
-                if admission.preserve_uncommitted('dream', dream.id, dream.agent_name, states=states):
+        dreams = db.execute("SELECT id, agent_name FROM dreams WHERE status='running'").fetchall()
+        admission = owner_for(db) if dreams else None
+        states = admission.history_uncommitted() if admission is not None else {}
+        for did, agent in dreams:
+            if admission is not None and ("dream", did) in admission.live:
+                continue
+            state = None
+            if admission is not None and admission.preserve_uncommitted("dream", did, agent, states=states):
+                # A dream has one native occurrence, keyed by its own ID.
+                state = states.get(("dream", did, did))
+                proof = org._dream_startup_proof
+                if (type(proof) is not LockProof or proof.proven is not True
+                        or state is None or state.agent_id != agent or state.task_id is not None
+                        or state.producer_settled or state.deferred or state.unknown
+                        or any(a.possible_launch for a in state.attempts)
+                        or any(kind == "dream" and source == did and occurrence != did
+                               for kind, source, occurrence in states)):
                     continue
-            if dream.status == DreamStatus.RUNNING:
-                org.db.update_dream(
-                    dream.id,
-                    status=DreamStatus.FAILED,
-                    error="daemon_restart",
-                    ended_at=datetime.now(timezone.utc),
-                )
+            # update_dream commits. Stage the strict lifecycle append first so
+            # neither half can survive a failed source update.
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                dream = db.get_dream(did)
+                if dream is None or dream.status != DreamStatus.RUNNING or dream.agent_name != agent:
+                    db.rollback()
+                    continue
+                if state is not None:
+                    if not _preparations_closed(db, state):
+                        db.rollback()
+                        continue
+                    admission.store.save_uncommitted(
+                        state.model_copy(update={"producer_settled": True}), dream_restart_from=state)
+                db.update_dream(did, status=DreamStatus.FAILED, error="daemon_restart",
+                                ended_at=datetime.now(timezone.utc))
                 changed += 1
+            except BaseException:
+                db.rollback()
+                raise
         return changed
 
 

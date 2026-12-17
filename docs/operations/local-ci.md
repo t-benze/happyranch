@@ -5654,6 +5654,8 @@ For scheduling alone use `uv run --frozen python -B -m unittest scripts.test_mem
 These cases use private file-backed SQLite orgs, production ASGI settings,
 owner writes, a real two-org scheduler loop and queues without workers or
 daemon lifespan. Run long replays through jobs.
+For restart settlement, preservation and rollback alone run
+`uv run --frozen python -B -m unittest scripts.test_memory_payload.DreamSchedulingTests -v -k test_restart_`.
 This focused script adds no required CI check or retired-suite execution.
 
 ## Linux bundled Python stack checks
