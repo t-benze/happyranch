@@ -4788,6 +4788,16 @@ no live runtime, listener, provider, retired suite, integration or E2E.
 
 ## Database lock diagnostics (#1992 / THR-129)
 
+A Python watchdog cannot report a freeze while another thread monopolizes
+the GIL (#2190). Normal daemon startup registers a native `faulthandler`
+handler after acquiring the daemon lifetime lock. Confirm registration for
+the running version and PID before using `kill -USR1 <pid>`. An unhandled
+SIGUSR1 can terminate the process. Each signal appends all Python thread stacks
+to `<daemon_home>/logs/daemon-stacks.log` through a dedicated descriptor held
+until process exit. The file is created with mode 0600 and stays outside log
+rotation. Keep dumps private. A setup failure logs a warning and startup
+continues. TERM and INT retain their normal shutdown behavior.
+
 Database still serializes its shared SQLite connection with a native reentrant
 lock. The observational wrapper records the outer holder and current waiters,
 including raw `coherent_read_view`, `workflow_schema_transaction` and caller-owned

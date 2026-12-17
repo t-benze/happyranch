@@ -83,6 +83,37 @@ The host supervisor listed above also owns host session supervision.
 
 ### DB locking
 
+Hold `Database._lock` from statement creation through the last step and cursor
+close on the shared org connection. `Database.execute` materializes all rows
+before returning. Fetches and iteration share one read position on that result.
+Bound large queries in SQL. Keep borrowed connections and cursors inside the
+owning scope, including `coherent_read_view()`. A connection-wide progress or
+trace callback can run on another thread's statement. Install it under the
+lock, restore any enclosing owner on exit and clear the outermost hook before
+unlock, including on exceptions. Use the scoped `_sql_budget` for sequential
+history reads.
+
+The [source-only DB001 check](../operations/local-ci.md#source-boundary-lint)
+checks direct `_conn` imports and uses a syntactic whitelist for
+`with db.coherent_read_view() as c`. The view still yields the raw connection.
+Keep every use of `c` inside that view, including on earlier lines in loops.
+Within a function, give the view and its `closing` cursor names distinct from
+any overlapping `with` targets. Exiting an inner block leaves its binding in
+place. Separate sibling blocks may reuse names.
+A synchronous helper may borrow `c` there. Review the helper for retention,
+indirect aliases and lock ownership, which the check cannot prove.
+
+Consume `c.execute(...)`, `executemany`, `executescript` or `cursor` directly
+with a fetch method, a `for` loop, an eager comprehension or a single-argument
+`list`, `tuple`, `set`, `sorted`, `dict` or `next` call. A conditional expression
+in an allowed position can choose between direct producers or an empty literal.
+For a named cursor use `with closing(c.execute(sql)) as rows:` inside the view.
+Only fetch, iterate eagerly, call `list`, `tuple`, `set` or `sorted`, read
+`description`, `rowcount` or `lastrowid`, or call `close()` on `rows` inside
+that block. Return detached data. Cursor assignment, storage, deferred iteration
+and closure capture fail even if a later line would fetch the rows.
+Reviewed exceptions are separate from the shrink-only #2190 baseline.
+
 | Path | Why protected |
 | --- | --- |
 | `runtime/infrastructure/org_access_fence.py` | Owns nonblocking shared/exclusive flock admission before org DB opening, database/inode identity checks and retained uncertain custody. |
