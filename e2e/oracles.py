@@ -15,6 +15,16 @@ def require(condition: bool, message: str, observed: Any = None) -> None:
         raise AssertionError(f"{message}; observed={observed!r}")
 
 
+def _table_rows(db: sqlite3.Connection, table: str) -> list[dict]:
+    """Preserve rowid order except on WITHOUT ROWID tables."""
+    order = "rowid"
+    if db.execute("SELECT wr FROM pragma_table_list(?) WHERE schema='main' AND wr=1", (table,)).fetchone():
+        keys = db.execute("SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk", (table,))
+        order = ", ".join('"' + row["name"].replace('"', '""') + '"' for row in keys)
+    quoted = '"' + table.replace('"', '""') + '"'
+    return [dict(row) for row in db.execute(f"SELECT * FROM {quoted} ORDER BY {order}")]
+
+
 class Store:
     def __init__(self, root: Path, org: str, deadline=None) -> None:
         self.deadline = deadline
@@ -50,8 +60,7 @@ class Store:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
-            result = {table: [dict(row) for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
-                      for table in tables}
+            result = {table: _table_rows(db, table) for table in tables}
             db.rollback()
         # Canonical product files only; private provider payloads are not product
         # attachment effects and are never read or exported by this observation.
@@ -78,8 +87,7 @@ class Store:
                 "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")
                 if row[0] in {"tasks", "task_results", "audit_log", "jobs", "threads"}
                 or row[0].startswith(("task_", "thread_"))]
-            tables = {name: [dict(row) for row in db.execute('SELECT * FROM "' + name + '" ORDER BY rowid')]
-                      for name in names}
+            tables = {name: _table_rows(db, name) for name in names}
             db.rollback()
         files = []
         for name in ("threads", "artifacts", "task-attachments", "jobs"):
@@ -108,8 +116,13 @@ class Store:
         """Independent B2 rows/audit snapshot around refused eligibility writes."""
         tables = [row["name"] for row in self.query(
             "SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'custom_skill*' ORDER BY name")]
-        return dict(tables={name: self.query(f'SELECT * FROM "{name}" ORDER BY rowid') for name in tables},
-                    audit=self.query("SELECT * FROM audit_log ORDER BY id"))
+        rows = {}
+        for name in tables:
+            with self.connection() as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA query_only=ON")
+                rows[name] = _table_rows(db, name)
+        return dict(tables=rows, audit=self.query("SELECT * FROM audit_log ORDER BY id"))
 
     def skill_files(self, agent: str, slug: str) -> list[dict]:
         """Read materialized files independently of the external agent process."""
