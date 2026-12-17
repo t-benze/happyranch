@@ -137,6 +137,12 @@ class Maintenance:
     def events(self, slug: str, action: str) -> list[dict]:
         return [r for r in self.db.get_audit_logs("kb:" + slug) if r["action"] == action]
 
+    def parse_entry(self, slug: str, raw: bytes) -> KBEntry:
+        entry = self.store._parse(normalize_lines(raw.decode()))
+        if entry.slug != slug:
+            refuse()
+        return entry
+
     def restore(self, aid: str) -> dict:
         data = manifest(self.org, aid)
         slug = data["slug"]
@@ -165,9 +171,7 @@ class Maintenance:
         raw = read_bytes(source)
         if sha256(raw).hexdigest() != data["before_sha256"]:
             stale()
-        entry = self.store._parse(raw.decode().replace("\r\n", "\n"))
-        if entry.slug != slug:
-            refuse()
+        entry = self.parse_entry(slug, raw)
         payload = dict(v=1, actor_id=self.actor, slug=slug, archive_id=aid,
                        reverses_audit_id=retirement_id, revision_sha256=data["before_sha256"])
         self.check(raw.decode(), data, payload, canonical(payload))
@@ -250,7 +254,7 @@ class Maintenance:
                     active.pop(slug)
             elif row["slug"] in active:
                 raw = active[row["slug"]]
-                old = self.store._parse(raw.decode().replace("\r\n", "\n"))
+                old = self.parse_entry(row["slug"], raw)
                 # _parse strips leading blank lines. Remove just the writer's
                 # framing and preserve every submitted byte, including CRLF.
                 _, framing, stored = raw.partition(b"\n---\n\n")
@@ -322,9 +326,7 @@ class Maintenance:
         if applying and (revisions != supplied.get("active") or archives != supplied.get("archives")
                          or allocations != supplied.get("allocations") or sorted(pointers) != supplied.get("pointers")):
             stale()
-        entries = {s: self.store._parse(normalize_lines(raw.decode())) for s, raw in sorted(active.items())}
-        if any(s != e.slug for s, e in entries.items()):
-            refuse()
+        entries = {s: self.parse_entry(s, raw) for s, raw in sorted(active.items())}
         for write, _ in writes:
             entries[write.entry.slug] = write.entry
         analysis = analyze(entries, pointers, command_time().date())
@@ -333,6 +335,14 @@ class Maintenance:
             refuse()
         validate(actions, entries)
         selected = [a for a in actions if a["slug"] not in analysis["protected"]]
+        if kind == "cleanup" and selected:
+            # Preflight restore admission against this snapshot. YAML escapes
+            # can expose different text in parsed fields and the rebuilt index.
+            self.check(self.store._index_content(list(entries.values())))
+            for action in selected:
+                entry = entries[action["slug"]]
+                self.check(active[entry.slug].decode(), entry.slug, entry.title, entry.type,
+                           entry.topic, entry.tags, entry.body)
         counts = dict(scanned=len(entries), protected=len(analysis["protected"]),
                       flagged=len(set().union(*analysis["flags"].values())))
         if kind == "import":

@@ -219,6 +219,28 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.apply(p))["counts"]["skipped"], 1)
         self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
 
+    async def test_b03_slug_tokens(self) -> None:
+        self.seed("canon", "Recipe")
+        self.seed("copy", "Recipe")
+        self.seed("spare", "A different note")
+        for body in (
+            "**https://example.org/orgs/alpha/kb/%63opy**",
+            "| doc |\n| --- |\n|https://example.org/orgs/alpha/kb/%63opy|",
+            "See https://example.org/orgs/alpha/kb/%63opy]",
+            "Please copy the text.",
+            "Encoded\r&amp;#37;2563opy!",
+        ):
+            with self.subTest(body=body):
+                self.seed("reader", body + "\nspare-part unspare spare2")
+                p = (await self.call("cleanup-plan"))["plan"]
+                self.assertEqual([a["slug"] for a in p["actions"]], ["copy"])
+                self.assertEqual(p["protected"], ["copy"])
+                self.assertEqual(p["protection_reasons"]["copy"], "slug_token")
+                counts = (await self.apply(p))["counts"]
+                self.assertEqual((counts["skipped"], counts["retired"]), (1, 0))
+                self.assertEqual((await self.client.get(self.base + "/kb/%63opy")).status_code, 200)
+                self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
+
     async def test_b02_legacy_pointer(self) -> None:
         self.seed("oak", "ordinary")
         path = self.seed("oak\n", "historical", title="Legacy")
@@ -250,7 +272,11 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         for op in ("cleanup-plan", "import-plan"):
             with self.subTest(op=op):
                 p = (await self.call(op))["plan"]
-                self.assertEqual(p["protected"], ["ash\n", "oak\n"])
+                self.assertEqual(p["protected"], ["ash\n", "canon", "oak\n", "zinc"])
+                self.assertEqual(p["protection_reasons"], {
+                    "ash\n": "non_actionable", "oak\n": "non_actionable",
+                    "canon": "slug_token", "zinc": "slug_token",
+                })
                 self.assertEqual(p["actions"], [])
 
     async def test_b08_collection_names(self) -> None:
@@ -266,7 +292,11 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         p = (await self.call("cleanup-plan"))["plan"]
         with self.subTest(check="automatic"):
             self.assertEqual(p["actions"], [])
-            self.assertEqual(p["protected"], ["search", "stats"])
+            self.assertEqual(p["protected"], ["canon", "search", "stats", "zinc"])
+            self.assertEqual(p["protection_reasons"], {
+                "search": "non_actionable", "stats": "non_actionable",
+                "canon": "slug_token", "zinc": "slug_token",
+            })
         for source, target in (("search", "canon"), ("spare", "stats")):
             with self.subTest(source=source):
                 bad = dict((await self.call("cleanup-plan"))["plan"], actions=[edge(source, target)])
@@ -480,6 +510,39 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         p["actions"] = [edge("wrong", "right")]
         await self.apply(p)
         self.assertNotEqual(self.db.get_audit_logs("kb:wrong")[-1]["payload"]["archive_id"], aid)
+
+    async def test_b09_bare_cr_archive(self) -> None:
+        self.seed("canon", "one\ntwo")
+        path = self.seed("copy", "one\ntwo")
+        raw = path.read_bytes().replace(b"\n", b"\r")
+        path.write_bytes(raw)
+        plan = (await self.call("cleanup-plan"))["plan"]
+        self.assertEqual(plan["active"]["copy"], sha256(raw).hexdigest())
+        result = await self.apply(plan)
+        self.assertEqual(result["counts"]["retired"], 1)
+        url = self.base + "/kb/copy"
+        retired = await self.client.get(url)
+        self.assertEqual(retired.status_code, 410)
+        aid = retired.json()["detail"]["archive_id"]
+        self.assertEqual((self.root / ".retired" / aid / path.name).read_bytes(), raw)
+        receipt = await self.call("restore", archive_id=aid)
+        self.assertEqual(path.read_bytes(), raw)
+        self.assertEqual((await self.client.get(url)).status_code, 200)
+        before = self.snapshot()
+        self.assertEqual(await self.call("restore", archive_id=aid), receipt)
+        self.assertEqual(self.snapshot(), before)
+        move, reversal = self.db.get_audit_logs("kb:copy")
+        self.assertEqual((move["action"], reversal["action"]), ("kb_retired", "kb_restored"))
+        self.assertEqual(reversal["payload"]["reverses_audit_id"], move["id"])
+
+    async def test_b09_unrestorable_file(self) -> None:
+        self.seed("canon", "Recipe")
+        # The stored spelling passes a raw-only check, but the parsed title
+        # would fail admission when restoring into the original index.
+        self.seed("copy", "Recipe", title=r'"Synthetic\x20marker"')
+        store_for(self.org.root).mutate("create", "SYNTH_NAME", "Synthetic marker", operation())
+        refusal = await self.call("cleanup-plan", 409)
+        self.assertEqual(refusal["code"], "org_secret_content_refused")
 
     async def interrupted_projection(self) -> tuple[str, Path]:
         self.pairs()

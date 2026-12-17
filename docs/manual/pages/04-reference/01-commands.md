@@ -196,8 +196,16 @@ Both apply commands accept an optional `--confirmation-ref`. Obtain explicit
 Founder confirmation before bulk import. Run a separate cleanup preview right
 afterward and weekly. Check the survivor again because lexical order can
 reverse the import preview’s choice. Select at most 30 eligible retirements.
-Protected sources are skipped. Age, similar titles and broken links are hints
-only. A retired slug stays reserved. Follow the successor printed by `kb get` or restore the
+Check `protected` and `protection_reasons` before applying. Cleanup skips
+protected sources even when listed in `actions`. In addition to checking
+links, preview and apply protect a slug that appears as a whole token in
+another active note’s body (`slug_token`). They normalize line endings and
+decode HTML character references and percent escapes repeatedly until the
+text stops changing. Lowercase ASCII letters, digits and hyphens belong to
+the token. Even ordinary prose can protect a note.
+
+Age, similar titles and broken links are hints only. A retired slug stays
+reserved. Follow the successor printed by `kb get` or restore the
 archive to a vacant slug. On interruption inspect files and audits before
 retrying the same plan. If the plan is stale after an unaudited move, use
 `kb restore` with the archive ID from `kb get`. This records and reverses

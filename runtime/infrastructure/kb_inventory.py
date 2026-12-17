@@ -6,6 +6,7 @@ from dataclasses import fields
 from datetime import date
 from difflib import SequenceMatcher
 from hashlib import sha256
+from html import unescape
 import json
 from pathlib import Path
 import posixpath
@@ -142,6 +143,16 @@ def normalize_lines(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def slug_tokens(body: str) -> set[str]:
+    """Conservative fallback independent of Markdown and GFM link boundaries."""
+    text = normalize_lines(body)
+    while (decoded := unquote(unescape(text))) != text:
+        text = decoded
+    # Match maximal runs of slug characters, so e.g. 'old-copy' cannot
+    # protect 'copy'. Only actual active slugs count, never dead references.
+    return set(re.findall(r"[a-z0-9-]+", text))
+
+
 def fingerprint(entry: KBEntry) -> tuple[str, str]:
     text = normalize_lines(entry.body).strip()
     if text.startswith("---"):
@@ -152,15 +163,18 @@ def fingerprint(entry: KBEntry) -> tuple[str, str]:
 
 
 def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dict:
-    protected = set(pointers)
+    reasons = {slug: "promoted_pointer" for slug in pointers if slug in entries}
     flags: dict[str, set[str]] = {"stale": set(), "dead_reference": set(), "near_title": set()}
     groups = defaultdict(list)
     successors = defaultdict(list)
     titles = {}
     for slug, entry in entries.items():
-        if (entry.type.casefold() in {"ruling", "adr"} or (entry.authored_by or "").casefold() == "founder"
-                or not actionable(slug)):
-            protected.add(slug)
+        if entry.type.casefold() in {"ruling", "adr"}:
+            reasons[slug] = "ruling_or_adr"
+        if (entry.authored_by or "").casefold() == "founder":
+            reasons[slug] = "founder"
+        if not actionable(slug):
+            reasons[slug] = "non_actionable"
         related = entry.related_entries
         if isinstance(related, str):
             related = [related]
@@ -170,7 +184,10 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
             if target not in entries:
                 flags["dead_reference"].add(slug)
             elif target != slug:
-                protected.add(target)
+                reasons.setdefault(target, "incoming_reference")
+        for target in slug_tokens(entry.body):
+            if target != slug and target in entries:
+                reasons.setdefault(target, "slug_token")
         if entry.supersedes:
             if entry.supersedes not in entries:
                 flags["dead_reference"].add(slug)
@@ -207,5 +224,5 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
                     proposed[slug] = dict(slug=slug, survivor_slug=survivor, reason="duplicate")
     # Ambiguous chains and cycles need manager resolution, never an automatic fold.
     actions = [row for row in proposed.values() if row["survivor_slug"] not in proposed]
-    return dict(proposed=actions, protected=sorted(protected.intersection(entries)),
+    return dict(proposed=actions, protected=sorted(reasons), protection_reasons=reasons,
                 flags={k: sorted(v) for k, v in flags.items()})
