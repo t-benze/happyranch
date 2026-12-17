@@ -119,7 +119,7 @@ A manual discussion belongs to one structural root. Several roots may share a
 thread. The insert-only record in `task_thread_links` binds the Founder question,
 selected task, audience and request receipt. It leaves dispatch and revisit
 history alone and grants no membership or execution rights. Existing threads
-receive no links during migration. This storage slice exposes no link command.
+receive no links during migration. There is no public link command.
 
 A link requires an open internal thread with no invited, joined or unresolved
 guest seat. Ended seats retain their labels. Once any link exists, a full-history
@@ -132,9 +132,18 @@ the usual rules.
 The question contains the outcome for a finished root (`inline`). A live root
 starts `pending` and can settle once to `posted` or `withheld`. A from-now
 invitation or an internal participant addition or removal permanently withholds
-pending results in the same transaction (`audience_changed`). Manual and automatic
-archive do the same (`thread_archived`). Reopening or restoring membership never
-resets a decision.
+pending results in the same transaction (`audience_changed`). Retirement cleanup
+also withholds every pending result for a participant's threads and audits each
+decision in that transaction, even if other agents remain eligible. Participant
+IDs stay in the thread. Already settled links keep their decisions. Manual and
+automatic archive withhold pending results (`thread_archived`). Reopening or
+restoring membership never resets a decision.
+
+The [delayed result](task-orchestration.md#manual-discussion-resolution-and-delivery-thr-441)
+uses a `task_discussion_result` SYSTEM payload with only `root_id` for the task
+link and `status` for the outcome. It carries no native `task_id` marker or
+summary. It creates no conversational arrival, mention, agent wake, dispatcher
+invocation or follow-up token.
 
 A compose declaring a linked source via `forwarded_from_id` returns HTTP 409
 `task_thread_forward_refused`, even for an internal destination. This includes
