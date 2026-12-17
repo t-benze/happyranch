@@ -1076,11 +1076,20 @@ def n1(w: Witness) -> None:
     (src / 'keep').touch()
     bind = f'7 1 {dev} {target.parent} {parent_alias} rw - ext4 /dev/test rw\n'
     aliases = ('alias-join', 'alias-leave', 'alias-stable')
-    late = ('late-join', 'late-fd', 'group-exit', 'partial-exit', 'hidden', 'maps-error', 'exit-drift')
-    for name in (*late, 'early-exit', 'exit-hit', 'many-errors',
+    retired = ('group-exit', 'hidden', 'exit-drift', 'zombie-drift')
+    late = ('late-join', 'late-fd', 'partial-exit', 'maps-error', 'late-short-maps',
+            'late-malformed-hit', 'maps-cap', *retired)
+    stationary = ('closed-exe-view', 'final-errors', 'alias-stable', 'exit-hit', 'many-errors')
+    for name in (*late, 'early-exit', 'exit-hit', 'many-errors', 'denied-exit', 'closed-exe-view', 'final-errors',
                  'join', 'leave', 'new-fd', 'old-maps', 'first-fd', *refusals, *aliases):
-        leaving = name in ('leave', 'unconfirmed', 'first-fd', 'alias-leave')
+        leaving = name in ('leave', 'unconfirmed', 'first-fd', 'alias-leave', 'denied-exit')
         membership(leaving)
+        if name == 'zombie-drift':
+            for path in (proc / '42', thread):
+                (path / 'stat').write_text((path / 'stat').read_text().replace(' S ', ' Z '))
+                (path / 'status').write_text((path / 'status').read_text().replace('S (sleeping)', 'Z (zombie)'))
+        if name == 'closed-exe-view':
+            (thread / 'exe').unlink()
         if name == 'hidden':
             (proc / '99/mountinfo').write_text(host.replace('proc proc rw', 'proc proc rw,hidepid=2'))
         if name == 'maps-error':
@@ -1106,6 +1115,30 @@ def n1(w: Witness) -> None:
         read = source.read_text
         leader_reads = 0
         host_reads = 0
+        readlink = source.readlink
+        listdir = source.listdir
+        censuses = 0
+
+        def link_churn(pid: str, rel: str) -> scanner.Outcome:
+            if name == 'denied-exit' and rel == 'task/43/ns/user':
+                worker.rename(parked)
+                return scanner.Outcome(scanner.DENIED, errno=errno.EACCES)
+            value = readlink(pid, rel)
+            if name == 'closed-exe-view' and rel == 'task/42/exe':
+                (thread / 'root').unlink()
+                (thread / 'root').symlink_to(pts)
+            return value
+
+        def census_churn(pid: str, rel: str, limit: int) -> scanner.Outcome:
+            nonlocal censuses
+            if pid == '42' and rel == 'task':
+                censuses += 1
+                # Two collection reads, unchanged refresh, then the final pair.
+                if censuses == 5:
+                    (proc / '42/task').rename(w.root / 'workers')
+                    (proc / '42/task').symlink_to('task')
+                    (proc / '42/stat').rename(w.root / 'leader')
+            return listdir(pid, rel, limit)
 
         def churn(pid: str, rel: str, limit: int) -> scanner.Outcome:
             nonlocal leader_reads, host_reads
@@ -1113,10 +1146,12 @@ def n1(w: Witness) -> None:
             if name in late and pid == '99' and rel == 'mountinfo':
                 host_reads += 1
                 if host_reads == 2:
-                    if name in ('group-exit', 'hidden', 'exit-drift'):
+                    if name in retired:
                         (proc / '42').rename(w.root / 'retired')
                         if name == 'exit-drift':
                             (proc / '99/mountinfo').write_text(host + bind)
+                        if name == 'zombie-drift':
+                            (proc / '99/mountinfo').write_text(host.replace('proc proc rw', 'proc proc rw,hidepid=2'))
                     elif name == 'partial-exit':
                         (proc / '42/task').rename(w.root / 'workers')
                         (proc / '42/stat').rename(w.root / 'leader')
@@ -1124,13 +1159,20 @@ def n1(w: Witness) -> None:
                         membership(True)
                         if name == 'late-fd':
                             (worker / 'fd/7').symlink_to(child)
+                        if name in ('late-short-maps', 'late-malformed-hit', 'maps-cap'):
+                            record = f'1000-2000 r--p 00000000 {major:x}:{minor:x} {child.stat().st_ino}'
+                            if name != 'late-short-maps':
+                                record += f' {child}\n'
+                            if name == 'late-malformed-hit':
+                                record = 'malformed\n' + record
+                            (worker / 'maps').write_text(record)
             if (pid == '42' and rel == 'status'
-                    and (name, leader_reads) in (('early-exit', 1), ('exit-hit', 6))):
+                    and (name, leader_reads) in (('early-exit', 1), ('denied-exit', 4), ('exit-hit', 6))):
                 (proc / '42').rename(w.root / 'retired')
             if pid == '42' and rel == 'stat':
                 leader_reads += 1
                 # Snapshot, initial identity and two pairs of leader brackets.
-                if leader_reads == 6 and name not in ('alias-stable', 'exit-hit', 'many-errors') and name not in late:
+                if leader_reads == 6 and name not in stationary and name not in late:
                     membership(not leaving)
                     if name == 'first-fd':
                         (parked / 'fd/7').unlink()
@@ -1154,10 +1196,35 @@ def n1(w: Witness) -> None:
             return value
 
         source.read_text = churn
+        if name in ('denied-exit', 'closed-exe-view'):
+            source.readlink = link_churn
+        if name == 'final-errors':
+            source.listdir = census_churn
         bounds = scanner.Bounds(max_enum_passes=5) if name == 'no-budget' else scanner.Bounds()
+        if name == 'maps-cap':
+            bounds = scanner.Bounds(max_maps_bytes=8)
         result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000, bounds=bounds)
         gaps = [row for row in result.to_json()['cycles'] if row['phase'] == 'process_gap']
-        if name in ('early-exit', 'exit-hit'):
+        if name == 'denied-exit':
+            (w.root / 'retired').rename(proc / '42')
+            ok = (result.state == 'unknown' and result.coverage['exited'] == 2
+                  and result.coverage['denied'] == 1 and any(
+                      row['tid'] == '43' and row['field'] == 'ns/user' and row['errno'] == errno.EACCES
+                      and row['reason'] == 'thread_coverage_namespace_denied:42' for row in gaps))
+        elif name == 'closed-exe-view':
+            (thread / 'exe').symlink_to(sys.executable)
+            (thread / 'root').unlink()
+            (thread / 'root').symlink_to(tmpfs)
+            drift = [row for row in gaps if row['reason'] == refusals['view']]
+            ok = (result.state == 'unknown' and bool(drift)
+                  and all(row['errno'] is None and row['field'] != 'exe' for row in drift))
+        elif name == 'final-errors':
+            (proc / '42/task').unlink()
+            (w.root / 'workers').rename(proc / '42/task')
+            (w.root / 'leader').rename(proc / '42/stat')
+            ok = (result.state == 'unknown' and {('task', errno.ELOOP), ('stat', errno.ENOENT)}
+                  <= {(row['field'], row['errno']) for row in gaps if row['pid'] == row['tid'] == '42'})
+        elif name in ('early-exit', 'exit-hit'):
             (w.root / 'retired').rename(proc / '42')
             if name == 'exit-hit':
                 ok = (result.state == 'blocked' and any(hit['kind'] == 'fd' for hit in result.hits)
@@ -1171,10 +1238,15 @@ def n1(w: Witness) -> None:
                   and result.cycles[-1]['phase'] == 'process_gaps_truncated')
             for fd in range(100):
                 (thread / 'fd' / str(fd)).unlink()
-        elif name in ('group-exit', 'hidden', 'exit-drift'):
+        elif name in retired:
             (w.root / 'retired').rename(proc / '42')
             (proc / '99/mountinfo').write_text(host)
-            if name == 'group-exit':
+            if name == 'zombie-drift':
+                for path in (proc / '42', thread):
+                    (path / 'status').write_text((path / 'status').read_text().replace('Z (zombie)', 'S (sleeping)'))
+                ok = (result.state == 'unknown' and result.coverage['exited'] == 1
+                      and 'host_mount_unverified' in result.reasons)
+            elif name == 'group-exit':
                 ok = result.state == 'clear_observation' and result.coverage['exited'] == 1 and not gaps
             elif name == 'exit-drift':
                 ok = result.state == 'unknown' and 'host_mount_unverified' in result.reasons
@@ -1189,6 +1261,16 @@ def n1(w: Witness) -> None:
                 and 'vanished' in row['reason'] for row in gaps)
         elif name == 'late-join':
             ok = worker.exists() and result.state == 'clear_observation' and not gaps
+        elif name in ('late-short-maps', 'late-malformed-hit', 'maps-cap'):
+            (worker / 'maps').write_text('')
+            reason = 'maps_truncated:42:43' if name == 'maps-cap' else 'maps_malformed:42:43'
+            ok = any(row['tid'] == '43' and row['field'] == 'maps' and row['errno'] is None
+                     and row['reason'] == reason for row in gaps)
+            if name == 'late-malformed-hit':
+                ok = ok and result.state == 'blocked' and any(
+                    hit['kind'] == 'maps' and hit['tid'] == '43' for hit in result.hits)
+            else:
+                ok = ok and result.state == 'unknown'
         elif name == 'late-fd':
             ok = result.state == 'blocked' and any(
                 hit['kind'] == 'fd' and hit['tid'] == '43' for hit in result.hits)
