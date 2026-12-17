@@ -361,49 +361,6 @@ class MemoryGetTests(unittest.TestCase):
         self.assertEqual(list(self.store.root.iterdir()), [])
         self.assertEqual(self.db.get_audit_logs("AGENT-synthetic"), [])
 
-    def test_yaml_date_identity(self) -> None:
-        path = self.store.path_for("MEM-001", "legacy")
-        path.write_text("---\nid: 2026-01-02\nslug: 2026-02-03\ntitle: Advice\ntopic: topic\n---\nBody\n")
-        with self.subTest(route="search"):
-            result = self.client.post(self.entries + "search", json={"query": "Advice"})
-            self.assertEqual([hit["id"] for hit in result.json()["hits"]], ["2026-01-02"])
-            self.assertEqual(self.db.get_audit_logs("AGENT-synthetic")[-1]["payload"], {
-                "agent": "synthetic", "memory_ids": ["2026-01-02"], "hit_count": 1, "kb_hit_count": 0})
-        with self.subTest(route="get"):
-            result = self.client.get(self.entries + "MEM-001")
-            self.assertEqual(result.json()["slug"], "2026-02-03")
-            self.assertEqual(self.db.get_audit_logs("AGENT-synthetic")[-1]["payload"],
-                             {"id": "2026-01-02", "slug": "2026-02-03"})
-        with self.subTest(reader="compaction"):
-            self.store.path_for("MEM-002", "ref").write_text(
-                "---\nid: MEM-002\nslug: ref\nrelated_to: [2026-01-02]\n---\nAdvice\n")
-            self.assertIn({"id": "2026-01-02", "reason": "referenced_by_others"},
-                          self.store.compact(dry_run=True).skipped)
-
-    def test_yaml_date_migration_refuses_invalid_id(self) -> None:
-        from runtime.infrastructure.memory_migration import check_workspace_content
-
-        legacy = self.store.root.rename(self.store.root.with_name("learnings"))
-        (legacy / "LRN-001-legacy.md").write_text("---\nid: 2026-01-02\nslug: legacy\n---\nAdvice\n")
-        with self.assertRaises(InvalidLearningEntry) as error:
-            check_workspace_content(legacy.parent)
-        self.assertEqual(error.exception.code, "invalid_filename")
-        self.assertFalse(self.store.root.exists())
-
-    def test_yaml_date_index_and_recency(self) -> None:
-        self.post_note(1)
-        path = self.store.path_for("MEM-002", "later")
-        path.write_text("---\nid: MEM-002\nslug: later\ntitle: Later\ntopic: 2026-01-03\n"
-                        "tags: [2026-01-04]\nupdated_at: 2026-01-02T01:00:00+01:00\n---\nAdvice\n")
-        with self.subTest(reader="index"):
-            self.store.regenerate_index()
-            self.assertIn("## 2026-01-03 (1)\n\n- `MEM-002` — Later  [tags: 2026-01-04]  (experiential, salience 50)",
-                          (self.store.root / "_index.md").read_text())
-        with self.subTest(reader="digest"):
-            path.write_text("---\nid: MEM-002\nslug: later\ntitle: Later\ntopic: topic\n"
-                            "updated_at: 2026-01-02T01:00:00+01:00\n---\nAdvice\n")
-            self.assertEqual(self.store.render_memory_digest("").digest_ids, ("MEM-002", "MEM-001"))
-
     def test_compact_inline_note(self) -> None:
         self.post_note(1)
         note = self.post_note(2, title=self.correction, source_task="TASK-12", supersedes="MEM-001", salience=5)
@@ -539,8 +496,6 @@ class MemoryPayloadTests(unittest.TestCase):
             ("title", "title: Fix PR #123 regression\n"),
             ("topic", "topic: ci  # note\n"),
             ("body", "body: Keep #123 intact\n"),
-            ("body", "slug: note\ntitle: Test\ntopic: ci\nbody: 2026-01-02 #123 follow-up\n"),
-            ("title", "title: 2026-01-02T03:04:05Z #123 follow-up\n"),
             ("title", '"title": Fix PR #123 regression\n'),
             ("title", "  title: Fix PR #123 regression\n"),
             ("title", "title: &label Fix PR #123 regression\n"),
@@ -573,8 +528,6 @@ class MemoryPayloadTests(unittest.TestCase):
             ("title: !!str Ordinary title\n", {"title": "Ordinary title"}),
             ("metadata:\n  note: ci # note\n", {"metadata": {"note": "ci"}}),
             ("tags: [ci, cli] # note\n", {"tags": ["ci", "cli"]}),
-            ("title: 2026-01-02\ntags: [2026-01-02T03:04:05Z, '2026-01-02T03:04:05Z']\n",
-             {"title": "2026-01-02", "tags": ["2026-01-02T03:04:05+00:00", "2026-01-02T03:04:05Z"]}),
         ]
         for group in ("memory", "learning"):
             for verb in ("add", "update"):

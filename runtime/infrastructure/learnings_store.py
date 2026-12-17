@@ -57,22 +57,6 @@ MAX_BODY_BYTES = 32 * 1024
 NOTE_PARSE_ERRORS = (ValueError, TypeError, AttributeError, OverflowError, yaml.YAMLError)
 
 
-def normalize_memory_dates(record: dict) -> None:
-    """Convert YAML date values to ISO text, including lists and aliased metadata."""
-    pending: list[dict | list] = [record]
-    seen = set()
-    while pending:
-        container = pending.pop()
-        if id(container) in seen:
-            continue
-        seen.add(id(container))
-        for key, value in (container.items() if isinstance(container, dict) else enumerate(container)):
-            if isinstance(value, date):
-                container[key] = value.isoformat()
-            elif isinstance(value, (dict, list)):
-                pending.append(value)
-
-
 def _check_record_utf8(record: dict) -> None:
     """YAML escapes can produce surrogates even when the source was valid UTF-8."""
     pending: list[object] = [record]
@@ -814,9 +798,6 @@ class MemoryStore:
             last_verified=lv_str,
             body=body,
         )
-        # Keep list construction and strict dream metadata checks on native types.
-        if not self._for_dream:
-            normalize_memory_dates(vars(item))
         if for_retrieval:
             # Validate before scoring or sorting across records. list() above
             # can turn a scalar string or mapping into plausible-looking tags.

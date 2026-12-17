@@ -2451,8 +2451,9 @@ ordering puts them after valid numeric IDs without rewriting entry files.
 The task digest, search and listings skip individual records that fail YAML
 construction, normalization or UTF-8 rendering. Ordinary writes and compaction
 still refuse these failures because an unreadable note can hide a reference.
-Prompt files are still rewritten by management/bootstrap, not per spawn; launch's read-only
-instruction-pair/readiness checks remain. Stale counts can persist until rewrite,
+Task, thread, wake, schedule and dream spawns refresh the canonical instruction
+pair from the current agent definition, while index regeneration stays at bootstrap.
+Stale counts can persist until rewrite,
 but experiential title growth cannot displace later prompt instructions.
 
 `happyranch memory add/update --from-file` accepts a YAML mapping or JSON
@@ -2463,10 +2464,6 @@ single-line string loses text to a YAML comment, the CLI exits nonzero and names
 the field. This includes intentional comments such as `topic: ci  # note`:
 remove the comment, or quote the entire value to preserve its text. Quoted
 strings and multiline YAML bodies retain normal YAML behavior.
-The CLI and ordinary memory reader convert YAML date and datetime values to
-ISO text, including values in lists. The same single-line comment check applies
-to top-level dates and datetimes. Quote timestamps to preserve their exact
-spelling. Dream reads retain their stricter metadata checks.
 Comment-free plain strings retain significant trailing Unicode whitespace,
 including U+00A0 (nonbreaking space) and U+3000 (ideographic space).
 
