@@ -24,6 +24,7 @@ import {
 } from '@/design-system/primitives/Dialog';
 import { Button } from '@/design-system/primitives/Button';
 import { Input } from '@/design-system/primitives/Input';
+import { SegmentedControl } from '@/design-system/primitives/SegmentedControl';
 import { FormField } from '@/design-system/patterns/FormField';
 import { IdBadge } from '@/design-system/patterns/IdBadge';
 import { WorkflowTaskStatusBadge } from '@/shared/workflows/WorkflowRunSteps';
@@ -356,23 +357,15 @@ export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.El
               <legend className="text-text-secondary mb-1 text-xs font-semibold tracking-wider uppercase">
                 {t('tasks.discuss.destination')}
               </legend>
-              <div role="radiogroup" aria-label={t('tasks.discuss.destination')} className="flex flex-wrap gap-2">
-                {(['new', 'existing'] as const).map((mode) => (
-                  <Button
-                    key={mode}
-                    type="button"
-                    size="sm"
-                    role="radio"
-                    aria-checked={current.mode === mode}
-                    variant={current.mode === mode ? 'secondary' : 'ghost'}
-                    className="h-auto whitespace-normal"
-                    onClick={() => update({ mode })}
-                    disabled={locked}
-                  >
-                    {t(mode === 'new' ? 'tasks.discuss.modeNew' : 'tasks.discuss.modeExisting')}
-                  </Button>
-                ))}
-              </div>
+              <SegmentedControl
+                aria-label={t('tasks.discuss.destination')}
+                value={current.mode}
+                onValueChange={(mode) => update({ mode })}
+                options={[
+                  { value: 'new' as const, label: t('tasks.discuss.modeNew'), disabled: locked },
+                  { value: 'existing' as const, label: t('tasks.discuss.modeExisting'), disabled: locked },
+                ]}
+              />
             </fieldset>
 
             {current.mode === 'new' ? (
@@ -646,7 +639,7 @@ function PreviewPanel(props: {
           {outcome.summary !== null ? (
             <p className="text-text-primary bg-surface-sunken max-h-40 overflow-y-auto rounded-sm p-2 break-words whitespace-pre-wrap">{outcome.summary}</p>
           ) : (
-            <p className="text-text-muted italic">{t('tasks.discuss.outcome.summaryUnavailable')}</p>
+            <p className="text-text-muted">{t('tasks.discuss.outcome.summaryUnavailable')}</p>
           )}
         </div>
       ) : (

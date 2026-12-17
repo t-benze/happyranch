@@ -2468,7 +2468,7 @@ function DiscussionCardView({ card }: { card: DiscussionCard }): JSX.Element {
             {card.outcome.summary !== null ? (
               <p className="text-text-primary max-h-40 overflow-y-auto break-words whitespace-pre-wrap">{card.outcome.summary}</p>
             ) : (
-              <p className="text-text-muted italic">{t('threads.page.discussion.summaryUnavailable')}</p>
+              <p className="text-text-muted">{t('threads.page.discussion.summaryUnavailable')}</p>
             )}
           </div>
         ) : (
