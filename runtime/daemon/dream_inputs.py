@@ -8,7 +8,6 @@ import re
 import sqlite3
 
 from runtime.infrastructure.learnings_store import MemoryStore, _compaction_timestamp
-from runtime.infrastructure.note_yaml import split_note_header
 from runtime.org_secrets.output import current_snapshot, mask
 from runtime.orchestrator.active_authority_policy import assert_no_reserved_team_policy_header
 
@@ -89,12 +88,11 @@ def _records(db, owner, start, end):
 
 def _malformed_date(raw: bytes) -> date | None:
     """Recover only top-level ISO dates from the same broken frontmatter."""
-    try:
-        header, _ = split_note_header(raw.decode("utf-8", errors="replace").replace("\r\n", "\n"))
-    except ValueError:
+    parts = re.split(r"(?m)^---$", raw.decode("utf-8", errors="replace").replace("\r\n", "\n"), maxsplit=2)
+    if len(parts) != 3 or parts[0]:
         return None
     stamps = (_compaction_timestamp(value.strip().strip("'\""))
-              for value in re.findall(r"(?m)^(?:updated_at|authored_at):(.+)$", header))
+              for value in re.findall(r"(?m)^(?:updated_at|authored_at):(.+)$", parts[1]))
     return max((stamp.date() for stamp in stamps if stamp is not None), default=None)
 
 

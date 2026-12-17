@@ -19,7 +19,7 @@ from typing import Optional
 
 import yaml
 
-from runtime.infrastructure.note_yaml import NoteLoader, split_note_header
+from runtime.infrastructure.note_yaml import NoteLoader
 
 from runtime.org_secrets.content import admit, command_scope
 
@@ -472,17 +472,20 @@ class KBStore:
         return f"---\n{fm_text}\n---\n\n{body}"
 
     def _parse(self, text: str) -> KBEntry:
+        if not text.startswith("---"):
+            raise InvalidEntry("missing_frontmatter", "no leading frontmatter")
+        # A legal slug or a title can itself contain three dashes.
+        parts = re.split(r"(?m)^---[ \t]*\r?$", text, maxsplit=2)
+        if len(parts) < 3:
+            raise InvalidEntry("missing_frontmatter", "malformed frontmatter")
         try:
-            header, body = split_note_header(text)
-        except ValueError as exc:
-            raise InvalidEntry("missing_frontmatter", str(exc)) from exc
-        try:
-            fm = yaml.load(header, Loader=NoteLoader) or {}
+            fm = yaml.load(parts[1], Loader=NoteLoader) or {}
         except Exception as exc:
             # SafeLoader constructors can also raise e.g. ValueError for an impossible date.
             raise InvalidEntry("missing_frontmatter", "malformed KB header") from exc
         if not isinstance(fm, dict):
             raise InvalidEntry("missing_frontmatter", "expected a KB mapping")
+        body = parts[2].lstrip("\n")
         raw_tags = fm.get("tags")
         # The writer and API contract produce a list of strings. Some older
         # hand-authored frontmatter uses a scalar instead; it denotes one tag,

@@ -22,7 +22,7 @@ from typing import Callable, Optional
 
 import yaml
 
-from runtime.infrastructure.note_yaml import NoteLoader, split_note_header
+from runtime.infrastructure.note_yaml import NoteLoader
 
 
 @dataclass(frozen=True)
@@ -134,7 +134,7 @@ class _MissingFrontmatter(InvalidLearningEntry):
 
 
 class _UnreadableHistory(InvalidLearningEntry):
-    """A newly recognized native header can hide references even when omitted from the index."""
+    """A historical collection has keys that cannot safely be projected as links."""
 
 
 class LearningIdExists(ValueError):
@@ -809,28 +809,24 @@ class MemoryStore:
             item = self._parse_record(text, for_retrieval=for_retrieval)
             _check_record_utf8(vars(item))
             return item
-        except _MissingFrontmatter:
+        except InvalidLearningEntry:
             raise
         except Exception as exc:
-            # Previously only exact standalone fences were records. Keep the
-            # original failure for edits, migration and ordinary fenced notes.
-            if (not self._for_dream and self._root.name == "memory"
-                    and (not text.startswith("---\n") or not re.search(r"(?m)^---$", text[4:]))):
-                raise _UnreadableHistory("invalid_metadata", "Malformed memory record") from exc
-            if isinstance(exc, InvalidLearningEntry):
-                raise
             raise InvalidLearningEntry("invalid_metadata", "Malformed memory record") from exc
 
     def _parse_record(self, text: str, *, for_retrieval: bool) -> MemoryItem:
-        try:
-            header, body = split_note_header(text)
-        except ValueError as exc:
-            raise _MissingFrontmatter("missing_frontmatter", str(exc)) from exc
+        if not text.startswith("---"):
+            raise _MissingFrontmatter("missing_frontmatter", "no leading frontmatter")
+        # Inline dashes belong to YAML values. Later delimiter lines belong to the body.
+        parts = re.split(r"(?m)^---$", text, maxsplit=2)
+        if len(parts) < 3 or parts[0]:
+            raise _MissingFrontmatter("missing_frontmatter", "malformed frontmatter")
+        body = parts[2].lstrip("\n")
         # Validate the two memory collections before timestamp construction.
         # Strict dream metadata must still see native timestamps in text fields.
         legacy = {}
         native = not self._for_dream and self._root.name == "memory"
-        loader = (yaml.SafeLoader if self._for_dream else NoteLoader)(header)
+        loader = (yaml.SafeLoader if self._for_dream else NoteLoader)(parts[1])
         try:
             root = loader.get_single_node()
             if isinstance(root, yaml.MappingNode):
@@ -849,15 +845,24 @@ class MemoryStore:
                     if isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:timestamp":
                         # Keep one complete label or link, even for YAML spellings like off.
                         legacy[name] = [node.value] if node.value else []
-                    elif node.tag in ("tag:yaml.org,2002:map", "tag:yaml.org,2002:set"):
-                        # Historical maps and sets exposed keys as links. Project
-                        # scalar spellings like off, and normalize timestamp keys.
+                        continue
+                    if isinstance(node, yaml.MappingNode):
                         loader.flatten_mapping(node)
-                        keys = (loader.construct_object(key) if key.tag == "tag:yaml.org,2002:timestamp"
-                                else key.value for key, _ in node.value)
-                        legacy[name] = list(dict.fromkeys(keys))
+                        pairs = node.value
+                    elif isinstance(node, yaml.SequenceNode):
+                        # SafeLoader constructs !!omap and !!pairs from a sequence
+                        # of one-key mappings. Keep the keys as read-only links.
+                        pairs = [pair for mapping in node.value for pair in mapping.value]
                     else:
                         raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
+                    keys = []
+                    for key, _ in pairs:
+                        if not isinstance(key, yaml.ScalarNode):
+                            raise _UnreadableHistory("invalid_metadata", f"Non-scalar key in {name}")
+                        # Preserve spellings like off and normalize timestamp keys.
+                        keys.append(loader.construct_object(key) if key.tag == "tag:yaml.org,2002:timestamp"
+                                    else key.value)
+                    legacy[name] = list(dict.fromkeys(keys))
             fm = (loader.construct_document(root) or {}) if root is not None else {}
         finally:
             loader.dispose()

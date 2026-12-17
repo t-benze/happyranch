@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 
 from cli import _shared
 from cli.commands._note_payload import HELP, read_note_yaml
 from cli._shared import _fmt_ts, _ok, resolve_org_slug
 from cli.client.client import OpcClient
-from runtime.infrastructure.note_yaml import split_note_header
 
 
 def _read_markdown_payload(path: str) -> dict:
@@ -19,7 +19,13 @@ def _read_markdown_payload(path: str) -> dict:
     """
     with open(path, encoding="utf-8-sig") as f:
         text = f.read()
-    fm_text, body = split_note_header(text)
+    # Match the store's whole-line fences, including for slugs like oak---2.
+    parts = re.split(r"(?m)^---[ \t]*\r?$", text, maxsplit=2)
+    if parts[0] or len(parts) == 1:
+        raise ValueError("missing frontmatter")
+    if len(parts) < 3:
+        raise ValueError("missing closing '---' fence")
+    _, fm_text, body = parts
     fm = read_note_yaml(fm_text) or {}
     required = ("slug", "title", "type", "topic")
     missing = [k for k in required if not fm.get(k)]
@@ -42,7 +48,7 @@ def _read_markdown_payload(path: str) -> dict:
         "tags": tags,
         "source_task": fm.get("source_task"),
         "supersedes": fm.get("supersedes"),
-        "body": body,
+        "body": body.lstrip("\n"),
     }
 
 

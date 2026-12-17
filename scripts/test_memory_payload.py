@@ -642,7 +642,7 @@ class MemoryGetTests(PayloadFixture):
                 with self.subTest(state=state, verb=verb), PayloadFixture() as case:
                     field = "" if state is None else f"lifecycle: {state}\n"
                     case.store.path_for("MEM-001", "legacy").write_text(
-                        "--- # frontmatter\nid: MEM-001\nslug: legacy\ntitle: Legacy\ntopic: ci\n"
+                        "---\nid: MEM-001\nslug: legacy\ntitle: Legacy\ntopic: ci\n"
                         f"{field}---\nAdvice\n")
                     case.store.path_for("MEM-002", "peer").write_text(
                         "---\nid: MEM-002\nslug: peer\ntitle: Peer\ntopic: ci\n---\nPeer\n")
@@ -679,6 +679,10 @@ class MemoryGetTests(PayloadFixture):
             ("topic: ci\nrelated_to: {MEM-002: peer, 2026-01-02: old}", True, "invalid_metadata"),
             ("topic: ci\nrelated_to: {MEM-002: peer, off: old}", True, "invalid_metadata"),
             ("topic: ci\ntags: !!set {ci: null}", True, "invalid_metadata"),
+            ("topic: ci\nrelated_to: !!omap [{MEM-002: peer}, {2026-01-02: old}]", True, "invalid_metadata"),
+            ("topic: ci\nrelated_to: !!pairs [{MEM-002: peer}, {off: old}]", True, "invalid_metadata"),
+            ("topic: ci\ntags: !!omap [{ci: label}]", True, "invalid_metadata"),
+            ("topic: ci\ntags: !!pairs [{ci: label}]", True, "invalid_metadata"),
             ("topic: ci\ninherited_from: {}", False, "invalid_inherited_from"),
             ("topic: ci\ninherited_from: {source_id: 2026-01-02}", False, "invalid_inherited_from"),
             ("topic: ci\ntags: [ci, 7]", False, "invalid_metadata"),
@@ -686,10 +690,9 @@ class MemoryGetTests(PayloadFixture):
         ):
             with PayloadFixture() as case, TestClient(case.client.app, headers=case.client.headers,
                                                       raise_server_exceptions=False) as client:
-                opening = "---" if visible else "--- # frontmatter"
-                body = "Advice" if "related_to: {MEM-002:" in fields else "See MEM-002"
+                body = "Advice" if "MEM-002: peer" in fields else "See MEM-002"
                 source = case.store.path_for("MEM-001", "legacy")
-                source.write_text(f"{opening}\nid: MEM-001\nslug: legacy\ntitle: Legacy\n{fields}\n"
+                source.write_text(f"---\nid: MEM-001\nslug: legacy\ntitle: Legacy\n{fields}\n"
                                   f"salience: 0\nauthored_at: 2020-01-01\n---\n{body}\n")
                 before = source.read_bytes()
                 case.store.path_for("MEM-002", "peer").write_text(
@@ -709,9 +712,9 @@ class MemoryGetTests(PayloadFixture):
                             self.assertEqual(case.store.read_entry("MEM-002").body, "New\n")
                         index = (source.parent / "_index.md").read_text()
                         self.assertEqual("MEM-001" in index, visible)
-                        if "tags: {ci:" in fields or "tags: !!set" in fields:
+                        if "tags: {ci:" in fields or "tags: !!" in fields:
                             self.assertIn("`MEM-001` — Legacy  [tags: ci]", index)
-                        if "MEM-002: peer," in fields:
+                        if "MEM-002: peer" in fields and "old" in fields:
                             self.assertEqual(case.store.read_entry("MEM-001").related_to,
                                              ["MEM-002", "off" if "off:" in fields else D])
                         self.assertIn("MEM-002", index)
@@ -777,7 +780,7 @@ class MemoryGetTests(PayloadFixture):
 
     def test_yaml_date_memory_fence(self):
         path = self.store.path_for("MEM-001", "legacy")
-        path.write_text(f"--- # frontmatter\nid: MEM-001\nslug: legacy\ntitle: Test --- note\ntopic: ci\n"
+        path.write_text(f"---\nid: MEM-001\nslug: legacy\ntitle: Test --- note\ntopic: ci\n"
                         f"updated_at: {Z}\n---\nBody\n---\nMore\n")
         note = self.client.get(self.entries + "MEM-001")
         self.assertEqual(note.status_code, 200, note.text)
@@ -1191,7 +1194,7 @@ class KBPayloadTests(PayloadFixture):
                 header = dict(slug="legacy", title="Legacy", type="reference", topic="ci", updated_at=Z)
                 key, value = field.split(": ")
                 header[key] = value
-                path.write_text("--- # frontmatter\n" + "".join(f"{k}: {v}\n" for k, v in header.items())
+                path.write_text("---\n" + "".join(f"{k}: {v}\n" for k, v in header.items())
                                 + "---\nBody\n")
                 before = path.read_bytes()
                 self.assertEqual(self.kb.list_entries(), [])
@@ -1201,7 +1204,7 @@ class KBPayloadTests(PayloadFixture):
 
     def test_yaml_date_kb_fence(self):
         path = self.kb.path_for("dated")
-        header = "--- # frontmatter\nslug: dated\ntitle: Test --- note\ntype: reference\ntopic: ci\n"
+        header = "---\nslug: dated\ntitle: Test --- note\ntype: reference\ntopic: ci\n"
         path.write_text(header + f"updated_at: {Z}\n---\nBody\n")
         original = path.read_bytes()
         listing = self.client.get(self.endpoint).json()["entries"]
@@ -1291,8 +1294,6 @@ class KBPayloadTests(PayloadFixture):
             cases = [(prefix + value + " #123 follow-up", "title", None, [])
                      for prefix in ("\ufeff---\ntitle: ", "---\ntitle:\n  ") for value in (D, Z)]
             cases.extend([
-                (f"--- # frontmatter\ntitle: {D}", None, D, []),
-                ("--- # frontmatter\ntitle: Test # note", "title", None, []),
                 (f"---\ntitle: &t\n  {Z} #123 follow-up", "title", None, []),
                 (f"---\ntitle: &t\n  {Z}", "title", None, []),
                 ("---\ntitle: 2026-01-02\n  03:04:05Z", "title", None, []),
@@ -2114,8 +2115,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
     async def test_yaml_date_sweep_slug_conflict(self):
         self.auto()
         path = self.stale(1)
-        path.write_text(path.read_text().replace("---\n", "--- # frontmatter\n", 1)
-                        .replace("slug: note-1", f"slug: '{D}'")
+        path.write_text(path.read_text().replace("slug: note-1", f"slug: '{D}'")
                         .replace("'2020-01-01T00:00:00Z'", "2020-01-01"))
         original = path.read_bytes()
         payload = self.mixed()
@@ -2199,35 +2199,43 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(rows, [dict(id="MEM-001", from_lifecycle="valid", to_lifecycle="evicted",
                                                          reason="compaction (dry_run=False)", source="compaction")])
 
-    async def test_unreadable_history_blocks_auto_eviction(self):
-        for field in ("salience: null", "updated_at: 2026-02-30"):
-            with self.subTest(field=field):
-                async with self.fresh() as case:
-                    case.auto()
-                    source = case.store.path_for("MEM-001", "note-1")
-                    source.write_text("--- # frontmatter\nid: MEM-001\nslug: note-1\ntitle: Old\n"
-                                      f"topic: ci\n{field}\n---\nSee MEM-002\n")
-                    peer = case.stale(2)
-                    before = source.read_bytes(), peer.read_bytes()
-                    entries = case.api + "/agents/worker/memory/entries/"
-                    payload = case.mixed()["learnings"][0]
-                    added = await case.client.post(entries, json=payload)
-                    self.assertEqual(added.status_code, 201, added.text)
-                    index = (source.parent / "_index.md").read_text()
-                    self.assertNotIn("MEM-001", index)
-                    self.assertIn("MEM-003", index)
-                    refused = await case.client.put(entries + "MEM-001", json=dict(payload, slug="note-1"))
-                    self.assertEqual(refused.status_code, 400, refused.text)
-                    self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
-                    self.assertEqual((source.read_bytes(), peer.read_bytes()), before)
-                    case.check_evictions([], True)
+    async def test_commented_memory_fence_is_skipped(self):
+        for field in ("title: off", "title: null", "scope: null", "provenance: off",
+                      "salience: null", "updated_at: 2026-02-30"):
+            for automatic in (False, True):
+                with self.subTest(field=field, automatic=automatic):
+                    async with self.fresh() as case:
+                        case.auto()
+                        source = case.store.path_for("MEM-001", "note-1")
+                        title = "" if field.startswith("title:") else "title: Old\n"
+                        salience = "" if field.startswith("salience:") else "salience: 0\n"
+                        source.write_text("--- # frontmatter\nid: MEM-001\nslug: note-1\ntopic: ci\n"
+                                          f"{title}{salience}{field}\nauthored_at: 2020-01-01\n---\nOld\n")
+                        before = source.read_bytes()
+                        case.stale(2)
+                        entries = case.api + "/agents/worker/memory/entries/"
+                        if automatic:
+                            added = await case.client.post(entries, json=case.mixed()["learnings"][0])
+                            self.assertEqual(added.status_code, 201, added.text)
+                            self.assertIn("MEM-003", (source.parent / "_index.md").read_text())
+                        else:
+                            for dry in (True, False):
+                                response = await case.client.post(entries + "compact", json={"dry_run": dry})
+                                self.assertEqual(response.status_code, 200, response.text)
+                                result = response.json()
+                                self.assertEqual([c["id"] for c in result["candidates"]], ["MEM-002"])
+                                self.assertEqual(result["evicted"], [] if dry else ["MEM-002"])
+                                self.assertIn(dict(id=source.name, reason="parse_error"), result["skipped"])
+                        self.assertEqual(source.read_bytes(), before)
+                        self.assertNotIn("MEM-001", (source.parent / "_index.md").read_text())
+                        case.check_evictions(["MEM-002"], automatic)
 
     async def test_nontext_id_keeps_outgoing_links(self):
         for mid in ("null", "7"):
             with self.subTest(mid=mid):
                 async with self.fresh() as case:
                     source = case.store.path_for("MEM-001", "note-1")
-                    source.write_text(f"--- # frontmatter\nid: {mid}\nslug: note-1\ntitle: Old\ntopic: ci\n"
+                    source.write_text(f"---\nid: {mid}\nslug: note-1\ntitle: Old\ntopic: ci\n"
                                       "salience: 0\nauthored_at: 2026-01-02\nrelated_to: [MEM-002]\n---\nOld\n")
                     peer = case.stale(2)
                     case.stale(3)
@@ -2243,30 +2251,37 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         from runtime.config import Settings
         from runtime.orchestrator.workspace_adapters import PersistentWorkspaceSetup
 
-        for field in ("id: null", "id: 7", "salience: null", "updated_at: 2026-02-30",
+        complex_link = "related_to: !!pairs [{? [MEM-002] : peer}]"
+        for field in ("id: null", "id: 7", complex_link,
                       "related_to: {MEM-002: peer, 2026-01-02: old}", "related_to: {MEM-002: peer, off: old}",
-                      "tags: !!set {ci: null}", "topic: off", "slug/path"):
+                      "related_to: !!omap [{MEM-002: peer}]", "related_to: !!pairs [{MEM-002: peer}]",
+                      "tags: !!omap [{ci: label}]", "tags: !!pairs [{ci: label}]",
+                      "tags: !!set {ci: null}", "topic: off", "slug/path", "surrogate"):
             async with self.fresh() as case:
                 (case.org.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: true\n")
                 store = KBStore(case.org.root / "kb")
                 store.root.mkdir(exist_ok=True)
                 store.write_entry(KBEntry("peer", "Peer", "reference", "ci", "Peer"), "worker")
                 payload = case.mixed()
-                if field in ("topic: off", "slug/path"):
+                if field in ("topic: off", "slug/path", "surrogate"):
                     source = store.path_for("legacy")
                     if field == "slug/path":
                         payload["kb_candidates"][0]["slug"] = D
                         header = f"slug: {D}\nrequested_slug: {D}\nsource_task: DRM-001\ntopic: retained"
                     else:
                         header = "slug: legacy\ntopic: off"
-                    source.write_text(f"--- # frontmatter\n{header}\ntitle: Old\ntype: reference\n"
-                                      f"updated_at: {Z}\n---\nOld\n")
+                    opening, title = "---", "Old"
+                    if field == "surrogate":
+                        opening, title = "--- # frontmatter", r'"\uD800"'
+                        store.regenerate_index()
+                        header = "slug: legacy\ntopic: ci"
+                    source.write_text(f"{opening}\n{header}\ntitle: {title}\ntype: reference\n"
+                                      f"updated_at: {Z}\n---\nLegacy body\n")
                 else:
                     source = case.store.path_for("MEM-001", "note-1")
-                    opening = "---" if field.startswith(("related_to", "tags")) else "--- # frontmatter"
                     identity = "" if field.startswith("id:") else "id: MEM-001\n"
                     body = "Old" if field.startswith("related_to") else "See MEM-002"
-                    source.write_text(f"{opening}\n{identity}slug: note-1\ntitle: Old\ntopic: ci\n"
+                    source.write_text(f"---\n{identity}slug: note-1\ntitle: Old\ntopic: ci\n"
                                       f"authored_at: 2026-01-02\n{field}\n---\n{body}\n")
                     case.stale(2)
                 before = source.read_bytes()
@@ -2284,18 +2299,19 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(response.status_code, 200, response.text)
                         self.assertEqual(response.json()["candidates"], [])
                         self.assertEqual(response.json()["evicted"], [])
-                        if field.startswith(("id:", "related_to:", "tags:")):
+                        if field == complex_link:
+                            self.assertIn(dict(id=source.name, reason="parse_error"), response.json()["skipped"])
+                        elif field.startswith(("id:", "related_to:", "tags:")):
                             self.assertIn(dict(id="MEM-002", reason="referenced_by_others"),
                                           response.json()["skipped"])
-                        if field.startswith(("salience:", "updated_at:")):
-                            self.assertIn(dict(id=source.name, reason="parse_error"), response.json()["skipped"])
                         case.check_evictions([], False)
                         self.assertEqual(source.read_bytes(), before)
                 for method, url, data, status in (
                     ("POST", entries + "search", {"query": "Title"}, 200),
                     ("POST", entries, note, 201),
                     ("PUT", entries + "MEM-002", dict(note, slug="note-2"), 200),
-                    ("GET", kb + "/search?q=nomatch", None, 200),
+                    ("GET", kb, None, 200),
+                    ("GET", kb + "/search?q=legacy", None, 200),
                     ("POST", kb + "/reindex", None, 200),
                     ("POST", kb, article, 200),
                     ("POST", kb + "/peer", dict(article, slug="peer", title="Edited"), 200),
@@ -2305,12 +2321,20 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                         response = await case.client.request(method, url, json=data)
                         self.assertEqual(response.status_code, status, response.text)
                         self.assertEqual(source.read_bytes(), before)
+                        if field == "surrogate" and method == "POST" and url.startswith(kb):
+                            index = (store.root / "_index.md").read_text()
+                            self.assertNotIn("`legacy`", index)
+                            self.assertIn("`peer` — Edited" if url.endswith("/peer") else "`peer` — Peer", index)
+                            if not url.endswith("/reindex"):
+                                self.assertIn("`additional` — Additional", index)
                 with self.subTest(field=field, action="publication"):
                     index = (store.root / "_index.md").read_text()
                     self.assertIn("`peer` — Edited", index)
                     self.assertIn("`additional` — Additional", index)
                     self.assertNotIn("`legacy` — Old", index)
-                    await case.check_dream_publication(payload["kb_candidates"][0]["slug"])
+                    slug = payload["kb_candidates"][0]["slug"]
+                    self.assertIn(f"`{slug}` — Shared", index)
+                    await case.check_dream_publication(slug)
                     self.assertEqual(source.read_bytes(), before)
 
     async def test_compaction_requires_known_lifecycle(self):
@@ -2321,7 +2345,7 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                         case.auto()
                         path = case.stale(1)
                         field = "" if value is None else f"lifecycle: {value}\n"
-                        path.write_text(path.read_text().replace("---\n", "--- # frontmatter\n" + field, 1))
+                        path.write_text(path.read_text().replace("---\n", "---\n" + field, 1))
                         before = path.read_bytes()
                         entries = case.api + "/agents/worker/memory/entries/"
                         if value is not None:
@@ -3726,14 +3750,6 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("a" * 165 + f"summary{i}", prompt)
             for marker in ("wrong", "raw.md", "TRANSCRIPT", "FOREIGN", "UNFINISHED", "omitted"):
                 self.assertNotIn(marker, prompt)
-
-    async def test_yaml_date_dream_fence(self):
-        path = self.note(1)
-        path.write_text(path.read_text().replace("---\n", "--- # frontmatter\n", 1)
-                        .replace("title: Title 1", f"title: {Z}"))
-        prompt = await self.prompt()
-        self.assertIn("notes malformed 1 (2026-12-16..2026-12-16)", prompt)
-        self.assertNotIn("MEM-001", prompt)
 
     async def test_yaml_date_dream_inherited_times(self):
         index = self.store.root / "_index.md"

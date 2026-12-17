@@ -1561,8 +1561,12 @@ The path case checks that dream retries reuse only a matching installed file.
 `DreamReviewTests.test_historical_header_matrix` runs bootstrap, memory writes,
 both compaction modes, memory and KB searches, KB reindex, add and update,
 and dream publication with historical headers. It checks file bytes and
-eviction audits across null and numeric IDs, null salience, impossible dates,
-map keys, YAML sets, a boolean KB topic and a mismatched KB slug and path.
+eviction audits across null and numeric IDs, map keys, YAML sets, ordered maps,
+pairs, a boolean KB topic and a mismatched KB slug and path. A commented KB
+opening with an escaped surrogate must leave every installed index usable.
+`test_commented_memory_fence_is_skipped` checks that manual and automatic
+compaction skip commented openings even with unusable metadata, null salience
+or an impossible date, while evicting only the eligible peer.
 The retained collection cases check bootstrap, unrelated writes, reference
 protection and strict target and migration refusals for scalar collections,
 empty and text-keyed maps, incomplete attribution and unusable index rows.
@@ -1570,7 +1574,7 @@ The link map alone must protect its peer during compaction. Strict dream
 reads reject malformed collections and attribution. Direct GET and PUT check HTTP responses
 with server exceptions disabled in the test client. Search and digest must
 keep directives with historical links visible. The lifecycle tables check
-commented frontmatter with a date, null, unknown or absent lifecycle against
+standalone fences with a date, null, unknown or absent lifecycle against
 dry-run candidates, manual and automatic writes, explicit supersession on
 add and update, and SQLite audits. Restoration and promotion with a stored
 `supersedes` link must leave predecessor bytes unchanged and audit only the
