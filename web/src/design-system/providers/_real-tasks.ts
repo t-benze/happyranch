@@ -28,6 +28,7 @@ import type {
   SubmitTaskResult,
   RevisitTaskResult,
   TasksApi,
+  TaskDiscussionActions,
   TasksListPage,
 } from './DataContext';
 
@@ -438,6 +439,27 @@ function useResolveEscalation(taskId: string): MutationLike<ResolveEscalationArg
   });
 }
 
+function useTaskDiscussion(taskId: string): TaskDiscussionActions {
+  const slug = useRealOrgSlug();
+  const qc = useQueryClient();
+  return useMemo(() => ({
+    preview: (body, signal) => tasksApi.previewTaskDiscussion(slug, taskId, body, signal),
+    commit: (body) => tasksApi.commitTaskDiscussion(slug, taskId, body),
+    receipt: (key) => tasksApi.getTaskDiscussionReceipt(slug, taskId, key),
+    settled: async (threadId) => {
+      // Every task in the tree may now show the link: refresh all task details.
+      await Promise.all([
+        invalidateTaskViews(qc, slug, taskId, true),
+        qc.invalidateQueries({ queryKey: ['threads', slug] }),
+        qc.invalidateQueries({ queryKey: ['thread', slug, threadId] }),
+        qc.invalidateQueries({ queryKey: ['thread-messages', slug, threadId] }),
+        qc.invalidateQueries({ queryKey: ['thread-tasks', slug, threadId] }),
+      ]);
+    },
+    refresh: () => invalidateTaskViews(qc, slug, taskId),
+  }), [qc, slug, taskId]);
+}
+
 function usePauseTask(taskId: string): ReturnType<TasksApi['usePauseTask']> {
   const slug = useRealOrgSlug();
   const qc = useQueryClient();
@@ -483,4 +505,5 @@ export const realTasksApi: TasksApi = {
   useSubmitTask,
   useRevisitTask,
   useResolveEscalation,
+  useTaskDiscussion,
 };

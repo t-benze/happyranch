@@ -194,6 +194,27 @@ export type RevisitTaskResult = Awaited<ReturnType<typeof tasksApi.revisitTask>>
 export type ResolveEscalationArgs = Parameters<typeof tasksApi.resolveEscalation>[2];
 export type ResolveEscalationResult = Awaited<ReturnType<typeof tasksApi.resolveEscalation>>;
 
+export type DiscussionDraftArgs = Parameters<typeof tasksApi.previewTaskDiscussion>[2];
+export type DiscussionPreviewResult = Awaited<ReturnType<typeof tasksApi.previewTaskDiscussion>>;
+export type DiscussionCommitArgs = Parameters<typeof tasksApi.commitTaskDiscussion>[2];
+export type DiscussionReceiptResult = Awaited<ReturnType<typeof tasksApi.commitTaskDiscussion>>;
+export type DiscussionReceiptLookup = Awaited<ReturnType<typeof tasksApi.getTaskDiscussionReceipt>>;
+
+/**
+ * THR-441 Founder task discussion transport. `preview` has no effects;
+ * `commit` is sent once per explicit click and never retried here; `receipt`
+ * recovers a lost response. `settled` refreshes task and thread views after a
+ * committed receipt (no request is replayed).
+ */
+export interface TaskDiscussionActions {
+  preview: (body: DiscussionDraftArgs, signal?: AbortSignal) => Promise<DiscussionPreviewResult>;
+  commit: (body: DiscussionCommitArgs) => Promise<DiscussionReceiptResult>;
+  receipt: (key: string) => Promise<DiscussionReceiptLookup>;
+  settled: (threadId: string) => Promise<void>;
+  /** Re-read the task views (retry after "Discussion unavailable"). */
+  refresh: () => Promise<void>;
+}
+
 export type TasksListPage = { tasks: TaskRecord[]; next_cursor?: string | null };
 
 /** Ordinary Tasks-list partitions, in their fixed deduplication priority order. */
@@ -313,6 +334,8 @@ export interface TasksApi {
   useResolveEscalation: (
     taskId: string,
   ) => MutationLike<ResolveEscalationArgs, ResolveEscalationResult>;
+  /** THR-441: Founder discussion preview/commit/receipt for one selected task. */
+  useTaskDiscussion: (taskId: string) => TaskDiscussionActions;
 }
 
 export interface TasksRoutes {

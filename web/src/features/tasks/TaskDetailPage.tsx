@@ -16,7 +16,7 @@ import { IdentityName } from '@/shared/identities/IdentityName';
  * Title in serif font-display.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Link, Navigate, useLocation, useParams } from 'react-router-dom';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/design-system/primitives/Button';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
@@ -26,7 +26,8 @@ import { StatusBadge } from '@/design-system/patterns/StatusBadge';
 import type { Tone } from '@/design-system/patterns/semanticTone';
 import { CurrentAgentChip as AgentChip } from '@/shared/identities/CurrentAgentChip';
 import { Markdown } from '@/design-system/patterns/Markdown';
-import { useTask, useTaskRecall, useTasksRoutes } from '@/hooks/tasks';
+import { useTask, useTaskDiscussion, useTaskRecall, useTasksRoutes } from '@/hooks/tasks';
+import { useThreadRoutes } from '@/hooks/threads';
 import { useJobsList } from '@/hooks/jobs';
 import { useTranslation } from '@/hooks/i18n';
 import type { Locale, MessageKey, MessageParams } from '@/lib/i18n';
@@ -68,6 +69,7 @@ import { CancelTaskDialog } from './CancelTaskDialog';
 import { RevisitTaskDialog } from './RevisitTaskDialog';
 import { TaskSelectionSummary, latestSessionSelection, type LastRunSelection, type LastRunState } from './TaskSelectionSummary';
 import { ResolveEscalationDialog } from './ResolveEscalationDialog';
+import { DiscussTaskDialog } from './DiscussTaskDialog';
 import { features } from '@/config/features';
 import { TaskAttributesCard } from './attributes/TaskAttributesCard';
 
@@ -854,7 +856,8 @@ export function TaskStatusCard({
   lastRun?: LastRunState;
 }): JSX.Element {
   const { locale, t } = useTranslation();
-  const threadId = task.originating_thread_id ?? task.dispatched_from_thread_id;
+  const threadId = task.originating_thread_id ?? task.dispatched_from_thread_id ?? task.discussion?.thread_id;
+  const withheld = task.discussion?.kind === 'manual' && task.discussion.delivery === 'withheld';
   const created = formatDateTime(task.created_at, locale);
   const held = task.pause?.effective_hold === true;
   const childrenSettled = childWaitState(task) === 'continuation_pending';
@@ -912,6 +915,13 @@ export function TaskStatusCard({
               </span>
             </RailRow>
           )}
+          {withheld && (
+            <RailRow label={t('tasks.discuss.resultNotShared')}>
+              <span className="text-text-secondary block text-xs break-words">
+                {withheldReason(task.discussion?.reason ?? null, t)} {t('tasks.discuss.resultNotSharedBody')}
+              </span>
+            </RailRow>
+          )}
           {jobs.length > 0 && (
             <RailRow label={t('tasks.rail.job')} valueClassName="min-w-0">
               <RailJobGroups jobs={jobs} slug={slug} />
@@ -940,6 +950,20 @@ export function TaskStatusCard({
       )}
     </aside>
   );
+}
+
+const WITHHELD_KEYS: Record<string, MessageKey> = {
+  thread_archived: 'tasks.discuss.withheld.threadArchived',
+  audience_changed: 'tasks.discuss.withheld.audienceChanged',
+  native_thread: 'tasks.discuss.withheld.nativeThread',
+};
+
+/** Known withholding reasons are translated; an unknown one stays verbatim. */
+function withheldReason(reason: string | null, t: (key: MessageKey, params?: MessageParams) => string): string {
+  if (!reason) return '';
+  return Object.prototype.hasOwnProperty.call(WITHHELD_KEYS, reason)
+    ? t(WITHHELD_KEYS[reason])
+    : t('tasks.discuss.withheld.other', { reason });
 }
 
 /* ================================================================
@@ -975,8 +999,13 @@ export function TaskDetailPage(): JSX.Element {
   const stepRunId = stepRun ? stepRun.abi === '@1' ? stepRun.run.id : stepRun.id : null;
   const heldRuns = sourceRuns.filter(e => (e.abi === '@1' ? e.run : e).state === 'held').length;
   const [dialog, setDialog] = useState<
-    null | 'cancel' | 'revisit' | 'resolve-continue'
+    null | 'cancel' | 'revisit' | 'resolve-continue' | 'discuss'
   >(null);
+  const threadRoutes = useThreadRoutes();
+  const navigate = useNavigate();
+  const discussionActions = useTaskDiscussion(taskId);
+  const discussion = task.data?.discussion;
+  const discussionThread = discussion?.thread_id ?? null;
   const dialogOrigin = useRef<HTMLButtonElement | null>(null);
   const openDialog = (next: Exclude<typeof dialog, null>, origin: HTMLButtonElement) => {
     dialogOrigin.current = origin;
@@ -1072,6 +1101,27 @@ export function TaskDetailPage(): JSX.Element {
   // THR-292 seq77: ordinary header actions share one row with the root Pause control.
   const headerActions = (
     <>
+      {/* THR-441: one discussion per tree. A destination opens; none offers the composer. */}
+      {discussionThread ? (
+        <Button size="sm" variant="outline" asChild>
+          <Link to={threadRoutes.detail(discussionThread)} aria-label={t('tasks.discuss.openThreadAria', { thread: discussionThread })}>
+            {t('tasks.discuss.openThread')}
+          </Link>
+        </Button>
+      ) : discussion?.kind === 'none' ? (
+        <Button size="sm" variant="outline" onClick={(event) => openDialog('discuss', event.currentTarget)}>
+          {t('tasks.discuss.action')}
+        </Button>
+      ) : discussion?.kind === 'unavailable' ? (
+        <Button
+          size="sm"
+          variant="ghost"
+          title={t('tasks.discuss.unavailableReason')}
+          onClick={() => void discussionActions.refresh()}
+        >
+          {t('tasks.discuss.unavailable')} · {t('common.retry')}
+        </Button>
+      ) : null}
       {isEscalated ? (
         <>
           {/* THR-080: Continue via resolve-escalation; Cancel via
@@ -1243,6 +1293,9 @@ export function TaskDetailPage(): JSX.Element {
               && !task.data.pause?.effective_hold
               && (!childWaitState(task.data) || childWaitState(task.data) === 'unavailable')
               && <p className="text-text-secondary mt-2 text-xs">{t('tasks.waiting.childUnavailable')}</p>}
+            {discussion?.kind === 'unavailable' && (
+              <p className="text-text-secondary mt-2 text-xs">{t('tasks.discuss.unavailableReason')}</p>
+            )}
             <TaskPauseControls task={task.data} routes={routes} actions={headerActions} />
           </header>
 
@@ -1367,6 +1420,14 @@ export function TaskDetailPage(): JSX.Element {
       )}
       {dialog === 'revisit' && (
         <RevisitTaskDialog taskId={taskId} onClose={() => setDialog(null)} />
+      )}
+      {dialog === 'discuss' && task.data && (
+        <DiscussTaskDialog
+          key={`${slug ?? ''}:${taskId}`}
+          task={task.data}
+          onClose={() => setDialog(null)}
+          onCommitted={(threadId) => { setDialog(null); navigate(threadRoutes.detail(threadId)); }}
+        />
       )}
       {dialog === 'resolve-continue' && (
         <ResolveEscalationDialog

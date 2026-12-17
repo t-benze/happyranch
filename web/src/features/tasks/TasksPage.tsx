@@ -25,7 +25,7 @@ import { renderThreadErrorDetail, type ThreadErrorDetail } from '@/lib/threadErr
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, Filter, Info, Plus, RefreshCw } from 'lucide-react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { features } from '@/config/features';
 import { useDefinitionList } from '@/hooks/task-attributes';
 import type { AttributeDefinition } from '@/lib/api/types';
@@ -47,7 +47,9 @@ import {
   TaskListColumnHeader,
   TaskListRow,
   severityRollupStatus,
+  threadRef,
 } from './TaskListRow';
+import { DiscussTaskDialog } from './DiscussTaskDialog';
 import { TASK_LIST_STATUSES, useTasksListStreams, useTasksRoutes, type TaskListStream } from '@/hooks/tasks';
 import type { TaskRecord } from '@/lib/api/types';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
@@ -153,13 +155,8 @@ function groupKey(task: TaskRecord, by: GroupBy): string {
       return task.status;
     case 'agent':
       return task.assigned_agent || UNASSIGNED_GROUP;
-    case 'thread': {
-      const threadId = task.originating_thread_id ?? task.dispatched_from_thread_id;
-      if (threadId && typeof threadId === 'string' && threadId.length > 0) {
-        return threadId;
-      }
-      return NO_THREAD_GROUP;
-    }
+    case 'thread':
+      return threadRef(task) ?? NO_THREAD_GROUP;
   }
 }
 
@@ -330,6 +327,21 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
   const routes = useTasksRoutes();
   const threadRoutes = useThreadRoutes();
   const orgSlug = useOrgSlugOptional();
+  const navigate = useNavigate();
+  // THR-441: one Discuss task composer, opened from an empty Thread cell.
+  const [discussTask, setDiscussTask] = useState<TaskRecord | null>(null);
+  const discussOrigin = useRef<HTMLButtonElement | null>(null);
+  const openDiscuss = useCallback((task: TaskRecord, origin: HTMLButtonElement) => {
+    discussOrigin.current = origin;
+    setDiscussTask(task);
+  }, []);
+  const closeDiscuss = useCallback(() => {
+    setDiscussTask(null);
+    const origin = discussOrigin.current;
+    discussOrigin.current = null;
+    // Radix restores focus to its trigger; this composer has none.
+    window.setTimeout(() => { if (origin?.isConnected) origin.focus(); }, 0);
+  }, []);
   // One owner per selected ordinary status plus the independent attention
   // traversal. Each owner keeps its own cursor, errors and Retry; the page owns
   // only presentation, grouping and scroll demand.
@@ -712,7 +724,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
                     <ul>
                       {attentionTasks.map((task) => (
                         <li key={task.task_id}>
-                          <TaskListRow task={task} to={routes.detail(task.task_id)} taskRoutes={routes} threadRoutes={threadRoutes} />
+                          <TaskListRow task={task} to={routes.detail(task.task_id)} taskRoutes={routes} threadRoutes={threadRoutes} onDiscuss={openDiscuss} />
                         </li>
                       ))}
                     </ul>
@@ -749,6 +761,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
                             to={routes.detail(t.task_id)}
                             taskRoutes={routes}
                             threadRoutes={threadRoutes}
+                            onDiscuss={openDiscuss}
                             attributeValues={url && <RowAttributeValues values={(t as TaskRecord & { attribute_values?: AttributeValues }).attribute_values} defs={defs} />}
                           />
                         </li>
@@ -809,6 +822,14 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
         ) : null}
         </ContentWrap>
         {newTaskOpen && <NewTaskDialog onClose={() => setNewTaskOpen(false)} />}
+        {discussTask && (
+          <DiscussTaskDialog
+            key={`${orgSlug ?? ''}:${discussTask.task_id}`}
+            task={discussTask}
+            onClose={closeDiscuss}
+            onCommitted={(threadId) => { setDiscussTask(null); navigate(threadRoutes.detail(threadId)); }}
+          />
+        )}
       </main>
     </div>
   );

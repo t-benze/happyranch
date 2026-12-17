@@ -1,0 +1,689 @@
+/**
+ * THR-441 slice 4: the one shared "Discuss task" composer, opened from the
+ * task detail header and from the empty Thread cell of the Tasks list.
+ *
+ * Contract (slice-3 API, PRD v0.2 FR2-FR5):
+ *   - Preview is automatic and effect-free; send is one explicit click whose
+ *     label names the destination ("Create thread and send" / "Link and send").
+ *   - The exact command and its request key are stored before sending and kept
+ *     until a receipt proves the outcome. A lost response is recovered by the
+ *     receipt read, never by resending. Cancel performs no request.
+ *   - A stale preview (409 preview_changed) needs a fresh preview and another
+ *     explicit click; a refusal keeps the text and shows the reason.
+ */
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { AlertTriangle } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/design-system/primitives/Dialog';
+import { Button } from '@/design-system/primitives/Button';
+import { Input } from '@/design-system/primitives/Input';
+import { FormField } from '@/design-system/patterns/FormField';
+import { IdBadge } from '@/design-system/patterns/IdBadge';
+import { WorkflowTaskStatusBadge } from '@/shared/workflows/WorkflowRunSteps';
+import { MentionTextarea } from '@/design-system/patterns/MentionTextarea';
+import { RecipientsInput } from '@/design-system/patterns/RecipientsInput';
+import { ApiError } from '@/lib/api';
+import type { AgentSummary, DiscussionTaskCard, TaskRecord, ThreadRecord } from '@/lib/api/types';
+import { useAgentsList } from '@/hooks/agents';
+import { useIdentityOptions, namingAddressError } from '@/hooks/identities';
+import { useTaskDiscussion, type DiscussionDraftArgs, type DiscussionPreviewResult, type DiscussionReceiptResult } from '@/hooks/tasks';
+import { useThreadRoutes, useThreadsInfiniteList } from '@/hooks/threads';
+import { useTranslation } from '@/hooks/i18n';
+import { IdentityName } from '@/shared/identities/IdentityName';
+import { renderThreadErrorDetail, type ThreadErrorDetail } from '@/lib/threadErrors';
+import type { MessageKey, MessageParams } from '@/lib/i18n';
+import { useOrgSlug } from '@/lib/orgSlug';
+import {
+  clearPendingDiscussion,
+  newRequestKey,
+  readPendingDiscussion,
+  writePendingDiscussion,
+  type DiscussionFormDraft,
+  type PendingDiscussionSend,
+} from './discussionStore';
+
+interface Props {
+  /** The selected task (any step of the tree). */
+  task: TaskRecord;
+  onClose: () => void;
+  /** Called once with the destination after a committed receipt. */
+  onCommitted: (threadId: string) => void;
+}
+
+type Notice =
+  | { kind: 'message'; key: MessageKey; params?: MessageParams; threadId?: string }
+  | { kind: 'naming'; detail: ThreadErrorDetail }
+  | { kind: 'raw'; text: string };
+
+type Phase = 'edit' | 'sending' | 'checking' | 'uncertain';
+
+const PREVIEW_DEBOUNCE_MS = 450;
+const SUBJECT_MAX = 120;
+
+const REFUSAL_KEYS: Record<string, MessageKey> = {
+  preview_changed: 'tasks.discuss.error.previewChanged',
+  already_linked: 'tasks.discuss.error.alreadyLinked',
+  discussion_unavailable: 'tasks.discuss.error.unavailable',
+  destination_unavailable: 'tasks.discuss.error.destinationUnavailable',
+  request_key_conflict: 'tasks.discuss.error.keyConflict',
+  human_only: 'tasks.discuss.error.humanOnly',
+  reserved_content: 'tasks.discuss.error.reservedContent',
+  invalid_body_mention: 'tasks.discuss.error.invalidMention',
+  org_secret_content_refused: 'tasks.discuss.error.secretContent',
+  invalid_task_id: 'tasks.discuss.error.generic',
+  invalid_request_key: 'tasks.discuss.error.generic',
+};
+
+const INELIGIBLE_KEYS: Record<string, MessageKey> = {
+  thread_archived: 'tasks.discuss.ineligible.archived',
+  guest_audience: 'tasks.discuss.ineligible.guests',
+  agent_unavailable: 'tasks.discuss.ineligible.agentUnavailable',
+};
+
+function headline(brief: string): string {
+  const line = brief.split('\n').find((l) => l.trim().length > 0) ?? '';
+  return line.trim().replace(/^#+\s*/, '');
+}
+
+function defaultSubject(task: TaskRecord): string {
+  const title = headline(task.brief);
+  if (!title) return task.task_id;
+  return title.length > SUBJECT_MAX ? `${title.slice(0, SUBJECT_MAX - 1).trimEnd()}…` : title;
+}
+
+/** Committed tokens resolve to permanent IDs; any unknown token blocks the draft. */
+function resolveAgentIds(raw: string, agents: { name: string; addressable_name?: string | null }[]): { ids: string[]; unknown: string[] } {
+  const ids: string[] = [];
+  const unknown: string[] = [];
+  for (const token of raw.split(',').map((s) => s.trim().replace(/^@/, '')).filter(Boolean)) {
+    const lower = token.toLowerCase();
+    const match = agents.find((a) => a.name.toLowerCase() === lower || a.addressable_name?.toLowerCase() === lower);
+    if (!match) unknown.push(token);
+    else if (!ids.includes(match.name)) ids.push(match.name);
+  }
+  return { ids, unknown };
+}
+
+function draftBody(form: DiscussionFormDraft, agentIds: string[]): DiscussionDraftArgs | null {
+  if (!form.question.trim()) return null;
+  if (form.mode === 'new') {
+    if (!form.subject.trim() || agentIds.length === 0) return null;
+    return { question: form.question, new: { subject: form.subject, agent_ids: agentIds } };
+  }
+  return form.threadId ? { question: form.question, existing: { thread_id: form.threadId } } : null;
+}
+
+function errorCode(err: unknown): string | null {
+  if (err instanceof ApiError) return err.code;
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' ? code : null;
+}
+
+/**
+ * True only when the daemon (or the native pre-forward fence) definitively
+ * answered without committing. Anything else may have committed and is
+ * resolved through the receipt read.
+ */
+function isDefinitiveRefusal(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 499 || err.status === 408) return false;
+  if (err.status >= 400 && err.status < 500) return true;
+  return err.status === 503 && err.code !== null && err.code !== '';
+}
+
+function noticeFor(err: unknown): Notice {
+  const naming = namingAddressError(err);
+  if (naming) return { kind: 'naming', detail: naming };
+  const code = errorCode(err);
+  if (code === 'already_linked') {
+    const detail = err instanceof ApiError ? (err.detail as Record<string, unknown> | null) : null;
+    const threadId = typeof detail?.thread_id === 'string' ? detail.thread_id : undefined;
+    return { kind: 'message', key: 'tasks.discuss.error.alreadyLinked', params: { thread: threadId ?? '' }, threadId };
+  }
+  if (code && Object.prototype.hasOwnProperty.call(REFUSAL_KEYS, code)) return { kind: 'message', key: REFUSAL_KEYS[code] };
+  if (code) return { kind: 'raw', text: code };
+  return { kind: 'message', key: 'tasks.discuss.error.generic' };
+}
+
+function emptyForm(task: TaskRecord, agents: AgentSummary[]): DiscussionFormDraft {
+  const owner = task.assigned_agent && agents.some((a) => a.name === task.assigned_agent) ? task.assigned_agent : '';
+  return { mode: 'new', subject: defaultSubject(task), agents: owner, threadId: null, question: '' };
+}
+
+export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.Element {
+  const { t, render } = useTranslation();
+  const slug = useOrgSlug() ?? '';
+  const taskId = task.task_id;
+  const actions = useTaskDiscussion(taskId);
+  const threadRoutes = useThreadRoutes();
+  const agentsQuery = useAgentsList();
+  const agents = useMemo(() => agentsQuery.data?.agents ?? [], [agentsQuery.data]);
+  const agentOptions = useIdentityOptions(agents);
+  const idBase = useId();
+
+  // A stored send owns the form until its outcome is known.
+  const [restored] = useState(() => readPendingDiscussion(slug, taskId));
+  const [pending, setPending] = useState<PendingDiscussionSend | null>(restored);
+  const [form, setForm] = useState<DiscussionFormDraft | null>(restored?.form ?? null);
+  const [phase, setPhase] = useState<Phase>(restored ? 'checking' : 'edit');
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [uncertainUntil, setUncertainUntil] = useState<number | null>(null);
+  const [search, setSearch] = useState('');
+  const [preview, setPreview] = useState<{ key: string; value: DiscussionPreviewResult } | null>(null);
+  const [previewError, setPreviewError] = useState<Notice | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const submittingRef = useRef(false);
+  const aliveRef = useRef(true);
+  useEffect(() => () => { aliveRef.current = false; }, []);
+
+  // Preselect the assignee once the roster is known (never over a restored draft).
+  useEffect(() => {
+    if (form === null && !agentsQuery.isLoading) setForm(emptyForm(task, agents));
+  }, [form, agentsQuery.isLoading, task, agents]);
+  const current = form ?? emptyForm(task, agents);
+  const update = (patch: Partial<DiscussionFormDraft>) => {
+    setNotice(null);
+    setForm({ ...current, ...patch });
+  };
+
+  const resolved = resolveAgentIds(current.agents, agentOptions);
+  const body = draftBody(current, resolved.unknown.length ? [] : resolved.ids);
+  const bodyKey = body ? JSON.stringify(body) : null;
+  const locked = phase !== 'edit';
+
+  // Effect-free preview, debounced and aborted on every draft change.
+  useEffect(() => {
+    if (locked || bodyKey === null) {
+      setPreviewLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const timer = window.setTimeout(() => {
+      actions.preview(JSON.parse(bodyKey) as DiscussionDraftArgs, controller.signal).then(
+        (value) => {
+          if (controller.signal.aborted) return;
+          setPreview({ key: bodyKey, value });
+          setPreviewLoading(false);
+        },
+        (err: unknown) => {
+          if (controller.signal.aborted) return;
+          setPreview(null);
+          setPreviewError(noticeFor(err));
+          setPreviewLoading(false);
+        },
+      );
+    }, PREVIEW_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [actions, bodyKey, locked, refresh]);
+
+  const shown = preview && preview.key === bodyKey ? preview.value : null;
+  const eligible = shown && shown.eligible ? shown : null;
+
+  // An expired preview is refreshed for a fresh explicit confirmation.
+  useEffect(() => {
+    if (!eligible) return;
+    const ms = eligible.expires_at * 1000 - Date.now();
+    const timer = window.setTimeout(() => setRefresh((n) => n + 1), Math.max(ms, 0));
+    return () => window.clearTimeout(timer);
+  }, [eligible]);
+
+  const finish = useCallback(async (receipt: DiscussionReceiptResult, sent: PendingDiscussionSend) => {
+    clearPendingDiscussion(slug, taskId, sent.command.request_key);
+    await actions.settled(receipt.thread_id).catch(() => undefined);
+    if (aliveRef.current) onCommitted(receipt.thread_id);
+  }, [actions, onCommitted, slug, taskId]);
+
+  const settleRefusal = useCallback((sent: PendingDiscussionSend, next: Notice) => {
+    clearPendingDiscussion(slug, taskId, sent.command.request_key);
+    if (!aliveRef.current) return;
+    setPending(null);
+    setPreview(null);
+    setPhase('edit');
+    setNotice(next);
+    setRefresh((n) => n + 1);
+  }, [slug, taskId]);
+
+  const checkReceipt = useCallback(async (sent: PendingDiscussionSend) => {
+    setPhase('checking');
+    try {
+      const result = await actions.receipt(sent.command.request_key);
+      if (result.state === 'committed') return await finish(result, sent);
+      if (result.state === 'absent') {
+        return settleRefusal(sent, { kind: 'message', key: 'tasks.discuss.uncertain.absent' });
+      }
+    } catch {
+      // A failed lookup never proves absence.
+    }
+    if (!aliveRef.current) return;
+    setUncertainUntil(Number(sent.command.request_key.split('.')[0]) * 1000);
+    setPhase('uncertain');
+  }, [actions, finish, settleRefusal]);
+
+  // A send restored after reload is resolved by one receipt read, never resent.
+  useEffect(() => {
+    if (restored) void checkReceipt(restored);
+    // Mount-only: the restored command is fixed for this dialog.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const send = async () => {
+    if (submittingRef.current || !eligible || !body) return;
+    submittingRef.current = true;
+    const sent: PendingDiscussionSend = {
+      form: current,
+      command: { ...body, preview_digest: eligible.preview_digest, request_key: newRequestKey(eligible.expires_at) },
+    };
+    try {
+      writePendingDiscussion(slug, taskId, sent);
+    } catch {
+      setNotice({ kind: 'message', key: 'tasks.discuss.error.storage' });
+      submittingRef.current = false;
+      return;
+    }
+    setPending(sent);
+    setNotice(null);
+    setPhase('sending');
+    try {
+      const receipt = await actions.commit(sent.command);
+      await finish(receipt, sent);
+    } catch (err) {
+      if (isDefinitiveRefusal(err)) settleRefusal(sent, noticeFor(err));
+      else await checkReceipt(sent);
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
+  // ---- existing-thread search (open, same-org list; eligibility via preview)
+  const threadsQuery = useThreadsInfiniteList('open');
+  const threads = useMemo(() => {
+    const all = threadsQuery.data?.pages.flatMap((p) => p.threads) ?? [];
+    const q = search.trim().toLowerCase();
+    return q ? all.filter((th) => th.thread_id.toLowerCase().includes(q) || th.subject.toLowerCase().includes(q)) : all;
+  }, [threadsQuery.data, search]);
+
+  const renderNotice = (n: Notice) => {
+    if (n.kind === 'raw') return n.text;
+    if (n.kind === 'naming') return renderThreadErrorDetail(n.detail, t);
+    if (n.threadId) {
+      return render(n.key, {
+        ...n.params,
+        thread: <Link className="underline" to={threadRoutes.detail(n.threadId)}>{n.threadId}</Link>,
+      });
+    }
+    return t(n.key, n.params);
+  };
+
+  const submitLabel = current.mode === 'new' ? t('tasks.discuss.submitNew') : t('tasks.discuss.submitExisting');
+  const subjectId = `${idBase}-subject`;
+  const agentsId = `${idBase}-agents`;
+  const searchId = `${idBase}-search`;
+  const questionId = `${idBase}-question`;
+
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && phase !== 'sending') onClose(); }}>
+      <DialogContent closeLabel={t('common.close')} className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>{t('tasks.discuss.title')}</DialogTitle>
+          <DialogDescription>
+            {render('tasks.discuss.description', { task: <span className="text-id-task font-mono">{taskId}</span> })}
+          </DialogDescription>
+        </DialogHeader>
+
+        {pending && phase !== 'edit' ? (
+          <UncertainPanel
+            phase={phase}
+            until={uncertainUntil}
+            question={pending.form.question}
+            onCheck={() => void checkReceipt(pending)}
+          />
+        ) : (
+          <div className="flex min-w-0 flex-col gap-3">
+            <fieldset className="flex min-w-0 flex-col gap-2">
+              <legend className="text-text-secondary mb-1 text-xs font-semibold tracking-wider uppercase">
+                {t('tasks.discuss.destination')}
+              </legend>
+              <div role="radiogroup" aria-label={t('tasks.discuss.destination')} className="flex flex-wrap gap-2">
+                {(['new', 'existing'] as const).map((mode) => (
+                  <Button
+                    key={mode}
+                    type="button"
+                    size="sm"
+                    role="radio"
+                    aria-checked={current.mode === mode}
+                    variant={current.mode === mode ? 'secondary' : 'ghost'}
+                    className="h-auto whitespace-normal"
+                    onClick={() => update({ mode })}
+                    disabled={locked}
+                  >
+                    {t(mode === 'new' ? 'tasks.discuss.modeNew' : 'tasks.discuss.modeExisting')}
+                  </Button>
+                ))}
+              </div>
+            </fieldset>
+
+            {current.mode === 'new' ? (
+              <>
+                <FormField label={t('tasks.discuss.subject')} htmlFor={subjectId}>
+                  <Input id={subjectId} value={current.subject} onChange={(e) => update({ subject: e.target.value })} disabled={locked} />
+                </FormField>
+                <FormField label={t('tasks.discuss.agents')} htmlFor={agentsId}>
+                  <RecipientsInput
+                    id={agentsId}
+                    value={current.agents}
+                    onChange={(agentsValue) => update({ agents: agentsValue })}
+                    agents={agentOptions}
+                    restrictToOptions
+                    disabled={locked}
+                    ariaDescribedBy={`${agentsId}-hint`}
+                    mentionListLabel={t('threads.newThread.mentionList')}
+                  />
+                  <p id={`${agentsId}-hint`} className="text-text-muted text-xs">
+                    {resolved.unknown.length > 0
+                      ? t('tasks.discuss.agentsUnknown', { names: resolved.unknown.join(', ') })
+                      : task.assigned_agent && !agents.some((a) => a.name === task.assigned_agent) && !agentsQuery.isLoading
+                        ? t('tasks.discuss.ownerUnavailable', { agent: task.assigned_agent })
+                        : t('tasks.discuss.agentsHint')}
+                  </p>
+                </FormField>
+              </>
+            ) : (
+              <ThreadPicker
+                id={searchId}
+                search={search}
+                onSearch={setSearch}
+                threads={threads}
+                selected={current.threadId}
+                onSelect={(threadId) => update({ threadId })}
+                loading={threadsQuery.isLoading}
+                error={threadsQuery.isError}
+                hasMore={threadsQuery.hasNextPage}
+                loadingMore={threadsQuery.isFetchingNextPage}
+                onMore={() => void threadsQuery.fetchNextPage()}
+                disabled={locked}
+              />
+            )}
+
+            <FormField label={t('tasks.discuss.question')} htmlFor={questionId}>
+              <MentionTextarea
+                id={questionId}
+                value={current.question}
+                onChange={(question) => update({ question })}
+                agents={agentOptions}
+                placeholder={t('tasks.discuss.questionPlaceholder')}
+                mentionListLabel={t('threads.newThread.mentionList')}
+                disabled={locked}
+                rows={3}
+              />
+            </FormField>
+
+            <PreviewPanel
+              preview={shown}
+              loading={previewLoading}
+              incomplete={bodyKey === null}
+              error={previewError ? renderNotice(previewError) : null}
+              mode={current.mode}
+              subject={current.subject}
+              onRetry={() => setRefresh((n) => n + 1)}
+            />
+          </div>
+        )}
+
+        {notice && (
+          <p role="alert" className="text-feedback-danger text-sm break-words">{renderNotice(notice)}</p>
+        )}
+
+        <DialogFooter>
+          <Button variant="ghost" onClick={onClose} disabled={phase === 'sending'}>{t('common.cancel')}</Button>
+          {!(pending && phase !== 'edit') && (
+            <Button onClick={() => void send()} disabled={!eligible || previewLoading || locked} loading={phase === 'sending'}>
+              {phase === 'sending' ? t('tasks.discuss.sending') : submitLabel}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function ThreadPicker(props: {
+  id: string;
+  search: string;
+  onSearch: (value: string) => void;
+  threads: ThreadRecord[];
+  selected: string | null;
+  onSelect: (threadId: string) => void;
+  loading: boolean;
+  error: boolean;
+  hasMore: boolean;
+  loadingMore: boolean;
+  onMore: () => void;
+  disabled: boolean;
+}): JSX.Element {
+  const { t } = useTranslation();
+  return (
+    <FormField label={t('tasks.discuss.search')} htmlFor={props.id}>
+      <Input
+        id={props.id}
+        type="search"
+        value={props.search}
+        onChange={(e) => props.onSearch(e.target.value)}
+        placeholder={t('tasks.discuss.searchPlaceholder')}
+        disabled={props.disabled}
+      />
+      {props.loading ? (
+        <p className="text-text-muted text-xs">{t('tasks.discuss.threadsLoading')}</p>
+      ) : props.error ? (
+        <p className="text-feedback-danger text-xs">{t('tasks.discuss.threadsError')}</p>
+      ) : props.threads.length === 0 ? (
+        <p className="text-text-muted text-xs">{t('tasks.discuss.noThreads')}</p>
+      ) : (
+        <ul role="radiogroup" aria-label={t('tasks.discuss.threadList')} className="border-border-default flex max-h-48 flex-col overflow-y-auto rounded-md border">
+          {props.threads.map((th) => {
+            const checked = props.selected === th.thread_id;
+            return (
+              <li key={th.thread_id} className="border-border-default border-b last:border-b-0">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={checked}
+                  disabled={props.disabled}
+                  onClick={() => props.onSelect(th.thread_id)}
+                  className={`focus-visible:ring-ring flex w-full min-w-0 flex-col items-start gap-0.5 px-3 py-2 text-left text-sm focus-visible:ring-2 focus-visible:outline-none ${checked ? 'bg-accent-soft' : 'hover:bg-surface-hover'}`}
+                >
+                  <span className="flex w-full min-w-0 items-center gap-2">
+                    <IdBadge id={th.thread_id} kind="thread" />
+                    <span className="text-text-primary min-w-0 truncate font-medium">{th.subject}</span>
+                  </span>
+                  {th.participants.length > 0 && (
+                    <span className="text-text-muted w-full truncate text-xs">
+                      {th.participants.join(', ')}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {props.hasMore && !props.loading && (
+        <Button type="button" size="sm" variant="ghost" className="self-start" onClick={props.onMore} loading={props.loadingMore} disabled={props.disabled}>
+          {t('tasks.discuss.loadMore')}
+        </Button>
+      )}
+    </FormField>
+  );
+}
+
+function TaskLine({ label, card }: { label: string; card: DiscussionTaskCard }): JSX.Element {
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      <dt className="text-text-muted text-xs">{label}</dt>
+      <dd className="flex min-w-0 flex-wrap items-center gap-2">
+        <IdBadge id={card.task_id} kind="task" />
+        <WorkflowTaskStatusBadge status={card.status} />
+        {card.label !== card.task_id && <span className="text-text-primary min-w-0 break-words">{card.label}</span>}
+      </dd>
+    </div>
+  );
+}
+
+function PreviewPanel(props: {
+  preview: DiscussionPreviewResult | null;
+  loading: boolean;
+  incomplete: boolean;
+  error: React.ReactNode;
+  mode: 'new' | 'existing';
+  subject: string;
+  onRetry: () => void;
+}): JSX.Element {
+  const { t, render } = useTranslation();
+  const threadRoutes = useThreadRoutes();
+  const box = 'border-border-default bg-surface-raised flex min-w-0 flex-col gap-3 rounded-md border p-3 text-sm';
+  const heading = <h3 className="text-text-secondary text-xs font-semibold tracking-wider uppercase">{t('tasks.discuss.preview.heading')}</h3>;
+  if (props.incomplete) {
+    return <section className={box}>{heading}<p className="text-text-muted">{t('tasks.discuss.preview.incomplete')}</p></section>;
+  }
+  if (props.error) {
+    return (
+      <section className={box}>
+        {heading}
+        <p className="text-feedback-danger break-words">{props.error}</p>
+        <Button type="button" size="sm" variant="outline" className="self-start" onClick={props.onRetry}>{t('common.retry')}</Button>
+      </section>
+    );
+  }
+  const p = props.preview;
+  if (!p) {
+    return <section className={box} aria-busy>{heading}<p className="text-text-muted">{t('tasks.discuss.preview.loading')}</p></section>;
+  }
+  if (!('audience' in p)) {
+    // Ineligible: the tree already has a destination.
+    return (
+      <section className={box}>
+        {heading}
+        <p className="text-feedback-danger">
+          {render('tasks.discuss.ineligible.alreadyLinked', {
+            root: <span className="font-mono">{p.root_id}</span>,
+            thread: <Link className="underline" to={threadRoutes.detail(p.thread_id)}>{p.thread_id}</Link>,
+          })}
+        </p>
+      </section>
+    );
+  }
+  const destination = p.destination.kind === 'new'
+    ? t('tasks.discuss.preview.newThread', { subject: p.destination.subject })
+    : t('tasks.discuss.preview.existingThread', { thread: p.destination.thread_id ?? '', subject: p.destination.subject });
+  const outcome = p.outcome;
+  return (
+    <section className={box} aria-busy={props.loading}>
+      {heading}
+      {!p.eligible && (
+        <p role="alert" className="text-feedback-danger break-words">
+          {Object.prototype.hasOwnProperty.call(INELIGIBLE_KEYS, p.reason) ? t(INELIGIBLE_KEYS[p.reason]) : p.reason}
+        </p>
+      )}
+      <dl className="grid min-w-0 gap-3 sm:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className="text-text-muted text-xs">{t('tasks.discuss.preview.destination')}</dt>
+          <dd className="text-text-primary min-w-0 break-words">{destination}</dd>
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <dt className="text-text-muted text-xs">{t('tasks.discuss.preview.readers')}</dt>
+          <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="text-text-primary">{t('tasks.discuss.preview.founder')}</span>
+            {p.audience.agents.map((agent) => (
+              <span key={agent} className="text-text-primary font-mono text-xs"><IdentityName canonicalId={agent} /></span>
+            ))}
+            {p.audience.guests.map((g) => (
+              <span key={g.guest_id} className="text-attention-text text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: g.state })}</span>
+            ))}
+          </dd>
+        </div>
+        <TaskLine label={t('tasks.discuss.preview.selected')} card={p.selected} />
+        <TaskLine label={t('tasks.discuss.preview.root')} card={p.root} />
+      </dl>
+      {p.owner_absent && p.owner_id && (
+        <p className="text-attention-text text-xs">
+          {render('tasks.discuss.preview.ownerAbsent', { agent: <IdentityName canonicalId={p.owner_id} /> })}
+        </p>
+      )}
+      <div className="border-attention-soft bg-attention-soft flex min-w-0 gap-2 rounded-md border p-2.5">
+        <AlertTriangle className="text-attention-text mt-0.5 size-4 shrink-0" aria-hidden />
+        <div className="min-w-0 space-y-1">
+          <p className="text-text-primary font-semibold">{t('tasks.discuss.warning.title')}</p>
+          <p className="text-text-primary break-words">
+            {render('tasks.discuss.warning.body', {
+              root: <span className="font-mono">{p.warning.root_id}</span>,
+              thread: p.destination.kind === 'new'
+                ? t('tasks.discuss.warning.newThread', { subject: p.destination.subject })
+                : <span className="font-mono">{p.destination.thread_id}</span>,
+            })}
+          </p>
+          <p className="text-text-secondary text-xs">{t('tasks.discuss.warning.history')}</p>
+        </div>
+      </div>
+      {outcome.kind === 'inline' ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          <h4 className="text-text-muted text-xs">{t('tasks.discuss.outcome.finishedHeading')}</h4>
+          <p className="flex flex-wrap items-center gap-2">
+            <IdBadge id={p.root.task_id} kind="task" />
+            <WorkflowTaskStatusBadge status={p.root.status} />
+          </p>
+          {outcome.summary !== null ? (
+            <p className="text-text-primary bg-surface-sunken max-h-40 overflow-y-auto rounded-sm p-2 break-words whitespace-pre-wrap">{outcome.summary}</p>
+          ) : (
+            <p className="text-text-muted italic">{t('tasks.discuss.outcome.summaryUnavailable')}</p>
+          )}
+        </div>
+      ) : (
+        <div className="flex min-w-0 flex-col gap-1">
+          <h4 className="text-text-muted text-xs">{t('tasks.discuss.outcome.delayedHeading')}</h4>
+          <p className="text-text-primary break-words">
+            {render('tasks.discuss.outcome.delayed', { root: <span className="font-mono">{p.root.task_id}</span> })}
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function UncertainPanel({ phase, until, question, onCheck }: {
+  phase: Phase;
+  until: number | null;
+  question: string;
+  onCheck: () => void;
+}): JSX.Element {
+  const { t, locale } = useTranslation();
+  const time = until ? new Date(until).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : null;
+  return (
+    <section role="status" className="border-border-default bg-surface-raised flex min-w-0 flex-col gap-2 rounded-md border p-3 text-sm">
+      <h3 className="text-text-primary font-semibold">
+        {phase === 'sending' ? t('tasks.discuss.sending') : t('tasks.discuss.uncertain.title')}
+      </h3>
+      {phase !== 'sending' && <p className="text-text-secondary">{t('tasks.discuss.uncertain.body')}</p>}
+      {phase === 'uncertain' && time && (
+        <p className="text-text-secondary text-xs">{t('tasks.discuss.uncertain.until', { time })}</p>
+      )}
+      <p className="text-text-primary bg-surface-sunken rounded-sm p-2 break-words whitespace-pre-wrap">{question}</p>
+      {phase !== 'sending' && (
+        <Button type="button" size="sm" variant="outline" className="self-start" onClick={onCheck} loading={phase === 'checking'} disabled={phase === 'checking'}>
+          {phase === 'checking' ? t('tasks.discuss.uncertain.checking') : t('tasks.discuss.uncertain.check')}
+        </Button>
+      )}
+    </section>
+  );
+}

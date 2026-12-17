@@ -6061,6 +6061,42 @@ The API mirrors in `web/src/lib/api/tasks.ts` are `previewTaskDiscussion`,
 `commitTaskDiscussion` and `getTaskDiscussionReceipt`. The [thread contract](contracts/threads-and-naming.md#manual-task-discussions-thr-441)
 defines the disclosure and delivery rules.
 
+### Task discussion UI (THR-441 slice 4)
+
+- **Entry points.** Task detail shows **Discuss task** in the header when
+  `discussion.kind` is `none`, **Open thread** when the task or any task in its
+  tree has a destination, and **Discussion unavailable** with its reason and a
+  Retry (re-read only) when the association cannot be verified. The Tasks list
+  shows **Discuss task** only in an empty Thread cell of a `none` root. It is a
+  sibling button in the cell overlay, never nested in the row link, so row
+  navigation and the thread-link overlay are unchanged. The Thread column, the
+  detail rail and Group by thread fall back to `discussion.thread_id` after the
+  native origin fields. Older daemons without `discussion` show no action.
+- **One composer.** `features/tasks/DiscussTaskDialog.tsx` serves both entry
+  points. New thread preselects the task's assignee when it is in the agent
+  roster and uses the task headline (else its ID) as the editable subject.
+  Existing thread searches the loaded open thread pages by subject or ID.
+  Preview is automatic, debounced and effect-free. It shows readers, absent
+  assignee, selected and top-level task, the permanent whole-tree warning, the
+  later-reader note and either the exact reviewed summary (or **Summary not
+  available**) or the delayed-result rule. Send is enabled only for the current
+  eligible, unexpired preview. The buttons read **Create thread and send** and
+  **Link and send**. Cancel sends nothing.
+- **Recovery.** Before sending, the exact command and its request key are
+  stored in `localStorage` under the org and selected task. A definitive
+  refusal (4xx, or a coded 503) clears it, keeps the text and shows the reason.
+  `preview_changed` and `already_linked` require a fresh preview. A former name
+  shows the current name. Any other failure, or a stored command found on
+  reopen, is resolved by one receipt read, never by resending. `uncertain`
+  keeps the draft with **Check again**. `absent` returns to a fresh preview.
+  `committed` refreshes task and thread views and opens the thread.
+- **Thread transcript.** A Founder question with `discussion_card` shows the
+  frozen card beneath it. The step link opens the selected task, the top-level
+  task is listed when different, and the inline outcome or delayed rule follows.
+  A `task_discussion_result` SYSTEM row reads "Top-level task … finished" with
+  its status. A withheld delivery shows **Result not shared** and the reason in
+  the task detail rail.
+
 ## Root retry source-thread association
 
 Task details/list/roots and thread linked-task summaries carry nullable
