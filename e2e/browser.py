@@ -2186,8 +2186,13 @@ class Browser:
             attachment = page.locator("article").get_by_role("button").filter(has=page.get_by_text(name, exact=True))
             await attachment.wait_for(state="visible", timeout=c.remaining(10)*1000)
             require(await attachment.count() == 1, "J1 one exact thread artifact attachment")
-            display_name = await attachment.locator("span").nth(0).inner_text()
-            size = await attachment.locator("span").nth(1).inner_text()
+            # MiddleTruncatedName splits the filename into two flex children.
+            # Chromium inserts a layout newline between them in inner_text().
+            filename = attachment.get_by_text(name, exact=True)
+            byte_size = attachment.get_by_text(re.compile(r"^[0-9]+ B$"))
+            require(await filename.is_visible() and await byte_size.is_visible(), "J1 visible attachment name and size")
+            display_name = (await filename.inner_text()).replace("\n", "", 1)
+            size = await byte_size.inner_text()
             await page.screenshot(path=str(c.root / "raw/j1-thread-artifact.png"), full_page=True,
                                   timeout=c.remaining(5)*1000)
             await attachment.click(timeout=c.remaining(5)*1000)
