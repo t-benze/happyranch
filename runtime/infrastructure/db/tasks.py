@@ -5756,6 +5756,23 @@ class TasksMixin:
                 ),
             )
 
+            # Retirement preserves participant IDs, so the stored audience
+            # alone cannot detect this loss of access.
+            with closing(self._conn.execute(
+                """SELECT l.root_task_id, l.thread_id FROM thread_participants p
+                   JOIN task_thread_links l ON l.thread_id=p.thread_id
+                   WHERE p.agent_name=? AND l.state='pending'""", (agent_name,),
+            )) as cursor:
+                pending_links = cursor.fetchall()
+            for link in pending_links:
+                root_id = link["root_task_id"]
+                if not self._settle_task_thread_link_uncommitted(root_id, reason="audience_changed"):
+                    raise RuntimeError("task_discussion_claim_lost")
+                self.insert_audit_log_uncommitted(
+                    root_id, "daemon", "task_discussion_withheld",
+                    {"thread_id": link["thread_id"], "reason": "audience_changed"},
+                )
+
             # THR-200: a terminated agent must never resume a thread provider
             # session. Clear every participant row it owns and record the
             # invalidation audit inside this same transaction — a failure here

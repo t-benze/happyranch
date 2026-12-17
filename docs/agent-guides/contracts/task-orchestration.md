@@ -405,8 +405,18 @@ Missing, cyclic, conflicting or over-budget evidence yields `unavailable`.
 Only proven absence yields `none`. This lookup leaves native provenance,
 execution, Pause, lineage and resolution checks unchanged.
 
-For a pending link, the terminal signal and periodic recovery sweep use
-`settle_task_discussion`. Under the DB lock and BEGIN IMMEDIATE the writer
+The terminal signal and recovery sweep both call `deliver_task_discussion`.
+Each delivery takes `teams_lock` then `db_lock` through settlement. The sweep
+releases its page read lock before delivery. Retirement holds `teams_lock`
+from before archive through membership removal, cleanup and any compensation.
+A result committed first stays posted. Retirement cleanup permanently withholds
+pending results for every thread listing the retiring agent.
+
+Before settlement the worker reads each participant's active definition.
+A missing file, including an archive left by a crash, defers delivery with
+one warning. The link stays pending without a message or wake. The next sweep
+checks again. Restoration permits delivery if cleanup has not withheld it.
+Under the DB lock and BEGIN IMMEDIATE the `settle_task_discussion` writer
 checks the stored root, open thread and recorded audience. Pending, in-progress
 (including waits and holds) and escalated roots do not deliver. Completed,
 failed, cancelled and superseded retain their exact status. The

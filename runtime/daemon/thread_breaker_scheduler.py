@@ -31,13 +31,36 @@ def _held_uncommitted(
         return threads.held_uncommitted(agent_name) is not None
 
 
+def _settle_if_active(org: OrgState, root_id: str) -> tuple[str, int] | None:
+    # teams_lock spans this read through settlement. Materialize before
+    # loading files so the canonical roster read never owns Database._lock.
+    rows = org.db.execute(
+        """SELECT p.agent_name FROM task_thread_links l
+           LEFT JOIN thread_participants p ON p.thread_id=l.thread_id AND l.state='pending'
+           WHERE l.root_task_id=?""", (root_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    paths = OrgPaths(root=org.root)
+    for row in rows:
+        agent = row["agent_name"]
+        if agent is not None and load_agent(paths, agent) is None:
+            logger.warning("Deferring task discussion %s/%s: no active definition for %s",
+                           org.slug, root_id, agent)
+            return None
+    # Membership writes permanently withhold pending links. The writer
+    # rechecks the claim and audience even if the roster changed meanwhile.
+    return settle_task_discussion(org.db, root_id)
+
+
 async def deliver_task_discussion(org: OrgState, root_id: str) -> None:
     try:
         with org._runner_lifetime() as admitted:
             if not admitted:
                 return
-            async with org.db_lock:
-                event = await joined_thread(settle_task_discussion, org.db, root_id)
+            # Serialize one result with archive, SQL cleanup and compensation.
+            async with org.teams_lock, org.db_lock:
+                event = await joined_thread(_settle_if_active, org, root_id)
             if event is not None:
                 thread_id, seq = event
                 await publish_thread_event(org, org.slug, thread_id=thread_id, seq=seq,

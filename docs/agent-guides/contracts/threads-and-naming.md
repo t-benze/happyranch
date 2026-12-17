@@ -132,9 +132,12 @@ the usual rules.
 The question contains the outcome for a finished root (`inline`). A live root
 starts `pending` and can settle once to `posted` or `withheld`. A from-now
 invitation or an internal participant addition or removal permanently withholds
-pending results in the same transaction (`audience_changed`). Manual and automatic
-archive do the same (`thread_archived`). Reopening or restoring membership never
-resets a decision.
+pending results in the same transaction (`audience_changed`). Retirement cleanup
+also withholds every pending result for a participant's threads and audits each
+decision in that transaction, even if other agents remain eligible. Participant
+IDs stay in the thread. Already settled links keep their decisions. Manual and
+automatic archive withhold pending results (`thread_archived`). Reopening or
+restoring membership never resets a decision.
 
 The [delayed result](task-orchestration.md#manual-discussion-resolution-and-delivery-thr-441)
 uses a `task_discussion_result` SYSTEM payload with only `root_id` for the task
