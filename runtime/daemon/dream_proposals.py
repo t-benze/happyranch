@@ -167,13 +167,21 @@ def pending_count(db: Database, workspace: Path, owner: str) -> int:
     for path in root.iterdir():
         if not path.name.endswith(".json"):
             continue
-        for n, row in enumerate(_published(db, path, owner), 1):
+        try:
+            batch = _published(db, path, owner)
+        except (KeyError, TypeError):
+            # Publication checks read owner and dream_id before returning the batch.
+            _reject("invalid_proposal_store", 503)
+        if not isinstance(batch, list):
+            _reject("invalid_proposal_store", 503)
+        for n, row in enumerate(batch, 1):
             if n > 5 or row.get("id") != f"{path.stem}.{n}":
                 _reject("invalid_proposal_store", 503)
             status = row.get("status")
             fields = _proposal_fields(row.get("kind"))
             if (status not in ("pending", "applied", "dismissed")
-                    or fields is None or not fields.issubset(row)):
+                    or fields is None
+                    or row.keys() != fields | {"id", "owner", "dream_id", "status"}):
                 _reject("invalid_proposal_store", 503)
             try:
                 # Escaped surrogates survive json.loads but fail in the owner's response.
