@@ -16,7 +16,7 @@ from typing import Optional
 
 import yaml
 
-from runtime.infrastructure.note_yaml import NoteLoader
+from runtime.infrastructure.note_yaml import NoteLoader, split_kb_header
 
 from runtime.org_secrets.content import admit, command_scope
 
@@ -371,13 +371,11 @@ class KBStore:
         return f"---\n{fm_text}\n---\n\n{body}"
 
     def _parse(self, text: str) -> KBEntry:
-        if not text.startswith("---"):
-            raise InvalidEntry("missing_frontmatter", "no leading frontmatter")
-        parts = text.split("---", 2)
-        if len(parts) < 3:
-            raise InvalidEntry("missing_frontmatter", "malformed frontmatter")
-        fm = yaml.load(parts[1], Loader=NoteLoader) or {}
-        body = parts[2].lstrip("\n")
+        try:
+            header, body = split_kb_header(text)
+        except ValueError as exc:
+            raise InvalidEntry("missing_frontmatter", str(exc)) from exc
+        fm = yaml.load(header, Loader=NoteLoader) or {}
         raw_tags = fm.get("tags")
         # The writer and API contract produce a list of strings. Some older
         # hand-authored frontmatter uses a scalar instead; it denotes one tag,

@@ -8,6 +8,7 @@ from cli import _shared
 from cli.commands._note_payload import HELP, read_note_yaml
 from cli._shared import _fmt_ts, _ok, resolve_org_slug
 from cli.client.client import OpcClient
+from runtime.infrastructure.note_yaml import split_kb_header
 
 
 def _read_markdown_payload(path: str) -> dict:
@@ -18,11 +19,7 @@ def _read_markdown_payload(path: str) -> dict:
     """
     with open(path, encoding="utf-8-sig") as f:
         text = f.read()
-    if not text.startswith("---"):
-        raise ValueError("missing frontmatter")
-    if text.count("---") < 2:
-        raise ValueError("missing closing '---' fence")
-    _, fm_text, body = text.split("---", 2)
+    fm_text, body = split_kb_header(text)
     fm = read_note_yaml(fm_text) or {}
     required = ("slug", "title", "type", "topic")
     missing = [k for k in required if not fm.get(k)]
@@ -45,7 +42,7 @@ def _read_markdown_payload(path: str) -> dict:
         "tags": tags,
         "source_task": fm.get("source_task"),
         "supersedes": fm.get("supersedes"),
-        "body": body.lstrip("\n"),
+        "body": body,
     }
 
 

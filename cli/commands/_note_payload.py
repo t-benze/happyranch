@@ -39,7 +39,9 @@ def read_note_yaml(raw: str):
         elif isinstance(node, yaml.SequenceNode):
             for item in node.value:
                 check(item, field)
-        elif node.style is None and node.start_mark.line == node.end_mark.line:
+        elif node.style is None:
+            # A node can start at an anchor on a preceding line. Check the
+            # scalar end and resolved (possibly folded) text independently.
             # Absolute indices include the BOM. Only skip horizontal padding
             # on the scalar's own line, even when its key is on another line.
             end = node.end_mark.index

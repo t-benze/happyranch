@@ -120,7 +120,7 @@ class MemoryGetTests(PayloadFixture):
     def test_yaml_date_cli_roundtrip(self):
         for group, scalar in (("memory", D), ("learning", Z)):
             for verb in ("add", "update"):
-                for prefix in ("\ufeffbody: ", "body:\n  "):
+                for prefix in ("\ufeffbody: ", "body:\n  ", "body: &t\n  "):
                     tail = scalar + " #123 follow-up"
                     for raw, expected in ((tail, None), (f'"{tail}"', tail), (D, D), (Z, None),
                                           (f'"{Z}"', Z), ("JSON", Z)):
@@ -724,6 +724,8 @@ class MemoryPayloadTests(unittest.TestCase):
 
     def test_reject_unquoted_string_comments(self) -> None:
         cases = [
+            ("body", "body: 2026-01-02\n  03:04:05Z\n"),
+            ("tags", f"tags:\n  - &t\n    {Z}\n"),
             ("metadata.note", "metadata:\n  note: ci # note\n"),
             ("metadata.note", f"metadata:\n  note: {Z}\n"),
             ("tags", f"title: {D}\ntags: [{Z}, '{Z}']\n"),
@@ -904,6 +906,12 @@ class KBPayloadTests(PayloadFixture):
             cases = [(prefix + value + " #123 follow-up", "title", None, [])
                      for prefix in ("\ufeff---\ntitle: ", "---\ntitle:\n  ") for value in (D, Z)]
             cases.extend([
+                (f"---\ntitle: &t\n  {Z} #123 follow-up", "title", None, []),
+                (f"---\ntitle: &t\n  {Z}", "title", None, []),
+                ("---\ntitle: 2026-01-02\n  03:04:05Z", "title", None, []),
+                (f"---\ntitle: {D} --- #123 follow-up", "title", None, []),
+                (f"---\ntitle: Test --- {Z} #123 follow-up", "title", None, []),
+                (f'---\ntitle: "{D} --- #123 follow-up"', None, f"{D} --- #123 follow-up", []),
                 ("---\ntitle: Plain\ntopic: ci # note", "topic", None, []),
                 (f"---\ntitle: {Z}", "title", None, []),
                 (f"---\ntitle: Plain\ntags: [{D}, {Z}, '{Z}']", "tags", None, []),
@@ -923,6 +931,8 @@ class KBPayloadTests(PayloadFixture):
                     text = header + "\nslug: dated\ntype: reference\n"
                     if "topic:" not in header:
                         text += "topic: ci\n"
+                    if " --- " in header:
+                        text = "---\nslug: dated\ntype: reference\ntopic: ci\n" + header.split("\n", 1)[1] + "\n"
                     request = case.run_payload("kb", verb, text + "---\n" + body, rejected)
                     if rejected is None:
                         self.assertEqual(request.url.path, self.endpoint + ("/dated" if verb == "update" else ""))

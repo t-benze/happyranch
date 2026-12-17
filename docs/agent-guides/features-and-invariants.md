@@ -2239,7 +2239,10 @@ Offsets and fractional seconds survive. Quotes preserve spelling. Reads leave
 the source bytes alone. Time comparisons use UTC for naive times and date-only
 midnight. Dashboard creation filters and ordering compare instants.
 
-KB add/update check only the YAML header of fenced Markdown. The body stays literal.
+KB add/update check only the YAML header of fenced Markdown. Only standalone
+unindented `---` lines delimit the header. Inline dashes stay in the value.
+The Markdown body stays literal. Anchors on preceding lines and YAML line
+folding do not exempt implicit timestamps from spelling checks.
 For add and update, the CLI checks every plain YAML scalar, including nested
 fields and list items. `2026-01-02` reaches the server as a string. A plain
 `2026-01-02T03:04:05Z` would change to `2026-01-02T03:04:05+00:00`, so quote it.
