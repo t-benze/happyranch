@@ -36,6 +36,7 @@ class MemoryCompactionTests(unittest.IsolatedAsyncioTestCase):
         (self.root / "org").mkdir()
         (self.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: true\n")
         self.store = MemoryStore(self.root / "workspaces/synthetic/memory")
+        self.store.root.mkdir(parents=True)
         self.db = Database(self.root / "audit.db")
         self.addCleanup(self.db.close)
         self.org = SimpleNamespace(root=self.root, db=self.db, db_lock=asyncio.Lock())
@@ -45,7 +46,8 @@ class MemoryCompactionTests(unittest.IsolatedAsyncioTestCase):
             "slug": slug, "title": slug, "topic": "curation", "body": "Synthetic note.",
             **fields,
         })
-        with patch.object(learnings_store, "datetime", wraps=datetime) as clock:
+        with patch.object(learnings_store, "command_time", return_value=at), \
+                patch.object(learnings_store, "datetime", wraps=datetime) as clock:
             clock.now.return_value = at
             result = await agents.add_learning("synthetic", "synthetic", body, self.org)
         return result["id"]
@@ -61,8 +63,7 @@ class MemoryCompactionTests(unittest.IsolatedAsyncioTestCase):
             return await agents.update_learning("synthetic", "synthetic", mid, body, self.org)
 
     async def compact(self, *, at: datetime = NOW, **fields: object) -> dict:
-        with patch.object(learnings_store, "datetime", wraps=datetime) as clock:
-            clock.now.return_value = at
+        with patch.object(learnings_store, "command_time", return_value=at):
             return await agents.compact_memory("synthetic", "synthetic",
                                               agents.CompactBody(**fields), self.org)
 
@@ -439,6 +440,7 @@ class MemoryCompactionTests(unittest.IsolatedAsyncioTestCase):
                                              topic="curation", body="Synthetic note.")])
                 with patch.object(AuditLogger, "log_memory_lifecycle_changed", audit), \
                         patch.object(MemoryStore, "compact", compact), \
+                        patch.object(learnings_store, "command_time", return_value=NOW), \
                         patch.object(learnings_store, "datetime", wraps=datetime) as clock:
                     clock.now.return_value = NOW
                     if failure:
@@ -677,11 +679,11 @@ class MemoryCompactionTests(unittest.IsolatedAsyncioTestCase):
                 parses = 0
                 parse = self.store._parse
 
-                def counted(text: str) -> MemoryItem:
+                def counted(text: str, *, for_retrieval: bool = False) -> MemoryItem:
                     nonlocal parses
                     parses += 1
                     self.assertLessEqual(parses, budget, "compaction exceeded linear entry-parse budget")
-                    return parse(text)
+                    return parse(text, for_retrieval=for_retrieval)
 
                 with patch.object(self.store, "_parse", side_effect=counted):
                     result = self.store.compact(dry_run=dry_run, now=NOW)

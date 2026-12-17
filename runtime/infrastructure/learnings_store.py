@@ -272,6 +272,9 @@ class MemoryItem:
         return result
 
 
+_IndexReads = dict[Path, tuple[str, MemoryItem]]
+
+
 def _lrn_numeric_suffix(s: "LearningSummary") -> int:
     """Extract the integer suffix of an LRN-NNN id for numeric ordering.
 
@@ -818,10 +821,22 @@ class MemoryStore:
                     raise InvalidLearningEntry("invalid_inherited_from", "Incomplete index attribution")
         return item
 
-    def _read_index_entry(self, path: Path, *, for_listing: bool = False) -> MemoryItem | None:
+    def _read_index_entry(
+        self, path: Path, *, for_listing: bool = False, reads: _IndexReads | None = None,
+    ) -> MemoryItem | None:
         """Use the same retained records for index admission and publication."""
         try:
-            return self._parse(path.read_text(encoding="utf-8"), for_retrieval=for_listing)
+            text = path.read_text(encoding="utf-8")
+            # Always verify the current parser input. Retrieval has stricter
+            # metadata checks and must never reuse a write-mode parse.
+            if reads is None or for_listing:
+                return self._parse(text, for_retrieval=for_listing)
+            prior = reads.get(path)
+            if prior is not None and prior[0] == text:
+                return prior[1]
+            item = self._parse(text)
+            reads[path] = (text, item)
+            return item
         except _MissingFrontmatter:
             if self._for_dream and self._root.name == "learnings":
                 raise  # Migration must rewrite every source.
@@ -840,10 +855,11 @@ class MemoryStore:
         *,
         for_bootstrap: bool = False,
         for_write: bool = False,
+        _index_reads: _IndexReads | None = None,
     ) -> list[LearningSummary]:
         out: list[LearningSummary] = []
         for path in self._entry_paths():
-            entry = self._read_index_entry(path, for_listing=not for_write)
+            entry = self._read_index_entry(path, for_listing=not for_write, reads=_index_reads)
             if entry is None:
                 continue
             if for_bootstrap and not (isinstance(entry.topic, str) and isinstance(entry.title, str)):
@@ -947,13 +963,16 @@ class MemoryStore:
         self.check_batch([] if entry is None else [entry], sequential_writes=False)
 
     @command_scope()
-    def check_batch(self, entries: list[MemoryItem], *, sequential_writes: bool = True, agent: str | None = None) -> bool:
+    def check_batch(
+        self, entries: list[MemoryItem], *, sequential_writes: bool = True,
+        agent: str | None = None, _index_reads: _IndexReads | None = None,
+    ) -> bool:
         """Admit sequential writes and indexes. Return whether all reference sources were read."""
         current: dict[str, MemoryItem] = {}
         paths = self._entry_paths()
         complete = True
         for path in paths:
-            item = self._read_index_entry(path)
+            item = self._read_index_entry(path, reads=_index_reads)
             if item is None:
                 complete = False
                 continue
@@ -1025,8 +1044,12 @@ class MemoryStore:
 
     @command_scope()
     def regenerate_index(self) -> None:
-        self.check_proposed()
-        summaries = [s for s in self.list_entries(for_write=True) if s.lifecycle != "evicted"]
+        # Start fresh after all writes. Only this publication can reuse the
+        # records parsed during its own admission pass.
+        reads: _IndexReads = {}
+        self.check_batch([], sequential_writes=False, _index_reads=reads)
+        summaries = [s for s in self.list_entries(for_write=True, _index_reads=reads)
+                     if s.lifecycle != "evicted"]
         self._atomic_write(self._root / '_index.md', self._index_content(summaries))
 
     def _index_content(self, summaries: list[LearningSummary]) -> str:
@@ -1550,13 +1573,17 @@ class MemoryStore:
         # Callers serialize the whole run. Other files use this run snapshot;
         # apply refreshes each candidate and removes evicted source references.
         entries: list[tuple[Path, MemoryItem | None]] = []
+        selection: _IndexReads = {}
         references = _CompactionReferences()
         for path in self._entry_paths():
             try:
-                entry = self._parse(path.read_text())
+                text = path.read_text(encoding="utf-8")
+                entry = self._parse(text)
             except _MissingFrontmatter:
                 entries.append((path, None))
                 continue
+            if not dry_run:
+                selection[path] = (text, entry)
             entries.append((path, entry))
             references.replace(path, entry)
 
@@ -1591,7 +1618,8 @@ class MemoryStore:
                 skipped=skipped,
             )
 
-        self.check_proposed()
+        self.check_batch([], sequential_writes=False, _index_reads=selection)
+        selection.clear()
         selected_paths = set(candidate_paths)
         self._content([entry.__dict__ for path, entry in entries
                        if path in selected_paths and entry is not None])
