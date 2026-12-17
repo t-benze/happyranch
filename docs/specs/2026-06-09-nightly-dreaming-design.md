@@ -374,6 +374,8 @@ of today's settings. See the [bounded restart model](formal/dream-scheduling/Dre
 
 ## Failure Handling
 
+Callback admission and executor settlement share the org DB writer gate. The runner waits for an admitted callback to finish and transitions only a still-running dream. A committed completion retains its successful window, private proposal visibility and publication audits even if the executor subsequently times out, fails or exits without another callback. Only a winning runner transition emits a failure or timeout audit. A later callback receives 400 `dream_not_running`.
+
 - Executor failure: mark `failed`, preserve error summary, do not advance the successful-dream window. When the executor produces a structured terminal result (e.g. Claude's ``--output-format json`` result envelope indicating session-limit or transport error), the classified terminal reason is used as the error summary instead of raw stderr; otherwise the pre-existing stderr-based error summary is preserved (THR-116).
 - Timeout: mark `timeout`, preserve timeout error, do not advance the successful-dream window.
 - Missing callback: mark `failed` or `timeout` using the same timeout boundary as invocation timeout.

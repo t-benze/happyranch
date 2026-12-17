@@ -246,12 +246,13 @@ class DreamsMixin:
             values.append(value)
         values.append(dream_id)
         values.append(expected_status.value)
-        cursor = self._conn.execute(
+        with closing(self._conn.execute(
             f"UPDATE dreams SET {', '.join(assignments)} WHERE id = ? AND status = ?",
             values,
-        )
+        )) as cursor:
+            transitioned = cursor.rowcount == 1
         self._conn.commit()
-        return cursor.rowcount == 1
+        return transitioned
 
     def _dream_candidate_row_to_model(self, row) -> DreamKbCandidate:
         return DreamKbCandidate(

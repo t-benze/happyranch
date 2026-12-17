@@ -1697,6 +1697,73 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 await self.add("new")
 
 
+    async def test_dream_executor_settlement_during_publication(self) -> None:
+        from runtime.daemon import dream_runner
+        from runtime.infrastructure.kb_store import KBStore
+
+        loop = asyncio.get_running_loop()
+        install = KBStore.install
+        acquire = self.org.db_lock.acquire
+        for n, (error, status, action) in enumerate((
+            ("timed out", DreamStatus.TIMEOUT, "dream_timeout"),
+            ("executor failed", DreamStatus.FAILED, "dream_failed"),
+            ("", DreamStatus.FAILED, "dream_failed"),
+        )):
+            result = SimpleNamespace(success=not error, error=error, session_id="synthetic")
+            item = self.candidate(f"oak-{n}")
+            payload = dict(summary="Quiet", kb_candidates=[item], memory_proposals=[self.proposal()])
+            for callback_first in (False, True):
+                with self.subTest(reason=error or "no_callback", callback_first=callback_first):
+                    did = f"DREAM-{101 + 2*n + int(callback_first)}"
+                    self.dream(did, status=DreamStatus.PENDING)
+                    url = f"{self.api}/dreams/{did}/complete"
+                    installed, release = threading.Event(), threading.Event()
+                    callbacks = []
+
+                    def pause(store, writes, index):
+                        install(store, writes, index)
+                        installed.set()
+                        self.assertTrue(release.wait(8))
+
+                    def execute(**kwargs):
+                        if callback_first:
+                            callbacks.append(asyncio.run_coroutine_threadsafe(
+                                self.client.post(url, json=payload), loop))
+                            self.assertTrue(installed.wait(8))
+                        return result
+
+                    async def contend():
+                        # Release the installed callback when settlement queues behind it.
+                        if installed.is_set():
+                            release.set()
+                        return await acquire()
+
+                    with patch.object(KBStore, "install", pause), patch.object(self.org.db_lock, "acquire", contend), \
+                            patch.object(dream_runner, "resolve_managed_skills_index", return_value="SKILLS"):
+                        try:
+                            await dream_runner.run_dream(org_state=self.org, dream_id=did,
+                                settings=self.org.settings, executor_factory=lambda *_: SimpleNamespace(run=execute))
+                        finally:
+                            release.set()
+                        if callback_first:
+                            self.assertEqual(len(callbacks), 1)
+                            response = await asyncio.wrap_future(callbacks[0])
+                            self.assertEqual(response.status_code, 200)
+                            await self.published(did, [item], [item["slug"]])
+                            self.assertEqual(self.db.get_last_successful_dream("worker").id, did)
+                            self.assertIn(did + ".1", [p["id"] for p in (await self.review())["proposals"]])
+                        else:
+                            dream = self.db.get_dream(did)
+                            self.assertEqual((dream.status, dream.error), (status, error or "no_callback"))
+                            before = self.publication_snapshot()
+                            response = await self.client.post(url, json=payload)
+                            self.assertEqual((response.status_code, response.json()["detail"]["code"]),
+                                             (400, "dream_not_running"))
+                            self.assertTrue(before == self.publication_snapshot())
+                    terminal = [e["action"] for e in self.db.get_audit_logs(did)
+                                if e["action"] in ("dream_completed", "dream_timeout", "dream_failed")]
+                    self.assertEqual(terminal, ["dream_completed" if callback_first else action])
+
     async def test_completion_commits_after_cancellation(self) -> None:
         from runtime.infrastructure.kb_store import KBStore
         payload = dict(self.mixed(), kb_candidates=[self.candidate(), self.candidate("pine")])

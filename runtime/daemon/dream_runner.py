@@ -520,21 +520,36 @@ async def _run_dream(
             scope_id=dream_id,
         )
 
-    refreshed = org_state.db.get_dream(dream_id)
-    if refreshed is None:
-        return
-    if refreshed.status == DreamStatus.COMPLETED:
-        return
-    if result.success:
-        org_state.db.update_dream(
-            dream_id,
-            status=DreamStatus.FAILED,
-            ended_at=datetime.now(timezone.utc),
-            session_id=getattr(result, "agent_session_id", None) or getattr(result, "session_id", None),
-            error="no_callback",
-        )
-        AuditLogger(org_state.db).log_dream_failed(dream_id, dream.agent_name, reason="no_callback")
-        return
+    # Completion holds this gate through file installation and the terminal
+    # transaction. A late executor result must leave that winner intact.
+    async with org_state.db_lock:
+        refreshed = org_state.db.get_dream(dream_id)
+        if refreshed is None or refreshed.status != DreamStatus.RUNNING:
+            return
+        status = DreamStatus.FAILED
+        fields = {}
+        if result.success:
+            reason = "no_callback"
+            fields["session_id"] = getattr(result, "agent_session_id", None) or getattr(result, "session_id", None)
+        elif _is_timeout(result):
+            status = DreamStatus.TIMEOUT
+            reason = str(result.error)
+        else:
+            reason = _executor_failure_reason(result)
+
+        if not org_state.db.update_dream_status_if(
+            dream_id, DreamStatus.RUNNING, status, ended_at=datetime.now(timezone.utc),
+            error=reason, **fields,
+        ):
+            return
+        audit = AuditLogger(org_state.db)
+        if status == DreamStatus.TIMEOUT:
+            audit.log_dream_timeout(dream_id, dream.agent_name, reason=reason)
+        else:
+            audit.log_dream_failed(dream_id, dream.agent_name, reason=reason)
+
+
+def _executor_failure_reason(result) -> str:
     error = str(getattr(result, "error", "") or "executor_failed")
     # THR-116: prefer a classified terminal reason extracted from structured
     # executor output (e.g. Claude's JSON result envelope) over the raw
@@ -559,27 +574,7 @@ async def _run_dream(
             reason = f"{reason}; notice: {notice[:1000]}"
     else:
         reason = error[:1000]
-    if _is_timeout(result):
-        # Spec "Failure Handling": timeout is a distinct terminal status; the
-        # successful-dream window is not advanced (get_last_successful_dream
-        # only counts COMPLETED).
-        org_state.db.update_dream(
-            dream_id,
-            status=DreamStatus.TIMEOUT,
-            ended_at=datetime.now(timezone.utc),
-            error=error,
-        )
-        AuditLogger(org_state.db).log_dream_timeout(
-            dream_id, dream.agent_name, reason=error,
-        )
-        return
-    org_state.db.update_dream(
-        dream_id,
-        status=DreamStatus.FAILED,
-        ended_at=datetime.now(timezone.utc),
-        error=reason,
-    )
-    AuditLogger(org_state.db).log_dream_failed(dream_id, dream.agent_name, reason=reason)
+    return reason
 
 
 async def run_dream(

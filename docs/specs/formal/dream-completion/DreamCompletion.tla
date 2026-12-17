@@ -37,8 +37,15 @@ Finish ==
     /\ provenance' = Batch /\ audits' = Batch
     /\ UNCHANGED <<files, request, staged>>
 
+\* Executor failure, timeout or exit without callback competes with Stage.
+\* An admitted callback holds the org gate through Finish or Interrupt.
+SettleExecutor ==
+    /\ phase = "running"
+    /\ phase' \in {"failed", "timeout"}
+    /\ UNCHANGED <<request, staged, files, provenance, audits>>
+
 Next == (\E batch \in {"empty", "A", "B"} : Stage(batch))
-        \/ (\E entry \in Batch : Install(entry)) \/ Interrupt \/ Finish
+        \/ (\E entry \in Batch : Install(entry)) \/ Interrupt \/ Finish \/ SettleExecutor
 Spec == Init /\ [][Next]_vars
 SuccessfulBatchOnly == phase = "completed" => staged = request
 AtomicPublication == /\ provenance = audits /\ provenance \subseteq files
