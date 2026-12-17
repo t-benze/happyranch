@@ -91,8 +91,12 @@ owning scope, including `coherent_read_view()`. For streaming reads use
 `with closing(conn.execute(...)) as rows:` or a `finally` that closes the
 cursor before the lock and any progress meter unwind. Cover partial reads,
 validation failures, decode errors and budget refusals. A traceback can keep
-an unfinished statement and its snapshot alive even after rollback. Fetch
-eager results directly or close a named cursor even if the fetch itself fails.
+an unfinished statement and its snapshot alive even after rollback. Close a
+named cursor even if an eager fetch fails. An inline `execute(...).fetchall()`
+can also leave the cursor in a Python row factory's traceback. Guarantee
+closure on every factory error under the lock and meter. The census factory
+closes the cursor and drops its reference before re-raising, so nested reads
+share the same protection.
 
 A connection-wide progress or
 trace callback can run on another thread's statement. Install it under the

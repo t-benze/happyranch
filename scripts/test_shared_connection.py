@@ -77,7 +77,7 @@ def test_detached_rows(tmp_path: Path) -> None:
     assert result.fetchone() is None and not result.fetchmany() and not list(result)
 
 
-@pytest.mark.parametrize("failure", ["preparation", "lineage", "text", "usage"])
+@pytest.mark.parametrize("failure", ["preparation", "lineage", "text", "usage", "metered"])
 def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
     import asyncio
     from types import SimpleNamespace
@@ -105,6 +105,13 @@ def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
                                "revisit_of_task_id=zeroblob(850000)")
             elif failure == "text":
                 writer.execute("UPDATE tasks SET brief=CAST(x'ff' AS TEXT) WHERE id='TASK-3'")
+            elif failure == "metered":
+                # Leave unread rows when the nested audit fetch crosses 100,000.
+                writer.execute(
+                    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100005) "
+                    "INSERT INTO audit_log(task_id,agent,action,payload,timestamp) "
+                    "SELECT 'TASK-1','fixture','test','{}','2026-01-01T00:00:00Z' FROM n"
+                )
             writer.commit()
             if failure == "preparation":
                 for i in range(3):
@@ -118,6 +125,15 @@ def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
                     asyncio.run(preparation_recovery("TASK-1", request, org, None))
                 assert held.value.status_code == 409
                 assert held.value.detail == {"code": "conflicting_history", "committed": False}
+            elif failure == "metered":
+                from runtime.daemon.routes.audit import list_audit
+                from runtime.infrastructure.memory_collection import CensusReadUnavailable
+
+                with pytest.raises(HTTPException) as held:
+                    list_audit(org.slug, org, include_thread_origin=False)
+                assert held.value.status_code == 503
+                assert held.value.detail == "census_database_size_limit"
+                assert isinstance(held.value.__cause__, CensusReadUnavailable)
             elif failure == "lineage":
                 with pytest.raises(TaskThreadOriginUnavailable, match="task_thread_origin_unavailable") as held:
                     db.list_tasks_by_thread("THR-1")

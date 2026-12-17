@@ -3206,8 +3206,9 @@ separately for #2190. The subprocess uses a temporary database, a 20-second
 native traceback deadline and a 35-second parent timeout. Other private cases
 check route and startup SQL, transaction probes, heartbeat ownership, trace
 exclusion, interrupted budget setup and failed hook removal. Retained-exception
-cases check that the next thread can register a function and observe an
-independent commit. This focused check stays outside required CI.
+cases include a nested audit fetch refused by the census row factory.
+While the error stays live, the next thread must register a function and
+observe an independent commit. This focused check stays outside required CI.
 
 The hosted job also runs these stdlib-only stability guards and their isolated
 synthetic CLI companions (THR-416). Run them locally in addition to `boundary-lint`;

@@ -1545,19 +1545,26 @@ class Database(
                     return int(budget.sql_work > 50_000_000 or _time.monotonic() > self._collection_read_deadline)
 
                 def bounded_row(cursor: sqlite3.Cursor, values: tuple) -> object:
-                    # SQLite's length limit rejects huge TEXT/BLOB/records before
-                    # Python allocation. Charge every fetched row before caller
-                    # JSON/Pydantic decoding, including nested projections.
-                    amount = sum(len(v.encode("utf-8")) if isinstance(v, str)
-                                 else len(v) if isinstance(v, bytes) else 8 for v in values)
-                    budget.sql_rows += 1
-                    budget.sql_bytes += amount
-                    if (amount > MAX_CENSUS_ROW_BYTES or budget.sql_rows > MAX_CENSUS_READ_ROWS
-                            or budget.sql_bytes > MAX_CENSUS_READ_BYTES):
-                        raise CensusReadUnavailable("census_database_size_limit")
-                    if _time.monotonic() > self._collection_read_deadline:
-                        raise CensusReadUnavailable("census_database_deadline")
-                    return old_factory(cursor, values) if old_factory else values
+                    try:
+                        # SQLite's length limit rejects huge TEXT/BLOB/records before
+                        # Python allocation. Charge every fetched row before caller
+                        # JSON/Pydantic decoding, including nested projections.
+                        amount = sum(len(v.encode("utf-8")) if isinstance(v, str)
+                                     else len(v) if isinstance(v, bytes) else 8 for v in values)
+                        budget.sql_rows += 1
+                        budget.sql_bytes += amount
+                        if (amount > MAX_CENSUS_ROW_BYTES or budget.sql_rows > MAX_CENSUS_READ_ROWS
+                                or budget.sql_bytes > MAX_CENSUS_READ_BYTES):
+                            raise CensusReadUnavailable("census_database_size_limit")
+                        if _time.monotonic() > self._collection_read_deadline:
+                            raise CensusReadUnavailable("census_database_deadline")
+                        return old_factory(cursor, values) if old_factory else values
+                    except BaseException:
+                        # Even an inline fetchall can leave unread rows pinned
+                        # by this frame. Close under the meter before unwinding.
+                        cursor.close()
+                        del cursor
+                        raise
 
                 self._conn.row_factory = bounded_row
                 self._conn.set_progress_handler(progress, 1000)
