@@ -3132,6 +3132,160 @@ asyncio.run(stage())
                     "negative no-launch evidence must append nothing")
 
 
+class ArchivedReplayTests(unittest.IsolatedAsyncioTestCase):
+    async def test_followup_ticks_archive_race_and_resume(self) -> None:
+        from runtime.daemon import thread_breaker_scheduler as scheduler, thread_runner
+        from runtime.daemon.routes.threads import resume_thread_endpoint
+        from runtime.models import ThreadInvocationPurpose
+        from runtime.orchestrator.executors import ExecutorResult
+        from runtime.orchestrator.workspace_adapters import write_canonical_instruction_pair
+        from runtime.org_secrets.keyring import OSKeyring
+        from runtime.platform.passthrough_backend import PassthroughBackend
+        from runtime.platform.session_backend import LaunchSpec
+
+        # The supervisor reads backend.name when cleanup recovery is attached.
+        backend = PassthroughBackend()
+        with tempfile.TemporaryDirectory() as scratch, patch.object(OSKeyring, "read", return_value=b"x"*32), patch(
+            "runtime.platform.backend_factory.select_session_backend", return_value=backend
+        ), patch.object(backend, "name", backend.probe().backend, create=True):
+            async with fixture(Path(scratch)/"org") as (org, client):
+                state = client._transport.app.state.daemon
+                state.host_cleanup_recovery.store.home.chmod(0o700)
+                state.host_cleanup_recovery.turn()
+                write_canonical_instruction_pair(org.root/"workspaces/worker", "Synthetic followup.\n")
+                db, queue = org.db, org.thread_queue
+                admission = db._team_move_coordinator.threads
+
+                def deferred(thread: str) -> Any:
+                    db.insert_thread(ThreadRecord(id=thread, subject="Followup replay"))
+                    db.add_thread_participant(thread, "worker", added_by="founder")
+                    db.record_conversational_arrival(thread_id=thread, speaker="founder",
+                        kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic followup", recipients=[])
+                    inv = db.mint_thread_invocation(thread_id=thread, agent_name="worker",
+                        triggering_seq=1, purpose=ThreadInvocationPurpose.TASK_FOLLOWUP)
+                    owner = admission.reserve(inv.invocation_token)
+                    owner.retry_schedule("host", ())
+                    self.assertTrue(owner.commit())
+                    owner.defer_selflaunch()
+                    owner.terminal(None)
+                    owner.finish(deferred=True, failed=False)
+                    saved = db.get_pending_invocation(inv.invocation_token)
+                    self.assertIsNotNone(saved.started_at)
+                    self.assertIn(inv.invocation_token, admission.runnable_tokens())
+                    return saved
+
+                def archive(inv: Any) -> None:
+                    db.archive_thread_and_reset_sessions(inv.thread_id, summary="Archived",
+                        audit_scope_id=inv.thread_id, audit_agent="founder")
+                    self.assertEqual(db.get_thread(inv.thread_id).status, "archived")
+
+                async def tick() -> None:
+                    # End at the next snapshot, after a complete producer pass.
+                    with patch.object(state, "orgs_snapshot", side_effect=[{org.slug: org}, StopAsyncIteration]), patch.object(
+                        db, "mint_due_thread_reply_breaker_probes", wraps=db.mint_due_thread_reply_breaker_probes
+                    ) as probes:
+                        with self.assertRaises(StopAsyncIteration):
+                            await scheduler.thread_breaker_scheduler_loop(state, interval_seconds=0)
+                        probes.assert_called_once()  # A failed census cannot count as a quiet tick.
+
+                starts = []
+                def provider(**kwargs: Any) -> Any:
+                    kwargs["on_started"](123)
+                    sid = kwargs["session_id"]
+                    starts.append(sid)
+                    db.mark_invocation_declined(tokens[sid], decline_reason="synthetic decline")
+                    return ExecutorResult(session_id=sid, success=True, duration_seconds=0.0)
+
+                executor = SimpleNamespace(build_launch_spec=lambda **kw: LaunchSpec(("synthetic-provider",)),
+                    run=provider)
+                async def drain() -> list[str]:
+                    refused = []
+                    while queue.size:
+                        job = await queue.get()
+                        try:
+                            with patch.object(thread_runner, "_build_executor_for_provider", return_value=executor):
+                                await thread_runner.run_invocation(org_state=org, invocation_token=job.invocation_token,
+                                    settings=state.settings, host_supervisor=state.host_supervisor)
+                        except DeferredTeamMove as exc:
+                            queue.release_once(job)
+                            self.assertEqual(exc.code, "team_move_thread_identity_unavailable")
+                            refused.append(db.get_pending_invocation(job.invocation_token).thread_id)
+                        else:
+                            queue.acknowledge_once(job)
+                            done = db.get_invocation_any_status(job.invocation_token)
+                            self.assertEqual(done.status, ThreadInvocationStatus.DECLINED, done.decline_reason)
+                            self.assertTrue(admission.store.read_uncommitted(done).attempts[-1].launched)
+                    return refused
+
+                archived, missing, race, live = map(deferred, ("THR-old", "THR-left", "THR-race", "THR-live"))
+                tokens = {inv.session_id: inv.invocation_token for inv in (archived, missing, race, live)}
+                archive(archived)
+                self.assertTrue(db.remove_thread_participant(missing.thread_id, "worker"))
+                snapshots = [admission.store.read_uncommitted(inv) for inv in (archived, missing, race)]
+                await tick()
+                archive(race)  # The job selected just before archive must still fail reserve.
+                refusals = [await drain()]
+                for _ in range(2):
+                    await tick()
+                    refusals.append(await drain())
+                self.assertEqual(starts, [live.session_id])
+                for inv, snapshot in zip((archived, missing, race), snapshots):
+                    self.assertEqual(db.get_pending_invocation(inv.invocation_token), inv)
+                    self.assertEqual(admission.store.read_uncommitted(inv), snapshot)
+                await resume_thread_endpoint(org.slug, archived.thread_id, org)
+                await tick()
+                refusals.append(await drain())
+                self.assertEqual(starts, [live.session_id, archived.session_id])
+                await tick()
+                refusals.append(await drain())
+                self.assertEqual(starts, [live.session_id, archived.session_id])
+                self.assertEqual(refusals, [[race.thread_id], [], [], [], []])
+
+    async def test_probe_and_supersession_replay_require_open_participant(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from runtime.models import ThreadStatus
+
+        with tempfile.TemporaryDirectory() as scratch:
+            async with fixture(Path(scratch)/"org") as (org, _):
+                db = org.db
+                thread = "THR-probe"
+                db.insert_thread(ThreadRecord(id=thread, subject="Independent replays"))
+                db.add_thread_participant(thread, "worker", added_by="founder")
+                db.record_conversational_arrival(thread_id=thread, speaker="founder",
+                    kind=ThreadMessageKind.MESSAGE, body_markdown="Synthetic reply", recipients=["worker"])
+                token = db.get_reply_delivery_state(thread, "worker").queued_invocation_token
+                pair = dict(thread_id=thread, agent_name="worker", executor_key="synthetic")
+                db.record_thread_reply_breaker_failure(**pair, invocation_token="prior",
+                    failure_category="synthetic", threshold=1, cooldown_seconds=1)
+                lease = db.acquire_thread_reply_breaker_probe(**pair, lease_id="lease",
+                    now=datetime.now(timezone.utc)+timedelta(seconds=5))
+                self.assertIsNotNone(lease)
+                event = dict(thread_id=thread, dispatcher="worker", original_id="TASK-1", source_task_id="TASK-1",
+                    system_payload=dict(kind_tag="task_completed", task_id="TASK-1", status="superseded"))
+                followup, created = db.supersession_followup_once(**event)
+                self.assertTrue(created)
+
+                def replay(case: str, eligible: bool) -> None:
+                    probes = db.mint_due_thread_reply_breaker_probes()
+                    with self.subTest(case=case, producer="probe"):
+                        self.assertEqual([p.invocation_token for p in probes], [token] if eligible else [])
+                    with self.subTest(case=case, producer="supersession"):
+                        self.assertEqual(db.supersession_followup_once(**event), (followup if eligible else None, False))
+                    self.assertEqual(db.get_thread_reply_breaker(**pair), lease)
+                    self.assertEqual(db.get_pending_invocation(followup.invocation_token), followup)
+
+                replay("open", True)
+                # Preserve a synthetic historical lease instead of discarding R on normal archive.
+                db.set_thread_status(thread, status=ThreadStatus.ARCHIVED)
+                replay("archived", False)
+                db.resume_thread_with_audit(thread)
+                replay("resumed", True)
+                self.assertTrue(db.remove_thread_participant(thread, "worker"))
+                replay("removed", False)
+                db.add_thread_participant(thread, "worker", added_by="founder")
+                replay("restored", True)
+
+
 class StartupReleaseTests(unittest.IsolatedAsyncioTestCase):
     async def test_capture_all_before_contained_org_tails(self) -> None:
         # Exercise the real entry, release owner, sweep and persisted rows. The

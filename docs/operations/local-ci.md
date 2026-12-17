@@ -6665,6 +6665,14 @@ an owned persistent job at the committed head. B owns initial logging wiring,
 C41 cold-start and native/service qualification; direct helper tests do not
 qualify startup.
 
+### #2210 archived thread replay
+
+`uv run --frozen python -B -m unittest scripts.test_thread_startup_release.ArchivedReplayTests -v`
+drives five scheduler ticks against private synthetic data with a real queue,
+runner and SQLite lifecycle. It checks an open followup, archive before and
+after selection, removed membership, resume and independent probe lease and
+supersession replay. The provider is synthetic. No live daemon is needed.
+
 ### #1944 slice 4 queued-drain checks
 
 `uv run --frozen python -B -m unittest scripts.test_thread_startup_release.ThreadQueuedDrainTests -v`

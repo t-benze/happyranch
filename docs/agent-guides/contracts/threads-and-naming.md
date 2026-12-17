@@ -557,7 +557,8 @@ See the [current naming contract](../../specs/2026-10-09-identity-names-core.md)
   from committed supersession audits and repeats their publication. Production
   parent wakes and thread-token publication deduplicate queued work; superseded
   root followups reuse one atomic message, invocation and audit set, including
-  after a followup write failure. A consumed followup is never reminted.
+  after a followup write failure. Replay of a saved followup requires an open
+  thread and current dispatcher membership. A consumed followup is never reminted.
   Dispatch and resolution leave the invocation pending; terminal reply/decline
   alone consumes it and settles conversational delivery. Follow-up dispatch
   still forbids `resolves`. Self-only authority, team, participant, manager,
@@ -648,6 +649,17 @@ exact founder actor and `{turns_used}` payload. Founder-created/dream-composed
 threads stay manual; the founder can inspect and resume any archived thread,
 which clears resolution. No route, schema or lifecycle value is added in PR2.
 See the dated `2026-11-11-thread-invocation-resolution.md` design addendum.
+
+### Pending invocation replay after archive (#2210)
+
+The startup and periodic runnable census, committed probe lease replay and
+saved supersession followup replay check thread status and participant ID
+under the DB lock. Each skips a missing or non-open thread or absent participant
+for this pass only. A job already selected can still reach reserve after
+archive and be refused. Queue release leaves the receipt for a fresh census.
+Resume permits reconsideration of surviving eligible work on the next tick.
+Existing archive discard, restart recovery, move, release, lifecycle and final
+claim checks still apply. No discarded reply or consumed receipt is recreated.
 
 ## Functional naming UI and API contract
 

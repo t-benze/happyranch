@@ -38,8 +38,11 @@ separation and count-once semantics are active. OPEN coalesces with no launch;
 one durable HALF_OPEN probe succeeds closed/reset or fails back to a rearmed
 15-minute cooldown. Breaker recovery never releases a held exchange. Receipts,
 leases, settlement and redacted audits are idempotent across restart,
-concurrency and stale callbacks. Every scheduler tick republishes a committed
-pending probe token through a process queue whose deduplication ownership spans
+concurrency and stale callbacks. Each tick rechecks the open thread and current
+participant under the DB lock before replaying a committed pending probe
+(#2210), as it does for new probes. Skipping replay leaves the lease untouched.
+Resume allows reconsideration of surviving eligible work on the next tick.
+The process queue's deduplication ownership spans
 queued and in-flight delivery. A normal worker return acknowledges ownership;
 a pre-claim exception or cancellation releases it for a later tick, while the
 durable claim still launches exactly once. Environment
