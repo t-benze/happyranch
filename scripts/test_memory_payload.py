@@ -776,6 +776,51 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
         await self.review("dismiss", "DRM-001.2")
         self.assertEqual(render(), baseline)
 
+    async def test_private_proposal_notice_for_returning_workflow_owner(self) -> None:
+        from runtime.infrastructure.workflow_task_ownership import adopt_sequential_wait_set_uncommitted
+        from runtime.orchestrator import run_step, task_pause
+        from runtime.workflows.recovery import classify_task
+
+        self.ws = self.ws.parent / "keeper"
+        (self.ws / "AGENTS.md").write_text("Synthetic role.\n")
+        (self.ws / "CLAUDE.md").symlink_to("AGENTS.md")
+        self.store = MemoryStore(self.ws / "memory")
+        self.note(1)
+        self.task(4, self.end - timedelta(minutes=1), "keeper")
+        self.dream("DRM-002", "keeper")
+        await self.complete([dict(self.proposal(), evidence=["TASK-4"])], did="DRM-002")
+
+        self.db.insert_task(TaskRecord(id="TASK-5", assigned_agent="keeper", brief="Return to inbox"))
+        with self.db._lock, self.db._conn as conn:
+            conn.execute("INSERT INTO workflow_seq_source_wait_sets VALUES (?,?,?,?)",
+                         ("wait-5", "alpha", "TASK-5", "keeper"))
+            adopt_sequential_wait_set_uncommitted(self.db, "TASK-5", "wait-5")
+        self.assertEqual(classify_task(self.db, "TASK-5", org_slug="alpha").kind, "seq_source_wait_set")
+
+        orch = self.org.orchestrator
+        invocation = task_pause.TaskInvocation(orch, self.db.get_task("TASK-5"), "keeper", "return-session")
+        invocation.prepare()
+        self.addCleanup(task_pause.release_live, invocation)
+        # Stop before provider launch and exercise the final rebuild with fresh role guidance.
+        with (
+            patch.object(task_pause, "current_invocation", return_value=invocation),
+            patch.object(orch, "_launch_agent_with_scratch", side_effect=StopIteration) as launch,
+            self.assertRaises(StopIteration),
+        ):
+            orch._run_agent_impl("TASK-5", "keeper", "Initial guidance")
+        initial = launch.call_args.kwargs["full_prompt"]
+        with (
+            patch.object(run_step, "_build_agent_prompt", return_value="Updated guidance"),
+            patch.object(launch.call_args.kwargs["executor"], "build_launch_spec") as spec,
+        ):
+            invocation.final_prompt()
+        final = spec.call_args.kwargs["prompt"]
+        self.assertIn("Updated guidance", final)
+        for stage, prompt in (("initial", initial), ("final", final)):
+            with self.subTest(stage=stage):
+                self.assertEqual(prompt.splitlines().count("1 memory suggestion pending - memory proposals list"), 1)
+                self.assertNotIn(self.private, prompt)
+
     async def test_duplicate(self):
         self.note(1, when=self.end - timedelta(days=3))
         self.note(2, body="New duplicate")

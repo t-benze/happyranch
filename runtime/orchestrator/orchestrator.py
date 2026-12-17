@@ -1254,7 +1254,7 @@ class Orchestrator:
         # Read once for both prompt builds. Keep private state out of shared
         # workspace instructions, digest telemetry and recovery turns.
         pending_proposals = 0
-        if launch_ownership.kind == "legacy" and not recovery:
+        if launch_ownership.kind in ("legacy", "seq_source_wait_set") and not recovery:
             try:
                 from runtime.daemon.dream_proposals import pending_count
                 pending_proposals = pending_count(self._db, workspace, agent_name)
