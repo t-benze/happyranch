@@ -2253,6 +2253,52 @@ def e07_cancellation_transition(live: dict, frozen: dict, parent: str, worker: s
                 raise ValueError("E07 serialized public/SQL lifecycle update mismatch")
 
 
+def e07_sql_state(sql: dict) -> dict:
+    """Compare raw E07 observations across periodic private storage scans."""
+    result = {}
+    for org, frame in sql.items():
+        tables = frame["tables"]
+        rows = tables["thread_file_usage_v1"]
+        cursor, = [r for r in rows if r["usage_id"] == "@inventory"]
+        state = json.loads(cursor["cursor_json"])
+        epoch = cursor["epoch"]
+        signature = frame["thread_root"]
+        device, inode = signature[:2]
+        key = f"scan:{epoch}:{device}:{inode}"
+        # The prefix creates text-only threads. A refresh commits reset,
+        # root observation and verification separately, even for an empty tree.
+        phase = state["phase"]
+        if (cursor["kind"] != "cursor" or type(epoch) is not int or epoch <= 0
+                or state["epoch"] != epoch or state["root"] != [device, inode]
+                or state["count"] != 0 or phase not in ("walk", "verify", "complete")
+                or state["pending"] != ([""] if phase == "walk" else [])
+                or state["after"] != (key if phase == "complete" else "")
+                or cursor["complete"] != int(phase == "complete")
+                or not 0 <= state["elapsed"] < 60
+                # Allow one microsecond for the ns-to-float clock conversion.
+                or not epoch / 1e9 - 1e-6 <= state["deadline"] - 60 <= cursor["updated_at"] < state["deadline"]):
+            raise ValueError("E07 invalid private thread inventory cursor")
+        objects = [r for r in rows if r["kind"] == "object"]
+        if phase == "walk":
+            if objects:
+                raise ValueError("E07 inventory reset retained objects")
+        else:
+            obj, = objects
+            identity = json.dumps(dict(paths=[""], signature=signature), separators=(",", ":"))
+            expected = dict(cursor, kind="object", usage_id=key, device=device, inode=inode,
+                            identity_json=identity, cursor_json=None, complete=0, updated_at=obj["updated_at"])
+            if obj != expected or not cursor["updated_at"] <= obj["updated_at"] < state["deadline"]:
+                raise ValueError("E07 private thread inventory does not match root")
+        # Retain every accounting field, writer/generation binding, unknown
+        # field and non-scan row. Never modify the raw checkpoint or export.
+        stable = {k: v for k, v in state.items() if k not in ("epoch", "deadline", "elapsed", "after", "phase", "pending")}
+        fixed = {k: v for k, v in cursor.items() if k not in ("epoch", "updated_at", "complete")}
+        fixed["cursor_json"] = stable
+        usage = [fixed if r is cursor else r for r in rows if r["kind"] != "object"]
+        result[org] = {**frame, "tables": {**tables, "thread_file_usage_v1": usage}}
+    return result
+
+
 def e07_pause_state(raw: dict) -> dict:
     """Independent serialized validator; never consume a producer verdict/copy."""
     if not isinstance(raw, dict) or not isinstance(raw["observed_at"], str):
@@ -2360,7 +2406,7 @@ def validate_e07_admission(row: dict, observations: dict, directory: Path) -> tu
     validate_e05_safety(observations, events)
     validate_e05_browser(observations)
     current = a['frame']
-    check(same(current['sql'],point['frame']['sql'])
+    check(same(e07_sql_state(current['sql']),e07_sql_state(point['frame']['sql']))
           and e07_public_state(current,observations['http']) == e07_public_state(point['frame'],observations['http']), 'stable full checkpoint SQL/files/public/rawHTTP')
     check(not current['pending'] and not point['frame']['pending'], 'no unknown peer')
     operation_count = {'pre-E05':0,'C':1,'N':2,'D':3}[name]
@@ -2759,7 +2805,8 @@ def validate_e07(row: dict, observations: dict, directory: Path) -> None:
         check(r["recent"][released-tail["published_total"]:] == tail["recent"] and not frame["pending"], "entire ordered duplicate-preserving tail/no peer")
         return {"admission":a,"receipts":r,"executor_sessions_active":active,"run_step_queue_depth":0}
 
-    check(case['baseline']['sql'] == case['admission']['frame']['sql']
+    baseline = e07_sql_state(case["baseline"]["sql"])
+    check(baseline == e07_sql_state(case['admission']['frame']['sql'])
           and e07_public_state(case['baseline'],observations['http']) == e07_public_state(case['admission']['frame'],observations['http']),
           'actual baseline full checkpoint content before the exact P/W suffix')
     live = case["live"]
@@ -2778,7 +2825,8 @@ def validate_e07(row: dict, observations: dict, directory: Path) -> None:
     check(projection(freeze,H+2,H+2,0,live[1]["metrics"]["host_sessions"]["receipts"]) == projection(second,H+2,H+2,0,live[1]["metrics"]["host_sessions"]["receipts"]), "two settled B26 projections")
     newest = freeze["metrics"]["host_sessions"]["receipts"]["recent"][0]
     check(newest["terminal_reason"] == "cancelled" and newest["invocation_kind"] == "task", "one W active cancellation receipt")
-    tables = freeze["sql"]["alpha"]["tables"]
+    frozen_sql = e07_sql_state(freeze["sql"])
+    tables = frozen_sql["alpha"]["tables"]
     tasks = {t["id"]:t for t in tables["tasks"]}
     check(len(tasks) == (22 if point['name'] == 'D' else 21)
           and len(tables["task_results"]) == (30 if point['name'] == 'D' else 29)
@@ -2810,8 +2858,8 @@ def validate_e07(row: dict, observations: dict, directory: Path) -> None:
           and not any(a["task_id"] == W and a["action"] in {"completion_report","orchestration_step"} for a in audits), "one W end, no result consumption")
     decisions = [a for a in audits if a["task_id"] == P and a["action"] == "orchestration_step"]
     check(len(decisions) == 1 and json.loads(decisions[0]["payload"])["decision"]["action"] == "delegate", "P INTEGER result consumed once as delegate")
-    baseline = case["baseline"]["sql"]
-    check(freeze["sql"]["beta"] == baseline["beta"], "complete unchanged beta")
+    check(frozen_sql["beta"] == baseline["beta"], "complete unchanged beta")
+    check(frozen_sql["alpha"]["thread_root"] == baseline["alpha"]["thread_root"], "unchanged private thread root")
     for name,old in baseline["alpha"]["tables"].items():
         now = tables[name]
         if name in {"tasks","task_results","audit_log"}:
@@ -2822,7 +2870,7 @@ def validate_e07(row: dict, observations: dict, directory: Path) -> None:
             check(now == old, "unchanged entire jobs/thread/delivery content " + name)
     check(len(tables["jobs"]) == 7 and freeze["sql"]["alpha"]["files"] == baseline["alpha"]["files"], "unchanged7 jobs/seven scripts and product files")
     for sample in [second,case["after_refusals"],*case["window"]["samples"],case["final"]]:
-        check(sample["sql"] == freeze["sql"] and e07_public_state(sample, observations["http"]) == e07_public_state(freeze, observations["http"]), "full task/result/audit/lineage/job/thread/public unchanged")
+        check(e07_sql_state(sample["sql"]) == frozen_sql and e07_public_state(sample, observations["http"]) == e07_public_state(freeze, observations["http"]), "full task/result/audit/lineage/job/thread/public unchanged")
         projection(sample,H+2,H+2,0,freeze["metrics"]["host_sessions"]["receipts"])
     tree = case["tree"]
     check(tree["chain"][0]["pid"] == worker["pid"] and tree["chain"][-1]["pid"] == tree["launch_pid"] == live_tasks[W]["executor_pid"]

@@ -2,6 +2,14 @@
 
 ## Current harness ownership and polling (TASK-18556)
 
+E07 keeps the raw SQL and file frames. The controller and content reader each
+compare them using the [per-minute private thread inventory contract](../docs/agent-guides/contracts/thread-file-uploads.md).
+The text-only prefix leaves an empty private tree. Only the scan clock, epoch
+and progress through reset, root observation and verification may vary. Check
+the scan key and object against a fresh root stat, including during refusal
+and late-callback sampling. Generation, writer identity, reservations, accounting,
+file hashes, audits and every other table still compare in full.
+
 E04 refusal census authenticates descendants through the original boot's pinned
 daemon generation or the pinned provider generation, with raw stat generation
 and parent bookends, complete parent/child edges and a second whole-tree read.
