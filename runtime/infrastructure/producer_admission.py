@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
@@ -110,23 +111,24 @@ class ProducerAdmissionStore:
     def history_uncommitted(self):
         states = {}
         # Exhaustive, including terminal source rows and older uncertain attempts.
-        for row in self.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='producer_move_lifecycle' ORDER BY id"):
-            raw = row['payload']
-            if not isinstance(raw, str) or len(raw.encode('utf8')) > 16384:
-                raise ValueError('producer audit bound')
-            json.loads(raw, object_pairs_hook=_unique)
-            state = ProducerLifecycle.model_validate_json(raw, strict=True)
-            if state.org_slug != self.org_slug or row['task_id'] != state.source_id or row['agent'] != state.agent_id:
-                raise ValueError('producer audit owner mismatch')
-            key = (state.kind, state.source_id, state.occurrence_id)
-            prior = states.get(key)
-            if prior is not None:
-                # Preserve the old writer's readable history, without admitting
-                # a missing initialization fact for new retry/reentry writes.
-                self.append(prior, state, legacy_history=True)
-            elif state.retry_initialized is True or state.attempts or state.schedule or state.ordinal or state.deferred or state.producer_settled or state.failed_cleanup:
-                raise ValueError('producer initial evidence missing')
-            states[key] = state
+        with closing(self.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='producer_move_lifecycle' ORDER BY id")) as cursor:
+            for row in cursor:
+                raw = row['payload']
+                if not isinstance(raw, str) or len(raw.encode('utf8')) > 16384:
+                    raise ValueError('producer audit bound')
+                json.loads(raw, object_pairs_hook=_unique)
+                state = ProducerLifecycle.model_validate_json(raw, strict=True)
+                if state.org_slug != self.org_slug or row['task_id'] != state.source_id or row['agent'] != state.agent_id:
+                    raise ValueError('producer audit owner mismatch')
+                key = (state.kind, state.source_id, state.occurrence_id)
+                prior = states.get(key)
+                if prior is not None:
+                    # Preserve the old writer's readable history, without admitting
+                    # a missing initialization fact for new retry/reentry writes.
+                    self.append(prior, state, legacy_history=True)
+                elif state.retry_initialized is True or state.attempts or state.schedule or state.ordinal or state.deferred or state.producer_settled or state.failed_cleanup:
+                    raise ValueError('producer initial evidence missing')
+                states[key] = state
         return states
 
     def save_uncommitted(self, state):
@@ -199,20 +201,21 @@ class NativeWriterStore:
 
     def history_uncommitted(self):
         states = {}
-        for row in self.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='team_move_native_writer' ORDER BY id"):
-            raw = row['payload']
-            if not isinstance(raw, str) or len(raw.encode('utf8')) > 16384:
-                raise ValueError('native writer audit bound')
-            json.loads(raw, object_pairs_hook=_unique)
-            state = NativeWriterLifecycle.model_validate_json(raw, strict=True)
-            if state.org_slug != self.org_slug or row['task_id'] != 'config:team-move-writer:' + state.writer_id or row['agent'] != 'native_writer':
-                raise ValueError('native writer audit owner')
-            prior = states.get(state.writer_id)
-            if prior is None and state.state != 'active':
-                raise ValueError('native writer initial evidence missing')
-            if prior is not None:
-                self.append(prior, state)
-            states[state.writer_id] = state
+        with closing(self.db._conn.execute("SELECT task_id,agent,payload FROM audit_log WHERE action='team_move_native_writer' ORDER BY id")) as cursor:
+            for row in cursor:
+                raw = row['payload']
+                if not isinstance(raw, str) or len(raw.encode('utf8')) > 16384:
+                    raise ValueError('native writer audit bound')
+                json.loads(raw, object_pairs_hook=_unique)
+                state = NativeWriterLifecycle.model_validate_json(raw, strict=True)
+                if state.org_slug != self.org_slug or row['task_id'] != 'config:team-move-writer:' + state.writer_id or row['agent'] != 'native_writer':
+                    raise ValueError('native writer audit owner')
+                prior = states.get(state.writer_id)
+                if prior is None and state.state != 'active':
+                    raise ValueError('native writer initial evidence missing')
+                if prior is not None:
+                    self.append(prior, state)
+                states[state.writer_id] = state
         return states
 
     def save_uncommitted(self, state):

@@ -12,7 +12,7 @@ import json
 import sqlite3
 import time
 from datetime import datetime, timezone
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -602,11 +602,12 @@ class ProducerMoveAdmission:
             states = self.history_uncommitted()
             for kind in ('dream', 'wake', 'schedule'):
                 status = 'firing' if kind == 'schedule' else 'pending'
-                for row in self.db._conn.execute(f'SELECT * FROM {_TABLES[kind]}'):
-                    state = self.state_for_uncommitted(kind, row, states)
-                    safe = state is None or (state.deferred and state.producer_settled and not state.unknown)
-                    if safe and (row['status'] == status or state and state.deferred and row['status'] == 'running'):
-                        selected.append((kind, row['id']))
+                with closing(self.db._conn.execute(f'SELECT * FROM {_TABLES[kind]}')) as cursor:
+                    for row in cursor:
+                        state = self.state_for_uncommitted(kind, row, states)
+                        safe = state is None or (state.deferred and state.producer_settled and not state.unknown)
+                        if safe and (row['status'] == status or state and state.deferred and row['status'] == 'running'):
+                            selected.append((kind, row['id']))
         return tuple(selected)
 
     @staticmethod

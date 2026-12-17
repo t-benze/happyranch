@@ -87,11 +87,30 @@ Hold `Database._lock` from statement creation through the last step and cursor
 close on the shared org connection. `Database.execute` materializes all rows
 before returning. Fetches and iteration share one read position on that result.
 Bound large queries in SQL. Keep borrowed connections and cursors inside the
-owning scope, including `coherent_read_view()`. A connection-wide progress or
+owning scope, including `coherent_read_view()`. For streaming reads use
+`with closing(conn.execute(...)) as rows:` or a `finally` that closes the
+cursor before the lock and any progress meter unwind. Cover partial reads,
+validation failures, decode errors and budget refusals. A traceback can keep
+an unfinished statement and its snapshot alive even after rollback. Close a
+named cursor even if an eager fetch fails. An inline `execute(...).fetchall()`
+can also leave the cursor in a Python row factory's traceback. Guarantee
+closure on every factory error under the lock and meter. The census factory
+closes the cursor and drops its reference before re-raising, so nested reads
+share the same protection.
+
+A connection-wide progress or
 trace callback can run on another thread's statement. Install it under the
 lock, restore any enclosing owner on exit and clear the outermost hook before
 unlock, including on exceptions. Use the scoped `_sql_budget` for sequential
-history reads.
+history reads. A failed progress or trace restore closes the native handle
+before another owner can use it. Keep `observe_trace` on the SQL thread and
+never wait inside it for a different thread to use that handle.
+
+Use `db.in_transaction` for a synchronized observation outside a writer. This
+is a point-in-time check. Only the owning lock together with a live transaction
+permits uncommitted writes. A writer reservation or validation block alone
+does not protect SQLite. Pass the Database facade to standalone skill readers
+and bind a raw writer only after taking the lock.
 
 The [source-only DB001 check](../operations/local-ci.md#source-boundary-lint)
 checks direct `_conn` imports and uses a syntactic whitelist for
@@ -103,11 +122,11 @@ place. Separate sibling blocks may reuse names.
 A synchronous helper may borrow `c` there. Review the helper for retention,
 indirect aliases and lock ownership, which the check cannot prove.
 
-Consume `c.execute(...)`, `executemany`, `executescript` or `cursor` directly
+DB001 recognizes direct consumption of `c.execute(...)`, `executemany`, `executescript` or `cursor`
 with a fetch method, a `for` loop, an eager comprehension or a single-argument
 `list`, `tuple`, `set`, `sorted`, `dict` or `next` call. A conditional expression
 in an allowed position can choose between direct producers or an empty literal.
-For a named cursor use `with closing(c.execute(sql)) as rows:` inside the view.
+The checker cannot prove cleanup on early exit. For streaming reads use `with closing(c.execute(sql)) as rows:` inside the view.
 Only fetch, iterate eagerly, call `list`, `tuple`, `set` or `sorted`, read
 `description`, `rowcount` or `lastrowid`, or call `close()` on `rows` inside
 that block. Return detached data. Cursor assignment, storage, deferred iteration

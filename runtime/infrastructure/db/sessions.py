@@ -488,12 +488,11 @@ class SessionsMixin:
         Returns (None, 0) when the participant row is absent — the safe
         turn-1 default that drives a full-context first invocation.
         """
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT agent_session_id, last_resumed_seq FROM thread_participants "
             "WHERE thread_id = ? AND agent_name = ?",
             (thread_id, agent_name),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         if row is None:
             return (None, 0)
         return (row["agent_session_id"], row["last_resumed_seq"] or 0)

@@ -5,6 +5,7 @@ import json
 import shlex
 import sqlite3
 import time
+from contextlib import closing
 from datetime import datetime, timedelta
 
 from runtime.infrastructure.shared_artifact_service import _date, _iso
@@ -45,22 +46,23 @@ class SharedArtifactNotices:
 
     def _thread(self, conn: sqlite3.Connection, agents: list[str], channel: str) -> str:
         """Receipt-linked IDs plus system provenance, never a subject lookup."""
-        for receipt in conn.execute(
+        with closing(conn.execute(
             'SELECT DISTINCT destination_thread_id FROM shared_artifact_notice_receipts '
-            'WHERE destination_thread_id IS NOT NULL ORDER BY destination_thread_id'):
-            thread_id = receipt[0]
-            thread = conn.execute("SELECT composed_by,status FROM threads WHERE id=?",(thread_id,)).fetchone()
-            if not thread or thread['composed_by'] != 'system' or thread['status'] != 'open':
-                continue
-            first = conn.execute('SELECT speaker,system_payload_json FROM thread_messages WHERE thread_id=? ORDER BY seq LIMIT 1', (thread_id,)).fetchone()
-            if not first or first['speaker'] != 'system':
-                continue
-            payload = json.loads(first['system_payload_json'] or '{}')
-            if payload.get('notice_service') != 'shared_artifacts' or payload.get('notice_channel') != channel:
-                continue
-            participants = {r[0] for r in conn.execute('SELECT agent_name FROM thread_participants WHERE thread_id=?',(thread_id,))}
-            if participants == set(agents):
-                return thread_id
+            'WHERE destination_thread_id IS NOT NULL ORDER BY destination_thread_id')) as cursor:
+            for receipt in cursor:
+                thread_id = receipt[0]
+                thread = conn.execute("SELECT composed_by,status FROM threads WHERE id=?",(thread_id,)).fetchone()
+                if not thread or thread['composed_by'] != 'system' or thread['status'] != 'open':
+                    continue
+                first = conn.execute('SELECT speaker,system_payload_json FROM thread_messages WHERE thread_id=? ORDER BY seq LIMIT 1', (thread_id,)).fetchone()
+                if not first or first['speaker'] != 'system':
+                    continue
+                payload = json.loads(first['system_payload_json'] or '{}')
+                if payload.get('notice_service') != 'shared_artifacts' or payload.get('notice_channel') != channel:
+                    continue
+                participants = {r[0] for r in conn.execute('SELECT agent_name FROM thread_participants WHERE thread_id=?',(thread_id,))}
+                if participants == set(agents):
+                    return thread_id
         thread_id = self.db.next_thread_id()
         self.db.insert_thread(ThreadRecord(id=thread_id, subject='Shared Artifacts '+channel,
                                           composed_by='system'), uncommitted=True)

@@ -61,11 +61,23 @@ Historical constructors and saved settings/admission/history are unchanged.
 Existing-org startup does not install workflow storage; see the
 [A2 contract](../specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
 
+Close streaming cursors inside the shared Database lock on every exit,
+including malformed history and exhausted budgets. Python row factories
+receive the cursor even on eager reads. The census meter closes it on any
+factory failure before releasing the lock. A retained exception can
+otherwise pin the old snapshot and prevent the next borrower from registering
+a SQLite function. See [DB locking](protected-core.md#db-locking).
+
 `Database.observe_trace(callback)` explicitly owns and composes the native trace
 slot on Database-owned connections. Production callers register through this
 owner; raw `set_trace_callback` is unsupported. One dispatcher delivers in
 registration order, preserves outer observers when inner scopes leave, and clears
-the native slot only on the last exit. Callers must check the yielded sticky
+the native slot only on the last exit. The observer holds the database RLock
+through that exit. Register on the thread executing the SQL. A parent waiting
+for an observed worker while holding this lock would block the worker.
+If trace removal or progress restoration fails, the owner closes the native
+connection before unlocking to prevent later SQL from invoking a stale callback.
+Callers must check the yielded sticky
 `failed` flag before trusting observations: SQLite suppresses callback exceptions.
 Delivery failures poison current registrations; failed native cleanup makes
 custody unavailable. Primary BaseExceptions survive cleanup failure. Constructor

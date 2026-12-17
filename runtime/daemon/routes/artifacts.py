@@ -1,6 +1,7 @@
 """Bearer-protected, org-owned artifact admission and lifecycle projections."""
 from __future__ import annotations
 
+from contextlib import closing
 from runtime.org_secrets.content import admit_async
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile
@@ -150,12 +151,13 @@ async def list_artifacts(slug: str,org: OrgDep,prefix: str = Query(''),available
                         service.lookup(info.name, conn=conn)
     await asyncio.to_thread(discover)
     with org.db.coherent_read_view() as conn:
-        for row in conn.execute('SELECT g.* FROM shared_artifacts a JOIN shared_artifact_generations g ON g.name=a.name AND g.generation=a.current_generation'):
-            if row['name'].startswith(prefix):
-                projected = service.projection(dict(row))
-                if projected['modified_at'] is None:
-                    projected['modified_at'] = values.get(row['name'],{}).get('modified_at')
-                values[row['name']] = projected
+        with closing(conn.execute('SELECT g.* FROM shared_artifacts a JOIN shared_artifact_generations g ON g.name=a.name AND g.generation=a.current_generation')) as cursor:
+            for row in cursor:
+                if row['name'].startswith(prefix):
+                    projected = service.projection(dict(row))
+                    if projected['modified_at'] is None:
+                        projected['modified_at'] = values.get(row['name'],{}).get('modified_at')
+                    values[row['name']] = projected
     return {'artifacts':[values[name] for name in sorted(values) if not available_only or values[name]['state'] not in ('recoverable','deleted','publication_pending')]}
 
 

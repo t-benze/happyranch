@@ -125,12 +125,13 @@ class _RegistrationPhase:
             raise ValueError('coding_builtin_caller_transaction')
 
     def rolled_back(self, db: Any, error: _Deferred) -> bool:
-        return (self.refusal is error and not self.committed
-                and error.cursor_closed and not getattr(error, '__notes__', ())
-                and all(p.entered and p.exited and not p.suppressed
-                        for p in (self.transaction, self.database, self.publisher))
-                and self.conn is db._conn and type(self.conn) is sqlite3.Connection
-                and not self.conn.in_transaction)
+        with db._lock:
+            return (self.refusal is error and not self.committed
+                    and error.cursor_closed and not getattr(error, '__notes__', ())
+                    and all(p.entered and p.exited and not p.suppressed
+                            for p in (self.transaction, self.database, self.publisher))
+                    and self.conn is db._conn and type(self.conn) is sqlite3.Connection
+                    and not self.conn.in_transaction)
 
 
 class CodingBuiltinStore:

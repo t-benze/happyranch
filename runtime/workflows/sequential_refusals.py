@@ -5,7 +5,7 @@ Proof ingress and post-commit publication never use the rollback adapter.
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import StrEnum
@@ -143,7 +143,7 @@ def rollback_refusals(db: Any, writer: Any) -> Iterator[Any]:
                 raise
             complete = True
     except Exception as exc:
-        if complete or body_error is not None and exc is not body_error or db._conn.in_transaction:
+        if complete or body_error is not None and exc is not body_error or db.in_transaction:
             raise
         cause = diagnostic(exc)
         if cause is None:
@@ -211,11 +211,12 @@ def remember_task(db: Any, error: BaseException, task_id: str) -> None:
     import sqlite3
     with db._lock:
         try:
-            ids = tuple(row[0] for row in db._conn.execute(
+            with closing(db._conn.execute(
                 'SELECT id FROM workflow_seq_runs WHERE source_task_id=? '
                 'UNION ALL SELECT run_id FROM workflow_seq_visits WHERE task_id=? '
                 'UNION ALL SELECT id FROM workflow_seq_runs WHERE carrier_task_id=? LIMIT 256',
-                (task_id, task_id, task_id)))
+                (task_id, task_id, task_id))) as cursor:
+                ids = tuple(row[0] for row in cursor)
         except sqlite3.Error:
             return
     remember(db, error, ids)
@@ -250,9 +251,10 @@ def observe_refusals(db: Any, surface: str, *, run_id: str | None = None,
         if source_task_id is not None:
             with db._lock:
                 try:
-                    ids = tuple(row[0] for row in db._conn.execute(
+                    with closing(db._conn.execute(
                         'SELECT id FROM workflow_seq_runs WHERE source_task_id=? AND engine_version=2 LIMIT 256',
-                        (source_task_id,)))
+                        (source_task_id,))) as cursor:
+                        ids = tuple(row[0] for row in cursor)
                 except sqlite3.Error:
                     pass
         remember(db, error, ids)

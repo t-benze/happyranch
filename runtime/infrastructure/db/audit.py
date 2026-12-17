@@ -74,10 +74,9 @@ class AuditMixin:
 
     @_synchronized
     def get_audit_logs(self, task_id: str) -> list[dict]:
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM audit_log WHERE task_id = ? ORDER BY id", (task_id,)
-        )
-        rows = cursor.fetchall()
+        ).fetchall()
         result = []
         for row in rows:
             d = dict(row)
@@ -99,14 +98,14 @@ class AuditMixin:
         a task with a long audit history from expanding the read model without
         bound and fails absent rather than consulting older rows.
         """
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM audit_log "
             "WHERE task_id = ? AND action IN ('escalation', 'orchestration_step') "
             "ORDER BY id DESC LIMIT ?",
             (task_id, limit),
-        )
+        ).fetchall()
         result: list[dict] = []
-        for row in cursor.fetchall():
+        for row in rows:
             item = dict(row)
             if item.get("payload"):
                 item["payload"] = json.loads(item["payload"])
@@ -117,15 +116,14 @@ class AuditMixin:
     def get_audit_logs_by_action(self, action: str, since: str | None = None) -> list[dict]:
         """Get audit logs filtered by action, optionally since a date."""
         if since:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
                 "SELECT * FROM audit_log WHERE action = ? AND timestamp >= ? ORDER BY id",
                 (action, since),
-            )
+            ).fetchall()
         else:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
                 "SELECT * FROM audit_log WHERE action = ? ORDER BY id", (action,)
-            )
-        rows = cursor.fetchall()
+            ).fetchall()
         result = []
         for row in rows:
             d = dict(row)

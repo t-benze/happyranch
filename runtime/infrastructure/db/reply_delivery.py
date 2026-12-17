@@ -416,12 +416,11 @@ class ReplyDeliveryMixin:
     def get_reply_delivery_state(
         self, thread_id: str, agent_name: str,
     ) -> ThreadReplyDeliveryState | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM thread_reply_delivery_state "
             "WHERE thread_id = ? AND agent_name = ?",
             (thread_id, agent_name),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         return self._row_to_reply_delivery_state(row) if row else None
 
     def _row_to_reply_breaker_episode(self, row) -> ThreadReplyBreakerEpisode:
@@ -818,11 +817,11 @@ class ReplyDeliveryMixin:
     @_synchronized
     def list_reply_delivery_states(self) -> list[ThreadReplyDeliveryState]:
         """Every per-pair reply delivery state row (diagnostic surface)."""
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM thread_reply_delivery_state "
             "ORDER BY thread_id, agent_name",
-        )
-        return [self._row_to_reply_delivery_state(r) for r in cursor.fetchall()]
+        ).fetchall()
+        return [self._row_to_reply_delivery_state(r) for r in rows]
 
 
     def _mint_reply_invocation_uncommitted(

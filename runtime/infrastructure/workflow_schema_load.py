@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 import sqlite3
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from itertools import count
 from collections.abc import Callable
@@ -78,7 +78,8 @@ def _bookend(conn: sqlite3.Connection) -> tuple | None:
         # invalid native metadata after temp_store resets (SQLite 3.53.1).
         # This counter only varies SQL text; it retains no validation state.
         temp = conn.execute(f'PRAGMA temp.schema_version -- {next(_temp_cookie_reads)}').fetchone()[0]
-        databases = tuple(tuple(row) for row in conn.execute('PRAGMA database_list'))
+        with closing(conn.execute('PRAGMA database_list')) as statement_rows:
+            databases = tuple(tuple(row) for row in statement_rows)
         if (not databases or databases[0][:2] != (0, 'main') or not databases[0][2]
                 or any(row != (1, 'temp', '') for row in databases[1:])):
             return None

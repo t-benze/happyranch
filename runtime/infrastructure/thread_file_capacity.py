@@ -15,7 +15,7 @@ import stat
 import sys
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -416,11 +416,11 @@ class ThreadFileCapacity:
 
     @staticmethod
     def _row(conn: sqlite3.Connection, usage_id: str) -> dict[str, Any]:
-        cursor = conn.execute("SELECT * FROM thread_file_usage_v1 WHERE usage_id=?", (usage_id,))
-        row = cursor.fetchone()
-        if row is None:
-            raise UploadError(UploadCode.CONFLICT)
-        return dict(zip((column[0] for column in cursor.description), row))
+        with closing(conn.execute("SELECT * FROM thread_file_usage_v1 WHERE usage_id=?", (usage_id,))) as cursor:
+            row = cursor.fetchone()
+            if row is None:
+                raise UploadError(UploadCode.CONFLICT)
+            return dict(zip((column[0] for column in cursor.description), row))
 
     @staticmethod
     def _generation(conn: sqlite3.Connection, *, advance: bool = False) -> int:
@@ -448,30 +448,31 @@ class ThreadFileCapacity:
         # is ALWAYS added separately, never discounted by this union. Release
         # preserves observations and invalidates any colliding epoch.
         epoch = inventory["epoch"]
-        objects = conn.execute(
-            "SELECT device,inode,materialized_bytes FROM thread_file_usage_v1 "
-            "WHERE kind='object' AND epoch=? ORDER BY device,inode", (epoch,))
         unknown = reserved = 0
 
         def allocations() -> Iterator[tuple[int, int, int]]:
             nonlocal unknown, reserved
-            for device, inode, materialized, held, outstanding in conn.execute(
+            with closing(conn.execute(
                     "SELECT device,inode,materialized_bytes,held_bytes,reserved_bytes "
-                    "FROM thread_file_usage_v1 WHERE kind='reservation' AND released=0 ORDER BY device,inode"):
-                used = max(materialized, held)
-                reserved += outstanding
-                if device is None or inode is None:
-                    unknown += used
-                else:
-                    yield device, inode, used
+                    "FROM thread_file_usage_v1 WHERE kind='reservation' AND released=0 ORDER BY device,inode")) as statement_rows:
+                for device, inode, materialized, held, outstanding in statement_rows:
+                    used = max(materialized, held)
+                    reserved += outstanding
+                    if device is None or inode is None:
+                        unknown += used
+                    else:
+                        yield device, inode, used
 
         # Both cursors use partial identity indexes. Keep only one group at a
         # time: a body must not allocate a 100,000-object inventory dictionary.
         def key(row: Any) -> tuple[int, int]:
             return row[0], row[1]
 
-        used = sum(max(row[2] for row in group) for _, group in itertools.groupby(
-            heapq.merge(objects, allocations(), key=key), key=key))
+        with closing(conn.execute(
+            "SELECT device,inode,materialized_bytes FROM thread_file_usage_v1 "
+            "WHERE kind='object' AND epoch=? ORDER BY device,inode", (epoch,))) as objects, closing(allocations()) as reservations:
+            used = sum(max(row[2] for row in group) for _, group in itertools.groupby(
+                heapq.merge(objects, reservations, key=key), key=key))
         return unknown + used, reserved
 
     def _disk(self, conn: sqlite3.Connection, floor: int, incoming: int = 0,

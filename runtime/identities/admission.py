@@ -6,6 +6,7 @@ Global release-reference consumers retain their separate, stronger contract.
 """
 from __future__ import annotations
 
+from contextlib import closing
 import re
 import sqlite3
 import time
@@ -93,18 +94,19 @@ def _audit_shape(conn: sqlite3.Connection, objects: list[tuple]) -> None:
             _refuse()
     if any(r[0] == 'trigger' and r[2].lower() == 'audit_log' for r in objects):
         _refuse()
-    for index in conn.execute('PRAGMA main.index_list(audit_log)'):
-        if index[2] or index[3] != 'c':
-            _refuse()
-        keys = [r for r in conn.execute(f'PRAGMA main.index_xinfo({_quote(index[1])})') if r[5]]
-        if not keys or any(r[1] < 0 or r[2].lower() not in _AUDIT_TYPES or r[4] != 'BINARY' for r in keys):
-            _refuse()
-        if index[4]:
-            sql = next((r[3] for r in objects if r[:2] == ('index', index[1])), '')
-            predicate = re.search(r'\bWHERE\b(.*)', sql, re.I | re.S)
-            allowed = re.fullmatch(rf'\s*({_IDENTIFIER})\s*=\s*\'workspace_cleanup_triggered\'\s*;?\s*', predicate[1]) if predicate else None
-            if not allowed or _identifier(allowed[1]) != 'action':
+    with closing(conn.execute('PRAGMA main.index_list(audit_log)')) as cursor:
+        for index in cursor:
+            if index[2] or index[3] != 'c':
                 _refuse()
+            keys = [r for r in conn.execute(f'PRAGMA main.index_xinfo({_quote(index[1])})') if r[5]]
+            if not keys or any(r[1] < 0 or r[2].lower() not in _AUDIT_TYPES or r[4] != 'BINARY' for r in keys):
+                _refuse()
+            if index[4]:
+                sql = next((r[3] for r in objects if r[:2] == ('index', index[1])), '')
+                predicate = re.search(r'\bWHERE\b(.*)', sql, re.I | re.S)
+                allowed = re.fullmatch(rf'\s*({_IDENTIFIER})\s*=\s*\'workspace_cleanup_triggered\'\s*;?\s*', predicate[1]) if predicate else None
+                if not allowed or _identifier(allowed[1]) != 'action':
+                    _refuse()
 
 
 def _interaction_scan(conn: sqlite3.Connection) -> list[tuple]:
@@ -130,9 +132,10 @@ def _interaction_scan(conn: sqlite3.Connection) -> list[tuple]:
             if not owned and any('identity_name_' in str(v).lower() for v in (name, table, sql or '')):
                 _refuse()
             if kind == 'table':
-                for fk in conn.execute(f'PRAGMA {schema}.foreign_key_list({_quote(name)})'):
-                    if not owned and 'identity_name_' in fk[2].lower():
-                        _refuse()
+                with closing(conn.execute(f'PRAGMA {schema}.foreign_key_list({_quote(name)})')) as cursor:
+                    for fk in cursor:
+                        if not owned and 'identity_name_' in fk[2].lower():
+                            _refuse()
             if time.monotonic() > deadline:
                 _refuse()
         if schema == 'main':

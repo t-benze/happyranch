@@ -762,7 +762,7 @@ def _initialize_runnable_startup(state: DaemonState, *, lock_proof: LockProof | 
     initial = []
     for org in state.orgs_snapshot().values():
         try:
-            org.db._conn.execute('PRAGMA busy_timeout=0')
+            org.db.execute('PRAGMA busy_timeout=0')
             startup_releases = _StartupThreadReleases(org.db, org.slug, lock_proof)
             startup_releases.no_launch_drains = org.db._team_move_coordinator.threads.capture_no_launch_drains(lock_proof)
             startup_preparations = getattr(org.orchestrator, "_startup_preparations", None)
@@ -778,7 +778,7 @@ def _initialize_runnable_startup(state: DaemonState, *, lock_proof: LockProof | 
             # from_runtime also serves direct attachment callers, which restore
             # their serving timeout. This final startup tail must not inherit
             # a fresh five-second wait at every native statement.
-            org.db._conn.execute('PRAGMA busy_timeout=0')
+            org.db.execute('PRAGMA busy_timeout=0')
             # THR-229 checkpoint C3d4b: bind the REAL owning-process boot marker
             # (the existing ``authority_v2_origin_boot_id``) and the existing
             # server-owned permission-surface reader before any startup recovery or
@@ -833,7 +833,7 @@ def _initialize_runnable_startup(state: DaemonState, *, lock_proof: LockProof | 
         state.profile_coordinator.reconcile_startup()
     for org in state.orgs_snapshot().values():
         try:
-            org.db._conn.execute('PRAGMA busy_timeout=5000')
+            org.db.execute('PRAGMA busy_timeout=5000')
         except Exception as exc:
             org._startup_publication_held = True
             org._startup_authority_error = exc

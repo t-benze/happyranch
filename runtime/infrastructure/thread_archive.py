@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+from contextlib import closing
 from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable
@@ -223,10 +224,11 @@ def after_thread_invocations_commit(scope: str) -> Callable:
                                 for start in range(0, len(tokens), 500):
                                     batch = tokens[start:start + 500]
                                     marks = ",".join("?" for _ in batch)
-                                    terminal_threads.update(r["thread_id"] for r in db._conn.execute(
+                                    with closing(db._conn.execute(
                                         "SELECT thread_id FROM thread_invocations "
                                         f"WHERE invocation_token IN ({marks}) AND status!='pending'", batch,
-                                    ))
+                                    )) as cursor:
+                                        terminal_threads.update(r["thread_id"] for r in cursor)
                         for thread_id in terminal_threads:
                             notify(thread_id, "invocation_terminal")
                         for thread_id in released_threads - terminal_threads:

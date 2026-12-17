@@ -4060,18 +4060,19 @@ def _attachment_feedback_text(detail: dict, location: str | None) -> str:
 def _attachment_stop_owner_current(orch: "Orchestrator", stopped: AttachmentCorrectionStopped) -> bool:
     from runtime.infrastructure.db.tasks import _ATTACHMENT_STOP_FIELDS, _attachment_material_digest
     db = orch._db
-    row = db._conn.execute("SELECT * FROM tasks WHERE id=?", (stopped.claim.task_id,)).fetchone()
-    if row is None or tuple(row[key] for key in _ATTACHMENT_STOP_FIELDS) != stopped.task_projection:
-        return False
-    result = db._conn.execute("SELECT * FROM task_results WHERE id=?", (stopped.claim.result_row_id,)).fetchone()
-    if result is None or _attachment_material_digest(result) != stopped.accepted_result_digest:
-        return False
-    for raw in stopped.audit_pair:
-        audit = json.loads(raw)
-        current = db._conn.execute("SELECT * FROM audit_log WHERE id=?", (audit["id"],)).fetchone()
-        if current is None or json.dumps(dict(current), sort_keys=True) != raw:
+    with db._lock:
+        row = db.fetch_one_readonly("SELECT * FROM tasks WHERE id=?", (stopped.claim.task_id,))
+        if row is None or tuple(row[key] for key in _ATTACHMENT_STOP_FIELDS) != stopped.task_projection:
             return False
-    return True
+        result = db.fetch_one_readonly("SELECT * FROM task_results WHERE id=?", (stopped.claim.result_row_id,))
+        if result is None or _attachment_material_digest(result) != stopped.accepted_result_digest:
+            return False
+        for raw in stopped.audit_pair:
+            audit = json.loads(raw)
+            current = db.fetch_one_readonly("SELECT * FROM audit_log WHERE id=?", (audit["id"],))
+            if current is None or json.dumps(dict(current), sort_keys=True) != raw:
+                return False
+        return True
 
 
 def _attachment_owned_effect(

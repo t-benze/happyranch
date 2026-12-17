@@ -2195,7 +2195,9 @@ A0b-2's composed native trace ownership, registration order, repeated cached and
 cursor/script delivery, equal callbacks, BaseException/failed-native-cleanup
 restoration, sticky observer failures, real rolled-back main/TEMP DDL and
 assigning/restored configuration. Outer instrumentation registers through
-`Database.observe_trace`, so it composes with the actual load observer. These
+`Database.observe_trace` on the SQL thread so it composes with the actual load
+observer. The copied-context thread probe checks exclusion while the load
+holds the lock and full foreign-key validation after release. These
 focused cases use real SQLite and the legacy complete reader; they do not certify
 the entire sequential owner/ledger matrix or production-size timing. The [goal-end pass](#goal-end-workflow-schema-pass) includes trace custody.
 
@@ -3177,11 +3179,13 @@ bindings only in their own blocks. A later item in a compound `with` runs
 inside earlier items. DB001 rejects reuse of a view or cursor name by overlapping
 `with` targets in the same function, including compound items. Sibling blocks
 may reuse names. Passing the connection to a synchronous helper is allowed.
-Consume a cursor directly with `fetchone()`, `fetchall()`, `fetchmany()`,
+The checker recognizes direct consumption with `fetchone()`, `fetchall()`, `fetchmany()`,
 a `for` iterable, a list/set/dict comprehension, a sole argument to `list`,
 `tuple`, `set`, `sorted`, `dict` or `next`, or `with closing(...) as rows`.
 A conditional in one of these positions needs a direct cursor or empty
-literal on each branch. Assigning the cursor, capturing it in a generator
+literal on each branch. Syntax alone cannot prove cleanup on refusal. Use
+`closing` for streaming reads inside the view, even for a direct loop.
+Assigning the cursor, capturing it in a generator
 or nested scope, or returning it inside a container fails DB001. A named
 `rows` permits the same fetches, eager iteration, `list`, `tuple`, `set`,
 `sorted`, metadata reads (`description`, `rowcount`, `lastrowid`) and `close()`.
@@ -3193,17 +3197,21 @@ access line (stripped and newline-joined). Extra and stale references fail.
 
 DB003 compares the Class B/D debt in `scripts/shared_connection_baseline.txt`
 against the reviewed counts in `scripts/shared_connection_baseline.pin` per
-owner and signature. Additions, substitutions and extra copies fail. When
-migrating a site, delete its reference from both files so the ceiling drops
-with the debt. Review the pin for deletions only. This works in shallow checkouts.
+owner and signature. Both inventories are now empty. Keep this zero ceiling.
+Additions, substitutions and extra copies fail against the reviewed pin.
+Review the pin for deletions only. This works in shallow checkouts.
 Dynamic reflection, indirect aliases and lock ownership across calls still
 require review. DB002 requires the synchronized, closing, eager-fetch shape of
 `Database.execute`. Changes to that contract require reviewing the rule too.
 
 Run `PYTHONPATH=$PWD uv run --frozen pytest scripts/test_shared_connection.py -q -s --tb=short`
 separately for #2190. The subprocess uses a temporary database, a 20-second
-native traceback deadline and a 35-second parent timeout. This focused check
-stays outside required CI.
+native traceback deadline and a 35-second parent timeout. Other private cases
+check route and startup SQL, transaction probes, heartbeat ownership, trace
+exclusion, interrupted budget setup and failed hook removal. Retained-exception
+cases include a nested audit fetch refused by the census row factory.
+While the error stays live, the next thread must register a function and
+observe an independent commit. This focused check stays outside required CI.
 
 The hosted job also runs these stdlib-only stability guards and their isolated
 synthetic CLI companions (THR-416). Run them locally in addition to `boundary-lint`;

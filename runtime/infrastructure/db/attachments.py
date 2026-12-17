@@ -256,12 +256,11 @@ class AttachmentsMixin:
     def get_thread_scoped_attachment(
         self, thread_id: str, attachment_id: str
     ) -> ThreadScopedAttachment | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM thread_scoped_attachments "
             "WHERE thread_id = ? AND attachment_id = ?",
             (thread_id, attachment_id),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         if not row:
             return None
         return ThreadScopedAttachment(
@@ -278,11 +277,11 @@ class AttachmentsMixin:
     def list_thread_scoped_attachments(
         self, thread_id: str
     ) -> list[ThreadScopedAttachment]:
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM thread_scoped_attachments "
             "WHERE thread_id = ? ORDER BY created_at",
             (thread_id,),
-        )
+        ).fetchall()
         return [
             ThreadScopedAttachment(
                 attachment_id=row["attachment_id"],
@@ -293,7 +292,7 @@ class AttachmentsMixin:
                 uploaded_by=row["uploaded_by"],
                 created_at=row["created_at"],
             )
-            for row in cursor.fetchall()
+            for row in rows
         ]
 
     @_synchronized
@@ -320,12 +319,11 @@ class AttachmentsMixin:
     def get_task_attachment(
         self, task_id: str, storage_key: str
     ) -> TaskAttachmentRecord | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM task_attachments "
             "WHERE task_id = ? AND storage_key = ?",
             (task_id, storage_key),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         if not row:
             return None
         return TaskAttachmentRecord(
@@ -343,11 +341,11 @@ class AttachmentsMixin:
 
     @_synchronized
     def list_task_attachments(self, task_id: str) -> list[TaskAttachmentRecord]:
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM task_attachments "
             "WHERE task_id = ? ORDER BY ordinal",
             (task_id,),
-        )
+        ).fetchall()
         return [
             TaskAttachmentRecord(
                 id=row["id"],
@@ -361,7 +359,7 @@ class AttachmentsMixin:
                 created_at=row["created_at"],
                 legacy_status=row["legacy_status"] if "legacy_status" in row.keys() else None,
             )
-            for row in cursor.fetchall()
+            for row in rows
         ]
 
     @_synchronized
@@ -424,11 +422,10 @@ class AttachmentsMixin:
     def get_task_attachment_by_storage_key(
         self, storage_key: str
     ) -> TaskAttachmentRecord | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             "SELECT * FROM task_attachments WHERE storage_key = ?",
             (storage_key,),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         if not row:
             return None
         return TaskAttachmentRecord(
