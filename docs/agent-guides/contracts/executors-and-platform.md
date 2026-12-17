@@ -67,9 +67,12 @@ After a failed live bind, successful original clean retirement compare-clears
 only the saved bind-failure generation; newer causes and failed retirement remain
 blocked. An unclean return stays recovery-owned. See the
 [lifecycle contract](runtime-lifecycle.md#outstanding-host-cleanup-1944-slice-2).
-The installed org publisher requires original-producer closure and an exact
+For Founder abort the org publisher requires original-producer closure and an exact
 final lifecycle row, then appends cleanup evidence before retiring its matching
-record and control. Uncertain records stay publish-pending. Health exposes the
+record and control. THR-407 seq88 separately permits exact unbound thread
+spawn-failure retirement after inactive owner proof and three spaced fresh
+native absence checks with durable audit readback. Uncertain records stay
+publish-pending. Health exposes the
 global cleanup block, outstanding obligations and automatic retry status. See the
 [host protocol](../../specs/2026-08-24-host-resource-concurrency.md#exact-linux-cleanup-observations-1944-slice-1).
 

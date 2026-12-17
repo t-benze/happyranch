@@ -221,6 +221,11 @@ class TaskCleanupPublisher:
         self._before = 0
         self._match: tuple[int, str, StartedBoundary, str] | None = None
 
+    @property
+    def startup_audit_cutoff(self) -> int | None:
+        """Shared pre-admission high water for this exact org and database."""
+        return self._cutoff
+
     def capture_boundary(self) -> None:
         # The coordinator keeps this org's admission cause until capture; an
         # unaccounted startup org inventory additionally keeps a host cause.
