@@ -220,6 +220,26 @@ export function dismissDeliveredDiscussion(id: string): void {
  * `auto` runs at most once per command per tab. Both reads are pinned to the
  * storing target's generation; off that target nothing is read.
  */
+/**
+ * Panels currently showing each stored command in this tab. A settled draft
+ * that becomes visible again (no panel was showing it) re-reads its task's
+ * destination, so a sibling that linked the tree meanwhile is not missed.
+ */
+const shownBy = new Map<string, number>();
+export function showDiscussion(record: PendingDiscussionSend, actions: TaskDiscussionActions): () => void {
+  const id = pendingDiscussionId(record);
+  const before = shownBy.get(id) ?? 0;
+  shownBy.set(id, before + 1);
+  if (before === 0 && record.undelivered && resolutions.get(id)?.state === 'undelivered') {
+    void resolveDiscussion(record, actions, false);
+  }
+  return () => {
+    const left = (shownBy.get(id) ?? 1) - 1;
+    if (left > 0) shownBy.set(id, left);
+    else shownBy.delete(id);
+  };
+}
+
 export function resolveDiscussion(
   record: PendingDiscussionSend,
   actions: TaskDiscussionActions,
@@ -263,6 +283,9 @@ export function resolveDiscussion(
         setResolution(id, { state: 'uncertain' });
         return;
       }
+      // This run already reads the destination: the stored-state change it
+      // writes must not start a second automatic read in this tab.
+      autoStarted.add(`${id}:draft`);
       try {
         writePendingDiscussion({ ...record, undelivered: true });
       } catch {

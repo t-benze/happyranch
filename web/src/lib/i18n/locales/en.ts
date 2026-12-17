@@ -5850,6 +5850,7 @@ export const en = {
   "tasks.discuss.recovery.copied": "Copied",
   "tasks.discuss.recovery.discard": "Discard",
   "tasks.discuss.recovery.blocksSend": "You can send again once the earlier send above is confirmed.",
+  "tasks.discuss.viewUnavailable": "This task couldn’t be refreshed. Your text is kept, and sending is paused until the task loads again.",
   "tasks.discuss.recovery.listHeading": { one: "A task discussion send isn’t confirmed yet. Open its task to check it:", other: "{count} task discussion sends aren’t confirmed yet. Open each task to check it:" },
   "tasks.discuss.recovery.checkTaskAria": "Check the earlier discussion send for {task}",
   "tasks.discuss.recovery.destinationUnknown": "Couldn’t confirm whether this task already has a discussion. Check again before sending it, or copy the text.",

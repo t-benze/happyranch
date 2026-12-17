@@ -402,14 +402,22 @@ function useThreadTailSSE(threadId: string | undefined): void {
     // THR-441 `discussion_card`) and can arrive before the first REST page.
     // `outstanding` holds replayed sequences that still need an authoritative
     // REST copy (seq -> time recorded); `replayOnly` holds sequences shown
-    // from replay that no REST read has returned yet. One coalesced
-    // /messages read (never more than one in flight, and never while another
-    // read of the same query is running) settles them. A failed read keeps
-    // them for the next tail event or reconnect; dedupe stays by seq.
+    // from replay that no REST read has returned yet. Live seq-bearing events
+    // (previews and system rows, no body) are outstanding too: an
+    // invalidation can share a /messages read that started before them. A
+    // reconnect sets `catchUp`: replay restarts at since_seq=0 and is capped,
+    // so rows written while the tail was down are read from REST, which owns
+    // the cursor. One coalesced /messages read (never more than one in
+    // flight, and never while another read of the same query is running)
+    // settles them. A pending first read is awaited; a failed one is retried
+    // once by the next tail event or reconnect (never in a loop). Dedupe
+    // stays by seq.
     const outstanding = new Map<number, number>();
     const replayOnly = new Set<number>();
     let reading = false;
     let afterSettle = false;
+    let opened = false;
+    let catchUp = 0;
     const restHas = (data: InfiniteData<ThreadMessagesPage>, seq: number): boolean => {
       if (replayOnly.has(seq)) return false;
       if (data.pages.some((page) => page.messages.some((m) => m.seq === seq))) return true;
@@ -418,7 +426,7 @@ function useThreadTailSSE(threadId: string | undefined): void {
       return !!last?.has_more;
     };
     const reconcile = (): void => {
-      if (outstanding.size === 0 || reading || ctl.signal.aborted) return;
+      if ((outstanding.size === 0 && catchUp === 0) || reading || ctl.signal.aborted) return;
       const state = qc.getQueryState(messagesKey);
       if (state?.fetchStatus === 'fetching') {
         // That read may predate these rows: check again once it settles.
@@ -426,22 +434,29 @@ function useThreadTailSSE(threadId: string | undefined): void {
         return;
       }
       const data = qc.getQueryData<InfiniteData<ThreadMessagesPage>>(messagesKey);
-      if (!data) {
-        // The initial load owns the first read; check after it settles.
+      if (!data && state?.status !== 'error') {
+        // The initial load owns a pending first read; check after it settles.
         afterSettle = true;
         return;
       }
-      for (const seq of [...outstanding.keys()]) if (restHas(data, seq)) outstanding.delete(seq);
-      if (outstanding.size === 0) return;
+      // No data after a failed first read: this call starts the one retry.
+      if (data) for (const seq of [...outstanding.keys()]) if (restHas(data, seq)) outstanding.delete(seq);
+      if (outstanding.size === 0 && catchUp === 0) return;
       reading = true;
+      afterSettle = false;
       const started = Date.now();
+      const caughtUp = catchUp;
       qc.refetchQueries({ queryKey: messagesKey, exact: true }, { throwOnError: true }).then(
         () => {
+          reading = false;
           // Authoritative: whatever REST returned for rows recorded before this read stands.
           for (const [seq, at] of [...outstanding]) if (at <= started) outstanding.delete(seq);
+          if (catchUp === caughtUp) catchUp = 0;
+          // Events or a reconnect that arrived during this read get one more check.
+          if (outstanding.size > 0 || catchUp > 0) reconcile();
         },
-        () => undefined,
-      ).finally(() => { reading = false; });
+        () => { reading = false; },
+      );
     };
     const unsubscribeCache = qc.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated' || JSON.stringify(event.query.queryKey) !== messagesHash) return;
@@ -458,8 +473,13 @@ function useThreadTailSSE(threadId: string | undefined): void {
     subscribeSSE<ThreadTailEvent | ThreadMessage>(path, {
       signal: ctl.signal,
       query,
-      // A (re)connect retries anything a failed read left outstanding.
-      onOpen: () => reconcile(),
+      // A reconnect catches up from REST (replay restarts at 0 and is
+      // capped) and retries anything a failed read left outstanding.
+      onOpen: () => {
+        if (opened) catchUp += 1;
+        opened = true;
+        reconcile();
+      },
       onMessage: (ev) => {
         // Replay events are full ThreadMessage objects (kind ∈ {message,
         // decline, system}); live events are ThreadTailEvent previews or
@@ -516,6 +536,9 @@ function useThreadTailSSE(threadId: string | undefined): void {
             },
           );
         } else {
+          // The invalidation below may share a read that started before this
+          // event: keep its seq outstanding until a REST read covers it.
+          outstanding.set(ev.seq as number, Date.now());
           // Preview, invocation-lifecycle, or system event — invalidate to
           // refetch the canonical rows (responder_status lives in messages;
           // dispatched tasks live in thread-tasks; the GH-688 Phase 1

@@ -16,10 +16,12 @@ import { Button } from '@/design-system/primitives/Button';
 import { useTaskDiscussion } from '@/hooks/tasks';
 import { useThreadRoutes } from '@/hooks/threads';
 import { useTranslation } from '@/hooks/i18n';
+import type { TaskDiscussion } from '@/lib/api/types';
 import {
   clearPendingDiscussion,
   dismissDeliveredDiscussion,
   resolveDiscussion,
+  showDiscussion,
   useDeliveredDiscussions,
   useDiscussionResolution,
   usePendingDiscussions,
@@ -36,9 +38,17 @@ interface Props {
    * still unlinked. The stored draft is kept until a new send replaces it.
    */
   onEdit?: (record: PendingDiscussionSend) => void;
+  /**
+   * The page's current read of this step on this target: its discussion
+   * projection, or `null` while that read is failing. It is never older than
+   * a draft's own destination read (which writes the same cache), and a
+   * linked tree never becomes unlinked, so a winner here is final and a
+   * failing read offers no Edit and send.
+   */
+  latest?: { discussion: TaskDiscussion | null | undefined } | null;
 }
 
-export function DiscussionRecovery({ scope, records, onEdit }: Props): JSX.Element | null {
+export function DiscussionRecovery({ scope, records, onEdit, latest }: Props): JSX.Element | null {
   const { t, render } = useTranslation();
   const threadRoutes = useThreadRoutes();
   const delivered = useDeliveredDiscussions(scope.target, scope.slug, scope.taskId);
@@ -64,7 +74,7 @@ export function DiscussionRecovery({ scope, records, onEdit }: Props): JSX.Eleme
         </div>
       ))}
       {records.map((record) => (
-        <RecoveryItem key={record.command.request_key} record={record} onEdit={onEdit} />
+        <RecoveryItem key={record.command.request_key} record={record} onEdit={onEdit} latest={latest} />
       ))}
     </section>
   );
@@ -74,9 +84,10 @@ function QuestionText({ text }: { text: string }): JSX.Element {
   return <p className="text-text-primary bg-surface-sunken rounded-sm p-2 break-words whitespace-pre-wrap">{text}</p>;
 }
 
-function RecoveryItem({ record, onEdit }: {
+function RecoveryItem({ record, onEdit, latest }: {
   record: PendingDiscussionSend;
   onEdit?: (record: PendingDiscussionSend) => void;
+  latest?: Props['latest'];
 }): JSX.Element {
   const { t, render, locale } = useTranslation();
   const threadRoutes = useThreadRoutes();
@@ -96,6 +107,11 @@ function RecoveryItem({ record, onEdit }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [record.undelivered]);
 
+  // A settled draft shown again re-reads its destination (shared per tab).
+  useEffect(() => showDiscussion(record, actions),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []);
+
   // A record stored as undelivered never shows as an unconfirmed send.
   const stale = record.undelivered && (resolution?.state === 'checking' || resolution?.state === 'uncertain');
   const state = !resolution || stale ? (record.undelivered ? 'reconciling' : 'checking') : resolution.state;
@@ -107,8 +123,11 @@ function RecoveryItem({ record, onEdit }: {
 
   if (state === 'undelivered' || state === 'reconciling') {
     const discussion = resolution?.state === 'undelivered' ? resolution.discussion : null;
-    const winner = discussion && (discussion.kind === 'native' || discussion.kind === 'manual') && discussion.thread_id ? discussion.thread_id : null;
-    const editable = state === 'undelivered' && discussion?.kind === 'none';
+    const linked = (d: TaskDiscussion | null | undefined) => d && (d.kind === 'native' || d.kind === 'manual') && d.thread_id ? d.thread_id : null;
+    const winner = linked(latest?.discussion) ?? linked(discussion);
+    // Edit and send only while every current read agrees the tree is unlinked.
+    const editable = state === 'undelivered' && !winner && discussion?.kind === 'none'
+      && latest !== null && latest?.discussion?.kind !== 'unavailable';
     const unknown = state === 'undelivered' && !winner && !editable;
     const discard = () => clearPendingDiscussion(record.scope, key);
     return (

@@ -6114,7 +6114,8 @@ defines the disclosure and delivery rules.
   Stored records are shown on task detail whatever the link state and inside
   the composer. Both share one resolution per command and tab
   (`discussionStore.ts`): the record is read automatically at most once per
-  tab, with **Check again** for more, and concurrent reads of the same record
+  tab (an `absent` receipt's own switch to a saved draft does not start a
+  second read), with **Check again** for more, and concurrent reads of the same record
   share one request. A receipt read (and the destination read below) is pinned
   to the generation of the target that stored the command, including across a
   401 bearer refresh (`pinnedRead`); after a target switch it fails as a stale
@@ -6125,24 +6126,35 @@ defines the disclosure and delivery rules.
   sent and then reads the task again from the server before offering any
   action: a linked tree shows the winning thread (copy or discard), an
   unlinked tree offers **Edit and send**, and a failed or unavailable read
-  offers **Check again**. Edit and send keeps the stored draft until the
+  offers **Check again**. The offer follows the newest task data: a winner in
+  the page's current task read (a linked tree never unlinks) replaces a
+  stored `none`, a failing page read withdraws Edit and send, and a settled
+  draft that becomes visible again (no panel in the tab was showing it) reads
+  the destination once more. Edit and send keeps the stored draft until the
   composer stores its new command. The Tasks page counts unconfirmed sends and
   saved unsent drafts separately, per command, with links to each step. The
   link itself never counts as delivery, and a new send waits while an earlier
   one is unresolved. The composer on task detail belongs to the target, org
   and step it was opened for; changing any of them closes it, and the list
-  composer is not shown under another target or org.
+  composer is not shown under another target or org. It is rendered outside
+  the page body, so a failed task or chain refresh (for example after another
+  tab's send committed) keeps it open with its unsent text and last task
+  snapshot; Send stays disabled, with a note, until both reads recover.
 - **Thread transcript.** A Founder question with `discussion_card` shows the
   frozen card beneath it. The step link opens the selected task, the top-level
   task is listed when different, and the inline outcome or the conditional
   delayed rule follows (status and link once on finish, skipped if readers
   changed or the thread was archived). Tail replay rows never move the REST
   page cursor and are not appended while REST pages remain. A replay row that
-  arrives before the first REST page, and a card-less Founder row that no REST
-  read has returned yet (including a duplicate replayed on reconnect), are
-  reconciled by one coalesced `/messages` read once no other read of that
-  transcript is running. A failed read is retried on the next tail event or
-  reconnect, not in a loop. Rows are deduplicated by seq and merged by
+  arrives before the first REST page, a card-less Founder row that no REST
+  read has returned yet (including a duplicate replayed on reconnect), and a
+  live seq-bearing event without a body (which may share a read that started
+  before it) are reconciled by one coalesced `/messages` read once no other
+  read of that transcript is running. A pending first read is awaited; a
+  failed read (including a failed first read with no page yet) is retried
+  once by the next tail event or reconnect, not in a loop. Every reconnect
+  also triggers that read, because replay restarts at `since_seq=0` and is
+  capped at 1,000 rows: REST owns the cursor and its pages return later rows. Rows are deduplicated by seq and merged by
   transcript key without dropping card data. A `task_discussion_result` SYSTEM
   row reads "Top-level task … finished" with its status. A withheld delivery
   shows **Result not shared** and the reason in the task detail rail.

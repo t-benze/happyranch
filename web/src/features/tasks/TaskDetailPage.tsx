@@ -1190,8 +1190,30 @@ export function TaskDetailPage(): JSX.Element {
 
   // The independent native classification must arrive before any task row or
   // parent is rendered. A late workflow response cannot flash a carrier.
-  if (!presentation) return <ContentWrap>{chainQuery.isError || chainQuery.data
-    ? <WorkflowUnavailable retry={() => chainQuery.refetch()} /> : <WorkflowSkeleton />}</ContentWrap>;
+  // The open composer sits at a fixed position outside the refresh-dependent
+  // page body: a failed task or chain refresh (for example after another
+  // tab's send committed) never unmounts it or loses its unsent text. It
+  // keeps the last task snapshot of its own scope, and Send stays disabled
+  // until both authoritative reads are available again.
+  const discussTask = taskQuery.data?.task_id === taskId ? taskQuery.data : undefined;
+  const discussDialog = discussOpen && discussTask ? (
+    <DiscussTaskDialog
+      key={discussScopeKey}
+      task={discussTask}
+      unavailable={!task.data || !presentation}
+      editing={discussFor?.editing}
+      onClose={() => { setDialog(null); setDiscussFor(null); }}
+      onCommitted={(threadId) => { setDialog(null); setDiscussFor(null); navigate(threadRoutes.detail(threadId)); }}
+    />
+  ) : null;
+
+  if (!presentation) return (
+    <>
+      <ContentWrap>{chainQuery.isError || chainQuery.data
+        ? <WorkflowUnavailable retry={() => chainQuery.refetch()} /> : <WorkflowSkeleton />}</ContentWrap>
+      {discussDialog}
+    </>
+  );
   if (presentation.is_carrier) return <Navigate replace to={presentation.parent_task_id ? routes.detail(presentation.parent_task_id) : routes.inbox()} />;
   const shownTask = task.data ? { ...task.data, parent_task_id: presentation.parent_task_id } : null;
 
@@ -1322,6 +1344,7 @@ export function TaskDetailPage(): JSX.Element {
                 <DiscussionRecovery
                   scope={{ target: targetIdentity, slug: slug ?? '', taskId }}
                   records={pendingDiscussions}
+                  latest={task.data ? { discussion: task.data.discussion } : null}
                   onEdit={(record) => { setDiscussFor({ scopeKey: discussScopeKey, editing: record }); setDialog('discuss'); }}
                 />
               )}
@@ -1443,21 +1466,13 @@ export function TaskDetailPage(): JSX.Element {
             )}
           </div>
       </ContentWrap>
+      {discussDialog}
 
       {dialog === 'cancel' && (
         <CancelTaskDialog taskId={taskId} onClose={() => setDialog(null)} />
       )}
       {dialog === 'revisit' && (
         <RevisitTaskDialog taskId={taskId} onClose={() => setDialog(null)} />
-      )}
-      {discussOpen && task.data?.task_id === taskId && (
-        <DiscussTaskDialog
-          key={discussScopeKey}
-          task={task.data}
-          editing={discussFor?.editing}
-          onClose={() => { setDialog(null); setDiscussFor(null); }}
-          onCommitted={(threadId) => { setDialog(null); setDiscussFor(null); navigate(threadRoutes.detail(threadId)); }}
-        />
       )}
       {dialog === 'resolve-continue' && (
         <ResolveEscalationDialog

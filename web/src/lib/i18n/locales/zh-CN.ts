@@ -5658,6 +5658,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "tasks.discuss.recovery.copied": "已复制",
   "tasks.discuss.recovery.discard": "丢弃",
   "tasks.discuss.recovery.blocksSend": "上方之前的发送确认后，才能再次发送。",
+  "tasks.discuss.viewUnavailable": "无法刷新此任务。你的文本已保留，任务重新加载前暂停发送。",
   "tasks.discuss.recovery.listHeading": { other: "有 {count} 次任务讨论发送尚未确认。请打开对应任务进行检查：" },
   "tasks.discuss.recovery.checkTaskAria": "检查 {task} 之前的讨论发送",
   "tasks.discuss.recovery.destinationUnknown": "无法确认此任务是否已有讨论。发送前请再次检查，或复制文本。",

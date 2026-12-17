@@ -68,6 +68,12 @@ interface Props {
    * required). Its record is kept until this dialog stores a new command.
    */
   editing?: PendingDiscussionSend;
+  /**
+   * The page's authoritative task or chain read is failing. The composer stays
+   * open with its text (and `task` is the last snapshot of this step), but
+   * nothing can be sent until both reads recover.
+   */
+  unavailable?: boolean;
 }
 
 type Notice =
@@ -181,7 +187,7 @@ function emptyForm(task: TaskRecord, agents: AgentSummary[], subject: string): D
   return { mode: 'new', subject, agents: owner, threadId: null, question: '' };
 }
 
-export function DiscussTaskDialog({ task, onClose, onCommitted, editing }: Props): JSX.Element {
+export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavailable = false }: Props): JSX.Element {
   const { t, render } = useTranslation();
   const slug = useOrgSlug() ?? '';
   const taskId = task.task_id;
@@ -307,7 +313,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing }: Props
   };
 
   const send = async () => {
-    if (submittingRef.current || !eligible || !body || blocked || !target) return;
+    if (submittingRef.current || !eligible || !body || blocked || unavailable || !target) return;
     submittingRef.current = true;
     const scope: DiscussionScope = { target, slug, taskId };
     const sent: PendingDiscussionSend = {
@@ -397,6 +403,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing }: Props
             <DiscussionRecovery
               scope={{ target, slug, taskId }}
               records={records}
+              latest={unavailable ? null : { discussion: task.discussion }}
               onEdit={(restored) => {
                 if (locked) return;
                 setNotice(null);
@@ -406,6 +413,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing }: Props
             />
           )}
           {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
+          {unavailable && <p role="status" className="text-text-secondary text-xs">{t('tasks.discuss.viewUnavailable')}</p>}
 
           <fieldset className="flex min-w-0 flex-col gap-2">
             <legend className="text-text-secondary mb-1 text-xs font-semibold tracking-wider uppercase">
@@ -493,7 +501,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing }: Props
 
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={phase === 'sending'}>{t('common.cancel')}</Button>
-          <Button onClick={() => void send()} disabled={!eligible || previewLoading || locked || blocked || !target} loading={phase === 'sending'}>
+          <Button onClick={() => void send()} disabled={!eligible || previewLoading || locked || blocked || unavailable || !target} loading={phase === 'sending'}>
             {phase === 'sending' ? t('tasks.discuss.sending') : submitLabel}
           </Button>
         </DialogFooter>
