@@ -2011,7 +2011,8 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.store.read_entry(f"MEM-{n:03}").body, note["body"] + "\n")
         for table in ("threads", "thread_messages", "dream_kb_candidates"):
             self.assertEqual(len(rows(self.org, table)), 1)
-        self.assertEqual(self.db.list_dream_kb_candidates(dream_id="DRM-001")[0].status, "pending")
+        row, = self.db.list_dream_kb_candidates(dream_id="DRM-001")
+        self.assertEqual((row.status, row.promoted_kb_slug), ("promoted", payload["kb_candidates"][0]["slug"]))
         self.assertEqual(list((self.org.root / "dreams").glob("*.md")), [Path(dream.transcript_path)])
         self.assertIn(dream.founder_thread_id, Path(dream.transcript_path).read_text())
         self.assertEqual([r["action"] for r in self.db.get_audit_logs("DRM-001")],
