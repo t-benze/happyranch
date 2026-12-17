@@ -148,27 +148,78 @@ valid and readable without migration.
 
 ## Founder authoring and return findings
 
-A team manager with an active, current, non-recovery task session can
-create a new org workflow. Use your own SID and an absolute file path.
+- Only team managers can create org workflows through the agent CLI.
+  Use your own active, current, non-recovery task session. Never supply
+  actor fields or a bearer.
+- Use 1–16 nodes with 1–7 paths each. Each return destination has a fixed
+  maximum of two revisions. Omit limits from the create request.
+- Every new workflow starts Disabled, even if its name already exists.
+  The Founder must click **Allow runs** before launch.
+- Agents cannot edit or retire (delete) org workflows or change run
+  settings. Those actions are reserved for the Founder. Coding is
+  read-only, but the Founder can retire it.
+
+In **Feature delivery**, Review sends approved work to QA or returns it
+to Development for changes. Each `to.key` matches a node's unique nonzero
+16-digit lowercase hex key. This create request is pretty-printed for readability.
+
+```json
+{
+  "format": "org-workflow-save@1",
+  "identity": null,
+  "base_version": 0,
+  "operation_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "submitted_revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "document": {
+    "format": "org-workflow@1",
+    "name": "Feature delivery",
+    "nodes": [
+      {
+        "key": "0000000000000001",
+        "name": "Development",
+        "responsibilities": "Implement the request and report the changes and checks.",
+        "paths": [
+          {"label": "Done", "to": {"kind": "node", "key": "0000000000000002"}}
+        ]
+      },
+      {
+        "key": "0000000000000002",
+        "name": "Review",
+        "responsibilities": "Review the changes and explain any required fixes.",
+        "paths": [
+          {"label": "Approved", "to": {"kind": "node", "key": "0000000000000003"}},
+          {"label": "Changes requested", "to": {"kind": "node", "key": "0000000000000001"}}
+        ]
+      },
+      {
+        "key": "0000000000000003",
+        "name": "QA",
+        "responsibilities": "Verify the reviewed changes against the request and report the results.",
+        "paths": [
+          {"label": "Done", "to": {"kind": "complete"}}
+        ]
+      }
+    ]
+  }
+}
+```
+
+For each new workflow, replace `operation_key` and `submitted_revision` with
+independent fresh 32-digit lowercase hex values. Run
+`python -c 'import secrets; print(secrets.token_hex(16))'` once per value.
+The file you send must be canonical JSON with sorted keys, compact UTF-8
+and no trailing newline. Use your own SID and an absolute file path.
 
 ```bash
 happyranch workflows authoring create --org ORG --session-id SID --from-file /absolute/create.json --json
 ```
 
-Send canonical `org-workflow-save@1` JSON with `identity: null`,
-`base_version: 0`, independent fresh 32-lowercase-hex `operation_key` and
-`submitted_revision`, and an `org-workflow@1` document. Use sorted keys,
-compact UTF-8 and no trailing newline. Omit return limits. Each return
-destination gets two revisions. Never supply actor fields or a bearer.
 Keep the original bytes and `org-workflow-receipt@2`. If the outcome is
 uncertain, only the same manager can recover it by repeating the exact
 command bytes and key from a current eligible session.
 
-Every new identity starts Disabled, even under an existing name.
-Only the Founder can Allow or Disable runs, edit or retire an org
-workflow, or retire Coding. Coding stays read-only. Use the exact
-Allowed selector at launch. Edits and retirement leave existing runs
-on their launch pins.
+Use the exact Allowed selector at launch. Edits and retirement leave
+existing runs on their launch pins.
 
 At a custom return limit the initiating manager may only cancel. A
 confirmed crash or timeout holds the visit. Keep unknown work outstanding.
