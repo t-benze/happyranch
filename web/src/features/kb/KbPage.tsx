@@ -1,18 +1,7 @@
-import { useIdentityPresentation } from '@/hooks/identities';
 /**
  * KbPage — the Knowledge surface (§4.5).
  *
  * List view: folder rail (filters by topic) + stacked entry feed.
- * The feed shows live KB documents ONLY. Pending dream-proposed
- * candidates live in a DEDICATED Candidates view — reached via the
- * rail's "Candidates (N)" row or the header pending pill — so they
- * never flood the document feed. Candidate cards keep the accent
- * crescent-moon glyph. The pending-count (N) is the live count of
- * per-dream `status==='pending'` candidates, not the stored total.
- *
- * Detail view: fully-rendered KB doc by slug OR candidate review
- * gate with Accept/Dismiss. Accept promotes the candidate to a live
- * entry (shared STEP-1 route, consistent across surfaces).
  *
  * Usage label: "viewed Nx (CLI)" from kb_views data (PRD §4.5 K1).
  *
@@ -25,7 +14,6 @@ import { useNavigate, useParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { useKbRoutes, useKBList, useKBSearch, useKBStats } from '@/hooks/kb';
 import { useDensity } from '@/hooks/density';
-import { useDreamsList } from '@/hooks/dreams';
 import { ContentWrap } from '@/design-system/layouts/ContentWrap/ContentWrap';
 import { PageTitle } from '@/design-system/patterns/PageTitle';
 import { EmptyState } from '@/design-system/patterns/EmptyState';
@@ -37,29 +25,9 @@ import { KbEntryDetailPane } from './KbEntryDetailPane';
 import { ComposeKbEntryDialog } from './ComposeKbEntryDialog';
 import { useTranslation } from '@/hooks/i18n';
 import { formatCountFor } from '@/lib/i18n';
-import type { DreamKbCandidate } from '@/hooks/dreams';
 import { features } from '@/config/features';
 
 const COMPOSE_ENABLED = features.kb_compose_ui;
-
-/* ------------------------------------------------------------------ */
-/*  Crescent moon icon                                                 */
-/* ------------------------------------------------------------------ */
-
-function CrescentMoonBadge({ className }: { className?: string }): JSX.Element {
-  return (
-    <svg
-      className={cn('text-accent-default inline-block shrink-0', className)}
-      width="16"
-      height="16"
-      viewBox="0 0 24 24"
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      <path d="M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a6.4 6.4 0 0 1-4.54 1.86c-3.53 0-6.4-2.87-6.4-6.4 0-1.62.6-3.1 1.6-4.24A9 9 0 0 0 12 3Z" />
-    </svg>
-  );
-}
 
 /* ------------------------------------------------------------------ */
 /*  Folder rail icons + grouped rail (KB-01)                           */
@@ -100,14 +68,6 @@ function FolderIcon(): JSX.Element {
  * one row per existing `type`, with folder icons and per-value counts) and a
  * TAGS section (pills over the existing `tags[]` field). Both are backed by
  * fields that already ship on KBEntry.
- *
- * DATA FENCE (Confusion Protocol / honesty fence): the design also shows an
- * ORIGIN → "from dreams" facet. KBEntry carries NO origin/from-dream field, so
- * an origin facet over LIVE entries cannot be honestly backed — it is OMITTED
- * (not zero-faked); the rail test `does NOT zero-fake…` guards this. The only
- * real from-dream signal is the dream-proposed CANDIDATES queue, which already
- * has its own rail row below (kept unchanged) rather than being relabelled as
- * an entry-origin facet.
  */
 function GroupedFolderRail({
   folders,
@@ -115,9 +75,6 @@ function GroupedFolderRail({
   total,
   selected,
   onSelect,
-  candidatesCount,
-  candidatesActive,
-  onSelectCandidates,
   tags,
   selectedTag,
   onSelectTag,
@@ -127,11 +84,6 @@ function GroupedFolderRail({
   total: number;
   selected: string | null;
   onSelect: (type: string | null) => void;
-  /** Live pending-candidate count (same signal as the header pill). */
-  candidatesCount: number;
-  /** Whether the dedicated Candidates view is the active selection. */
-  candidatesActive: boolean;
-  onSelectCandidates: () => void;
   /** Tag facet values (sorted by frequency), backed by the `tags[]` field. */
   tags: string[];
   /** The active tag filter, or null when no tag narrows the feed. */
@@ -166,7 +118,7 @@ function GroupedFolderRail({
         <button
           type="button"
           onClick={() => onSelect(null)}
-          className={rowClass(selected == null && !candidatesActive)}
+          className={rowClass(selected == null)}
         >
           <LibraryIcon />
           <span>{t('kb.railAllEntries')}</span>
@@ -179,7 +131,7 @@ function GroupedFolderRail({
                 <button
                   type="button"
                   onClick={() => onSelect(f)}
-                  className={rowClass(selected === f && !candidatesActive)}
+                  className={rowClass(selected === f)}
                 >
                   <FolderIcon />
                   <span className="truncate">{f}</span>
@@ -190,24 +142,6 @@ function GroupedFolderRail({
           </ul>
         )}
       </section>
-
-      {/* Candidates — dream-proposed entries awaiting review live in their OWN
-          view so they never flood the live-document feed. Shown only when there
-          is live pending work (mirrors the header pill's `> 0` gate). This is
-          the only honest from-dream affordance; see the DATA FENCE above. */}
-      {candidatesCount > 0 && (
-        <section>
-          <button
-            type="button"
-            onClick={onSelectCandidates}
-            className={rowClass(candidatesActive)}
-          >
-            <CrescentMoonBadge className="h-4 w-4" />
-            <span>{t('kb.railCandidates')}</span>
-            <span className={countClass}>{formatCountFor(locale, candidatesCount)}</span>
-          </button>
-        </section>
-      )}
 
       {/* TAGS — faceted pills over the existing `tags[]` field. Selecting a tag
           narrows the feed client-side; selecting it again clears the filter. */}
@@ -267,60 +201,6 @@ function LoadingSkeleton(): JSX.Element {
 }
 
 /* ------------------------------------------------------------------ */
-/*  DreamCandidateRow — renders list-supplied pending candidates        */
-/* ------------------------------------------------------------------ */
-
-function DreamCandidateRow({
-  pending,
-  onSelect,
-  detailCandidate,
-  visible,
-}: {
-  pending: DreamKbCandidate[];
-  onSelect: (c: DreamKbCandidate) => void;
-  detailCandidate: DreamKbCandidate | null;
-  visible: boolean;
-}): JSX.Element | null {
-  const presentation = useIdentityPresentation();
-  const { t } = useTranslation();
-  if (!visible || pending.length === 0) return null;
-
-  return (
-    <>
-      {pending.map((c) => (
-        <li key={`cand-${c.id}`}>
-          <button
-            type="button"
-            onClick={() => onSelect(c)}
-            className={cn(
-              'kb-cand w-full text-left p-3 border-b border-border-default',
-              'hover:bg-surface-sunken transition-colors',
-              detailCandidate?.id === c.id && 'bg-surface-sunken',
-            )}
-          >
-            <div className="flex items-center gap-2 mb-1">
-              <CrescentMoonBadge className="w-3 h-3" />
-              <span className="text-xs text-text-primary font-medium font-mono">
-                {c.slug}
-              </span>
-              <span className="text-2xs px-1 rounded-full font-medium bg-accent-default/10 text-accent-default ml-auto">
-                {t('kb.pendingReview')}
-              </span>
-            </div>
-            <p className="text-sm text-text-primary font-medium line-clamp-1">
-              {c.title}
-            </p>
-            <p className="text-xs text-text-muted mt-0.5">
-              {t('kb.proposedBy', { agent: presentation.label(c.agent_name) })}
-            </p>
-          </button>
-        </li>
-      ))}
-    </>
-  );
-}
-
-/* ------------------------------------------------------------------ */
 /*  Main page                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -333,18 +213,14 @@ export function KbPage(): JSX.Element {
     entrySlug?: string;
     '*'?: string;
   }>();
+  // Undo only the legacy LF escape from useRealKbRoutes after router decoding.
   const openSlug = entrySlug
-    ? [entrySlug, entryPath].filter(Boolean).join('/')
+    ? [entrySlug.replace(/%0A$/, '\n'), entryPath].filter(Boolean).join('/')
     : undefined;
   const navigate = useNavigate();
   const [folder, setFolder] = useState<string | null>(null);
-  // Dedicated Candidates view: when true (and not searching) the main area
-  // shows dream-proposed candidate cards ONLY; the default/folder views show
-  // live KB documents ONLY. Candidates never interleave with the feed again.
-  const [candidatesView, setCandidatesView] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedQ, setDebouncedQ] = useState('');
-  const [detailCandidate, setDetailCandidate] = useState<DreamKbCandidate | null>(null);
   // Active tag facet (THR-099 P2). Narrows the document feed client-side over
   // the already-fetched entries' `tags[]` — no new route or param.
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -420,16 +296,6 @@ export function KbPage(): JSX.Element {
     return entries;
   }, [rawEntries, folder, isSearching, selectedTag]);
 
-  // Counts and cards share one bounded list response, refreshed after decisions.
-  const dreamsQuery = useDreamsList({ limit: 50, include_candidates: 'pending' });
-  const dreamsWithCandidates = useMemo(
-    () => (dreamsQuery.data?.dreams ?? []).filter((d) => (d.pending_kb_candidates?.length ?? 0) > 0),
-    [dreamsQuery.data?.dreams],
-  );
-  const candidatePendingCount = dreamsWithCandidates.reduce(
-    (sum, dream) => sum + (dream.pending_kb_candidates?.length ?? 0), 0,
-  );
-
   // Derive the grouped folder rail (KB-01) from the unfiltered library:
   // one folder per existing `type` value, each with its live count, plus the
   // total backing the "All entries" row. Counts come from railListQuery so
@@ -472,47 +338,10 @@ export function KbPage(): JSX.Element {
   const loading = isSearching
     ? searchDebouncing || searchQuery.isLoading || !!searchQuery.isFetching ||
       railListQuery.isLoading || !!railListQuery.isFetching
-    : listQuery.isLoading || dreamsQuery.isLoading;
+    : listQuery.isLoading;
   const searchFailed = searchQuery.isError || railListQuery.isError ||
     (!loading && searchEntries === undefined);
 
-  // Handle candidate select
-  const handleCandidateSelect = (candidate: DreamKbCandidate) => {
-    setDetailCandidate((prev) =>
-      prev?.id === candidate.id ? null : candidate,
-    );
-  };
-
-  // Called after a candidate is resolved (Accept or Dismiss).
-  // On promoted → navigate to the promoted KB slug as a live entry.
-  // On rejected → clear the candidate detail drawer.
-  const handleCandidateResolved = (result: {
-    status: string;
-    promotedKbSlug: string | null;
-  }) => {
-    // Invalidate queries so the feed + pending-count update
-    queryClient.invalidateQueries({ queryKey: ['kb-list'] });
-    queryClient.invalidateQueries({ queryKey: ['kb-search'] });
-    queryClient.invalidateQueries({ queryKey: ['dreams-list'] });
-    queryClient.invalidateQueries({ queryKey: ['dream'] });
-
-    if (result.status === 'promoted' && result.promotedKbSlug) {
-      setDetailCandidate(null);
-      navigate(routes.detail(result.promotedKbSlug));
-    } else {
-      setDetailCandidate(null);
-    }
-  };
-
-  const detailOpen = !!openSlug || !!detailCandidate;
-
-  // The Candidates view is only active when NOT searching — a search always
-  // shows document matches (candidates stay hidden while searching, unchanged).
-  const showCandidatesView = candidatesView && !isSearching;
-
-  // The document feed shows live entries ONLY, so emptiness is decided from the
-  // live entries alone — candidates no longer live here and never suppress the
-  // "No entries yet" / "No matches" empty state.
   const isListEmpty = liveEntries.length === 0;
 
   return (
@@ -535,19 +364,10 @@ export function KbPage(): JSX.Element {
           counts={folderCounts}
           total={railEntries.length}
           selected={folder}
-          onSelect={(type) => {
-            setCandidatesView(false);
-            setFolder(type);
-          }}
-          candidatesCount={candidatePendingCount}
-          candidatesActive={showCandidatesView}
-          onSelectCandidates={() => setCandidatesView(true)}
+          onSelect={setFolder}
           tags={railTags}
           selectedTag={selectedTag}
-          onSelectTag={(tag) => {
-            setCandidatesView(false);
-            setSelectedTag(tag);
-          }}
+          onSelectTag={setSelectedTag}
         />
       </aside>
 
@@ -558,34 +378,17 @@ export function KbPage(): JSX.Element {
           columns at 1180 with matching 26px gutters. main is the flex sizer;
           the body <ContentWrap> owns the internal scroll. */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface-canvas">
-        {/* Header — KB-02: uppercase eyebrow (live document count) + Newsreader
-            serif title, matching the a-knowledge Direction-A reference and the
-            Tasks/Audit surfaces. The amber pill surfaces pending dream
-            candidates from the same client-side count the feed derives. */}
         <header className="shrink-0 border-b border-border-subtle">
           <ContentWrap>
-          <PageTitle
-            eyebrow={t('kb.headerEyebrow', { count: liveEntries.length, number: formatCountFor(locale, liveEntries.length) })}
-            title={t('kb.pageTitle')}
-            actions={
-            <>
-              {candidatePendingCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setCandidatesView(true)}
-                  className="text-overline font-semibold text-attention-text bg-attention-soft px-2.5 py-0.5 rounded-full whitespace-nowrap hover:underline transition-colors"
-                >
-                  {t('kb.pendingCandidatesTag', { count: candidatePendingCount, number: formatCountFor(locale, candidatePendingCount) })}
-                </button>
-              )}
-              {COMPOSE_ENABLED && (
+            <PageTitle
+              eyebrow={t('kb.headerEyebrow', { count: liveEntries.length, number: formatCountFor(locale, liveEntries.length) })}
+              title={t('kb.pageTitle')}
+              actions={COMPOSE_ENABLED && (
                 <Button size="sm" onClick={() => setComposeOpen(true)}>
                   {t('kb.composeButton')}
                 </Button>
               )}
-            </>
-            }
-          />
+            />
           </ContentWrap>
         </header>
 
@@ -595,50 +398,24 @@ export function KbPage(): JSX.Element {
             the wrap now owns the 26px padding (avoids doubling to 42px). */}
         <div className="min-h-0 flex-1">
           <ContentWrap>
-        {loading ? (
-          <LoadingSkeleton />
-        ) : (isSearching ? searchFailed : listQuery.isError) ? (
-          <div className="text-center space-y-3">
-            <p className="text-feedback-danger text-sm">
-              {t('kb.loadError')}
-            </p>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                queryClient.invalidateQueries({ queryKey: ['kb-list'] });
-                queryClient.invalidateQueries({ queryKey: ['kb-search'] });
-                queryClient.invalidateQueries({ queryKey: ['dreams-list'] });
-              }}
-            >
-              {t('kb.retry')}
-            </Button>
-          </div>
-        ) : (
-          <>
-            {/* Candidates remain separate from the document feed. The shared
-                list supplies both cards and the live pending count. */}
-            {!isSearching && dreamsWithCandidates.length > 0 && (
-              <ul aria-label={t('kb.candidateEntries')} className="space-y-2">
-                {dreamsWithCandidates.map((d) => (
-                  <DreamCandidateRow
-                    key={d.dream_id}
-                    pending={d.pending_kb_candidates ?? []}
-                    visible={showCandidatesView}
-                    onSelect={handleCandidateSelect}
-                    detailCandidate={detailCandidate}
-                  />
-                ))}
-              </ul>
-            )}
-
-            {showCandidatesView ? (
-              candidatePendingCount === 0 ? (
-                <EmptyState
-                  title={t('kb.emptyCandidatesTitle')}
-                  body={t('kb.emptyCandidatesBody')}
-                />
-              ) : null
+            {loading ? (
+              <LoadingSkeleton />
+            ) : (isSearching ? searchFailed : listQuery.isError) ? (
+              <div className="text-center space-y-3">
+                <p className="text-feedback-danger text-sm">
+                  {t('kb.loadError')}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    queryClient.invalidateQueries({ queryKey: ['kb-list'] });
+                    queryClient.invalidateQueries({ queryKey: ['kb-search'] });
+                  }}
+                >
+                  {t('kb.retry')}
+                </Button>
+              </div>
             ) : isListEmpty ? (
               isSearching ? (
                 <EmptyState
@@ -653,7 +430,6 @@ export function KbPage(): JSX.Element {
               )
             ) : (
               <ul className="space-y-2">
-                {/* Live KB documents only — candidates never render here. */}
                 {liveEntries.map((entry) => (
                   <li key={entry.slug}>
                     <KbEntryCard
@@ -672,24 +448,15 @@ export function KbPage(): JSX.Element {
                 ))}
               </ul>
             )}
-          </>
-        )}
           </ContentWrap>
         </div>
       </main>
 
       {/* Detail drawer */}
-      {detailOpen && (
+      {openSlug && (
         <KbEntryDetailPane
           entrySlug={openSlug}
-          candidate={detailCandidate ?? undefined}
-          onClose={() => {
-            setDetailCandidate(null);
-            if (openSlug) {
-              navigate(routes.inbox());
-            }
-          }}
-          onCandidateResolved={handleCandidateResolved}
+          onClose={() => navigate(routes.inbox())}
         />
       )}
       {composeOpen && (

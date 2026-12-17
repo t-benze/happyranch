@@ -2,7 +2,6 @@ import type { DreamRecord, DreamKbCandidate } from '@/lib/api/dreams';
 import type {
   DreamsApi,
   DreamsRoutes,
-  MutationLike,
   QueryLike,
 } from './DataContext';
 
@@ -41,7 +40,7 @@ const MOCK_DREAMS: DreamRecord[] = [
     summary: 'Identified a recurring pattern in Spanish walk-in handling. Proposed adding a routing guide as a KB entry.',
     transcript_path: null,
     new_learnings_count: 1,
-    kb_candidate_count: 2,
+    kb_candidate_count: 3,
     founder_thread_id: 'THR-010',
     error: null,
   },
@@ -107,11 +106,9 @@ const MOCK_CANDIDATES: DreamKbCandidate[] = [
     title: 'Spanish after-hours routing pattern',
     topic: 'routing',
     rationale: 'Recurring pattern observed over 3 weeks. Formalizing as a KB entry will save coordination time.',
-    body_markdown: '# Spanish after-hours routing\n\nWhen a Spanish-speaking walk-in arrives after 18:00, route immediately to the partner concierge. The bilingual intake agent is only available during daytime hours.\n\n## Procedure\n1. Greet in Spanish.\n2. Offer immediate partner handoff.\n3. Log the handoff in intake tracker.',
     status: 'pending',
+    publication: 'historical_unpublished',
     promoted_kb_slug: null,
-    created_at: '2026-06-18T03:05:11Z',
-    updated_at: '2026-06-18T03:05:11Z',
   },
   {
     id: 2,
@@ -121,11 +118,9 @@ const MOCK_CANDIDATES: DreamKbCandidate[] = [
     title: 'Macau booking deposit policy',
     topic: 'finance',
     rationale: 'Multiple threads this week discussed deposit amounts. Standardizing avoids re-discussion.',
-    body_markdown: '# Macau booking deposit\n\nStandard deposit for Macau venue bookings is **MOP 2,000**. Refundable up to 48h before the event.\n\n## Exceptions\n- Corporate clients: MOP 5,000 deposit\n- Repeat customers with >3 bookings: deposit waived',
     status: 'pending',
+    publication: 'historical_unpublished',
     promoted_kb_slug: null,
-    created_at: '2026-06-18T03:05:11Z',
-    updated_at: '2026-06-18T03:05:11Z',
   },
   {
     id: 3,
@@ -135,11 +130,8 @@ const MOCK_CANDIDATES: DreamKbCandidate[] = [
     title: 'Macau after-hours intake SOP',
     topic: 'intake',
     rationale: 'Documenting the current practice. Already in use informally.',
-    body_markdown: '# Macau after-hours intake\n\nAfter 20:00 Macau time, all intake requests route to the partner concierge. The intake agent is offline.\n\n## Handoff\n1. Collect name + phone.\n2. Forward to partner concierge.\n3. Confirm receipt.',
     status: 'rejected',
     promoted_kb_slug: null,
-    created_at: '2026-06-18T03:05:11Z',
-    updated_at: '2026-06-18T03:06:00Z',
   },
 ];
 
@@ -149,13 +141,6 @@ const MOCK_CANDIDATES: DreamKbCandidate[] = [
 
 function ok<T>(data: T): QueryLike<T> {
   return { data, isLoading: false, isError: false, error: null };
-}
-
-function noopMutation<TArg, TResult>(): MutationLike<TArg, TResult> {
-  return {
-    mutateAsync: async () => ({} as TResult),
-    isPending: false,
-  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -168,11 +153,10 @@ export const mockDreamsApi: DreamsApi = {
       dreams: (params?.agent
         ? MOCK_DREAMS.filter((d) => d.agent_name === params.agent)
         : MOCK_DREAMS).slice(0, params?.limit ?? 50).map((dream) => {
-          const pending = MOCK_CANDIDATES.filter((c) => c.dream_id === dream.dream_id && c.status === 'pending');
           return {
             ...dream,
-            pending_kb_candidate_count: pending.length,
-            ...(params?.include_candidates === 'pending' ? { pending_kb_candidates: pending } : {}),
+            pending_kb_candidate_count: 0,
+            ...(params?.include_candidates === 'pending' ? { pending_kb_candidates: [] } : {}),
           };
         }),
     }),
@@ -190,8 +174,6 @@ export const mockDreamsApi: DreamsApi = {
           ? MOCK_CANDIDATES.filter((c) => c.dream_id === dreamId)
           : [],
     }),
-  useAcceptCandidate: () => noopMutation<number, DreamKbCandidate>(),
-  useDismissCandidate: () => noopMutation<number, DreamKbCandidate>(),
 };
 
 export function useMockDreamsRoutes(): DreamsRoutes {

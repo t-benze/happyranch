@@ -123,9 +123,12 @@ def cmd_dreams_show(args: argparse.Namespace) -> None:
         print("\n## Summary\n")
         print(body["summary"])
     if body.get("kb_candidates"):
-        print("\n## KB Candidates\n")
+        print("\n## KB submissions\n")
         for c in body["kb_candidates"]:
-            print(f"- {c['id']} `{c['slug']}` [{c['topic']}] {c['title']}")
+            target = c.get("promoted_kb_slug")
+            state = c.get("publication", c["status"])
+            label = f"published as {target}" if target and state == "promoted" else state
+            print(f"- {c['id']} `{c['slug']}` [{c['topic']}] {c['title']} ({label})")
 
 
 def register(sub) -> None:

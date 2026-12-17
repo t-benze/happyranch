@@ -400,7 +400,8 @@ def test_contained_producer_admission(
     from runtime.platform.session_backend import CapabilityReport, PendingHandle, Receipt, RunningHandle
 
     now = datetime.now(timezone.utc)
-    org = SimpleNamespace(root=tmp_path, slug='synthetic', db=db, teams_lock=asyncio.Lock())
+    org = SimpleNamespace(root=tmp_path, slug='synthetic', db=db,
+                          teams_lock=asyncio.Lock(), db_lock=asyncio.Lock())
     # Publish the disposable org's empty snapshot so its stored reasons are readable.
     monkeypatch.setitem(output._PUBLISHED, tmp_path.resolve(), Snapshot(0, 'available', ()))
     settings = SimpleNamespace(project_root=tmp_path, session_timeout_seconds=5,

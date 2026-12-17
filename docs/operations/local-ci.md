@@ -1551,6 +1551,12 @@ functions, file-backed storage and SQLite audit rows in temporary synthetic orgs
 The payload cases also exercise anchored and folded timestamps, inline KB
 dashes, migration filename ties, historical ID renames, retained KB paths,
 dashboard refresh and federated search limits with mixed UTC offsets.
+In case 14, `test_yaml_date_kb_admission` and `test_yaml_date_kb_path_admission`
+check both direct KB writes and publication at dream completion. A retained
+ISO heading or a different filename with the same date slug must trigger
+admission before effects. After a clean retry, verify the index, promoted row,
+source task, requested slug and publication audit. The retired accept route
+returns HTTP 410 without changing state.
 The retained collection cases check bootstrap, unrelated writes, reference
 protection and strict target and migration refusals for scalar collections,
 empty and text-keyed maps, incomplete attribution and unusable index rows.

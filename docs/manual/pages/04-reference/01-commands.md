@@ -188,7 +188,9 @@ A refusal names the field (for example `metadata.note` or `tags`), exits 1
 and sends no write. Quoted values, aliases, multiline bodies and comments
 after a closing collection bracket retain normal YAML behavior.
 
-Any agent reads/writes; team managers delete (audited); the founder overrides delete via `--as-founder`. Founder rulings on escalated tasks are written through plain `happyranch kb add` — set `source_task: TASK-XXX` in the frontmatter to keep the link to the escalation.
+Any agent can read or write. Team managers can delete. The founder can override deletion with `--as-founder`. KB adds and dream `kb_candidates` publish immediately to the whole org. Keep private material in owner-reviewed memory suggestions. Use `dreams show DREAM-001 --org <slug> --json` to find the actual `promoted_kb_slug`. For agent adds, `--force-new-sibling` allows similar titles or tags. An occupied slug still requires an explicit update or a different slug. Founder rulings on escalated tasks are written through plain `happyranch kb add` — set `source_task: TASK-XXX` in the frontmatter to keep the link to the escalation.
+
+For `kb add` and `kb update`, put each YAML fence (`---`) on its own line. Slugs contain 1–64 lowercase ASCII letters, digits or hyphens and must start with a letter or digit. Whitespace is invalid. Use the complete allocated slug in both the update command and the file, including consecutive hyphens such as `oak---2`.
 
 ## Per-agent memory
 

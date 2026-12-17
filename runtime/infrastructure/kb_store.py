@@ -5,10 +5,12 @@ YAML frontmatter + body. Daemon owns identity stamping.
 """
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
 import re
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -66,6 +68,19 @@ class KBEntry:
     authored_at: Optional[str] = None
     updated_by: Optional[str] = None
     updated_at: Optional[str] = None
+    requested_slug: str | None = None
+
+
+@dataclass(frozen=True)
+class KBWrite:
+    entry: KBEntry
+    content: bytes
+    previous: bytes | None = None
+    reused: bool = False
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(self.content).hexdigest()
 
 
 @dataclass
@@ -76,6 +91,8 @@ class KBSummary:
     topic: str
     tags: list[str]
     updated_at: Optional[str]
+    source_task: str | None = None
+    requested_slug: str | None = None
 
 
 @dataclass
@@ -105,7 +122,7 @@ class KBStore:
         return self._root / f"{slug}.md"
 
     def validate_slug(self, slug: str) -> None:
-        if not SLUG_RE.match(slug):
+        if not SLUG_RE.fullmatch(slug):
             raise InvalidSlug(f"invalid_slug: {slug!r}")
 
     def _validate_entry_structure(self, entry: KBEntry) -> None:
@@ -116,34 +133,135 @@ class KBStore:
         if len(entry.body.encode("utf-8")) > MAX_BODY_BYTES:
             raise InvalidEntry("entry_too_large", f"body exceeds {MAX_BODY_BYTES}B")
         if entry.supersedes is not None:
-            if not SLUG_RE.match(entry.supersedes) or not self.path_for(entry.supersedes).exists():
+            if not SLUG_RE.fullmatch(entry.supersedes) or not self.path_for(entry.supersedes).exists():
                 raise InvalidEntry("invalid_supersedes", f"unknown slug {entry.supersedes!r}")
 
-    @command_scope()
-    def write_entry(self, entry: KBEntry, agent: str) -> KBEntry:
-        admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
+    def prepare(self, entry: KBEntry, agent: str, *, update: bool = False) -> KBWrite:
+        admit(self._root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags,
+              entry.body, entry.supersedes, entry.source_task)
         self.validate_slug(entry.slug)
         self._validate_entry_structure(entry)
         target = self.path_for(entry.slug)
-        if target.exists():
-            existing = self.read_entry(entry.slug)
-            raise SlugExists(entry.slug, existing.title)
-        self.check_proposed(entry)
+        previous = None
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        stamped = KBEntry(**{**entry.__dict__})
-        stamped.authored_by = agent
-        stamped.authored_at = now
-        stamped.updated_by = agent
-        stamped.updated_at = now
-        self._atomic_write(target, self._serialize(stamped))
-        return stamped
+        stamped = replace(entry, authored_by=agent, authored_at=now, updated_by=agent, updated_at=now)
+        if update:
+            if not target.exists():
+                raise NotFound(entry.slug)
+            previous = target.read_bytes()
+            existing = self._parse(previous.decode())
+            stamped.authored_by = existing.authored_by
+            stamped.authored_at = existing.authored_at
+            if existing.source_task == entry.source_task:
+                stamped.requested_slug = existing.requested_slug
+        elif target.exists() or target.is_symlink():
+            raise SlugExists(entry.slug, self.read_entry(entry.slug).title)
+        rendered = self._serialize(stamped)
+        admit(self._root.parent, rendered)
+        return KBWrite(stamped, rendered.encode(), previous)
+
+    def prepare_batch(self, entries: list[KBEntry], agent: str, *, dream_id: str | None = None,
+                      update: bool = False) -> tuple[list[KBWrite], str]:
+        """Caller holds the org writer interval through install. No staging on disk."""
+        if not entries:
+            return [], ""
+        active = self._summaries_by_path()
+        occupied = {p.stem for p in self.root.glob("*.md")} | {"search", "stats", "reindex"}
+        reusable: dict[str, list[str]] = {}
+        if dream_id:
+            occupied.update(p.stem for p in (self.root / ".retired").glob("*/*.md"))
+            for summary in active.values():
+                if summary.source_task == dream_id and isinstance(summary.requested_slug, str):
+                    reusable.setdefault(summary.requested_slug, []).append(summary.slug)
+        writes = []
+        index = ""
+        for entry in entries:
+            self.validate_slug(entry.slug)
+            self._validate_entry_structure(entry)
+            write = None
+            if dream_id:
+                requested = entry.slug
+                for target in reusable.get(requested, []):
+                    self.validate_slug(target)
+                    raw = self.path_for(target).read_bytes()
+                    body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
+                    if raw.partition(b"\n---\n\n")[2] == body.encode():
+                        admit(self._root.parent, target, raw.decode())
+                        existing = self._parse(raw.decode())
+                        if (existing.slug, existing.source_task, existing.requested_slug) == (target, dream_id, requested):
+                            write = KBWrite(existing, raw, reused=True)
+                            break
+                if write is None:
+                    slug = requested
+                    number = 2
+                    while slug in occupied:
+                        suffix = f"-{number}"
+                        slug = requested[:64 - len(suffix)] + suffix
+                        number += 1
+                    entry = replace(entry, slug=slug, requested_slug=requested, source_task=dream_id)
+            write = write or self.prepare(entry, agent, update=update)
+            writes.append(write)
+            item = write.entry
+            occupied.add(item.slug)
+            # Retain historical files even when their header claims this slug.
+            active[self.path_for(item.slug)] = KBSummary(
+                item.slug, item.title, item.type, item.topic, item.tags, item.updated_at,
+                item.source_task, item.requested_slug)
+            index = self._index_content([active[p] for p in sorted(active)])
+            admit(self._root.parent, index)
+        return writes, index
+
+    def install(self, writes: list[KBWrite], index: str) -> None:
+        if not writes:
+            return
+        installed = []
+        try:
+            for write in writes:
+                if not write.reused:
+                    path = self.path_for(write.entry.slug)
+                    self._atomic_write(path, write.content.decode(), create=write.previous is None)
+                    installed.append(write)
+        except Exception:
+            self.undo(installed)
+            raise
+        try:
+            self._atomic_write(self.root / "_index.md", index)
+        except Exception:  # the admitted index is a repairable projection
+            logging.getLogger(__name__).warning("KB index write failed. Run kb reindex.")
+
+    def undo(self, writes: list[KBWrite]) -> None:
+        for write in reversed(writes):
+            path = self.path_for(write.entry.slug)
+            try:
+                if not write.reused and not path.is_symlink() and path.read_bytes() == write.content:
+                    if write.previous is None:
+                        path.unlink()
+                    else:
+                        self._atomic_write(path, write.previous.decode())
+            except OSError:
+                logging.getLogger(__name__).warning("Incomplete KB install could not be rolled back")
+
+    @command_scope()
+    def write_entry(self, entry: KBEntry, agent: str) -> KBEntry:
+        write = self.prepare(entry, agent)
+        self.check_proposed(write.entry)
+        self._atomic_write(self.path_for(entry.slug), write.content.decode(), create=True)
+        return write.entry
+
+    def _existing_path(self, slug: str) -> Path:
+        # The old $ anchor also admitted one final LF. Only look up that
+        # exact filename, never a normalized slug or a new write target.
+        if not SLUG_RE.match(slug):
+            raise InvalidSlug(f"invalid_slug: {slug!r}")
+        path = self.path_for(slug)
+        if slug.endswith("\n") and path.is_symlink():
+            raise NotFound(slug)
+        if not path.is_file():
+            raise NotFound(slug)
+        return path
 
     def read_entry(self, slug: str) -> KBEntry:
-        self.validate_slug(slug)
-        path = self.path_for(slug)
-        if not path.exists():
-            raise NotFound(slug)
-        return self._parse(path.read_text())
+        return self._parse(self._existing_path(slug).read_text())
 
     def list_entries(
         self, topic: Optional[str] = None, type: Optional[str] = None  # noqa: A002
@@ -167,6 +285,8 @@ class KBStore:
                 topic=entry.topic,
                 tags=entry.tags,
                 updated_at=entry.updated_at,
+                source_task=entry.source_task,
+                requested_slug=entry.requested_slug,
             )
         return out
 
@@ -249,28 +369,14 @@ class KBStore:
 
     @command_scope()
     def update_entry(self, entry: KBEntry, agent: str) -> KBEntry:
-        self.check_proposed(entry)
-        self.validate_slug(entry.slug)
-        self._validate_entry_structure(entry)
-        target = self.path_for(entry.slug)
-        if not target.exists():
-            raise NotFound(entry.slug)
-        existing = self._parse(target.read_text())
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        stamped = KBEntry(**{**entry.__dict__})
-        stamped.authored_by = existing.authored_by
-        stamped.authored_at = existing.authored_at
-        stamped.updated_by = agent
-        stamped.updated_at = now
-        self._atomic_write(target, self._serialize(stamped))
-        return stamped
+        write = self.prepare(entry, agent, update=True)
+        self.check_proposed(write.entry)
+        self._atomic_write(self.path_for(entry.slug), write.content.decode())
+        return write.entry
 
     @command_scope()
     def delete_entry(self, slug: str) -> None:
-        self.validate_slug(slug)
-        path = self.path_for(slug)
-        if not path.exists():
-            raise NotFound(slug)
+        path = self._existing_path(slug)
         self.check_proposed(remove=slug)
         path.unlink()
 
@@ -364,6 +470,7 @@ class KBStore:
             "updated_by",
             "updated_at",
             "source_task",
+            "requested_slug",
             "supersedes",
         ):
             val = getattr(entry, key)
@@ -398,6 +505,7 @@ class KBStore:
             topic=fm.get("topic", ""),
             tags=tags,
             source_task=fm.get("source_task"),
+            requested_slug=fm.get("requested_slug"),
             supersedes=fm.get("supersedes"),
             authored_by=fm.get("authored_by"),
             authored_at=fm.get("authored_at"),
@@ -406,15 +514,23 @@ class KBStore:
             body=body,
         )
 
-    def _atomic_write(self, target: Path, content: str) -> None:
+    def _atomic_write(self, target: Path, content: str, *, create: bool = False) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_path = tempfile.mkstemp(
             prefix=target.stem + ".", suffix=".tmp", dir=str(target.parent)
         )
         try:
-            with os.fdopen(fd, "w") as f:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(content)
-            os.replace(tmp_path, target)
+            if create:
+                # Link a complete file without replacing even a concurrent external create.
+                os.link(tmp_path, target)
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    logging.getLogger(__name__).warning("KB temporary link cleanup failed")
+            else:
+                os.replace(tmp_path, target)
         except Exception:
             try:
                 os.unlink(tmp_path)

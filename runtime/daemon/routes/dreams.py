@@ -4,7 +4,6 @@ from __future__ import annotations
 from runtime.org_secrets.content import admit_async, fields
 
 import asyncio
-from datetime import datetime, timezone
 from functools import partial
 from typing import Literal
 
@@ -15,6 +14,8 @@ from pydantic import BaseModel, Field
 from runtime.daemon.auth import require_token
 from runtime.daemon import dream_proposals
 from runtime.daemon.routes import task_attributes
+from runtime.daemon.routes.kb import prepare_writes
+from runtime.infrastructure.kb_store import KBEntry, KBStore
 from runtime.daemon.routes._org_dep import OrgDep
 from runtime.daemon.routes.agents import _finish_consumer_write, _memory_workspace_write
 from runtime.daemon.routes.threads import (
@@ -67,7 +68,9 @@ class DreamCompleteBody(BaseModel):
         description="Up to five private correct, supersede or retire proposals with task evidence.",
     )
     learnings: list[DreamLearningBody] = []
-    kb_candidates: list[DreamKbCandidateBody] = []
+    kb_candidates: list[DreamKbCandidateBody] = Field(
+        default_factory=list, description="Immediately published as active, org-wide knowledge.",
+    )
     founder_thread: FounderThreadBody = Field(default_factory=FounderThreadBody)
 
 
@@ -100,6 +103,7 @@ def _dream_to_dict(dream, *, candidates=None, transcript: str | None = None) -> 
                 "topic": c.topic,
                 "rationale": c.rationale,
                 "status": c.status,
+                "publication": "historical_unpublished" if c.status == "pending" else c.status,
                 "promoted_kb_slug": c.promoted_kb_slug,
             }
             for c in candidates
@@ -124,15 +128,12 @@ def list_dreams(
     include_candidates: Literal["pending"] | None = None,
 ) -> dict:
     dreams = org.db.list_dreams(agent=agent, limit=limit)
-    pending: dict[str, list[DreamKbCandidate]] = {d.id: [] for d in dreams}
-    for candidate in org.db.list_pending_dream_kb_candidates([d.id for d in dreams]):
-        pending[candidate.dream_id].append(candidate)
     rows = []
     for dream in dreams:
         data = _dream_to_dict(dream)
-        data["pending_kb_candidate_count"] = len(pending[dream.id])
+        data["pending_kb_candidate_count"] = 0
         if include_candidates == "pending":
-            data["pending_kb_candidates"] = [_candidate_to_dict(c) for c in pending[dream.id]]
+            data["pending_kb_candidates"] = []
         rows.append(data)
     return {"dreams": rows}
 
@@ -154,7 +155,7 @@ def show_dream(slug: str, dream_id: str, org: OrgDep) -> dict:
 
 @router.post("/dreams/{dream_id}/complete")
 async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org: OrgDep, request: Request) -> dict:
-    async with org.db_lock:
+    async with org.db_lock, org.kb_lock:
         if body.founder_thread.needed:
             if not (body.founder_thread.subject or "").strip():
                 raise HTTPException(status_code=422, detail={"code": "empty_thread_subject"})
@@ -228,6 +229,17 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
         except InvalidDreamTranscript as exc:
             raise HTTPException(422, detail={"code": exc.code}) from exc
 
+        kb = KBStore(org.root / "kb")
+        writes, index = await asyncio.to_thread(
+            prepare_writes, kb, [KBEntry(slug=c.slug, title=c.title, topic=c.topic,
+                                        body=c.body_markdown, type="precedent") for c in body.kb_candidates],
+            dream.agent_name, dream_id=dream_id,
+        )
+        publications = [(DreamKbCandidate(
+            dream_id=dream_id, agent_name=dream.agent_name, status="promoted",
+            promoted_kb_slug=write.entry.slug, **candidate.model_dump(),
+        ), write.digest) for candidate, write in zip(body.kb_candidates, writes, strict=True)]
+
         founder_thread_id = None
         founder_thread_seq: int | None = None
         founder_thread_preview = ""
@@ -277,42 +289,14 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
             if body.learnings:
                 _memory_workspace_write(store, store.regenerate_index)
 
-            for candidate in body.kb_candidates:
-                org.db.insert_dream_kb_candidate(DreamKbCandidate(
-                    dream_id=dream_id,
-                    agent_name=dream.agent_name,
-                    slug=candidate.slug,
-                    title=candidate.title,
-                    topic=candidate.topic,
-                    rationale=candidate.rationale,
-                    body_markdown=candidate.body_markdown,
-                ))
-
-            now = datetime.now(timezone.utc)
             transcript_path = _store(org).write_transcript(
                 **transcript, founder_thread_id=founder_thread_id,
             )
-            org.db.update_dream(
-                dream_id,
-                status=DreamStatus.COMPLETED,
-                ended_at=now,
-                summary=body.summary,
-                transcript_path=str(transcript_path),
-                new_learnings_count=len(body.learnings),
-                kb_candidate_count=len(body.kb_candidates),
-                founder_thread_id=founder_thread_id,
-            )
-
-            if founder_thread_id is not None:
-                AuditLogger(org.db).log_dream_founder_thread_created(
-                    dream_id, dream.agent_name, founder_thread_id=founder_thread_id,
-                )
-            AuditLogger(org.db).log_dream_completed(
-                dream_id,
-                dream.agent_name,
-                new_learnings_count=len(body.learnings),
-                kb_candidate_count=len(body.kb_candidates),
-                founder_thread_id=founder_thread_id,
+            kb.install(writes, index)
+            org.db.commit_dream_completion(
+                dream_id, dream.agent_name, summary=body.summary, transcript_path=str(transcript_path),
+                new_learnings_count=len(body.learnings), founder_thread_id=founder_thread_id,
+                publications=publications,
             )
 
         # Drain the whole admitted completion, not individual reflection writes.
@@ -336,83 +320,13 @@ async def complete_dream(slug: str, dream_id: str, body: DreamCompleteBody, org:
     return {"dream_id": dream_id, "status": "completed", "founder_thread_id": founder_thread_id}
 
 
-def _candidate_to_dict(candidate: DreamKbCandidate) -> dict:
-    return {
-        "id": candidate.id,
-        "dream_id": candidate.dream_id,
-        "agent_name": candidate.agent_name,
-        "slug": candidate.slug,
-        "title": candidate.title,
-        "topic": candidate.topic,
-        "rationale": candidate.rationale,
-        "body_markdown": candidate.body_markdown,
-        "status": candidate.status,
-        "promoted_kb_slug": candidate.promoted_kb_slug,
-        "created_at": candidate.created_at.isoformat(),
-        "updated_at": candidate.updated_at.isoformat(),
-    }
+_RETIRED = {410: {"description": "KB review retired (kb_review_retired)"}}
 
 
-@router.post("/dreams/candidates/{candidate_id}/accept")
-async def accept_candidate(slug: str, candidate_id: int, org: OrgDep) -> dict:
-    from runtime.daemon.routes.kb import _kb_write
-    from runtime.infrastructure.kb_store import KBEntry
-
-    rows = org.db.list_dream_kb_candidates(candidate_id=candidate_id)
-    if not rows:
-        raise HTTPException(status_code=404, detail={"code": "candidate_not_found", "candidate_id": candidate_id})
-    candidate = rows[0]
-
-    if candidate.status == "promoted":
-        return _candidate_to_dict(candidate)
-    if candidate.status != "pending":
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "candidate_already_decided", "status": candidate.status},
-        )
-
-    entry = KBEntry(
-        slug=candidate.slug,
-        title=candidate.title,
-        type="precedent",
-        topic=candidate.topic,
-        body=candidate.body_markdown,
-        source_task=candidate.dream_id,
-    )
-
-    async with org.kb_lock:
-        written = _kb_write(org, entry, agent=candidate.agent_name, force_new_sibling=False)
-
-    org.db.update_dream_kb_candidate(
-        candidate_id, status="promoted", promoted_kb_slug=written.slug,
-    )
-    updated = org.db.list_dream_kb_candidates(candidate_id=candidate_id)[0]
-    return _candidate_to_dict(updated)
-
-
-@router.post("/dreams/candidates/{candidate_id}/dismiss")
-async def dismiss_candidate(slug: str, candidate_id: int, org: OrgDep) -> dict:
-    rows = org.db.list_dream_kb_candidates(candidate_id=candidate_id)
-    if not rows:
-        raise HTTPException(status_code=404, detail={"code": "candidate_not_found", "candidate_id": candidate_id})
-    candidate = rows[0]
-
-    if candidate.status == "rejected":
-        return _candidate_to_dict(candidate)
-    if candidate.status == "promoted":
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "candidate_already_promoted", "status": candidate.status},
-        )
-    if candidate.status != "pending":
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "candidate_already_decided", "status": candidate.status},
-        )
-
-    org.db.update_dream_kb_candidate(candidate_id, status="rejected")
-    updated = org.db.list_dream_kb_candidates(candidate_id=candidate_id)[0]
-    return _candidate_to_dict(updated)
+@router.post("/dreams/candidates/{candidate_id}/accept", status_code=410, responses=_RETIRED)
+@router.post("/dreams/candidates/{candidate_id}/dismiss", status_code=410, responses=_RETIRED)
+async def review_retired(slug: str, candidate_id: int, org: OrgDep) -> None:
+    raise HTTPException(410, detail={"code": "kb_review_retired"})
 
 
 async def _review(request, org, owner, session_id, action, proposal_id=None):

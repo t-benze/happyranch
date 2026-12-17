@@ -109,5 +109,6 @@ This is skill-level enforcement. The reflection skill has no task-path auth; the
 
 - Don't start tasks (`happyranch run ...`) from inside a reflection. If something actionable comes up, tell the founder explicitly.
 - Don't add semantic duplicates under a new slug; search first. Slug collisions return 409, but different slugs can still duplicate a lesson.
+- KB adds and dream KB submissions are immediately shared org-wide. Keep private memory suggestions in owner review.
 - Don't treat KB entries as a catch-all for in-reflection notes. KB is for durable, cross-agent-relevant knowledge. Everything else is a per-agent learning.
 - Don't call `happyranch talk start|end|resume|abandon` — those endpoints no longer exist. This skill replaces the talk flow entirely.

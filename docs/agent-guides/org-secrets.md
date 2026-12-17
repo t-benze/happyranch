@@ -380,7 +380,9 @@ IDs. Before directory creation or thread composition, migration checks its own
 index in rewritten destination order, excluding evicted entries, even when
 reflections follow. Preview and apply resolve duplicate numbers within a
 prefix by ascending destination filename. KB admission replaces or removes
-only the destination path, keeping other files with the same slug. Ordinary stored
+only the destination path, keeping other files with the same slug. This applies
+to direct writes and each intermediate index during immediate KB publication
+at dream completion, before any submission takes effect. Ordinary stored
 YAML dates use ISO strings, including in headings. Manual compaction checks
 both the existing projection and the post-eviction index before any note write,
 then verifies the persisted listing before publishing it.
@@ -390,7 +392,7 @@ reserving an import. Dream previews use ISO import times and reserve the
 filenames of projected compaction copies for later slug checks.
 Memory previews/writes share one command clock and the
 same compaction configuration; preview uses the native eligibility/protection
-rules without evicting or auditing. A refused dream leaves memory, threads, audits and dream state
+rules without evicting or auditing. KB submissions publish immediately across the org. Before even staging private owner proposals, a dream checks all input fields including rationale, allocated names, exact stamped YAML and body bytes and each intermediate and final KB index against the same command snapshot. Direct adds and updates also check serialized entries and projected indexes. A match returns 409 `org_secret_content_refused`. A refused dream leaves KB files, memory, threads, audits and dream state
 unchanged; a clean retry creates one founder thread. Saved Todo briefs, then legs
 and workflow inputs are checked again before a new copy is materialized. Native owner failure
 and settlement paths retain their existing disposition; no replay is added.
