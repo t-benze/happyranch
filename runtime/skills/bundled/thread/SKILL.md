@@ -747,6 +747,11 @@ newlines/marker, excluding separator and note; reserve the quoted marker and kee
 the longest valid source prefix. Genuine task/dream/callback proof and authentic
 delivery debt/outage require actual evidence, never inference from static/mock checks.
 
+A thread with a manual task discussion link cannot be forwarded, even to
+internal recipients. Stop on HTTP 409 `task_thread_forward_refused`. Keep the
+discussion in the original thread and do not resend it without source metadata.
+See the [thread contract](../../../../docs/agent-guides/contracts/threads-and-naming.md#manual-task-discussions-thr-441).
+
 ## Founder abort
 
 A Founder abort terminalizes the original thread invocation token. Do not send

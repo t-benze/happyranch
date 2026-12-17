@@ -113,6 +113,35 @@ former names do not forward. Daemon errors also exit nonzero through the existin
 CLI error handler; success prints the JSON response. This adds no termination
 auto-removal behavior.
 
+## Manual task discussions (THR-441)
+
+A manual discussion belongs to one structural root. Several roots may share a
+thread. The insert-only record in `task_thread_links` binds the Founder question,
+selected task, audience and request receipt. It leaves dispatch and revisit
+history alone and grants no membership or execution rights. Existing threads
+receive no links during migration. This storage slice exposes no link command.
+
+A link requires an open internal thread with no invited, joined or unresolved
+guest seat. Ended seats retain their labels. Once any link exists, a full-history
+guest invite returns HTTP 409 `task_thread_history_refused`. Choose **From now**
+to start after the current tail. A replacement code keeps the original floor
+and is refused with the same code if it would include any linked question or
+delayed result. Internal agents may still join or leave and see history under
+the usual rules.
+
+The question contains the outcome for a finished root (`inline`). A live root
+starts `pending` and can settle once to `posted` or `withheld`. A from-now
+invitation or an internal participant addition or removal permanently withholds
+pending results in the same transaction (`audience_changed`). Manual and automatic
+archive do the same (`thread_archived`). Reopening or restoring membership never
+resets a decision.
+
+A compose declaring a linked source via `forwarded_from_id` returns HTTP 409
+`task_thread_forward_refused`, even for an internal destination. This includes
+JSON, multipart, shared attachments and file commits. These protections cannot
+prevent retyping, copy-paste without source metadata or same-UID filesystem
+access. Threads without a manual link keep their usual invite and forward rules.
+
 ## Guest seats (THR-362, slice 1)
 
 Founder-approved decisions 1–16 (msg56) add `thread_guests`, installed on fresh

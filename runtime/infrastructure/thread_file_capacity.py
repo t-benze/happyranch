@@ -44,6 +44,7 @@ class UploadCode(StrEnum):
     CONFLICT = "operation_conflict"
     CHUNK_CONFLICT = "chunk_conflict"
     SOURCE_CHANGED = "source_changed"
+    TASK_THREAD_FORWARD_REFUSED = "task_thread_forward_refused"
     PROOF_CONSUMED = "proof_consumed"
     THREAD_NOT_OPEN = "thread_not_open"
     NOT_READY = "operation_not_ready"
@@ -69,6 +70,7 @@ _HTTP_STATUS = {
     UploadCode.NOT_FOUND: 404,
     **dict.fromkeys((UploadCode.CONFLICT, UploadCode.CHUNK_CONFLICT, UploadCode.SOURCE_CHANGED,
                      UploadCode.PROOF_CONSUMED, UploadCode.THREAD_NOT_OPEN, UploadCode.NOT_READY), 409),
+    UploadCode.TASK_THREAD_FORWARD_REFUSED: 409,
     UploadCode.EXPIRED: 410,
     **dict.fromkeys((UploadCode.TOO_LARGE, UploadCode.QUOTA), 413),
     **dict.fromkeys((UploadCode.TOO_MANY, UploadCode.INVALID_METADATA), 422),
