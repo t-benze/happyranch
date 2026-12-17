@@ -93,7 +93,9 @@ def test_failed_final_does_not_meter_next_read() -> None:
         assert budget.sql_steps == before
 
 
-_VIEW = 'with org.db.coherent_read_view() as c:\n        rows = c.execute("SELECT 1")\n'
+_SCOPE = "with org.db.coherent_read_view() as c:\n        "
+_VIEW = _SCOPE + 'rows = c.execute("SELECT 1")\n'
+_CLOSING = _SCOPE + "with closing(c.execute(q)) as rows:\n            "
 _RAW = 'other._conn.execute("SELECT 1")\n'
 _SITE = "cli/probe.py:read 462c2208ec43e9f8\n"
 
@@ -112,7 +114,53 @@ _SITE = "cli/probe.py:read 462c2208ec43e9f8\n"
         ("return-live", "    return rows"), ("store-live", "    org.saved = rows"),
         ("pass-live", "    save(rows)"),
     ]],
-    pytest.param(_VIEW + "        rows = rows.fetchall()\n    return rows", "", "", "", id="consumed"),
+    # Even a subsequent fetch cannot make the cursor assignment legal.
+    pytest.param(_VIEW + "        rows = rows.fetchall()\n    return rows", "", "", "DB001", id="consumed"),
+    pytest.param(_SCOPE + 'rows = c.execute(q) if flag else c.execute("SELECT 0")\n    return rows.fetchall()',
+                 "", "", "DB001", id="conditional"),
+    pytest.param("for i in range(2):\n        if i: return rows.fetchall()\n"
+                 "        with org.db.coherent_read_view() as c:\n            rows = c.execute(q)",
+                 "", "", "DB001", id="loop"),
+    pytest.param(_VIEW + "        return (r[0] for r in rows)", "", "", "DB001", id="generator"),
+    pytest.param(_VIEW + "        return rows, rows.description", "", "", "DB001", id="tuple-description"),
+    pytest.param("for i in range(2):\n        if i: return c.execute(q).fetchall()\n"
+                 "        with org.db.coherent_read_view() as c: pass", "", "", "DB001", id="loop-view"),
+    pytest.param("if flag: return rows.fetchall()\n    " + _CLOSING + "pass", "", "", "DB001", id="early-rows"),
+    *[pytest.param(_SCOPE + use, "", "", "DB001", id=case) for case, use in [
+        ("assign", "rows = c.execute(q)"), ("cursor", "return c.cursor()"),
+        ("many", "yield c.executemany(q, values)"), ("script", "save(c.executescript(q))"),
+        ("display", "return [c.execute(q)]"), ("mapping", "return {0: c.execute(q)}"),
+        ("deferred", "return (r for r in c.execute(q))"),
+        ("nested", "def later(): return c.execute(q).fetchone()"),
+        ("lambda", "return lambda: c.execute(q).fetchall()"),
+        ("class", "class Later: rows = list(c.execute(q))"),
+        ("method", "return c.execute(q).fetchall"),
+        ("extra-arg", "return next(c.execute(q), None)"),
+        ("bad-branch", "for r in (c.execute(q) if flag else saved): pass"),
+        ("late-view", "pass\n    return c.execute(q).fetchone()"),
+    ]],
+    *[pytest.param(_CLOSING + use, "", "", "DB001", id=case) for case, use in [
+        ("late-rows", "pass\n        return rows.fetchall()"),
+        ("save-rows", "return rows, rows.description"),
+        ("defer-rows", "return (r for r in rows)"),
+        ("capture-rows", "return lambda: rows.fetchone()"),
+        ("alias-rows", "saved = rows"),
+    ]],
+    *[pytest.param(_SCOPE + use, "", "", "", id=case) for case, use in [
+        ("detached", "rows = c.execute(q).fetchall()\n    return rows"),
+        ("fetch", "return c.execute(q).fetchone(), c.execute(q).fetchmany(2)"),
+        ("for", "for row in c.execute(q): pass"),
+        ("eager", "return [r for r in c.execute(q)], {r for r in c.execute(q)}, {k:v for k,v in c.execute(q)}"),
+        ("if-iter", "for r in (c.execute(q) if c.execute(check).fetchone() else []): pass"),
+        ("if-fetch", "return (c.execute(q) if flag else c.execute(other)).fetchall()"),
+        ("helper", "return read_now(c)"),
+        *((name, f"return {name}(c.execute(q))") for name in ("list", "tuple", "set", "sorted", "dict", "next")),
+    ]],
+    *[pytest.param(_CLOSING + use, "", "", "", id=case) for case, use in [
+        ("closing", "return rows.fetchall()"),
+        ("metadata", "info = rows.description, rows.rowcount, rows.lastrowid\n            rows.close()"),
+        ("iterate-rows", "for r in rows: pass\n            return list(rows), [r for r in rows]"),
+    ]],
     pytest.param(_RAW, _SITE, "", "DB003", id="addition"),
     pytest.param(_RAW, _SITE, _SITE.replace("read", "write"), "DB003", id="substitution"),
     pytest.param(_RAW + "    " + _RAW, _SITE * 2, _SITE, "DB003", id="extra-copy"),
@@ -130,7 +178,12 @@ def test_shared_connection_lint(tmp_path: Path, request: pytest.FixtureRequest,
     config.mkdir()
     (config / "shared_connection_baseline.pin").write_text(pinned)
     (config / "shared_connection_baseline.txt").write_text(baseline)
-    (config / "shared_connection_allowlist.txt").write_text("")
+    # Copy only the reviewed sites belonging to the real facade above.
+    allowlist = "shared_connection_allowlist.txt"
+    (config / allowlist).write_text("".join(
+        line for line in (scripts / allowlist).read_text().splitlines(keepends=True)
+        if line.startswith(f"{facade}:")
+    ))
     result = subprocess.run([sys.executable, scripts / "check_shared_connection.py", "--root", tmp_path],
                             capture_output=True, text=True, timeout=10)
     print(request.node.callspec.id, "exit", result.returncode, result.stdout.strip())

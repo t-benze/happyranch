@@ -23,6 +23,7 @@ OWNERS = {
     )),
 }
 SCOPES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+CURSOR_METHODS = {"execute", "executemany", "executescript", "cursor"}
 
 
 def raw(node: ast.AST) -> bool:
@@ -56,18 +57,16 @@ def sites(path: str, tree: ast.Module, lines: list[str]) -> list[tuple[int, str,
     helpers = {(name.asname, enclosing_scope(n))
                for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
                for name in n.names if name.name == "_conn" and name.asname}
+    views: dict[ast.AST, set[ast.withitem]] = {}
     found = set()
     aliases = set()
     attributes = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.withitem) and node.optional_vars:
-            expr, target = node.context_expr, node.optional_vars
+            expr = node.context_expr
             if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute)
                     and expr.func.attr == "coherent_read_view"):
-                if isinstance(target, ast.Name):
-                    found.update(view_escapes(enclosing_scope(node), parents[node], target, parents))
-                else:
-                    found.add(target)
+                views.setdefault(enclosing_scope(node), set()).add(node)
         if not raw(node) and not (helpers and isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                                   and any((node.func.id, p) in helpers for p in ancestors(node))):
             continue
@@ -83,6 +82,8 @@ def sites(path: str, tree: ast.Module, lines: list[str]) -> list[tuple[int, str,
                     aliases.add((owner, target.id))
                 elif isinstance(target, ast.Attribute):
                     attributes.add((owner.rpartition(".")[0], ast.unparse(target)))
+    for scope, items in views.items():
+        found.update(view_escapes(scope, items, parents))
     # A saved handle can also be used after leaving the block that acquired it.
     result = []
     for node in ast.walk(tree):
@@ -106,53 +107,117 @@ def sites(path: str, tree: ast.Module, lines: list[str]) -> list[tuple[int, str,
     return result
 
 
-def view_escapes(owner: ast.AST, view: ast.With | ast.AsyncWith, target: ast.Name,
+def cursor_branch(node: ast.AST, name: str) -> bool:
+    """Both alternatives must be direct producers or empty literals."""
+    if isinstance(node, ast.IfExp):
+        return cursor_branch(node.body, name) and cursor_branch(node.orelse, name)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        return not node.elts
+    if isinstance(node, ast.Dict):
+        return not node.keys
+    if isinstance(node, ast.Constant):
+        return node.value in ("", b"")
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in CURSOR_METHODS and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == name)
+
+
+def consumed(node: ast.AST, parents: dict[ast.AST, ast.AST], *, closing: bool) -> bool:
+    parent = parents[node]
+    if isinstance(parent, ast.Attribute):
+        if closing and parent.attr in {"description", "rowcount", "lastrowid"}:
+            return isinstance(parent.ctx, ast.Load)
+        call = parents[parent]
+        return (isinstance(call, ast.Call) and call.func is parent
+                and (parent.attr in {"fetchone", "fetchall", "fetchmany"} or closing and parent.attr == "close"))
+    if isinstance(parent, ast.For):
+        return parent.iter is node
+    if isinstance(parent, ast.comprehension):
+        return (parent.iter is node and not parent.is_async
+                and isinstance(parents[parent], (ast.ListComp, ast.SetComp, ast.DictComp)))
+    names = {"list", "tuple", "set", "sorted"}
+    if not closing:
+        names.update(("dict", "next"))
+    return (isinstance(parent, ast.Call) and isinstance(parent.func, ast.Name)
+            and parent.func.id in names and parent.args == [node] and not parent.keywords)
+
+
+def view_escapes(owner: ast.AST, views: set[ast.withitem],
                  parents: dict[ast.AST, ast.AST]) -> set[ast.AST]:
-    """Track direct local bindings within this function, including cursor aliases."""
-    borrowed = {target.id}
-    escaped = set()
+    """Check lexical consumers, never infer cursor lifetimes from statement order."""
+    escaped: set[ast.AST] = set()
+    nodes = list(ast.walk(owner))
+    closing_items: set[ast.withitem] = set()
 
-    def local_nodes(node: ast.AST) -> Iterator[ast.AST]:
-        for child in ast.iter_child_nodes(node):
-            if not isinstance(child, SCOPES):
-                yield from local_nodes(child)
-                yield child
-
-    def live(value: ast.AST | None) -> bool:
-        if isinstance(value, ast.Call) and isinstance(value.func, ast.Attribute):
-            return value.func.attr in {"cursor", "execute", "executemany", "executescript"} and live(value.func.value)
-        return isinstance(value, ast.Name) and value.id in borrowed
-
-    # Postorder processes assignments after their RHS, including rows = rows.fetchall().
-    nodes = list(local_nodes(owner))
-    outer = {name for n in nodes if isinstance(n, (ast.Global, ast.Nonlocal)) for name in n.names}
-    if target.id in outer:
-        escaped.add(target)
-    inside = set(ast.walk(view))
-    for node in nodes[nodes.index(parents[target]) + 1:]:
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and live(node) and node not in inside:
-            escaped.add(node)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and node.value:
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for dest in targets:
-                if node in inside and live(node.value):
-                    if isinstance(dest, ast.Name) and dest.id not in outer:
-                        borrowed.add(dest.id)
-                    else:
-                        escaped.add(node)
-                elif isinstance(dest, ast.Name) and parents[node] in (owner, view, parents[view]):
-                    borrowed.discard(dest.id)
-        elif isinstance(node, ast.withitem) and isinstance(node.optional_vars, ast.Name):
-            borrowed.discard(node.optional_vars.id)
-        elif node in inside and isinstance(node, (ast.Return, ast.Yield, ast.YieldFrom)) and live(node.value):
-            escaped.add(node)
-        elif node in inside and isinstance(node, ast.Call):
-            # Existing synchronous helpers borrow the connection in scope.
-            if isinstance(node.func, ast.Name) and node.func.id in {"list", "tuple", "set", "dict", "sorted", "next"}:
+    def loads(items: set[ast.withitem]) -> Iterator[ast.Name]:
+        if not items:
+            return
+        names = set()
+        for item in items:
+            target = item.optional_vars
+            if isinstance(target, ast.Name):
+                names.add(target.id)
+            elif target is not None:
+                escaped.add(target)
+        for node in nodes:
+            if isinstance(node, (ast.Global, ast.Nonlocal)) and names.intersection(node.names):
+                escaped.add(node)
+            if not (isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in names):
                 continue
-            for arg in [*node.args, *(kw.value for kw in node.keywords)]:
-                if live(arg) and not (isinstance(arg, ast.Name) and arg.id == target.id):
-                    escaped.add(arg)
+            # Resolve the innermost explicit "as" binding. A separate writer
+            # or reader may independently bind the same spelling. Assignments
+            # never clear the check, even if textually before the load.
+            child = node
+            binding = None
+            deferred = False
+            while child is not owner:
+                parent = parents[child]
+                if isinstance(parent, (*SCOPES, ast.Lambda, ast.GeneratorExp)) and parent is not owner:
+                    deferred = True
+                if isinstance(parent, (ast.With, ast.AsyncWith)) and binding is None:
+                    # Later items in a compound with run inside earlier items.
+                    active = parent.items
+                    if isinstance(child, ast.withitem):
+                        active = active[:active.index(child)]
+                    binding = next((i for i in reversed(active) if isinstance(i.optional_vars, ast.Name)
+                                    and i.optional_vars.id == node.id), None)
+                child = parent
+            if binding is None or (binding in items and deferred):
+                escaped.add(node)
+            elif binding in items:
+                yield node
+
+    for node in loads(views):
+        attr = parents[node]
+        if not isinstance(attr, ast.Attribute):
+            # Synchronous helpers may borrow the connection itself.
+            if not (isinstance(attr, (ast.keyword, ast.Compare)) or isinstance(attr, ast.Call) and node in attr.args):
+                escaped.add(node)
+            continue
+        if attr.attr not in CURSOR_METHODS:
+            continue
+        value = parents[attr]
+        if not isinstance(value, ast.Call) or value.func is not attr:
+            escaped.add(node)
+            continue
+        while isinstance(branch := parents[value], ast.IfExp) and value is not branch.test:
+            value = branch
+        if isinstance(value, ast.IfExp) and not cursor_branch(value, node.id):
+            escaped.add(node)
+            continue
+        if consumed(value, parents, closing=False):
+            continue
+        call = parents[value]
+        if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name) and call.func.id == "closing"
+                and call.args == [value] and not call.keywords and isinstance(item := parents[call], ast.withitem)
+                and isinstance(item.optional_vars, ast.Name) and isinstance(parents[item], ast.With)):
+            closing_items.add(item)
+        else:
+            escaped.add(node)
+
+    for node in loads(closing_items):
+        if not consumed(node, parents, closing=True):
+            escaped.add(node)
     return escaped
 
 
@@ -216,7 +281,7 @@ def check(root: Path) -> list[str]:
                     baseline[owner, sig] -= 1
                 else:
                     errors.append(f"{path}:{lineno}: DB001 raw connection in {owner} ({sig}). "
-                                  "Use Database.execute or consume rows inside coherent_read_view")
+                                  "Use Database.execute, fetch directly or use with closing(...) inside coherent_read_view")
     if not (root / FACADE).is_file():
         raise ValueError("missing Database facade")
     for owner, sig in allowed + baseline:

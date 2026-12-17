@@ -3168,8 +3168,19 @@ canonical/callback sources are not automated merge requirements.
 The local and hosted `check_shared_connection.py` scans `runtime/` and `cli/`
 without importing product code. DB001 flags raw handle access, literal
 `getattr` unwrapping, direct `_conn` import aliases, module-qualified calls and
-saved-handle uses. Keep a `coherent_read_view()` binding and its direct cursors
-inside the `with` block. Fetch or iterate there and return detached data.
+saved-handle uses. The [DB locking whitelist](../agent-guides/protected-core.md#db-locking)
+is source-only and independent of statement order. Use view and `closing`
+bindings only in their own blocks. A later item in a compound `with` runs
+inside earlier items. Passing the connection to a synchronous helper is allowed.
+Consume a cursor directly with `fetchone()`, `fetchall()`, `fetchmany()`,
+a `for` iterable, a list/set/dict comprehension, a sole argument to `list`,
+`tuple`, `set`, `sorted`, `dict` or `next`, or `with closing(...) as rows`.
+A conditional in one of these positions needs a direct cursor or empty
+literal on each branch. Assigning the cursor, capturing it in a generator
+or nested scope, or returning it inside a container fails DB001. A named
+`rows` permits the same fetches, eager iteration, `list`, `tuple`, `set`,
+`sorted`, metadata reads (`description`, `rowcount`, `lastrowid`) and `close()`.
+
 Connection owners are explicit in the script. For other reviewed sites, each signature in
 `scripts/shared_connection_allowlist.txt` pins one reference by module, qualified
 owner and the first 16 SHA-256 hex digits of the enclosing `with` lines and
