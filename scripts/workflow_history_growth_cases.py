@@ -272,6 +272,7 @@ def run_cases(fixture):
 def read_cases(fixture):
     """Complete observations grow; writer/cancellation allowances stay finite."""
     from runtime.workflows._read_exhaustion import exhausted
+    from runtime.workflows.cutover import WorkflowCutoverError, WorkflowCutoverStore
     from runtime.workflows.sequential_control import validate_control_write
 
     with fixture(layout='F') as f:
@@ -292,6 +293,35 @@ def read_cases(fixture):
                 raise AssertionError('complete writer received record settlement')
             print('PASS compatibility writer keeps cumulative accounting', reserve, flush=True)
         assert len(read_sequential_history(f.conn, expected_org_slug=f.org.slug).run_ids) == 25
+
+        store = WorkflowCutoverStore(f.db, org_slug=f.org.slug)
+        before = f.conn.total_changes
+        try:
+            store.request(action='enable', operation_key='stale', expected_generation=99)
+        except WorkflowCutoverError as exc:
+            assert exhausted(exc)
+            refusal = exc.code
+        else:
+            raise AssertionError('stale request accepted')
+        try:
+            projection = store.get()
+        except WorkflowCutoverError as exc:
+            raise AssertionError(f'25-run show refused: {exc.code}, writer: {refusal}') from exc
+        assert (projection['state'], projection['generation']) == ('installed_legacy_only', 1)
+        assert refusal == 'cutover_read_exhausted', refusal
+        assert f.conn.total_changes == before and not f.conn.in_transaction
+        print('PASS 25-run cutover show, distinct cumulative writer exhaustion, zero writes', flush=True)
+
+        # Damage only the disposable fixture after the positive observation.
+        f.conn.execute("UPDATE workflow_cutover_events SET event_digest=? WHERE event_seq=1", ('0' * 64,))
+        f.conn.commit()
+        try:
+            store.get()
+        except WorkflowCutoverError as exc:
+            assert exc.code == 'cutover_storage_corrupt' and not exhausted(exc)
+        else:
+            raise AssertionError('cutover accepted a damaged install event')
+        print('PASS damaged cutover digest refused as corruption', flush=True)
 
 
 def overlay(target: Path, generated: sqlite3.Connection, count: int, slug: str):

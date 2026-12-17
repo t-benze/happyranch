@@ -22,6 +22,7 @@ from runtime.infrastructure.workflow_schema import (
     draft_migration_guidance,
 )
 
+from runtime.workflows._read_exhaustion import exhausted
 from runtime.workflows.coding_authority_history import _Budget
 
 
@@ -56,7 +57,8 @@ class WorkflowCutoverStore:
                 raise
 
     def _read(self, conn: sqlite3.Connection, *, budget: _Budget | None = None,
-              load_source: bool = False, load_target: bool = False) -> tuple:
+              load_source: bool = False, load_target: bool = False,
+              settle_records: bool = False) -> tuple:
         """Return local validation with marker/history for this unchanged snapshot."""
         try:
             if load_source:
@@ -70,11 +72,14 @@ class WorkflowCutoverStore:
                                                    validate_data=False, budget=budget))
             else:
                 validated = read_org_layout(conn, expected_org_slug=self._org_slug, budget=budget,
+                    settle_records=settle_records,
                     legacy=lambda: _read_installed(conn, expected_org_slug=self._org_slug,
                                                    validate_data=False, budget=budget))
             marker, events = _validate_cutover_data(conn, expected_org_slug=self._org_slug)
             return marker, events, validated
         except (ValueError, sqlite3.DatabaseError) as exc:
+            if exhausted(exc):
+                raise WorkflowCutoverError("cutover_read_exhausted") from exc
             raise WorkflowCutoverError("cutover_storage_corrupt") from exc
 
     def _advance(self, conn: sqlite3.Connection, marker: dict, events: list[dict], *,
@@ -180,7 +185,7 @@ class WorkflowCutoverStore:
     def get(self, *, _load_target: bool = False) -> dict:
         try:
             with self._transaction(write=False) as conn:
-                marker, events, validated = self._read(conn, load_target=_load_target)
+                marker, events, validated = self._read(conn, load_target=_load_target, settle_records=True)
                 return self._projection(conn, marker, events, _validated=validated)
         except sqlite3.DatabaseError as exc:
             raise WorkflowCutoverError("cutover_operation_failed") from exc

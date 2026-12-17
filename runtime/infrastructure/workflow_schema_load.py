@@ -481,11 +481,12 @@ def sequential_storage_present(conn: sqlite3.Connection, *, budget: Any) -> bool
 
 def read_org_layout(
     conn: sqlite3.Connection, *, expected_org_slug: str | None,
-    legacy: Callable[[], Any], budget: Any = None,
+    legacy: Callable[[], Any], budget: Any = None, settle_records: bool = False,
 ) -> Any:
     """Select a complete sequential read or the caller's unchanged legacy path.
 
     Selection and sequential validation share one snapshot and absolute deadline.
+    Only complete observations may opt into transient record settlement.
     Only this read's authenticated rows/inventory may escape as its result;
     this public/default path always runs fresh, including inside a load owner. Absence leaves the original
     reader's transaction ownership, errors and source-reuse contract intact.
@@ -498,7 +499,7 @@ def read_org_layout(
         present = sequential_storage_present(conn, budget=selector)
         if present:
             validated = _complete_sequential(conn, expected_org_slug=expected_org_slug,
-                                             budget=budget, selector=selector)
+                                             budget=budget, selector=selector, settle_records=settle_records)
     if not present:
         # End only our own selection snapshot BEFORE the original expression.
         return legacy()
@@ -579,11 +580,12 @@ def _charges(budget: Any) -> tuple[int, int, int]:
 
 
 def _complete_sequential(conn: sqlite3.Connection, *, expected_org_slug: str | None,
-                         budget: Any, selector: Any, startup: bool = False) -> tuple:
+                         budget: Any, selector: Any, startup: bool = False,
+                         settle_records: bool = False) -> tuple:
     from runtime.workflows.sequential_history import read_sequential_history
     history = read_sequential_history(conn, expected_org_slug=expected_org_slug,
                                       retained_budget=budget, deadline=selector.deadline,
-                                      startup=startup, settle_records=startup)
+                                      startup=startup, settle_records=startup or settle_records)
     validated = history.retained
     if validated is None or validated[1] is None:
         # Never route literal-I plus sequential through automatic Coding DDL.
