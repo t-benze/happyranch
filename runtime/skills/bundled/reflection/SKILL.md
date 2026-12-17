@@ -59,11 +59,9 @@ When the founder indicates the reflection is done:
      <markdown body>
    ```
 
-   Quote YAML strings containing ` #`, for example
-   `title: "Fix PR #123 regression"`. Top-level unquoted single-line string
-   fields with trailing comments (including `topic: ci  # note`) are rejected;
-   remove the comment or quote the entire value to preserve its text. Multiline
-   bodies retain normal YAML behavior. A JSON object is also accepted, detected
+   Quote timestamps and values containing ` #` throughout YAML, including lists.
+   Use `title: "Fix #123"`. The CLI rejects `title: Fix #123` and plain timestamps
+   that change spelling, such as `2026-01-02T03:04:05Z`. Plain `2026-01-02` stays text. A JSON object is also accepted, detected
    by a `.json` suffix or a leading `{` after whitespace.
 
    Then call:
@@ -73,6 +71,8 @@ When the founder indicates the reflection is done:
    ```
 
 3. **Identify KB-worthy material.** Prefer durable, cross-agent knowledge with an expected useful lifespan of at least 12 months; keep agent-private lessons in memory. Write `${TMPDIR:-/tmp}/kb-<slug>.md` with the four required YAML frontmatter fields and a markdown body:
+
+   Apply the same quoting rules to the KB header only. Keep the Markdown body literal.
 
    ```markdown
    ---

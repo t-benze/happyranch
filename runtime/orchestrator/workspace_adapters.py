@@ -1449,7 +1449,7 @@ def _memory_bootstrap_section(workspace: Path) -> list[str]:
         topic_heading = ["Topics (entry counts):"]
         commands = [
             "\nSearch, fetch, add, or update memory (file payload: slug/title/topic/tags/body):",
-            "Quote YAML values containing ' #' or use a JSON payload.",
+            "Quote timestamps and ' #' throughout YAML or use JSON. Use title: \"Fix #123\". Plain title: Fix #123 is refused.",
             "```",
             'happyranch memory search --org <slug> --agent <you> "<terms>"',
             "happyranch memory get --org <slug> --agent <you> <MEM-NNN-or-slug>",
@@ -4269,6 +4269,7 @@ class ClaudeWorkspaceAdapter:
             'happyranch kb add --org <slug> --agent <you> --from-file "${TMPDIR:-/tmp}/kb-<slug>.md"',
             'happyranch kb update --org <slug> <entry-slug> --agent <you> --from-file "${TMPDIR:-/tmp}/kb-<slug>.md"',
             "```",
+            "Quote timestamps and ' #' throughout KB YAML. Markdown stays literal.",
             "Payload file needs YAML frontmatter (`slug`, `title`, `type`, `topic`,",
             "optional `tags`, `source_task`) followed by a markdown body. `type` is a",
             "freeform label (e.g. `reference`, `ruling`, `sop`) used for grouping.",

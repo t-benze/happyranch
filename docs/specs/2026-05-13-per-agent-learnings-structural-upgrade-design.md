@@ -263,7 +263,9 @@ opc learning reindex --org <slug> --agent <name>
 
 ### 4.1 `add` — payload (file-based, multi-line via --from-file)
 
-Quote YAML values containing ' #' or use a JSON payload.
+Quote timestamps and values containing ` #` throughout YAML, including lists.
+Use `title: "Fix #123"`. The CLI rejects `title: Fix #123` and plain timestamps
+that change spelling, such as `2026-01-02T03:04:05Z`. Plain `2026-01-02` stays text. JSON is also accepted.
 
 ```yaml
 slug: cross-team-dispatch-forbidden
@@ -283,7 +285,9 @@ Daemon allocates `LRN-NNN`, stamps `authored_*`/`updated_*`, validates, writes `
 
 ### 4.2 `update` — payload
 
-Quote YAML values containing ' #' or use a JSON payload.
+Quote timestamps and values containing ` #` throughout YAML, including lists.
+Use `title: "Fix #123"`. The CLI rejects `title: Fix #123` and plain timestamps
+that change spelling, such as `2026-01-02T03:04:05Z`. Plain `2026-01-02` stays text. JSON is also accepted.
 
 ```yaml
 slug: cross-team-dispatch-forbidden

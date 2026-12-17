@@ -236,7 +236,9 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
 
    **Migrated workspaces (per-entry memory, `memory/` dir exists):** use your executor's file tool at an absolute writable task path, e.g. `<workspace>/output/<task_id>/mem-<slug>.yaml` (`slug`, `title`, `topic`, optional `tags`, `related_to`, `body`) and call:
 
-   For memory add/update, quote YAML values containing ' #' or use a JSON payload.
+   Quote timestamps and values containing ` #` throughout YAML, including lists.
+   Use `title: "Fix #123"`. The CLI rejects `title: Fix #123` and plain timestamps
+   that change spelling, such as `2026-01-02T03:04:05Z`. Plain `2026-01-02` stays text. Memory also accepts JSON.
 
    ```bash
    happyranch memory add --org {ORG_SLUG} --agent <your_agent_id> --from-file <workspace>/output/<task_id>/mem-<slug>.yaml
@@ -307,6 +309,7 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    - It duplicates runtime instructions or implementation reference material.
    - The info has a <12-month useful lifespan.
 
+   Apply the memory YAML quoting rules to the KB header only. Markdown stays literal.
    Create `<workspace>/output/<task_id>/kb-<slug>.md` with your executor's file tool and YAML frontmatter (`slug`, `title`, `type`, `topic`, optional `tags`, `source_task`) followed by a markdown body, then:
 
    ```bash

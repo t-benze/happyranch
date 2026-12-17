@@ -2232,6 +2232,15 @@ no UI, TS client, or browser contract.
 
 Per-org KB entries live under `<runtime>/orgs/<slug>/kb/`. Orgs do not share a KB. `KBEntry.type` is freeform; route validation only enforces non-empty `slug`, `title`, `type`, and `topic`.
 
+KB add/update check only the YAML header of fenced Markdown. The body stays literal.
+For add and update, the CLI checks every plain YAML scalar, including nested
+fields and list items. `2026-01-02` reaches the server as a string. A plain
+`2026-01-02T03:04:05Z` would change to `2026-01-02T03:04:05+00:00`, so quote it.
+The CLI also refuses `title: Fix #123`. Use `title: "Fix #123"` to keep the tail.
+A refusal names the field (for example `metadata.note` or `tags`), exits 1
+and sends no write. Quoted values, aliases, multiline bodies and comments
+after a closing collection bracket retain normal YAML behavior.
+
 The dedicated `kb precedent` route was removed. Founder rulings flow through `happyranch kb add` with `source_task: <task-id>` in frontmatter.
 
 Implementation: `runtime/infrastructure/kb_store.py` and `runtime/daemon/routes/kb.py`. Full rules: `docs/agent-guides/features-and-invariants.md`.
@@ -2458,12 +2467,14 @@ but experiential title growth cannot displace later prompt instructions.
 
 `happyranch memory add/update --from-file` accepts a YAML mapping or JSON
 object, detected by a `.json` suffix or leading `{` after whitespace. The
-deprecated `learning` alias shares this reader. Quote YAML strings containing
-` #`, such as `title: "Fix PR #123 regression"`. If a top-level unquoted
-single-line string loses text to a YAML comment, the CLI exits nonzero and names
-the field. This includes intentional comments such as `topic: ci  # note`:
-remove the comment, or quote the entire value to preserve its text. Quoted
-strings and multiline YAML bodies retain normal YAML behavior.
+deprecated `learning` alias shares this reader. The same loss checks as KB apply.
+For add and update, the CLI checks every plain YAML scalar, including nested
+fields and list items. `2026-01-02` reaches the server as a string. A plain
+`2026-01-02T03:04:05Z` would change to `2026-01-02T03:04:05+00:00`, so quote it.
+The CLI also refuses `title: Fix #123`. Use `title: "Fix #123"` to keep the tail.
+A refusal names the field (for example `metadata.note` or `tags`), exits 1
+and sends no write. Quoted values, aliases, multiline bodies and comments
+after a closing collection bracket retain normal YAML behavior.
 Comment-free plain strings retain significant trailing Unicode whitespace,
 including U+00A0 (nonbreaking space) and U+3000 (ideographic space).
 

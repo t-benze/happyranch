@@ -5,6 +5,7 @@ import argparse
 import sys
 
 from cli import _shared
+from cli.commands._note_payload import HELP, read_note_yaml
 from cli._shared import _fmt_ts, _ok, resolve_org_slug
 from cli.client.client import OpcClient
 
@@ -15,15 +16,14 @@ def _read_markdown_payload(path: str) -> dict:
     The file is the full entry (frontmatter + body); the daemon stamps
     `authored_*` / `updated_*` itself.
     """
-    import yaml as _yaml
-    with open(path) as f:
+    with open(path, encoding="utf-8-sig") as f:
         text = f.read()
     if not text.startswith("---"):
         raise ValueError("missing frontmatter")
     if text.count("---") < 2:
         raise ValueError("missing closing '---' fence")
     _, fm_text, body = text.split("---", 2)
-    fm = _yaml.safe_load(fm_text) or {}
+    fm = read_note_yaml(fm_text) or {}
     required = ("slug", "title", "type", "topic")
     missing = [k for k in required if not fm.get(k)]
     if missing:
@@ -36,7 +36,7 @@ def _read_markdown_payload(path: str) -> dict:
     elif isinstance(raw_tags, list) and all(isinstance(tag, str) for tag in raw_tags):
         tags = raw_tags
     else:
-        raise ValueError("frontmatter tags must be a string or a list of strings")
+        raise ValueError("field 'tags' must contain strings, quote each tag")
     return {
         "slug": fm["slug"],
         "title": fm["title"],
@@ -136,7 +136,7 @@ def cmd_kb_add(args: argparse.Namespace) -> None:
     try:
         body = _read_markdown_payload(args.from_file)
     except (OSError, ValueError) as exc:
-        print(f"Error reading {args.from_file}: {exc}")
+        print(f"Error reading {args.from_file}: {exc}", file=sys.stderr)
         sys.exit(1)
     body["agent"] = args.agent
     body["force_new_sibling"] = args.force_new_sibling
@@ -156,10 +156,10 @@ def cmd_kb_update(args: argparse.Namespace) -> None:
     try:
         body = _read_markdown_payload(args.from_file)
     except (OSError, ValueError) as exc:
-        print(f"Error reading {args.from_file}: {exc}")
+        print(f"Error reading {args.from_file}: {exc}", file=sys.stderr)
         sys.exit(1)
     if body["slug"] != args.slug:
-        print(f"Error: slug in file ({body['slug']!r}) does not match CLI arg ({args.slug!r})")
+        print("Error: field 'slug' does not match CLI argument", file=sys.stderr)
         sys.exit(1)
     body["agent"] = args.agent
     r = client.post(f"/api/v1/orgs/{org_slug}/kb/{args.slug}", json=body)
@@ -229,7 +229,7 @@ def register(sub) -> None:
     p_kb_add = kb_sub.add_parser("add", help="Add a KB entry from a markdown file")
     p_kb_add.add_argument("--org", required=True, help="Org slug (required for agent callbacks)")
     p_kb_add.add_argument("--agent", required=True)
-    p_kb_add.add_argument("--from-file", required=True)
+    p_kb_add.add_argument("--from-file", required=True, help="Markdown with YAML frontmatter. " + HELP)
     p_kb_add.add_argument("--force-new-sibling", action="store_true")
     p_kb_add.set_defaults(func=cmd_kb_add)
 
@@ -237,7 +237,7 @@ def register(sub) -> None:
     p_kb_update.add_argument("--org", required=True, help="Org slug (required for agent callbacks)")
     p_kb_update.add_argument("slug")
     p_kb_update.add_argument("--agent", required=True)
-    p_kb_update.add_argument("--from-file", required=True)
+    p_kb_update.add_argument("--from-file", required=True, help="Markdown with YAML frontmatter. " + HELP)
     p_kb_update.set_defaults(func=cmd_kb_update)
 
     p_kb_delete = kb_sub.add_parser("delete", help="Delete a KB entry (team manager; founder may override with --as-founder)")

@@ -5645,7 +5645,12 @@ Product E2E are not invoked. Dialog screenshots remain independent scoped QA.
 
 Run `uv run --frozen python -B -m unittest scripts.test_memory_payload -v`.
 This script exercises the production memory/learning add/update parsers and
-handlers with a captured HTTP client; it makes no live memory writes. It covers
+handlers with captured requests and authenticated TestClient writes. It also
+checks KB add/update Markdown headers, BOMs, indented dates, nested comments,
+lossy timestamps, exact JSON values, unchanged refusal snapshots and quoted
+round trips in temporary orgs. Run `MemoryPayloadTests`, `MemoryGetTests.test_yaml_date_cli_roundtrip`
+and `KBPayloadTests.test_yaml_date_cli` individually with the same runner.
+The script uses synthetic data and it makes no live memory writes. It covers
 rejection of comment-truncated unquoted YAML strings (including intentional
 trailing comments), intact quoted/multiline YAML, comment-free plain strings
 ending in U+00A0/U+3000, and JSON payload files.

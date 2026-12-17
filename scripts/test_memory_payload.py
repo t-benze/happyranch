@@ -22,7 +22,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import yaml
 
-from cli.commands import learning
+from cli.commands import kb, learning
+from runtime.daemon.routes import kb as kb_routes
+from runtime.infrastructure.kb_store import KBStore, KBEntry, InvalidSlug
 from scripts.test_dream_scheduling import DreamSchedulingTests
 from runtime.daemon.routes import agents
 from runtime.daemon.routes._org_dep import resolve_org
@@ -32,26 +34,112 @@ from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
 from runtime.infrastructure.learnings_store import InvalidLearningEntry, MemoryItem, MemoryStore
 
 
-class MemoryGetTests(unittest.TestCase):
+D = "2026-01-02"
+Z = "2026-01-02T03:04:05Z"
+ISO = "2026-01-02T03:04:05+00:00"
+
+
+class PayloadFixture(unittest.TestCase):
     entries = "/api/v1/orgs/synthetic/agents/synthetic/memory/entries/"
     correction = "Correction --- second opinion"
 
     def setUp(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = root
         (root / "org").mkdir()
+        (root / "kb").mkdir()
+        self.kb = KBStore(root / "kb")
         self.store = MemoryStore(root / "workspaces/synthetic/memory")
         self.store.root.mkdir(parents=True)
         self.db = Database(root / "audit.db")
         self.addCleanup(self.db.close)
         org = SimpleNamespace(root=root, db=self.db, sessions=SessionTracker(), db_lock=asyncio.Lock())
+        org.kb_lock = asyncio.Lock()
         app = FastAPI()
+        app.include_router(kb_routes.router, prefix="/api/v1/orgs/{slug}")
         app.include_router(agents.router, prefix="/api/v1/orgs/{slug}")
         app.dependency_overrides[resolve_org] = lambda: org
         self.enterContext(patch.dict(os.environ, HAPPYRANCH_DAEMON_HOME=str(root)))
         (root / "daemon.token").write_text("synthetic")
         self.client = self.enterContext(TestClient(app, headers={"Authorization": "Bearer synthetic"}))
         self.parser = argparse.ArgumentParser()
-        learning.register(self.parser.add_subparsers())
+        groups = self.parser.add_subparsers()
+        learning.register(groups)
+        kb.register(groups)
+
+    def __enter__(self):
+        self.setUp()
+        return self
+
+    def __exit__(self, *args):
+        self.doCleanups()
+
+    def snapshot(self):
+        from scripts.test_agent_retirement import files, rows
+        return (files(self.root / "workspaces"), files(self.root / "kb"),
+                rows(self, "audit_log"), rows(self, "kb_views"), self.store.root.exists())
+
+    def run_payload(self, group, verb, text, rejected=None):
+        path = self.root / ("payload.md" if group == "kb" else "payload.yaml")
+        path.write_bytes(text.encode())
+        argv = [group, verb, "--org", "synthetic", "--agent", "synthetic"]
+        if verb == "update":
+            argv.append("dated" if group == "kb" else "MEM-001")
+        args = self.parser.parse_args([*argv, "--from-file", str(path)])
+        responses = []
+        self.client.event_hooks["response"] = [responses.append]
+        before = self.snapshot()
+        with (patch.object(kb.OpcClient, "from_env", return_value=self.client),
+              patch.object(learning._shared, "_fetch_available_orgs", return_value=["synthetic"]),
+              patch.object(self.client, "request", wraps=self.client.request) as attempts,
+              redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err):
+            if rejected is not None:
+                with self.assertRaises(SystemExit) as caught:
+                    args.func(args)
+                self.assertEqual(caught.exception.code, 1)
+                self.assertEqual(out.getvalue(), "")
+                self.assertNotIn("Traceback", err.getvalue())
+                self.assertIn(f"field '{rejected}'", err.getvalue())
+                if rejected != "slug":
+                    self.assertIn("quote", err.getvalue().lower())
+                attempts.assert_not_called()
+                self.assertEqual(responses, [])
+                self.assertEqual(self.snapshot(), before)
+                return
+            args.func(args)
+        attempts.assert_called_once()
+        self.assertEqual(len(responses), 1)
+        response, = responses
+        self.assertEqual(response.status_code, 201 if group != "kb" and verb == "add" else 200)
+        self.assertEqual(response.request.method, "PUT" if group != "kb" and verb == "update" else "POST")
+        self.assertIn("ok:", out.getvalue())
+        return response.request
+
+
+class MemoryGetTests(PayloadFixture):
+    def test_yaml_date_cli_roundtrip(self):
+        for group, scalar in (("memory", D), ("learning", Z)):
+            for verb in ("add", "update"):
+                for prefix in ("\ufeffbody: ", "body:\n  "):
+                    tail = scalar + " #123 follow-up"
+                    for raw, expected in ((tail, None), (f'"{tail}"', tail), (D, D), (Z, None),
+                                          (f'"{Z}"', Z), ("JSON", Z)):
+                        with self.subTest(group=group, verb=verb, prefix=prefix, raw=raw), PayloadFixture() as case:
+                            if verb == "update":
+                                case.store.write_entry(MemoryItem("MEM-001", "note-1", "Old", "ci",
+                                                                  "Original sentinel\n"), "synthetic")
+                                case.store.regenerate_index()
+                            text = prefix + raw + "\nslug: note-1\ntitle: Test\ntopic: ci\n"
+                            if raw == "JSON":
+                                text = json.dumps(dict(body=Z, slug="note-1", title="Test", topic="ci"))
+                            request = case.run_payload(group, verb, text, "body" if expected is None else None)
+                            if expected is not None:
+                                self.assertEqual(json.loads(request.content)["body"], expected)
+                                self.assertEqual(case.store.read_entry("MEM-001").body, expected + "\n")
+                                self.assertEqual((case.store.root / "_index.md").read_text().count("MEM-001"), 1)
+                                self.assertEqual([r["action"] for r in case.db.get_audit_logs("AGENT-synthetic")],
+                                                 ["memory_added" if verb == "add" else "memory_updated"])
+
 
     def add(self, n: int, **fields) -> None:
         item = MemoryItem(f"MEM-{n:03}", f"note-{n}", "Title", "topic", f"Advice {n} 界\n\n", **fields)
@@ -493,6 +581,14 @@ class MemoryPayloadTests(unittest.TestCase):
 
     def test_reject_unquoted_string_comments(self) -> None:
         cases = [
+            ("metadata.note", "metadata:\n  note: ci # note\n"),
+            ("metadata.note", f"metadata:\n  note: {Z}\n"),
+            ("tags", f"title: {D}\ntags: [{Z}, '{Z}']\n"),
+            ("tags", "tags:\n  - ci # comment\n"),
+            ("body", f"slug: note\ntitle: Test\ntopic: ci\nbody: {D} #123 follow-up\n"),
+            ("title", f"title: {Z} #123 follow-up\n"),
+            ("body", "body:\n  Keep #123\n"),
+            ("body", "\ufeffbody: Keep #123\n"),
             ("title", "title: Fix PR #123 regression\n"),
             ("topic", "topic: ci  # note\n"),
             ("body", "body: Keep #123 intact\n"),
@@ -510,6 +606,7 @@ class MemoryPayloadTests(unittest.TestCase):
                         self.assertIn(f"field '{field}'", stderr)
                         self.assertIn("quote", stderr.lower())
                         self.assertEqual(stdout, "")
+                        self.assertNotIn("Traceback", stderr)
                         client.post.assert_not_called()
                         client.request.assert_not_called()
 
@@ -526,7 +623,11 @@ class MemoryPayloadTests(unittest.TestCase):
             ("title: Fix PR\n  regression\n", {"title": "Fix PR regression"}),
             ("topic: &label ci\nslug: *label\n", {"topic": "ci", "slug": "ci"}),
             ("title: !!str Ordinary title\n", {"title": "Ordinary title"}),
-            ("metadata:\n  note: ci # note\n", {"metadata": {"note": "ci"}}),
+            ('metadata:\n  note: "ci # note"\n', {"metadata": {"note": "ci # note"}}),
+            ("topic: &label ci\nslug: *label # note\n", {"topic": "ci", "slug": "ci"}),
+            (f"body: |\n  {Z} #123\n", {"body": f"{Z} #123\n"}),
+            (f"title: {D}\ntags: [{D}, '{Z}']\n", {"title": D, "tags": [D, Z]}),
+            (f"title: {ISO}\nsalience: 20\n", {"title": ISO, "salience": 20}),
             ("tags: [ci, cli] # note\n", {"tags": ["ci", "cli"]}),
         ]
         for group in ("memory", "learning"):
@@ -571,6 +672,46 @@ class MemoryPayloadTests(unittest.TestCase):
                         self.assertEqual(code, 0)
                         write = client.post if verb == "add" else client.request
                         self.assertEqual(write.call_args.kwargs["json"], expected)
+
+
+class KBPayloadTests(PayloadFixture):
+    endpoint = "/api/v1/orgs/synthetic/kb"
+
+    def test_yaml_date_cli(self):
+        for verb in ("add", "update"):
+            cases = [(prefix + value + " #123 follow-up", "title", None, [])
+                     for prefix in ("\ufeff---\ntitle: ", "---\ntitle:\n  ") for value in (D, Z)]
+            cases.extend([
+                ("---\ntitle: Plain\ntopic: ci # note", "topic", None, []),
+                (f"---\ntitle: {Z}", "title", None, []),
+                (f"---\ntitle: Plain\ntags: [{D}, {Z}, '{Z}']", "tags", None, []),
+                (f"---\ntitle: {D}", None, D, []),
+                ("---\ntitle: 'Plain'\ntags: ci", None, "Plain", ["ci"]),
+                ("---\ntitle: Plain\ntags: [ci, 7]", "tags", None, []),
+            ])
+            for title in (f'"{Z} #123 follow-up"', f"|-\n  {Z} #123 follow-up"):
+                cases.append((f"\ufeff---\ntitle: {title}\ntags: [{D}, '{Z}']", None,
+                              f"{Z} #123 follow-up", [D, Z]))
+            for header, rejected, expected, tags in cases:
+                with self.subTest(verb=verb, header=header), PayloadFixture() as case:
+                    if verb == "update":
+                        case.kb.write_entry(KBEntry("dated", "Old", "reference", "ci", "Original"), "synthetic")
+                        case.kb.regenerate_index()
+                    body = D + " #123 follow-up\n"
+                    text = header + "\nslug: dated\ntype: reference\n"
+                    if "topic:" not in header:
+                        text += "topic: ci\n"
+                    request = case.run_payload("kb", verb, text + "---\n" + body, rejected)
+                    if rejected is None:
+                        self.assertEqual(request.url.path, self.endpoint + ("/dated" if verb == "update" else ""))
+                        wire = json.loads(request.content)
+                        self.assertEqual((wire["title"], wire["tags"], wire["body"]), (expected, tags, body))
+                        entry = case.kb.read_entry("dated")
+                        self.assertEqual((entry.title, entry.tags, entry.body), (expected, tags, body))
+                        self.assertIn(f"- `dated` — {expected}", (case.kb.root / "_index.md").read_text())
+                        self.assertEqual(case.db.get_audit_logs("AGENT-synthetic"), [])
+        self.run_payload("kb", "update", "---\nslug: other\ntitle: Title\ntype: reference\ntopic: ci\n---\nBody",
+                         "slug")
 
 
 class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
