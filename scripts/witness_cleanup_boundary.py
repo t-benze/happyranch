@@ -1185,6 +1185,81 @@ def n1(w: Witness) -> None:
         else:
             w.check(result.state == expected, 'N1_local_' + name)
 
+    # Convergence must prove the original exclusion even when the numeric
+    # PID list doesn't change. Hide a listed slot only after enumeration.
+    group = proc / '42'
+    hidden = w.root / 'hidden'
+    unit = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/ssh-agent.service\n'
+
+    def credentials(uid: int, start: int = 123, comm: str = 'worker') -> None:
+        for path in (group, thread):
+            (path / 'status').write_text(
+                f'Name:\t{comm}\nPid:\t42\nTgid:\t42\nUid:\t{uid} {uid} {uid} {uid}\nState:\tS (sleeping)\n')
+            (path / 'stat').write_text(f'42 ({comm}) S 0 ' + '0 ' * 15 + f'1 0 {start}\n')
+
+    def slot_source(change: str) -> scanner.RealProc:
+        exempt = change.startswith('exempt')
+        credentials(1000 if exempt else 2000 if change == 'other' else 0,
+                    comm='ssh-agent' if exempt else 'worker')
+        (group / 'cgroup').write_text(unit)
+        source = real_proc(str(proc))
+        enumerate_pids = source.list_pids
+        listings = 0
+
+        def census(limit: int) -> scanner.Outcome:
+            nonlocal listings
+            listings += 1
+            if listings == 2:
+                if change == 'reappear':
+                    hidden.rename(group)
+                    credentials(1000, 456)
+                elif change in ('drop', 'other'):
+                    credentials(1000)
+                elif change == 'reuse':
+                    credentials(0, 456)
+                elif change == 'fsuid':
+                    status = group / 'status'
+                    status.write_text(status.read_text().replace('0 0 0 0', '0 0 0 1000'))
+                elif change == 'missing':
+                    (group / 'status').unlink()
+                elif change == 'exempt-name':
+                    credentials(1000)
+                elif change == 'exempt-unit':
+                    (group / 'cgroup').write_text(unit.replace('ssh-agent.service', 'gcr-ssh-agent.service'))
+                elif change == 'exempt-missing':
+                    (group / 'cgroup').unlink()
+            value = enumerate_pids(limit)
+            if listings == 1 and change in ('absent', 'reappear'):
+                group.rename(hidden)
+            return value
+
+        source.list_pids = census
+        return source
+
+    real_proc = scanner.RealProc
+    changes = {'drop': 'credentials', 'reappear': 'reappeared', 'other': 'credentials',
+               'reuse': 'starttime', 'fsuid': 'credentials', 'missing': 'unverified',
+               'exempt-name': 'exemption', 'exempt-unit': 'exemption', 'exempt-missing': 'unverified',
+               'root': None, 'absent': None, 'exempt': None}
+    for change, reason in changes.items():
+        result = scanner.scan(target, proc=slot_source(change), self_pid=99, agent_uid=1000)
+        if change == 'absent':
+            hidden.rename(group)
+        if reason:
+            expected = f'convergence_{reason}:42'
+            ok = result.state == 'unknown' and expected in result.reasons
+            if change.endswith('missing'):
+                ok = ok and any(row.get('reason') == expected and row['errno'] == 2
+                                and row['field'] == ('status' if change == 'missing' else 'cgroup')
+                                for row in result.cycles)
+        else:
+            ok = result.state == 'clear_observation'
+        if ok:
+            w.check(ok, 'N1_slot_' + change)
+        else:
+            failures.append((change, result.state, result.reasons))
+    credentials(1000)
+
     # The kernel reports the unlinked name. Only the surviving link tells
     # whether the held object belongs to the tree. Exercise each channel alone.
     for mode in ('fd', 'maps', 'outside'):
@@ -1218,6 +1293,15 @@ def n1(w: Witness) -> None:
 
         source.readlink = retained_link
         result = scanner.scan(target, proc=source, self_pid=99, agent_uid=1000)
+        for change in ('drop', 'reappear'):
+            single = scanner.scan(target, proc=slot_source(change), self_pid=99, agent_uid=1000)
+            fresh = scanner.scan(target, proc=real_proc(str(proc)), self_pid=99, agent_uid=1000)
+            ok = (single.state == 'unknown' and f'convergence_{changes[change]}:42' in single.reasons
+                  and fresh.state == ('clear_observation' if mode == 'outside' else 'blocked'))
+            if ok:
+                w.check(ok, f'N1_single_{change}_{mode}')
+            else:
+                failures.append((change, mode, single.state, fresh.state))
         if mode != 'fd':
             if mapping[:] != b'x' or int(row.split()[4]) != remaining.stat().st_ino:
                 raise AssertionError('missing retained mapping')

@@ -77,6 +77,7 @@ class Outcome:
     kind: str  # ok | denied | vanished | error | truncated
     value: object = None
     detail: str = ""
+    errno: int | None = None
 
 
 OK = "ok"
@@ -173,12 +174,12 @@ class RealProc:
         try:
             with open(p, "rb") as fh:
                 data = fh.read(max_bytes + 1)
-        except FileNotFoundError:
-            return Outcome(VANISHED, None, p)
-        except PermissionError:
-            return Outcome(DENIED, None, p)
+        except FileNotFoundError as exc:
+            return Outcome(VANISHED, None, p, exc.errno)
+        except PermissionError as exc:
+            return Outcome(DENIED, None, p, exc.errno)
         except OSError as exc:
-            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}")
+            return Outcome(ERROR, None, f"{p}:{exc.__class__.__name__}", exc.errno)
         if len(data) > max_bytes:
             return Outcome(TRUNCATED, data[:max_bytes].decode("utf-8", "replace"), p)
         return Outcome(OK, data.decode("utf-8", "replace"))
@@ -999,6 +1000,7 @@ class _Rec:
     starttime: str | None = None
     status_kind: str = OK
     stat_kind: str = OK
+    stat_errno: int | None = None
     role: str | None = None
     ev: IdentityEvidence | None = None
     handled: bool = False
@@ -1133,6 +1135,62 @@ def _darwin_scan(target: str, containing_worktree: str | os.PathLike | None,
     except (OSError, ValueError) as exc:
         result.reasons.append(str(exc))
     return result
+
+
+def _check_exclusions(proc: _DeadlineProc, records: dict[str, _Rec], res: ScanResult,
+                      expired: Callable[[], bool]) -> None:
+    """A processed number alone proves neither absence nor continued exclusion."""
+    gaps = 0
+
+    def refuse(reason: str, field_name: str, number: int | None = None) -> None:
+        nonlocal gaps
+        reason = f"convergence_{reason}:{rec.pid}"
+        res.reasons.append(reason)
+        if gaps < 64:
+            res.cycles.append({"phase": "process_gap", "pid": rec.pid, "field": field_name,
+                               "errno": number, "reason": reason})
+        else:
+            res.coverage["gap_overflow"] = gaps - 63
+        gaps += 1
+
+    for rec in records.values():
+        if expired():
+            res.reasons.append("deadline_exceeded")
+            return
+        if rec.stat_kind == VANISHED:
+            st = proc.read_text(rec.pid, "stat", 4096)
+            if st.kind == OK:
+                refuse("reappeared", "stat")
+            elif st.kind != VANISHED:
+                refuse("unverified", "stat", st.errno)
+            continue
+        if rec.role not in ("root", "other", *EXCEPTION_ROLES):
+            continue
+        st = proc.read_text(rec.pid, "stat", 4096)
+        if st.kind != OK or rec.identity is None or _parse_stat(st.value) is None:
+            refuse("unverified", "stat", st.errno if st.kind != OK else rec.stat_errno)
+            continue
+        status = proc.read_text(rec.pid, "status", 8192)
+        if status.kind != OK:
+            refuse("unverified", "status", status.errno)
+            continue
+        identity, _ = _task_identity(st.value, status.value, rec.pid, rec.pid)
+        if identity is None:
+            refuse("unverified", "status")
+        elif identity.starttime != rec.identity.starttime:
+            refuse("starttime", "stat")
+        elif identity.uid != rec.identity.uid:
+            refuse("credentials", "status")
+        elif rec.role in EXCEPTION_ROLES:
+            # Only the exact name and unambiguous applicable unit grant the
+            # original exception. Do not make exe or parents new requirements.
+            cg = proc.read_text(rec.pid, "cgroup", 8192)
+            if cg.kind != OK:
+                refuse("unverified", "cgroup", cg.errno)
+            elif _unique_status_field(status.value, "Name") != rec.comm:
+                refuse("exemption", "status")
+            elif rec.ev is None or _cgroup_unit(cg.value) != rec.ev.unit:
+                refuse("exemption", "cgroup")
 
 
 def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
@@ -1294,7 +1352,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
             records[pid] = rec
             return rec
         status = proc.read_text(pid, "status", 8192)
-        rec = _Rec(pid=pid, status_kind=status.kind, stat_kind=st.kind)
+        rec = _Rec(pid=pid, status_kind=status.kind, stat_kind=st.kind, stat_errno=st.errno)
         if st.kind == OK:
             rec.starttime = _parse_starttime(st.value)
         elif st.kind == ERROR:
@@ -1410,6 +1468,7 @@ def scan(target: str | os.PathLike, *, proc=None, self_pid: int | None = None,
         res.coverage["total_pids"] = max(res.coverage["total_pids"], len(listed.value))
         new_pids = [p for p in listed.value if p not in processed]
         if not new_pids:
+            _check_exclusions(proc, records, res, expired)
             stable = True
             break
         if enum_pass > 0:

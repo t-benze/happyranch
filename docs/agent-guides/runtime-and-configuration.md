@@ -2840,6 +2840,13 @@ the candidate tree, including the containing worktree for a cache. A match
 blocks. Missing object identity or an incomplete or changed inventory
 refuses clearance. Anonymous mappings with `00:00 0` need no file identity.
 
+At the converging PID listing, a previously absent slot must still be
+absent. Root, other-user and exempt processes must retain their start time
+and all four UIDs. Exemptions also require the same name and unambiguous
+cgroup unit. Reappearance, drift or failed verification refuses the scan.
+The first 64 such gaps include PID, reason, field and available errno in
+`cycles`. Coverage counts any additional gaps in `gap_overflow`.
+
 Preparation and outer-batch evidence use the packaged `prepare_cleanup.py` and
 `observe_cleanup_batch.py` (THR-259 seq506). Compare explicit aware terminal
 instants, preserving original strings, exact inclusive604800/86400-second floors

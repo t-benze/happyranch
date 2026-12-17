@@ -2891,6 +2891,13 @@ the candidate tree, including the containing worktree for a cache. A match
 blocks. Missing object identity or an incomplete or changed inventory
 refuses clearance. Anonymous mappings with `00:00 0` need no file identity.
 
+At the converging PID listing, a previously absent slot must still be
+absent. Root, other-user and exempt processes must retain their start time
+and all four UIDs. Exemptions also require the same name and unambiguous
+cgroup unit. Reappearance, drift or failed verification refuses the scan.
+The first 64 such gaps include PID, reason, field and available errno in
+`cycles`. Coverage counts any additional gaps in `gap_overflow`.
+
 Cleanup history reads use the backward-compatible `tasks --agent --all-pages
 --json` and `audit --all-pages --json` surfaces to exhaust candidate-specific
 keyset pages. Scanner execution is job-only and fail-closed on any non-exact,
