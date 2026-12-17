@@ -6,8 +6,7 @@ const ERROR_KEYS: Record<string, MessageKey> = {
   empty_slug: 'kb.error.emptySlug', empty_title: 'kb.error.emptyTitle',
   empty_type: 'kb.error.emptyType', empty_topic: 'kb.error.emptyTopic',
   duplicate_slug: 'kb.error.duplicateSlug', unknown_related_entry: 'kb.error.unknownRelated',
-  not_found: 'kb.error.notFound', candidate_not_found: 'kb.error.candidateNotFound',
-  candidate_already_decided: 'kb.error.candidateDecided', candidate_already_promoted: 'kb.error.candidatePromoted',
+  not_found: 'kb.error.notFound',
 };
 export type KbErrorView = { kind: 'message'; key: MessageKey } | { kind: 'raw'; text: string };
 /** F1: known product code, unknown code verbatim, code-less diagnostic, then fallback. */

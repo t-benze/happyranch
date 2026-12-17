@@ -595,6 +595,10 @@ export function describeAuditEntry(e: AuditEntry, locale: Locale): AuditNarrativ
   /** Actions whose sentence shape depends on payload refs, plus the fallback. */
   function describeSpecial(): NarrativeSegment[] {
     switch (e.action) {
+      case 'kb_published':
+      case 'kb_updated':
+        return say(e.action === 'kb_published' ? 'audit.n.kb_published' : 'audit.n.kb_updated',
+          { target: tx(e.task_id ?? str(p, 'slug') ?? '') });
       case 'chain_auto_advance': {
         const spawned = str(p, 'spawned_child_id');
         const child = spawned ? rf(taskRef(spawned)) : null;

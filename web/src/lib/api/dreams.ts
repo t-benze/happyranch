@@ -72,13 +72,12 @@ export interface DreamKbCandidate {
   title: string
   topic: string
   rationale: string
-  body_markdown: string
+  publication?: string
   status: string
   promoted_kb_slug: string | null
-  created_at: string
-  updated_at: string
 }
 
+/** @deprecated Legacy route retired (410 Gone, kb_review_retired). */
 export async function acceptDreamKbCandidate(
   org: string,
   candidateId: number,
@@ -89,6 +88,7 @@ export async function acceptDreamKbCandidate(
   )
 }
 
+/** @deprecated Legacy route retired (410 Gone, kb_review_retired). */
 export async function dismissDreamKbCandidate(
   org: string,
   candidateId: number,

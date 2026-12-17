@@ -358,8 +358,6 @@ export interface DreamsApi {
     transcript?: string;
     kb_candidates?: DreamKbCandidate[];
   }>;
-  useAcceptCandidate: () => MutationLike<number, DreamKbCandidate>;
-  useDismissCandidate: () => MutationLike<number, DreamKbCandidate>;
 }
 
 export interface DreamsRoutes {
