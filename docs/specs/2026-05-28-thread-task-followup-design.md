@@ -309,6 +309,17 @@ None blocking. Two flagged for future:
 10. Integration tests (§11 integration set).
 11. CLAUDE.md update: a short "Thread task-followup" subsection under the threads notes documenting the non-obvious invariants (call order, chain-walk, dispatch policy, loop bound).
 
+### Archived followup replay (#2210)
+
+Manual archive can leave a pending TASK_FOLLOWUP, including a started
+invocation with a clean, settled deferral. The shared startup and periodic
+census and exact supersession replay require the thread to be open and the
+dispatcher to remain a participant under the DB lock. An archive after selection
+can still cause a stale reservation refusal. Subsequent ticks skip that receipt
+without changing its lifecycle or retry budget. After resume the next tick
+reconsiders surviving work under all existing guards. A start timestamp alone
+does not prove safe reentry. Generic restart recovery remains unchanged.
+
 ### Queued thread drain (#1944 slice 4)
 
 Original no-launch drain now preserves the same pending TASK_FOLLOWUP as a real

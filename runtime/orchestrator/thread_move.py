@@ -1347,6 +1347,10 @@ class ThreadMoveAdmission:
             for inv in self.db.list_pending_thread_invocations():
                 if self.held_uncommitted(inv.agent_name) is not None or inv.id in self.live:
                     continue
+                # Skip this pass only. Resume or restored membership can make
+                # the same receipt eligible, and reserve still checks races.
+                if not self.db._thread_has_open_participant_uncommitted(inv.thread_id, inv.agent_name):
+                    continue
                 if not self.db._thread_release_pair_permitted_uncommitted(inv.thread_id, inv.agent_name):
                     continue
                 state = self.store.read_uncommitted(inv)
