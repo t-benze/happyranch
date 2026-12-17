@@ -3171,7 +3171,9 @@ without importing product code. DB001 flags raw handle access, literal
 saved-handle uses. The [DB locking whitelist](../agent-guides/protected-core.md#db-locking)
 is source-only and independent of statement order. Use view and `closing`
 bindings only in their own blocks. A later item in a compound `with` runs
-inside earlier items. Passing the connection to a synchronous helper is allowed.
+inside earlier items. DB001 rejects reuse of a view or cursor name by overlapping
+`with` targets in the same function, including compound items. Sibling blocks
+may reuse names. Passing the connection to a synchronous helper is allowed.
 Consume a cursor directly with `fetchone()`, `fetchall()`, `fetchmany()`,
 a `for` iterable, a list/set/dict comprehension, a sole argument to `list`,
 `tuple`, `set`, `sorted`, `dict` or `next`, or `with closing(...) as rows`.

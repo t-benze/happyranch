@@ -218,6 +218,30 @@ def view_escapes(owner: ast.AST, views: set[ast.withitem],
     for node in loads(closing_items):
         if not consumed(node, parents, closing=True):
             escaped.add(node)
+
+    # Exiting a nested with does not restore the previous local. Reject
+    # overlapping bindings even when the only load looks safe in the outer block.
+    protected = views | closing_items
+
+    def check_bindings(node: ast.AST, active: dict[str, ast.withitem]) -> None:
+        if node is not owner and isinstance(node, SCOPES):
+            return
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            active = active.copy()
+            for item in node.items:
+                if item.optional_vars is None:
+                    continue
+                for target in ast.walk(item.optional_vars):
+                    if not isinstance(target, ast.Name) or not isinstance(target.ctx, ast.Store):
+                        continue
+                    outer = active.get(target.id)
+                    if outer is not None and (outer in protected or item in protected):
+                        escaped.add(target)
+                    active[target.id] = item
+        for child in ast.iter_child_nodes(node):
+            check_bindings(child, active)
+
+    check_bindings(owner, {})
     return escaped
 
 
@@ -281,7 +305,8 @@ def check(root: Path) -> list[str]:
                     baseline[owner, sig] -= 1
                 else:
                     errors.append(f"{path}:{lineno}: DB001 raw connection in {owner} ({sig}). "
-                                  "Use Database.execute, fetch directly or use with closing(...) inside coherent_read_view")
+                                  "Use Database.execute, fetch directly or use with closing(...) inside coherent_read_view. "
+                                  "Use distinct names for overlapping with bindings")
     if not (root / FACADE).is_file():
         raise ValueError("missing Database facade")
     for owner, sig in allowed + baseline:

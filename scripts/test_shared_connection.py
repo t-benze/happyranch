@@ -126,6 +126,23 @@ _SITE = "cli/probe.py:read 462c2208ec43e9f8\n"
     pytest.param("for i in range(2):\n        if i: return c.execute(q).fetchall()\n"
                  "        with org.db.coherent_read_view() as c: pass", "", "", "DB001", id="loop-view"),
     pytest.param("if flag: return rows.fetchall()\n    " + _CLOSING + "pass", "", "", "DB001", id="early-rows"),
+    pytest.param("with other.coherent_read_view() as c:\n"
+                 "        with org.db.coherent_read_view() as c:\n"
+                 '            c.execute("SELECT 1").fetchone()\n'
+                 "        return c.execute(q).fetchall()", "", "", "DB001", id="nested-views"),
+    pytest.param('with closing(sqlite3.connect(":memory:")) as c:\n'
+                 "        with org.db.coherent_read_view() as c:\n"
+                 '            c.execute("SELECT 1").fetchone()\n'
+                 "        return c.execute(q)", "", "", "DB001", id="nested-view-escape"),
+    pytest.param(_CLOSING + "with other as rows: pass", "", "", "DB001", id="nested-rows"),
+    pytest.param("with org.db.coherent_read_view() as c, other as c: pass",
+                 "", "", "DB001", id="compound-rebind"),
+    pytest.param('with other.coherent_read_view() as c:\n        c.execute("SELECT 1").fetchone()\n'
+                 "    " + _SCOPE + "return c.execute(q).fetchall()", "", "", "", id="sibling-views"),
+    pytest.param("with org.db.coherent_read_view() as c, closing(c.execute(q)) as rows:\n"
+                 "        return rows.fetchall()", "", "", "", id="compound-closing"),
+    pytest.param(_SCOPE + "def read_more():\n            with other.coherent_read_view() as c:\n"
+                 "                return c.execute(q).fetchall()", "", "", "", id="separate-function"),
     *[pytest.param(_SCOPE + use, "", "", "DB001", id=case) for case, use in [
         ("assign", "rows = c.execute(q)"), ("cursor", "return c.cursor()"),
         ("many", "yield c.executemany(q, values)"), ("script", "save(c.executescript(q))"),

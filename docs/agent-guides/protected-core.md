@@ -97,6 +97,9 @@ The [source-only DB001 check](../operations/local-ci.md#source-boundary-lint)
 checks direct `_conn` imports and uses a syntactic whitelist for
 `with db.coherent_read_view() as c`. The view still yields the raw connection.
 Keep every use of `c` inside that view, including on earlier lines in loops.
+Within a function, give the view and its `closing` cursor names distinct from
+any overlapping `with` targets. Exiting an inner block leaves its binding in
+place. Separate sibling blocks may reuse names.
 A synchronous helper may borrow `c` there. Review the helper for retention,
 indirect aliases and lock ownership, which the check cannot prove.
 
