@@ -539,6 +539,68 @@ class MemoryGetTests(PayloadFixture):
         for field in ("tags", "related_to"):
             self.assertEqual(saved[field], [D, ISO, Z])
 
+    def test_retained_scalar_collections(self):
+        from runtime.config import Settings
+        from runtime.infrastructure.memory_migration import migrate_workspace
+        from runtime.orchestrator.workspace_adapters import PersistentWorkspaceSetup
+
+        payload = dict(slug="extra", title="Extra", topic="ci", body="New")
+        for field, tag in (("related_to: MEM-002", ""), ("tags: ci", "ci"), ("tags: ''", ""),
+                           ("tags: off", "off"), ("tags: 123", "123")):
+            with PayloadFixture() as case:
+                source = case.store.path_for("MEM-001", "legacy")
+                source.write_text(f"---\nid: MEM-001\nslug: legacy\ntitle: Legacy\ntopic: ci\n{field}\n"
+                                  "salience: 0\nauthored_at: 2020-01-01\n---\nAdvice\n")
+                before = source.read_bytes()
+                peer = case.store.path_for("MEM-002", "peer")
+                peer.write_text("---\nid: MEM-002\nslug: peer\ntitle: Peer\ntopic: ci\n"
+                                "salience: 0\nauthored_at: 2020-01-01\n---\nPeer\n")
+                with self.subTest(field=field, action="bootstrap"):
+                    PersistentWorkspaceSetup(Settings()).ensure(source.parent.parent, "synthetic")
+                    index = (source.parent / "_index.md").read_text()
+                    tags = f"  [tags: {tag}]" if tag else ""
+                    self.assertIn(f"`MEM-001` — Legacy{tags}  (experiential, salience 0)", index)
+                    self.assertEqual(source.read_bytes(), before)
+                with self.subTest(field=field, action="add"):
+                    added = case.client.post(self.entries, json=payload)
+                    self.assertEqual(added.status_code, 201, added.text)
+                    self.assertEqual(source.read_bytes(), before)
+                with self.subTest(field=field, action="update"):
+                    edited = case.client.put(self.entries + "MEM-002", json=dict(payload, slug="peer"))
+                    self.assertEqual(edited.status_code, 200, edited.text)
+                    self.assertEqual(case.store.read_entry("MEM-002").body, "New\n")
+                    self.assertEqual(source.read_bytes(), before)
+                with self.subTest(field=field, action="compact"):
+                    result = case.store.compact(dry_run=False)
+                    if field.startswith("related_to"):
+                        self.assertIn(dict(id="MEM-002", reason="referenced_by_others"), result.skipped)
+                        self.assertEqual(result.evicted, [])
+                    else:
+                        self.assertEqual(result.evicted, ["MEM-002"])
+                    self.assertEqual(source.read_bytes(), before)
+                with self.subTest(field=field, action="target"):
+                    response = case.client.patch(self.entries + "MEM-001/lifecycle",
+                                                 json=dict(lifecycle="evicted", reason="Review"))
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json()["detail"]["error"], "invalid_metadata")
+                    self.assertEqual(source.read_bytes(), before)
+                    legacy = source.parent.rename(source.parent.with_name("learnings"))
+                    snapshot = case.snapshot()
+                    with self.assertRaises(InvalidLearningEntry) as error:
+                        migrate_workspace(legacy.parent)
+                    self.assertEqual(error.exception.code, "invalid_metadata")
+                    self.assertEqual(case.snapshot(), snapshot)
+
+        for field in ("related_to: 2026-01-02", "tags: 2026-01-02T03:04:05Z"):
+            with self.subTest(field=field), PayloadFixture() as case:
+                source = case.store.path_for("MEM-001", "legacy")
+                source.write_text(f"---\nid: MEM-001\nslug: legacy\n{field}\n---\nAdvice\n")
+                snapshot = case.snapshot()
+                refused = case.client.post(self.entries, json=payload)
+                self.assertEqual(refused.status_code, 400)
+                self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
+                self.assertEqual(case.snapshot(), snapshot)
+
     def test_yaml_date_memory_fence(self):
         path = self.store.path_for("MEM-001", "legacy")
         path.write_text(f"--- # frontmatter\nid: MEM-001\nslug: legacy\ntitle: Test --- note\ntopic: ci\n"
@@ -1940,6 +2002,40 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                                     if r["action"] == "memory_lifecycle_changed"]
                             self.assertEqual(rows, [dict(id="MEM-001", from_lifecycle="valid", to_lifecycle="evicted",
                                                          reason="compaction (dry_run=False)", source="compaction")])
+
+    async def test_compaction_requires_known_lifecycle(self):
+        for value in (D, "null", "paused", None):
+            for mode in ("preview", "apply", "auto"):
+                with self.subTest(lifecycle=value, mode=mode):
+                    async with self.fresh() as case:
+                        case.auto()
+                        path = case.stale(1)
+                        field = "" if value is None else f"lifecycle: {value}\n"
+                        path.write_text(path.read_text().replace("---\n", "--- # frontmatter\n" + field, 1))
+                        before = path.read_bytes()
+                        entries = case.api + "/agents/worker/memory/entries/"
+                        if value is not None:
+                            patch_result = await case.client.patch(entries + "MEM-001/lifecycle",
+                                json=dict(lifecycle="evicted", reason="Review"))
+                            self.assertEqual(patch_result.status_code, 400)
+                            self.assertEqual(path.read_bytes(), before)
+                        eligible = ["MEM-001"] if value is None else []
+                        evicted = [] if mode == "preview" else eligible
+                        if mode == "auto":
+                            response = await case.client.post(entries, json=case.mixed()["learnings"][0])
+                            self.assertEqual(response.status_code, 201, response.text)
+                            self.assertEqual(case.store.read_entry("MEM-003").slug, "extra")
+                        else:
+                            response = await case.client.post(entries + "compact", json={"dry_run": mode == "preview"})
+                            self.assertEqual(response.status_code, 200, response.text)
+                            result = response.json()
+                            self.assertEqual(result["errors"], [])
+                            self.assertEqual(result["evicted"], evicted)
+                            self.assertEqual([c["id"] for c in result["candidates"]], eligible)
+                        case.check_evictions(evicted, mode == "auto")
+                        if not evicted:
+                            self.assertEqual(path.read_bytes(), before)
+                            self.assertIn("MEM-001", (case.store.root / "_index.md").read_text())
 
     async def test_yaml_date_compaction_identity(self):
         (self.org.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: true\n")

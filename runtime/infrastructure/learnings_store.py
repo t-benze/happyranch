@@ -284,6 +284,10 @@ class MemoryItem:
         return result
 
 
+class _RetainedMemoryItem(MemoryItem):
+    """Index and reference projection of a legacy scalar collection. Never rewrite."""
+
+
 _IndexReads = dict[Path, tuple[str, MemoryItem]]
 
 
@@ -611,7 +615,7 @@ class MemoryStore:
         existing_path = self._find_by_id(id)
         if existing_path is None:
             raise LearningNotFound(id)
-        existing = self._parse(existing_path.read_text())
+        existing = self._parse_target(existing_path.read_text())
         if existing.promoted_to is not None:
             raise PromotedLocked(id, existing.promoted_to)
         # Canonicalize the WRITE id to the resolved item's own on-disk id.
@@ -678,14 +682,14 @@ class MemoryStore:
     def parse_revision(self, raw: bytes) -> tuple[MemoryItem, str]:
         """Parse and hash one snapshot, preserving line endings in the hash."""
         import hashlib
-        return self._parse(raw.decode("utf-8").replace("\r\n", "\n")), hashlib.sha256(raw).hexdigest()
+        return self._parse_target(raw.decode("utf-8").replace("\r\n", "\n")), hashlib.sha256(raw).hexdigest()
 
     def read_entry(self, id_or_slug: str) -> MemoryItem:
-        return self._parse(self._entry_path(id_or_slug).read_text())
+        return self._parse_target(self._entry_path(id_or_slug).read_text())
 
     def read_with_replacement(self, id_or_slug: str) -> tuple[MemoryItem, str]:
         path = self._entry_path(id_or_slug)
-        entry = self._parse(path.read_text())
+        entry = self._parse_target(path.read_text())
         return entry, self.current_replacement(entry.id, path)
 
     def current_replacement(
@@ -777,6 +781,12 @@ class MemoryStore:
         body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
         return f"---\n{fm_text}\n---\n\n{body}"
 
+    def _parse_target(self, text: str) -> MemoryItem:
+        item = self._parse(text)
+        if isinstance(item, _RetainedMemoryItem):
+            raise InvalidLearningEntry("invalid_metadata", "tags and related_to must be lists")
+        return item
+
     def _parse(self, text: str, *, for_retrieval: bool = False) -> MemoryItem:
         # SafeLoader constructors (including explicit scalar tags) can raise
         # arbitrary exceptions. Limit this boundary to in-memory decoding.
@@ -796,6 +806,7 @@ class MemoryStore:
             raise _MissingFrontmatter("missing_frontmatter", str(exc)) from exc
         # Validate the two memory collections before timestamp construction.
         # Strict dream metadata must still see native timestamps in text fields.
+        legacy = {}
         loader = (yaml.SafeLoader if self._for_dream else NoteLoader)(header)
         try:
             root = loader.get_single_node()
@@ -803,15 +814,24 @@ class MemoryStore:
                 loader.flatten_mapping(root)
                 # SafeLoader puts merged defaults first. Only the last value
                 # for each key survives construction. Legacy null means [].
-                collections = {key.value: value.tag for key, value in root.value
+                collections = {key.value: value for key, value in root.value
                                if key.value in ("tags", "related_to")}
-                for name, tag in collections.items():
-                    if tag not in ("tag:yaml.org,2002:seq", "tag:yaml.org,2002:null"):
+                for name, node in collections.items():
+                    if node.tag in ("tag:yaml.org,2002:seq", "tag:yaml.org,2002:null"):
+                        continue
+                    if (isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:timestamp"
+                            and not for_retrieval and not self._for_dream and self._root.name == "memory"):
+                        # Keep one complete label or link, even for YAML spellings like off.
+                        legacy[name] = [node.value] if node.value else []
+                    else:
                         raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
             fm = (loader.construct_document(root) or {}) if root is not None else {}
         finally:
             loader.dispose()
-        item = MemoryItem(
+        if legacy:
+            fm.update(legacy)
+        item_type = _RetainedMemoryItem if legacy else MemoryItem
+        item = item_type(
             id=fm.get("id", ""),
             slug=fm.get("slug", ""),
             title=fm.get("title", ""),
@@ -977,7 +997,7 @@ class MemoryStore:
         existing_path = self._find_by_id(id)
         if existing_path is None:
             raise LearningNotFound(id)
-        existing = self._parse(existing_path.read_text())
+        existing = self._parse_target(existing_path.read_text())
         if existing.promoted_to is not None and existing.promoted_to != kb_slug:
             raise PromotedLocked(id, existing.promoted_to)
         if existing.promoted_to == kb_slug:
@@ -1446,7 +1466,7 @@ class MemoryStore:
         existing_path = self._find_by_id(id)
         if existing_path is None:
             raise LearningNotFound(id)
-        existing = self._parse(existing_path.read_text())
+        existing = self._parse_target(existing_path.read_text())
         if existing.promoted_to is not None:
             raise PromotedLocked(id, existing.promoted_to)
         prior = existing.lifecycle
@@ -1487,7 +1507,7 @@ class MemoryStore:
         existing_path = self._find_by_id(target_id)
         if existing_path is None:
             return None
-        existing = self._parse(existing_path.read_text())
+        existing = self._parse_target(existing_path.read_text())
         if existing.lifecycle in ("evicted", "superseded"):
             return None  # already transitioned
         if existing.promoted_to is not None:
@@ -1544,6 +1564,12 @@ class MemoryStore:
             return "directive"
         if entry.lifecycle == "evicted":
             return "already_evicted"
+        if isinstance(entry, _RetainedMemoryItem):
+            return "invalid_metadata"
+        # A missing field already defaults to valid. Never invent a prior
+        # state for an explicit null, timestamp or unknown lifecycle.
+        if entry.lifecycle not in ("valid", "superseded"):
+            return "invalid_lifecycle"
         if entry.scope in ("team", "org"):
             return f"scope:{entry.scope}"
         is_referenced = self._is_referenced_by if references is None else references.is_referenced

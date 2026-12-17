@@ -2472,8 +2472,12 @@ malformed IDs remain readable: prompt sorting uses string keys, and index
 ordering puts them after valid numeric IDs without rewriting entry files.
 Historical dates follow the KB ISO projection above, including nested origin
 dates, tags and IDs. After YAML merges and overrides, missing or null memory
-`tags` and `related_to` mean empty lists. Other values must be lists.
-Scalar timestamps in those fields fail validation before a rewrite or migration.
+`tags` and `related_to` mean empty lists. Other values must be lists for
+direct reads, edits and migration. When rebuilding a native index or checking
+references, a legacy non-date scalar counts as one whole tag or link (empty
+text counts as none). This lets bootstrap and unrelated writes proceed.
+Compaction keeps the original file and protects its references. Scalar YAML
+timestamps in those fields still fail validation before a rewrite or migration.
 KB still accepts a single tag as a scalar. Search and read audits carry those same strings. A date
 ID still cannot count as a digest exposure or pass migration ID validation.
 Before limiting results and after KB federation, memory search ranks by score,
@@ -2869,6 +2873,8 @@ is writer-settable on add/update (integer clamped to 0–100); omission defaults
 `authored_at` (local creation), falling back to `updated_at` for missing or
 unusable stamps; neither usable means retain. ISO strings and YAML datetime/date
 values compare in UTC. Naive timestamps and date-only midnight mean UTC.
+Manual and automatic compaction retain notes with an explicit null or unknown
+lifecycle without auditing an eviction. An absent lifecycle defaults to valid.
 Manual apply projects the surviving files after fresh eligibility checks and
 admits their complete index before the first eviction. Publication still reads
 and checks the persisted files again.
