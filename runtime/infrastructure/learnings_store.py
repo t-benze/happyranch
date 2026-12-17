@@ -133,6 +133,10 @@ class _MissingFrontmatter(InvalidLearningEntry):
     """Legacy non-records may be skipped even by strict reference scans."""
 
 
+class _UnreadableHistory(InvalidLearningEntry):
+    """A newly recognized native header can hide references even when omitted from the index."""
+
+
 class LearningIdExists(ValueError):
     def __init__(self, id: str) -> None:
         self.id = id
@@ -805,9 +809,16 @@ class MemoryStore:
             item = self._parse_record(text, for_retrieval=for_retrieval)
             _check_record_utf8(vars(item))
             return item
-        except InvalidLearningEntry:
+        except _MissingFrontmatter:
             raise
         except Exception as exc:
+            # Previously only exact standalone fences were records. Keep the
+            # original failure for edits, migration and ordinary fenced notes.
+            if (not self._for_dream and self._root.name == "memory"
+                    and (not text.startswith("---\n") or not re.search(r"(?m)^---$", text[4:]))):
+                raise _UnreadableHistory("invalid_metadata", "Malformed memory record") from exc
+            if isinstance(exc, InvalidLearningEntry):
+                raise
             raise InvalidLearningEntry("invalid_metadata", "Malformed memory record") from exc
 
     def _parse_record(self, text: str, *, for_retrieval: bool) -> MemoryItem:
@@ -838,12 +849,13 @@ class MemoryStore:
                     if isinstance(node, yaml.ScalarNode) and node.tag != "tag:yaml.org,2002:timestamp":
                         # Keep one complete label or link, even for YAML spellings like off.
                         legacy[name] = [node.value] if node.value else []
-                    elif node.tag == "tag:yaml.org,2002:map":
-                        # Historical list(mapping) exposed the keys, including references.
+                    elif node.tag in ("tag:yaml.org,2002:map", "tag:yaml.org,2002:set"):
+                        # Historical maps and sets exposed keys as links. Project
+                        # scalar spellings like off, and normalize timestamp keys.
                         loader.flatten_mapping(node)
-                        if any(key.tag != "tag:yaml.org,2002:str" for key, _ in node.value):
-                            raise InvalidLearningEntry("invalid_metadata", f"{name} requires text keys")
-                        legacy[name] = list(dict.fromkeys(key.value for key, _ in node.value))
+                        keys = (loader.construct_object(key) if key.tag == "tag:yaml.org,2002:timestamp"
+                                else key.value for key, _ in node.value)
+                        legacy[name] = list(dict.fromkeys(keys))
                     else:
                         raise InvalidLearningEntry("invalid_metadata", f"{name} must be a list")
             fm = (loader.construct_document(root) or {}) if root is not None else {}
@@ -852,7 +864,9 @@ class MemoryStore:
         if legacy:
             fm.update(legacy)
         tags = list(fm.get("tags") or [])
-        retained = bool(legacy) or (native and not _indexable(fm.get("topic", ""), tags, fm.get("inherited_from")))
+        retained = bool(legacy) or (native and (
+            not isinstance(fm.get("id", ""), str)
+            or not _indexable(fm.get("topic", ""), tags, fm.get("inherited_from"))))
         item_type = _RetainedMemoryItem if retained else MemoryItem
         item = item_type(
             id=fm.get("id", ""),
@@ -919,7 +933,7 @@ class MemoryStore:
             item = self._parse(text)
             reads[path] = (text, item)
             return item
-        except _MissingFrontmatter:
+        except (_MissingFrontmatter, _UnreadableHistory):
             if self._for_dream and self._root.name == "learnings":
                 raise  # Migration must rewrite every source.
         except (FileNotFoundError, ValueError):
@@ -1567,6 +1581,8 @@ class MemoryStore:
         for path in self._entry_paths():
             try:
                 entry = self._parse(path.read_text())
+            except _UnreadableHistory:
+                return True
             except _MissingFrontmatter:
                 continue
             if entry.lifecycle in exclude_lifecycles:
@@ -1693,6 +1709,10 @@ class MemoryStore:
             try:
                 text = path.read_text(encoding="utf-8")
                 entry = self._parse(text)
+            except _UnreadableHistory:
+                # Even a seemingly unrelated stale peer might be referenced.
+                return MemoryCompactionResult(dry_run=dry_run, skipped=[
+                    {"id": path.name, "reason": "parse_error"}])
             except _MissingFrontmatter:
                 entries.append((path, None))
                 continue

@@ -2243,6 +2243,10 @@ KB add/update check only the YAML header of fenced Markdown. KB and memory
 files accept an unindented opening `---` with an optional comment such as
 `--- # frontmatter`. The closing fence is a standalone unindented `---`.
 Inline dashes stay in the value.
+KB search, duplicate checks, dashboard scans and indexes omit malformed
+headers and rows with non-text slugs, titles, types or topics. A dream can
+reuse an earlier publication only at the path matching its stored slug.
+A mismatched file keeps its own index row and bytes.
 The Markdown body stays literal. Anchors on preceding lines and YAML line
 folding do not exempt implicit timestamps from spelling checks.
 For add and update, the CLI checks every plain YAML scalar, including nested
@@ -2474,8 +2478,9 @@ dates, tags and IDs. After YAML merges and overrides, missing or null memory
 `tags` and `related_to` mean empty lists. Edits and migration require lists
 for other values. Native GET, index and reference scans treat a legacy
 non-date scalar as one whole tag or link and empty text or an empty map as
-no items. For historical maps with text keys, the keys supply read-only
-tags or links. Search, listings and the digest accept these legacy links
+no items. Historical maps and YAML sets supply read-only tags or links
+from scalar keys. Timestamp keys use ISO text and keys like `off` keep
+their spelling. Search, listings and the digest accept these legacy links
 but still skip malformed tags. Index preview and publication omit rows
 with a non-text topic or tag or missing inherited attribution keys.
 Compaction keeps these files and protects
@@ -2487,8 +2492,13 @@ Before limiting results and after KB federation, memory search ranks by score,
 salience and newest UTC instant, then by title and ID. Hits keep their stored
 timestamp spelling and search audits follow the returned memory order.
 The task digest, search and listings skip individual records that fail YAML
-construction, normalization or UTF-8 rendering. Ordinary writes and compaction
-still refuse these failures because an unreadable note can hide a reference.
+construction, normalization or UTF-8 rendering. For exact standalone fences,
+ordinary writes and compaction still refuse these failures. If a newly
+recognized native header (such as `--- # frontmatter`) cannot be decoded,
+bootstrap and unrelated writes omit that row. Compaction reports a parse
+skip and selects nothing because a hidden reference could protect a peer.
+Readable notes with non-text IDs still protect outgoing links and cannot
+be evicted. Neither exception permits rewriting malformed targets or migrating them.
 Task, thread, wake, schedule and dream spawns refresh the canonical instruction
 pair from the current agent definition, while index regeneration stays at bootstrap.
 Stale counts can persist until rewrite,

@@ -676,6 +676,9 @@ class MemoryGetTests(PayloadFixture):
             ("topic: ci\nrelated_to: {}", True, "invalid_metadata"),
             ("topic: ci\ntags: {ci: true}", True, "invalid_metadata"),
             ("topic: ci\nrelated_to: {MEM-002: peer}", True, "invalid_metadata"),
+            ("topic: ci\nrelated_to: {MEM-002: peer, 2026-01-02: old}", True, "invalid_metadata"),
+            ("topic: ci\nrelated_to: {MEM-002: peer, off: old}", True, "invalid_metadata"),
+            ("topic: ci\ntags: !!set {ci: null}", True, "invalid_metadata"),
             ("topic: ci\ninherited_from: {}", False, "invalid_inherited_from"),
             ("topic: ci\ninherited_from: {source_id: 2026-01-02}", False, "invalid_inherited_from"),
             ("topic: ci\ntags: [ci, 7]", False, "invalid_metadata"),
@@ -706,8 +709,11 @@ class MemoryGetTests(PayloadFixture):
                             self.assertEqual(case.store.read_entry("MEM-002").body, "New\n")
                         index = (source.parent / "_index.md").read_text()
                         self.assertEqual("MEM-001" in index, visible)
-                        if "tags: {ci:" in fields:
+                        if "tags: {ci:" in fields or "tags: !!set" in fields:
                             self.assertIn("`MEM-001` — Legacy  [tags: ci]", index)
+                        if "MEM-002: peer," in fields:
+                            self.assertEqual(case.store.read_entry("MEM-001").related_to,
+                                             ["MEM-002", "off" if "off:" in fields else D])
                         self.assertIn("MEM-002", index)
                         self.assertEqual(source.read_bytes(), before)
                 with self.subTest(fields=fields, action="dream"):
@@ -1177,6 +1183,21 @@ class KBPayloadTests(PayloadFixture):
             self.assertTrue(all(datetime.fromisoformat(r["timestamp"]).tzinfo for r in rows))
         self.assertEqual(self.kb.read_entry("date").authored_at, day)
         self.assertEqual(self.kb.read_entry("offset").authored_at, day + "T01:00:00+02:00")
+
+    def test_unusable_kb_display_fields(self):
+        path = self.kb.path_for("legacy")
+        for field in ("topic: off", "title: off", "slug: 7", "updated_at: 2026-02-30"):
+            with self.subTest(field=field):
+                header = dict(slug="legacy", title="Legacy", type="reference", topic="ci", updated_at=Z)
+                key, value = field.split(": ")
+                header[key] = value
+                path.write_text("--- # frontmatter\n" + "".join(f"{k}: {v}\n" for k, v in header.items())
+                                + "---\nBody\n")
+                before = path.read_bytes()
+                self.assertEqual(self.kb.list_entries(), [])
+                self.assertEqual(self.kb.find_near_duplicates("Legacy", []), [])
+                self.assertEqual(self.kb.search("Body"), [])
+                self.assertEqual(path.read_bytes(), before)
 
     def test_yaml_date_kb_fence(self):
         path = self.kb.path_for("dated")
@@ -2178,6 +2199,120 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                             self.assertEqual(rows, [dict(id="MEM-001", from_lifecycle="valid", to_lifecycle="evicted",
                                                          reason="compaction (dry_run=False)", source="compaction")])
 
+    async def test_unreadable_history_blocks_auto_eviction(self):
+        for field in ("salience: null", "updated_at: 2026-02-30"):
+            with self.subTest(field=field):
+                async with self.fresh() as case:
+                    case.auto()
+                    source = case.store.path_for("MEM-001", "note-1")
+                    source.write_text("--- # frontmatter\nid: MEM-001\nslug: note-1\ntitle: Old\n"
+                                      f"topic: ci\n{field}\n---\nSee MEM-002\n")
+                    peer = case.stale(2)
+                    before = source.read_bytes(), peer.read_bytes()
+                    entries = case.api + "/agents/worker/memory/entries/"
+                    payload = case.mixed()["learnings"][0]
+                    added = await case.client.post(entries, json=payload)
+                    self.assertEqual(added.status_code, 201, added.text)
+                    index = (source.parent / "_index.md").read_text()
+                    self.assertNotIn("MEM-001", index)
+                    self.assertIn("MEM-003", index)
+                    refused = await case.client.put(entries + "MEM-001", json=dict(payload, slug="note-1"))
+                    self.assertEqual(refused.status_code, 400, refused.text)
+                    self.assertEqual(refused.json()["detail"]["error"], "invalid_metadata")
+                    self.assertEqual((source.read_bytes(), peer.read_bytes()), before)
+                    case.check_evictions([], True)
+
+    async def test_nontext_id_keeps_outgoing_links(self):
+        for mid in ("null", "7"):
+            with self.subTest(mid=mid):
+                async with self.fresh() as case:
+                    source = case.store.path_for("MEM-001", "note-1")
+                    source.write_text(f"--- # frontmatter\nid: {mid}\nslug: note-1\ntitle: Old\ntopic: ci\n"
+                                      "salience: 0\nauthored_at: 2026-01-02\nrelated_to: [MEM-002]\n---\nOld\n")
+                    peer = case.stale(2)
+                    case.stale(3)
+                    before = source.read_bytes(), peer.read_bytes()
+                    for dry in (True, False):
+                        result = case.store.compact(dry_run=dry)
+                        self.assertEqual([c.id for c in result.candidates], ["MEM-003"])
+                        self.assertEqual(result.evicted, [] if dry else ["MEM-003"])
+                        self.assertIn(dict(id="MEM-002", reason="referenced_by_others"), result.skipped)
+                        self.assertEqual((source.read_bytes(), peer.read_bytes()), before)
+
+    async def test_historical_header_matrix(self):
+        from runtime.config import Settings
+        from runtime.orchestrator.workspace_adapters import PersistentWorkspaceSetup
+
+        for field in ("id: null", "id: 7", "salience: null", "updated_at: 2026-02-30",
+                      "related_to: {MEM-002: peer, 2026-01-02: old}", "related_to: {MEM-002: peer, off: old}",
+                      "tags: !!set {ci: null}", "topic: off", "slug/path"):
+            async with self.fresh() as case:
+                (case.org.root / "org/config.yaml").write_text("memory_compaction:\n  enabled: true\n")
+                store = KBStore(case.org.root / "kb")
+                store.root.mkdir(exist_ok=True)
+                store.write_entry(KBEntry("peer", "Peer", "reference", "ci", "Peer"), "worker")
+                payload = case.mixed()
+                if field in ("topic: off", "slug/path"):
+                    source = store.path_for("legacy")
+                    if field == "slug/path":
+                        payload["kb_candidates"][0]["slug"] = D
+                        header = f"slug: {D}\nrequested_slug: {D}\nsource_task: DRM-001\ntopic: retained"
+                    else:
+                        header = "slug: legacy\ntopic: off"
+                    source.write_text(f"--- # frontmatter\n{header}\ntitle: Old\ntype: reference\n"
+                                      f"updated_at: {Z}\n---\nOld\n")
+                else:
+                    source = case.store.path_for("MEM-001", "note-1")
+                    opening = "---" if field.startswith(("related_to", "tags")) else "--- # frontmatter"
+                    identity = "" if field.startswith("id:") else "id: MEM-001\n"
+                    body = "Old" if field.startswith("related_to") else "See MEM-002"
+                    source.write_text(f"{opening}\n{identity}slug: note-1\ntitle: Old\ntopic: ci\n"
+                                      f"authored_at: 2026-01-02\n{field}\n---\n{body}\n")
+                    case.stale(2)
+                before = source.read_bytes()
+                entries = case.api + "/agents/worker/memory/entries/"
+                kb = case.api + "/kb"
+                note = dict(slug="additional", title="Additional", topic="ci", body="More")
+                article = dict(note, type="reference", agent="worker")
+                with self.subTest(field=field, action="setup"):
+                    PersistentWorkspaceSetup(Settings()).ensure(case.ws, "worker")
+                    self.assertIn("MEM-002", (case.store.root / "_index.md").read_text())
+                    self.assertEqual(source.read_bytes(), before)
+                for dry in (True, False):
+                    with self.subTest(field=field, dry=dry):
+                        response = await case.client.post(entries + "compact", json={"dry_run": dry})
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.json()["candidates"], [])
+                        self.assertEqual(response.json()["evicted"], [])
+                        if field.startswith(("id:", "related_to:", "tags:")):
+                            self.assertIn(dict(id="MEM-002", reason="referenced_by_others"),
+                                          response.json()["skipped"])
+                        if field.startswith(("salience:", "updated_at:")):
+                            self.assertIn(dict(id=source.name, reason="parse_error"), response.json()["skipped"])
+                        case.check_evictions([], False)
+                        self.assertEqual(source.read_bytes(), before)
+                for method, url, data, status in (
+                    ("POST", entries + "search", {"query": "Title"}, 200),
+                    ("POST", entries, note, 201),
+                    ("PUT", entries + "MEM-002", dict(note, slug="note-2"), 200),
+                    ("GET", kb + "/search?q=nomatch", None, 200),
+                    ("POST", kb + "/reindex", None, 200),
+                    ("POST", kb, article, 200),
+                    ("POST", kb + "/peer", dict(article, slug="peer", title="Edited"), 200),
+                    ("POST", case.api + "/dreams/DRM-001/complete", payload, 200),
+                ):
+                    with self.subTest(field=field, method=method, url=url):
+                        response = await case.client.request(method, url, json=data)
+                        self.assertEqual(response.status_code, status, response.text)
+                        self.assertEqual(source.read_bytes(), before)
+                with self.subTest(field=field, action="publication"):
+                    index = (store.root / "_index.md").read_text()
+                    self.assertIn("`peer` — Edited", index)
+                    self.assertIn("`additional` — Additional", index)
+                    self.assertNotIn("`legacy` — Old", index)
+                    await case.check_dream_publication(payload["kb_candidates"][0]["slug"])
+                    self.assertEqual(source.read_bytes(), before)
+
     async def test_compaction_requires_known_lifecycle(self):
         for value in (D, "null", "paused", None):
             for mode in ("preview", "apply", "auto"):
@@ -2322,7 +2457,8 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                     store = KBStore(case.org.root / "kb")
                     store.root.mkdir(exist_ok=True)
                     path = store.path_for("legacy")
-                    path.write_text(f"---\nslug: {D}\ntitle: Old\ntopic: retained\ntype: reference\n---\nOld\n")
+                    path.write_text(f"---\nslug: {D}\nrequested_slug: {D}\nsource_task: DRM-001\n"
+                                    "title: Old\ntopic: retained\ntype: reference\n---\nOld\n")
                     original = path.read_bytes()
                     store.regenerate_index()
                     if candidate:
@@ -2339,6 +2475,13 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(index.count("`2026-01-02`"), 2)
                     if candidate:
                         await case.check_dream_publication(D)
+                        # Replay preparation after an install with the actual same-file receipt.
+                        published = store.path_for(D).read_bytes()
+                        entry = KBEntry(D, "Shared", "precedent", "new", "Candidate")
+                        writes, replay = store.prepare_batch([entry], "worker", dream_id="DRM-001")
+                        self.assertEqual([(w.reused, w.content) for w in writes], [(True, published)])
+                        self.assertEqual(replay, index)
+                        self.assertEqual(path.read_bytes(), original)
 
     async def test_yaml_date_kb_admission(self):
         for candidate in (False, True):

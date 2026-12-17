@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
@@ -170,8 +171,10 @@ class KBStore:
         reusable: dict[str, list[str]] = {}
         if dream_id:
             occupied.update(p.stem for p in (self.root / ".retired").glob("*/*.md"))
-            for summary in active.values():
-                if summary.source_task == dream_id and isinstance(summary.requested_slug, str):
+            for path, summary in active.items():
+                # A claimed slug alone cannot identify a prior installation.
+                if (summary.source_task == dream_id and isinstance(summary.requested_slug, str)
+                        and SLUG_RE.fullmatch(summary.slug) and path == self.path_for(summary.slug)):
                     reusable.setdefault(summary.requested_slug, []).append(summary.slug)
         writes = []
         index = ""
@@ -269,8 +272,8 @@ class KBStore:
         return [item for item in self._summaries_by_path().values()
                 if (topic is None or item.topic == topic) and (type is None or item.type == type)]
 
-    def _summaries_by_path(self) -> dict[Path, KBSummary]:
-        out = {}
+    def _scan_entries(self) -> Iterator[tuple[Path, KBEntry]]:
+        """Only project usable rows. Direct reads and edits still parse the target."""
         for path in sorted(self._root.glob("*.md")):
             if path.name == "_index.md":
                 continue
@@ -278,6 +281,12 @@ class KBStore:
                 entry = self._parse(path.read_text())
             except InvalidEntry:
                 continue
+            if all(isinstance(value, str) for value in (entry.slug, entry.title, entry.type, entry.topic)):
+                yield path, entry
+
+    def _summaries_by_path(self) -> dict[Path, KBSummary]:
+        out = {}
+        for path, entry in self._scan_entries():
             out[path] = KBSummary(
                 slug=entry.slug,
                 title=entry.title,
@@ -310,13 +319,7 @@ class KBStore:
         missing or unparseable ``authored_at`` are skipped.
         """
         n = 0
-        for path in sorted(self._root.glob("*.md")):
-            if path.name == "_index.md":
-                continue
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidEntry:
-                continue
+        for _, entry in self._scan_entries():
             authored = self._parse_authored_at(entry.authored_at)
             if authored is not None and authored >= since:
                 n += 1
@@ -332,13 +335,7 @@ class KBStore:
         missing or unparseable ``authored_at`` are skipped.
         """
         out: list[tuple[datetime, dict]] = []
-        for path in sorted(self._root.glob("*.md")):
-            if path.name == "_index.md":
-                continue
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidEntry:
-                continue
+        for _, entry in self._scan_entries():
             authored = self._parse_authored_at(entry.authored_at)
             if authored is None or authored < since:
                 continue
@@ -385,13 +382,7 @@ class KBStore:
         if not q:
             return []
         hits: list[KBSearchHit] = []
-        for path in sorted(self._root.glob("*.md")):
-            if path.name == "_index.md":
-                continue
-            try:
-                entry = self._parse(path.read_text())
-            except InvalidEntry:
-                continue
+        for _, entry in self._scan_entries():
             score = 0
             snippet = ""
             if q in entry.title.lower():
@@ -485,7 +476,13 @@ class KBStore:
             header, body = split_note_header(text)
         except ValueError as exc:
             raise InvalidEntry("missing_frontmatter", str(exc)) from exc
-        fm = yaml.load(header, Loader=NoteLoader) or {}
+        try:
+            fm = yaml.load(header, Loader=NoteLoader) or {}
+        except Exception as exc:
+            # SafeLoader constructors can also raise e.g. ValueError for an impossible date.
+            raise InvalidEntry("missing_frontmatter", "malformed KB header") from exc
+        if not isinstance(fm, dict):
+            raise InvalidEntry("missing_frontmatter", "expected a KB mapping")
         raw_tags = fm.get("tags")
         # The writer and API contract produce a list of strings. Some older
         # hand-authored frontmatter uses a scalar instead; it denotes one tag,

@@ -192,8 +192,9 @@ Memory frontmatter starts with `---` or a commented opening fence such as
 merges and overrides, missing or null `tags` and `related_to` mean empty lists.
 Edits and migration require lists before timestamp conversion. Native GET,
 index and reference scans keep legacy non-date scalars as a single tag or
-link, or no items for empty text or an empty map. Historical maps with
-text keys contribute those keys as read-only tags or links. Search and digest still
+link, or no items for empty text or an empty map. Historical maps and sets
+contribute scalar keys as read-only tags or links. Timestamp keys use ISO
+text and other keys retain their scalar spelling. Search and digest still
 require list-shaped tags and can surface directives with a scalar link.
 Index preview and publication skip rows with non-text topics or tag elements
 or incomplete inherited attribution for the index. Their
@@ -603,8 +604,12 @@ replacement's `supersedes` link.
 
 All compaction paths protect promoted, directive, team/org-scoped, referenced
 and already-evicted notes, and apply at most `max_evictions_per_run`. They
-retain read-only historical projections and explicit null or unrecognized lifecycles
-without eviction audits. An omitted lifecycle still defaults to valid. Dry-run
+retain read-only historical projections, non-text IDs and explicit null or
+unrecognized lifecycles without eviction audits. Their outgoing references
+still count. If an extended native fence such as `--- # frontmatter` encloses
+an unreadable record, omit it from index scans and suppress eviction because
+references may be missing. Edits and migration remain strict.
+An omitted lifecycle still defaults to valid. Dry-run
 writes nothing; apply rechecks eligibility and soft-evicts only, retains the
 entry file and regenerates the index. `memory lifecycle ... --set evicted`
 explicitly retires a note immediately; `--set valid` restores either superseded

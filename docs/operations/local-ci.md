@@ -1557,6 +1557,12 @@ ISO heading or a different filename with the same date slug must trigger
 admission before effects. After a clean retry, verify the index, promoted row,
 source task, requested slug and publication audit. The retired accept route
 returns HTTP 410 without changing state.
+The path case checks that dream retries reuse only a matching installed file.
+`DreamReviewTests.test_historical_header_matrix` runs bootstrap, memory writes,
+both compaction modes, memory and KB searches, KB reindex, add and update,
+and dream publication with historical headers. It checks file bytes and
+eviction audits across null and numeric IDs, null salience, impossible dates,
+map keys, YAML sets, a boolean KB topic and a mismatched KB slug and path.
 The retained collection cases check bootstrap, unrelated writes, reference
 protection and strict target and migration refusals for scalar collections,
 empty and text-keyed maps, incomplete attribution and unusable index rows.
