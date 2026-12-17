@@ -563,6 +563,49 @@ class HostCleanupRecoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             asyncio.run(run(Path(scratch)))
 
+    def test_collected_retry_after_clean_429_retires_without_restart(self) -> None:
+        import asyncio
+        import sqlite3
+        from contextlib import closing
+
+        async def run(root: Path) -> None:
+            async with self.scenario(root, collected=True, rate_limit_first=True) as c:
+                first, retry = c.final[1].attempts
+                self.assertEqual((first.ordinal, first.launched, first.settled, first.quiescent),
+                                 (0, True, True, True))
+                self.assertEqual((retry.ordinal, retry.launched, retry.settled, retry.quiescent),
+                                 (1, False, True, False))
+                self.assertEqual(c.record.owner.attempt_id, retry.attempt_id)
+                self.assertEqual(c.inv.status, ThreadInvocationStatus.FAILED)
+                self.assertIn("scope already collected", c.inv.decline_reason)
+                path = c.recovery.store.home/"host-cleanup"/(c.record.record_id+".json")
+                query = "SELECT payload FROM audit_log WHERE action='thread_spawn_failure_quiescent'"
+                with closing(sqlite3.connect(c.org.db.db_path)) as reader:
+                    for _ in range(2):
+                        c.native.clock[0] += 61
+                        c.recovery.turn()
+                        self.assertTrue(path.exists())
+                        self.assertTrue(c.recovery.store.read(c.record.record_id).latest_observation.quiescent)
+                        self.assertFalse(c.supervisor._residue.evaluate().admit)
+                        self.assertEqual(reader.execute(query).fetchall(), [])
+                    c.native.clock[0] += 61
+                    c.recovery.turn()
+                    self.assertTrue(c.supervisor._residue.evaluate().admit,
+                                    "a clean earlier launch must not strand the collected retry")
+                    self.assertFalse(path.exists())
+                    (payload,), = reader.execute(query).fetchall()
+                    fact = json.loads(payload)
+                    self.assertEqual(fact["owner"], c.record.owner.model_dump())
+                    self.assertIsNone(fact["daemon_exclusion"])
+                    samples = fact["observations"]
+                    self.assertEqual(len(samples), 3)
+                    for earlier, later in zip(samples, samples[1:]):
+                        self.assertEqual(earlier["boot_id"], later["boot_id"])
+                        self.assertGreaterEqual(later["started_at"], earlier["finished_at"] + 1)
+
+        with tempfile.TemporaryDirectory() as scratch:
+            asyncio.run(run(Path(scratch)))
+
     def test_spawn_failure_requires_exact_inactive_terminal_owner(self) -> None:
         import asyncio
 
@@ -667,7 +710,8 @@ class HostCleanupRecoveryTests(unittest.TestCase):
 
     @asynccontextmanager
     async def scenario(self, root: Path, *, hold_return: bool = False, collected: bool = False,
-                       two_attempts: bool = False, final_members: tuple[int, ...] = ()) -> Any:
+                       rate_limit_first: bool = False, two_attempts: bool = False,
+                       final_members: tuple[int, ...] = ()) -> Any:
         import asyncio
         import threading
         from runtime.daemon import thread_runner as runner
@@ -735,10 +779,25 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                             raise AssertionError("original finalizer not released")
                     return result
                 pending = PendingHandle(native.backend.name, native.running.token, "synthetic", invocation_kind="thread")
+                collected_unit = "happyranch-session-retry.scope" if rate_limit_first else pending.token
                 session_command = linux_systemd.subprocess.run.side_effect
+                original_returned = recovery.returned
+
+                def prepare(*args: Any, **kwargs: Any) -> Any:
+                    if rate_limit_first and entered.is_set():
+                        native.error = "absent"
+                        return PendingHandle(native.backend.name, collected_unit, "synthetic", invocation_kind="thread")
+                    return pending
+
+                def returned(record: Any, **kwargs: Any) -> None:
+                    original_returned(record, **kwargs)
+                    if record.unit == collected_unit:
+                        final_entered.set()
+                        if not final_release.wait(10):
+                            raise AssertionError("retry worker not released")
 
                 def command(argv: list[str], **kwargs: Any) -> Any:
-                    if collected and argv[-1] == native.running.token:
+                    if collected and argv[-1] == collected_unit:
                         if "stop" in argv:
                             return SimpleNamespace(returncode=5, stderr="Unit not loaded", stdout="")
                         if "--value" in argv:
@@ -752,7 +811,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         "LoadState=loaded\nActiveState=active\nSubState=active\nInvocationID="+"b"*32+"\nControlGroup=/slice\n")
 
                 def launch(*args: Any, **kwargs: Any) -> Any:
-                    if collected:
+                    if collected and args[0] == collected_unit:
                         return SimpleNamespace(pid=123, poll=lambda: 1, kill=lambda: None)
                     native.cg.mkdir()
                     (native.cg/"cgroup.procs").write_text("")
@@ -768,13 +827,19 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                 def provider(**kwargs: Any) -> Any:
                     native.processes.pop(123, None)
                     entered.set()
+                    if rate_limit_first:
+                        native.terminal_at = 0.0
+                        return ExecutorResult(session_id=kwargs["session_id"], success=False,
+                            rate_limited=True, returncode=1, duration_seconds=0.1)
                     if not release.wait(10):
                         raise AssertionError("original provider not released")
                     return ExecutorResult(success=True, duration_seconds=0.0)
 
                 executor = SimpleNamespace(build_launch_spec=lambda **kw: LaunchSpec(("synthetic-provider",)), run=provider)
                 shutil.rmtree(native.cg)
-                with patch.object(native.backend, "prepare", return_value=pending), patch.object(
+                with patch.object(native.backend, "prepare", side_effect=prepare), (
+                    patch.object(recovery, "returned", returned) if rate_limit_first else nullcontext()
+                ), patch.object(
                     linux_systemd.subprocess, "run", side_effect=command
                 ), patch.object(native.backend, "_systemd_run_scope", side_effect=launch), patch.object(
                     native.backend, "_proc_cgroup", return_value=native.group
@@ -790,6 +855,25 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                         settings=state.settings, host_supervisor=supervisor))
                     try:
                         if collected:
+                            if rate_limit_first:
+                                # The supervisor has handed off the retry record, but the
+                                # invocation and its original worker are still pending.
+                                self.assertTrue(await asyncio.to_thread(final_entered.wait, 15))
+                                current = db.get_invocation_any_status(token)
+                                self.assertEqual(current.status, ThreadInvocationStatus.PENDING)
+                                store = db._team_move_coordinator.threads.store
+                                for _ in range(3):
+                                    native.clock[0] += 61
+                                    recovery.turn()
+                                self.assertEqual(store.spawn_failure_evidence_uncommitted(current), [])
+                                self.assertFalse(running.done())
+                                self.assertFalse(supervisor._residue.evaluate().admit)
+                                # Break the streak before testing the post-return threshold.
+                                native.error = "timeout"
+                                native.clock[0] += 61
+                                recovery.turn()
+                                native.error = "absent"
+                                final_release.set()
                             if hold_return:
                                 self.assertTrue(await asyncio.to_thread(final_entered.wait, 6))
                                 for _ in range(3):
@@ -799,7 +883,7 @@ class HostCleanupRecoveryTests(unittest.TestCase):
                                 self.assertFalse(running.done())
                                 final_release.set()
                             await asyncio.wait_for(running, 6)
-                            self.assertFalse(entered.is_set())
+                            self.assertEqual(entered.is_set(), rate_limit_first)
                             admission = db._team_move_coordinator.threads
                             inv = db.get_invocation_any_status(token)
                             record, = (r for page in recovery.store.discover() for r in page.records)

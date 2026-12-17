@@ -380,7 +380,18 @@ class ThreadPreparation:
         self.last_spec = refresh_session_spec(self.last_spec, self)
         if self.prompt_reader is not None:
             self.prompt_reader()  # Rebound using the admitted snapshot before commitment.
-        return self.last_spec if self.commit(ctx) else None
+        if not self.commit(ctx):
+            return None
+        # Host retries share one runner and control. Once the retry commits,
+        # the previous contained launch belongs only to its lifecycle row.
+        # The new attempt's on_started will latch its own launch before return.
+        if len(self.state.attempts) > 1:
+            previous = self.state.attempts[-2]
+            if previous.launched and previous.settled and previous.quiescent:
+                with self.abort_control.lock:
+                    if self.abort_control.mode is None:
+                        self.abort_control.launched = False
+        return self.last_spec
 
     def __call__(self) -> None:
         # Host recognizes only the private commitment protocol above.

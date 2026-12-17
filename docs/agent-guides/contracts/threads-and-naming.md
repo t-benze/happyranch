@@ -764,7 +764,9 @@ eventual delivery claim. See the [R1a contract](reusable-workflows.md#r1a-thread
 A consumed failed spawn with only `launch_uncertain` can retire its unbound
 host record after exact inactive owner and lifecycle checks, three consecutive
 fresh absence checks at least one second apart in this boot, and durable
-`thread_spawn_failure_quiescent` readback. Prior owners also require proven
+`thread_spawn_failure_quiescent` readback. Only the final host attempt must
+be unlaunched. After a clean 429 the retry must return, and all earlier
+attempts must have settled quiescently. Prior owners also require proven
 daemon exclusion and the pre-admission audit cutoff. This rule cannot settle
 a Founder-abort veto.
 

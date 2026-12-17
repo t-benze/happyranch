@@ -116,7 +116,10 @@ permits separate retirement of an exact consumed, failed pre-launch spawn
 with only `launch_uncertain` and an unbound, previously absent target. Require
 an unlaunched settled final attempt, no active owner, control or pending/running
 invocation, and original worker return or proven exclusion with a pre-admission
-final row. Three consecutive complete, identity-matched unit and cgroup absence
+final row. Every earlier attempt must be settled and quiescent. On host retry
+commit after a clean contained launch, the shared control starts tracking the
+new attempt's launch while the lifecycle retains the earlier launch.
+Three consecutive complete, identity-matched unit and cgroup absence
 checks at least one second apart in this boot must survive audit readback.
 Uncertainty resets the count. The `thread_spawn_failure_quiescent` fact never
 settles a Founder-abort veto.

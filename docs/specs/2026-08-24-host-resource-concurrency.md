@@ -532,6 +532,10 @@ The rule concerns session launch and makes no claim that the wrapper never ran.
   unresolved. All earlier attempts must be settled and quiescent. Check closed
   preparation streams and exclude pending/running work for that thread, agent
   and session under the move gate and DB lock.
+* A host retry shares the runner's control. When the retry commits after a
+  settled, quiescent contained launch (such as a clean 429), reset the control's
+  launch flag for the new attempt. Keep the earlier launch in its lifecycle row.
+  A launch of the retry sets the flag again and rules out this recovery path.
 * A retained current owner must match the record and target, acknowledge all
   original returns and have no live owner, worker, control activity or dispatch.
   Prior-daemon recovery requires empty owner and control slots, proven lifetime
