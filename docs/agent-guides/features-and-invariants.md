@@ -2451,8 +2451,9 @@ ordering puts them after valid numeric IDs without rewriting entry files.
 The task digest, search and listings skip individual records that fail YAML
 construction, normalization or UTF-8 rendering. Ordinary writes and compaction
 still refuse these failures because an unreadable note can hide a reference.
-Prompt files are still rewritten by management/bootstrap, not per spawn; launch's read-only
-instruction-pair/readiness checks remain. Stale counts can persist until rewrite,
+Task, thread, wake, schedule and dream spawns refresh the canonical instruction
+pair from the current agent definition, while index regeneration stays at bootstrap.
+Stale counts can persist until rewrite,
 but experiential title growth cannot displace later prompt instructions.
 
 `happyranch memory add/update --from-file` accepts a YAML mapping or JSON
