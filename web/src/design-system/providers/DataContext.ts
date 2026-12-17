@@ -219,8 +219,13 @@ export interface TaskDiscussionActions {
    */
   destination: (generation: string) => Promise<TaskDiscussion | null>;
   settled: (threadId: string) => Promise<void>;
-  /** Re-read the task views (retry after "Discussion unavailable"). */
-  refresh: () => Promise<void>;
+  /**
+   * Re-read the task views (retry after "Discussion unavailable"). Resolves
+   * true only when both detail reads of this step (task and chain) finished a
+   * fresh successful read and are idle; false when either failed or is still
+   * fetching. Never rejects for a failed read.
+   */
+  refresh: () => Promise<boolean>;
 }
 
 export type TasksListPage = { tasks: TaskRecord[]; next_cursor?: string | null };

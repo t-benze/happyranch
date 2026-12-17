@@ -463,7 +463,17 @@ function useTaskDiscussion(taskId: string): TaskDiscussionActions {
         qc.invalidateQueries({ queryKey: ['thread-tasks', slug, threadId] }),
       ]);
     },
-    refresh: () => invalidateTaskViews(qc, slug, taskId),
+    refresh: async () => {
+      // Settling proves nothing: invalidation absorbs fetch errors. Report
+      // success only when BOTH detail reads of this step completed a fresh
+      // successful read started by this call and none is still fetching.
+      const started = Date.now();
+      await invalidateTaskViews(qc, slug, taskId);
+      return TASK_DETAIL_KEYS.every((family) => {
+        const state = qc.getQueryState([family, slug, taskId]);
+        return state?.status === 'success' && state.fetchStatus === 'idle' && state.dataUpdatedAt >= started;
+      });
+    },
   }), [qc, slug, taskId]);
 }
 

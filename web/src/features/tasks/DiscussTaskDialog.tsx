@@ -216,6 +216,15 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   const [previewLoading, setPreviewLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [clock, setClock] = useState<'ok' | 'skewed' | 'expired'>('ok');
+  // The eligible preview that expired after the automatic renewals: it cannot
+  // confirm a send; only a newer preview (from Refresh) can.
+  const [expiredPreview, setExpiredPreview] = useState<DiscussionPreviewResult | null>(null);
+  // The dialog's Retry is re-reading the task and chain. Send stays closed
+  // until the LATEST Retry proves both reads current (a failure keeps it closed
+  // and Retry offered); an older overlapping Retry can never clear it.
+  const [recovering, setRecovering] = useState(false);
+  const recoveringRef = useRef(false);
+  const recoveryRun = useRef(0);
   const autoRefreshes = useRef(0);
   const submittingRef = useRef(false);
   const aliveRef = useRef(true);
@@ -297,6 +306,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     setClock('ok');
     const timer = window.setTimeout(() => {
       if (autoRefreshes.current >= MAX_AUTO_REFRESH) {
+        setExpiredPreview(eligible);
         setClock('expired');
         return;
       }
@@ -312,14 +322,30 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     setRefresh((n) => n + 1);
   };
 
+  const retryReads = () => {
+    const run = recoveryRun.current + 1;
+    recoveryRun.current = run;
+    recoveringRef.current = true;
+    setRecovering(true);
+    void actions.refresh().then((current) => current, () => false).then((current) => {
+      // Only the latest Retry decides; a failed or still-fetching read keeps Send closed.
+      if (!aliveRef.current || run !== recoveryRun.current || !current) return;
+      recoveringRef.current = false;
+      setRecovering(false);
+    });
+  };
+
+  // An expired preview (after the automatic renewals) no longer confirms a send.
+  const confirmable = eligible && eligible !== expiredPreview ? eligible : null;
+
   const send = async () => {
-    if (submittingRef.current || !eligible || !body || blocked || unavailable || !target) return;
+    if (submittingRef.current || recoveringRef.current || !confirmable || !body || blocked || unavailable || !target) return;
     submittingRef.current = true;
     const scope: DiscussionScope = { target, slug, taskId };
     const sent: PendingDiscussionSend = {
       scope,
       form: current,
-      command: { ...body, preview_digest: eligible.preview_digest, request_key: newRequestKey(eligible.expires_at) },
+      command: { ...body, preview_digest: confirmable.preview_digest, request_key: newRequestKey(confirmable.expires_at) },
       savedAt: Date.now(),
     };
     const key = sent.command.request_key;
@@ -414,10 +440,10 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
           )}
           {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
           {/* The page's own Retry sits behind this modal: re-read the task and chain here, keeping the draft. */}
-          {unavailable && (
+          {(unavailable || recovering) && (
             <div className="flex flex-wrap items-center gap-2">
               <p role="status" className="text-text-secondary min-w-0 flex-1 text-xs">{t('tasks.discuss.viewUnavailable')}</p>
-              <Button size="sm" variant="outline" onClick={() => void actions.refresh()}>{t('common.retry')}</Button>
+              <Button size="sm" variant="outline" onClick={retryReads}>{t('common.retry')}</Button>
             </div>
           )}
 
@@ -507,7 +533,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
 
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={phase === 'sending'}>{t('common.cancel')}</Button>
-          <Button onClick={() => void send()} disabled={!eligible || previewLoading || locked || blocked || unavailable || !target} loading={phase === 'sending'}>
+          <Button onClick={() => void send()} disabled={!confirmable || previewLoading || locked || blocked || unavailable || recovering || !target} loading={phase === 'sending'}>
             {phase === 'sending' ? t('tasks.discuss.sending') : submitLabel}
           </Button>
         </DialogFooter>

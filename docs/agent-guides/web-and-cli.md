@@ -6097,7 +6097,9 @@ defines the disclosure and delivery rules.
   An expiring preview is refreshed automatically at most three times per
   unchanged draft; a preview that already looks expired on arrival (device
   clock ahead of the server) is not auto-refreshed and shows **Refresh
-  preview**. The server still enforces expiry. The buttons read **Create
+  preview** while Send stays available. A preview that expires after the
+  three automatic refreshes disables Send until **Refresh preview** returns a
+  newer eligible preview. The server still enforces expiry. The buttons read **Create
   thread and send** and **Link and send**. Cancel sends nothing.
 - **Recovery.** Before sending, the exact command is stored in `localStorage`
   under its stable target identity (`browser` or desktop `kind:id`), org,
@@ -6142,7 +6144,11 @@ defines the disclosure and delivery rules.
   snapshot; Send stays disabled, with a note and its own **Retry** (the
   page's Retry is behind the dialog), until both reads recover and a current
   eligible preview exists. Retry re-reads the task and chain without closing
-  the composer; sending still needs the explicit Send.
+  the composer. From its click, Send (button and handler) stays disabled
+  until the latest Retry's task and chain reads have both completed
+  successfully and neither is still fetching; one held or failed read keeps
+  Send disabled and Retry offered, and an earlier overlapping Retry cannot
+  re-enable it. Sending still needs the explicit Send.
 - **Thread transcript.** A Founder question with `discussion_card` shows the
   frozen card beneath it. The step link opens the selected task, the top-level
   task is listed when different, and the inline outcome or the conditional

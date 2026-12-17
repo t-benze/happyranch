@@ -168,7 +168,7 @@ const MOCK_DISCUSSION: TaskDiscussionActions = {
   receipt: async () => ({ state: 'uncertain' }),
   destination: async () => ({ kind: 'unavailable', root_id: null }),
   settled: async () => undefined,
-  refresh: async () => undefined,
+  refresh: async () => true,
 };
 
 export const mockTasksApi: TasksApi = {
