@@ -26,6 +26,7 @@ jobs:
           uv run --no-project --python 3.14 python scripts/check_private_operator_endpoints.py
           uv run --no-project --python 3.14 python scripts/check_admission_causes.py
           uv run --no-project --python 3.14 python scripts/check_lock_loop.py
+          uv run --no-project --python 3.14 python scripts/check_shared_connection.py
           uv run --no-project --python 3.14 python scripts/check_bounded_history.py
       - name: Check shipped remote-access policy consistency
         run: uv run --no-project --python 3.14 python scripts/check_remote_access_policy.py

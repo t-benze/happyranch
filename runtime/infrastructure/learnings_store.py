@@ -1005,7 +1005,13 @@ class MemoryStore:
             self._content({key: value for key, value in entry.__dict__.items()
                            if key not in {'id', 'source_task', 'related_to', 'supersedes'}})
             if entry.supersedes is not None:
-                self._content(self.read_entry(entry.supersedes).__dict__)
+                try:
+                    predecessor = self.read_entry(entry.supersedes)
+                except LearningNotFound as exc:
+                    raise InvalidLearningEntry(
+                        "unknown_supersedes", f"supersedes references unknown id: {entry.supersedes!r}",
+                    ) from exc
+                self._content(predecessor.__dict__)
             count += int(entry.id not in current)
             item = deepcopy(entry)
             current[item.id] = item

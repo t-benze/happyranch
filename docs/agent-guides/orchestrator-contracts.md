@@ -6699,6 +6699,15 @@ genuine INTEGER callback result and share its native transaction. Public @2
 start/control/wait capabilities remain unadvertised. See
 [reusable workflows](contracts/reusable-workflows.md#s6a-internal-decision-continuations).
 
+## Thread spawn failure before launch (THR-407 seq88)
+
+A consumed failed spawn with only `launch_uncertain` can retire its unbound
+host record after exact inactive owner and lifecycle checks, three consecutive
+fresh absence checks at least one second apart in this boot, and durable
+`thread_spawn_failure_quiescent` readback. Prior owners also require proven
+daemon exclusion and the pre-admission audit cutoff. This rule cannot settle
+a Founder-abort veto.
+
 ## Automatic exact-unit recovery after Founder abort
 
 The daemon automatically retries an INCOMPLETE teardown with zero survivors.

@@ -337,8 +337,13 @@ class MemoryGetTests(unittest.TestCase):
             with self.subTest(key=key):
                 path.write_bytes(original)
                 self.assert_note(note)
+                before = {p.name: p.read_bytes() for p in root.iterdir()}
+                audits = self.db.get_audit_logs("AGENT-synthetic")
                 explicit = self.client.put(self.entries + key, json=dict(edit, supersedes="LRN-001"))
-                self.assertIn(explicit.status_code, (400, 404), explicit.text)
+                self.assertEqual(explicit.status_code, 400, explicit.text)
+                self.assertEqual(explicit.json()["detail"], {"error": "unknown_supersedes"})
+                self.assertEqual({p.name: p.read_bytes() for p in root.iterdir()}, before)
+                self.assertEqual(self.db.get_audit_logs("AGENT-synthetic"), audits)
                 self.assertEqual(path.read_bytes(), original)
                 response = self.client.put(self.entries + key, json=edit)
                 self.assertEqual(response.status_code, 200, response.text)
@@ -347,6 +352,14 @@ class MemoryGetTests(unittest.TestCase):
         missing = self.client.put(self.entries + "MEM-001", json=edit)
         self.assertEqual(missing.status_code, 404, missing.text)
         self.assertEqual(missing.json()["detail"], {"error": "id_not_found", "id": "MEM-001"})
+
+    def test_add_unknown_predecessor(self) -> None:
+        response = self.client.post(self.entries, json=dict(
+            slug="note", title="New", topic="topic", body="Advice", supersedes="MEM-999"))
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(response.json()["detail"], {"error": "unknown_supersedes"})
+        self.assertEqual(list(self.store.root.iterdir()), [])
+        self.assertEqual(self.db.get_audit_logs("AGENT-synthetic"), [])
 
     def test_compact_inline_note(self) -> None:
         self.post_note(1)
