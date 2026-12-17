@@ -716,8 +716,19 @@ export function ThreadsPage(): JSX.Element {
   }, [threadId, activeMessagesQuery.hasNextPage, activeMessagesQuery.isFetchingNextPage, activeMessagesQuery.fetchNextPage]);
 
   const messages: ThreadMessage[] = useMemo(() => {
-    if (activeMessagesQuery.data?.pages)
-      return activeMessagesQuery.data.pages.flatMap((p) => p.messages);
+    if (activeMessagesQuery.data?.pages) {
+      // One row per transcript key (as rendered below); a copy carrying
+      // REST-only data (the THR-441 discussion card) is never replaced by a
+      // card-less replay copy. First-seen order is kept.
+      const rows = new Map<string, ThreadMessage>();
+      for (const m of activeMessagesQuery.data.pages.flatMap((p) => p.messages)) {
+        const key = `${m.seq}-${m.speaker}-${m.kind}`;
+        const seen = rows.get(key);
+        if (!seen) rows.set(key, m);
+        else if (!seen.discussion_card && m.discussion_card) rows.set(key, { ...seen, ...m });
+      }
+      return [...rows.values()];
+    }
     return activeThread.data?.messages ?? [];
   }, [activeMessagesQuery.data, activeThread.data]);
 

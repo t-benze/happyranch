@@ -69,7 +69,11 @@ import { CancelTaskDialog } from './CancelTaskDialog';
 import { RevisitTaskDialog } from './RevisitTaskDialog';
 import { TaskSelectionSummary, latestSessionSelection, type LastRunSelection, type LastRunState } from './TaskSelectionSummary';
 import { ResolveEscalationDialog } from './ResolveEscalationDialog';
-import { DiscussTaskDialog } from './DiscussTaskDialog';
+import { DiscussTaskDialog, discussionWinner } from './DiscussTaskDialog';
+import { DiscussionRecovery } from './DiscussionRecovery';
+import { usePendingDiscussions, type DiscussionFormDraft } from './discussionStore';
+import { threadRef } from './TaskListRow';
+import { useTargetIdentity } from '@/lib/native/hooks';
 import { features } from '@/config/features';
 import { TaskAttributesCard } from './attributes/TaskAttributesCard';
 
@@ -856,7 +860,8 @@ export function TaskStatusCard({
   lastRun?: LastRunState;
 }): JSX.Element {
   const { locale, t } = useTranslation();
-  const threadId = task.originating_thread_id ?? task.dispatched_from_thread_id ?? task.discussion?.thread_id;
+  // THR-441: an explicit discussion projection (including `unavailable`) wins over legacy fields.
+  const threadId = threadRef(task);
   const withheld = task.discussion?.kind === 'manual' && task.discussion.delivery === 'withheld';
   const created = formatDateTime(task.created_at, locale);
   const held = task.pause?.effective_hold === true;
@@ -1006,6 +1011,11 @@ export function TaskDetailPage(): JSX.Element {
   const discussionActions = useTaskDiscussion(taskId);
   const discussion = task.data?.discussion;
   const discussionThread = discussion?.thread_id ?? null;
+  // Stored sends for this step on the current target are recovered whatever the link state.
+  const targetIdentity = useTargetIdentity();
+  const pendingDiscussions = usePendingDiscussions(targetIdentity, slug ?? '', taskId);
+  // A reopened undelivered draft stays bound to the target it was stored under.
+  const [discussInitial, setDiscussInitial] = useState<{ target: string | null; form: DiscussionFormDraft } | undefined>(undefined);
   const dialogOrigin = useRef<HTMLButtonElement | null>(null);
   const openDialog = (next: Exclude<typeof dialog, null>, origin: HTMLButtonElement) => {
     dialogOrigin.current = origin;
@@ -1297,6 +1307,13 @@ export function TaskDetailPage(): JSX.Element {
               <p className="text-text-secondary mt-2 text-xs">{t('tasks.discuss.unavailableReason')}</p>
             )}
             <TaskPauseControls task={task.data} routes={routes} actions={headerActions} />
+            <div className="mt-3 empty:hidden">
+              <DiscussionRecovery
+                records={pendingDiscussions}
+                winnerThreadId={discussionWinner(task.data)}
+                onEdit={discussion?.kind === 'none' ? (form) => { setDiscussInitial({ target: targetIdentity, form }); setDialog('discuss'); } : undefined}
+              />
+            </div>
           </header>
 
           {/* Fan-out status band — spawned / prior audit join. Only mounted
@@ -1423,10 +1440,11 @@ export function TaskDetailPage(): JSX.Element {
       )}
       {dialog === 'discuss' && task.data && (
         <DiscussTaskDialog
-          key={`${slug ?? ''}:${taskId}`}
+          key={`${targetIdentity ?? ''}:${slug ?? ''}:${taskId}`}
           task={task.data}
-          onClose={() => setDialog(null)}
-          onCommitted={(threadId) => { setDialog(null); navigate(threadRoutes.detail(threadId)); }}
+          initialForm={discussInitial?.target === targetIdentity ? discussInitial.form : undefined}
+          onClose={() => { setDialog(null); setDiscussInitial(undefined); }}
+          onCommitted={(threadId) => { setDialog(null); setDiscussInitial(undefined); navigate(threadRoutes.detail(threadId)); }}
         />
       )}
       {dialog === 'resolve-continue' && (

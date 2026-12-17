@@ -413,31 +413,30 @@ function useThreadTailSSE(threadId: string | undefined): void {
         sinceSeqRef.current = Math.max(sinceSeqRef.current, ev.seq as number);
 
         if (action === 'append') {
-          // Full ThreadMessage from replay — append to cache (last page).
+          // Full ThreadMessage from replay. The REST pages own pagination:
+          // a replayed row never moves their `next_since_seq` cursor, and
+          // while REST pages remain (has_more) it is not appended at all —
+          // the next REST page returns the authoritative copy. Replay rows
+          // omit REST-only fields (e.g. the THR-441 `discussion_card`), so a
+          // founder row is re-read from /messages to hydrate it.
+          const msg = ev as ThreadMessage;
+          let appended = false;
           qc.setQueryData<InfiniteData<ThreadMessagesPage>>(
             ['thread-messages', slug, threadId],
             (prev) => {
-              const msg = ev as ThreadMessage;
-              if (!prev || prev.pages.length === 0) {
-                return {
-                  pages: [{
-                    messages: [msg],
-                    has_more: false,
-                    next_since_seq: msg.seq,
-                    reply_delivery: [],
-                  }],
-                  pageParams: [0],
-                };
-              }
+              // No REST data yet: the initial /messages load is authoritative.
+              if (!prev || prev.pages.length === 0) return prev;
               // Check if already present across all pages
               for (const page of prev.pages) {
                 if (page.messages.some((m) => m.seq === msg.seq)) return prev;
               }
-              const lastPage = { ...prev.pages[prev.pages.length - 1] };
-              lastPage.messages = [...lastPage.messages, msg].sort(
-                (a, b) => a.seq - b.seq,
-              );
-              lastPage.next_since_seq = lastPage.messages[lastPage.messages.length - 1].seq;
+              const last = prev.pages[prev.pages.length - 1];
+              if (last.has_more) return prev;
+              appended = true;
+              const lastPage = {
+                ...last,
+                messages: [...last.messages, msg].sort((a, b) => a.seq - b.seq),
+              };
               return {
                 pages: [
                   ...prev.pages.slice(0, -1),
@@ -447,6 +446,9 @@ function useThreadTailSSE(threadId: string | undefined): void {
               };
             },
           );
+          if (appended && msg.speaker === 'founder' && msg.kind === 'message' && !msg.discussion_card) {
+            qc.invalidateQueries({ queryKey: ['thread-messages', slug, threadId] });
+          }
         } else {
           // Preview, invocation-lifecycle, or system event — invalidate to
           // refetch the canonical rows (responder_status lives in messages;

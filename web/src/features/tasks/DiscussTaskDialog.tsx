@@ -5,15 +5,18 @@
  * Contract (slice-3 API, PRD v0.2 FR2-FR5):
  *   - Preview is automatic and effect-free; send is one explicit click whose
  *     label names the destination ("Create thread and send" / "Link and send").
- *   - The exact command and its request key are stored before sending and kept
- *     until a receipt proves the outcome. A lost response is recovered by the
- *     receipt read, never by resending. Cancel performs no request.
+ *   - The exact command and its request key are stored (per desktop target,
+ *     org, selected step and request key) before sending and kept until a
+ *     receipt proves the outcome. A lost response is recovered by the receipt
+ *     read (DiscussionRecovery), never by resending. Cancel performs no request.
+ *   - The default subject is the task ID only: brief text is never copied
+ *     into a thread subject the card itself would withhold.
  *   - A stale preview (409 preview_changed) needs a fresh preview and another
  *     explicit click; a refusal keeps the text and shows the reason.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, ExternalLink } from 'lucide-react';
 import {
   Dialog,
   DialogContent,
@@ -33,20 +36,24 @@ import { RecipientsInput } from '@/design-system/patterns/RecipientsInput';
 import { ApiError } from '@/lib/api';
 import type { AgentSummary, DiscussionTaskCard, TaskRecord, ThreadRecord } from '@/lib/api/types';
 import { useAgentsList } from '@/hooks/agents';
-import { useIdentityOptions, namingAddressError } from '@/hooks/identities';
-import { useTaskDiscussion, type DiscussionDraftArgs, type DiscussionPreviewResult, type DiscussionReceiptResult } from '@/hooks/tasks';
+import { useIdentityOptions, useReadIdentities } from '@/hooks/identities';
+import { useTaskDiscussion, type DiscussionDraftArgs, type DiscussionPreviewResult } from '@/hooks/tasks';
 import { useThreadRoutes, useThreadsInfiniteList } from '@/hooks/threads';
 import { useTranslation } from '@/hooks/i18n';
 import { IdentityName } from '@/shared/identities/IdentityName';
-import { renderThreadErrorDetail, type ThreadErrorDetail } from '@/lib/threadErrors';
 import type { MessageKey, MessageParams } from '@/lib/i18n';
 import { useOrgSlug } from '@/lib/orgSlug';
+import { useTargetIdentity } from '@/lib/native/hooks';
+import { currentTargetIdentity } from '@/lib/native/target';
+import { DiscussionRecovery } from './DiscussionRecovery';
 import {
   clearPendingDiscussion,
+  markInFlight,
   newRequestKey,
-  readPendingDiscussion,
+  usePendingDiscussions,
   writePendingDiscussion,
   type DiscussionFormDraft,
+  type DiscussionScope,
   type PendingDiscussionSend,
 } from './discussionStore';
 
@@ -56,17 +63,19 @@ interface Props {
   onClose: () => void;
   /** Called once with the destination after a committed receipt. */
   onCommitted: (threadId: string) => void;
+  /** A proven-undelivered draft reopened for editing (fresh preview required). */
+  initialForm?: DiscussionFormDraft;
 }
 
 type Notice =
   | { kind: 'message'; key: MessageKey; params?: MessageParams; threadId?: string }
-  | { kind: 'naming'; detail: ThreadErrorDetail }
   | { kind: 'raw'; text: string };
 
-type Phase = 'edit' | 'sending' | 'checking' | 'uncertain';
+type Phase = 'edit' | 'sending';
 
 const PREVIEW_DEBOUNCE_MS = 450;
-const SUBJECT_MAX = 120;
+/** Automatic re-previews of one unchanged draft before an explicit refresh is required. */
+const MAX_AUTO_REFRESH = 3;
 
 const REFUSAL_KEYS: Record<string, MessageKey> = {
   preview_changed: 'tasks.discuss.error.previewChanged',
@@ -77,6 +86,8 @@ const REFUSAL_KEYS: Record<string, MessageKey> = {
   human_only: 'tasks.discuss.error.humanOnly',
   reserved_content: 'tasks.discuss.error.reservedContent',
   invalid_body_mention: 'tasks.discuss.error.invalidMention',
+  former_name: 'tasks.discuss.error.formerNameGeneric',
+  naming_unavailable: 'tasks.discuss.error.namingUnavailable',
   org_secret_content_refused: 'tasks.discuss.error.secretContent',
   invalid_task_id: 'tasks.discuss.error.generic',
   invalid_request_key: 'tasks.discuss.error.generic',
@@ -87,17 +98,6 @@ const INELIGIBLE_KEYS: Record<string, MessageKey> = {
   guest_audience: 'tasks.discuss.ineligible.guests',
   agent_unavailable: 'tasks.discuss.ineligible.agentUnavailable',
 };
-
-function headline(brief: string): string {
-  const line = brief.split('\n').find((l) => l.trim().length > 0) ?? '';
-  return line.trim().replace(/^#+\s*/, '');
-}
-
-function defaultSubject(task: TaskRecord): string {
-  const title = headline(task.brief);
-  if (!title) return task.task_id;
-  return title.length > SUBJECT_MAX ? `${title.slice(0, SUBJECT_MAX - 1).trimEnd()}…` : title;
-}
 
 /** Committed tokens resolve to permanent IDs; any unknown token blocks the draft. */
 function resolveAgentIds(raw: string, agents: { name: string; addressable_name?: string | null }[]): { ids: string[]; unknown: string[] } {
@@ -127,6 +127,13 @@ function errorCode(err: unknown): string | null {
   return typeof code === 'string' ? code : null;
 }
 
+function errorDetail(err: unknown): Record<string, unknown> {
+  const detail = err instanceof ApiError ? err.detail : null;
+  return detail && typeof detail === 'object' ? (detail as Record<string, unknown>) : {};
+}
+
+const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+
 /**
  * True only when the daemon (or the native pre-forward fence) definitively
  * answered without committing. Anything else may have committed and is
@@ -139,57 +146,80 @@ function isDefinitiveRefusal(err: unknown): boolean {
   return err.status === 503 && err.code !== null && err.code !== '';
 }
 
+/** Discussion-owned copy: named details only when the server supplied them, else the localized fallback. */
 function noticeFor(err: unknown): Notice {
-  const naming = namingAddressError(err);
-  if (naming) return { kind: 'naming', detail: naming };
   const code = errorCode(err);
+  const detail = errorDetail(err);
   if (code === 'already_linked') {
-    const detail = err instanceof ApiError ? (err.detail as Record<string, unknown> | null) : null;
-    const threadId = typeof detail?.thread_id === 'string' ? detail.thread_id : undefined;
+    const threadId = text(detail.thread_id) || undefined;
     return { kind: 'message', key: 'tasks.discuss.error.alreadyLinked', params: { thread: threadId ?? '' }, threadId };
+  }
+  if (code === 'former_name') {
+    const address = text(detail.address);
+    const id = text(detail.canonical_id);
+    const current = text(detail.current_name) || id;
+    if (address && id) return { kind: 'message', key: 'tasks.discuss.error.formerName', params: { address, current, id } };
+  }
+  if (code === 'invalid_body_mention') {
+    const address = text(detail.address);
+    const suggestions = Array.isArray(detail.suggestions) ? detail.suggestions.filter((s): s is string => typeof s === 'string' && s.length > 0) : [];
+    if (address && suggestions.length > 0) {
+      return { kind: 'message', key: 'tasks.discuss.error.invalidMentionSuggest', params: { address, suggestions: suggestions.join(', ') } };
+    }
+    if (address) return { kind: 'message', key: 'tasks.discuss.error.invalidMentionNamed', params: { address } };
   }
   if (code && Object.prototype.hasOwnProperty.call(REFUSAL_KEYS, code)) return { kind: 'message', key: REFUSAL_KEYS[code] };
   if (code) return { kind: 'raw', text: code };
   return { kind: 'message', key: 'tasks.discuss.error.generic' };
 }
 
-function emptyForm(task: TaskRecord, agents: AgentSummary[]): DiscussionFormDraft {
+function emptyForm(task: TaskRecord, agents: AgentSummary[], subject: string): DiscussionFormDraft {
   const owner = task.assigned_agent && agents.some((a) => a.name === task.assigned_agent) ? task.assigned_agent : '';
-  return { mode: 'new', subject: defaultSubject(task), agents: owner, threadId: null, question: '' };
+  return { mode: 'new', subject, agents: owner, threadId: null, question: '' };
 }
 
-export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.Element {
+/** The tree's server-read destination, if any (display only; never proof of a send). */
+export function discussionWinner(task: TaskRecord | undefined): string | null {
+  const d = task?.discussion;
+  return d && (d.kind === 'native' || d.kind === 'manual') && d.thread_id ? d.thread_id : null;
+}
+
+export function DiscussTaskDialog({ task, onClose, onCommitted, initialForm }: Props): JSX.Element {
   const { t, render } = useTranslation();
   const slug = useOrgSlug() ?? '';
   const taskId = task.task_id;
+  const target = useTargetIdentity();
   const actions = useTaskDiscussion(taskId);
+  const readIdentities = useReadIdentities();
   const threadRoutes = useThreadRoutes();
   const agentsQuery = useAgentsList();
   const agents = useMemo(() => agentsQuery.data?.agents ?? [], [agentsQuery.data]);
   const agentOptions = useIdentityOptions(agents);
   const idBase = useId();
+  const records = usePendingDiscussions(target, slug, taskId);
+  // An earlier command for this step is still unresolved: no second send until its receipt is known.
+  const blocked = records.some((r) => !r.undelivered);
 
-  // A stored send owns the form until its outcome is known.
-  const [restored] = useState(() => readPendingDiscussion(slug, taskId));
-  const [pending, setPending] = useState<PendingDiscussionSend | null>(restored);
-  const [form, setForm] = useState<DiscussionFormDraft | null>(restored?.form ?? null);
-  const [phase, setPhase] = useState<Phase>(restored ? 'checking' : 'edit');
+  const [form, setForm] = useState<DiscussionFormDraft | null>(initialForm ?? null);
+  const [phase, setPhase] = useState<Phase>('edit');
   const [notice, setNotice] = useState<Notice | null>(null);
-  const [uncertainUntil, setUncertainUntil] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const [preview, setPreview] = useState<{ key: string; value: DiscussionPreviewResult } | null>(null);
   const [previewError, setPreviewError] = useState<Notice | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [clock, setClock] = useState<'ok' | 'skewed' | 'expired'>('ok');
+  const autoRefreshes = useRef(0);
   const submittingRef = useRef(false);
   const aliveRef = useRef(true);
   useEffect(() => () => { aliveRef.current = false; }, []);
 
+  const defaultSubject = t('tasks.discuss.defaultSubject', { task: taskId });
   // Preselect the assignee once the roster is known (never over a restored draft).
   useEffect(() => {
-    if (form === null && !agentsQuery.isLoading) setForm(emptyForm(task, agents));
-  }, [form, agentsQuery.isLoading, task, agents]);
-  const current = form ?? emptyForm(task, agents);
+    if (form === null && !agentsQuery.isLoading) setForm(emptyForm(task, agents, defaultSubject));
+  }, [form, agentsQuery.isLoading, task, agents, defaultSubject]);
+  const current = form ?? emptyForm(task, agents, defaultSubject);
   const update = (patch: Partial<DiscussionFormDraft>) => {
     setNotice(null);
     setForm({ ...current, ...patch });
@@ -199,6 +229,15 @@ export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.El
   const body = draftBody(current, resolved.unknown.length ? [] : resolved.ids);
   const bodyKey = body ? JSON.stringify(body) : null;
   const locked = phase !== 'edit';
+
+  const handleError = useCallback((err: unknown): Notice => {
+    // A former name means our identity data is stale: refresh it (read-only).
+    if (errorCode(err) === 'former_name' && slug) void readIdentities.mutateAsync({ slug }).catch(() => undefined);
+    return noticeFor(err);
+  }, [readIdentities, slug]);
+
+  // Every edit starts a new automatic-refresh budget.
+  useEffect(() => { autoRefreshes.current = 0; }, [bodyKey]);
 
   // Effect-free preview, debounced and aborted on every draft change.
   useEffect(() => {
@@ -219,7 +258,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.El
         (err: unknown) => {
           if (controller.signal.aborted) return;
           setPreview(null);
-          setPreviewError(noticeFor(err));
+          setPreviewError(handleError(err));
           setPreviewLoading(false);
         },
       );
@@ -228,83 +267,88 @@ export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.El
       window.clearTimeout(timer);
       controller.abort();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actions, bodyKey, locked, refresh]);
 
   const shown = preview && preview.key === bodyKey ? preview.value : null;
   const eligible = shown && shown.eligible ? shown : null;
 
-  // An expired preview is refreshed for a fresh explicit confirmation.
+  // Expiry is enforced by the server. Locally an expiring preview is refreshed
+  // a bounded number of times; a preview already "expired" on arrival means
+  // this device's clock is ahead, so nothing auto-refreshes (no loop) and the
+  // Founder gets an explicit refresh action instead.
   useEffect(() => {
-    if (!eligible) return;
+    if (!eligible) {
+      setClock('ok');
+      return;
+    }
     const ms = eligible.expires_at * 1000 - Date.now();
-    const timer = window.setTimeout(() => setRefresh((n) => n + 1), Math.max(ms, 0));
+    if (ms <= 0) {
+      setClock('skewed');
+      return;
+    }
+    setClock('ok');
+    const timer = window.setTimeout(() => {
+      if (autoRefreshes.current >= MAX_AUTO_REFRESH) {
+        setClock('expired');
+        return;
+      }
+      autoRefreshes.current += 1;
+      setRefresh((n) => n + 1);
+    }, ms);
     return () => window.clearTimeout(timer);
   }, [eligible]);
 
-  const finish = useCallback(async (receipt: DiscussionReceiptResult, sent: PendingDiscussionSend) => {
-    clearPendingDiscussion(slug, taskId, sent.command.request_key);
-    await actions.settled(receipt.thread_id).catch(() => undefined);
-    if (aliveRef.current) onCommitted(receipt.thread_id);
-  }, [actions, onCommitted, slug, taskId]);
-
-  const settleRefusal = useCallback((sent: PendingDiscussionSend, next: Notice) => {
-    clearPendingDiscussion(slug, taskId, sent.command.request_key);
-    if (!aliveRef.current) return;
-    setPending(null);
-    setPreview(null);
-    setPhase('edit');
-    setNotice(next);
+  const refreshPreview = () => {
+    autoRefreshes.current = 0;
+    setClock('ok');
     setRefresh((n) => n + 1);
-  }, [slug, taskId]);
-
-  const checkReceipt = useCallback(async (sent: PendingDiscussionSend) => {
-    setPhase('checking');
-    try {
-      const result = await actions.receipt(sent.command.request_key);
-      if (result.state === 'committed') return await finish(result, sent);
-      if (result.state === 'absent') {
-        return settleRefusal(sent, { kind: 'message', key: 'tasks.discuss.uncertain.absent' });
-      }
-    } catch {
-      // A failed lookup never proves absence.
-    }
-    if (!aliveRef.current) return;
-    setUncertainUntil(Number(sent.command.request_key.split('.')[0]) * 1000);
-    setPhase('uncertain');
-  }, [actions, finish, settleRefusal]);
-
-  // A send restored after reload is resolved by one receipt read, never resent.
-  useEffect(() => {
-    if (restored) void checkReceipt(restored);
-    // Mount-only: the restored command is fixed for this dialog.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  };
 
   const send = async () => {
-    if (submittingRef.current || !eligible || !body) return;
+    if (submittingRef.current || !eligible || !body || blocked || !target) return;
     submittingRef.current = true;
+    const scope: DiscussionScope = { target, slug, taskId };
     const sent: PendingDiscussionSend = {
+      scope,
       form: current,
       command: { ...body, preview_digest: eligible.preview_digest, request_key: newRequestKey(eligible.expires_at) },
+      savedAt: Date.now(),
     };
+    const key = sent.command.request_key;
+    markInFlight(key, true);
     try {
-      writePendingDiscussion(slug, taskId, sent);
+      writePendingDiscussion(sent);
     } catch {
+      markInFlight(key, false);
       setNotice({ kind: 'message', key: 'tasks.discuss.error.storage' });
       submittingRef.current = false;
       return;
     }
-    setPending(sent);
     setNotice(null);
     setPhase('sending');
+    const onTarget = () => currentTargetIdentity() === target;
     try {
       const receipt = await actions.commit(sent.command);
-      await finish(receipt, sent);
+      // Fence: a completion after a target switch belongs to the original target's record.
+      if (!onTarget()) return;
+      clearPendingDiscussion(scope, key);
+      await actions.settled(receipt.thread_id).catch(() => undefined);
+      if (aliveRef.current) onCommitted(receipt.thread_id);
     } catch (err) {
-      if (isDefinitiveRefusal(err)) settleRefusal(sent, noticeFor(err));
-      else await checkReceipt(sent);
+      if (!onTarget()) return;
+      if (isDefinitiveRefusal(err)) {
+        clearPendingDiscussion(scope, key);
+        if (!aliveRef.current) return;
+        setPreview(null);
+        setNotice(handleError(err));
+        refreshPreview();
+      }
+      // Otherwise the stored command is resolved by its receipt in DiscussionRecovery.
     } finally {
+      markInFlight(key, false);
       submittingRef.current = false;
+      if (aliveRef.current) setPhase('edit');
     }
   };
 
@@ -318,7 +362,6 @@ export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.El
 
   const renderNotice = (n: Notice) => {
     if (n.kind === 'raw') return n.text;
-    if (n.kind === 'naming') return renderThreadErrorDetail(n.detail, t);
     if (n.threadId) {
       return render(n.key, {
         ...n.params,
@@ -344,96 +387,94 @@ export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.El
           </DialogDescription>
         </DialogHeader>
 
-        {pending && phase !== 'edit' ? (
-          <UncertainPanel
-            phase={phase}
-            until={uncertainUntil}
-            question={pending.form.question}
-            onCheck={() => void checkReceipt(pending)}
+        <div className="flex min-w-0 flex-col gap-3">
+          <DiscussionRecovery
+            records={records}
+            winnerThreadId={discussionWinner(task)}
+            onCommitted={onCommitted}
+            onEdit={(restored) => { setNotice(null); setForm(restored); }}
           />
-        ) : (
-          <div className="flex min-w-0 flex-col gap-3">
-            <fieldset className="flex min-w-0 flex-col gap-2">
-              <legend className="text-text-secondary mb-1 text-xs font-semibold tracking-wider uppercase">
-                {t('tasks.discuss.destination')}
-              </legend>
-              <SegmentedControl
-                aria-label={t('tasks.discuss.destination')}
-                value={current.mode}
-                onValueChange={(mode) => update({ mode })}
-                options={[
-                  { value: 'new' as const, label: t('tasks.discuss.modeNew'), disabled: locked },
-                  { value: 'existing' as const, label: t('tasks.discuss.modeExisting'), disabled: locked },
-                ]}
-              />
-            </fieldset>
+          {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
 
-            {current.mode === 'new' ? (
-              <>
-                <FormField label={t('tasks.discuss.subject')} htmlFor={subjectId}>
-                  <Input id={subjectId} value={current.subject} onChange={(e) => update({ subject: e.target.value })} disabled={locked} />
-                </FormField>
-                <FormField label={t('tasks.discuss.agents')} htmlFor={agentsId}>
-                  <RecipientsInput
-                    id={agentsId}
-                    value={current.agents}
-                    onChange={(agentsValue) => update({ agents: agentsValue })}
-                    agents={agentOptions}
-                    restrictToOptions
-                    disabled={locked}
-                    ariaDescribedBy={`${agentsId}-hint`}
-                    mentionListLabel={t('threads.newThread.mentionList')}
-                  />
-                  <p id={`${agentsId}-hint`} className="text-text-muted text-xs">
-                    {resolved.unknown.length > 0
-                      ? t('tasks.discuss.agentsUnknown', { names: resolved.unknown.join(', ') })
-                      : task.assigned_agent && !agents.some((a) => a.name === task.assigned_agent) && !agentsQuery.isLoading
-                        ? t('tasks.discuss.ownerUnavailable', { agent: task.assigned_agent })
-                        : t('tasks.discuss.agentsHint')}
-                  </p>
-                </FormField>
-              </>
-            ) : (
-              <ThreadPicker
-                id={searchId}
-                search={search}
-                onSearch={setSearch}
-                threads={threads}
-                selected={current.threadId}
-                onSelect={(threadId) => update({ threadId })}
-                loading={threadsQuery.isLoading}
-                error={threadsQuery.isError}
-                hasMore={threadsQuery.hasNextPage}
-                loadingMore={threadsQuery.isFetchingNextPage}
-                onMore={() => void threadsQuery.fetchNextPage()}
-                disabled={locked}
-              />
-            )}
-
-            <FormField label={t('tasks.discuss.question')} htmlFor={questionId}>
-              <MentionTextarea
-                id={questionId}
-                value={current.question}
-                onChange={(question) => update({ question })}
-                agents={agentOptions}
-                placeholder={t('tasks.discuss.questionPlaceholder')}
-                mentionListLabel={t('threads.newThread.mentionList')}
-                disabled={locked}
-                rows={3}
-              />
-            </FormField>
-
-            <PreviewPanel
-              preview={shown}
-              loading={previewLoading}
-              incomplete={bodyKey === null}
-              error={previewError ? renderNotice(previewError) : null}
-              mode={current.mode}
-              subject={current.subject}
-              onRetry={() => setRefresh((n) => n + 1)}
+          <fieldset className="flex min-w-0 flex-col gap-2">
+            <legend className="text-text-secondary mb-1 text-xs font-semibold tracking-wider uppercase">
+              {t('tasks.discuss.destination')}
+            </legend>
+            <SegmentedControl
+              aria-label={t('tasks.discuss.destination')}
+              value={current.mode}
+              onValueChange={(mode) => update({ mode })}
+              options={[
+                { value: 'new' as const, label: t('tasks.discuss.modeNew'), disabled: locked },
+                { value: 'existing' as const, label: t('tasks.discuss.modeExisting'), disabled: locked },
+              ]}
             />
-          </div>
-        )}
+          </fieldset>
+
+          {current.mode === 'new' ? (
+            <>
+              <FormField label={t('tasks.discuss.subject')} htmlFor={subjectId}>
+                <Input id={subjectId} value={current.subject} onChange={(e) => update({ subject: e.target.value })} disabled={locked} />
+              </FormField>
+              <FormField label={t('tasks.discuss.agents')} htmlFor={agentsId}>
+                <RecipientsInput
+                  id={agentsId}
+                  value={current.agents}
+                  onChange={(agentsValue) => update({ agents: agentsValue })}
+                  agents={agentOptions}
+                  restrictToOptions
+                  disabled={locked}
+                  ariaDescribedBy={`${agentsId}-hint`}
+                  mentionListLabel={t('threads.newThread.mentionList')}
+                />
+                <p id={`${agentsId}-hint`} className="text-text-muted text-xs">
+                  {resolved.unknown.length > 0
+                    ? t('tasks.discuss.agentsUnknown', { names: resolved.unknown.join(', ') })
+                    : task.assigned_agent && !agents.some((a) => a.name === task.assigned_agent) && !agentsQuery.isLoading
+                      ? t('tasks.discuss.ownerUnavailable', { agent: task.assigned_agent })
+                      : t('tasks.discuss.agentsHint')}
+                </p>
+              </FormField>
+            </>
+          ) : (
+            <ThreadPicker
+              id={searchId}
+              search={search}
+              onSearch={setSearch}
+              threads={threads}
+              selected={current.threadId}
+              onSelect={(threadId) => update({ threadId })}
+              loading={threadsQuery.isLoading}
+              error={threadsQuery.isError}
+              hasMore={threadsQuery.hasNextPage}
+              loadingMore={threadsQuery.isFetchingNextPage}
+              onMore={() => void threadsQuery.fetchNextPage()}
+              disabled={locked}
+            />
+          )}
+
+          <FormField label={t('tasks.discuss.question')} htmlFor={questionId}>
+            <MentionTextarea
+              id={questionId}
+              value={current.question}
+              onChange={(question) => update({ question })}
+              agents={agentOptions}
+              placeholder={t('tasks.discuss.questionPlaceholder')}
+              mentionListLabel={t('threads.newThread.mentionList')}
+              disabled={locked}
+              rows={3}
+            />
+          </FormField>
+
+          <PreviewPanel
+            preview={shown}
+            loading={previewLoading}
+            incomplete={bodyKey === null}
+            error={previewError ? renderNotice(previewError) : null}
+            clock={clock}
+            onRefresh={refreshPreview}
+          />
+        </div>
 
         {notice && (
           <p role="alert" className="text-feedback-danger text-sm break-words">{renderNotice(notice)}</p>
@@ -441,11 +482,9 @@ export function DiscussTaskDialog({ task, onClose, onCommitted }: Props): JSX.El
 
         <DialogFooter>
           <Button variant="ghost" onClick={onClose} disabled={phase === 'sending'}>{t('common.cancel')}</Button>
-          {!(pending && phase !== 'edit') && (
-            <Button onClick={() => void send()} disabled={!eligible || previewLoading || locked} loading={phase === 'sending'}>
-              {phase === 'sending' ? t('tasks.discuss.sending') : submitLabel}
-            </Button>
-          )}
+          <Button onClick={() => void send()} disabled={!eligible || previewLoading || locked || blocked || !target} loading={phase === 'sending'}>
+            {phase === 'sending' ? t('tasks.discuss.sending') : submitLabel}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -521,12 +560,27 @@ function ThreadPicker(props: {
   );
 }
 
-function TaskLine({ label, card }: { label: string; card: DiscussionTaskCard }): JSX.Element {
+function TaskLine({ label, card, link }: { label: string; card: DiscussionTaskCard; link?: boolean }): JSX.Element {
+  const { t } = useTranslation();
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <dt className="text-text-muted text-xs">{label}</dt>
       <dd className="flex min-w-0 flex-wrap items-center gap-2">
-        <IdBadge id={card.task_id} kind="task" />
+        {link ? (
+          // The server-provided step link opens in a new tab so the draft here is kept.
+          <Link
+            to={card.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t('tasks.discuss.preview.openStep', { task: card.task_id })}
+            className="focus-visible:ring-ring inline-flex min-w-0 items-center gap-1 rounded-sm hover:underline focus-visible:ring-2 focus-visible:outline-none"
+          >
+            <IdBadge id={card.task_id} kind="task" />
+            <ExternalLink className="text-text-muted size-3 shrink-0" aria-hidden />
+          </Link>
+        ) : (
+          <IdBadge id={card.task_id} kind="task" />
+        )}
         <WorkflowTaskStatusBadge status={card.status} />
         {card.label !== card.task_id && <span className="text-text-primary min-w-0 break-words">{card.label}</span>}
       </dd>
@@ -539,9 +593,8 @@ function PreviewPanel(props: {
   loading: boolean;
   incomplete: boolean;
   error: React.ReactNode;
-  mode: 'new' | 'existing';
-  subject: string;
-  onRetry: () => void;
+  clock: 'ok' | 'skewed' | 'expired';
+  onRefresh: () => void;
 }): JSX.Element {
   const { t, render } = useTranslation();
   const threadRoutes = useThreadRoutes();
@@ -555,7 +608,7 @@ function PreviewPanel(props: {
       <section className={box}>
         {heading}
         <p className="text-feedback-danger break-words">{props.error}</p>
-        <Button type="button" size="sm" variant="outline" className="self-start" onClick={props.onRetry}>{t('common.retry')}</Button>
+        <Button type="button" size="sm" variant="outline" className="self-start" onClick={props.onRefresh}>{t('common.retry')}</Button>
       </section>
     );
   }
@@ -584,6 +637,16 @@ function PreviewPanel(props: {
   return (
     <section className={box} aria-busy={props.loading}>
       {heading}
+      {p.eligible && props.clock !== 'ok' && (
+        <div className="border-border-default flex min-w-0 flex-wrap items-center gap-2 rounded-md border p-2">
+          <p className="text-text-secondary min-w-0 flex-1 text-xs break-words">
+            {props.clock === 'skewed' ? t('tasks.discuss.preview.clockSkew') : t('tasks.discuss.preview.expired')}
+          </p>
+          <Button type="button" size="sm" variant="outline" onClick={props.onRefresh} loading={props.loading}>
+            {t('tasks.discuss.preview.refresh')}
+          </Button>
+        </div>
+      )}
       {!p.eligible && (
         <p role="alert" className="text-feedback-danger break-words">
           {Object.prototype.hasOwnProperty.call(INELIGIBLE_KEYS, p.reason) ? t(INELIGIBLE_KEYS[p.reason]) : p.reason}
@@ -606,7 +669,7 @@ function PreviewPanel(props: {
             ))}
           </dd>
         </div>
-        <TaskLine label={t('tasks.discuss.preview.selected')} card={p.selected} />
+        <TaskLine label={t('tasks.discuss.preview.selected')} card={p.selected} link />
         <TaskLine label={t('tasks.discuss.preview.root')} card={p.root} />
       </dl>
       {p.owner_absent && p.owner_id && (
@@ -649,33 +712,6 @@ function PreviewPanel(props: {
             {render('tasks.discuss.outcome.delayed', { root: <span className="font-mono">{p.root.task_id}</span> })}
           </p>
         </div>
-      )}
-    </section>
-  );
-}
-
-function UncertainPanel({ phase, until, question, onCheck }: {
-  phase: Phase;
-  until: number | null;
-  question: string;
-  onCheck: () => void;
-}): JSX.Element {
-  const { t, locale } = useTranslation();
-  const time = until ? new Date(until).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) : null;
-  return (
-    <section role="status" className="border-border-default bg-surface-raised flex min-w-0 flex-col gap-2 rounded-md border p-3 text-sm">
-      <h3 className="text-text-primary font-semibold">
-        {phase === 'sending' ? t('tasks.discuss.sending') : t('tasks.discuss.uncertain.title')}
-      </h3>
-      {phase !== 'sending' && <p className="text-text-secondary">{t('tasks.discuss.uncertain.body')}</p>}
-      {phase === 'uncertain' && time && (
-        <p className="text-text-secondary text-xs">{t('tasks.discuss.uncertain.until', { time })}</p>
-      )}
-      <p className="text-text-primary bg-surface-sunken rounded-sm p-2 break-words whitespace-pre-wrap">{question}</p>
-      {phase !== 'sending' && (
-        <Button type="button" size="sm" variant="outline" className="self-start" onClick={onCheck} loading={phase === 'checking'} disabled={phase === 'checking'}>
-          {phase === 'checking' ? t('tasks.discuss.uncertain.checking') : t('tasks.discuss.uncertain.check')}
-        </Button>
       )}
     </section>
   );

@@ -50,6 +50,8 @@ import {
   threadRef,
 } from './TaskListRow';
 import { DiscussTaskDialog } from './DiscussTaskDialog';
+import { PendingDiscussionNotice } from './DiscussionRecovery';
+import { useTargetIdentity } from '@/lib/native/hooks';
 import { TASK_LIST_STATUSES, useTasksListStreams, useTasksRoutes, type TaskListStream } from '@/hooks/tasks';
 import type { TaskRecord } from '@/lib/api/types';
 import { useOrgSlugOptional } from '@/lib/orgSlug';
@@ -328,6 +330,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
   const threadRoutes = useThreadRoutes();
   const orgSlug = useOrgSlugOptional();
   const navigate = useNavigate();
+  const targetIdentity = useTargetIdentity();
   // THR-441: one Discuss task composer, opened from an empty Thread cell.
   const [discussTask, setDiscussTask] = useState<TaskRecord | null>(null);
   const discussOrigin = useRef<HTMLButtonElement | null>(null);
@@ -672,18 +675,24 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
         )}
         <style data-testid="tasks-responsive-styles">{`@media (max-width: 767px) {
           [data-tasks-responsive-list] > div:first-child { display: none; }
-          [data-tasks-responsive-list] section li > div > a {
+          [data-tasks-responsive-list] .tasks-row-link {
             display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem .75rem; align-items: center;
           }
-          [data-tasks-responsive-list] section li > div > a > div { width: auto; min-width: 0; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(1) { grid-column: 1; grid-row: 1; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(2) { grid-column: 2; grid-row: 1; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(3) { grid-column: 1 / -1; grid-row: 2; overflow: visible; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(3) > span { white-space: normal; overflow: visible; text-overflow: clip; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(4) { grid-column: 1; grid-row: 3; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(5) { grid-column: 2; grid-row: 3; }
-          [data-tasks-responsive-list] section li > div > a > div:nth-child(6) { grid-column: 2; grid-row: 4; justify-self: end; }
+          [data-tasks-responsive-list] .tasks-row-link > div { width: auto; min-width: 0; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(1) { grid-column: 1; grid-row: 1; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(2) { grid-column: 2; grid-row: 1; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(3) { grid-column: 1 / -1; grid-row: 2; overflow: visible; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(3) > span { white-space: normal; overflow: visible; text-overflow: clip; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(4) { grid-column: 1; grid-row: 3; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(5) { grid-column: 2; grid-row: 3; }
+          [data-tasks-responsive-list] .tasks-row-link > div:nth-child(6) { grid-column: 2; grid-row: 4; justify-self: end; }
+          [data-tasks-responsive-list] .tasks-row-link > .tasks-thread-placeholder { display: none; }
+          [data-tasks-responsive-list] .tasks-row-overlay { position: static; display: block; padding-top: 0; }
+          [data-tasks-responsive-list] .tasks-row-overlay > div { display: flex; align-items: center; gap: .5rem; min-width: 0; }
+          [data-tasks-responsive-list] .tasks-overlay-label { display: inline; font-size: 11px; flex-shrink: 0; }
+          [data-tasks-responsive-list] .tasks-discuss-action { min-height: 44px; padding: 0 .25rem; }
         }`}</style>
+        <PendingDiscussionNotice target={targetIdentity} slug={orgSlug ?? ''} detailHref={routes.detail} />
         {(topAlerts.length > 0 || partialLoading) && (
           <div className="mb-8 space-y-3">
             {topAlerts}
@@ -824,7 +833,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
         {newTaskOpen && <NewTaskDialog onClose={() => setNewTaskOpen(false)} />}
         {discussTask && (
           <DiscussTaskDialog
-            key={`${orgSlug ?? ''}:${discussTask.task_id}`}
+            key={`${targetIdentity ?? ''}:${orgSlug ?? ''}:${discussTask.task_id}`}
             task={discussTask}
             onClose={closeDiscuss}
             onCommitted={(threadId) => { setDiscussTask(null); navigate(threadRoutes.detail(threadId)); }}
