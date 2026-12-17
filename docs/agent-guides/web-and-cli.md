@@ -203,7 +203,10 @@ Founder commands, under `happyranch threads guests` (each accepts `--org SLUG`):
 
 - `invite THR-n --app codex_desktop|claude_desktop [--expires 1h|24h|7d] [--from-now]`
   prints the one-time invite prompt. Default scope is the whole thread and
-  lifetime is 24h. Claude desktop remains untested.
+  lifetime is 24h. On a thread linked to a task, `--from-now` is required.
+  Whole-history invites return HTTP 409 `task_thread_history_refused`.
+  Guests invited with `--from-now` cannot see earlier messages.
+  Claude desktop remains untested.
 - `list THR-n` prints safe seat labels/state/expiry/read position.
 - `new-code THR-n G-n` prints a replacement prompt for an unused, unexpired code.
 - `revoke THR-n G-n` ends the seat permanently.

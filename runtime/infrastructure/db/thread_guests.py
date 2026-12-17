@@ -133,6 +133,14 @@ class ThreadGuestsMixin:
             self._conn.rollback()
             raise
 
+    def _check_guest_history_uncommitted(self, thread_id: str, floor: int) -> None:
+        # Reissuing an unused code preserves the original invitation floor.
+        if self._conn.execute(
+            "SELECT 1 FROM task_thread_links WHERE thread_id=? "
+            "AND COALESCE(delayed_seq, question_seq)>=? LIMIT 1", (thread_id, floor),
+        ).fetchone() is not None:
+            raise ThreadGuestError(409, "task_thread_history_refused")
+
     @_synchronized
     def invite_thread_guest(self, thread_id: str, *, app_id: str, expires: str = "24h",
                             from_now: bool = False) -> dict:
@@ -143,6 +151,8 @@ class ThreadGuestsMixin:
         try:
             self._conn.execute("BEGIN IMMEDIATE")
             thread = self._guest_thread_uncommitted(thread_id)
+            read_from_seq = self.get_thread_max_message_seq(thread_id) + 1 if from_now else 0
+            self._check_guest_history_uncommitted(thread_id, read_from_seq)
             if self._conn.execute(
                 "SELECT COUNT(*) FROM thread_guests WHERE thread_id=? AND state!='ended'", (thread_id,),
             ).fetchone()[0] >= 3:
@@ -161,7 +171,6 @@ class ThreadGuestsMixin:
                 "SELECT COALESCE(MAX(label_ordinal),0)+1 FROM thread_guests WHERE thread_id=? AND app_id=?",
                 (thread_id, app_id),
             ).fetchone()[0]
-            read_from_seq = self.get_thread_max_message_seq(thread_id) + 1 if from_now else 0
             invite_expires_at = (now + timedelta(minutes=10)).isoformat()
             expires_at = (now + SEAT_LIFETIMES[expires]).isoformat()
             self._conn.execute(
@@ -208,6 +217,7 @@ class ThreadGuestsMixin:
                 self._conn.commit()
                 self.cleanup_ended_thread_guest_files(guest_id)
                 raise ThreadGuestError(409, "guest_seat_ended")
+            self._check_guest_history_uncommitted(thread_id, row["read_from_seq"])
             self._conn.execute(
                 "UPDATE thread_guests SET invite_sha256=?, invite_expires_at=?, invite_wrong_count=0 WHERE guest_id=?",
                 (hashlib.sha256(code.encode()).hexdigest(), (now + timedelta(minutes=10)).isoformat(), guest_id),

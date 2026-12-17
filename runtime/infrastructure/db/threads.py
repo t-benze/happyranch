@@ -7,6 +7,7 @@ import base64
 import binascii
 import json
 import re
+import sqlite3
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -95,6 +96,12 @@ _THREAD_ARCHIVE_OWNERS_SQL = """
     JOIN thread_reply_exchange e ON e.thread_id=d.thread_id AND e.exchange_id=d.exchange_id
     WHERE d.thread_id=:thread_id AND d.state='held' AND e.state='open'
 """
+
+
+class ThreadForwardRefused(ValueError):
+    """A task-linked source cannot be forwarded via compose."""
+
+    code = "task_thread_forward_refused"
 
 
 class ThreadResolutionError(ValueError):
@@ -255,37 +262,90 @@ class ThreadsMixin:
         return f"THR-{n:03d}"
 
     @_synchronized
-    def insert_thread(self, t: ThreadRecord, *, uncommitted: bool = False) -> None:
-        # Spec §3.1: composed_from_task_id is the sole composer attribution.
-        self._conn.execute(
-            """INSERT INTO threads (
-                id, subject, started_at, archived_at, status,
-                forwarded_from_id, forwarded_from_kind,
-                turn_cap, turns_used, summary,
-                transcript_path,
-                composed_by, composed_from_task_id, composed_from_dream_id,
-                pinned_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
-                t.id,
-                t.subject,
-                t.started_at.isoformat(),
-                t.archived_at.isoformat() if t.archived_at else None,
-                t.status.value,
-                t.forwarded_from_id,
-                t.forwarded_from_kind,
-                t.turn_cap,
-                t.turns_used,
-                t.summary,
-                t.transcript_path,
-                t.composed_by,
-                t.composed_from_task_id,
-                t.composed_from_dream_id,
-                t.pinned_at.isoformat() if t.pinned_at else None,
-            ),
-        )
+    def insert_thread(
+        self, t: ThreadRecord, *, uncommitted: bool = False, guard_source: str | None = None,
+    ) -> None:
+        # Agent compose doesn't store forward attribution. Fence an explicit
+        # declaration under the same writer without adding it to the record.
+        if guard_source is not None and not uncommitted:
+            self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            if guard_source is not None and self.has_task_thread_link(guard_source):
+                raise ThreadForwardRefused(ThreadForwardRefused.code)
+            self._insert_thread_uncommitted(t)
+        except BaseException as exc:
+            # Attachment writers own rollback and compensation.
+            refused = isinstance(exc, sqlite3.IntegrityError) and str(exc) == ThreadForwardRefused.code
+            if not uncommitted and (refused or guard_source is not None):
+                self._conn.rollback()
+            if refused:
+                raise ThreadForwardRefused(ThreadForwardRefused.code) from exc
+            raise
         if not uncommitted:
             self._conn.commit()
+
+    @_synchronized
+    def has_task_thread_link(self, thread_id: str) -> bool:
+        return self._conn.execute(
+            "SELECT 1 FROM task_thread_links WHERE thread_id=? LIMIT 1", (thread_id,),
+        ).fetchone() is not None
+
+    def _task_thread_audience_json_uncommitted(self, thread_id: str) -> str:
+        """Read inside the caller's preview snapshot or link writer, without guest credentials."""
+        agents = self._conn.execute(
+            "SELECT agent_name FROM thread_participants WHERE thread_id=? ORDER BY agent_name", (thread_id,),
+        ).fetchall()
+        guests = self._conn.execute(
+            "SELECT guest_id, state FROM thread_guests WHERE thread_id=? ORDER BY guest_id", (thread_id,),
+        ).fetchall()
+        thread = self._conn.execute("SELECT status FROM threads WHERE id=?", (thread_id,)).fetchone()
+        if thread is None or thread["status"] not in ("open", "archived"):
+            raise ValueError("task_thread_ineligible_audience")
+        return json.dumps({
+            "founder": True, "agents": [row["agent_name"] for row in agents],
+            "guests": [dict(row) for row in guests], "archived": thread["status"] == "archived",
+        }, sort_keys=True, separators=(",", ":"))
+
+    def _insert_task_thread_link_uncommitted(
+        self, *, root_task_id: str, selected_task_id: str, thread_id: str, question_seq: int,
+        audience_json: str, card_json: str, request_key: str, request_digest: str,
+        preview_digest: str, terminal_status: str | None = None,
+    ) -> None:
+        """Join the Founder question writer after ancestry, access and content checks."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("task_thread_writer_required")
+        if audience_json != self._task_thread_audience_json_uncommitted(thread_id):
+            raise ValueError("task_thread_audience_changed")
+        now = _now().isoformat()
+        self._conn.execute(
+            """INSERT INTO task_thread_links (
+                root_task_id, selected_task_id, thread_id, linked_by, linked_at,
+                question_message_id, question_seq, audience_json, card_json,
+                request_key, request_digest, preview_digest, state, terminal_status, decided_at
+            ) VALUES (?, ?, ?, 'founder', ?,
+                (SELECT id FROM thread_messages WHERE thread_id=? AND seq=?), ?, ?, ?,
+                ?, ?, ?, ?, ?, ?)""",
+            (root_task_id, selected_task_id, thread_id, now, thread_id, question_seq, question_seq,
+             audience_json, card_json, request_key, request_digest, preview_digest,
+             "inline" if terminal_status is not None else "pending", terminal_status,
+             now if terminal_status is not None else None),
+        )
+
+    def _settle_task_thread_link_uncommitted(
+        self, root_task_id: str, *, terminal_status: str | None = None,
+        delayed_seq: int | None = None, reason: str | None = None,
+    ) -> bool:
+        """Settle once. The writer must roll back any appended result on a lost claim."""
+        if not self._conn.in_transaction:
+            raise RuntimeError("task_thread_writer_required")
+        return self._conn.execute(
+            """UPDATE task_thread_links SET state=?, terminal_status=?, decided_at=?, reason=?,
+                delayed_seq=?, delayed_message_id=(SELECT id FROM thread_messages
+                    WHERE thread_id=task_thread_links.thread_id AND seq=?)
+               WHERE root_task_id=? AND state='pending'""",
+            ("withheld" if reason is not None else "posted", terminal_status, _now().isoformat(),
+             reason, delayed_seq, delayed_seq, root_task_id),
+        ).rowcount == 1
 
     def compose_shared_thread(
         self, *, thread: ThreadRecord, speaker: str, participants: list[str],
@@ -295,22 +355,25 @@ class ThreadsMixin:
         private_store: object | None = None,
         private_uploads: list[tuple[str, bytes, str | None]] | None = None,
         file_service: object | None = None,
+        guard_source: str | None = None,
     ) -> tuple[str, int, list]:
         if private_uploads:
             return self.compose_private_thread(thread=thread, speaker=speaker, participants=participants,
                 recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
-                attachments=attachments, service=service, uploads=private_uploads, file_service=file_service)
+                attachments=attachments, service=service, uploads=private_uploads, file_service=file_service,
+                guard_source=guard_source)
         with self._lock:
             return self._compose_artifact_thread(thread=thread, speaker=speaker, participants=participants,
                 recipients=recipients, initial_recipients=initial_recipients, body_markdown=body_markdown,
                 attachments=attachments, service=service, uploads=uploads,
-                empty_private=private_uploads is not None)
+                empty_private=private_uploads is not None, guard_source=guard_source)
 
     def compose_private_thread(
         self, *, thread: ThreadRecord, speaker: str, participants: list[str],
         recipients: list[str], initial_recipients: list[str], body_markdown: str | None,
         attachments: list[ThreadAttachment], service: object,
         uploads: list[tuple[str, bytes, str | None]], file_service: object,
+        guard_source: str | None = None,
     ) -> tuple[str, int, list]:
         """Legacy private compose joins private rows, routing and accounting."""
         from contextlib import ExitStack
@@ -333,7 +396,7 @@ class ThreadsMixin:
                         self.validate_thread_message(addresses)
                         for frozen in selected:
                             service.validate_frozen_bind(conn, frozen)
-                        self.insert_thread(thread, uncommitted=True)
+                        self.insert_thread(thread, uncommitted=True, guard_source=guard_source)
                         stamp = _now().isoformat()
                         for name in dict.fromkeys(participants):
                             if name not in ('founder', '@founder'):
@@ -364,6 +427,7 @@ class ThreadsMixin:
         attachments: list[ThreadAttachment], service: object,
         uploads: list[tuple[str, bytes, str | None]] | None = None,
         empty_private: bool = False,
+        guard_source: str | None = None,
     ) -> tuple[str, int, list]:
         """New shared compose: allocation, blob admission, attribution and message.
 
@@ -390,7 +454,7 @@ class ThreadsMixin:
         try:
             with self.shared_artifact_transaction() as conn:
                 self.validate_thread_message(addresses)
-                self.insert_thread(thread,uncommitted=True)
+                self.insert_thread(thread, uncommitted=True, guard_source=guard_source)
                 stamp = _now().isoformat()
                 for name in dict.fromkeys(participants):
                     if name not in ('founder','@founder'):
