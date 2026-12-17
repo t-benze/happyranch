@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections.abc import Iterator
 from contextlib import redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -176,6 +177,47 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
         for slug in ("copy", "wrong"):
             self.assertEqual((await self.client.get(self.base + "/kb/" + slug)).status_code, 200)
+
+    async def test_b03_rendered_links(self) -> None:
+        self.pairs()
+        url = self.base + "/kb"
+        for n, body in enumerate(("[current](/orgs/alpha/kb/%63opy)", "[old](./&#111;ld)",
+                                  "[previous][use this]\n\n[use\nthis]: ./wrong")):
+            result = await self.client.post(url, json=dict(agent="worker", slug=f"reader-{n}",
+                title=f"Reader {n}", type="note", topic="ops", body=body, force_new_sibling=True))
+            self.assertEqual(result.status_code, 200)
+        p = (await self.call("cleanup-plan"))["plan"]
+        with self.subTest(check="preview"):
+            self.assertEqual(p["protected"], ["copy", "old", "wrong"])
+        p["actions"] = [edge("copy", "canon", "duplicate"), edge("wrong", "right"), edge("old", "new", "superseded")]
+        counts = (await self.apply(p))["counts"]
+        with self.subTest(check="apply"):
+            self.assertEqual((counts["skipped"], counts["retired"]), (3, 0))
+        for slug in ("copy", "old", "wrong"):
+            with self.subTest(slug=slug):
+                self.assertEqual((await self.client.get(url + "/" + slug)).status_code, 200)
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
+
+    async def test_b03_link_variants(self) -> None:
+        self.pairs()
+        for body in (
+            "[x](/orgs/alpha/%6bb/%63op%79?view=1#top)",
+            "See https://example.org/orgs/alpha/KB/%63opy.",
+            "[x](../kb/&#x63;opy#top)",
+            "[x](<&period;&sol;%63opy.md> \"title\")",
+            "[x](./&#37;63opy)",
+            "[x][USE\t This]\n\n> - [use\n>   this]:\n>     ./&#99;opy",
+            "[Use &amp; &#49;][]\n\n[use &amp; &#49;]: <./&#x63;opy>",
+            "[Straße]\n\n[STRASSE]: ./&#99;opy",
+            "[x][a & b]\n\n[a &amp; b]: ./&#99;opy",
+            "[x][rule]\n\n[rule]: https://example.org\n[rule]: ./&#99;opy",
+        ):
+            with self.subTest(body=body):
+                self.seed("reader", body)
+                p = (await self.call("cleanup-plan"))["plan"]
+                self.assertEqual(p["protected"], ["copy"])
+                self.assertEqual((await self.apply(p))["counts"]["skipped"], 1)
+        self.assertFalse(self.db.get_audit_logs_by_action("kb_retired"))
 
     async def test_b02_legacy_pointer(self) -> None:
         self.seed("oak", "ordinary")
@@ -439,6 +481,66 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         await self.apply(p)
         self.assertNotEqual(self.db.get_audit_logs("kb:wrong")[-1]["payload"]["archive_id"], aid)
 
+    async def interrupted_projection(self) -> tuple[str, Path]:
+        self.pairs()
+        p = (await self.call("cleanup-plan"))["plan"]
+        aid, = (await self.apply(p))["archives"]
+        archived = self.root / ".retired" / aid / "copy.md"
+        unlink = Path.unlink
+
+        def fail_archive(path: Path, *args: object, **kwargs: object) -> None:
+            if path == archived:
+                raise OSError("synthetic unlink failure")
+            unlink(path, *args, **kwargs)
+
+        with patch.object(Path, "unlink", fail_archive):
+            failure = await self.call("restore", 500, archive_id=aid)
+        self.assertEqual((failure["stage"], failure["committed"]), ("restore_projection", 1))
+        self.assertTrue(archived.samefile(self.root / "copy.md"))
+        return aid, archived
+
+    async def test_b09_projection_retry(self) -> None:
+        aid, archived = await self.interrupted_projection()
+        receipt = await self.call("restore", archive_id=aid)
+        with self.subTest(check="unlink"):
+            self.assertFalse(archived.exists())
+        with self.subTest(check="index"):
+            self.assertIn("`copy`", (self.root / "_index.md").read_text())
+        self.assertEqual(await self.call("restore", archive_id=aid), receipt)
+        self.assertEqual([e["payload"] for e in self.db.get_audit_logs_by_action("kb_restored")], [receipt])
+
+    async def test_b09_current_generation(self) -> None:
+        _, leftover = await self.interrupted_projection()
+        url = self.base + "/kb/copy"
+        edit = dict(agent="worker", slug="copy", title="Copy", topic="ops", type="note", body="Edited")
+        self.assertEqual((await self.client.post(url, json=edit)).status_code, 200)
+        revised = (self.root / "copy.md").read_bytes()
+        p = (await self.call("cleanup-plan"))["plan"]
+        p["actions"] = [edge("copy", "right")]
+        self.db.execute("CREATE TEMP TRIGGER stop_move BEFORE INSERT ON audit_log WHEN NEW.action='kb_retired' "
+                        "BEGIN SELECT RAISE(ABORT,'synthetic'); END")
+        self.assertEqual((await self.apply(p, 500))["stage"], "retirement_audit")
+        self.db.execute("DROP TRIGGER stop_move")
+        current, = [path for path in self.root.glob(".retired/*/copy.md") if path != leftover]
+        glob = Path.glob
+
+        def old_first(path: Path, pattern: str) -> Iterator[Path]:
+            return iter(sorted(glob(path, pattern), key=lambda item: item != leftover))
+
+        with patch.object(Path, "glob", old_first):
+            for phase in ("unaudited", "audited"):
+                if phase == "audited":
+                    self.assertEqual((await self.apply(p))["archives"], [current.parent.name])
+                response = await self.client.get(url)
+                self.assertEqual(response.status_code, 410)
+                link = response.json()["detail"]
+                with self.subTest(phase=phase):
+                    self.assertEqual((link["archive_id"], link["survivor_slug"]), (current.parent.name, "right"))
+        await self.call("restore", archive_id=link["archive_id"])
+        self.assertEqual((await self.client.get(url)).status_code, 200)
+        self.assertEqual((self.root / "copy.md").read_bytes(), revised)
+        self.assertEqual(len(self.db.get_audit_logs_by_action("kb_restored")), 2)
+
     async def test_b10_admission(self) -> None:
         self.pairs()
         self.pending(1)
@@ -478,6 +580,30 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(prompt.count("kb_published") + prompt.count("kb_import_completed"), 200)
         self.assertNotIn("Rationale", prompt)
         self.assertFalse(self.db.get_audit_logs_by_action("dream_completed"))
+
+    async def test_b11_line_endings(self) -> None:
+        self.seed("canon", "first\nsecond")
+        self.pending(1)
+        self.db.execute("UPDATE dream_kb_candidates SET body_markdown='first\r\nsecond'")
+        self.db.commit()
+        projection = (await self.call("import-plan"))["plan"]
+        expected = [dict(slug="oak", survivor_slug="canon", reason="duplicate")]
+        with self.subTest(check="projection"):
+            self.assertEqual(projection["actions"], expected)
+        await self.apply(projection)
+        cleanup = (await self.call("cleanup-plan"))["plan"]
+        with self.subTest(check="no-new-pair"):
+            self.assertEqual(cleanup["actions"], projection["actions"])
+        body = dict(agent="worker", slug="zebra", title="Zebra", topic="ops", type="note",
+                    body="first\rsecond", force_new_sibling=True)
+        self.assertEqual((await self.client.post(self.base + "/kb", json=body)).status_code, 200)
+        p = (await self.call("cleanup-plan"))["plan"]
+        with self.subTest(check="posted"):
+            self.assertEqual(p["actions"], expected + [dict(slug="zebra", survivor_slug="canon", reason="duplicate")])
+        for slug, ending in (("oak", b"\r\n"), ("zebra", b"\r")):
+            raw = (self.root / f"{slug}.md").read_bytes()
+            self.assertTrue(raw.endswith(b"first" + ending + b"second\n"))
+            self.assertEqual(p["active"][slug], sha256(raw).hexdigest())
 
     async def test_b12_digest(self) -> None:
         self.pending(1)

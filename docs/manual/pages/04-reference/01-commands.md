@@ -201,7 +201,10 @@ only. A retired slug stays reserved. Follow the successor printed by `kb get` or
 archive to a vacant slug. On interruption inspect files and audits before
 retrying the same plan. If the plan is stale after an unaudited move, use
 `kb restore` with the archive ID from `kb get`. This records and reverses
-only that move. Keep hidden archives with database backups.
+only that move. If restore reports `restore_projection` after the audit
+commits, retry the same archive ID to finish removing the retired link and
+rebuilding the index. The retry reuses the original receipt. Keep hidden
+archives with database backups.
 
 ## Per-agent memory
 

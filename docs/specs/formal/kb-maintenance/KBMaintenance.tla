@@ -24,11 +24,17 @@ Interrupt == /\ stage \in {"commit", "install", "done"} /\ stage' = "validate"
 \* files, even when undone. Both audit rows commit together.
 Restore == /\ stage = "validate" /\ files = rows + 1
            /\ rows' = rows + 1 /\ reversed' = reversed + 1
-           /\ stage' = "restored" /\ UNCHANGED <<files, summary, installs>>
-Next == Validate \/ Install \/ Commit \/ Finish \/ Interrupt \/ Restore
+           /\ stage' = "unlink" /\ UNCHANGED <<files, summary, installs>>
+Project == /\ stage \in {"unlink", "index"}
+           /\ stage' = IF stage = "unlink" THEN "index" ELSE "restored"
+           /\ UNCHANGED <<files, rows, summary, installs, reversed>>
+Retry == /\ stage \in {"unlink", "index", "restored"}
+         /\ stage' = "unlink"  \* recheck for a remaining link before reindex
+         /\ UNCHANGED <<files, rows, summary, installs, reversed>>
+Next == Validate \/ Install \/ Commit \/ Finish \/ Interrupt \/ Restore \/ Project \/ Retry
 Spec == Init /\ [][Next]_vars
 Safe == /\ reversed <= 1
-        /\ (reversed = 1 => stage = "restored" /\ summary = 0 /\ rows = files)
+        /\ (reversed = 1 => stage \in {"unlink", "index", "restored"} /\ summary = 0 /\ rows = files)
         /\ rows <= files /\ files <= rows + 1 /\ files <= N
         /\ \A i \in 1..N : installs[i] <= 1
         /\ summary <= 1 /\ (summary = 1 => rows = N)

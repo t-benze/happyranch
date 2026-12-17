@@ -13,7 +13,7 @@ from fastapi import HTTPException
 
 from runtime.daemon.org_state import OrgState
 from runtime.infrastructure.kb_inventory import (
-    actionable, analyze, canonical, children, digest, fingerprint, inventory, promoted, read_bytes,
+    actionable, analyze, canonical, children, digest, fingerprint, inventory, normalize_lines, promoted, read_bytes,
 )
 from runtime.infrastructure.kb_store import KBEntry, KBStore, KBWrite, SLUG_RE
 from runtime.org_secrets.content import admit, command_time
@@ -78,7 +78,13 @@ def retired_link(org: OrgState, slug: str) -> dict | None:
     retired = org.root / "kb/.retired"
     if retired.is_symlink():
         return None
+    # A restore can commit before its retired hard link disappears. Filter
+    # reversals, rather than requiring a retirement audit (moves precede it).
+    restored = {e["payload"]["archive_id"] for e in org.db.get_audit_logs("kb:" + slug)
+                if e["action"] == "kb_restored"}
     for path in retired.glob(f"*/{slug}.md"):
+        if path.parent.name in restored:
+            continue
         try:
             data = manifest(org, path.parent.name)
             if data["slug"] == slug and sha256(read_bytes(path)).hexdigest() == data["before_sha256"]:
@@ -147,9 +153,11 @@ class Maintenance:
         retirement_id = retired[0]["id"] if retired else None
         for event in self.events(slug, "kb_restored"):
             if event["payload"]["archive_id"] == aid:
-                if not retirement_id or event["payload"]["reverses_audit_id"] != retirement_id:
+                receipt = event["payload"]
+                if (not retirement_id or receipt["slug"] != slug or receipt["reverses_audit_id"] != retirement_id
+                        or receipt["revision_sha256"] != data["before_sha256"]):
                     stale()
-                return event["payload"]
+                return self.finish_restore(receipt)
         target = self.store.path_for(slug)
         source = self.retired / aid / target.name
         if target.exists() or target.is_symlink():
@@ -179,9 +187,27 @@ class Maintenance:
             if isinstance(exc, SecretError):
                 raise
             refuse("kb_maintenance_interrupted", 500, committed=0, stage="restore_audit")
+        return self.finish_restore(payload)
+
+    def finish_restore(self, payload: dict) -> dict:
+        """Retry only derived work. Never reinstall a historical generation."""
+        target = self.store.path_for(payload["slug"])
+        source = self.retired / payload["archive_id"] / target.name
         try:
-            source.unlink()
-            self.store.regenerate_index()
+            if source.exists() or source.is_symlink():
+                if (sha256(read_bytes(source)).hexdigest() != payload["revision_sha256"]
+                        or target.is_symlink() or not target.exists() or not target.samefile(source)):
+                    stale()
+                self.store.check_proposed()
+                self.authorize()
+                source.unlink()
+            # A failed index write may be the only remaining effect. Compare
+            # against today's active files, including any subsequent edits.
+            index = self.store.root / "_index.md"
+            expected = self.store._index_content(self.store.list_entries()).encode()
+            if not index.exists() or read_bytes(index) != expected:
+                self.authorize()
+                self.store.regenerate_index()
         except OSError:
             refuse("kb_maintenance_interrupted", 500, committed=1, stage="restore_projection")
         return payload
@@ -296,7 +322,7 @@ class Maintenance:
         if applying and (revisions != supplied.get("active") or archives != supplied.get("archives")
                          or allocations != supplied.get("allocations") or sorted(pointers) != supplied.get("pointers")):
             stale()
-        entries = {s: self.store._parse(raw.decode().replace("\r\n", "\n")) for s, raw in sorted(active.items())}
+        entries = {s: self.store._parse(normalize_lines(raw.decode())) for s, raw in sorted(active.items())}
         if any(s != e.slug for s, e in entries.items()):
             refuse()
         for write, _ in writes:

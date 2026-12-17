@@ -8,9 +8,12 @@ from difflib import SequenceMatcher
 from hashlib import sha256
 import json
 from pathlib import Path
+import posixpath
 import re
 from urllib.parse import unquote
 
+from markdown_it import MarkdownIt
+from markdown_it.common.utils import unescapeAll
 import yaml
 
 from runtime.infrastructure.kb_store import KBEntry, KBStore, SLUG_RE
@@ -82,13 +85,38 @@ _LINK = re.compile(
 )
 
 
-# Definitions can sit inside quotes and list items. Decode destinations only,
-# leaving ordinary prose and CLI arguments untouched.
-_CONTAINER = r"[ \t]*(?:(?:>|[-+*]|[0-9]{1,9}[.)])[ \t]*)*"
-_DESTINATION = re.compile(
-    rf"(?:\]\(|^{_CONTAINER}\[[^\]\n]+\]:)[ \t]*(?:\r?\n{_CONTAINER})?<?([^\s)>?#]+)", re.M
-)
-_ENTRY_PATH = re.compile(r"(?:\./)?(?:kb(?:://|[/:]))?([a-z0-9][a-z0-9-]{0,63})(?:\.md)?")
+_MARKDOWN = MarkdownIt("commonmark", {"inline_definitions": True}).enable(["table", "strikethrough"])
+_POSSIBLE_DESTINATION = re.compile(r"(?:\][(:][\s>]*<?|(?=\b(?:https?://|www\.)))([^\s)>]+)", re.I)
+_ENTRY_PATH = re.compile(r"/(?i:kb)/([a-z0-9][a-z0-9-]{0,63})(?:\.md)?\Z")
+
+
+def markdown_targets(body: str) -> set[str]:
+    # CommonMark resolves full, collapsed and shortcut references within each
+    # document, folding case and whitespace across lines and container syntax.
+    # Keep *every* definition too: duplicate, unused and entity-spelled labels
+    # must remain safe even if GFM matches a different label than this parser.
+    destinations = set()
+    for token in _MARKDOWN.parse(body):
+        if token.type == "definition":
+            destinations.add(token.meta["url"])
+        for child in token.children or ():
+            if child.type == "link_open":
+                destinations.add(child.attrs["href"])
+            elif child.type == "image":
+                destinations.add(child.attrs["src"])
+    # Fail towards protection even beyond parser nesting limits or for
+    # ambiguous markup and GFM bare URLs. Use the same escape/entity rules.
+    destinations.update(unescapeAll(url).rstrip(".,:;!") for url in _POSSIBLE_DESTINATION.findall(body))
+    targets = set()
+    for url in destinations:
+        # Resolve relative to /orgs/<org>/kb/<reader>. A host or org qualifier
+        # cannot establish that a matching local slug is safe to retire.
+        path = unquote(url.split("#", 1)[0].split("?", 1)[0]).replace("\\", "/")
+        path = path.removeprefix("kb://").removeprefix("kb:")
+        resolved = posixpath.normpath(posixpath.join("/orgs/_/kb", path))
+        if match := _ENTRY_PATH.search(resolved):
+            targets.add(match[1])
+    return targets
 
 
 def actionable(slug: str) -> bool:
@@ -110,8 +138,12 @@ def _is_kb_header(block: str) -> bool:
             and bool(header["title"].strip()) and header.keys() <= _HEADER_FIELDS)
 
 
+def normalize_lines(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def fingerprint(entry: KBEntry) -> tuple[str, str]:
-    text = entry.body.strip()
+    text = normalize_lines(entry.body).strip()
     if text.startswith("---"):
         parts = re.split(r"(?m)^---[ \t]*\r?$", text, maxsplit=2)
         if len(parts) == 3 and not parts[0] and _is_kb_header(parts[1]):
@@ -134,9 +166,7 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
             related = [related]
         if not isinstance(related, list) or not all(isinstance(t, str) for t in related):
             raise ValueError("invalid KB references")
-        destinations = (unquote(url) for url in _DESTINATION.findall(entry.body))
-        links = [match[1] for url in destinations if (match := _ENTRY_PATH.fullmatch(url))]
-        for target in [*related, *_LINK.findall(entry.body), *links]:
+        for target in [*related, *_LINK.findall(entry.body), *markdown_targets(entry.body)]:
             if target not in entries:
                 flags["dead_reference"].add(slug)
             elif target != slug:
