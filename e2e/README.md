@@ -336,8 +336,9 @@ independent literals. The browser opens the real KB drawer and checks its full
 paragraphs. The retired `/orgs/alpha/artifacts` URL must redirect to Threads,
 with no Artifacts sidebar link. A founder-only synthetic thread references the
 uploaded shared artifact through the public compose API without waking an agent.
-Its rendered attachment button must show the exact name and size, and open the
-uniquely named attachment viewer. The viewer's explicit Download button must emit
+Its rendered attachment button must show the exact name and size. Read the
+visible split filename as one string and the byte count separately. The button
+must open the uniquely named attachment viewer. Its explicit Download button must emit
 a Playwright download with the exact filename and byte-identical content while
 retaining the thread URL, within the original operation deadline. The public
 message attachment is independently checked;
