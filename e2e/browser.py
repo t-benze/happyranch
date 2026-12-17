@@ -2191,7 +2191,7 @@ class Browser:
             filename = attachment.get_by_text(name, exact=True)
             byte_size = attachment.get_by_text(re.compile(r"^[0-9]+ B$"))
             require(await filename.is_visible() and await byte_size.is_visible(), "J1 visible attachment name and size")
-            display_name = await filename.text_content()
+            display_name = (await filename.inner_text()).replace("\n", "", 1)
             size = await byte_size.inner_text()
             await page.screenshot(path=str(c.root / "raw/j1-thread-artifact.png"), full_page=True,
                                   timeout=c.remaining(5)*1000)
