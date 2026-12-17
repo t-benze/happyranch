@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 from runtime.infrastructure.shared_artifact_service import DEFAULT_DAYS, SharedArtifactError, _date, _iso
@@ -62,37 +63,38 @@ def preview_evidence(conn: object, now: datetime) -> dict:
     # Bound work and payload bytes. Exhaustion is an explicit refusal, never a
     # partial negative. The ordered id is the receipt publication order.
     deadline, byte_count = time.monotonic() + 30, 0
-    for index, row in enumerate(conn.execute(
+    with closing(conn.execute(
         "SELECT id,timestamp,payload FROM audit_log WHERE task_id='config:shared_artifacts' "
         "AND action='artifact_sweep_finished' AND (julianday(timestamp)>=julianday(?) OR julianday(timestamp) IS NULL) ORDER BY id LIMIT 100001",
         (started,),
-    )):
-        byte_count += len((row['payload'] or '').encode('utf-8'))
-        if index >= 100000 or byte_count > 32 * 1024 * 1024 or time.monotonic() >= deadline:
-            failures.append('preview_evidence_budget_exhausted')
-            break
-        try:
-            instant = _date(row['timestamp'])
-            if start is not None and instant < start:
-                continue
-            payload = json.loads(row['payload'])
-            if not isinstance(payload, dict):
-                raise ValueError
-            latest = (instant, payload)
-            latest_id = row['id']
-            reference_incomplete |= bool(payload.get('reference_incomplete'))
-            incomplete_count += int(payload.get('outcome') != 'complete')
-            if (payload.get('effective_mode') == 'preview' and payload.get('outcome') == 'complete'
-                and not payload.get('reference_incomplete')):
-                # Scheduler window_id is the UTC instant of local daily 04:00.
-                window = payload.get('window_id')
-                ids.append(row['id'])
-                window_time = _date(window)
-                if window_time <= instant <= now:
-                    windows.add(window_time.date())
-        except (ValueError, TypeError, SharedArtifactError):
-            failures.append('preview_evidence_invalid')
-            break
+    )) as cursor:
+        for index, row in enumerate(cursor):
+            byte_count += len((row['payload'] or '').encode('utf-8'))
+            if index >= 100000 or byte_count > 32 * 1024 * 1024 or time.monotonic() >= deadline:
+                failures.append('preview_evidence_budget_exhausted')
+                break
+            try:
+                instant = _date(row['timestamp'])
+                if start is not None and instant < start:
+                    continue
+                payload = json.loads(row['payload'])
+                if not isinstance(payload, dict):
+                    raise ValueError
+                latest = (instant, payload)
+                latest_id = row['id']
+                reference_incomplete |= bool(payload.get('reference_incomplete'))
+                incomplete_count += int(payload.get('outcome') != 'complete')
+                if (payload.get('effective_mode') == 'preview' and payload.get('outcome') == 'complete'
+                    and not payload.get('reference_incomplete')):
+                    # Scheduler window_id is the UTC instant of local daily 04:00.
+                    window = payload.get('window_id')
+                    ids.append(row['id'])
+                    window_time = _date(window)
+                    if window_time <= instant <= now:
+                        windows.add(window_time.date())
+            except (ValueError, TypeError, SharedArtifactError):
+                failures.append('preview_evidence_invalid')
+                break
     if len(ids) < 7 or len(windows) < 7:
         failures.append('seven_complete_preview_windows_required')
     if reference_incomplete:

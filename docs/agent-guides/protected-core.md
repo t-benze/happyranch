@@ -87,7 +87,14 @@ Hold `Database._lock` from statement creation through the last step and cursor
 close on the shared org connection. `Database.execute` materializes all rows
 before returning. Fetches and iteration share one read position on that result.
 Bound large queries in SQL. Keep borrowed connections and cursors inside the
-owning scope, including `coherent_read_view()`. A connection-wide progress or
+owning scope, including `coherent_read_view()`. For streaming reads use
+`with closing(conn.execute(...)) as rows:` or a `finally` that closes the
+cursor before the lock and any progress meter unwind. Cover partial reads,
+validation failures, decode errors and budget refusals. A traceback can keep
+an unfinished statement and its snapshot alive even after rollback. Fetch
+eager results directly or close a named cursor even if the fetch itself fails.
+
+A connection-wide progress or
 trace callback can run on another thread's statement. Install it under the
 lock, restore any enclosing owner on exit and clear the outermost hook before
 unlock, including on exceptions. Use the scoped `_sql_budget` for sequential
@@ -111,11 +118,11 @@ place. Separate sibling blocks may reuse names.
 A synchronous helper may borrow `c` there. Review the helper for retention,
 indirect aliases and lock ownership, which the check cannot prove.
 
-Consume `c.execute(...)`, `executemany`, `executescript` or `cursor` directly
+DB001 recognizes direct consumption of `c.execute(...)`, `executemany`, `executescript` or `cursor`
 with a fetch method, a `for` loop, an eager comprehension or a single-argument
 `list`, `tuple`, `set`, `sorted`, `dict` or `next` call. A conditional expression
 in an allowed position can choose between direct producers or an empty literal.
-For a named cursor use `with closing(c.execute(sql)) as rows:` inside the view.
+The checker cannot prove cleanup on early exit. For streaming reads use `with closing(c.execute(sql)) as rows:` inside the view.
 Only fetch, iterate eagerly, call `list`, `tuple`, `set` or `sorted`, read
 `description`, `rowcount` or `lastrowid`, or call `close()` on `rows` inside
 that block. Return detached data. Cursor assignment, storage, deferred iteration

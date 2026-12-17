@@ -6,7 +6,7 @@ can supply that ID; unit names, native telemetry and absent PIDs cannot.
 from __future__ import annotations
 
 from collections import OrderedDict
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime
@@ -303,18 +303,19 @@ class TaskCleanupPublisher:
         rows = self.db._conn.execute("SELECT agent,CASE WHEN typeof(payload)='text' AND "
             "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
             "WHERE task_id=? AND action=? ORDER BY id LIMIT 129", (task_id, ACTION))
-        for row in rows:
-            fact = _decode(row["payload"], TaskProducerClosure)
-            size += len(row["payload"].encode())
-            if len(result) >= 128 or size > 2 * 1024 * 1024:
-                raise ValueError("task closure history bound")
-            if (fact.task_id != task_id or fact.owner.agent_id != row["agent"]
-                    or fact.owner.org != self.org.slug or fact.owner.runtime != self.runtime
-                    or fact.owner.database != self.database):
-                raise ValueError("task closure history owner")
-            if any(v.key == fact.key for v in result):
-                raise ValueError("duplicate task closure key")
-            result.append(fact)
+        with closing(rows):
+            for row in rows:
+                fact = _decode(row["payload"], TaskProducerClosure)
+                size += len(row["payload"].encode())
+                if len(result) >= 128 or size > 2 * 1024 * 1024:
+                    raise ValueError("task closure history bound")
+                if (fact.task_id != task_id or fact.owner.agent_id != row["agent"]
+                        or fact.owner.org != self.org.slug or fact.owner.runtime != self.runtime
+                        or fact.owner.database != self.database):
+                    raise ValueError("task closure history owner")
+                if any(v.key == fact.key for v in result):
+                    raise ValueError("duplicate task closure key")
+                result.append(fact)
         return result
 
     def _current(self, task_id: str, record: HostCleanupRecord, boundary_id: int, digest: str) -> Any:

@@ -12,7 +12,7 @@ import json
 import threading
 import uuid
 from concurrent.futures import Future
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import Any, Callable, Iterator
 
@@ -1206,18 +1206,19 @@ class ThreadMoveAdmission:
         materialized = view()
         if not pair_permission(materialized, thread_id, agent_id):
             return True
-        for raw in self.db._conn.execute("SELECT * FROM thread_invocations WHERE thread_id=? AND agent_name=?",
-                (thread_id, agent_id)):
-            inv = self.db._row_to_invocation(raw)
-            if materialized is not None and materialized.released(inv.id):
-                continue  # Delivery interpretation only; census remains raw.
-            state = read_state(inv)
-            if state is None:
-                continue
-            if inv.status is ThreadInvocationStatus.PENDING and self._settled_without_owner(inv, state):
-                continue
-            if inv.status is ThreadInvocationStatus.PENDING or state.unknown or not state.producer_settled:
-                return True
+        with closing(self.db._conn.execute("SELECT * FROM thread_invocations WHERE thread_id=? AND agent_name=?",
+                (thread_id, agent_id))) as cursor:
+            for raw in cursor:
+                inv = self.db._row_to_invocation(raw)
+                if materialized is not None and materialized.released(inv.id):
+                    continue  # Delivery interpretation only; census remains raw.
+                state = read_state(inv)
+                if state is None:
+                    continue
+                if inv.status is ThreadInvocationStatus.PENDING and self._settled_without_owner(inv, state):
+                    continue
+                if inv.status is ThreadInvocationStatus.PENDING or state.unknown or not state.producer_settled:
+                    return True
         return False
 
     def recovery_protected_ids(self) -> tuple[int, ...]:

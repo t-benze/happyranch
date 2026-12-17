@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from contextlib import closing
 from datetime import datetime, timedelta
 
 from runtime.org_secrets.output import mask_db_text
@@ -90,14 +91,14 @@ class DreamsMixin:
 
         starts = {}
         for agent in agents:
-            successes = self._conn.execute(
+            with closing(self._conn.execute(
                 "SELECT id, ended_at FROM dreams WHERE agent_name=? AND status='completed' AND ended_at IS NOT NULL",
                 (agent,),
-            )
-            # ISO strings with different offsets need not sort chronologically.
-            start, _ = max(((stamp, did) for did, raw in successes
-                            if (stamp := _compaction_timestamp(raw)) is not None),
-                           default=(end - timedelta(days=7), ""))
+            )) as successes:
+                # ISO strings with different offsets need not sort chronologically.
+                start, _ = max(((stamp, did) for did, raw in successes
+                                if (stamp := _compaction_timestamp(raw)) is not None),
+                               default=(end - timedelta(days=7), ""))
             if start < end:
                 starts[agent] = start
         if not starts:
@@ -111,11 +112,12 @@ class DreamsMixin:
 
         def counts(query: str) -> Counter[str]:
             result: Counter[str] = Counter()
-            for owner, raw in self._conn.execute(query, (lower, upper)):
-                if owner in starts:
-                    stamp = _compaction_timestamp(raw)
-                    if stamp is not None and starts[owner] <= stamp < end:
-                        result[owner] += 1
+            with closing(self._conn.execute(query, (lower, upper))) as statement_rows:
+                for owner, raw in statement_rows:
+                    if owner in starts:
+                        stamp = _compaction_timestamp(raw)
+                        if stamp is not None and starts[owner] <= stamp < end:
+                            result[owner] += 1
             return result
 
         tasks = counts("""SELECT assigned_agent, completed_at FROM tasks

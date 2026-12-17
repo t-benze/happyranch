@@ -799,10 +799,10 @@ class Database(
 
     @_synchronized
     def list_tables(self) -> list[str]:
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        )
-        return [row["name"] for row in cursor.fetchall()]
+        ).fetchall()
+        return [row["name"] for row in rows]
 
     # --- Tasks ---
 
@@ -1608,12 +1608,12 @@ class Database(
         with _census_budget() as budget, self._memory_collection_read_budget(), self.coherent_read_view() as conn:
             def read(sql, params=()):
                 budget.check()
-                cursor = conn.execute(sql, params)
-                result = []
-                for raw in cursor:
-                    row = dict(raw)
-                    budget.record(row)
-                    result.append(row)
+                with closing(conn.execute(sql, params)) as cursor:
+                    result = []
+                    for raw in cursor:
+                        row = dict(raw)
+                        budget.record(row)
+                        result.append(row)
                 return result
             # Only this invocation's coherent SQLite snapshot owns these rows.
             # Completed global reads can overlap later action/owner queries.
@@ -1680,21 +1680,21 @@ class Database(
                 if ending < beginning:
                     raise CensusReadUnavailable("census_probe_window")
                 found, anchor = [], None
-                cursor = conn.execute(
+                with closing(conn.execute(
                     "SELECT id, created_at FROM tasks WHERE assigned_agent=? ORDER BY created_at DESC, id DESC LIMIT ?",
-                    (agent, MAX_CENSUS_READ_ROWS + 1))
-                for raw in cursor:
-                    row = dict(raw)
-                    budget.record(row)
-                    stamp = aware_utc(row["created_at"])
-                    key = (stamp, row["id"])
-                    if anchor is not None and key >= anchor:
-                        raise CensusReadUnavailable("census_probe_order")
-                    if stamp < beginning:
-                        break
-                    if stamp <= ending:
-                        found.append(row["id"])
-                    anchor = key
+                    (agent, MAX_CENSUS_READ_ROWS + 1))) as cursor:
+                    for raw in cursor:
+                        row = dict(raw)
+                        budget.record(row)
+                        stamp = aware_utc(row["created_at"])
+                        key = (stamp, row["id"])
+                        if anchor is not None and key >= anchor:
+                            raise CensusReadUnavailable("census_probe_order")
+                        if stamp < beginning:
+                            break
+                        if stamp <= ending:
+                            found.append(row["id"])
+                        anchor = key
                 return found
             def job(jid):
                 records = read("SELECT * FROM jobs WHERE id=?", (jid,))
@@ -1873,8 +1873,7 @@ class Database(
             else:
                 sql = f"SELECT * FROM audit_log {where} ORDER BY timestamp DESC, id DESC"
 
-            db_cursor = self._conn.execute(sql, tuple(params))
-            rows = db_cursor.fetchall()
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
 
             result: list[dict] = []
             for row in rows:

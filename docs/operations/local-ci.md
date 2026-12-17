@@ -3176,11 +3176,13 @@ bindings only in their own blocks. A later item in a compound `with` runs
 inside earlier items. DB001 rejects reuse of a view or cursor name by overlapping
 `with` targets in the same function, including compound items. Sibling blocks
 may reuse names. Passing the connection to a synchronous helper is allowed.
-Consume a cursor directly with `fetchone()`, `fetchall()`, `fetchmany()`,
+The checker recognizes direct consumption with `fetchone()`, `fetchall()`, `fetchmany()`,
 a `for` iterable, a list/set/dict comprehension, a sole argument to `list`,
 `tuple`, `set`, `sorted`, `dict` or `next`, or `with closing(...) as rows`.
 A conditional in one of these positions needs a direct cursor or empty
-literal on each branch. Assigning the cursor, capturing it in a generator
+literal on each branch. Syntax alone cannot prove cleanup on refusal. Use
+`closing` for streaming reads inside the view, even for a direct loop.
+Assigning the cursor, capturing it in a generator
 or nested scope, or returning it inside a container fails DB001. A named
 `rows` permits the same fetches, eager iteration, `list`, `tuple`, `set`,
 `sorted`, metadata reads (`description`, `rowcount`, `lastrowid`) and `close()`.
@@ -3203,8 +3205,9 @@ Run `PYTHONPATH=$PWD uv run --frozen pytest scripts/test_shared_connection.py -q
 separately for #2190. The subprocess uses a temporary database, a 20-second
 native traceback deadline and a 35-second parent timeout. Other private cases
 check route and startup SQL, transaction probes, heartbeat ownership, trace
-exclusion, interrupted budget setup and failed hook removal. This focused
-check stays outside required CI.
+exclusion, interrupted budget setup and failed hook removal. Retained-exception
+cases check that the next thread can register a function and observe an
+independent commit. This focused check stays outside required CI.
 
 The hosted job also runs these stdlib-only stability guards and their isolated
 synthetic CLI companions (THR-416). Run them locally in addition to `boundary-lint`;

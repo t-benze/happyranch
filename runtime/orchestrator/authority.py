@@ -85,6 +85,7 @@ import hashlib
 import json
 import logging
 import subprocess
+from contextlib import closing
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Generator, Protocol
 
@@ -2202,17 +2203,18 @@ def _v2_capture_inventory(conn) -> dict:
                 )
             ]
             index_meta: dict[str, dict] = {}
-            for _seq, iname, unique, origin, partial in conn.execute(
+            with closing(conn.execute(
                 'SELECT seq, name, "unique", origin, partial '
                 'FROM pragma_index_list(?)',
                 (name,),
-            ):
-                index_meta[str(iname)] = {
-                    "origin": str(origin),
-                    "unique": int(unique),
-                    "partial": int(partial),
-                    "xinfo": _v2_index_xinfo(conn, str(iname)),
-                }
+            )) as statement_rows:
+                for _seq, iname, unique, origin, partial in statement_rows:
+                    index_meta[str(iname)] = {
+                        "origin": str(origin),
+                        "unique": int(unique),
+                        "partial": int(partial),
+                        "xinfo": _v2_index_xinfo(conn, str(iname)),
+                    }
             tables[str(name)] = {
                 "sql": _v2_optional_text(sql),
                 "xinfo": xinfo,

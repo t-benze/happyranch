@@ -5,7 +5,7 @@ from runtime.infrastructure.thread_archive import after_thread_invocations_commi
 import hashlib
 import json
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
@@ -85,15 +85,15 @@ class _TaskThreadOrigins:
 
     def read(self, sql: str, params: tuple) -> list[dict]:
         # One extra sentinel detects exhaustion; a prefix is never returned.
-        cursor = self.conn.execute(sql + " LIMIT ?", (*params, _THREAD_ORIGIN_ROWS - self.fetched + 1))
-        result = []
-        for row in cursor:
-            self.fetched += 1
-            self.byte_count += sum(len(v.encode("utf-8")) if isinstance(v, str)
-                                   else len(v) if isinstance(v, bytes) else 8 for v in row)
-            if self.fetched > _THREAD_ORIGIN_ROWS or self.byte_count > _THREAD_ORIGIN_BYTES:
-                raise TaskThreadOriginUnavailable("task_thread_origin_unavailable")
-            result.append(dict(row))
+        with closing(self.conn.execute(sql + " LIMIT ?", (*params, _THREAD_ORIGIN_ROWS - self.fetched + 1))) as cursor:
+            result = []
+            for row in cursor:
+                self.fetched += 1
+                self.byte_count += sum(len(v.encode("utf-8")) if isinstance(v, str)
+                                       else len(v) if isinstance(v, bytes) else 8 for v in row)
+                if self.fetched > _THREAD_ORIGIN_ROWS or self.byte_count > _THREAD_ORIGIN_BYTES:
+                    raise TaskThreadOriginUnavailable("task_thread_origin_unavailable")
+                result.append(dict(row))
         return result
 
     def remember(self, rows: list[dict]) -> None:
@@ -547,46 +547,46 @@ def _recall_job_ids(raw: str | None) -> list[str] | None:
 class TasksMixin:
     def repository_preparation_history_uncommitted(self, scope: str) -> list[dict]:
         """Bounded whole scoped stream; sentinel/invalid bytes refuse, never truncate."""
-        rows = self._conn.execute("SELECT id,agent,CASE WHEN typeof(payload)='text' AND "
+        with closing(self._conn.execute("SELECT id,agent,CASE WHEN typeof(payload)='text' AND "
             "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
-            "WHERE task_id=? AND action='repository_preparation' ORDER BY id LIMIT 4097", (scope,))
-        history, streams, total = [], {}, 0
-        complete_streams = {}
-        owners, requests = {}, set()
-        for row in rows:
-            _repository_require(len(history) < 4096 and type(row["payload"]) is str, "evidence_unavailable", 503)
-            raw = row["payload"]
-            total += len(raw.encode())
-            _repository_require(total <= 2*1024*1024, "evidence_unavailable", 503)
-            def unique(pairs):
-                result = {}
-                for key, value in pairs:
-                    _repository_require(key not in result)
-                    result[key] = value
-                return result
-            try:
-                event = json.loads(raw, object_pairs_hook=unique)
-                validate_repository_preparation_event(event)
-            except (ValueError, TypeError, RecursionError, KeyError):
-                raise RepositoryPreparationError("conflicting_history") from None
-            _repository_require(event["owner"]["scope"] == scope and event["owner"]["agent"] == row["agent"])
-            if event["phase"] == "intent":
-                _repository_require(event["request_ref"] not in requests)
-                requests.add(event["request_ref"])
-            owner_key = (event["owner"]["invocation_id"], event["owner"]["attempt_id"])
-            if owner_key in owners:
-                _repository_require(owners[owner_key] == event["owner"])
-            owners[owner_key] = event["owner"]
-            key = event["obligation"]
-            previous = streams.get(key)
-            if previous is None:
-                _repository_require(event["sequence"] == 0 and event["phase"] == "opened")
-            else:
-                _repository_require(event["sequence"] == previous["sequence"]+1 and event["owner"] == previous["owner"]
-                    and event["repository"] == previous["repository"] and previous["phase"] != "closed")
-            streams[key] = event
-            complete_streams.setdefault(key, []).append(event)
-            history.append({"id": row["id"], "event": event})
+            "WHERE task_id=? AND action='repository_preparation' ORDER BY id LIMIT 4097", (scope,))) as rows:
+            history, streams, total = [], {}, 0
+            complete_streams = {}
+            owners, requests = {}, set()
+            for row in rows:
+                _repository_require(len(history) < 4096 and type(row["payload"]) is str, "evidence_unavailable", 503)
+                raw = row["payload"]
+                total += len(raw.encode())
+                _repository_require(total <= 2*1024*1024, "evidence_unavailable", 503)
+                def unique(pairs):
+                    result = {}
+                    for key, value in pairs:
+                        _repository_require(key not in result)
+                        result[key] = value
+                    return result
+                try:
+                    event = json.loads(raw, object_pairs_hook=unique)
+                    validate_repository_preparation_event(event)
+                except (ValueError, TypeError, RecursionError, KeyError):
+                    raise RepositoryPreparationError("conflicting_history") from None
+                _repository_require(event["owner"]["scope"] == scope and event["owner"]["agent"] == row["agent"])
+                if event["phase"] == "intent":
+                    _repository_require(event["request_ref"] not in requests)
+                    requests.add(event["request_ref"])
+                owner_key = (event["owner"]["invocation_id"], event["owner"]["attempt_id"])
+                if owner_key in owners:
+                    _repository_require(owners[owner_key] == event["owner"])
+                owners[owner_key] = event["owner"]
+                key = event["obligation"]
+                previous = streams.get(key)
+                if previous is None:
+                    _repository_require(event["sequence"] == 0 and event["phase"] == "opened")
+                else:
+                    _repository_require(event["sequence"] == previous["sequence"]+1 and event["owner"] == previous["owner"]
+                        and event["repository"] == previous["repository"] and previous["phase"] != "closed")
+                streams[key] = event
+                complete_streams.setdefault(key, []).append(event)
+                history.append({"id": row["id"], "event": event})
         for stream in complete_streams.values():
             repository_preparation_closed(stream)
         return history
@@ -1103,8 +1103,7 @@ class TasksMixin:
 
     @_synchronized
     def get_task(self, task_id: str) -> TaskRecord | None:
-        cursor = self._conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,))
-        row = cursor.fetchone()
+        row = self._conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if row is None:
             return None
         return TaskRecord(
@@ -1238,11 +1237,11 @@ class TasksMixin:
             params.extend([cursor_created_at, before_task_id])
         where = f"WHERE {' AND '.join(conditions)} " if conditions else ""
         params.append(limit)
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             f"SELECT * FROM tasks {where}"
             "ORDER BY created_at DESC, id DESC LIMIT ?",
             tuple(params),
-        )
+        ).fetchall()
         return [
             TaskRecord(
                 id=row["id"],
@@ -1273,17 +1272,17 @@ class TasksMixin:
                 current_session_id=row["current_session_id"],
                 zombie_flagged_at=row["zombie_flagged_at"],
             )
-            for row in cursor.fetchall()
+            for row in rows
         ]
 
     @_synchronized
     def get_children(self, parent_task_id: str) -> list[str]:
         """Return direct children of a task, ordered by creation time."""
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT id FROM tasks WHERE parent_task_id = ? ORDER BY created_at",
             (parent_task_id,),
-        )
-        return [row["id"] for row in cursor.fetchall()]
+        ).fetchall()
+        return [row["id"] for row in rows]
 
     @_synchronized
     def get_descendant_task_ids(self, root_task_id: str) -> list[str]:
@@ -1555,9 +1554,9 @@ class TasksMixin:
             before_task_id=before_task_id, status=status, block_kind=block_kind,
             attribute_filters=attribute_filters,
         )
-        cursor = self._conn.execute(query, params)
+        rows = self._conn.execute(query, params).fetchall()
         results: list[TaskRecord] = []
-        for row in cursor.fetchall():
+        for row in rows:
             task = TaskRecord(
                 id=row["id"],
                 status=row["status"],
@@ -1622,11 +1621,11 @@ class TasksMixin:
             conditions.append("assigned_agent = ?")
             params.append(assigned_agent)
         params.append(limit)
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             f"SELECT * FROM tasks WHERE {' AND '.join(conditions)} "
             "ORDER BY created_at DESC, id DESC LIMIT ?",
             tuple(params),
-        )
+        ).fetchall()
         return [
             TaskRecord(
                 id=row["id"],
@@ -1657,7 +1656,7 @@ class TasksMixin:
                 current_session_id=row["current_session_id"],
                 zombie_flagged_at=row["zombie_flagged_at"],
             )
-            for row in cursor.fetchall()
+            for row in rows
         ]
 
     def get_task_thread_origin(self, task_id: str) -> dict:
@@ -1725,11 +1724,11 @@ class TasksMixin:
         """Return IDs of tasks whose revisit_of_task_id points at this task,
         ordered by creation. Uses idx_tasks_revisit_of.
         """
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT id FROM tasks WHERE revisit_of_task_id = ? ORDER BY created_at",
             (task_id,),
-        )
-        return [row["id"] for row in cursor.fetchall()]
+        ).fetchall()
+        return [row["id"] for row in rows]
 
     @_synchronized
     def batch_get_direct_revisits(
@@ -1743,14 +1742,14 @@ class TasksMixin:
         if not task_ids:
             return {}
         placeholders = ','.join(['?'] * len(task_ids))
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             f"SELECT revisit_of_task_id, id FROM tasks"
             f" WHERE revisit_of_task_id IN ({placeholders})"
             f" ORDER BY created_at",
             tuple(task_ids),
-        )
+        ).fetchall()
         result: dict[str, list[str]] = {tid: [] for tid in task_ids}
-        for row in cursor.fetchall():
+        for row in rows:
             root_id = row["revisit_of_task_id"]
             result.setdefault(root_id, []).append(row["id"])
         return result
@@ -2167,12 +2166,12 @@ class TasksMixin:
         include microseconds and +00:00 which SQLite's ``datetime()`` parser
         rejects, but they sort correctly as raw strings.
         """
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             """SELECT * FROM tasks WHERE assigned_agent = ?
                ORDER BY COALESCE(completed_at, updated_at, created_at) DESC
                LIMIT ?""",
             (agent, limit),
-        )
+        ).fetchall()
         return [
             TaskRecord(
                 id=row["id"],
@@ -2203,7 +2202,7 @@ class TasksMixin:
                 current_session_id=row["current_session_id"],
                 zombie_flagged_at=row["zombie_flagged_at"],
             )
-            for row in cursor.fetchall()
+            for row in rows
         ]
 
     def _guard_coding_task_mutation_uncommitted(self, task_id: str) -> None:
@@ -3869,11 +3868,11 @@ class TasksMixin:
             TaskStatus.IN_PROGRESS.value,
             TaskStatus.ESCALATED.value,
         )
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             f"SELECT id FROM tasks WHERE status IN ({','.join('?' * len(nonterminal))})",
             nonterminal,
-        )
-        return [row["id"] for row in cursor.fetchall()]
+        ).fetchall()
+        return [row["id"] for row in rows]
 
     def health_task_counts(self, active_sessions: list[tuple[str, str, str, bool]]) -> dict:
         """Exclusive advisory states in one read snapshot; never admission authority."""
@@ -3941,12 +3940,12 @@ class TasksMixin:
         Queries by in_progress + block_kind — the stored Path-B representation.
         """
         kind_value = kind.value if hasattr(kind, "value") else kind
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT id FROM tasks "
             "WHERE status = 'in_progress' AND block_kind = ?",
             (kind_value,),
-        )
-        return [row["id"] for row in cursor.fetchall()]
+        ).fetchall()
+        return [row["id"] for row in rows]
 
     @_synchronized
     def list_tasks_blocked_on_jobs(self) -> list[str]:
@@ -5100,24 +5099,22 @@ class TasksMixin:
 
     @_synchronized
     def get_task_results(self, task_id: str) -> list[dict]:
-        cursor = self._conn.execute(
+        rows = self._conn.execute(
             "SELECT * FROM task_results WHERE task_id = ? ORDER BY id", (task_id,)
-        )
-        rows = cursor.fetchall()
+        ).fetchall()
         return [_decode_task_result_row(row) for row in rows]
 
     @_synchronized
     def get_agent_task_results(self, agent: str, since: str | None = None) -> list[dict]:
         if since:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
                 "SELECT * FROM task_results WHERE agent = ? AND created_at >= ? ORDER BY id",
                 (agent, since),
-            )
+            ).fetchall()
         else:
-            cursor = self._conn.execute(
+            rows = self._conn.execute(
                 "SELECT * FROM task_results WHERE agent = ? ORDER BY id", (agent,)
-            )
-        rows = cursor.fetchall()
+            ).fetchall()
         result = []
         for row in rows:
             d = dict(row)
@@ -5132,13 +5129,12 @@ class TasksMixin:
     def get_latest_task_result(
         self, task_id: str, agent: str, session_id: str,
     ) -> dict | None:
-        cursor = self._conn.execute(
+        row = self._conn.execute(
             """SELECT * FROM task_results
                WHERE task_id = ? AND agent = ? AND session_id = ?
                ORDER BY id DESC LIMIT 1""",
             (task_id, agent, session_id),
-        )
-        row = cursor.fetchone()
+        ).fetchone()
         if row is None:
             return None
         return _decode_task_result_row(row)

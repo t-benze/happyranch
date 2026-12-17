@@ -335,20 +335,19 @@ class WorkspaceCleanupMixin:
             last_rowid: int | None = None
             while True:
                 if last_rowid is None:
-                    cursor = self._conn.execute(
+                    rows = self._conn.execute(
                         "SELECT rowid, created_at, status FROM tasks "
                         "WHERE assigned_agent = ? AND brief LIKE ? ESCAPE '\\' "
                         "ORDER BY rowid ASC LIMIT ?",
                         (assigned_agent, pattern, page_size),
-                    )
+                    ).fetchall()
                 else:
-                    cursor = self._conn.execute(
+                    rows = self._conn.execute(
                         "SELECT rowid, created_at, status FROM tasks "
                         "WHERE assigned_agent = ? AND brief LIKE ? ESCAPE '\\' "
                         "AND rowid > ? ORDER BY rowid ASC LIMIT ?",
                         (assigned_agent, pattern, last_rowid, page_size),
-                    )
-                rows = cursor.fetchall()
+                    ).fetchall()
                 for row in rows:
                     count += 1
                     last_rowid = row["rowid"]

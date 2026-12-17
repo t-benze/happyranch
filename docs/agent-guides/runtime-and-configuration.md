@@ -61,6 +61,11 @@ Historical constructors and saved settings/admission/history are unchanged.
 Existing-org startup does not install workflow storage; see the
 [A2 contract](../specs/2026-11-14-automatic-workflow-setup.md#a2-fresh-creation-and-definition-only-catalog).
 
+Close streaming cursors inside the shared Database lock on every exit,
+including malformed history and exhausted budgets. A retained exception can
+otherwise pin the old snapshot and prevent the next borrower from registering
+a SQLite function. See [DB locking](protected-core.md#db-locking).
+
 `Database.observe_trace(callback)` explicitly owns and composes the native trace
 slot on Database-owned connections. Production callers register through this
 owner; raw `set_trace_callback` is unsupported. One dispatcher delivers in

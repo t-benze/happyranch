@@ -8,6 +8,7 @@ Neither a mark nor this view establishes execution authority.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from typing import Any
 
 
@@ -78,10 +79,11 @@ def _binding_owner(task_id: str, bindings: list[tuple]) -> tuple[str, str | None
 
 def _inventory(conn: sqlite3.Connection) -> dict[str, tuple[str, str | None, str | None]]:
     selected: dict[str, list[tuple]] = {}
-    for task, kind, owner, instance in conn.execute('SELECT * FROM workflow_task_owner_bindings'):
-        if any(type(value) is not str or not value for value in (task, kind, owner, instance)):
-            raise ValueError('workflow_task_ownership_invalid_binding')
-        selected.setdefault(task, []).append((kind, owner, instance))
+    with closing(conn.execute('SELECT * FROM workflow_task_owner_bindings')) as cursor:
+        for task, kind, owner, instance in cursor:
+            if any(type(value) is not str or not value for value in (task, kind, owner, instance)):
+                raise ValueError('workflow_task_ownership_invalid_binding')
+            selected.setdefault(task, []).append((kind, owner, instance))
     return {task: _binding_owner(task, bindings) for task, bindings in selected.items()}
 
 
@@ -93,20 +95,21 @@ def validate_ownership_data(conn: sqlite3.Connection, *, org_slug: str | None,
     if expected.keys() - tasks:
         raise ValueError('workflow_task_ownership_task_missing:' + sorted(expected.keys() - tasks)[0])
     actual = {}
-    for task, org, version, kind, owner in conn.execute('SELECT * FROM workflow_task_ownership'):
-        if sequential and type(version) is int and version in (2, 3):
-            selected_kind, selected_owner_id, _ = _selected_sequential_owner(conn, task, org_slug)
-            if (task in actual or type(org) is not str or not org
-                    or (kind, owner) != expected.get(task, ('legacy', None, None))[:2]
-                    or (kind, owner) != (selected_kind, selected_owner_id)):
+    with closing(conn.execute('SELECT * FROM workflow_task_ownership')) as cursor:
+        for task, org, version, kind, owner in cursor:
+            if sequential and type(version) is int and version in (2, 3):
+                selected_kind, selected_owner_id, _ = _selected_sequential_owner(conn, task, org_slug)
+                if (task in actual or type(org) is not str or not org
+                        or (kind, owner) != expected.get(task, ('legacy', None, None))[:2]
+                        or (kind, owner) != (selected_kind, selected_owner_id)):
+                    raise ValueError('workflow_task_ownership_invalid:' + str(task))
+                actual[task] = org
+                continue
+            if (task in actual or type(version) is not int or version != 1
+                    or type(org) is not str or not org or (org_slug is not None and org != org_slug)
+                    or (kind, owner) != expected.get(task, ('legacy', None, None))[:2]):
                 raise ValueError('workflow_task_ownership_invalid:' + str(task))
             actual[task] = org
-            continue
-        if (task in actual or type(version) is not int or version != 1
-                or type(org) is not str or not org or (org_slug is not None and org != org_slug)
-                or (kind, owner) != expected.get(task, ('legacy', None, None))[:2]):
-            raise ValueError('workflow_task_ownership_invalid:' + str(task))
-        actual[task] = org
     if actual.keys() != tasks or len(set(actual.values())) > 1:
         raise ValueError('workflow_task_ownership_incomplete')
 

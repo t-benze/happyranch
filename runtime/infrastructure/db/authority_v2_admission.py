@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from contextlib import closing
 from typing import Any
 
 from runtime.models import (
@@ -110,20 +111,21 @@ def authenticated_omitted_result(db: Any, *, result_id: int, task_id: str, agent
             # Malformed evidence is never proof of absence. A shared immutable
             # binding or explicit original session also contradicts omission,
             # even when both result and attempt IDs were changed.
-            for audit in db._conn.execute(
+            with closing(db._conn.execute(
                 "SELECT task_id,agent,payload FROM audit_log INDEXED BY idx_audit_log_action "
                 "WHERE action='authority_policy_v2_result_stage'",
-            ):
-                payload = decode_authority_policy_v2_json(audit["payload"])
-                if (not isinstance(payload, dict)
-                        or type(payload.get("result_id")) is not int
-                        or payload["result_id"] == result_id
-                        or payload.get("attempt_id") == attempt_id
-                        or payload.get("binding_id") == binding.binding_id
-                        or ((audit["task_id"] == task_id or payload.get("root_task_id") == task_id)
-                            and (audit["agent"] == agent or payload.get("manager_agent") == agent)
-                            and payload.get("manager_session_id") == row["session_id"])):
-                    return None
+            )) as cursor:
+                for audit in cursor:
+                    payload = decode_authority_policy_v2_json(audit["payload"])
+                    if (not isinstance(payload, dict)
+                            or type(payload.get("result_id")) is not int
+                            or payload["result_id"] == result_id
+                            or payload.get("attempt_id") == attempt_id
+                            or payload.get("binding_id") == binding.binding_id
+                            or ((audit["task_id"] == task_id or payload.get("root_task_id") == task_id)
+                                and (audit["agent"] == agent or payload.get("manager_agent") == agent)
+                                and payload.get("manager_session_id") == row["session_id"])):
+                        return None
             return row
     except Exception:  # noqa: BLE001 - every classification/proof error must deny omission/replay
         return None

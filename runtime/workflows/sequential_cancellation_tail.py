@@ -7,6 +7,7 @@ of every original owner and the existing root-worktree protection checks.
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Any
 
@@ -47,16 +48,17 @@ def drain_source_cancellations(org: Any, source_task_id: str, *, settlement: boo
                     if cursors is None:
                         cursors = org.db._cancellation_tail_cursors = {}
                     keys = []
-                    for position, key in conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
+                    with closing(conn.execute("SELECT rowid, CASE WHEN typeof(id)='text' AND "
                             "length(CAST(id AS BLOB)) BETWEEN 1 AND 128 THEN id END FROM workflow_seq_runs "
                             "INDEXED BY workflow_seq_unfinished_source WHERE source_task_id=? "
                             "AND state IN ('running','held') AND rowid>? ORDER BY rowid LIMIT 33",
-                            (source_task_id, cursors.get(source_task_id, 0))):
-                        budget.candidate()
-                        _require(type(position) is int and position > 0 and type(key) is str and bool(key)
-                            and '\x00' not in key, 'cancellation_discovery_invalid')
-                        budget.reserve(512 + 4 * len(key.encode('utf8')))
-                        keys.append((position, key))
+                            (source_task_id, cursors.get(source_task_id, 0)))) as cursor:
+                        for position, key in cursor:
+                            budget.candidate()
+                            _require(type(position) is int and position > 0 and type(key) is str and bool(key)
+                                and '\x00' not in key, 'cancellation_discovery_invalid')
+                            budget.reserve(512 + 4 * len(key.encode('utf8')))
+                            keys.append((position, key))
                     if len(keys) > 32:
                         cursors[source_task_id] = keys[31][0]
                     else:

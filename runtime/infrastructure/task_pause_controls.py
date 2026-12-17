@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 from copy import deepcopy
-from contextlib import contextmanager, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Iterator
 
@@ -225,52 +225,52 @@ def validate_pause_schema(conn: sqlite3.Connection, *, org_slug: str | None = No
             wanted = reference.execute(f"PRAGMA {pragma}(task_pause_controls)").fetchall()
             if actual != wanted:
                 raise PauseControlError("pause_control_unavailable")
-    cursor = conn.execute("SELECT * FROM task_pause_controls")
-    columns = [item[0] for item in cursor.description]
-    for row in cursor:
-        d = dict(zip(columns, row))
-        root = conn.execute("SELECT parent_task_id FROM tasks WHERE id=?", (d["root_task_id"],)).fetchone()
-        if (root is None or root[0] is not None or d["schema_version"] != 1
-                or d["held"] not in (0, 1) or type(d["generation"]) is not int
-                or not 0 <= d["generation"] <= MAX_GENERATION or not isinstance(d["actor"], str) or not d["actor"]
-                or d["held"] != d["generation"] % 2
-                or (d["generation"] == 0 and (d["paused_at"] is not None or d["resumed_at"] is not None))
-                or (d["generation"] > 0 and d["paused_at"] is None)
-                or (d["generation"] > 1 and d["resumed_at"] is None)):
+    with closing(conn.execute("SELECT * FROM task_pause_controls")) as cursor:
+        columns = [item[0] for item in cursor.description]
+        for row in cursor:
+            d = dict(zip(columns, row))
+            root = conn.execute("SELECT parent_task_id FROM tasks WHERE id=?", (d["root_task_id"],)).fetchone()
+            if (root is None or root[0] is not None or d["schema_version"] != 1
+                    or d["held"] not in (0, 1) or type(d["generation"]) is not int
+                    or not 0 <= d["generation"] <= MAX_GENERATION or not isinstance(d["actor"], str) or not d["actor"]
+                    or d["held"] != d["generation"] % 2
+                    or (d["generation"] == 0 and (d["paused_at"] is not None or d["resumed_at"] is not None))
+                    or (d["generation"] > 0 and d["paused_at"] is None)
+                    or (d["generation"] > 1 and d["resumed_at"] is None)):
 
-            raise PauseControlError("pause_control_unavailable")
-        journal = decode_journal(d["admission_journal_json"])
-        for key in ("paused_at", "resumed_at", "updated_at"):
-            if d[key] is not None:
-                try:
-                    if datetime.fromisoformat(d[key]).tzinfo is None:
-                        raise ValueError("naive timestamp")
-                except (ValueError, TypeError) as exc:
-                    raise PauseControlError("pause_control_unavailable") from exc
-        release = d["release_pending_generation"]
-        if release is not None and (type(release) is not int or release != d["generation"] or d["held"]):
-            raise PauseControlError("pause_control_unavailable")
-        for entry in journal["entries"]:
-            if (entry["root_task_id"] != d["root_task_id"]
-                    or (org_slug is not None and entry["org"] != org_slug)
-                    or entry["generation"] > d["generation"]):
                 raise PauseControlError("pause_control_unavailable")
-            task_id = entry["task_id"]
-            seen: set[str] = set()
-            for _ in range(1024):
-                if task_id in seen:
+            journal = decode_journal(d["admission_journal_json"])
+            for key in ("paused_at", "resumed_at", "updated_at"):
+                if d[key] is not None:
+                    try:
+                        if datetime.fromisoformat(d[key]).tzinfo is None:
+                            raise ValueError("naive timestamp")
+                    except (ValueError, TypeError) as exc:
+                        raise PauseControlError("pause_control_unavailable") from exc
+            release = d["release_pending_generation"]
+            if release is not None and (type(release) is not int or release != d["generation"] or d["held"]):
+                raise PauseControlError("pause_control_unavailable")
+            for entry in journal["entries"]:
+                if (entry["root_task_id"] != d["root_task_id"]
+                        or (org_slug is not None and entry["org"] != org_slug)
+                        or entry["generation"] > d["generation"]):
                     raise PauseControlError("pause_control_unavailable")
-                seen.add(task_id)
-                task = conn.execute("SELECT parent_task_id FROM tasks WHERE id=?", (task_id,)).fetchone()
-                if task is None:
-                    raise PauseControlError("pause_control_unavailable")
-                if task[0] is None:
-                    if task_id != d["root_task_id"]:
+                task_id = entry["task_id"]
+                seen: set[str] = set()
+                for _ in range(1024):
+                    if task_id in seen:
                         raise PauseControlError("pause_control_unavailable")
-                    break
-                task_id = task[0]
-            else:
-                raise PauseControlError("pause_control_unavailable")
+                    seen.add(task_id)
+                    task = conn.execute("SELECT parent_task_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+                    if task is None:
+                        raise PauseControlError("pause_control_unavailable")
+                    if task[0] is None:
+                        if task_id != d["root_task_id"]:
+                            raise PauseControlError("pause_control_unavailable")
+                        break
+                    task_id = task[0]
+                else:
+                    raise PauseControlError("pause_control_unavailable")
     return True
 
 
@@ -569,17 +569,19 @@ class TaskPauseStore:
                     break
                 if tid not in covered and task["status"] == "in_progress" and task["block_kind"] is None:
                     block("unknown", tid, "legacy", "execution_evidence_unavailable")
-                for job in conn.execute("SELECT id FROM jobs WHERE task_id=? AND status='running' LIMIT 101", (tid,)):
-                    if len(blockers) >= 100:
-                        block("unknown", root["id"], "scan", "scan_incomplete")
-                        break
-                    blockers.append({"kind": "job", "task_id": tid, "job_id": job[0],
-                                     "owner_kind": "job", "reason": "running_or_committed_job",
-                                     "observed_at": stamp})
-                for intent in (conn.execute("SELECT state FROM workflow_draft_dispatch_intents WHERE task_id=?", (tid,))
-                               if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_draft_dispatch_intents'").fetchone() else []):
-                    if intent[0] == "uncertain":
-                        block("unknown", tid, "draft", "workflow_host_evidence_unavailable")
+                with closing(conn.execute("SELECT id FROM jobs WHERE task_id=? AND status='running' LIMIT 101", (tid,))) as statement_rows:
+                    for job in statement_rows:
+                        if len(blockers) >= 100:
+                            block("unknown", root["id"], "scan", "scan_incomplete")
+                            break
+                        blockers.append({"kind": "job", "task_id": tid, "job_id": job[0],
+                                         "owner_kind": "job", "reason": "running_or_committed_job",
+                                         "observed_at": stamp})
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_draft_dispatch_intents'").fetchone():
+                    with closing(conn.execute("SELECT state FROM workflow_draft_dispatch_intents WHERE task_id=?", (tid,))) as intents:
+                        for intent in intents:
+                            if intent[0] == "uncertain":
+                                block("unknown", tid, "draft", "workflow_host_evidence_unavailable")
             if len(blockers) > 100:
                 blockers = blockers[:99]
                 block("unknown", root["id"], "scan", "scan_incomplete")

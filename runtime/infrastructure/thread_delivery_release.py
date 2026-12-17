@@ -361,8 +361,8 @@ class NativeRead:
         cur = self.execute(
             f"SELECT ({oversized}) AS invalid,{projections} FROM {table} WHERE {where} ORDER BY {order}",
             params)
-        result: list[dict] = []
         try:
+            result: list[dict] = []
             while True:
                 # At most 16 per page; even the completion sentinel is charged.
                 self.budget.check()

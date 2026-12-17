@@ -1,7 +1,7 @@
 """Closed org-only naming v1 layout. Generic Database never installs names."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from functools import lru_cache
 from pathlib import Path
 import sqlite3
@@ -37,13 +37,19 @@ def _inventory(conn):
     objects = tuple(tuple(r) for r in rows if r[1].lower().startswith('identity_name_') or r[2] in TABLES)
     metadata = []
     for table in TABLES:
-        columns = tuple(tuple(r) for r in conn.execute(f'PRAGMA table_xinfo("{table}")'))
-        foreign = tuple(tuple(r) for r in conn.execute(f'PRAGMA foreign_key_list("{table}")'))
-        indexes = tuple(tuple(r) for r in conn.execute(f'PRAGMA index_list("{table}")'))
-        details = tuple((r[1], tuple(tuple(x) for x in conn.execute(
-            'SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno', (r[1],)
-        ))) for r in indexes)
-        metadata.append((table, columns, foreign, indexes, details))
+        with closing(conn.execute(f'PRAGMA table_xinfo("{table}")')) as cursor:
+            columns = tuple(tuple(r) for r in cursor)
+        with closing(conn.execute(f'PRAGMA foreign_key_list("{table}")')) as cursor:
+            foreign = tuple(tuple(r) for r in cursor)
+        with closing(conn.execute(f'PRAGMA index_list("{table}")')) as cursor:
+            indexes = tuple(tuple(r) for r in cursor)
+        details = []
+        for r in indexes:
+            with closing(conn.execute(
+                'SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno', (r[1],)
+            )) as index_rows:
+                details.append((r[1], tuple(tuple(x) for x in index_rows)))
+        metadata.append((table, columns, foreign, indexes, tuple(details)))
     return objects, tuple(metadata)
 
 
@@ -80,18 +86,20 @@ def read_rows(conn):
         columns = ('kind','canonical_id','lifecycle','current_label','revision') if table == TABLES[1] else ('normalized_name','owner_kind','owner_id','id_reserved','permanent')
         sizes = '+'.join(f'coalesce(length(CAST("{c}" AS BLOB)),0)' for c in columns)
         count = 0
-        for (size,) in conn.execute(f'SELECT {sizes} FROM "{table}" LIMIT ?', (MAX_ROWS + 1,)):
-            count += 1
-            total_bytes += size
-            if count > MAX_ROWS or total_bytes > MAX_ROW_BYTES:
-                raise NamingError('naming_row_bound')
-            if time.monotonic() > deadline:
-                raise NamingError('naming_scan_deadline')
+        with closing(conn.execute(f'SELECT {sizes} FROM "{table}" LIMIT ?', (MAX_ROWS + 1,))) as cursor:
+            for (size,) in cursor:
+                count += 1
+                total_bytes += size
+                if count > MAX_ROWS or total_bytes > MAX_ROW_BYTES:
+                    raise NamingError('naming_row_bound')
+                if time.monotonic() > deadline:
+                    raise NamingError('naming_scan_deadline')
         rows = []
-        for row in conn.execute(f'SELECT * FROM "{table}" ORDER BY rowid LIMIT ?', (MAX_ROWS + 1,)):
-            if time.monotonic() > deadline:
-                raise NamingError('naming_scan_deadline')
-            rows.append(tuple(row))
+        with closing(conn.execute(f'SELECT * FROM "{table}" ORDER BY rowid LIMIT ?', (MAX_ROWS + 1,))) as cursor:
+            for row in cursor:
+                if time.monotonic() > deadline:
+                    raise NamingError('naming_scan_deadline')
+                rows.append(tuple(row))
         result.append(tuple(rows))
     return tuple(result)
 

@@ -77,6 +77,92 @@ def test_detached_rows(tmp_path: Path) -> None:
     assert result.fetchone() is None and not result.fetchmany() and not list(result)
 
 
+@pytest.mark.parametrize("failure", ["preparation", "lineage", "text", "usage"])
+def test_refused_read_releases_snapshot(tmp_path: Path, failure: str) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from fastapi import HTTPException, Request
+
+    from runtime.daemon.routes.tasks import preparation_recovery
+    from runtime.daemon.routes.tokens import list_tokens
+    from runtime.infrastructure.db.tasks import TaskThreadOriginUnavailable
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": b""}
+
+    with closing(Database(tmp_path / "org.db")) as db, ThreadPoolExecutor(max_workers=1) as pool:
+        org = SimpleNamespace(db=db, slug="fixture")
+        with closing(sqlite3.connect(db.db_path)) as writer:
+            count = 21 if failure == "lineage" else 3
+            writer.executemany(
+                "INSERT INTO tasks(id,brief,created_at,updated_at) VALUES(?, 'old', ?, ?)",
+                [(f"TASK-{i}", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z") for i in range(1, count + 1)],
+            )
+            if failure == "lineage":
+                # Cross the existing 16 MiB projection bound before the last row.
+                writer.execute("UPDATE tasks SET dispatched_from_thread_id='THR-1', "
+                               "revisit_of_task_id=zeroblob(850000)")
+            elif failure == "text":
+                writer.execute("UPDATE tasks SET brief=CAST(x'ff' AS TEXT) WHERE id='TASK-3'")
+            writer.commit()
+            if failure == "preparation":
+                for i in range(3):
+                    db.insert_audit_log("TASK-1", "fixture", "repository_preparation", {"invalid": i})
+
+            # Register first so the next borrower must replace the SQLite function.
+            assert pool.submit(list_tokens, org.slug, org).result(timeout=5) == {"rows": []}
+            if failure == "preparation":
+                request = Request({"type": "http", "query_string": b""}, receive)
+                with pytest.raises(HTTPException) as held:
+                    asyncio.run(preparation_recovery("TASK-1", request, org, None))
+                assert held.value.status_code == 409
+                assert held.value.detail == {"code": "conflicting_history", "committed": False}
+            elif failure == "lineage":
+                with pytest.raises(TaskThreadOriginUnavailable, match="task_thread_origin_unavailable") as held:
+                    db.list_tasks_by_thread("THR-1")
+            elif failure == "usage":
+                from runtime.infrastructure.thread_file_capacity import (
+                    ThreadFileCapacity, UploadCode, UploadConfiguration, UploadError,
+                )
+                from runtime.infrastructure.thread_file_operations import install_thread_file_schema
+
+                root = tmp_path / "orgs" / org.slug
+                (root / "threads").mkdir(parents=True)
+                for name in ("first", "second"):
+                    (root / "threads" / name).write_bytes(b"x")
+                install_thread_file_schema(db)
+                capacity = ThreadFileCapacity(tmp_path, root, db)
+                with pytest.raises(UploadError) as pending:
+                    capacity.inventory()  # Walk now, verify on the next call.
+                assert pending.value.code == UploadCode.USAGE_UNAVAILABLE
+                assert capacity.inventory().used_bytes == 2
+                # Decode fails on the reservation side while object rows remain.
+                writer.execute(
+                    "INSERT INTO thread_file_usage_v1(usage_id,kind,epoch,reserved_bytes,"
+                    "materialized_bytes,held_bytes,complete,released,updated_at) "
+                    "VALUES('bad','reservation',0,CAST(x'ff' AS TEXT),0,0,0,0,0)"
+                )
+                writer.commit()
+                with pytest.raises(UploadError) as held:
+                    capacity.usage(UploadConfiguration())
+                assert held.value.code == UploadCode.USAGE_UNAVAILABLE
+                assert isinstance(held.value.__context__, sqlite3.OperationalError)
+            else:
+                with pytest.raises(sqlite3.OperationalError, match="decode") as held:
+                    db.list_tasks()
+
+            writer.execute("UPDATE tasks SET brief='new' WHERE id='TASK-1'")
+            writer.commit()
+
+            def borrow() -> tuple:
+                brief = db.execute("SELECT brief FROM tasks WHERE id='TASK-1'").fetchone()[0]
+                return brief, list_tokens(org.slug, org)
+
+            assert pool.submit(borrow).result(timeout=5) == ("new", {"rows": []})
+            assert held.value.__traceback__ is not None
+
+
 def test_failed_final_does_not_meter_next_read() -> None:
     from runtime.workflows.sequential_coding_final_history import validate_final_publication
     from runtime.workflows.sequential_history import _ReadBudget

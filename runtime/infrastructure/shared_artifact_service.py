@@ -6,7 +6,7 @@ writer owner; filesystem publication is journaled before replacing public bytes.
 from __future__ import annotations
 
 import hashlib
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Iterator
@@ -274,9 +274,10 @@ class SharedArtifactService:
                 elif row and name not in pending_names and (row['sha256'],row['size_bytes']) != (observed['sha256'],observed['size_bytes']):
                     raise SharedArtifactError(503, 'artifact_usage_unavailable', reason='known_bytes_changed', name=name)
             # Missing known bytes must not become a silent quota discount.
-            for row in conn.execute("SELECT g.* FROM shared_artifacts a JOIN shared_artifact_generations g ON g.name=a.name AND g.generation=a.current_generation WHERE g.state!='deleted'"):
-                if row['name'] not in public and row['name'] not in pending_names:
-                    raise SharedArtifactError(503, 'artifact_usage_unavailable', reason='known_bytes_missing', name=row['name'])
+            with closing(conn.execute("SELECT g.* FROM shared_artifacts a JOIN shared_artifact_generations g ON g.name=a.name AND g.generation=a.current_generation WHERE g.state!='deleted'")) as cursor:
+                for row in cursor:
+                    if row['name'] not in public and row['name'] not in pending_names:
+                        raise SharedArtifactError(503, 'artifact_usage_unavailable', reason='known_bytes_missing', name=row['name'])
             used = sum(i['size_bytes'] for i in (*public.values(), *internal.values()))
             conn.execute("UPDATE shared_artifact_org_state SET reconciliation_status='complete' WHERE id=1")
             return used, reserved

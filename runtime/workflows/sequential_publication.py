@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from typing import Any
 
 from runtime.workflows.sequential_engine import _engine_rows
@@ -16,13 +17,14 @@ def publication_page(conn: sqlite3.Connection, org_slug: str, after: int,
     engine index carries rowid; each candidate rechecks its org and identity.
     """
     keys = []
-    for (position,) in conn.execute("SELECT rowid FROM workflow_seq_runs "
+    with closing(conn.execute("SELECT rowid FROM workflow_seq_runs "
             "INDEXED BY workflow_seq_headroom_runs WHERE engine_version=2 "
-            "AND state IN ('running','held') AND rowid>? ORDER BY rowid LIMIT 33", (after,)):
-        budget.candidate()
-        _require(type(position) is int and position > 0, 'publication_discovery_invalid')
-        budget.reserve(64)
-        keys.append(position)
+            "AND state IN ('running','held') AND rowid>? ORDER BY rowid LIMIT 33", (after,))) as cursor:
+        for (position,) in cursor:
+            budget.candidate()
+            _require(type(position) is int and position > 0, 'publication_discovery_invalid')
+            budget.reserve(64)
+            keys.append(position)
     return keys[:32], keys[31] if len(keys) > 32 else 0
 
 

@@ -13,7 +13,7 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from enum import StrEnum
 from functools import lru_cache
@@ -341,18 +341,25 @@ def _decode(model: type[Closed], raw: bytes) -> Any:
 
 
 def _inventory(conn: sqlite3.Connection) -> tuple:
-    objects = tuple(tuple(r) for r in conn.execute(
+    with closing(conn.execute(
         "SELECT type,name,tbl_name,sql FROM sqlite_master "
         "WHERE tbl_name='team_move_operations' OR lower(name) GLOB 'team_move_*' ORDER BY name LIMIT 5"
-    ))
+    )) as cursor:
+        objects = tuple(tuple(r) for r in cursor)
     if len(objects) > 4:
         raise TeamMoveError("team_move_schema_mismatch")
-    metadata = tuple(tuple(tuple(r) for r in conn.execute(f"PRAGMA {p}(team_move_operations)"))
-                     for p in ("table_xinfo", "foreign_key_list", "index_list"))
-    indexes = tuple((r[1], tuple(tuple(x) for x in conn.execute(
-        "SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno", (r[1],)
-    ))) for r in conn.execute("PRAGMA index_list(team_move_operations)"))
-    return objects, metadata, indexes
+    metadata = []
+    for p in ("table_xinfo", "foreign_key_list", "index_list"):
+        with closing(conn.execute(f"PRAGMA {p}(team_move_operations)")) as rows:
+            metadata.append(tuple(tuple(r) for r in rows))
+    indexes = []
+    with closing(conn.execute("PRAGMA index_list(team_move_operations)")) as index_rows:
+        for r in index_rows:
+            with closing(conn.execute(
+                "SELECT * FROM pragma_index_xinfo(?) ORDER BY seqno", (r[1],)
+            )) as details:
+                indexes.append((r[1], tuple(tuple(x) for x in details)))
+    return objects, tuple(metadata), tuple(indexes)
 
 
 @lru_cache(maxsize=1)
@@ -502,19 +509,21 @@ def validate_team_move_schema(conn: sqlite3.Connection, *, org_slug: str | None 
         # unbounded Python objects. All history rows are validated, not active only.
         columns = tuple(c[0] for c in conn.execute("SELECT * FROM team_move_operations LIMIT 0").description)
         sizes = " + ".join(f'coalesce(length(CAST("{c}" AS BLOB)),0)' for c in columns)
-        for size, in conn.execute(f"SELECT {sizes} FROM team_move_operations"):
-            count += 1
-            total += size
-            if count > MAX_ROWS or total > MAX_SCAN_BYTES or time.monotonic() > deadline:
-                raise TeamMoveError("team_move_scan_bound")
-        for row in conn.execute("SELECT * FROM team_move_operations ORDER BY operation_id"):
-            record = dict(zip(columns, row))
-            _validate_row(record, org_slug)
-            total += _validate_audit_history(conn, record, budget=MAX_SCAN_BYTES - total)
-            _stages, size = _staging_history(conn, record, budget=MAX_SCAN_BYTES - total)
-            total += size
-            if time.monotonic() > deadline:
-                raise TeamMoveError("team_move_scan_deadline")
+        with closing(conn.execute(f"SELECT {sizes} FROM team_move_operations")) as cursor:
+            for size, in cursor:
+                count += 1
+                total += size
+                if count > MAX_ROWS or total > MAX_SCAN_BYTES or time.monotonic() > deadline:
+                    raise TeamMoveError("team_move_scan_bound")
+        with closing(conn.execute("SELECT * FROM team_move_operations ORDER BY operation_id")) as cursor:
+            for row in cursor:
+                record = dict(zip(columns, row))
+                _validate_row(record, org_slug)
+                total += _validate_audit_history(conn, record, budget=MAX_SCAN_BYTES - total)
+                _stages, size = _staging_history(conn, record, budget=MAX_SCAN_BYTES - total)
+                total += size
+                if time.monotonic() > deadline:
+                    raise TeamMoveError("team_move_scan_deadline")
         return True
     except (ValueError, TypeError, sqlite3.DatabaseError) as exc:
         if isinstance(exc, TeamMoveError):
@@ -540,57 +549,58 @@ def _validate_audit_history(conn: sqlite3.Connection, row: dict, *, budget: int)
     parameters = ("config:team-move:" + row["operation_id"], MAX_ROWS + 1)
     predicate = " FROM audit_log WHERE task_id=? AND action IN ('team_move_reserved','team_move_transition') ORDER BY id LIMIT ?"
     count, total = 0, 0
-    for size, in conn.execute("SELECT coalesce(length(CAST(payload AS BLOB)),0)" + predicate, parameters):
-        count += 1
-        total += size
-        if count > MAX_ROWS or total > budget or size > MAX_BYTES:
-            raise TeamMoveError("team_move_audit_bound")
+    with closing(conn.execute("SELECT coalesce(length(CAST(payload AS BLOB)),0)" + predicate, parameters)) as cursor:
+        for size, in cursor:
+            count += 1
+            total += size
+            if count > MAX_ROWS or total > budget or size > MAX_BYTES:
+                raise TeamMoveError("team_move_audit_bound")
     if count != row["state_revision"]:
         raise TeamMoveError("team_move_audit_history")
-    audits = conn.execute("SELECT agent,action,payload" + predicate, parameters)
-    last = None
-    resume = None
-    recovered = False
-    empty_progress_digest = _digest(_bytes(_empty_progress()))
-    admission = json.loads(row["admission_bytes"])
-    keys = {"operation_id", "request_digest", "phase", "state_revision", "admission", "progress_digest", "decision_digest", "diagnostic_digest", "receipt_digest"}
-    for revision, audit in enumerate(audits, 1):
-        if type(audit[2]) is not str or len(audit[2].encode()) > MAX_BYTES:
-            raise TeamMoveError("team_move_audit_bound")
-        payload = json.loads(audit[2], object_pairs_hook=_unique_object)
-        if (not isinstance(payload, dict) or set(payload) != keys or audit[0] != "founder"
-                or audit[1] != ("team_move_reserved" if revision == 1 else "team_move_transition")
-                or type(payload["state_revision"]) is not int or payload["state_revision"] != revision
-                or payload["operation_id"] != row["operation_id"]
-                or payload["request_digest"] != row["request_digest"] or payload["admission"] != admission
-                or (revision == 1 and payload["phase"] != "waiting")):
-            raise TeamMoveError("team_move_audit_history")
-        phase = Phase(payload["phase"])
-        if any(value is not None and (
-                not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
-        ) for value in (payload["progress_digest"], payload["decision_digest"],
-                        payload["diagnostic_digest"], payload["receipt_digest"])):
-            raise TeamMoveError("team_move_audit_digest")
-        precommit = phase in {Phase.WAITING, Phase.REFUSED, Phase.ABANDONED}
-        if (payload["progress_digest"] is None
-                or (precommit and payload["progress_digest"] != empty_progress_digest)
-                or ((payload["decision_digest"] is None) != precommit)
-                or ((payload["receipt_digest"] is not None) != (phase in TERMINAL))
-                or (phase in {Phase.REFUSED, Phase.ABANDONED, Phase.REPAIR_REQUIRED} and payload["diagnostic_digest"] is None)
-                or (revision == 1 and payload["diagnostic_digest"] is not None)):
-            raise TeamMoveError("team_move_audit_lifecycle")
-        if last is not None:
-            previous = Phase(last["phase"])
-            resume = _transition_resume_phase(previous, phase, resume)
-            if last["decision_digest"] is not None and payload["decision_digest"] != last["decision_digest"]:
-                raise TeamMoveError("team_move_audit_decision_rewrite")
-            if previous is Phase.REPAIR_REQUIRED and phase is not Phase.REPAIR_REQUIRED:
-                recovered = True
-            if phase is previous and all(payload[k] == last[k] for k in (
-                "progress_digest", "decision_digest", "diagnostic_digest", "receipt_digest"
-            )):
-                raise TeamMoveError("team_move_audit_unchanged_replay")
-        last = payload
+    with closing(conn.execute("SELECT agent,action,payload" + predicate, parameters)) as audits:
+        last = None
+        resume = None
+        recovered = False
+        empty_progress_digest = _digest(_bytes(_empty_progress()))
+        admission = json.loads(row["admission_bytes"])
+        keys = {"operation_id", "request_digest", "phase", "state_revision", "admission", "progress_digest", "decision_digest", "diagnostic_digest", "receipt_digest"}
+        for revision, audit in enumerate(audits, 1):
+            if type(audit[2]) is not str or len(audit[2].encode()) > MAX_BYTES:
+                raise TeamMoveError("team_move_audit_bound")
+            payload = json.loads(audit[2], object_pairs_hook=_unique_object)
+            if (not isinstance(payload, dict) or set(payload) != keys or audit[0] != "founder"
+                    or audit[1] != ("team_move_reserved" if revision == 1 else "team_move_transition")
+                    or type(payload["state_revision"]) is not int or payload["state_revision"] != revision
+                    or payload["operation_id"] != row["operation_id"]
+                    or payload["request_digest"] != row["request_digest"] or payload["admission"] != admission
+                    or (revision == 1 and payload["phase"] != "waiting")):
+                raise TeamMoveError("team_move_audit_history")
+            phase = Phase(payload["phase"])
+            if any(value is not None and (
+                    not isinstance(value, str) or re.fullmatch(r"[0-9a-f]{64}", value) is None
+            ) for value in (payload["progress_digest"], payload["decision_digest"],
+                            payload["diagnostic_digest"], payload["receipt_digest"])):
+                raise TeamMoveError("team_move_audit_digest")
+            precommit = phase in {Phase.WAITING, Phase.REFUSED, Phase.ABANDONED}
+            if (payload["progress_digest"] is None
+                    or (precommit and payload["progress_digest"] != empty_progress_digest)
+                    or ((payload["decision_digest"] is None) != precommit)
+                    or ((payload["receipt_digest"] is not None) != (phase in TERMINAL))
+                    or (phase in {Phase.REFUSED, Phase.ABANDONED, Phase.REPAIR_REQUIRED} and payload["diagnostic_digest"] is None)
+                    or (revision == 1 and payload["diagnostic_digest"] is not None)):
+                raise TeamMoveError("team_move_audit_lifecycle")
+            if last is not None:
+                previous = Phase(last["phase"])
+                resume = _transition_resume_phase(previous, phase, resume)
+                if last["decision_digest"] is not None and payload["decision_digest"] != last["decision_digest"]:
+                    raise TeamMoveError("team_move_audit_decision_rewrite")
+                if previous is Phase.REPAIR_REQUIRED and phase is not Phase.REPAIR_REQUIRED:
+                    recovered = True
+                if phase is previous and all(payload[k] == last[k] for k in (
+                    "progress_digest", "decision_digest", "diagnostic_digest", "receipt_digest"
+                )):
+                    raise TeamMoveError("team_move_audit_unchanged_replay")
+            last = payload
     if (last is None or last["phase"] != row["phase"]
             or last["progress_digest"] != _digest(row["progress_bytes"])
             or last["decision_digest"] != (_digest(row["decision_bytes"]) if row["decision_bytes"] else None)
@@ -640,36 +650,36 @@ def _staging_history(conn, row, *, budget=MAX_SCAN_BYTES):
         total += len(raw.encode())
         if total > budget:
             raise TeamMoveError("team_move_staging_history_bound")
-    rows = conn.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? AND action='team_move_staging' ORDER BY id LIMIT ?",
-        ("config:team-move:" + row["operation_id"], 577))
-    for index, audit in enumerate(rows):
-        if not protocol or audit[0] <= protocol[0][0]:
-            raise TeamMoveError("team_move_staging_protocol_missing")
-        raw = audit[2]
-        if type(raw) is not str or len(raw.encode()) > 16384:
-            raise TeamMoveError("team_move_staging_history_bound")
-        total += len(raw.encode())
-        if index >= 576 or total > budget:
-            raise TeamMoveError("team_move_staging_history_bound")
-        value = json.loads(raw, object_pairs_hook=_unique_object)
-        fact = _decode(StagingFact, json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
-        if audit[1] != "founder" or fact.request_digest != row["request_digest"] or fact.owner_id not in owners:
-            raise TeamMoveError("team_move_staging_owner_unknown")
-        prior = stages.get(fact.stage_id)
-        if prior is None:
-            if fact.state != "intent":
-                raise TeamMoveError("team_move_staging_intent_missing")
-        elif (prior.state == "disposed" or fact.state == "intent"
-                or (prior.state == "acquired" and fact.state != "disposed")
-                or (prior.state == "intent" and fact.state == "disposed" and (fact.disposition != "absent" or fact.identity is not None))
-                or any(getattr(prior, k) != getattr(fact, k) for k in ("version", "request_digest", "stage_id", "owner_id", "path", "parent"))
-                or (prior.identity is not None and fact.identity != prior.identity)):
-            raise TeamMoveError("team_move_staging_history_rewrite")
-        image = next(i for i in _decode(MoveRequest, row["request_bytes"]).files if i.path == fact.path)
-        if fact.identity is not None and (fact.identity.mode != image.identity.mode
-                or fact.identity.device != image.identity.device or fact.identity.device != fact.parent.device):
-            raise TeamMoveError("team_move_staging_identity_mismatch")
-        stages[fact.stage_id] = fact
+    with closing(conn.execute("SELECT id,agent,payload FROM audit_log WHERE task_id=? AND action='team_move_staging' ORDER BY id LIMIT ?",
+        ("config:team-move:" + row["operation_id"], 577))) as rows:
+        for index, audit in enumerate(rows):
+            if not protocol or audit[0] <= protocol[0][0]:
+                raise TeamMoveError("team_move_staging_protocol_missing")
+            raw = audit[2]
+            if type(raw) is not str or len(raw.encode()) > 16384:
+                raise TeamMoveError("team_move_staging_history_bound")
+            total += len(raw.encode())
+            if index >= 576 or total > budget:
+                raise TeamMoveError("team_move_staging_history_bound")
+            value = json.loads(raw, object_pairs_hook=_unique_object)
+            fact = _decode(StagingFact, json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode())
+            if audit[1] != "founder" or fact.request_digest != row["request_digest"] or fact.owner_id not in owners:
+                raise TeamMoveError("team_move_staging_owner_unknown")
+            prior = stages.get(fact.stage_id)
+            if prior is None:
+                if fact.state != "intent":
+                    raise TeamMoveError("team_move_staging_intent_missing")
+            elif (prior.state == "disposed" or fact.state == "intent"
+                    or (prior.state == "acquired" and fact.state != "disposed")
+                    or (prior.state == "intent" and fact.state == "disposed" and (fact.disposition != "absent" or fact.identity is not None))
+                    or any(getattr(prior, k) != getattr(fact, k) for k in ("version", "request_digest", "stage_id", "owner_id", "path", "parent"))
+                    or (prior.identity is not None and fact.identity != prior.identity)):
+                raise TeamMoveError("team_move_staging_history_rewrite")
+            image = next(i for i in _decode(MoveRequest, row["request_bytes"]).files if i.path == fact.path)
+            if fact.identity is not None and (fact.identity.mode != image.identity.mode
+                    or fact.identity.device != image.identity.device or fact.identity.device != fact.parent.device):
+                raise TeamMoveError("team_move_staging_identity_mismatch")
+            stages[fact.stage_id] = fact
     if protocol:
         progress = _decode(Progress, row["progress_bytes"])
         replaced = {f.path for f in stages.values() if f.disposition == "replaced"}

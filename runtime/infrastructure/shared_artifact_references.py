@@ -11,6 +11,7 @@ import re
 import sqlite3
 import time
 from collections import defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -54,12 +55,13 @@ class ReferenceProof:
 
     def _read(self, sql: str, values: tuple = (), *, count_bytes: bool = True) -> list[dict]:
         result = []
-        for row in self.conn.execute(sql, values):
-            self.rows += 1
-            if count_bytes:
-                self.bytes += sum(len(v.encode('utf-8')) for v in row if isinstance(v, str))
-            self._check()
-            result.append(dict(row))
+        with closing(self.conn.execute(sql, values)) as cursor:
+            for row in cursor:
+                self.rows += 1
+                if count_bytes:
+                    self.bytes += sum(len(v.encode('utf-8')) for v in row if isinstance(v, str))
+                self._check()
+                result.append(dict(row))
         return result
 
     def _fresh(self) -> None:

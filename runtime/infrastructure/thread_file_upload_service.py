@@ -19,7 +19,7 @@ import time
 import weakref
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -307,8 +307,9 @@ class ThreadFileUploads:
             validate_thread_file_schema(db._conn)
             cursor = db._conn.execute("SELECT * FROM thread_file_operations_v1 "
                                      "WHERE state NOT IN ('failed','cancelled','expired','bound')")
-            columns = [d[0] for d in cursor.description]
-            rows = [_ManifestRow(zip(columns, row)) for row in cursor]
+            with closing(cursor):
+                columns = [d[0] for d in cursor.description]
+                rows = [_ManifestRow(zip(columns, row)) for row in cursor]
         self._recovery = deque(row["operation_id"] for row in rows)
         self._recovery_lock = threading.Lock()
         self._recovery_counts = dict(settled=0, held=0, pinned=0)
@@ -898,11 +899,11 @@ class ThreadFileUploads:
 
     @staticmethod
     def _read(conn: sqlite3.Connection, operation_id: str) -> dict[str, Any]:
-        cursor = conn.execute("SELECT * FROM thread_file_operations_v1 WHERE operation_id=?", (operation_id,))
-        row = cursor.fetchone()
-        if row is None:
-            raise UploadError(UploadCode.NOT_FOUND)
-        return _ManifestRow(zip((d[0] for d in cursor.description), row))
+        with closing(conn.execute("SELECT * FROM thread_file_operations_v1 WHERE operation_id=?", (operation_id,))) as cursor:
+            row = cursor.fetchone()
+            if row is None:
+                raise UploadError(UploadCode.NOT_FOUND)
+            return _ManifestRow(zip((d[0] for d in cursor.description), row))
 
     def _row(self, operation_id: str) -> dict[str, Any]:
         with self.db._lock:

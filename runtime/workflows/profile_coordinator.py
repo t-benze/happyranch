@@ -29,7 +29,7 @@ import stat
 import time
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1315,24 +1315,29 @@ class ProfileCoordinator:
             conn = org.db._conn
             pointer = authority._pointer(conn, authority.namespace)
             active = authority._active_journal(conn, authority.namespace)
-            leases = tuple(tuple(r) for r in conn.execute(
+            with closing(conn.execute(
                 "SELECT namespace,owner_token,owner_pid FROM workflow_publication_leases ORDER BY namespace"
-            ))
+            )) as cursor:
+                leases = tuple(tuple(r) for r in cursor)
             if any(not isinstance(r[1], str) or not r[1] or type(r[2]) is not int or r[2] <= 0 for r in leases):
                 raise ProfileCoordinatorError("profile_consumer_changed")
             live = any(r[0] == authority.namespace and _pid_is_live(r[2]) for r in leases)
-            operations = tuple(tuple(r) for r in conn.execute("SELECT * FROM workflow_profile_operations ORDER BY id"))
-            journals = tuple(tuple(r) for r in conn.execute("SELECT * FROM workflow_publication_journals ORDER BY id"))
+            with closing(conn.execute("SELECT * FROM workflow_profile_operations ORDER BY id")) as cursor:
+                operations = tuple(tuple(r) for r in cursor)
+            with closing(conn.execute("SELECT * FROM workflow_publication_journals ORDER BY id")) as cursor:
+                journals = tuple(tuple(r) for r in cursor)
             history = NativeWriterStore(org.db, org.slug).history_uncommitted()
             native = native_owner_uncommitted(org.db)
             writers = () if native is None else (native.writer_epoch, _canonical_bytes(native.writers))
-            return (pointer, None if active is None else tuple(active), live, leases,
-                    self._dependency_mirror_snapshot(org), operations, journals,
-                    tuple((key, value.model_dump_json()) for key, value in sorted(history.items())),
-                    writers, (id(org), org.slug, org.root, id(org.db), org.db.db_path, id(authority)),
-                    tuple(tuple(r) for r in conn.execute("SELECT * FROM workflow_profile_leases ORDER BY profile_name")),
-                    tuple(tuple(r) for r in conn.execute("SELECT id,task_id,agent,payload FROM audit_log "
-                                                        "WHERE action='team_move_native_writer' ORDER BY id")))
+            revision = (pointer, None if active is None else tuple(active), live, leases,
+                        self._dependency_mirror_snapshot(org), operations, journals,
+                        tuple((key, value.model_dump_json()) for key, value in sorted(history.items())),
+                        writers, (id(org), org.slug, org.root, id(org.db), org.db.db_path, id(authority)))
+            with closing(conn.execute("SELECT * FROM workflow_profile_leases ORDER BY profile_name")) as rows:
+                profile_leases = tuple(tuple(r) for r in rows)
+            with closing(conn.execute("SELECT id,task_id,agent,payload FROM audit_log "
+                                      "WHERE action='team_move_native_writer' ORDER BY id")) as rows:
+                return (*revision, profile_leases, tuple(tuple(r) for r in rows))
 
     def _capture_org_dependencies(self, org: OrgState, *, completed_writer_invocation: str | None = None,
                                   attachment: bool = False) -> _OrgDependencyCapture:

@@ -1,7 +1,7 @@
 """Org-local attribute storage. Transport authorization belongs to callers."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import json
 from typing import Any
@@ -91,14 +91,14 @@ class TaskAttributesMixin:
         by_id = {d["definition_id"]: d["key"] for d in definitions}
         for offset in range(0, len(task_ids), 200):
             chunk = task_ids[offset:offset + 200]
-            rows = self._conn.execute(
+            with closing(self._conn.execute(
                 "SELECT task_id,definition_id,present,value_json FROM task_attribute_values "
                 f"WHERE task_id IN ({','.join('?' for _ in chunk)}) "
                 f"AND definition_id IN ({','.join('?' for _ in by_id)})",
                 (*chunk, *by_id),
-            )
-            for row in rows:
-                result[row["task_id"]][by_id[row["definition_id"]]] = _presence(row["present"], row["value_json"])
+            )) as rows:
+                for row in rows:
+                    result[row["task_id"]][by_id[row["definition_id"]]] = _presence(row["present"], row["value_json"])
         return result
 
     @contextmanager

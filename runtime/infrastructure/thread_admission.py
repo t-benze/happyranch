@@ -10,6 +10,7 @@ import hashlib
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import closing
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
@@ -260,35 +261,36 @@ class ThreadAdmissionStore:
             "SELECT id,agent,CASE WHEN typeof(payload)='text' AND length(CAST(payload AS BLOB))<=16384 "
             "THEN payload END AS payload FROM audit_log WHERE task_id=? AND action=? ORDER BY id LIMIT 1025",
             (inv.thread_id, action))
-        result, size = [], 0
-        for row in rows:
-            raw = row["payload"]
-            if type(raw) is not str or len(raw.encode()) > 16384 or len(result) >= 1024:
-                raise ValueError("cleanup fact bound")
-            size += len(raw.encode())
-            if size > 2 * 1024 * 1024:
-                raise ValueError("cleanup fact history bound")
-            def unique(pairs: list[tuple[str, Any]]) -> dict:
-                value = {}
-                for key, item in pairs:
-                    if key in value:
-                        raise ValueError("duplicate cleanup fact key")
-                    value[key] = item
-                return value
-            json.loads(raw, object_pairs_hook=unique)
-            fact = model.model_validate_json(raw, strict=True)
-            owner = fact.owner if isinstance(fact, ThreadCleanupEvidence) else fact
-            org = owner.org if isinstance(fact, ThreadCleanupEvidence) else owner.org_slug
-            if (org, owner.thread_id, owner.agent_id) != (self.org_slug, inv.thread_id, row["agent"]):
-                raise ValueError("cleanup fact scope")
-            if owner.invocation_id == inv.id:
-                if (owner.agent_id != inv.agent_name or owner.session_id != inv.session_id
-                        and not (isinstance(fact, ThreadNoLaunchClosure) and inv.session_id is None)):
-                    raise ValueError("cleanup fact invocation")
-                result.append((row["id"], fact))
-            else:
-                # Count siblings toward the same bound, without selecting them.
-                result.append((row["id"], None))
+        with closing(rows):
+            result, size = [], 0
+            for row in rows:
+                raw = row["payload"]
+                if type(raw) is not str or len(raw.encode()) > 16384 or len(result) >= 1024:
+                    raise ValueError("cleanup fact bound")
+                size += len(raw.encode())
+                if size > 2 * 1024 * 1024:
+                    raise ValueError("cleanup fact history bound")
+                def unique(pairs: list[tuple[str, Any]]) -> dict:
+                    value = {}
+                    for key, item in pairs:
+                        if key in value:
+                            raise ValueError("duplicate cleanup fact key")
+                        value[key] = item
+                    return value
+                json.loads(raw, object_pairs_hook=unique)
+                fact = model.model_validate_json(raw, strict=True)
+                owner = fact.owner if isinstance(fact, ThreadCleanupEvidence) else fact
+                org = owner.org if isinstance(fact, ThreadCleanupEvidence) else owner.org_slug
+                if (org, owner.thread_id, owner.agent_id) != (self.org_slug, inv.thread_id, row["agent"]):
+                    raise ValueError("cleanup fact scope")
+                if owner.invocation_id == inv.id:
+                    if (owner.agent_id != inv.agent_name or owner.session_id != inv.session_id
+                            and not (isinstance(fact, ThreadNoLaunchClosure) and inv.session_id is None)):
+                        raise ValueError("cleanup fact invocation")
+                    result.append((row["id"], fact))
+                else:
+                    # Count siblings toward the same bound, without selecting them.
+                    result.append((row["id"], None))
         return [(key, fact) for key, fact in result if fact is not None]
 
     def no_launch_closures_uncommitted(self, inv: Any) -> list[tuple[int, ThreadNoLaunchClosure]]:
@@ -312,8 +314,8 @@ class ThreadAdmissionStore:
             "length(CAST(payload AS BLOB))<=16384 THEN payload END AS payload FROM audit_log "
             "WHERE task_id=? AND action='thread_move_lifecycle' AND id>? AND id<=? ORDER BY id LIMIT 1024",
             (inv.thread_id, after, frontier))
-        size, started = 0, time.monotonic()
         try:
+            size, started = 0, time.monotonic()
             for row in cursor:
                 raw = row["payload"]
                 if type(raw) is not str:
@@ -391,26 +393,28 @@ class ThreadAdmissionStore:
 
     def read_final_uncommitted(self, inv: Any) -> tuple[int, ThreadLifecycle] | None:
         """Final selected lifecycle state with its audit row id (same replay)."""
+        final = None
         rows = self.db._conn.execute(
             "SELECT id,agent,payload FROM audit_log WHERE task_id=? "
             "AND action='thread_move_lifecycle' ORDER BY id", (inv.thread_id,),
         )
-        final = None
         try:
             for row, state in self._replay_states(inv, rows, check=lambda: None):
                 final = (int(row["id"]), state)
         except (ValueError, TypeError, ValidationError) as exc:
             from runtime.orchestrator.team_move import DeferredTeamMove
             raise DeferredTeamMove("team_move_thread_audit_unavailable") from exc
+        finally:
+            rows.close()
         return final
 
     def read_attestation_uncommitted(self, inv: Any) -> AbortPredecessorAttestation | None:
         """Strict read; any malformed same-thread attestation fails closed."""
+        found = None
         rows = self.db._conn.execute(
             "SELECT agent,payload FROM audit_log WHERE task_id=? AND action=? ORDER BY id",
             (inv.thread_id, ATTESTATION_ACTION),
         )
-        found = None
         try:
             for row in rows:
                 raw = row["payload"]
@@ -428,6 +432,8 @@ class ThreadAdmissionStore:
         except (ValueError, TypeError, ValidationError) as exc:
             from runtime.orchestrator.team_move import DeferredTeamMove
             raise DeferredTeamMove("thread_abort_attestation_unavailable") from exc
+        finally:
+            rows.close()
         return found
 
     def append_attestation_uncommitted(self, inv: Any, record: AbortPredecessorAttestation) -> int:
@@ -446,17 +452,19 @@ class ThreadAdmissionStore:
 
     def read_uncommitted(self, inv: Any) -> ThreadLifecycle | None:
         # Scope remains the real thread ID, not an overloaded task identity.
+        prior = None
         rows = self.db._conn.execute(
             "SELECT agent,payload FROM audit_log WHERE task_id=? "
             "AND action='thread_move_lifecycle' ORDER BY id", (inv.thread_id,),
         )
-        prior = None
         try:
             for _, state in self._replay_states(inv, rows, check=lambda: None):
                 prior = state
         except (ValueError, TypeError, ValidationError) as exc:
             from runtime.orchestrator.team_move import DeferredTeamMove
             raise DeferredTeamMove("team_move_thread_audit_unavailable") from exc
+        finally:
+            rows.close()
         return prior
 
     def _replay_bounded(
@@ -627,11 +635,12 @@ class _ThreadLifecycleSegment:
                     "SELECT id,agent,payload FROM audit_log WHERE task_id=? "
                     "AND action='thread_move_lifecycle' ORDER BY id", (self.thread_id,),
                 )
-                decoded: dict[int, list[tuple[Mapping[str, Any], ThreadLifecycle]]] = {}
-                # All common siblings validate even when selected history is
-                # absent. Selected append/initial/session errors stay lazy.
-                for row, state in self.store._decode_states(self.thread_id, rows, check=lambda: None):
-                    decoded.setdefault(state.invocation_id, []).append((row, state))
+                with closing(rows):
+                    decoded: dict[int, list[tuple[Mapping[str, Any], ThreadLifecycle]]] = {}
+                    # All common siblings validate even when selected history is
+                    # absent. Selected append/initial/session errors stay lazy.
+                    for row, state in self.store._decode_states(self.thread_id, rows, check=lambda: None):
+                        decoded.setdefault(state.invocation_id, []).append((row, state))
                 self.decoded = decoded
             key = (inv.id, inv.agent_name, inv.session_id)
             if key not in self.selected:

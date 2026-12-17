@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sqlite3
 
+from contextlib import closing
 from runtime.infrastructure.workflow_sequential_ownership import read_sequential_owner
 from runtime.workflows.sequential_history import (
     SequentialHistory, _ReadBudget, _native_contract, _read_layout, _require, _sql_budget,
@@ -59,12 +60,13 @@ def view_history(conn: sqlite3.Connection, *, org_slug: str, kind: str,
             'FROM (' + query.replace('SELECT run_id ', 'SELECT run_id AS page_key ', 1)
                 .replace('SELECT id ', 'SELECT id AS page_key ', 1) + ')')
         keys = []
-        for row in conn.execute(query, args):
-            budget.candidate()
-            key = row[0]
-            _require(type(key) is str and bool(key) and '\x00' not in key, 'identity_invalid')
-            budget.reserve(512 + 4 * len(key.encode('utf8')))
-            keys.append(key)
+        with closing(conn.execute(query, args)) as cursor:
+            for row in cursor:
+                budget.candidate()
+                key = row[0]
+                _require(type(key) is str and bool(key) and '\x00' not in key, 'identity_invalid')
+                budget.reserve(512 + 4 * len(key.encode('utf8')))
+                keys.append(key)
     page = keys[:32]
     with _sql_budget(conn, observed):
         _native_contract(conn, observed)
