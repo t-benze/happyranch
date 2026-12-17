@@ -20,6 +20,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Any, TypeVar
 
+from runtime.daemon.task_discussion_reads import message_cards
 from runtime.orchestrator.context_builder import refresh_session_instructions
 from runtime.config import (
     Settings,
@@ -270,7 +271,7 @@ def _render_attachments_for_prompt(m: ThreadMessage) -> str:
     return "\n".join(lines)
 
 
-def _render_message(m: ThreadMessage) -> str:
+def _render_message(m: ThreadMessage, card: dict | None = None) -> str:
     ts = m.created_at.isoformat()
     speaker = m.speaker
     if speaker.startswith("guest:"):
@@ -278,6 +279,9 @@ def _render_message(m: ThreadMessage) -> str:
     if m.kind is ThreadMessageKind.MESSAGE:
         head = f"[Message {m.seq} — {speaker} · {ts}]"
         body = m.body_markdown or ""
+        if card:
+            # Historical reference only. Never feed this into address parsing.
+            body += "\nTask discussion: " + json.dumps(card, ensure_ascii=False)
         attachments = _render_attachments_for_prompt(m)
         return "\n".join(filter(None, [head, "", body, attachments])) + "\n---"
     if m.kind is ThreadMessageKind.DECLINE:
@@ -889,11 +893,12 @@ def build_thread_prompt(
     name_metadata=None,
     history_omitted: bool = False,
     guests: list[dict] | tuple = (),
+    cards: dict[int, dict] | None = None,
 ) -> str:
     from runtime.orchestrator.active_authority_policy import assert_no_reserved_team_policy_header
     triggering = next((m for m in messages if m.seq == triggering_seq), None)
     parts_str = ", ".join(identity_display(name_metadata, p.agent_name) for p in participants)
-    history = "\n".join(_render_message(m) for m in messages)
+    history = "\n".join(_render_message(m, (cards or {}).get(m.id)) for m in messages)
     assert_no_reserved_team_policy_header(thread.subject, source="thread subject")
     assert_no_reserved_team_policy_header(history, source="thread history")
     forwarded = (
@@ -949,6 +954,7 @@ def build_thread_delta_prompt(
     name_metadata=None,
     participant_ids=(),
     guests: list[dict] | tuple = (),
+    cards: dict[int, dict] | None = None,
 ) -> str:
     """Turn 2+ prompt for a resumed agent session (issue #53).
 
@@ -968,7 +974,7 @@ def build_thread_delta_prompt(
         triggering_message=triggering_message,
     )
     doctrine = _decline_by_default_doctrine() if purpose == "reply" else ""
-    delta = "\n".join(_render_message(m) for m in new_messages)
+    delta = "\n".join(_render_message(m, (cards or {}).get(m.id)) for m in new_messages)
     assert_no_reserved_team_policy_header(thread.subject, source="thread subject")
     assert_no_reserved_team_policy_header(delta, source="thread delta")
     tz, label = resolve_org_timezone_display(org_config)
@@ -1695,6 +1701,8 @@ async def _run_invocation_owned(
             purpose=inv.purpose.value, invoked_agent=inv.agent_name,
         )
 
+        cards = message_cards(org_state.db, inv.thread_id, messages)
+
         def _full_prompt(
             selected: list[ThreadMessage], *, suffix: str = "", note: str = escalation_note,
         ) -> str:
@@ -1708,7 +1716,7 @@ async def _run_invocation_owned(
                 active_policy_section=active_policy_section,
                 name_metadata=read_name_metadata(org_state),
                 history_omitted=len(selected) < len(messages),
-                guests=org_state.db.list_thread_guests(inv.thread_id),
+                guests=org_state.db.list_thread_guests(inv.thread_id), cards=cards,
             )
             if suffix:
                 return body + "\n" + (note + "\n" if note else "") + range_note + suffix
@@ -1726,7 +1734,7 @@ async def _run_invocation_owned(
                 repo_refresh_note=repo_refresh_note, active_policy_section=active_policy_section,
                 name_metadata=read_name_metadata(org_state),
                 participant_ids=[p.agent_name for p in participants],
-                guests=org_state.db.list_thread_guests(inv.thread_id),
+                guests=org_state.db.list_thread_guests(inv.thread_id), cards=cards,
             ) + ("\n" + escalation_note if escalation_note else "") + range_note
 
         prompt_messages = [m for m in messages if m.seq > last_seq] if can_resume else messages

@@ -46,21 +46,20 @@ export const revokeThreadGuest = (
   request(`/orgs/${slug}/threads/${threadId}/guests/${guestId}/revoke`, { method: 'POST' });
 
 /**
- * A direct dispatch or associated root revisit. Mirrors the summary dict the
+ * A direct dispatch, associated root revisit or manually linked root. Mirrors the summary dict the
  * daemon returns from GET /threads/{thread_id}/tasks — see
  * `Database.list_tasks_by_thread`.
  */
-export interface ThreadTaskSummary {
+export type ThreadTaskSummary = {
   id: string;
   status: TaskStatus;
-  brief: string;
   assigned_agent: string | null;
   created_at: string;
   parent_task_id: string | null;
   dispatched_from_thread_id?: string | null;
   originating_thread_id?: string | null;
   originating_task_id?: string | null;
-}
+} & ({ manual: true; brief?: never } | { manual?: false; brief: string });
 
 /** Agent-only response mirrors; these routes require an invocation token. */
 export interface ThreadDispatchResponse {

@@ -287,3 +287,56 @@ export const getTaskPauseOverview = (
   params?: { limit?: number; before?: string },
 ): Promise<TaskPauseOverview> =>
   request(`/orgs/${slug}/tasks/pause-overview`, { params });
+
+export type DiscussionDraft = { question: string } & (
+  | { new: { subject: string; agent_ids: string[] }; existing?: never }
+  | { existing: { thread_id: string }; new?: never }
+);
+
+export type DiscussionPreview =
+  | { eligible: false; reason: 'already_linked'; code: 'already_linked'; root_id: string; thread_id: string }
+  | (import('./types').DiscussionCard & {
+      question: string;
+      destination: { kind: 'new' | 'existing'; thread_id: string | null; subject: string };
+      audience: { founder: true; agents: string[]; archived: boolean; guests: { guest_id: string; state: string }[] };
+      owner_absent: boolean;
+      owner_id: string | null;
+      warning: { kind: 'permanent_whole_tree'; root_id: string; later_internal_readers: true };
+    } & (
+      | { eligible: true; reason: null; expires_at: number; preview_digest: string }
+      | { eligible: false; reason: 'thread_archived' | 'guest_audience' | 'agent_unavailable' }
+    ));
+
+export type DiscussionCommit = DiscussionDraft & {
+  preview_digest: string;
+  /** Prefix a fresh random UUID with the preview's expires_at and a dot. */
+  request_key: string;
+};
+
+export interface DiscussionReceipt {
+  state: 'committed';
+  selected_id: string;
+  root_id: string;
+  thread_id: string;
+  message_id: number;
+  seq: number;
+  delivery: 'inline' | 'pending';
+}
+
+const discussionPath = (slug: string, taskId: string) =>
+  `/orgs/${slug}/tasks/${encodeURIComponent(taskId)}/discussion`;
+
+export const previewTaskDiscussion = (
+  slug: string, taskId: string, body: DiscussionDraft, signal?: AbortSignal,
+): Promise<DiscussionPreview> =>
+  request(`${discussionPath(slug, taskId)}/preview`, { method: 'POST', body, signal, replayOnUnauthorized: false });
+
+export const commitTaskDiscussion = (
+  slug: string, taskId: string, body: DiscussionCommit,
+): Promise<DiscussionReceipt> =>
+  request(discussionPath(slug, taskId), { method: 'POST', body, replayOnUnauthorized: false });
+
+export const getTaskDiscussionReceipt = (
+  slug: string, taskId: string, key: string,
+): Promise<DiscussionReceipt | { state: 'uncertain' | 'absent' }> =>
+  request(`${discussionPath(slug, taskId)}/receipts/${encodeURIComponent(key)}`);

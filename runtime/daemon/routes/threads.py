@@ -28,6 +28,7 @@ from runtime.daemon.routes._doctrine import SELF_DISPATCH_HINT
 from runtime.daemon.routes._org_dep import OrgDep, OrgStreamDep, _stream_org_events, _stream_org_reader
 from runtime.daemon.runner import enqueue_task
 from runtime.daemon.state import DaemonState
+from runtime.daemon.task_discussion_reads import message_cards, task_href, thread_tasks
 from runtime.daemon.thread_queue import ThreadJob
 from runtime.infrastructure.db.tasks import TaskThreadOriginUnavailable
 from runtime.infrastructure.db.task_attributes import AttributeStoreError
@@ -1392,7 +1393,7 @@ def _responder_entry(e: dict) -> ResponderStatusEntry:
     )
 
 
-def _msg_to_dict(m, responders: list[dict] | None = None) -> dict:
+def _msg_to_dict(m, responders: list[dict] | None = None, *, slug: str | None = None, card: dict | None = None) -> dict:
     d = {
         "seq": m.seq,
         "speaker": m.speaker,
@@ -1405,6 +1406,11 @@ def _msg_to_dict(m, responders: list[dict] | None = None) -> dict:
         ],
         "created_at": m.created_at.isoformat(),
     }
+    if card is not None:
+        d["discussion_card"] = card
+    payload = m.system_payload or {}
+    if slug and m.kind is ThreadMessageKind.SYSTEM and payload.get("kind_tag") == "task_discussion_result":
+        d["root_href"] = task_href(slug, payload["root_id"])
     if responders is not None:
         d["responder_status"] = [
             _responder_entry(e).model_dump(mode="json") for e in responders
@@ -1519,6 +1525,7 @@ async def get_thread_endpoint(
     participants = [p.agent_name for p in org.db.list_thread_participants(thread_id)]
     artifact_service(org)
     msgs = org.db.list_thread_messages(thread_id, limit=200)
+    cards = message_cards(org.db, thread_id, msgs)
     responders_by_seq = org.db.list_invocations_for_thread_grouped_by_seq(thread_id)
     d = _thread_row_to_dict(t)
     d["participants"] = participants
@@ -1530,7 +1537,7 @@ async def get_thread_endpoint(
     # REPLY). The blanket lookup surfaces the followup in-flight strip on its
     # system row without contaminating message rows.
     d["messages"] = [
-        _msg_to_dict(m, responders=responders_by_seq.get(m.seq))
+        _msg_to_dict(m, responders=responders_by_seq.get(m.seq), slug=slug, card=cards.get(m.id))
         for m in msgs
     ]
     d["reply_delivery"] = [
@@ -1666,13 +1673,14 @@ async def list_thread_messages_endpoint(
     if has_more:
         msgs = msgs[:effective_limit]
     next_since_seq = msgs[-1].seq if msgs else since_seq
+    cards = message_cards(org.db, thread_id, msgs)
     responders_by_seq = org.db.list_invocations_for_thread_grouped_by_seq(thread_id)
     # Unconditional responders lookup — see get_thread_endpoint: entries are
     # keyed by their own triggering_seq and carry the authoritative purpose on
     # the wire (TASK-5553), so a REPLY anchored on a system row stays a REPLY.
     return {
         "messages": [
-            _msg_to_dict(m, responders=responders_by_seq.get(m.seq))
+            _msg_to_dict(m, responders=responders_by_seq.get(m.seq), slug=slug, card=cards.get(m.id))
             for m in msgs
         ],
         "has_more": has_more,
@@ -1695,13 +1703,13 @@ async def list_thread_tasks_endpoint(
     thread_id: str,
     org: OrgDep,
 ) -> list[dict]:
-    """Return direct dispatches and associated root revisits, newest-first."""
+    """Return native tasks and manually linked roots once, newest first."""
     try:
         with org.db._memory_collection_read_budget(), org.db.coherent_read_view():
             t = org.db.get_thread(thread_id)
             if t is None:
                 raise HTTPException(status_code=404, detail={"code": "not_found"})
-            return org.db.list_tasks_by_thread(thread_id)
+            return thread_tasks(org.db, thread_id)
     except (CensusReadUnavailable, TaskThreadOriginUnavailable) as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 

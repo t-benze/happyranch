@@ -119,7 +119,24 @@ A manual discussion belongs to one structural root. Several roots may share a
 thread. The insert-only record in `task_thread_links` binds the Founder question,
 selected task, audience and request receipt. It leaves dispatch and revisit
 history alone and grants no membership or execution rights. Existing threads
-receive no links during migration. There is no public link command.
+receive no links during migration.
+
+The [Founder API](../web-and-cli.md#task-discussion-api-thr-441) previews the
+whole tree, destination and exact content before confirmation. New and existing
+destinations use one writer under the teams and DB locks. Only a new thread
+receives initial members. The ordinary Founder arrival handles the exact
+question, turn and REPLY obligations. The link and audits commit with that
+arrival. Thread audits keep the thread ID and `task_discussion_linked` uses
+the real root task ID. Queue publication and thread events follow commit.
+
+The frozen card includes the selected and root IDs, links, statuses and
+screened first nonblank headings. An unsafe, empty or over-160-character
+heading falls back to its ID. An inline result uses the terminal root's recall
+`output_summary` (stored note), with exact whitespace. Missing or screened
+summaries carry “Summary not available”. No working notes, output directories,
+attachments or full brief fields are copied. Only the question enters mention
+routing. Full and resumed prompts include the card within the usual byte bound.
+The link grants no dispatch, retry, resolution or additional reader rights.
 
 A link requires an open internal thread with no invited, joined or unresolved
 guest seat. Ended seats retain their labels. Once any link exists, a full-history

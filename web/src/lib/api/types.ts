@@ -137,7 +137,32 @@ export interface TaskChildWait {
   observed_at: string;
 }
 
+export interface TaskDiscussion {
+  kind: 'none' | 'native' | 'manual' | 'unavailable';
+  root_id: string | null;
+  thread_id?: string;
+  archived?: boolean;
+  delivery?: 'inline' | 'pending' | 'posted' | 'withheld';
+  reason?: string | null;
+}
+
+export interface DiscussionTaskCard {
+  task_id: string;
+  label: string;
+  status: TaskStatus;
+  href: string;
+}
+
+export interface DiscussionCard {
+  selected: DiscussionTaskCard;
+  root: DiscussionTaskCard;
+  outcome:
+    | { kind: 'inline'; summary: string | null; label: string | null }
+    | { kind: 'delayed'; rule: 'final_status_and_link_if_unchanged_and_open' };
+}
+
 export interface TaskRecord {
+  discussion?: TaskDiscussion;
   child_wait?: TaskChildWait | null;
   pause?: TaskPauseProjection;
   task_id: string;
@@ -566,6 +591,9 @@ export interface ThreadAttachmentRef {
 }
 
 export interface ThreadMessage {
+  discussion_card?: DiscussionCard;
+  /** Present on a task_discussion_result SYSTEM row. */
+  root_href?: string;
   seq: number;
   speaker: string; // "founder" | <agent_name>
   kind: ThreadMessageKind;
