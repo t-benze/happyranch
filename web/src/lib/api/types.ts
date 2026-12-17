@@ -1075,6 +1075,9 @@ export interface DreamingSettings {
   schedule: DreamingSchedule;
   catch_up_on_startup: boolean;
   agents: DreamingAgents;
+  min_completed_tasks: number;
+  min_memory_writes: number;
+  daily_cap: number;
 }
 
 export interface ThreadsSettings {
@@ -1186,6 +1189,9 @@ export interface DreamingPatch {
   schedule?: DreamingSchedulePatch;
   catch_up_on_startup?: boolean;
   agents?: DreamingAgentsPatch;
+  min_completed_tasks?: number;
+  min_memory_writes?: number;
+  daily_cap?: number;
 }
 
 export interface ThreadsPatch {

@@ -72,37 +72,72 @@ Legacy `escalation_notifications` / `processed_event_ids` tables are dropped aut
 
 ## Nightly dreaming
 
-Dreaming lets each agent run a private nightly reflection on a per-org schedule. It is **opt-in and inert until configured**: with no `dreaming` block (or `enabled: false`), no agent is ever dreamed and behavior is unchanged. Add a `dreaming` block to `<runtime>/orgs/<slug>/org/config.yaml` to turn it on:
+Dreaming is opt-in. Each night, the daemon checks selected agents for
+new work. An idle agent gets a visible skip and uses no slot.
+
+The daemon seeds `dreaming` once from `org/config.yaml`. For an existing
+org, read `GET /api/v1/orgs/{slug}/settings` and use
+`PUT /api/v1/orgs/{slug}/settings/org` to change the policy. This example
+changes only the daily limit and leaves enrollment as it was.
+
+```json
+{"dreaming":{"daily_cap":2}}
+```
+
+The three policy fields are API settings. The Organization screen controls
+the schedule and selection. On the wire `catch_up_on_startup` sits beside
+`schedule`. In the initial YAML seed it sits inside `schedule`.
 
 ```yaml
 dreaming:
-  enabled: true
+  enabled: false
+  min_completed_tasks: 3
+  min_memory_writes: 2
+  daily_cap: 5
   schedule:
-    time: "02:00"                # local wall-clock HH:MM (24h); default 02:00
-    timezone: "Asia/Shanghai"    # any IANA zone; default UTC
-    catch_up_on_startup: true    # default true — run a missed slot once on daemon startup
+    time: "02:00"
+    catch_up_on_startup: true
   agents:
-    mode: all                    # all | whitelist; default all
-    include: []                  # agents dreamed when mode=whitelist
-    exclude: []                  # always subtracted from the selected set, in both modes
+    mode: all
+    include: []
+    exclude: []
 ```
 
-| Field | Default | Notes |
+| Field | Default | Meaning |
 |---|---|---|
-| `enabled` | `false` | Master switch. `false` or block absent → dreaming is a no-op for this org. |
-| `schedule.time` | `"02:00"` | Local clock time of the nightly slot, `HH:MM` (hour `00`–`23`). |
-| `schedule.timezone` | `"UTC"` | IANA timezone name; an unknown zone fails config validation. |
-| `schedule.catch_up_on_startup` | `true` | If the daemon was down over a slot, run it once on next startup. |
-| `agents.mode` | `"all"` | `all` selects every eligible agent; `whitelist` selects only `agents.include`. |
-| `agents.include` | `[]` | Agent names dreamed when `mode: whitelist`. |
-| `agents.exclude` | `[]` | Agent names always removed from the selection, under either mode. |
+| `enabled` | `false` | Enable the nightly check. |
+| `min_completed_tasks` | `3` | Completed assignments, including subtasks. |
+| `min_memory_writes` | `2` | Audited memory adds and edits. Repeat edits count. |
+| `daily_cap` | `5` | Admissions per org and local date. Minimum one. |
+| `schedule.time` | `"02:00"` | Local slot in 24-hour `HH:MM` format. |
+| `schedule.timezone` | inherited | Explicit IANA zone, otherwise org timezone, then machine-local, then UTC. |
+| `schedule.catch_up_on_startup` | `true` | Evaluate today's missed slot on startup. False records a skip. |
+| `agents.mode` | `"all"` | Select all eligible agents or use `whitelist`. |
+| `agents.include` | `[]` | Permanent IDs to select in whitelist mode. |
+| `agents.exclude` | `[]` | Remove these IDs last in either mode. |
 
-Eligible agents are the approved agent files under `org/agents/*.md` that have a workspace. Unknown names in `include`/`exclude` fail config validation so a typo never silently skips an agent.
+Eligible agents have an approved definition and a workspace. Unknown
+selection names fail validation. Thresholds and cap require whole numbers
+through 2147483647. A threshold of zero disables that signal.
+
+Reaching either enabled threshold qualifies an agent. Count from the last
+successful end up to, but excluding, the check time. Before the first success
+use the preceding 168 hours. Work during a successful run after its input
+cutoff falls outside the next window. Pending suggestions do not count.
+The largest sum of enabled counts goes first, with permanent ID breaking ties
+in ascending order. A failed or cancelled run still uses a slot.
+
+Check `dream_scheduled` (`qualified`) or `dream_skipped` in audit for the
+window, counts, thresholds, rank and slots available before the batch.
+`idle` means too little activity, `signals_disabled` means both thresholds
+are zero, `daily_cap` means no slot remained, and
+`startup_catch_up_disabled` means the missed slot was skipped.
+Each decision stands for the local date, even after a settings change.
 
 Founder CLI:
 
 ```bash
-happyranch dreams status --org <slug> [--agent <name>]   # scheduler state / next slot
+happyranch dreams status --org <slug> [--agent <name>]   # recent decisions
 happyranch dreams list   --org <slug> [--agent <name>] [--limit 20] [--json]
 happyranch dreams show   --org <slug> DREAM-NNN [--json]
 ```

@@ -6,6 +6,7 @@ runtime/daemon/coding_startup_validation.py:CodingStartupValidation.defer 74dc9d
 runtime/daemon/coding_startup_validation.py:CodingStartupValidation.event.Writer.__init__ fd35fe78551095b5
 runtime/daemon/coding_startup_validation.py:CodingStartupValidation.finish c04f105905b56e35
 runtime/daemon/disk_sweeper.py:_manual_audit.SummaryWriter.__init__ fd35fe78551095b5
+runtime/daemon/dream_scheduler.py:_decide 9828f49e27e76045 de2f932a83d4b246 21ce23159db1cbfe de2f932a83d4b246
 runtime/daemon/dream_scheduler.py:recover_running_dreams 22f212e21023e18a
 runtime/daemon/host_cleanup_recovery.py:HostCleanupRecovery.bind_orgs 3f7ff0366887d6a0
 runtime/daemon/jobs_runner.py:fire_resume_check_for_job bc06b5b9814eaaa6

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+from collections import Counter
+from datetime import datetime, timedelta
+
 from runtime.org_secrets.output import mask_db_text
 
 from runtime.infrastructure.db._shared import _late_database_now as _now, _parse_dt, _synchronized
@@ -42,6 +45,11 @@ class DreamsMixin:
 
     @_synchronized
     def insert_dream(self, dream: DreamRecord) -> None:
+        self.insert_dream_uncommitted(dream)
+        self._conn.commit()
+
+    @_synchronized
+    def insert_dream_uncommitted(self, dream: DreamRecord) -> None:
         self._conn.execute(
             """INSERT INTO dreams (
                 id, agent_name, local_date, scheduled_for, window_start, window_end,
@@ -62,7 +70,59 @@ class DreamsMixin:
                 dream.created_at.isoformat(),
             ),
         )
-        self._conn.commit()
+
+    @_synchronized
+    def dream_admissions(self, local_date: str) -> int:
+        # Old scheduling writes could commit without their audit. Only a
+        # never-admitted skip is free, including legacy startup skips.
+        return self._conn.execute(
+            """SELECT count(*) FROM dreams d WHERE local_date=? AND (
+                   status <> 'skipped' OR error IN ('agent_terminated','agent_unavailable')
+                   OR EXISTS (SELECT 1 FROM audit_log a WHERE a.task_id=d.id
+                              AND a.agent=d.agent_name AND a.action='dream_scheduled'))""",
+            (local_date,),
+        ).fetchone()[0]
+
+    @_synchronized
+    def dream_activity(self, agents: set[str], end: datetime) -> dict[str, tuple[datetime, int, int]]:
+        """Read only scalar event metadata inside the admission transaction."""
+        from runtime.infrastructure.learnings_store import _compaction_timestamp
+
+        starts = {}
+        for agent in agents:
+            successes = self._conn.execute(
+                "SELECT id, ended_at FROM dreams WHERE agent_name=? AND status='completed' AND ended_at IS NOT NULL",
+                (agent,),
+            )
+            # ISO strings with different offsets need not sort chronologically.
+            start, _ = max(((stamp, did) for did, raw in successes
+                            if (stamp := _compaction_timestamp(raw)) is not None),
+                           default=(end - timedelta(days=7), ""))
+            if start < end:
+                starts[agent] = start
+        if not starts:
+            return {}
+
+        # Pad date filters for UTC offsets, then check each owner's exact
+        # half-open interval at full precision. Stream each source once.
+        earliest = min(starts.values())
+        lower = (earliest.date() - timedelta(days=1)).isoformat() if earliest.year > 1 else ""
+        upper = (end.date() + timedelta(days=2)).isoformat() if end.year < 9999 else "A"
+
+        def counts(query: str) -> Counter[str]:
+            result: Counter[str] = Counter()
+            for owner, raw in self._conn.execute(query, (lower, upper)):
+                if owner in starts:
+                    stamp = _compaction_timestamp(raw)
+                    if stamp is not None and starts[owner] <= stamp < end:
+                        result[owner] += 1
+            return result
+
+        tasks = counts("""SELECT assigned_agent, completed_at FROM tasks
+                          WHERE status='completed' AND completed_at>=? AND completed_at<?""")
+        writes = counts("""SELECT agent, timestamp FROM audit_log
+                           WHERE action IN ('memory_added','memory_updated') AND timestamp>=? AND timestamp<?""")
+        return {agent: (start, tasks[agent], writes[agent]) for agent, start in starts.items()}
 
     @_synchronized
     def get_dream(self, dream_id: str) -> DreamRecord | None:

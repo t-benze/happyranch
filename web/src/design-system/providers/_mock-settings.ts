@@ -68,6 +68,9 @@ const FIXTURE: SettingsSnapshot = {
       enabled: true,
       schedule: { time: '02:00', timezone: 'UTC' },
       catch_up_on_startup: false,
+      min_completed_tasks: 3,
+      min_memory_writes: 2,
+      daily_cap: 5,
       agents: { mode: 'all', include: ['dev_agent'], exclude: [] },
     },
     threads: {
