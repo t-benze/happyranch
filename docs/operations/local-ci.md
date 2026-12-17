@@ -7029,7 +7029,9 @@ journal copy which must be invalidated and recharged after rollback.
 `WORKFLOW_SCHEMA_PYTHON=3.14 bash scripts/test-workflow-schema-load.sh --s6b=history_reads`
 uses the same generator for 25 finished runs, checks default and startup complete
 reads, and checks that compatibility writer/cancellation accounting stays cumulative.
-It also checks read-only cutover status, distinct writer exhaustion and refusal
+It also checks read-only cutover status, schema validation, installed ownership,
+naming refresh, typed exhaustion through identity diagnostics and legacy
+authority escalation, cumulative request/recovery/downgrade limits and refusal
 of a damaged install event on the disposable fixture.
 `--s6b=history_rows` reads four genuinely admitted/cancelled runs on an existing
 8000-row caller ledger in default/startup modes, repeats bounded metadata beyond

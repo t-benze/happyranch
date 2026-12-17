@@ -2091,7 +2091,10 @@ def _build_release_schema_digest(layout: str, history: str, naming_version: int,
                 _release_schema_digest_cache[key] = _live_schema_digest(fresh)
             finally:
                 fresh.close()
-    except Exception:
+    except Exception as exc:
+        from runtime.workflows._read_exhaustion import exhausted
+        if exhausted(exc):
+            raise  # An exhausted observation cannot populate the reference cache.
         _release_schema_digest_cache[key] = "unavailable"
     return _release_schema_digest_cache[key]
 
@@ -3325,6 +3328,10 @@ def authority_policy_v2_claim_eligibility(orch: "Orchestrator") -> dict[str, int
     return {"max_revise_rounds": _current_budget_ceilings(orch)}
 
 
+class _SchemaReadExhausted(ValueError):
+    """A bounded read could not establish either schema equality or drift."""
+
+
 def _server_evidence(
     orch: "Orchestrator",
     current: "TaskRecord",
@@ -3503,7 +3510,10 @@ def _server_evidence(
             owner_marked = ownership_storage_present(conn)
         references = tuple(_release_schema_digest(layout, history, names, pause_layout=pause_layout, team_move_layout=team_move_layout, coding_extension=coding is not None, owner_indexed=owner_indexed, owner_marked=owner_marked) for history in _RELEASE_REFERENCE_HISTORIES)
         reference = live_schema_digest if 'unavailable' not in references and live_schema_digest in references else 'unavailable'
-    except Exception:
+    except Exception as exc:
+        from runtime.workflows._read_exhaustion import exhausted
+        if exhausted(exc):
+            raise _SchemaReadExhausted("workflow_schema_read_exhausted") from exc
         reference = "unavailable"
     schema_drift = reference == "unavailable" or live_schema_digest == "unavailable" or live_schema_digest != reference
     facts["db_schema"] = json.dumps(
@@ -4354,9 +4364,16 @@ def run_authority_hook(
         model_id = evaluator.model_id if evaluator is not None else "none"
         model_version = evaluator.model_version if evaluator is not None else "v1"
         model_digest = evaluator.model_digest if evaluator is not None else _sha256("none:v1")
-    structured_facts, server_clauses = _server_evidence(
-        orch, current, agent, policy, fences,
-    )
+    try:
+        structured_facts, server_clauses = _server_evidence(
+            orch, current, agent, policy, fences,
+        )
+    except _SchemaReadExhausted as exc:
+        _record_hook_outcome(
+            db, task_id=task.id, agent=agent, outcome=OUTCOME_CAPTURE_FAILURE,
+            policy=policy, fences=fences, error=str(exc),
+        )
+        return HOOK_ESCALATE
     candidate_id = f"AUTH-CAND-{_authority_claim_key(
         current.id,
         manager_session_id,

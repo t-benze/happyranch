@@ -1447,7 +1447,8 @@ export type NamingDiagnostic =
   | 'naming_team_malformed'
   | 'naming_team_membership_mismatch'
   | 'naming_team_memory_disk_mismatch'
-  | 'naming_whole_database_mismatch';
+  | 'naming_whole_database_mismatch'
+  | 'naming_workflow_read_exhausted';
 export interface IdentityList {
   identities: IdentityView[];
   /** Captured category only; absent on older servers means unknown, never ready. */

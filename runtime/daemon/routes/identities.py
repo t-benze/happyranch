@@ -84,6 +84,7 @@ NamingDiagnostic = Literal[
     'naming_team_membership_mismatch',
     'naming_team_memory_disk_mismatch',
     'naming_whole_database_mismatch',
+    'naming_workflow_read_exhausted',
 ]
 _NAMING_DIAGNOSTICS = frozenset(get_args(NamingDiagnostic))
 
