@@ -794,12 +794,25 @@ class DreamReviewTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(batch.read_bytes(), malformed)
 
         correction, retirement = json.loads(original)
+        supersession = dict(self.proposal(kind="supersede"), id=correction["id"],
+                            owner=correction["owner"], dream_id=correction["dream_id"], status="pending")
         missing_body = correction.copy()
         del missing_body["body"]
         for case, rows, expected in (
             ("unpaired surrogate", [dict(correction, body="\ud800")], baseline),
             ("unknown status beside pending", [dict(correction, status="unknown"), retirement], baseline),
             ("missing correction body", [missing_body], baseline),
+            ("null body", [dict(correction, body=None)], baseline),
+            ("blank body", [dict(correction, body=" ")], baseline),
+            ("empty evidence", [dict(correction, evidence=[])], baseline),
+            ("damaged beside retirement", [dict(correction, body=None), retirement], baseline),
+            ("oversize UTF-8 body", [dict(correction, body="🌱" * 8193)], baseline),
+            ("bad evidence ID", [dict(correction, evidence=["TASK-1", "TASK-x"])], baseline),
+            ("bad target", [dict(correction, target_id="MEM-x")], baseline),
+            ("bad revision", [dict(correction, revision="A" * 64)], baseline),
+            ("bad replacement", [dict(supersession, replacement_id=None)], baseline),
+            ("bad replacement revision", [dict(supersession, replacement_revision="")], baseline),
+            ("valid supersession", [supersession, retirement], prompt),
             ("valid Unicode", [dict(correction, body="修正 🌱"), retirement], prompt),
             ("already decided", [dict(correction, status="applied")], baseline),
         ):

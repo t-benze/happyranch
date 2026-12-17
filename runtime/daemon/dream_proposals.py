@@ -22,6 +22,13 @@ def _reject(code, status=422):
     raise HTTPException(status, detail={"code": code})
 
 
+def _validate_reference(mid: object, revision: object, status: int = 422) -> None:
+    if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
+        _reject("invalid_target", status)
+    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision):
+        _reject("invalid_revision", status)
+
+
 def _resolve(store, proposal, *, applying):
     """Check protection on both ends before comparing either content token."""
     status = 409 if applying else 422
@@ -32,11 +39,8 @@ def _resolve(store, proposal, *, applying):
     stale = False
     for key, token in pairs:
         mid = proposal.get(key)
-        if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
-            _reject("invalid_target", status)
         revision = proposal.get(token)
-        if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision):
-            _reject("invalid_revision", status)
+        _validate_reference(mid, revision, status)
         try:
             path = store._entry_path(mid)
             note, actual = store.read_revision(path)
@@ -68,6 +72,22 @@ def _proposal_fields(kind: object) -> set[str] | None:
     return fields
 
 
+def _validate_body(body: object) -> None:
+    if not isinstance(body, str) or not body.strip() or len(body.encode()) > MAX_BODY_BYTES:
+        _reject("invalid_body")
+
+
+def _evidence_list(evidence: object) -> list:
+    if not isinstance(evidence, list) or not evidence:
+        _reject("invalid_evidence")
+    return evidence
+
+
+def _validate_evidence_id(tid: object) -> None:
+    if not isinstance(tid, str) or not re.fullmatch(r"TASK-[0-9]+", tid):
+        _reject("invalid_evidence")
+
+
 def prepare(db, dream, store, proposals, reflections, *, destinations: list[Path] | None = None):
     if not re.fullmatch(r"[A-Za-z0-9_-]+", dream.id):
         _reject("invalid_dream_id")
@@ -94,18 +114,12 @@ def prepare(db, dream, store, proposals, reflections, *, destinations: list[Path
         if allowed is None:
             _reject("invalid_kind")
         if kind == "correct":
-            body = p.get("body")
-            if not isinstance(body, str) or not body.strip() or len(body.encode()) > MAX_BODY_BYTES:
-                _reject("invalid_body")
+            _validate_body(p.get("body"))
         if p.keys() - allowed:
             _reject("invalid_proposal")
         _resolve(store, p, applying=False)
-        evidence = p.get("evidence")
-        if not isinstance(evidence, list) or not evidence:
-            _reject("invalid_evidence")
-        for tid in evidence:
-            if not isinstance(tid, str) or not re.fullmatch(r"TASK-[0-9]+", tid):
-                _reject("invalid_evidence")
+        for tid in _evidence_list(p.get("evidence")):
+            _validate_evidence_id(tid)
             task = db.get_task(tid)
             if (task is None or task.assigned_agent != dream.agent_name
                     or task.status != TaskStatus.COMPLETED or not task.completed_at
@@ -161,10 +175,18 @@ def pending_count(db: Database, workspace: Path, owner: str) -> int:
             if (status not in ("pending", "applied", "dismissed")
                     or fields is None or not fields.issubset(row)):
                 _reject("invalid_proposal_store", 503)
-            # Escaped surrogates survive json.loads but fail in the owner's response.
             try:
+                # Escaped surrogates survive json.loads but fail in the owner's response.
                 json.dumps(row, ensure_ascii=False, allow_nan=False).encode("utf-8")
-            except (TypeError, ValueError, RecursionError):
+                # Reuse submission formats without resolving live notes or tasks.
+                _validate_reference(row["target_id"], row["revision"])
+                if row["kind"] == "correct":
+                    _validate_body(row["body"])
+                elif row["kind"] == "supersede":
+                    _validate_reference(row["replacement_id"], row["replacement_revision"])
+                for tid in _evidence_list(row["evidence"]):
+                    _validate_evidence_id(tid)
+            except (HTTPException, TypeError, ValueError, RecursionError):
                 _reject("invalid_proposal_store", 503)
             if status == "pending":
                 count += 1
