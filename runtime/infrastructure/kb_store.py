@@ -68,6 +68,8 @@ class KBEntry:
     updated_by: Optional[str] = None
     updated_at: Optional[str] = None
     requested_slug: str | None = None
+    # Read-only historical pointers for the maintenance reference scan.
+    related_entries: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -523,6 +525,7 @@ class KBStore:
             tags=tags,
             source_task=fm.get("source_task"),
             requested_slug=fm.get("requested_slug"),
+            related_entries=fm.get("related_entries") or [],
             supersedes=fm.get("supersedes"),
             authored_by=fm.get("authored_by"),
             authored_at=fm.get("authored_at"),

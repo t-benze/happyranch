@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from hashlib import sha256
 import json
 import os
@@ -188,11 +189,25 @@ class Maintenance:
         for n, ((write, _), item, row) in enumerate(zip(prepared, allocations, candidates, strict=True)):
             slug = write.entry.slug
             item["slug"] = slug
-            if write.reused and slug not in supplied.get("active", {}):
-                if write.entry.authored_by != row["owner"] or write.entry.title != row["title"] or write.entry.topic != row["topic"]:
+            if write.reused:
+                # Reconstruct the exact writer output using the original installation
+                # clock. A body match alone cannot authorize changed metadata.
+                entry, owner, did = submissions[n]
+                stamp = write.entry.authored_at
+                expected = replace(entry, slug=slug, source_task=did, requested_slug=entry.slug,
+                                   authored_at=stamp, updated_at=stamp, authored_by=owner, updated_by=owner)
+                if not stamp or self.store._serialize(expected).encode() != write.content:
                     stale()
-                if applying:
+                if applying and slug not in supplied.get("active", {}):
                     active.pop(slug)
+            elif row["slug"] in active:
+                old = self.store._parse(active[row["slug"]].decode().replace("\r\n", "\n"))
+                body = row["body_markdown"]
+                if (old.source_task == row["dream_id"] and old.requested_slug in (None, row["slug"])
+                        and old.body in (body, body + "\n")):
+                    # Legacy Accept could install before its row update. An
+                    # ambiguous prior effect requires explicit reconciliation.
+                    stale()
             if row["status"] != "pending":
                 if (n != committed or row["status"] != "promoted" or row["promoted_kb_slug"] != slug
                         or not write.reused or not any(e["payload"] == self.publication(item, write)

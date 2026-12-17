@@ -145,7 +145,10 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         self.seed("founder-note", "Recipe", author="founder")
         self.seed("linked", "Recipe")
         self.seed("pointer", "Recipe")
-        self.seed("zz-last", "[see](linked.md)")
+        self.seed("wiki", "Recipe")
+        self.seed("scheme", "Recipe")
+        self.seed("related", "Recipe")
+        self.seed("zz-last", "[see](linked.md) [[kb:wiki]] [other](kb://scheme)", extra="related_entries: [related]\n")
         for n in range(65):
             self.seed(f"page-{n}", f"distinct {n}")
         mem = MemoryStore(self.org.root / "workspaces/other/memory")
@@ -154,10 +157,10 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
                                    json={"kb_slug": "pointer"})
         self.assertEqual(r.status_code, 200)
         p = (await self.call("cleanup-plan"))["plan"]
-        self.assertEqual(len(p["protected"]), 9)
+        self.assertEqual(len(p["protected"]), 12)
         p["actions"] = [edge(s, "canon", "duplicate") for s in [*p["protected"], "copy"]]
         receipt = await self.apply(p)
-        self.assertEqual(receipt["counts"]["skipped"], 9)
+        self.assertEqual(receipt["counts"]["skipped"], 12)
         self.assertEqual([e["task_id"] for e in self.db.get_audit_logs_by_action("kb_retired")], ["kb:copy"])
         for slug in p["protected"]:
             self.assertTrue((self.root / (slug + ".md")).exists())
@@ -353,6 +356,13 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         await self.apply(p, 409)
         self.pending(2)
         await self.apply(p, 409)
+        # An incomplete legacy acceptance lacks the new requested_slug stamp.
+        # Never allocate a second copy while that prior effect is unresolved.
+        self.seed("oak", "Independent edit", extra="source_task: DREAM-001\n", kind="precedent", title="Entry 1")
+        self.assertEqual((await self.call("import-plan"))["plan"]["allocations"][0]["slug"], "oak-2")
+        for body in ("Rule 1", "Rule 1\n"):
+            self.seed("oak", body, extra="source_task: DREAM-001\n", kind="precedent", title="Entry 1")
+            await self.call("import-plan", 409)
 
     async def test_b13_order(self) -> None:
         self.seed("oak", "original")
@@ -366,6 +376,8 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         events = self.db.get_audit_logs("kb:~import")
         self.assertEqual(len(events), 1)
         self.assertEqual(rows(self.org, "dreams"), before)
+        published = self.db.execute("SELECT task_id FROM audit_log WHERE action='kb_published' ORDER BY id").fetchall()
+        self.assertEqual([row[0] for row in published], ["kb:oak-3", "kb:oak-4", "kb:oak-5"])
         for i, owner in enumerate(("worker", "worker", "other"), 1):
             slug = f"oak-{i+2}"
             data = self.db.get_audit_logs("kb:" + slug)[0]["payload"]
@@ -390,6 +402,13 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
             if kind == "cleanup":
                 self.assertEqual((await self.client.get(self.base + "/kb/wrong")).status_code, 410)
             else:
+                orphan = self.root / "oak-2.md"
+                original = orphan.read_bytes()
+                orphan.write_bytes(original.replace(b"type: precedent", b"type: ruling"))
+                await self.apply(p, 409)
+                orphan.write_bytes(original.replace(b"type: precedent", b"type: reference"))
+                await self.apply(p, 409)
+                orphan.write_bytes(original)
                 residual = (await self.call("import-plan"))["plan"]["allocations"]
                 self.assertEqual([a["slug"] for a in residual], ["oak-2"])
             self.db.execute("DROP TRIGGER stop_kb")

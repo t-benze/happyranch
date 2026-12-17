@@ -47,7 +47,7 @@ def promoted(root: Path) -> set[str]:
             store = MemoryStore(workspace / name)
             for path in children(store.root):
                 if path.name.startswith(("MEM-", "LRN-")) and path.suffix == ".md":
-                    item = store._parse(read_bytes(path).decode().replace("\r\n", "\n"))
+                    item, _ = store.parse_revision(read_bytes(path))
                     if item.promoted_to is not None:
                         if not isinstance(item.promoted_to, str) or not SLUG_RE.fullmatch(item.promoted_to):
                             raise ValueError("invalid promoted pointer")
@@ -70,7 +70,8 @@ def inventory(store: KBStore) -> tuple[dict[str, bytes], dict[str, str]]:
 
 # KB paths, Markdown relative links, explicit CLI references and wiki links.
 _LINK = re.compile(
-    r"(?:\bkb[/:]|\bkb\s+get\s+(?:--org\s+\S+\s+)?|\[\[|\]\((?:\./)?(?=[a-z0-9-]+\.md\b))"
+    r"(?:\bkb(?:://|[/:])|\bkb\s+get\s+(?:--org\s+\S+\s+)?|\[\[(?!kb[:/])"
+    r"|\]\((?:\./)?(?=[a-z0-9-]+(?:\.md|[)#]))|See KB precedent: `)"
     r"([a-z0-9][a-z0-9-]{0,63})(?![a-z0-9-])"
 )
 
@@ -94,7 +95,12 @@ def analyze(entries: dict[str, KBEntry], pointers: set[str], today: date) -> dic
         if (entry.type.casefold() in {"ruling", "adr"} or (entry.authored_by or "").casefold() == "founder"
                 or not SLUG_RE.fullmatch(slug)):
             protected.add(slug)
-        for target in _LINK.findall(entry.body):
+        related = entry.related_entries
+        if isinstance(related, str):
+            related = [related]
+        if not isinstance(related, list) or not all(isinstance(t, str) for t in related):
+            raise ValueError("invalid KB references")
+        for target in [*related, *_LINK.findall(entry.body)]:
             if target not in entries:
                 flags["dead_reference"].add(slug)
             elif target != slug:
