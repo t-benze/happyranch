@@ -4619,6 +4619,21 @@ UNEXECUTED/FOUNDER-WAIVED139429/430, never PASS. No live operation follows.
 <!-- /TASK11932 current-ancestor correction and owner support boundary -->
 
 
+## Founder task discussions (THR-441)
+
+The Founder can [confirm one discussion](web-and-cli.md#task-discussion-api-thr-441)
+for an eligible tree. The question points to the selected step. A separate,
+permanent link belongs to the structural root. The task projections resolve
+the tree in the same bounded read as origin and Pause. Broken evidence blocks
+linking. A verified native retry takes precedence. Independent successors
+start without the predecessor's manual link.
+
+Thread task reads finish native discovery first, then merge manual roots by ID
+in the existing order. A manual entry has `manual: true`, ID, status, owner,
+creation time and null parent. It omits the brief. The question, frozen card
+and [result](contracts/threads-and-naming.md#manual-task-discussions-thr-441)
+have no effect on execution, lineage or access.
+
 ## Root retry source-thread association
 
 Task details, lists and roots expose additive nullable `originating_thread_id`
@@ -4632,7 +4647,7 @@ execution, dispatch, retry or notification authority.
 
 `GET /threads/{thread_id}/tasks` preserves its list/summary contract and direct
 rows, adds valid root revisits, deduplicates and sorts newest-first (ID breaks
-created-at ties). Summary rows also include literal dispatch and derived origin
+created-at ties). Native summary rows also include literal dispatch and derived origin
 fields. Ordinary delegated children are not discovered through revisit traversal.
 Task UI thread grouping/column/detail use the derived origin with literal fallback
 for older servers. The Tasks list THREAD column id links to that thread's detail

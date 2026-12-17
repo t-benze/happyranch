@@ -6017,6 +6017,50 @@ ROOT10693; K3 controls/recovery/K4–K6 and operational acceptance remain root-o
 <!-- /K3b native service attribution: TASK12034 / ROOT10693 step93 -->
 
 
+## Task discussion API (THR-441)
+
+Task detail, list and roots expose `discussion` with `root_id` and `kind`
+(`none`, `native`, `manual`, `unavailable`). A destination adds `thread_id`
+and `archived`. Manual links carry current `delivery` and any withholding
+`reason`. The native dispatch and origin fields keep their existing meanings.
+Thread tasks include [manual metadata](features-and-invariants.md#founder-task-discussions-thr-441).
+Thread detail and paged messages expose `discussion_card` on the exact question.
+Page through its receipt sequence when needed. Delayed SYSTEM messages keep
+`system_payload.kind_tag=task_discussion_result`, `root_id` and `status` with
+a separate message-level `root_href`.
+
+Use the existing Founder bearer without agent, invocation or session bindings.
+All three calls use `/api/v1/orgs/{slug}/tasks/{task_id}/discussion` and
+no-store responses.
+
+1. POST `/preview` with exact `question` and either `new {subject, agent_ids}`
+   (permanent IDs) or `existing {thread_id}`. Review eligibility, audience,
+   absent owner, selected and root cards, permanent whole-tree warning,
+   later internal history access and inline or delayed outcome. Only an
+   eligible preview returns a digest and Unix-second expiry five minutes out.
+   A former name anywhere in the question takes precedence over unknown
+   mentions on preview and confirmation. HTTP 409 `former_name` provides
+   `current_name` and `canonical_id`. Edit the draft and preview again.
+   Other changes to confirmation facts can return HTTP 409 `preview_changed`.
+2. On explicit confirmation POST to the base path with the same draft,
+   `preview_digest` and `request_key` formed as `<expires_at>.<random UUID>`.
+   Persist the key with the selected task and org before sending. Changed
+   preview facts, expiry or a daemon restart require a new preview. A 409
+   `already_linked` identifies the winner. Keep the losing draft unsent.
+   An identical retry returns the original receipt even after expiry.
+   Changed commands cannot reuse a key.
+3. After an uncertain response GET `/receipts/{key}`. A committed receipt
+   gives the thread, selected and root IDs, question message ID, sequence
+   and original delivery decision. While the operation may still commit,
+   `uncertain` means retain the draft and check again. Only a serialized
+   read at or after expiry can return `absent`. A backward clock adjustment
+   cannot reopen the expired preview. Preview and confirm again before
+   any new send. A transport or evidence error never proves absence.
+
+The API mirrors in `web/src/lib/api/tasks.ts` are `previewTaskDiscussion`,
+`commitTaskDiscussion` and `getTaskDiscussionReceipt`. The [thread contract](contracts/threads-and-naming.md#manual-task-discussions-thr-441)
+defines the disclosure and delivery rules.
+
 ## Root retry source-thread association
 
 Task details/list/roots and thread linked-task summaries carry nullable
