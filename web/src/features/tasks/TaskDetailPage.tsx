@@ -72,6 +72,7 @@ import { ResolveEscalationDialog } from './ResolveEscalationDialog';
 import { DiscussTaskDialog } from './DiscussTaskDialog';
 import { DiscussionRecovery } from './DiscussionRecovery';
 import { usePendingDiscussions, type PendingDiscussionSend } from './discussionStore';
+import { useDiscussionWinners } from './discussionWinners';
 import { threadRef } from './TaskListRow';
 import { useTargetIdentity } from '@/lib/native/hooks';
 import { features } from '@/config/features';
@@ -1014,6 +1015,9 @@ export function TaskDetailPage(): JSX.Element {
   // Stored sends for this step on the current target are recovered whatever the link state.
   const targetIdentity = useTargetIdentity();
   const pendingDiscussions = usePendingDiscussions(targetIdentity, slug ?? '', taskId);
+  // The server already named this tree's destination in this tab; the cached
+  // "none" is stale until the refetch lands, so Discuss task stays hidden.
+  const knownWinner = useDiscussionWinners(targetIdentity, slug ?? '')[taskId] ?? null;
   // The composer (and any reopened draft) belongs to the target, org and step
   // it was opened for. This route component is reused across task IDs, so a
   // change of any of them closes it instead of carrying it to another scope.
@@ -1128,7 +1132,7 @@ export function TaskDetailPage(): JSX.Element {
             {t('tasks.discuss.openThread')}
           </Link>
         </Button>
-      ) : discussion?.kind === 'none' ? (
+      ) : discussion?.kind === 'none' && !knownWinner ? (
         <Button size="sm" variant="outline" onClick={(event) => { setDiscussFor({ scopeKey: discussScopeKey }); openDialog('discuss', event.currentTarget); }}>
           {t('tasks.discuss.action')}
         </Button>

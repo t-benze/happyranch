@@ -5610,6 +5610,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "tasks.discuss.preview.inactive": "（已停用）",
   "tasks.discuss.preview.founder": "你（创始人）",
   "tasks.discuss.preview.guest": "访客 {guest}（{state}）",
+  "tasks.discuss.preview.endedGuests": "已结束的访客席位（不再是读者）",
   "tasks.discuss.preview.selected": "所选步骤",
   "tasks.discuss.preview.root": "顶层任务",
   "tasks.discuss.preview.ownerAbsent": "负责人 {agent} 不在此会话中，也不会被加入。",
