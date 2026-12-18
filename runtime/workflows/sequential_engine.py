@@ -307,8 +307,11 @@ def _engine_rows(conn: sqlite3.Connection, table: str, budget: _ReadBudget,
     from runtime.infrastructure.workflow_schema import _structure_cells
     from runtime.workflows.sequential_run_validation import _selected_rows
 
-    metadata = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
-        ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,)))
+    snapshot = budget._snapshot
+    metadata = snapshot[1].get(table) if snapshot is not None and snapshot[0] is conn else None
+    if metadata is None:
+        metadata = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
+            ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,)))
     requested = columns
     columns = tuple(row[1] for row in metadata if row[1] not in omit
         and (requested is None or row[1] in requested))

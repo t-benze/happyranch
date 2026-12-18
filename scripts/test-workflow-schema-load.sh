@@ -20559,6 +20559,34 @@ for width in (1, 4, 11, 32):
               'logical=', logical.consumed, logical.accepted_rows, logical.traversed)
     conn.close()
 
+# A full sequential table must fit the production SQL meter at history scale.
+from runtime.workflows.sequential_history import _rows as sequential_rows
+with closing(sqlite3.connect(':memory:')) as conn:
+    columns = tuple('cell_' + str(i) for i in range(11))
+    conn.execute('CREATE TABLE history_width (' + ','.join(name + ' TEXT' for name in columns) + ')')
+    conn.executemany('INSERT INTO history_width VALUES (' + ','.join('?' for _ in columns) + ')',
+                     [(str(i),) * len(columns) for i in range(4600)])
+    metadata = tuple(conn.execute('PRAGMA table_xinfo(history_width)'))
+    meter = _ReadBudget()
+    with _sql_budget(conn, meter):
+        rows = list(sequential_rows(conn, 'history_width', metadata, meter))
+    assert rows == [dict.fromkeys(columns, str(i)) for i in range(4600)]
+    assert meter.accepted_rows == 4600 and conn.in_transaction
+    print('PASS complete sequential table, 4600 rows, SQL', meter.sql_steps)
+    # A valid first cell must also be withheld if the last cell is oversized.
+    conn.execute("UPDATE history_width SET cell_0='withheld',cell_10=printf('%1048577s','') WHERE rowid=1")
+    def reject_payload(raw: bytes) -> str:
+        assert raw != b'withheld', 'payload fetched before whole-row gate'
+        return raw.decode()
+    conn.text_factory = reject_payload
+    meter = _ReadBudget()
+    try:
+        list(sequential_rows(conn, 'history_width', metadata, meter))
+    except CodingAuthorityHistoryError:
+        assert (meter.accepted_rows, meter.consumed) == (1, 0)
+    else:
+        raise AssertionError('oversized sequential cell accepted')
+
 # A0b's companion guard uses the same native-class/byte/decoding table style.
 # These are guard inputs, not a replacement complete schema or history reader.
 # No affinity allows malformed classes to reach the production prerequisite.

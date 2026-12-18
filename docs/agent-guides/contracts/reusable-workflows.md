@@ -1915,6 +1915,17 @@ selected definition with its current settings on scoped layouts. When the
 compatibility reader is required, one complete history check covers the
 catalog and all rows in that request's SQLite snapshot. Each page uses a
 fresh snapshot and the same five-second deadline.
+With the OS page cache evicted, a large org's retained-history scan can
+exceed that deadline, causing the first classic list request to return
+`sequential_history_unverified` even when later requests succeed.
+
+Within a complete check, native task and result lookups reuse the column
+metadata verified on that connection until sequential validation exits.
+For literal-schema sequential rowid tables, the reader first selects the
+rowid, storage classes and byte lengths. Only a row that fits the original
+type, value, row and byte limits can supply a payload by that rowid in the
+same pinned transaction. This also applies to individual evidence lookups.
+The pending table keeps its separate keyset reader.
 
 For classic lists the org keeps one in-process record of a successful
 complete check. Only a fresh read transaction on the same SQLite connection
@@ -2266,10 +2277,14 @@ The sequential acquisition path uses the retained
 SQL `typeof`/byte-length gates withhold wrong-class or oversized cells before
 payload fetch. A0 (THR-336 msg194) materializes only the singleton `gated` CTE
 in the shared `_bounded_rows` query, computing whole-row validity once per
-keyset candidate. Candidate ORDER/LIMIT/WHERE, payload CASE expressions, original
-storage classes, raw byte lengths, nullable-NULL/refusal sentinel, rowid bounds,
+keyset candidate. The generic A0 query keeps its payload `CASE` expressions.
+For literal-schema rowid tables and individual evidence lookups, full
+sequential reads apply the scalar gate before a second `SELECT` by `rowid`
+in the [same pinned transaction](#org-workflow-storage).
+Candidate ORDER/LIMIT/WHERE, original storage classes, raw byte lengths,
+nullable-NULL/refusal sentinel, rowid bounds,
 cursor custody and all row/byte/work/SQL/deadline allowances remain unchanged.
-It neither caches validation nor removes full FK/domain checks or adds an
+A0 neither caches validation nor removes full FK/domain checks or adds an
 install/startup caller. The existing schema-load case table observes these
 contracts on supported Python3.12/3.14 SQLite runtimes.
 Decision 2 (THR336 msg102; accepted TASK-14643 rev4) separates
@@ -2457,7 +2472,7 @@ returns the identical cached complete result and charges as a source reuse hit;
 a target miss cannot seed complete-source reuse. Other targets and ordinary
 public reads retain their complete checks.
 
-A0b finite SQL prerequisite (THR-336 msg194): the shared bounded row reader
+A0b finite SQL prerequisite (THR-336 msg194): by default the shared bounded row reader
 materializes the unchanged whole-row shape and byte-size expressions once per
 singleton candidate, then uses those scalars for payload withholding and the
 separate diagnostic size. Storage classes, nullable sentinel, rowid order,

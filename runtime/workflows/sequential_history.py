@@ -185,6 +185,20 @@ class _ReadBudget(_Budget):
     # at every reference. The reservation includes retained bytes and parsing.
     generic_callbacks: dict[int, tuple[bytes, str]] = field(default_factory=dict)
 
+    _snapshot: tuple[sqlite3.Connection, dict[str, tuple[tuple, ...]]] | None = field(
+        default=None, init=False, repr=False, compare=False)
+
+    @contextmanager
+    def full_snapshot(self, conn: sqlite3.Connection, native: dict[str, tuple[tuple, ...]]) -> Iterator[None]:
+        # Supplied ledgers may outlive this call. Never retain metadata across
+        # reads, even on refusal or when borrowing a writer's transaction.
+        previous = self._snapshot
+        self._snapshot = (conn, native)
+        try:
+            yield
+        finally:
+            self._snapshot = previous
+
     @property
     def traversal_limit(self) -> int:
         return 65536
@@ -286,7 +300,7 @@ def _rows(conn: sqlite3.Connection, table: str, metadata: tuple[tuple, ...],
     names = tuple(row[1] for row in metadata)
     kinds = {'TEXT': 'text', 'INTEGER': 'integer', 'BLOB': 'blob'}
     allowed = tuple((kinds[row[2]],) + (() if row[3] else ('null',)) for row in metadata)
-    for row in _bounded_rows(conn, table, names, allowed, budget):
+    for row in _bounded_rows(conn, table, names, allowed, budget, pinned_rowid=True):
         values = row[:len(names)]
         budget.reserve(512 + 128 * len(names))
         yield dict(zip(names, values, strict=True))
@@ -337,8 +351,9 @@ def _native_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...],
                  allowed: tuple[tuple[str, ...], ...], identity: object,
                  budget: _ReadBudget) -> list[tuple]:
     result = []
+    pinned = table == 'workflow_seq_evidence' and budget._snapshot is not None and budget._snapshot[0] is conn
     for row in _bounded_rows(conn, table, columns, allowed, budget,
-                             where='id=?', args=(identity,), maximum=1):
+                             where='id=?', args=(identity,), maximum=1, pinned_rowid=pinned):
         copies = 512 + 24 * sum(len(value.encode('utf8')) for value in row[:len(columns)] if type(value) is str)
         budget.reserve(copies)
         budget.keep(copies)
@@ -581,7 +596,8 @@ def _read_layout(conn: sqlite3.Connection, observed: _ReadBudget,
     raise ValueError('workflow_seq_complete_layout_mismatch')
 
 
-def _native_contract(conn: sqlite3.Connection, budget: _ReadBudget) -> None:
+def _native_contract(conn: sqlite3.Connection, budget: _ReadBudget) -> dict[str, tuple[tuple, ...]]:
+    native = {}
     for table, key_type, columns in (
         ('tasks', 'TEXT', {'id', 'parent_task_id', 'assigned_agent', 'current_session_id'}),
         ('task_results', 'INTEGER', {'id', 'task_id', 'agent', 'session_id'}),
@@ -589,13 +605,15 @@ def _native_contract(conn: sqlite3.Connection, budget: _ReadBudget) -> None:
         found = list(_bounded_rows(conn, 'sqlite_schema', ('type', 'sql'), (('text',), ('text',)),
                                    budget, where='name=?', args=(table,), maximum=1))
         found = found[0] if found else None
-        metadata = {row[1]: row for row in _structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
-            ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,))}
+        native[table] = tuple(_structure_cells(conn, 'SELECT * FROM pragma_table_xinfo(?)',
+            ('cid', 'name', 'type', 'notnull', 'dflt_value', 'pk', 'hidden'), ('cid',), budget, (table,)))
+        metadata = {row[1]: row for row in native[table]}
         _require(found is not None and found[0] == 'table' and columns <= metadata.keys(), 'native_schema_invalid')
         _require(metadata['id'][2].upper() == key_type and metadata['id'][5] == 1
                  and sum(bool(row[5]) for row in metadata.values()) == 1, 'native_key_invalid')
         if table == 'task_results':
             _require('AUTOINCREMENT' in found[1].upper(), 'native_integer_identity_required')
+    return native
 
 
 def _result(conn: sqlite3.Connection, result_id: object, task: str, principal: str, session: str,
@@ -1175,8 +1193,8 @@ def read_sequential_history(conn: sqlite3.Connection, *, expected_org_slug: str,
             budget.check()
             return SequentialHistory(layout, 'new-engine unavailable', (), (), retained)
         with _sql_budget(conn, observed):
-            _native_contract(conn, observed)
-        with _sql_budget(conn, budget):
+            native = _native_contract(conn, observed)
+        with _sql_budget(conn, budget), budget.full_snapshot(conn, native):
             tables = sequential_tables(layout.schema_version, pending=layout.pending)
             if layout.authoring:
                 tables += AUTHOR_TABLES

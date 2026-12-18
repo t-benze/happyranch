@@ -193,7 +193,8 @@ class _Budget:
 def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...],
                   allowed: tuple[tuple[str, ...], ...], budget: _Budget, *,
                   where: str = '1', args: tuple = (), maximum: int = _CALL_ROW_LIMIT,
-                  with_rowid: bool = False, value_limit: int = _VALUE_LIMIT) -> Iterator[tuple]:
+                  with_rowid: bool = False, value_limit: int = _VALUE_LIMIT,
+                  pinned_rowid: bool = False) -> Iterator[tuple]:
     """Private trusted-schema composition; singleton keyset pages, no OFFSET.
 
     Every payload cell is withheld unless the WHOLE row fits its original
@@ -231,6 +232,14 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
              + ','.join(f'CASE WHEN _scan_valid THEN {name} ELSE NULL END' for name in names)
              + ',' + ','.join(f'typeof({name})' for name in names)
              + ',CASE WHEN _scan_shape THEN _scan_size ELSE NULL END FROM gated')
+    if pinned_rowid:
+        # Only literal-schema rowid tables in an owned, unchanged snapshot.
+        # Withhold the entire payload until the scalar gate passes, without
+        # materializing two copies of every candidate in SQLite.
+        scalars = ','.join(f'typeof({name}),length(CAST({name} AS BLOB))' for name in names)
+        measure = (f'SELECT rowid,{scalars} FROM {quote(table)} WHERE ({where}) '
+                   'AND rowid>=? ORDER BY rowid LIMIT 1')
+        payload = f'SELECT {",".join(names)} FROM {quote(table)} WHERE rowid=?'
     after = -9223372036854775808
     count = 0
     cursor = conn.cursor()
@@ -240,9 +249,27 @@ def _bounded_rows(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]
             enclosing_record = budget._record_opening is not None
             with budget.record():
                 budget.step()  # includes terminal/overflow page traversal
-                cursor.execute(query, args + (after, min(maximum - count,
-                    _CALL_ROW_LIMIT - budget.accepted_rows), budget.remaining_bytes))
-                row = cursor.fetchone()
+                remaining = min(maximum - count, _CALL_ROW_LIMIT - budget.accepted_rows)
+                if pinned_rowid:
+                    _check(conn.in_transaction)
+                    measured = cursor.execute(measure, args + (after,)).fetchone()
+                    if measured is None:
+                        return
+                    identity, types, sizes = measured[0], measured[1::2], measured[2::2]
+                    total = 0
+                    for storage, length, choices in zip(types, sizes, allowed, strict=True):
+                        if storage not in choices or (storage in ('text', 'blob') and length > value_limit):
+                            total = None
+                            break
+                        if storage in ('text', 'blob'):
+                            total += length
+                    fits = total is not None and remaining > 0 and total <= budget.remaining_bytes
+                    values = cursor.execute(payload, (identity,)).fetchone() if fits else (None,) * len(names)
+                    _check(values is not None)
+                    row = (identity, fits, *values, *types, total)
+                else:
+                    cursor.execute(query, args + (after, remaining, budget.remaining_bytes))
+                    row = cursor.fetchone()
                 if row is None:
                     return
                 budget.candidate()  # charge rejected/overflow candidates too
