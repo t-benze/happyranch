@@ -1916,6 +1916,14 @@ compatibility reader is required, one complete history check covers the
 catalog and all rows in that request's SQLite snapshot. Each page uses a
 fresh snapshot and the same five-second deadline.
 
+Within a complete check, native task and result lookups reuse the column
+metadata verified on that connection until sequential validation exits.
+For literal-schema sequential rowid tables, the reader first selects the
+rowid, storage classes and byte lengths. Only a row that fits the original
+type, value, row and byte limits can supply a payload by that rowid in the
+same pinned transaction. This also applies to individual evidence lookups.
+The pending table keeps its separate keyset reader.
+
 For classic lists the org keeps one in-process record of a successful
 complete check. Only a fresh read transaction on the same SQLite connection
 and database can reuse it. Under the publisher and database locks, the reader
@@ -2457,7 +2465,7 @@ returns the identical cached complete result and charges as a source reuse hit;
 a target miss cannot seed complete-source reuse. Other targets and ordinary
 public reads retain their complete checks.
 
-A0b finite SQL prerequisite (THR-336 msg194): the shared bounded row reader
+A0b finite SQL prerequisite (THR-336 msg194): by default the shared bounded row reader
 materializes the unchanged whole-row shape and byte-size expressions once per
 singleton candidate, then uses those scalars for payload withholding and the
 separate diagnostic size. Storage classes, nullable sentinel, rowid order,
