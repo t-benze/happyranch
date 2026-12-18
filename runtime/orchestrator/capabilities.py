@@ -216,7 +216,7 @@ def build_capabilities_prompt(
         "The attestation is immutable postmortem evidence, not proof that its declarations are true and not a server-verifiable authority decision. "
         "Thread-originated roots are rejected in phase 1; dispatch handling is deliberately deferred to phase 2.\n",
         "**fanout** (`parallel` accepted as alias) -- Spawn N parallel sub-tasks "
-        "(Phase 2 with pipeline, team-manager only):\n",
+        "(team-manager only):\n",
         "```json\n",
         '{"action": "fanout",',
         ' "children": [',
@@ -228,12 +228,9 @@ def build_capabilities_prompt(
         ' "join_summary": "Synthesize findings into a unified plan"}',
         "```\n",
         "Constraints:\n",
-        "- Width: 2\u20138 children (hard cap; single-child or >8 rejects at parse-time).\n",
+        "- Width: 2\u20138 children. Any other count fails the task at dispatch.\n",
         "- `width_cap_ack` MUST exactly match the child count.\n",
         "- `join_summary` is optional prose for the rejoin prompt.\n",
-        "- Mutating fan-out (manager-targeted children) is supported — "
-        "decision-capable children can return delegate-chain decisions that "
-        "spawn implementation subtrees inside their branch.\n"
         "- NO fan-out review gate of any kind (founder ruling THR-012 msg "
         "129/131). The width cap (8) is a RESOURCE limit only; the real "
         "control over what lands is the PER-PR MERGE GATE (each mutating "

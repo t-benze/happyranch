@@ -473,8 +473,8 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
      These become the spawned child's own attachment links.
      Each `"then"` leg may also carry its own `"attachments"`, persisted
      when the orchestrator auto-advances to that leg.
-   - `fanout` (the `parallel` alias is also accepted) — spawn N child tasks in parallel (2 ≤ N ≤ 8,
-     Phase 2). Requires `children` (array of `{agent, prompt}` objects)
+   - `fanout` (the `parallel` alias is also accepted) — spawn N child tasks in parallel (2 ≤ N ≤ 8).
+     Requires `children` (array of `{agent, prompt}` objects)
      and `width_cap_ack` (must exactly equal the child count). Optional `join_summary`
      (prose directive for the join prompt). Per-child `then`/`expect_verdict`
      are accepted as a *pipeline carrier* — the child runs its own inline delegation chain.

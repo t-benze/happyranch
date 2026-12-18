@@ -482,7 +482,7 @@ loop handles delegation natively.
 For a repeatable process covered by a bundled sequential workflow, read the
 [workflows skill](../workflows/SKILL.md). A direct thread invocation cannot start
 one; self-dispatch first. The resulting ordinary manager task must independently
-qualify for workflow start authority. Ordinary then/fanout chains remain supported.
+qualify for workflow start authority. Ordinary `then` chains and `fanout` remain supported.
 
 ### Patterns
 
