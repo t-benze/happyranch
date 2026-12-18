@@ -3135,6 +3135,14 @@ def _consume_completion_report_body(
         )
 
     # ---- 7. Dispatch on action ----
+    # Ordinary decisions accept both fields at the root and on every child,
+    # even in positions the selected action would otherwise ignore.
+    if decision.then or decision.expect_verdict is not None or any(
+        child.then or child.expect_verdict is not None for child in decision.children
+    ):
+        _feedback_and_reenqueue(orch, expected_claim, THEN_RETIRED)
+        return
+
     if decision.action == "done":
         if recovery_owner is None:
             completed = _complete(
@@ -3497,9 +3505,6 @@ def _consume_completion_report_body(
         return
 
     if decision.action == "delegate":
-        if decision.then or decision.expect_verdict is not None:
-            _feedback_and_reenqueue(orch, expected_claim, THEN_RETIRED)
-            return
         err = _validate_delegate(orch, decision)
         if err is not None:
             note = f"invalid delegate: {err}"

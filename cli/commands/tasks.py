@@ -1189,8 +1189,7 @@ def _completion_payload_from_file(path: str) -> tuple[str, dict]:
     }
     if data.get("output_dir"):
         body["output_dir"] = data["output_dir"]
-    # Worker-reported verdict for inline delegation chains. Free string;
-    # omit when the task is not part of a chain or the worker has no verdict.
+    # Include a verdict when the workflow role requires one (e.g. review or QA).
     if data.get("verdict") is not None:
         body["verdict"] = data["verdict"]
     # Manager-only. Workers omit `decision`; team managers set it to a

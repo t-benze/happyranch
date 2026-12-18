@@ -2,11 +2,13 @@
 
 **RETIRED by THR-437 seq29.**
 
-THR-437 seq29 retired inline delegation. A nonempty `then` or a non-null
-`expect_verdict` on a delegate or any fanout/parallel child returns `then_retired`
-through decision feedback before allocating any child. The owner returns to
-PENDING for correction. Use a Coding workflow run for code changes or issue
-a new delegate or fanout decision on wake.
+THR-437 seq29 retired inline delegation. For `delegate`, `fanout` (including
+`parallel`), `done` and `escalate`, a nonempty `then` or a non-null
+`expect_verdict` at the decision root or on any `children` entry returns
+`then_retired` before dispatch, even if the action ignores that entry.
+The owner returns to PENDING with one feedback wake for correction.
+Use a Coding workflow run for code changes or issue a new delegate or
+fanout decision on wake.
 
 No migration or backfill runs. Terminal `tasks.active_chain` JSON and historical
 `chain_auto_advance` audit records retain their original shapes and remain

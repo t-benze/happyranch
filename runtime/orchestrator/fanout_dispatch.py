@@ -43,10 +43,6 @@ def _handle_fanout_decision(
             orch, task_id, status=TaskStatus.FAILED, auto_revisit_spawned=False,
         )
 
-    if any(child.then or child.expect_verdict is not None for child in decision.children):
-        run_step._feedback_and_reenqueue(orch, expected_claim, run_step.THEN_RETIRED)
-        return
-
     err = validate_fanout_decision(decision)
     if err is not None:
         return fail_invalid(err)

@@ -87,29 +87,51 @@ async def test_exact_config_alias_and_composition(tmp_path: Path) -> None:
             assert response.status_code == 422 and "provider/model" in response.text
 
 
-@pytest.mark.parametrize("kind,location", [
-    ("delegate", "delegate first leg"), ("fanout", "fanout child 2"),
-    ("then", "then_retired"), ("verdict", "then_retired"),
-    ("nested", "then_retired"), ("parallel", "then_retired"),
+@pytest.mark.parametrize("action,placement,field,missing", [
+    ("delegate", "root", "model", False),
+    ("fanout", "child", "model", False),
+    ("delegate", "root", "then", False),
+    ("delegate", "root", "expect_verdict", False),
+    ("fanout", "child", "then", False),
+    ("parallel", "child", "expect_verdict", False),
+    *[(action, placement, field, missing)
+      for action, placement in (
+          ("fanout", "root"), ("parallel", "root"), ("delegate", "child"),
+          ("done", "root"), ("done", "child"), ("escalate", "root"), ("escalate", "child"),
+      )
+      for field in ("then", "expect_verdict")
+      for missing in (False, True)],
 ])
-async def test_whole_decision_refused_before_child_allocation(tmp_path: Path, kind: str, location: str) -> None:
+async def test_whole_decision_refused_before_child_allocation(
+    tmp_path: Path, action: str, placement: str, field: str, missing: bool,
+) -> None:
     async with fixture(tmp_path / "scratch", workers=("worker", "sibling")) as (org, _):
         pin(org, "codex", name="worker")
         pin(org, "codex", name="sibling")
         child = {"agent": "worker", "prompt": "Synthetic first", "model": "gpt-5"}
-        bad = {"agent": "sibling", "prompt": "Synthetic invalid", "model": "opus"}
-        if kind == "delegate":
-            decision = {"action": "delegate", **bad}
-        elif kind == "fanout":
-            decision = {"action": "fanout", "width_cap_ack": 2, "children": [child, bad]}
+        sibling = {**child, "agent": "sibling", "prompt": "Synthetic second"}
+        decision = {"action": action}
+        if action in ("fanout", "parallel"):
+            decision.update(width_cap_ack=2, children=[child, sibling])
+            direct = child
         else:
-            retired = ({"then": [{"agent": "sibling", "prompt": "Review"}]}
-                       if kind in ("then", "nested") else {"expect_verdict": "PASS"})
-            if kind in ("then", "verdict"):
-                decision = {"action": "delegate", **child, **retired}
+            if action == "delegate":
+                decision.update(child)
+            if placement == "child":
+                decision["children"] = [sibling]
+            direct = decision
+        if missing:
+            direct["attachments"] = [{"storage_key": "missing-synthetic-file", "display_name": "missing.txt"}]
+        target = decision if placement == "root" else sibling
+        if field == "model":
+            target["model"] = "opus"
+        elif field == "then":
+            if (action, placement) in (("delegate", "root"), ("fanout", "child")):
+                target["then"] = [{"agent": "sibling", "prompt": "Review"}]
             else:
-                decision = {"action": "parallel" if kind == "parallel" else "fanout",
-                            "width_cap_ack": 2, "children": [child, {**child, **retired}]}
+                target["then"] = [{}]
+        else:
+            target["expect_verdict"] = "PASS"
         db = org.db
         owner = "TASK-model-owner"
         sid = "synthetic-model-owner-session"
@@ -134,7 +156,7 @@ async def test_whole_decision_refused_before_child_allocation(tmp_path: Path, ki
         assert (current.status, current.active_chain, current.active_fanout) == (TaskStatus.PENDING, None, None)
         feedback = db.execute("SELECT output_summary FROM task_results WHERE task_id=? AND confidence_score=0", (owner,)).fetchall()
         assert len(feedback) == 1
-        if location == "then_retired":
+        if field != "model":
             expected = (
                 "then_retired: `then` chains are retired (THR-437); use a Coding workflow run for code changes, "
                 "or a plain delegate/fanout and send the next step when you wake."
@@ -146,6 +168,7 @@ async def test_whole_decision_refused_before_child_allocation(tmp_path: Path, ki
             )
             assert "then_retired" not in _build_agent_prompt(org.orchestrator, current, "manager")
         else:
+            location = "delegate first leg" if action == "delegate" else "fanout child 2"
             for part in (location, "codex", "shape", "builtin_model_aliases", "Valid options"):
                 assert part in feedback[0]["output_summary"]
         assert org.orchestrator._queue._queue.get_nowait()[1] == owner
