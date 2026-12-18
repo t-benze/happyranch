@@ -62,7 +62,9 @@ import {
   usePendingDiscussions,
   writePendingDiscussion,
   convertRefusedDiscussion,
+  removeSensitiveCopies,
   type DiscussionFormDraft,
+  type DiscussionBodyText,
   type DiscussionScope,
   type PendingDiscussionSend,
   type RefusedDiscussionDraft,
@@ -175,6 +177,13 @@ function draftBody(form: DiscussionFormDraft, agentIds: string[]): DiscussionDra
     return { question: form.question, new: { subject: form.subject, agent_ids: agentIds } };
   }
   return form.threadId ? { question: form.question, existing: { thread_id: form.threadId } } : null;
+}
+
+/** The destination text and question a preview or send body carries. */
+function bodyText(body: DiscussionDraftArgs): DiscussionBodyText {
+  return body.new
+    ? { mode: 'new', subject: body.new.subject, threadId: null, question: body.question }
+    : { mode: 'existing', subject: '', threadId: body.existing?.thread_id ?? null, question: body.question };
 }
 
 function errorCode(err: unknown): string | null {
@@ -295,6 +304,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
   const autoRefreshes = useRef(0);
   const submittingRef = useRef(false);
   const aliveRef = useRef(true);
+  // The request key of the command this mounted composer sent and still owns.
+  const ownedKeyRef = useRef<string | null>(null);
   useEffect(() => () => { aliveRef.current = false; }, []);
 
   const defaultSubject = t('tasks.discuss.defaultSubject', { task: taskId });
@@ -331,7 +342,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
   }, [target, slug, taskId, actions]);
 
   const discardRestored = () => {
-    if (target && source?.kind === 'draft') clearRefusedDiscussionDraft({ scope: { target, slug, taskId }, id: source.id, form: source.form });
+    if (target && source?.kind === 'draft') void clearRefusedDiscussionDraft({ scope: { target, slug, taskId }, id: source.id, form: source.form });
     setSource(null);
     setRestored(false);
     setNotice(null);
@@ -367,20 +378,17 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
         },
         (err: unknown) => {
           if (controller.signal.aborted) return;
-          // The saved copy's own content was rejected as sensitive: remove
-          // that one copy (the text stays only in this dialog). Matched by the
-          // previewed body, never by which controls were clicked.
-          const saved = savedRef.current;
-          if (saved.source && saved.sourceBodyKey === bodyKey && target && SENSITIVE_CODES.has(errorCode(err) ?? '')) {
-            if (saved.source.kind === 'draft') {
-              // Only while the stored copy still is this previewed version: a
-              // newer, different version saved by another tab is kept.
-              clearRefusedDiscussionDraft({ scope: { target, slug, taskId }, id: saved.source.id, form: saved.source.form });
+          // The previewed content was rejected as sensitive: every stored
+          // copy of exactly this body (command or draft, in any tab) is
+          // removed under the lock; the text stays only in this dialog.
+          // Matched by the previewed body, never by which controls were clicked.
+          if (target && SENSITIVE_CODES.has(errorCode(err) ?? '')) {
+            void removeSensitiveCopies(target, slug, bodyText(JSON.parse(bodyKey) as DiscussionDraftArgs));
+            const saved = savedRef.current;
+            if (saved.source && saved.sourceBodyKey === bodyKey) {
               setRestored(false);
-            } else {
-              clearPendingDiscussion(saved.source.record);
+              setSource(null);
             }
-            setSource(null);
           }
           setPreview(null);
           setPreviewError(handleError(err));
@@ -461,21 +469,21 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
     const key = sent.command.request_key;
     markInFlight(key, true);
     try {
-      writePendingDiscussion(sent);
+      // The new stored command now holds this text: in the same lock hold the
+      // source it was edited from (only that one, and only while its stored
+      // copy is still the version this composer knows) is removed.
+      await writePendingDiscussion(sent, source?.kind === 'pending'
+        ? { pending: source.record }
+        : source?.kind === 'draft' ? { draft: { scope, id: source.id, form: source.form } } : {});
     } catch {
       markInFlight(key, false);
-      setNotice({ kind: 'message', key: 'tasks.discuss.error.storage' });
+      if (aliveRef.current) setNotice({ kind: 'message', key: 'tasks.discuss.error.storage' });
       submittingRef.current = false;
       return;
     }
-    // The new stored command now holds this text: the source it was edited
-    // from (only that one) is replaced.
-    if (source?.kind === 'pending') clearPendingDiscussion(source.record);
+    // This mounted composer owns exactly this unresolved command until it unmounts.
+    ownedKeyRef.current = key;
     setSource(null);
-    // So does this composer's own kept draft (only that one, and only while
-    // its stored copy is still the version this composer knows): the stored
-    // command holds its text now.
-    if (source?.kind === 'draft') clearRefusedDiscussionDraft({ scope, id: source.id, form: source.form });
     setRestored(false);
     setNotice(null);
     setPhase('sending');
@@ -484,26 +492,30 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
       const receipt = await actions.commit(sent.command);
       // Fence: a completion after a target switch belongs to the original target's record.
       if (!onTarget()) return;
-      clearPendingDiscussion(sent);
+      await clearPendingDiscussion(sent);
       await actions.settled(receipt.thread_id).catch(() => undefined);
       // Only this still-open composer, on its original target, closes and navigates.
       if (aliveRef.current && onTarget()) onCommitted(receipt.thread_id);
     } catch (err) {
       if (!onTarget()) return;
       if (isDefinitiveRefusal(err)) {
-        if (keepsRefusedDraft(err)) {
+        if (errorCode(err) === 'org_secret_content_refused') {
+          // Refused as sensitive: no copy of this body is kept anywhere.
+          await removeSensitiveCopies(target, slug, bodyText(sent.command));
+        } else if (keepsRefusedDraft(err)) {
           // The unsent form survives reload as a draft (never as a command)
-          // only by consuming this send's still-present, unresolved command.
-          // If another tab already removed or resolved it, nothing durable is
-          // written: this open composer keeps the text in memory only.
-          const { draft } = convertRefusedDiscussion(sent, errorCode(err));
+          // only if, under the lock, this composer is still mounted and still
+          // owns this exact unresolved command. A late refusal (composer
+          // closed, or the command removed or resolved in another tab) writes
+          // nothing durable: an open composer keeps the text in memory only.
+          const draft = await convertRefusedDiscussion(sent, errorCode(err), () => aliveRef.current && ownedKeyRef.current === key);
           if (draft && aliveRef.current) {
             // That draft is now this composer's draft and source: if the fresh
             // preview below rejects the same body as sensitive, it is removed again.
             setSource({ kind: 'draft', id: draft.id, form: draft.form });
           }
         } else {
-          clearPendingDiscussion(sent);
+          await clearPendingDiscussion(sent);
         }
         if (errorCode(err) === 'already_linked') {
           const detail = errorDetail(err);

@@ -6118,65 +6118,67 @@ defines the disclosure and delivery rules.
 - **Recovery.** Before sending, the exact command is stored in `localStorage`
   under its stable target identity (`browser` or desktop `kind:id`), org,
   selected step and its own new request key, so another Host never sees or
-  resolves it. Every write, removal and resolution of a stored record or
-  draft goes through one conditional step in `discussionStore.ts`: it
-  re-reads the key at that moment and acts only while the stored value still
-  has the identity and version/body the tab expects; otherwise it leaves the
-  key as it is. So a tab acting on an older in-memory copy keeps another
-  tab's newer record. A late result acts only on a still-present record: a
-  delayed `absent` receipt only marks it undelivered, and a delayed refusal
-  turns it into a draft only by consuming it (below); neither recreates a
-  record removed in any tab. A new key is created only by an explicit action
-  in an open composer (a send) or by a transition that consumes a matching
-  stored record (refusal to draft, `v1` draft migration). This holds only
-  between tabs running this build: a tab still running an earlier build until
-  it reloads uses its own unconditional writes, which this build cannot
-  detect or undo. Stored
+  resolves it. **Cross-tab serialization (Web Locks, this build).** Every
+  change of a stored record or refused draft runs inside one exclusive
+  `navigator.locks.request` per target and org (`discussionStore.ts`
+  `underLock`). Inside that hold the tab re-reads the current stored values,
+  decides from them and applies its writes; a transition touching several
+  keys (consume a command and create its draft, or store a new command and
+  remove the source it replaces) happens in one hold. No record or draft key
+  is set or removed outside a held lock, except the Send-click create when
+  Web Locks are unavailable. Without Web Locks nothing else is written
+  durably: the new command is still stored before the send, but a refusal
+  keeps its text only in the open composer (shown with the reason), and an
+  `absent` receipt, Discard, sensitive removal, a send success or a refusal
+  leave the stored records as they are. Writes by an older build of this page
+  still open in another tab are not serialized; this build cannot detect or
+  undo them. **Late results never create records.** A refused send becomes a
+  draft only if, under the lock, the composer that sent it is still mounted
+  and still owns that exact unresolved command; the draft is created and the
+  command removed in the same hold. A refusal that arrives after the
+  composer closed, or after the command was removed, replaced or marked
+  undelivered in any tab, writes nothing durable. A delayed `absent` receipt
+  marks the record undelivered only if, under the lock, that exact
+  unresolved command is still present; a removed record is never recreated.
+  There is no `v1` draft read or migration: pre-release `v1` draft keys
+  (never shipped) are ignored and left as they are. Stored
   records and drafts keep only
   the active destination's fields (subject and agents for a new thread, the
   thread ID for an existing one); text typed for the other destination is
   never persisted. Records that still hold the other destination's text
-  (written by an earlier build, including one still open in another tab) are
-  rewritten in place with only the active fields each time a view listing
-  the current target and org's records mounts and, while such a view stays
-  mounted, whenever another tab writes one (the `storage` event); the key, command, `savedAt` and undelivered state are
-  kept, and a removed record is never written back. A definitive refusal (a 4xx other
+  (written by the earlier shipped build, including one still open in another
+  tab) are rewritten in place, under the lock, with only the active fields
+  each time a view listing the current target and org's records mounts and,
+  while such a view stays mounted, whenever another tab writes one (the
+  `storage` event); the key, command, `savedAt` and undelivered state are
+  kept, and a removed record is never written back. If storage refuses such
+  a rewrite, the record is left as it is, the failure is logged once, and
+  that mounted view does not retry or restore anything. Listings always show
+  only the active fields. A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) removes only that record, only while it is
   still this exact command, and shows the reason; an open composer keeps the
   text. `preview_changed` and `already_linked` require a fresh
   preview. A 403, or a 409 after a valid preview (including `already_linked`),
   also keeps the unsent form as a separate refused-send draft
   (`happyranch.taskDiscussionDraft.v2`, keyed by target, org, step and a
-  random local draft ID). That draft is written only by consuming this
-  send's stored command while it is still present, unchanged and not yet
-  marked undelivered: the command is removed and its active form stored under
-  a new draft ID in one step, never an existing or earlier-removed key. If
-  another tab already removed the command (**Discard**, sensitive removal)
-  nothing durable is written; if another tab already marked it undelivered,
-  that record is kept as it is. Either way the text stays only in the
-  composer, if it is still open. A composer's send or **Discard** removes
-  only its own draft, and only while the stored copy is still the version
-  that composer knows; a different version saved by another tab is kept. It holds no preview digest, request key or command,
-  so it is never replayed or resolved. An `org_secret_content_refused`
-  refusal is never stored, and a preview-only refusal creates no draft. The
+  random local draft ID), by the owned-command transition above. A
+  composer's send or **Discard** removes only its own draft, and only while
+  the stored copy is still the version that composer knows; a different
+  version saved by another tab is kept. It holds no preview digest, request
+  key or command, so it is never replayed or resolved. A preview-only
+  refusal creates no draft. The
   composer has one recovery source at a time: the restored draft, the draft
   its own refused send just wrote, or a proven-undelivered record opened with
   its **Edit and send**. Opening another record that way releases the previous
   source without deleting it and discards
   any preview, so a fresh preview and an explicit click are needed even for an
-  identical question. If any preview of exactly the source's saved content
-  (compared by the previewed body, however it was reached) is refused as
-  `org_secret_content_refused` or `reserved_content`, that one saved copy is
-  removed, only while its stored copy still has that previewed identity and
-  body (a newer, different version saved meanwhile is kept), and the text
-  stays only in the open dialog. Older `v1` drafts (one per step) are migrated
-  each time a view listing the current target and org's drafts mounts
-  (including re-entering the Tasks pages) and, while such a view is mounted, when
-  another tab writes one. A `v1` draft written while no such view is mounted
-  stays as written until the next mount (it is listed with its active fields
-  only). Migration first consumes the still-present `v1` entry, and only that
-  consumed value becomes a new draft with its own ID and only its active
-  destination's fields. After a
+  identical question. **Sensitive refusal.** When a send is refused as
+  `org_secret_content_refused`, or a preview is refused as
+  `org_secret_content_refused` or `reserved_content`, every present stored
+  copy for the current target and org, stored command or refused draft,
+  whose active body equals the refused body (destination, its subject or
+  thread ID, and question; agent lists are not compared) is removed under
+  the lock, and the text stays only in the open dialog. After a
   reload, task detail lists every draft with **Edit and send** (only while
   the current task read shows the tree unlinked), **Copy text** and
   **Discard**, and the Tasks page counts each one with the saved drafts.
