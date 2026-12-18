@@ -1092,17 +1092,10 @@ export interface DreamingSchedule {
   timezone: string;
 }
 
-export interface DreamingAgents {
-  mode: string;
-  include: string[];
-  exclude: string[];
-}
-
 export interface DreamingSettings {
   enabled: boolean;
   schedule: DreamingSchedule;
   catch_up_on_startup: boolean;
-  agents: DreamingAgents;
   min_completed_tasks: number;
   min_memory_writes: number;
   daily_cap: number;
@@ -1206,17 +1199,10 @@ export interface DreamingSchedulePatch {
   timezone?: string;
 }
 
-export interface DreamingAgentsPatch {
-  mode?: string;
-  include?: string[];
-  exclude?: string[];
-}
-
 export interface DreamingPatch {
   enabled?: boolean;
   schedule?: DreamingSchedulePatch;
   catch_up_on_startup?: boolean;
-  agents?: DreamingAgentsPatch;
   min_completed_tasks?: number;
   min_memory_writes?: number;
   daily_cap?: number;

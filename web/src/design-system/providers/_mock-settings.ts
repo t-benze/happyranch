@@ -71,7 +71,6 @@ const FIXTURE: SettingsSnapshot = {
       min_completed_tasks: 3,
       min_memory_writes: 2,
       daily_cap: 5,
-      agents: { mode: 'all', include: ['dev_agent'], exclude: [] },
     },
     threads: {
       enabled: true,

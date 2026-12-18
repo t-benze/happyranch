@@ -15,7 +15,7 @@ from runtime.orchestrator.producer_move import native_writer
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
 
 from fastapi import APIRouter, Header, HTTPException, Request
 
@@ -231,19 +231,11 @@ class DreamingScheduleView(BaseModel):
     timezone: str | None
 
 
-class DreamingAgentsView(BaseModel):
-    """Read-only dreaming agent scope."""
-    mode: str
-    include: list[str]
-    exclude: list[str]
-
-
 class DreamingSettingsView(BaseModel):
     """Read-only dreaming configuration."""
     enabled: bool
     schedule: DreamingScheduleView
     catch_up_on_startup: bool
-    agents: DreamingAgentsView
     min_completed_tasks: int
     min_memory_writes: int
     daily_cap: int
@@ -383,11 +375,6 @@ def _org_config_to_view_from_resolved(
                 timezone=dreaming_cfg.timezone,
             ),
             catch_up_on_startup=dreaming_cfg.catch_up_on_startup,
-            agents=DreamingAgentsView(
-                mode=dreaming_cfg.agent_mode,
-                include=list(dreaming_cfg.include_agents),
-                exclude=list(dreaming_cfg.exclude_agents),
-            ),
         ),
         threads=ThreadsSettingsView(
             enabled=threads_kwargs["enabled"],
@@ -512,22 +499,6 @@ class DreamingSchedulePatch(BaseModel):
         return v
 
 
-class DreamingAgentsPatch(BaseModel):
-    """Optional dreaming agent scope override."""
-    model_config = ConfigDict(extra="forbid")
-
-    mode: str | None = None
-    include: list[str] | None = None
-    exclude: list[str] | None = None
-
-    @field_validator("mode")
-    @classmethod
-    def _mode_must_be_valid(cls, v: str | None) -> str | None:
-        if v is not None and v not in {"all", "whitelist"}:
-            raise ValueError(f"dreaming.agents.mode must be 'all' or 'whitelist', got {v!r}")
-        return v
-
-
 class DreamingPatch(BaseModel):
     """Optional dreaming configuration override."""
     model_config = ConfigDict(extra="forbid")
@@ -535,10 +506,17 @@ class DreamingPatch(BaseModel):
     enabled: bool | None = None
     schedule: DreamingSchedulePatch | None = None
     catch_up_on_startup: bool | None = None
-    agents: DreamingAgentsPatch | None = None
     min_completed_tasks: StrictInt = Field(default=3, ge=0, le=2147483647)
     min_memory_writes: StrictInt = Field(default=2, ge=0, le=2147483647)
     daily_cap: StrictInt = Field(default=5, ge=1, le=2147483647)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _ignore_legacy_agents(cls, value: object) -> object:
+        # An older open settings tab may still send this field in any shape.
+        if isinstance(value, dict) and "agents" in value:
+            return {key: item for key, item in value.items() if key != "agents"}
+        return value
 
 
 class ThreadsPatch(BaseModel):
@@ -705,17 +683,6 @@ def _patch_to_raw_dict(patch: OrgSettingsPatch) -> dict:
             sched["catch_up_on_startup"] = d.catch_up_on_startup
         if sched:
             dreaming["schedule"] = sched
-        if d.agents is not None:
-            agents: dict = {}
-            a_fields = d.agents.model_fields_set or set()
-            if d.agents.mode is not None or "mode" in a_fields:
-                agents["mode"] = d.agents.mode
-            if d.agents.include is not None or "include" in a_fields:
-                agents["include"] = d.agents.include
-            if d.agents.exclude is not None or "exclude" in a_fields:
-                agents["exclude"] = d.agents.exclude
-            if agents:
-                dreaming["agents"] = agents
         if dreaming:
             result["dreaming"] = dreaming
 
@@ -809,28 +776,11 @@ def _resolve_agent_names(paths: OrgPaths) -> set[str]:
     return names
 
 
-def _validate_agent_names(
-    include: list[str] | None, exclude: list[str] | None, known: set[str],
-) -> list[str]:
-    """Check that every name in include/exclude is a known agent.
-    Returns a list of human-readable error messages, empty if valid."""
-    errors: list[str] = []
-    for label, names in (("include", include), ("exclude", exclude)):
-        if names:
-            unknown = sorted(set(names) - known)
-            if unknown:
-                errors.append(
-                    f"dreaming.agents.{label} references unknown agent(s): "
-                    + ", ".join(unknown)
-                )
-    return errors
-
-
 def _validate_working_hours_names(
     wh_block: dict, known_agents: set[str], known_teams: set[str],
 ) -> list[str]:
     """Pre-flight name validation for a working_hours patch against the live
-    roster (mirrors ``_validate_agent_names``). Agent names appear in
+    roster. Agent names appear in
     ``agents.include`` / ``agents.exclude`` and as ``overrides.<agent>`` keys;
     team names appear as ``teams.<team>`` keys. Unknown names → 422 before any
     write, so a stale reference can never reach disk."""
@@ -900,21 +850,8 @@ def put_org_settings(slug: str, org: OrgDep, patch: OrgSettingsPatch) -> Setting
         with writer.validation():
             paths = OrgPaths(root=org.root)
 
-            # Pre-flight: validate agent names if dreaming agents are being patched
             patch_raw = _patch_to_raw_dict(patch)
             admit(org.root, patch_raw)
-            if "dreaming" in patch_raw:
-                dreaming_block = patch_raw["dreaming"]
-                if "agents" in dreaming_block:
-                    agents_block = dreaming_block["agents"]
-                    known = _resolve_agent_names(paths)
-                    errors = _validate_agent_names(
-                        agents_block.get("include"), agents_block.get("exclude"), known,
-                    )
-                    if errors:
-                        detail = {"errors": errors}
-                        raise HTTPException(status_code=422, detail=detail)
-
             # Pre-flight: validate working_hours agent/team names against the live
             # roster so a stale reference is rejected (422) before reaching disk.
             if "working_hours" in patch_raw:

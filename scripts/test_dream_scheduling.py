@@ -21,7 +21,7 @@ import yaml
 from runtime.config import Settings
 from runtime.daemon.app import create_app
 from runtime.daemon.dream_scheduler import (
-    dream_scheduler_loop, recover_running_dreams, schedule_due_dreams,
+    dream_scheduler_loop, recover_running_dreams, schedule_due_dreams, select_dream_agents,
 )
 from runtime.daemon.lifetime_lock import LockProof
 from runtime.daemon.state import DaemonState
@@ -31,7 +31,7 @@ from runtime.infrastructure.learnings_store import MemoryItem, MemoryStore
 from runtime.models import DreamRecord, DreamStatus, TaskRecord, TaskStatus
 from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.org_config import (
-    DreamingConfig, OrgConfigError, resolve_org_setting_dreaming, seed_org_settings_from_config,
+    DreamingConfig, OrgConfigError, load_org_config, resolve_org_setting_dreaming, seed_org_settings_from_config,
     write_org_setting_to_db,
 )
 from runtime.orchestrator.producer_move import owner_for
@@ -99,10 +99,20 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         self.n = 0
         self.configure(names, **settings)
 
+    def available(self, names: str) -> None:
+        # Vary real workspace availability without changing the enrolled roster.
+        for name in (*WORKERS, "keeper", "manager", "other"):
+            workspace = self.org.root / "workspaces" / name
+            parked = self.org.root / f"absent-{name}"
+            if name in names and parked.exists():
+                parked.rename(workspace)
+            elif name not in names and workspace.exists():
+                workspace.rename(parked)
+
     def configure(self, names: str, *, catch: bool = True, zone: str | None = "UTC",
                   slot: str = "02:00", enabled: bool = True, **policy: object) -> None:
-        self.raw = dict(enabled=enabled, schedule=dict(time=slot, timezone=zone, catch_up_on_startup=catch),
-                        agents=dict(mode="whitelist", include=list(names), exclude=[]))
+        self.available(names)
+        self.raw = dict(enabled=enabled, schedule=dict(time=slot, timezone=zone, catch_up_on_startup=catch))
         self.raw.update(policy)
         self.db.upsert_org_setting("dreaming", json.dumps(self.raw))
 
@@ -622,18 +632,27 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         for name in "abc":
             self.work(name, 3)
         await self.tick([])
-        self.configure("", agents=dict(mode="whitelist", include=list("baa"), exclude=["b"]))
-        await self.tick([("a", Q, 3, 0)])
-        await self.fresh("", agents=dict(mode="all", exclude=["b", "d", "e", "f", "keeper", "manager", "other"]))
-        for name in "abc":
-            self.work(name, 3)
+        self.configure("abc", agents=dict(mode="whitelist", include=["a"], exclude=["b"]))
         (self.org.root / "workspaces/c").rename(self.root / "absent")
-        await self.tick([("a", Q, 3, 0)])
-        self.configure("x")
-        before = self.snapshot()
-        with self.assertRaises(OrgConfigError):
-            await schedule_due_dreams(org=self.org, now=E)
-        await self.verify(before, [])
+        await self.tick([("a", Q, 3, 0), ("b", Q, 3, 0)])
+
+    async def test_14_legacy_yaml(self) -> None:
+        await self.fresh("ab")
+        paths = OrgPaths(root=self.org.root)
+        for legacy in (dict(mode="whitelist", include=["a", "unknown"], exclude=["b"]),
+                       dict(mode="junk", include=1), None, "junk"):
+            with self.subTest(legacy=legacy):
+                original = yaml.safe_dump(dict(dreaming=dict(self.raw, agents=legacy)))
+                paths.org_config_path.write_text(original)
+                cfg = load_org_config(paths).dreaming
+                self.assertEqual(select_dream_agents(["b", "a", "b"], cfg), ["b", "a"])
+                self.assertEqual(paths.org_config_path.read_text(), original)
+
+    async def test_14_available_agents(self) -> None:
+        await self.fresh("abc", agents=dict(mode="whitelist", include=["a"], exclude=["b"]))
+        cfg = resolve_org_setting_dreaming(self.db, code_default=DreamingConfig())
+        self.assertEqual(select_dream_agents(["c", "b", "a"], cfg), ["c", "b", "a"])
+        self.assertEqual(select_dream_agents(["a"], DreamingConfig(enabled=False)), [])
 
     async def test_14_existing(self) -> None:
         await self.fresh("abcdef")
@@ -722,23 +741,23 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
                 if r["action"] == "org_config_write"]
 
     async def settings(self, expected: tuple, *, enabled: bool = True, slot: str = "02:00",
-                       catch: bool = True, names: str = "ab", stored: bool = True) -> dict:
+                       catch: bool = True, stored: bool = True) -> dict:
         response = await self.client.get(PREFIX + "/settings")
         self.assertEqual(response.status_code, 200, response.text)
         view = response.json()["org"]["dreaming"]
         cfg = resolve_org_setting_dreaming(self.db, code_default=DreamingConfig())
         self.assertEqual(tuple(view.get(k) for k in KEYS), expected)
         self.assertEqual(tuple(getattr(cfg, k) for k in KEYS), expected)
-        self.assertEqual((cfg.enabled, cfg.schedule_time, cfg.catch_up_on_startup, list(cfg.include_agents)),
-                         (enabled, slot, catch, list(names)))
+        self.assertEqual((cfg.enabled, cfg.schedule_time, cfg.catch_up_on_startup),
+                         (enabled, slot, catch))
         self.assertEqual(view, dict(enabled=enabled, schedule=dict(time=slot, timezone="UTC" if enabled else None),
-                                   catch_up_on_startup=catch, agents=dict(mode="whitelist" if enabled else "all",
-                                   include=list(names), exclude=[]), **dict(zip(KEYS, expected))))
+                                   catch_up_on_startup=catch, **dict(zip(KEYS, expected))))
         if stored:
             raw = self.stored()
             self.assertEqual(tuple(raw[k] for k in KEYS), expected)
             self.assertEqual(raw["schedule"], dict(view["schedule"], catch_up_on_startup=catch))
-            self.assertEqual((raw["enabled"], raw["agents"]), (enabled, view["agents"]))
+            self.assertEqual(raw["enabled"], enabled)
+            self.assertNotIn("agents", raw)
         return view
 
     async def put(self, body: dict, policy: tuple, **checks: object) -> None:
@@ -756,7 +775,7 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_17_defaults(self) -> None:
         await self.fresh("abcdef")
-        await self.settings(DEFAULTS, names="abcdef", stored=False)
+        await self.settings(DEFAULTS, stored=False)
         for name in WORKERS:
             self.work(name, 3)
         await self.tick([(name, Q, 3, 0) for name in "abcde"] + [("f", FULL, 3, 0)])
@@ -768,12 +787,12 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         (paths.root / ".org_settings_seeded").unlink()
         with self.db._conn as conn:
             conn.execute("DELETE FROM org_settings WHERE section='dreaming'")
-        paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=self.raw)))
+        paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=dict(self.raw, agents="junk"))))
         self.assertIn("dreaming", seed_org_settings_from_config(paths, self.db))
-        await self.settings((1, 0, 2), names="a")
+        await self.settings((1, 0, 2))
         paths.org_config_path.write_text(yaml.safe_dump(dict(dreaming=dict(self.raw, **dict.fromkeys(KEYS, 9)))))
         self.assertEqual(seed_org_settings_from_config(paths, self.db), {})
-        await self.settings((1, 0, 2), names="a")
+        await self.settings((1, 0, 2))
         self.work("a", 1)
         await self.tick([("a", Q, 1, 0)], policy=(1, 0, 2))
 
@@ -786,29 +805,54 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         with self.db._conn as conn:
             conn.execute("DELETE FROM org_settings WHERE section='dreaming'")
         self.work("a", 3)
-        await self.settings(DEFAULTS, enabled=False, names="", stored=False)
+        await self.settings(DEFAULTS, enabled=False, stored=False)
         await self.tick([])
-        await self.put({"dreaming": {"daily_cap": 2}}, (3, 2, 2), enabled=False, names="")
+        await self.put({"dreaming": {"daily_cap": 2}}, (3, 2, 2), enabled=False)
         event = self.setting_events()[-1]
         self.assertEqual(event["tiers"], ["daily_cap"])
         self.assertEqual(event["before"], dict(event["after"], daily_cap=5))
         await self.reopen()
-        await self.settings((3, 2, 2), enabled=False, names="")
+        await self.settings((3, 2, 2), enabled=False)
         self.assertEqual(config.read_bytes(), original)
         await self.tick([])
+
+    async def test_18_legacy_row(self) -> None:
+        await self.fresh("ab")
+        for legacy in (dict(mode="whitelist", include=["a", "unknown"]), None, 3):
+            with self.subTest(legacy=legacy):
+                self.configure("ab", enabled=False, agents=legacy, daily_cap=2)
+                original = self.stored()
+                cfg = resolve_org_setting_dreaming(self.db, code_default=DreamingConfig())
+                self.assertFalse(cfg.enabled)
+                view = (await self.client.get(PREFIX + "/settings")).json()["org"]["dreaming"]
+                self.assertEqual(self.stored(), original)
+                response = await self.client.put(PREFIX + "/settings/org", json={"dreaming": {"enabled": True}})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(self.stored(), dict(enabled=True, schedule=original["schedule"], daily_cap=2))
+                self.assertNotIn("agents", view)
+                self.assertEqual(self.setting_events()[-1]["before"], original)
+
+    async def test_18_stale_client(self) -> None:
+        await self.fresh("ab", **dict(zip(KEYS, DEFAULTS)))
+        for legacy in (dict(mode="whitelist", include=["unknown"]), dict(mode="junk"), None, ["a"], 1):
+            with self.subTest(legacy=legacy):
+                self.configure("ab", enabled=False, **dict(zip(KEYS, DEFAULTS)))
+                await self.put({"dreaming": {"enabled": True, "agents": legacy}}, DEFAULTS)
+                self.assertEqual(self.setting_events()[-1]["tiers"], ["enabled"])
 
     async def test_18_wire(self) -> None:
         await self.fresh("ab")
         await self.put(dict(dreaming=dict(zip(KEYS, (4, 0, 2)))), (4, 0, 2))
         await self.put(dict(dreaming=dict(daily_cap=1)), (4, 0, 1))
-        block = dict(enabled=True, schedule=dict(time="01:45", timezone="UTC"), catch_up_on_startup=False,
-                     agents=self.raw["agents"])
+        block = dict(enabled=True, schedule=dict(time="01:45", timezone="UTC"), catch_up_on_startup=False)
         dialog = dict(session_timeout_seconds=600, threads=dict(invocation_timeout_seconds=300))
         for body in (dict(dreaming=block), dict(dreaming=block, **dialog), dialog):
             await self.put(body, (4, 0, 1), slot="01:45", catch=False)
         await self.reopen()
         await self.settings((4, 0, 1), slot="01:45", catch=False)
         schemas = (await self.client.get("/openapi.json")).json()["components"]["schemas"]
+        for model in ("DreamingSettingsView", "DreamingPatch"):
+            self.assertNotIn("agents", schemas[model]["properties"])
         for key in KEYS:
             for model in ("DreamingSettingsView", "DreamingPatch"):
                 schema = schemas[model]
@@ -864,23 +908,23 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_18_overlapping_saves(self) -> None:
         cap = {"daily_cap": 2}
-        for enrollment in ({"enabled": False}, {"agents": {"include": ["b"]}}):
-            for first, second in ((cap, enrollment), (enrollment, cap)):
+        for change in ({"enabled": False}, {"min_completed_tasks": 4}):
+            for first, second in ((cap, change), (change, cap)):
                 with self.subTest(first=first, second=second):
                     await self.fresh("ab", daily_cap=5)
                     self.work("a", 3)
                     original = self.stored()
                     start = len(self.setting_events())
                     await self.overlapping_puts(first, second)
-                    reduced = (dict(original, enabled=False) if "enabled" in enrollment else
-                               dict(original, agents=dict(original["agents"], include=["b"])))
+                    reduced = dict(original, **change)
                     middle = dict(original, daily_cap=2) if first == cap else reduced
                     final = dict(reduced, daily_cap=2)
                     self.assertEqual(self.stored(), final)
                     events = self.setting_events()[start:]
                     self.assertEqual([(e["before"], e["after"], e["tiers"]) for e in events],
                                      [(original, middle, list(first)), (middle, final, list(second))])
-                    await self.tick([] if "enabled" in enrollment else [("b", IDLE, 0, 0)], policy=(3, 2, 2))
+                    await self.tick([] if "enabled" in change else [("a", IDLE, 3, 0), ("b", IDLE, 0, 0)],
+                                    policy=(change.get("min_completed_tasks", 3), 2, 2))
 
     async def test_19_invalid(self) -> None:
         await self.fresh()
@@ -909,7 +953,8 @@ class DreamSchedulingTests(unittest.IsolatedAsyncioTestCase):
         await self.tick([("a", Q, 3, 0), ("b", Q, 3, 0)], policy=(3, 2, 2))
         for cap, names, reason in ((1, "abc", FULL), (3, "abcd", Q)):
             response = await self.client.put(PREFIX + "/settings/org", json={
-                "dreaming": dict(daily_cap=cap, agents=dict(include=list(names)))})
+                "dreaming": dict(daily_cap=cap)})
+            self.available(names)
             self.assertEqual(response.status_code, 200)
             await self.tick([(names[-1], reason, 3, 0)], now=E+cap*MIN, used=2, policy=(3, 2, cap))
 

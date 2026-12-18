@@ -43,31 +43,7 @@ def select_dream_agents(
 ) -> list[str]:
     if not config.enabled:
         return []
-
-    available = list(dict.fromkeys(available_agents))
-    available_set = set(available)
-
-    # Spec "Org Configuration" rule 5: unknown include/exclude names fail config
-    # validation so typos do not silently skip agents. Validated here (not at
-    # org-config load) because this is the only point with the resolved candidate
-    # agent list — approved agent files with existing workspaces.
-    unknown = sorted(
-        {name for name in (*config.include_agents, *config.exclude_agents)
-         if name not in available_set}
-    )
-    if unknown:
-        raise OrgConfigError(
-            f"dreaming.agents references unknown agents: {unknown} "
-            f"(candidates: {sorted(available_set)})"
-        )
-
-    if config.agent_mode == "whitelist":
-        selected = [name for name in config.include_agents if name in available_set]
-    else:
-        selected = available
-
-    excluded = set(config.exclude_agents)
-    return [name for name in selected if name not in excluded]
+    return list(dict.fromkeys(available_agents))
 
 
 @dataclass(frozen=True)

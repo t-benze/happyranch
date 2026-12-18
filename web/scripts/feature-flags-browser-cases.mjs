@@ -138,7 +138,6 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       enabled: stored.dreaming.enabled,
       schedule: { time: stored.dreaming.schedule.time, timezone: stored.dreaming.schedule.timezone },
       catch_up_on_startup: stored.dreaming.catch_up_on_startup,
-      agents: { mode: stored.dreaming.agents.mode, include: [...stored.dreaming.agents.include], exclude: [...stored.dreaming.agents.exclude] },
     },
     threads: { invocation_timeout_seconds: stored.threads.invocation_timeout_seconds },
   });

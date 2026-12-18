@@ -1,6 +1,4 @@
-import { renderThreadErrorDetail, type ThreadErrorDetail } from '@/lib/threadErrors';
 import { AddressableNameEditor } from '@/shared/identities/AddressableNameEditor';
-import { useIdentityOptions, usePreflightAddresses, namingAddressError } from '@/hooks/identities';
 /**
  * OrganizationSection — editable org settings with real saves via PUT /settings/org.
  *
@@ -49,14 +47,6 @@ import { OwnerSaveNotice, useConfigOwner } from '@/shared/owners';
 import { REMOTE_OPS, isRemoteReadOnlyError, useRemoteReadOnly } from '@/lib/remotePolicy';
 import { RemoteReadOnlyNote } from '@/shared/remotePolicy/RemoteReadOnlyNote';
 import { useAgentsList } from '@/hooks/agents';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/design-system/primitives/Select';
-import { RecipientsInput } from '@/design-system/patterns/RecipientsInput';
 import { useParams } from 'react-router-dom';
 import { useTranslation } from '@/hooks/i18n';
 import { features } from '@/config/features';
@@ -72,9 +62,6 @@ interface FieldState {
   dreamTime: string;
   dreamTz: string;
   dreamCatchUp: boolean;
-  dreamMode: string;
-  dreamInclude: string;
-  dreamExclude: string;
   threadsTimeout: string;
   /** Shared Artifacts automatic cleanup (THR-417); sent only when changed. */
   sharedCleanup: boolean;
@@ -93,9 +80,6 @@ function buildFieldState(org: OrgSettings): FieldState {
     dreamTime: org.dreaming.schedule.time,
     dreamTz: org.dreaming.schedule.timezone,
     dreamCatchUp: org.dreaming.catch_up_on_startup,
-    dreamMode: org.dreaming.agents.mode,
-    dreamInclude: org.dreaming.agents.include.join(', '),
-    dreamExclude: org.dreaming.agents.exclude.join(', '),
     threadsTimeout:
       org.threads.invocation_timeout_seconds === null
         ? ''
@@ -106,12 +90,9 @@ function buildFieldState(org: OrgSettings): FieldState {
 
 /**
  * Check result (S6-W2a): whether a reread org snapshot matches EVERY field of
- * the submitted patch, including the resolved dreaming include/exclude IDs
- * (as sets). Any difference means the save did not (fully) apply.
+ * the submitted patch. Any difference means the save did not fully apply.
  */
 function patchApplied(patch: OrgSettingsPatch, org: OrgSettings): boolean {
-  const sameSet = (a: readonly string[], b: readonly string[]) =>
-    JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
   if ('session_timeout_seconds' in patch && patch.session_timeout_seconds !== org.session_timeout_seconds) return false;
   const dreaming = patch.dreaming;
   if (dreaming) {
@@ -119,12 +100,6 @@ function patchApplied(patch: OrgSettingsPatch, org: OrgSettings): boolean {
     if (dreaming.enabled !== undefined && dreaming.enabled !== saved.enabled) return false;
     if (dreaming.schedule && (dreaming.schedule.time !== saved.schedule.time || dreaming.schedule.timezone !== saved.schedule.timezone)) return false;
     if (dreaming.catch_up_on_startup !== undefined && dreaming.catch_up_on_startup !== saved.catch_up_on_startup) return false;
-    const agents = dreaming.agents;
-    if (agents) {
-      if (agents.mode !== undefined && agents.mode !== saved.agents.mode) return false;
-      if (agents.include !== undefined && !sameSet(agents.include, saved.agents.include)) return false;
-      if (agents.exclude !== undefined && !sameSet(agents.exclude, saved.agents.exclude)) return false;
-    }
   }
   const threads = patch.threads;
   if (threads) {
@@ -133,20 +108,6 @@ function patchApplied(patch: OrgSettingsPatch, org: OrgSettings): boolean {
   }
   if (patch.shared_artifacts && patch.shared_artifacts.automatic_cleanup !== org.shared_artifacts.automatic_cleanup) return false;
   return true;
-}
-
-/**
- * Filter a comma-separated agent-name string to only tokens present in the
- * given roster. Non-roster tokens are silently dropped. Used at the save
- * boundary so that actively-typed (uncommitted) non-roster names never reach
- * the server, regardless of whether the user typed a trailing comma.
- */
-function rosterTokens(raw: string, roster: Set<string>): string {
-  if (!raw) return raw;
-  return raw
-    .split(/\s*,\s*/)
-    .filter((t) => t === '' || roster.has(t))
-    .join(', ');
 }
 
 interface Props {
@@ -166,10 +127,6 @@ export function OrganizationSection({ org }: Props): JSX.Element {
     () => agentsQuery.data?.agents ?? [],
     [agentsQuery.data?.agents],
   );
-
-  const identityOptions = useIdentityOptions(agentsList);
-  const identityPreflight = usePreflightAddresses();
-  const [identityError, setIdentityError] = useState<ThreadErrorDetail | null>(null);
   const savingLatch = useRef(false);
   const readOrgSettings = useReadOrgSettingsNow();
   /** The complete patch the latest save sent, for Check result. */
@@ -231,34 +188,17 @@ export function OrganizationSection({ org }: Props): JSX.Element {
     }
   }, [org, orgSlug]);
 
-  const rosterNames = useMemo(
-    () => new Set(agentsList.map((a) => a.name)),
-    [agentsList],
-  );
-
-  const addresses = useMemo(
-    () => new Set([...rosterNames, ...identityOptions.flatMap((option) => option.addressable_name ? [option.addressable_name] : [])]),
-    [rosterNames, identityOptions],
-  );
-
   const dirty = useMemo(() => {
-    const filteredInclude = rosterTokens(fields.dreamInclude, addresses);
-    const filteredExclude = rosterTokens(fields.dreamExclude, addresses);
-    const savedInclude = rosterTokens(lastSaved.dreamInclude, addresses);
-    const savedExclude = rosterTokens(lastSaved.dreamExclude, addresses);
     return (
       fields.timeout !== lastSaved.timeout ||
       fields.dreamEnabled !== lastSaved.dreamEnabled ||
       fields.dreamTime !== lastSaved.dreamTime ||
       fields.dreamTz !== lastSaved.dreamTz ||
       fields.dreamCatchUp !== lastSaved.dreamCatchUp ||
-      fields.dreamMode !== lastSaved.dreamMode ||
-      filteredInclude !== savedInclude ||
-      filteredExclude !== savedExclude ||
       fields.threadsTimeout !== lastSaved.threadsTimeout ||
       fields.sharedCleanup !== lastSaved.sharedCleanup
     );
-  }, [fields, lastSaved, addresses]);
+  }, [fields, lastSaved]);
 
   const owner = useConfigOwner({
     page: 'settings.organization',
@@ -276,7 +216,6 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       // A resolved unknown cleanup-setting write refreshes the org's thread
       // attachment lifecycle reads, whichever way it settled.
       if (sent.shared_artifacts && orgSlug) void queryClient.invalidateQueries({ queryKey: sharedArtifactLifecycleRoot(orgSlug) });
-      // The complete submitted payload, resolved dreaming IDs included.
       return patchApplied(sent, snapshot.org) ? 'saved' : 'not_saved';
     },
   });
@@ -318,23 +257,11 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       fields.dreamEnabled !== lastSaved.dreamEnabled ||
       fields.dreamTime !== lastSaved.dreamTime ||
       fields.dreamTz !== lastSaved.dreamTz ||
-      fields.dreamCatchUp !== lastSaved.dreamCatchUp ||
-      fields.dreamMode !== lastSaved.dreamMode ||
-      rosterTokens(fields.dreamInclude, addresses) !== rosterTokens(lastSaved.dreamInclude, addresses) ||
-      rosterTokens(fields.dreamExclude, addresses) !== rosterTokens(lastSaved.dreamExclude, addresses);
+      fields.dreamCatchUp !== lastSaved.dreamCatchUp;
     if (dreamingChanged) patch.dreaming = {
       enabled: fields.dreamEnabled,
       schedule: { time: fields.dreamTime, timezone: fields.dreamTz },
       catch_up_on_startup: fields.dreamCatchUp,
-      agents: {
-        mode: fields.dreamMode,
-        include: fields.dreamInclude
-          ? rosterTokens(fields.dreamInclude, rosterNames).split(/\s*,\s*/).filter(Boolean)
-          : [],
-        exclude: fields.dreamExclude
-          ? rosterTokens(fields.dreamExclude, rosterNames).split(/\s*,\s*/).filter(Boolean)
-          : [],
-      },
     };
 
     if (fields.threadsTimeout !== lastSaved.threadsTimeout) {
@@ -349,31 +276,18 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       patch.shared_artifacts = { automatic_cleanup: fields.sharedCleanup };
     }
     return patch;
-  }, [fields, lastSaved, rosterNames, addresses]);
+  }, [fields, lastSaved]);
 
   const handleSave = useCallback(async () => {
     if (savingLatch.current || !orgSlug || readOnlyHost !== null) return;
     // No new save while a prior result is unknown (Check result first).
     if (owner.saveRefused) return;
     const generation = orgGeneration.current;
-    savingLatch.current = true; setIdentityError(null);
+    savingLatch.current = true;
     setSaveState({ phase: 'saving' });
-    // The draft revision this patch is BUILT from. The ticket is bound to it
-    // even though identity resolution is awaited first: an edit made during
-    // resolution is a newer draft and stays unsaved.
-    const builtRevision = owner.draftRevision;
     try {
       const patch = buildPatch();
-      // Picker selections are IDs. Typed current names resolve before the existing ID-valued patch.
-      const resolve = async (raw: string) => raw ? (await identityPreflight.mutateAsync({ slug: orgSlug, context: 'lookup', recipients: raw.split(',').map((s) => s.trim()).filter(Boolean), canonicalAgentIds: agentsList.map((a) => a.name) })).recipients.filter((id) => agentsList.some((a) => a.name === id)) : [];
-      // Typed names resolve only when the dreaming section is being sent.
-      if (patch.dreaming?.agents) {
-        const include = await resolve(fields.dreamInclude);
-        const exclude = await resolve(fields.dreamExclude);
-        patch.dreaming.agents.include = include; patch.dreaming.agents.exclude = exclude;
-      }
-      if (orgGeneration.current !== generation) return;
-      const ticket = owner.begin(builtRevision);
+      const ticket = owner.begin(owner.draftRevision);
       if (ticket === null) { setSaveState({ phase: 'idle' }); return; }
       submittedRef.current = patch;
       const result = await owner.track(() => mutation.mutateAsync(patch), undefined, ticket);
@@ -391,13 +305,11 @@ export function OrganizationSection({ org }: Props): JSX.Element {
       // shows the server's message verbatim.
       const msg = err instanceof ApiError && err.status === 422 ? extractServerErrors(err).join('; ')
         : err instanceof Error ? err.message : String(err);
-      const naming = namingAddressError(err);
-      if (naming) { setIdentityError(naming); setSaveState({ phase: 'idle' }); }
       // Org-secret refusal: render the fixed catalog copy, never the error text.
-      else if (isOrgSecretContentRefused(err)) setSaveState({ phase: 'error', message: '', refused: true });
+      if (isOrgSecretContentRefused(err)) setSaveState({ phase: 'error', message: '', refused: true });
       else setSaveState({ phase: 'error', message: isRemoteReadOnlyError(err) ? '' : msg });
     } finally { savingLatch.current = false; }
-  }, [buildPatch, mutation, orgSlug, identityPreflight, fields, agentsList, owner, readOnlyHost]);
+  }, [buildPatch, mutation, orgSlug, owner, readOnlyHost]);
 
   // Unsaved-changes guard on nav-away
   useEffect(() => {
@@ -413,7 +325,6 @@ export function OrganizationSection({ org }: Props): JSX.Element {
   return (
     <section>
       <div className="mb-4"><AddressableNameEditor kind="founder" canonicalId="founder" /></div>
-      {identityError && <p role="alert" className="text-feedback-danger mb-4 text-sm">{renderThreadErrorDetail(identityError, t)}</p>}
       {/* C3 failed / unknown + Check result / pending (S6-W2a). */}
       <OwnerSaveNotice owner={owner} detail={saveState.phase === 'error' ? (saveState.refused ? t(ORG_SECRET_CONTENT_REFUSED_KEY) : saveState.message) : null} />
       {saveState.phase === 'saved' && (
@@ -469,37 +380,6 @@ export function OrganizationSection({ org }: Props): JSX.Element {
           <BooleanToggle
             value={fields.dreamCatchUp}
             onChange={(v) => update('dreamCatchUp', v)}
-          />
-        </EditableRow>
-        <EditableRow label={t('settings.organization.dreaming.agentMode')} badge={t('settings.organization.badge.live')}>
-          <Select value={fields.dreamMode} onValueChange={(v) => update('dreamMode', v)}>
-            <SelectTrigger className="w-28">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">all</SelectItem>
-              <SelectItem value="whitelist">whitelist</SelectItem>
-            </SelectContent>
-          </Select>
-        </EditableRow>
-        <EditableRow label={t('settings.organization.dreaming.included')} badge={t('settings.organization.badge.live')}>
-          <RecipientsInput
-            value={fields.dreamInclude}
-            onChange={(next) => update('dreamInclude', next)}
-            agents={identityOptions}
-            restrictToOptions
-            placeholder={t('settings.organization.dreaming.addAgentsPlaceholder')}
-            className="bg-surface-raised border-border-default text-text-primary w-56 rounded-sm border px-2 py-0.5 text-sm"
-          />
-        </EditableRow>
-        <EditableRow label={t('settings.organization.dreaming.excluded')} badge={t('settings.organization.badge.live')}>
-          <RecipientsInput
-            value={fields.dreamExclude}
-            onChange={(next) => update('dreamExclude', next)}
-            agents={identityOptions}
-            restrictToOptions
-            placeholder={t('settings.organization.dreaming.addAgentsPlaceholder')}
-            className="bg-surface-raised border-border-default text-text-primary w-56 rounded-sm border px-2 py-0.5 text-sm"
           />
         </EditableRow>
       </div>

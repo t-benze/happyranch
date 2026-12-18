@@ -8,13 +8,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/design-system/primitives/Dialog';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/design-system/primitives/Select';
 import type {
   SystemSettings,
   OrgSettings,
@@ -108,9 +101,6 @@ function EditableOrgSection({
   const [dreamTime, setDreamTime] = useState(org.dreaming.schedule.time);
   const [dreamTz, setDreamTz] = useState(org.dreaming.schedule.timezone);
   const [dreamCatchUp, setDreamCatchUp] = useState(org.dreaming.catch_up_on_startup);
-  const [dreamMode, setDreamMode] = useState(org.dreaming.agents.mode);
-  const [dreamInclude, setDreamInclude] = useState(org.dreaming.agents.include.join(', '));
-  const [dreamExclude, setDreamExclude] = useState(org.dreaming.agents.exclude.join(', '));
   const [threadsTimeout, setThreadsTimeout] = useState(
     org.threads.invocation_timeout_seconds === null ? '' : String(org.threads.invocation_timeout_seconds),
   );
@@ -126,9 +116,6 @@ function EditableOrgSection({
     setDreamTime(org.dreaming.schedule.time);
     setDreamTz(org.dreaming.schedule.timezone);
     setDreamCatchUp(org.dreaming.catch_up_on_startup);
-    setDreamMode(org.dreaming.agents.mode);
-    setDreamInclude(org.dreaming.agents.include.join(', '));
-    setDreamExclude(org.dreaming.agents.exclude.join(', '));
     setThreadsTimeout(
       org.threads.invocation_timeout_seconds === null ? '' : String(org.threads.invocation_timeout_seconds),
     );
@@ -150,11 +137,6 @@ function EditableOrgSection({
       enabled: dreamEnabled,
       schedule: { time: dreamTime, timezone: dreamTz },
       catch_up_on_startup: dreamCatchUp,
-      agents: {
-        mode: dreamMode,
-        include: dreamInclude ? dreamInclude.split(/\s*,\s*/).filter(Boolean) : [],
-        exclude: dreamExclude ? dreamExclude.split(/\s*,\s*/).filter(Boolean) : [],
-      },
     };
 
     // threads
@@ -172,9 +154,6 @@ function EditableOrgSection({
       setDreamTime(data.org.dreaming.schedule.time);
       setDreamTz(data.org.dreaming.schedule.timezone);
       setDreamCatchUp(data.org.dreaming.catch_up_on_startup);
-      setDreamMode(data.org.dreaming.agents.mode);
-      setDreamInclude(data.org.dreaming.agents.include.join(', '));
-      setDreamExclude(data.org.dreaming.agents.exclude.join(', '));
       setThreadsTimeout(
         data.org.threads.invocation_timeout_seconds === null ? '' : String(data.org.threads.invocation_timeout_seconds),
       );
@@ -228,35 +207,6 @@ function EditableOrgSection({
           </EditableRow>
           <EditableRow label="Catch up on startup">
             <BooleanToggle value={dreamCatchUp} onChange={setDreamCatchUp} />
-          </EditableRow>
-          <EditableRow label="Agent mode">
-            <Select value={dreamMode} onValueChange={setDreamMode}>
-              <SelectTrigger className="w-28">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">all</SelectItem>
-                <SelectItem value="whitelist">whitelist</SelectItem>
-              </SelectContent>
-            </Select>
-          </EditableRow>
-          <EditableRow label="Included agents">
-            <input
-              type="text"
-              value={dreamInclude}
-              onChange={(e) => setDreamInclude(e.target.value)}
-              placeholder="comma-separated"
-              className="bg-surface-raised border-border-default text-text-primary w-48 rounded-sm border px-2 py-0.5 text-sm"
-            />
-          </EditableRow>
-          <EditableRow label="Excluded agents">
-            <input
-              type="text"
-              value={dreamExclude}
-              onChange={(e) => setDreamExclude(e.target.value)}
-              placeholder="comma-separated"
-              className="bg-surface-raised border-border-default text-text-primary w-48 rounded-sm border px-2 py-0.5 text-sm"
-            />
           </EditableRow>
         </div>
 

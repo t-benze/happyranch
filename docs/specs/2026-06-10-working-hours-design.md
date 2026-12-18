@@ -53,8 +53,7 @@ working_hours:
     days: [mon, tue, wed, thu, fri]
     catch_up_on_startup: true
 
-  # Which agents are eligible to be woken at all (same selection semantics
-  # as dreaming.agents).
+  # Which agents are eligible for working-hours wakes.
   agents:
     mode: all                   # all | whitelist
     include: []                 # used when mode=whitelist
@@ -84,12 +83,10 @@ working_hours:
 
 ### Agent selection
 
-Identical to dreaming:
-
 1. Candidate agents are approved agent files under `org/agents/*.md` with existing workspaces.
 2. `agents.mode: all` selects every candidate; `whitelist` selects only `include`.
 3. `exclude` is applied last for both modes.
-4. Unknown names in `include`/`exclude` fail config validation so typos do not silently skip agents (validated at the resolved-candidate point, mirroring `select_dream_agents`).
+4. Unknown names in `include`/`exclude` fail config validation so typos do not silently skip agents.
 
 ### Schedule resolution and precedence
 
@@ -120,7 +117,7 @@ Config load (`OrgConfigError` on failure) must reject:
 - Unknown team names under `working_hours.teams.<team>` (checked against the org's `teams.yaml` at the resolved-candidate point, so a typo'd team key does not silently fail to apply).
 - An `overrides.<name>` whose effective `mode` is `windowed` but which, after merge, lacks a complete window/days set.
 
-Validation that depends on the resolved candidate-agent list (unknown-name checks) happens at the scheduler's selection step, exactly as `select_dream_agents` does today; structural validation happens at `OrgConfig` load.
+Validation that depends on the resolved candidate-agent list (unknown-name checks) happens at the scheduler's selection step. Structural validation happens at `OrgConfig` load.
 
 ## Interval And Slot Grid
 

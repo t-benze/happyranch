@@ -275,7 +275,7 @@ const WH_SETTINGS = {
   },
   org: {
     session_timeout_seconds: null,
-    dreaming: { enabled: true, schedule: { time: '02:00', timezone: 'UTC' }, catch_up_on_startup: false, agents: { mode: 'all', include: [], exclude: [] } },
+    dreaming: { enabled: true, schedule: { time: '02:00', timezone: 'UTC' }, catch_up_on_startup: false },
     threads: { enabled: true, default_turn_cap: 500, invocation_timeout_seconds: null },
     working_hours: WH,
     // Settings → Organization renders the Shared Artifacts cleanup card (THR-417)
