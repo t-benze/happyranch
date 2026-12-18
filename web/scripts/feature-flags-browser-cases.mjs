@@ -131,17 +131,7 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
   const canon = (value) => (Array.isArray(value) ? value.map(canon)
     : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canon(value[key])]))
     : value);
-  /** The general Organization patch expected from the fixture's stored org plus the typed timeout (never read back from the request). */
-  const generalPatch = (stored, timeout) => ({
-    session_timeout_seconds: timeout,
-    dreaming: {
-      enabled: stored.dreaming.enabled,
-      schedule: { time: stored.dreaming.schedule.time, timezone: stored.dreaming.schedule.timezone },
-      catch_up_on_startup: stored.dreaming.catch_up_on_startup,
-      agents: { mode: stored.dreaming.agents.mode, include: [...stored.dreaming.agents.include], exclude: [...stored.dreaming.agents.exclude] },
-    },
-    threads: { invocation_timeout_seconds: stored.threads.invocation_timeout_seconds },
-  });
+  const timeoutPatch = { session_timeout_seconds: 90 };
   /**
    * The complete non-GET set of a phase: every row finished, none unexpected, and
    * exactly the allowed method/path/search/status/body list (count included).
@@ -299,11 +289,11 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       await evaluate(page, `(() => { window.__ffSaved = false; const saved = ${quote(tr('en', 'settings.organization.saved'))}; new MutationObserver((records) => { for (const r of records) for (const n of r.addedNodes) if ((n.textContent || '').includes(saved)) window.__ffSaved = true; }).observe(document.body, { subtree: true, childList: true }); return true; })()`);
       const from = ledger.length;
       await clickSrc(page, button(tr('en', 'settings.organization.saveBar.save')));
-      check(`${id} save settled (save bar cleared, no error)`, await waitTrue(page, `!${button(tr('en', 'settings.organization.saveBar.save'))} && !document.body.textContent.includes('Save failed')`, 'save settle'), true);
+      check(`${id} save settled (save bar cleared, no error)`, await waitTrue(page, `!${button(tr('en', 'settings.organization.saveBar.save'))} && !document.querySelector('[data-owner-notice]')`, 'save settle'), true);
       const rows = await observe(from);
       const put = settingsWrites(rows);
-      checkWrites(id, 'save', rows, [{ status: 200, body: generalPatch(fixture.initial.org, 90) }]);
-      check(`${id} body keys (general patch only)`, Object.keys(put[0]?.body || {}).sort(), ['dreaming', 'session_timeout_seconds', 'threads']);
+      checkWrites(id, 'save', rows, [{ status: 200, body: timeoutPatch }]);
+      check(`${id} body keys (timeout only)`, Object.keys(put[0]?.body || {}).sort(), ['session_timeout_seconds']);
       check(`${id} body session_timeout_seconds`, put[0]?.body?.session_timeout_seconds, 90);
       check(`${id} no working_hours in the body`, 'working_hours' in (put[0]?.body || {}), false);
       // Observations, not assertions: the existing org re-sync effect resets the
@@ -319,7 +309,7 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       check(`${id} readback settled`, await waitTrue(page, settingsReady('en'), 'readback settle'), true);
       check(`${id} readback timeout field`, await evaluate(page, `document.querySelector('input[type="number"][min="1"]').value`), '90');
       const all = await observe(from);
-      checkWrites(id, 'save+readback', all, [{ status: 200, body: generalPatch(fixture.initial.org, 90) }]);
+      checkWrites(id, 'save+readback', all, [{ status: 200, body: timeoutPatch }]);
       check(`${id} save+readback: feature-specific requests (incl. GET /work-hours*)`, all.filter(isFeature).map(brief), []);
       check(`${id} stored working_hours preserved (fixture evidence only)`, fixture.state.org.working_hours, fixture.initial.org.working_hours);
       await capture(page, `${id}-readback`, meta({ locale: 'en', viewport: '1440x900', state: 'readback' }));
@@ -330,7 +320,7 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
     // -------------------------------------------------------------- FF-OFF-SAVE-ERR: general error ownership
     {
       const id = 'FF-OFF-SAVE-ERR-en-1440';
-      beginCase(id, 'production: general Save error shows the existing localized failure with API 422; stored state unchanged');
+      beginCase(id, 'production: timeout save shows the localized owner failure and 422 detail; stored state unchanged');
       await reset();
       const page = await openPage(`${base}${settingsUrl}?settingsFixture=error`, { init: `${seedLocale('en')}\n${chineseNavigator}` });
       check(`${id} settled`, await waitTrue(page, settingsReady('en'), `${id} settle`), true);
@@ -338,22 +328,50 @@ export async function runFeatureFlagsCases(h, { org, expectProfile, buildLog, di
       await waitTrue(page, `Boolean(${button(tr('en', 'settings.organization.saveBar.save'))})`, 'save bar');
       const from = ledger.length;
       await clickSrc(page, button(tr('en', 'settings.organization.saveBar.save')));
-      const failure = tr('en', 'settings.organization.saveFailed', { detail: 'API 422' });
-      check(`${id} localized failure shown`, await waitTrue(page, textIn(failure), 'save failure'), true);
+      const failure = tr('en', 'owners.save.failed', {
+        page: tr('en', 'owners.page.settings.organization'), computer: tr('en', 'owners.computer.thisComputer'), org,
+      });
+      const notice = `document.querySelector('[data-owner-notice="failed"]')`;
+      check(`${id} localized failure shown`, await waitTrue(page, `${notice}?.firstElementChild?.textContent === ${quote(failure)}`, 'save failure'), true);
       const rows = await observe(from);
-      checkWrites(id, 'save', rows, [{ status: 422, body: generalPatch(fixture.initial.org, 90) }]);
+      checkWrites(id, 'save', rows, [{ status: 422, body: timeoutPatch }]);
       check(`${id} no working_hours in the body`, settingsWrites(rows).map((row) => 'working_hours' in (row.body || {})), [false]);
       check(`${id} save: feature-specific requests`, rows.filter(isFeature).map(brief), []);
-      check(`${id} raw fixture detail is not the general owner's copy`, await evaluate(page, textIn(FIXTURE_DETAIL)), false);
+      check(`${id} verbatim 422 detail`, await evaluate(page, `${notice}?.lastElementChild?.textContent`), FIXTURE_DETAIL);
       check(`${id} stored state unchanged`, fixture.state, fixture.initial);
       await capture(page, id, meta({ locale: 'en', viewport: '1440x900', state: 'save-error' }));
       current(h).unsavedPromptOnReload = await reload(page);
       check(`${id} readback settled`, await waitTrue(page, settingsReady('en'), 'readback'), true);
       check(`${id} readback timeout still unset`, await evaluate(page, `document.querySelector('input[type="number"][min="1"]').value`), '');
       const all = await observe(from);
-      checkWrites(id, 'save+readback', all, [{ status: 422, body: generalPatch(fixture.initial.org, 90) }]);
+      checkWrites(id, 'save+readback', all, [{ status: 422, body: timeoutPatch }]);
       check(`${id} save+readback: feature-specific requests (incl. GET /work-hours*)`, all.filter(isFeature).map(brief), []);
       check(`${id} readback: stored state unchanged`, fixture.state, fixture.initial);
+      await closePage(page);
+      endCase();
+    }
+
+    {
+      const id = 'FF-OFF-SAVE-DREAMING-en-1440';
+      beginCase(id, 'production: toggling dreaming saves only the three editable dreaming fields');
+      await reset();
+      const from = ledger.length;
+      const page = await openPage(`${base}${settingsUrl}`, { init: `${seedLocale('en')}\n${chineseNavigator}` });
+      const toggle = `[...document.querySelectorAll('h4')].find(h => h.textContent === ${quote(tr('en', 'settings.organization.dreaming.heading'))})?.nextElementSibling.querySelector('[role="switch"]')`;
+      const save = button(tr('en', 'settings.organization.saveBar.save'));
+      const expectedWrites = [{ status: 200, body: { dreaming: {
+        enabled: false, schedule: { time: '02:00', timezone: 'UTC' }, catch_up_on_startup: false,
+      } } }];
+      check(`${id} enabled on load`, await waitTrue(page, `${settingsReady('en')} && ${toggle}?.getAttribute('aria-checked') === 'true'`, 'enabled'), true);
+      await clickSrc(page, toggle);
+      check(`${id} unsaved edit`, await waitTrue(page, `Boolean(${save}) && ${toggle}?.getAttribute('aria-checked') === 'false'`, 'toggle'), true);
+      await clickSrc(page, save);
+      check(`${id} save settled`, await waitTrue(page, `!${save} && !document.querySelector('[data-owner-notice]')`, 'save settle'), true);
+      checkWrites(id, 'save', await observe(from), expectedWrites);
+      await reload(page);
+      check(`${id} disabled on readback`, await waitTrue(page, `${settingsReady('en')} && ${toggle}?.getAttribute('aria-checked') === 'false'`, 'readback'), true);
+      checkWrites(id, 'save+readback', await observe(from), expectedWrites);
+      await capture(page, id, meta({ locale: 'en', viewport: '1440x900', state: 'dreaming-disabled' }));
       await closePage(page);
       endCase();
     }

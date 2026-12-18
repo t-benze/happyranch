@@ -2372,9 +2372,8 @@ for notice routing, final-fence behavior and verification commands.
 
 ## Org Config: Dreaming
 
-The DB-backed `dreaming` section defaults to disabled, 02:00, catch-up on,
-all agents and empty include/exclude lists. Selection alone never qualifies
-an agent. The [scheduling policy](../specs/2026-06-09-nightly-dreaming-design.md#scheduler)
+The DB-backed `dreaming` section defaults to disabled, 02:00, catch-up on.
+When enabled, every enrolled agent with a workspace is a candidate. The [scheduling policy](../specs/2026-06-09-nightly-dreaming-design.md#scheduler)
 uses `min_completed_tasks` (3) OR `min_memory_writes` (2), ranked by enabled
 count sum then ID, with `daily_cap` (5) per org-local date. Use strict
 integers up to 2147483647. Threshold zero disables that signal. Cap minimum
@@ -3131,9 +3130,14 @@ No site special-cases storage; every reader uses the appropriate
 For `dreaming` only, a partial write with no DB row starts from
 `DreamingConfig()`, matching GET and the scheduler even when stale YAML
 contains an opt-in. Thus `{"dreaming":{"daily_cap":2}}` cannot enable
-dreaming or change enrollment. Existing rows merge recursively, preserving
-omitted values and explicit zeros. YAML still supplies the genuine first
-seed. Other section writers retain their existing fallback behavior.
+dreaming. Existing rows merge recursively, preserving omitted values and
+explicit zeros. The first seed (THR-095) copies dreaming settings from YAML
+without the retired `agents` key and strips the section from the file.
+With the seed sentinel present, the runtime ignores any legacy filter in
+YAML without rewriting the file. It also ignores the key in stored JSON
+and drops it after merging the next dreaming write. Removing the key counts
+as a change in the audit even when its stored value was null.
+Other section writers retain their existing fallback behavior.
 
 `PUT /api/v1/orgs/{slug}/settings/org` writes each patched section to the `org_settings`
 table, with its `config:<section>` audit row **in a single SQLite transaction**

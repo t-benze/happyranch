@@ -72,20 +72,20 @@ Legacy `escalation_notifications` / `processed_event_ids` tables are dropped aut
 
 ## Nightly dreaming
 
-Dreaming is opt-in. Each night, the daemon checks selected agents for
-new work. An idle agent gets a visible skip and uses no slot.
+When `dreaming.enabled` is true, the daemon checks every enrolled agent
+with a workspace for new work each night. An idle agent gets a visible skip and uses no slot.
 
 The daemon seeds `dreaming` once from `org/config.yaml`. For an existing
 org, read `GET /api/v1/orgs/{slug}/settings` and use
 `PUT /api/v1/orgs/{slug}/settings/org` to change the policy. This example
-changes only the daily limit and leaves enrollment as it was.
+changes only the daily limit.
 
 ```json
 {"dreaming":{"daily_cap":2}}
 ```
 
 The three policy fields are API settings. The Organization screen controls
-the schedule and selection. On the wire `catch_up_on_startup` sits beside
+the on/off switch and schedule. On the wire `catch_up_on_startup` sits beside
 `schedule`. In the initial YAML seed it sits inside `schedule`.
 
 ```yaml
@@ -97,10 +97,6 @@ dreaming:
   schedule:
     time: "02:00"
     catch_up_on_startup: true
-  agents:
-    mode: all
-    include: []
-    exclude: []
 ```
 
 | Field | Default | Meaning |
@@ -112,12 +108,8 @@ dreaming:
 | `schedule.time` | `"02:00"` | Local slot in 24-hour `HH:MM` format. |
 | `schedule.timezone` | inherited | Explicit IANA zone, otherwise org timezone, then machine-local, then UTC. |
 | `schedule.catch_up_on_startup` | `true` | Evaluate today's missed slot on startup. False records a skip. |
-| `agents.mode` | `"all"` | Select all eligible agents or use `whitelist`. |
-| `agents.include` | `[]` | Permanent IDs to select in whitelist mode. |
-| `agents.exclude` | `[]` | Remove these IDs last in either mode. |
 
-Eligible agents have an approved definition and a workspace. Unknown
-selection names fail validation. Thresholds and cap require whole numbers
+The daemon ignores legacy agent filters in the dreaming section. Thresholds and cap require whole numbers
 through 2147483647. A threshold of zero disables that signal.
 
 Reaching either enabled threshold qualifies an agent. Count from the last
@@ -188,7 +180,7 @@ working_hours:
     days: [mon, tue, wed, thu, fri]  # subset of mon..sun
     catch_up_on_startup: true      # default true
 
-  # Which agents are eligible at all (same semantics as dreaming.agents).
+  # Which agents are eligible for working-hours wakes.
   agents:
     mode: all                      # all | whitelist; default all
     include: []                    # used when mode=whitelist
@@ -220,7 +212,7 @@ Worked example. With the config above:
 | `interval` | — (required after resolution) | `Nh` or `Nm`, positive. `windowed`: must be ≤ window length. `continuous`: must evenly divide 24h. |
 | `days` | — (required for `windowed`) | List from `mon, tue, wed, thu, fri, sat, sun`. |
 | `catch_up_on_startup` | `true` | Run a missed slot once on daemon startup. |
-| `agents.mode` / `include` / `exclude` | `all` / `[]` / `[]` | Eligibility selection, identical to `dreaming.agents`. |
+| `agents.mode` / `include` / `exclude` | `all` / `[]` / `[]` | Select all candidates or only the `include` list in `whitelist` mode. Apply `exclude` last in either mode. |
 
 ### `## Routine Tasks` (per-agent)
 

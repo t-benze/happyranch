@@ -1131,15 +1131,13 @@ dialog closes only when the acknowledged draft is still current; a newer draft
 typed via Back stays open and dirty against the saved value); Agents detail
 refuses repository add/remove while its save is in flight (executor/model/effort
 already did), and the system prompt editor disables its textarea while sending.
-An editor that awaits anything before sending (Organization resolves typed
-dreaming names to IDs) binds the save to the draft revision the request was
-BUILT from, so an edit made meanwhile stays unsaved. While an owner's result
+Organization binds the save to the submitted draft revision so edits made
+during the request stay unsaved. While an owner's result
 is unknown it gets no new save ticket (`beginSave` returns null, callers
 disable Save): only same-owner **Check result** can clear it, and only a
 confirmed failure (`not_saved`) permits an ordinary retry. Check result
-compares the complete submitted payload: Organization compares every sent
-field including the resolved dreaming include/exclude IDs (as sets);
-custom-skill create needs a catalog row whose name, sent description and
+compares the complete submitted payload. Organization compares every sent
+field. Custom-skill create needs a catalog row whose name, sent description and
 current `content_hash` (SHA-256 of the sent SKILL.md) all match — an existing
 slug alone keeps the result unknown; a new version needs a newly listed
 version with the sent content hash; metadata, eligibility and
@@ -3627,7 +3625,7 @@ The Settings surface ships as a full page (`web/src/features/settings/SettingsPa
   hash, not by unchanged values), then a failed read whose retained values must
   still carry the identical response's OWN receipt, and finally a usable
   recovery that advances it.
-- **Org** (editable, Phase 2) — org-level settings: session timeout override, dreaming schedule (enabled, schedule time/timezone, catch-up-on-startup, agent mode, include/exclude agent names), browser-managed threads config (invocation timeout only; threads are always on, so the UI shows no Enabled toggle — `threads.enabled` is an inert legacy key that old config files may still carry and the settings route still tolerates and round-trips, but the web UI neither shows nor sends it and nothing gates on it), and **working_hours** (THR-035: the Work-Hours Config UI — feature on/off switch, org-level eligibility selector, and the raw per-tier schedule blocks `default` / `teams` / `overrides`), and **Storage** (THR-417: the `shared_artifacts.automatic_cleanup` toggle, sent only when changed — every Organization save sends only the sections the user changed (session timeout, dreaming, threads, shared_artifacts), never unchanged ones — plus read-only effective status and legacy inventory/deadline visibility; see the [Shared Artifacts contract](contracts/shared-artifacts.md#automatic-cleanup-thr-417-seq1317-amendment)).
+- **Org** (editable, Phase 2) — org-level settings: session timeout override, dreaming schedule (enabled, schedule time/timezone, catch-up-on-startup), browser-managed threads config (invocation timeout only; threads are always on, so the UI shows no Enabled toggle — `threads.enabled` is an inert legacy key that old config files may still carry and the settings route still tolerates and round-trips, but the web UI neither shows nor sends it and nothing gates on it), and **working_hours** (THR-035: the Work-Hours Config UI — feature on/off switch, org-level eligibility selector, and the raw per-tier schedule blocks `default` / `teams` / `overrides`), and **Storage** (THR-417: the `shared_artifacts.automatic_cleanup` toggle, sent only when changed — every Organization save sends only the sections the user changed (session timeout, dreaming, threads, shared_artifacts), never unchanged ones — plus read-only effective status and legacy inventory/deadline visibility; see the [Shared Artifacts contract](contracts/shared-artifacts.md#automatic-cleanup-thr-417-seq1317-amendment)).
 - **Executors** — effective machine executor registry, custom CLI lifecycle, and recovery.
 
 **Reviewer agents (B3, 2026-11-14; UI removed THR-336).** Since THR-336 the web
@@ -3670,7 +3668,9 @@ The API exposes `org.dreaming.min_completed_tasks` (3), `min_memory_writes`
 (2) and `daily_cap` (5). These integer fields are optional under `dreaming`
 on PUT. Organization and dialog saves omit them, preserving stored policy
 through the recursive merge. Catch-up is a peer of `schedule` on the wire
-and nested under it in storage. Unknown fields are refused with 422.
+and nested under it in storage. The API ignores the legacy `agents` field
+under `dreaming` on PUT and omits it from responses. Other unknown fields
+are refused with 422.
 See [org settings storage](runtime-and-configuration.md#org-settings-storage-thr-095).
 
 **Work-Hours Config (THR-035):** `working_hours` writes reuse the existing validate-then-atomic-write path in `save_org_config` — the candidate config is validated by `_build_org_config` / `_parse_working_hours` (the same path config-load uses), so an invalid config can never reach disk; the last-known-good keeps running. `enabled` is a single feature-level switch (never a per-tier or per-agent leaf); eligibility (`agents`) is a single org-level gate. A pre-flight validates working_hours agent/team names against the live roster (422 on unknown) before any write. Every working_hours write emits an audit row scoped to `config:working_hours` (who/when/before→after/tiers) via `AuditLogger.log_org_config_write` — reusing the established generic-scope-id convention on `audit_log.task_id` (no column change, no real-TASK-id overload). Validation is server-authoritative; the client does cheap format hints only. Routine-task editing is **read-only in MVP** (Phase 2 is the agent-contract-file write surface).

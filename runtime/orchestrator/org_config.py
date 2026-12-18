@@ -48,9 +48,6 @@ class DreamingConfig:
     # never reach ``ZoneInfo`` directly.
     timezone: str | None = None
     catch_up_on_startup: bool = True
-    agent_mode: str = "all"
-    include_agents: list[str] = field(default_factory=list)
-    exclude_agents: list[str] = field(default_factory=list)
     min_completed_tasks: int = 3
     min_memory_writes: int = 2
     daily_cap: int = 5
@@ -234,7 +231,7 @@ class OrgConfig:
 
 
 def _validate_agent_list(
-    value: object, name: str, path: str, *, prefix: str = "dreaming.agents",
+    value: object, name: str, path: str, *, prefix: str,
 ) -> list[str]:
     if value is None:
         return []
@@ -270,8 +267,6 @@ def _dreaming_dict(config: DreamingConfig) -> dict:
         "enabled": config.enabled,
         "schedule": {"time": config.schedule_time, "timezone": config.timezone,
                      "catch_up_on_startup": config.catch_up_on_startup},
-        "agents": {"mode": config.agent_mode, "include": list(config.include_agents),
-                   "exclude": list(config.exclude_agents)},
         "min_completed_tasks": config.min_completed_tasks,
         "min_memory_writes": config.min_memory_writes,
         "daily_cap": config.daily_cap,
@@ -311,23 +306,11 @@ def _parse_dreaming(block: dict, path: str) -> DreamingConfig:
     if not isinstance(catch_up, bool):
         raise OrgConfigError(f"{path}: dreaming.schedule.catch_up_on_startup must be a boolean")
 
-    agents = block.get("agents", {})
-    if agents is None:
-        agents = {}
-    if not isinstance(agents, dict):
-        raise OrgConfigError(f"{path}: dreaming.agents must be a mapping")
-    mode = agents.get("mode", "all")
-    if mode not in {"all", "whitelist"}:
-        raise OrgConfigError(f"{path}: dreaming.agents.mode must be one of ['all', 'whitelist']")
-
     return DreamingConfig(
         enabled=enabled,
         schedule_time=schedule_time,
         timezone=timezone,
         catch_up_on_startup=catch_up,
-        agent_mode=mode,
-        include_agents=_validate_agent_list(agents.get("include"), "include", path),
-        exclude_agents=_validate_agent_list(agents.get("exclude"), "exclude", path),
         **_dream_policy(block, path, DreamingConfig()),
     )
 
@@ -1421,15 +1404,11 @@ def resolve_org_setting_dreaming(db, *, code_default) -> "DreamingConfig":
         return code_default
     data = json.loads(raw)
     schedule = data.get("schedule", {})
-    agents = data.get("agents", {})
     return DreamingConfig(
         enabled=data.get("enabled", code_default.enabled),
         schedule_time=schedule.get("time", code_default.schedule_time),
         timezone=schedule.get("timezone", code_default.timezone),
         catch_up_on_startup=schedule.get("catch_up_on_startup", code_default.catch_up_on_startup),
-        agent_mode=agents.get("mode", code_default.agent_mode),
-        include_agents=tuple(agents.get("include", [])),
-        exclude_agents=tuple(agents.get("exclude", [])),
         **_dream_policy(data, "org_settings", code_default),
     )
 
@@ -1648,6 +1627,9 @@ def write_org_setting_to_db(
             # Deep-merge patch into current effective value.
             if isinstance(patch_val, dict) and isinstance(before, dict):
                 merged = _deep_merge(dict(before), patch_val)
+                if key == "dreaming":
+                    # Retire the legacy filter only on a dreaming write. Keep the audit before-image.
+                    merged.pop("agents", None)
             else:
                 merged = patch_val  # scalar replacement (session_timeout_seconds, reviewer_agents)
 

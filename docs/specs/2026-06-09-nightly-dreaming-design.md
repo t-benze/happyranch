@@ -7,7 +7,7 @@
 
 ## Goal
 
-Add a nightly "dreaming" mechanism: a scheduled private self-reflection run for selected agents. A dream lets an agent review recent work since its last successful dream, extract durable private learnings, publish shared KB entries, and notify the founder only when there is meaningful output.
+Add a nightly "dreaming" mechanism: a scheduled private self-reflection run for qualifying agents. A dream lets an agent review recent work since its last successful dream, extract durable private learnings, publish shared KB entries, and notify the founder only when there is meaningful output.
 
 Dreams are intentionally separate from:
 
@@ -41,19 +41,17 @@ dreaming:
     time: "02:00"
     timezone: "Asia/Shanghai"
     catch_up_on_startup: true
-  agents:
-    mode: all          # all | whitelist
-    include: []        # used when mode=whitelist
-    exclude: []        # always subtracts from selected agents
 ```
 
-Selection rules:
-
-1. Candidate agents are approved agent files under `org/agents/*.md` with existing workspaces.
-2. `mode: all` selects every candidate.
-3. `mode: whitelist` selects only `include`.
-4. `exclude` is applied last for both modes.
-5. Unknown names in `include` or `exclude` should fail config validation so typos do not silently skip agents.
+**Superseded selection rules (THR-438 message 62, 2026-12-18).**
+The former `dreaming.agents` filter is ignored. When enabled, every enrolled
+agent with a workspace is a candidate. The scheduler decides which agents
+run using activity, ranking and the daily cap. The first settings seed
+(THR-095) copies the supported values to the database without the filter
+and removes the dreaming section from YAML. Once seeded, the runtime
+ignores any legacy filter in YAML and leaves the file untouched.
+The settings API omits the filter on read, accepts and ignores it from old
+clients, and drops it from storage on the next write to this section.
 
 The slot defaults to 02:00 and inherits the org timezone, then machine-local
 time, then UTC. A schedule timezone takes precedence. See [Scheduler](#scheduler)
@@ -333,9 +331,9 @@ The founder thread body should mention candidate ids/slugs and summarize why att
 ### Activity and daily cap (THR-438, 2026-12-16)
 
 The daemon checks attached orgs after startup recovery and sleeps 60 seconds
-after each pass. For enabled orgs it deduplicates selected permanent IDs.
+after each pass. For enabled orgs it deduplicates available agents’ permanent IDs.
 At or after the slot, decide only today's local date and only owners with
-no row of any status for that date. Excluded, absent, disabled, early or
+no row of any status for that date. Absent, disabled, early or
 already-decided owners generate no decision audit. A prior date's pending
 or running occurrence does not veto today's decision.
 
@@ -365,7 +363,7 @@ Apply these rules in order.
    in ID order. Skips are visible in recent Dreams and keep null execution
    times and error. Later work or settings changes cannot reopen a decision.
 4. Count all org admissions for this local date, including agents no longer
-   selected. Every non-skip costs one. A skip costs one if paired with an
+   available. Every non-skip costs one. A skip costs one if paired with an
    earlier same-owner scheduled event or bearing a legacy `agent_terminated`
    or `agent_unavailable` error. No refunds for failure, timeout, cancellation,
    termination or restart. A lower cap never revokes admissions. A higher one
@@ -506,8 +504,8 @@ Agent callback routes, if not browser-callable, should be treated like existing 
 Focused offline checks in `scripts/test_memory_payload.py` and `scripts/test_dream_scheduling.py`:
 
 - `OrgConfig` parses valid `dreaming:` config.
-- Invalid schedule time, timezone, mode, and unknown agent names fail clearly.
-- Agent selection handles all, whitelist, include, and exclude.
+- Invalid schedule times and timezones fail clearly.
+- Legacy filters in YAML, stored settings and API updates cannot restrict candidates.
 - Scheduler inserts at most one dream per `(agent, local_date)`.
 - Startup catch-up runs only today's missed dream and never replays old dates.
 - Normalized success boundaries, rolling 168-hour first window, enabled counts,
