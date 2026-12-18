@@ -10,7 +10,7 @@ from typing import Optional
 
 import yaml
 
-from runtime.daemon.kb_maintenance import Maintenance, refuse, retired_link
+from runtime.daemon.kb_maintenance import Maintenance, refuse
 from runtime.daemon.routes.identities import _BINDING_FIELDS
 from runtime.daemon.routes.task_attributes import _context, _roster, _session_reason
 from runtime.orchestrator.canonical_roster import canonical_roster
@@ -88,16 +88,13 @@ def kb_view_stats(slug: str, org: OrgDep) -> dict:
     return {"entries": org.db.kb_view_stats()}
 
 
-@router.get("/kb/{entry_slug}", responses={410: {"description": "kb_entry_retired with survivor_slug and archive_id"}})
+@router.get("/kb/{entry_slug}")
 def get_kb(slug: str, entry_slug: str, org: OrgDep, request: Request) -> dict:
     try:
         entry = _store(org).read_entry(entry_slug)
     except InvalidSlug as exc:
         raise HTTPException(400, detail={"code": "invalid_slug"}) from exc
     except NotFound:
-        link = retired_link(org, entry_slug)
-        if link:
-            raise HTTPException(410, detail=link)
         raise HTTPException(
             status_code=404, detail={"code": "not_found", "slug": entry_slug}
         )
@@ -159,7 +156,7 @@ def prepare_writes(store: KBStore, entries: list[KBEntry], agent: str, *, dream_
             entry, = entries
             admit(store.root.parent, entry.slug, entry.title, entry.type, entry.topic, entry.tags, entry.body)
             store.validate_slug(entry.slug)
-            if store.path_for(entry.slug).exists() or store.reserved(entry.slug):
+            if store.path_for(entry.slug).exists():
                 raise HTTPException(409, detail={"code": "slug_exists"})
             if not force_new_sibling and store.find_near_duplicates(title=entry.title, tags=entry.tags):
                 raise HTTPException(409, detail={"code": "near_duplicate", "suggestion": "update"})
@@ -181,11 +178,6 @@ def _write_agent(org: OrgState, body: KBAddBody | KBUpdateBody) -> KBEntry:
     writes, index = prepare_writes(store, [entry], body.agent, update=isinstance(body, KBUpdateBody),
                                    force_new_sibling=isinstance(body, KBAddBody) and body.force_new_sibling)
     write, = writes
-    # An unchanged historical supersedes pointer may outlive its active
-    # target. Require the same verified archive as the retired GET.
-    if (entry.supersedes and not store.path_for(entry.supersedes).exists()
-            and not retired_link(org, entry.supersedes)):
-        raise HTTPException(400, detail={"code": "invalid_supersedes"})
     before = hashlib.sha256(write.previous).hexdigest() if write.previous is not None else None
     try:
         store.install(writes, index)
@@ -291,10 +283,6 @@ async def _maintenance(request: Request, org: OrgState, operation: str, body: di
     def execute() -> dict:
         manager = Maintenance(org, authorize)
         try:
-            if operation == "restore":
-                if set(body) != {"archive_id"}:
-                    refuse()
-                return manager.restore(body["archive_id"])
             kind, mode = operation.split("-")
             return manager.plan(kind, mode == "apply", body)
         except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError, IndexError):
@@ -307,23 +295,13 @@ async def _maintenance(request: Request, org: OrgState, operation: str, body: di
 
 
 _MAINTENANCE = {403: {"description": "Manager task session required for agent context"},
-                409: {"description": "kb_plan_stale or kb_restore_slug_occupied"},
-                422: {"description": "kb_plan_invalid or kb_plan_over_cap"}}
+                409: {"description": "kb_plan_stale"},
+                422: {"description": "kb_plan_invalid"}}
 
 
 @router.post("/kb/~maintenance/cleanup-plan", responses=_MAINTENANCE)
 async def kb_cleanup_plan(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
     return await _maintenance(request, org, "cleanup-plan", body)
-
-
-@router.post("/kb/~maintenance/cleanup-apply", responses=_MAINTENANCE)
-async def kb_cleanup_apply(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
-    return await _maintenance(request, org, "cleanup-apply", body)
-
-
-@router.post("/kb/~maintenance/restore", responses=_MAINTENANCE)
-async def kb_restore(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
-    return await _maintenance(request, org, "restore", body)
 
 
 @router.post("/kb/~maintenance/import-plan", responses=_MAINTENANCE)

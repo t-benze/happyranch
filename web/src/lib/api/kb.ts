@@ -1,5 +1,5 @@
 /** Mirror of src/daemon/routes/kb.py */
-import { ApiError, request } from './client';
+import { request } from './client';
 import type { KBEntry } from './types';
 
 export type KBEntrySummary = Pick<KBEntry, 'slug' | 'title' | 'type' | 'topic' | 'tags' | 'updated_at'>;
@@ -22,14 +22,6 @@ export const searchKB = (
   params: { q: string; limit?: number },
 ): Promise<{ hits: KBSearchHit[] }> =>
   request(`/orgs/${slug}/kb/search`, { params });
-
-/** Only a retired KB entry has a safe in-app destination. */
-export function retiredSuccessor(error: Error | null): string | null {
-  if (!(error instanceof ApiError) || error.status !== 410 || error.code !== 'kb_entry_retired') return null;
-  const detail = error.detail;
-  if (!detail || typeof detail !== 'object' || !('survivor_slug' in detail)) return null;
-  return typeof detail.survivor_slug === 'string' ? detail.survivor_slug : null;
-}
 
 export const getKBEntry = (slug: string, entrySlug: string): Promise<KBEntry> =>
   request(`/orgs/${slug}/kb/${encodeURIComponent(entrySlug)}`);

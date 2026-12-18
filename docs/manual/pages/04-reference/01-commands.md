@@ -200,35 +200,30 @@ Use a live manager task session for every command. Only the Founder omits
 ```bash
 happyranch kb cleanup --org ORG --session-id SID --dry-run --out plan.json
 happyranch kb cleanup --org ORG --session-id SID --from-file plan.json --out reviewed.json
-happyranch kb cleanup --org ORG --session-id SID --apply --from-file reviewed.json --expect-digest SHA
-happyranch kb restore ARCHIVE_ID --org ORG --session-id SID
 happyranch kb import-legacy --org ORG --session-id SID --dry-run --out import.json
 happyranch kb import-legacy --org ORG --session-id SID --apply --from-file import.json --expect-digest SHA --confirmation-ref REFERENCE
 ```
 
-Save the exported plan. Review `actions`, supply a survivor and evidence for
-judgments, and preview any edits again before confirming the displayed SHA-256.
-Both apply commands accept an optional `--confirmation-ref`. Obtain explicit
-Founder confirmation before bulk import. Run a separate cleanup preview right
-afterward and weekly. Check the survivor again because lexical order can
-reverse the import preview’s choice. Select at most 30 eligible retirements.
-Check `protected` and `protection_reasons` before applying. Cleanup skips
-protected sources even when listed in `actions`. In addition to checking
-links, preview and apply protect a slug that appears as a whole token in
-another active note’s body (`slug_token`). They normalize line endings and
-decode HTML character references and percent escapes repeatedly until the
-text stops changing. Lowercase ASCII letters, digits and hyphens belong to
-the token. Even ordinary prose can protect a note.
+Cleanup is preview-only in this release. Applying cleanup and restoring
+entries are deferred to a follow-up PR (A2). No cleanup command changes KB
+files, candidate rows or audits. Edit only `actions` in the exported plan.
+Supply a survivor and evidence for judgment calls, then preview again with
+`--from-file` to validate your edits.
 
-Age, similar titles and broken links are hints only. A retired slug stays
-reserved. Follow the successor printed by `kb get` or restore the
-archive to a vacant slug. On interruption inspect files and audits before
-retrying the same plan. If the plan is stale after an unaudited move, use
-`kb restore` with the archive ID from `kb get`. This records and reverses
-only that move. If restore reports `restore_projection` after the audit
-commits, retry the same archive ID to finish removing the retired link and
-rebuilding the index. The retry reuses the original receipt. Keep hidden
-archives with database backups.
+Review `protected` and `protection_reasons` alongside the suggestions.
+The preview checks links and whole slug tokens in other active notes.
+It normalizes line endings and repeatedly decodes HTML character references
+and percent escapes. Lowercase ASCII letters, digits and hyphens form a
+token. Even ordinary prose can protect a note. Age, similar titles and
+broken links are hints only.
+
+For legacy import, obtain explicit Founder confirmation of the refreshed
+plan and its displayed SHA-256. The optional `--confirmation-ref` records
+the approval reference. Import publishes entries and leaves all cleanup
+suggestions untouched. If interrupted, inspect files, candidate rows and
+audits before retrying the same import plan. Preview cleanup immediately
+after import and weekly. Check the suggested survivor again because lexical
+order can reverse the import preview’s choice.
 
 ## Per-agent memory
 

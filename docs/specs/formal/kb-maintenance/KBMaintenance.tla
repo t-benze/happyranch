@@ -1,41 +1,29 @@
 -------------------------- MODULE KBMaintenance --------------------------
+\* Legacy import only. Cleanup preview stutters. Applying cleanup and
+\* restoring entries are deferred to a follow-up PR (A2).
 EXTENDS Naturals
 CONSTANT N
-VARIABLES files, rows, summary, stage, installs, reversed
-vars == <<files, rows, summary, stage, installs, reversed>>
-Init == /\ reversed = 0
-        /\ files = 0 /\ rows = 0 /\ summary = 0 /\ stage = "validate"
+VARIABLES files, rows, summary, stage, installs
+vars == <<files, rows, summary, stage, installs>>
+Init == /\ files = 0 /\ rows = 0 /\ summary = 0 /\ stage = "validate"
         /\ installs = [i \in 1..N |-> 0]
 Validate == /\ stage = "validate" /\ summary = 0
             /\ stage' = IF files > rows THEN "commit" ELSE "install"
-            /\ UNCHANGED <<files, rows, summary, installs, reversed>>
+            /\ UNCHANGED <<files, rows, summary, installs>>
 Install == /\ stage = "install" /\ files < N
            /\ files' = files + 1 /\ stage' = "commit"
            /\ installs' = [installs EXCEPT ![files+1] = @ + 1]
-           /\ UNCHANGED <<rows, summary, reversed>>
+           /\ UNCHANGED <<rows, summary>>
 Commit == /\ stage = "commit" /\ rows' = rows + 1 /\ stage' = "install"
-          /\ UNCHANGED <<files, summary, installs, reversed>>
+          /\ UNCHANGED <<files, summary, installs>>
 Finish == /\ stage = "install" /\ files = N
           /\ summary' = summary + 1 /\ stage' = "done"
-          /\ UNCHANGED <<files, rows, installs, reversed>>
+          /\ UNCHANGED <<files, rows, installs>>
 Interrupt == /\ stage \in {"commit", "install", "done"} /\ stage' = "validate"
-             /\ UNCHANGED <<files, rows, summary, installs, reversed>>
-\* Verified archive-only restore after drift. Count historical moves in
-\* files, even when undone. Both audit rows commit together.
-Restore == /\ stage = "validate" /\ files = rows + 1
-           /\ rows' = rows + 1 /\ reversed' = reversed + 1
-           /\ stage' = "unlink" /\ UNCHANGED <<files, summary, installs>>
-Project == /\ stage \in {"unlink", "index"}
-           /\ stage' = IF stage = "unlink" THEN "index" ELSE "restored"
-           /\ UNCHANGED <<files, rows, summary, installs, reversed>>
-Retry == /\ stage \in {"unlink", "index", "restored"}
-         /\ stage' = "unlink"  \* recheck for a remaining link before reindex
-         /\ UNCHANGED <<files, rows, summary, installs, reversed>>
-Next == Validate \/ Install \/ Commit \/ Finish \/ Interrupt \/ Restore \/ Project \/ Retry
+             /\ UNCHANGED <<files, rows, summary, installs>>
+Next == Validate \/ Install \/ Commit \/ Finish \/ Interrupt
 Spec == Init /\ [][Next]_vars
-Safe == /\ reversed <= 1
-        /\ (reversed = 1 => stage \in {"unlink", "index", "restored"} /\ summary = 0 /\ rows = files)
-        /\ rows <= files /\ files <= rows + 1 /\ files <= N
+Safe == /\ rows <= files /\ files <= rows + 1 /\ files <= N
         /\ \A i \in 1..N : installs[i] <= 1
         /\ summary <= 1 /\ (summary = 1 => rows = N)
 =============================================================================

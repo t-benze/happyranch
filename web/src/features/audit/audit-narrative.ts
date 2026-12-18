@@ -595,14 +595,8 @@ export function describeAuditEntry(e: AuditEntry, locale: Locale): AuditNarrativ
   /** Actions whose sentence shape depends on payload refs, plus the fallback. */
   function describeSpecial(): NarrativeSegment[] {
     switch (e.action) {
-      case 'kb_cleanup_completed':
-        return say('audit.n.kb_cleanup_completed', {});
       case 'kb_import_completed':
         return say('audit.n.kb_import_completed', {});
-      case 'kb_retired':
-      case 'kb_restored':
-        return say(e.action === 'kb_retired' ? 'audit.n.kb_retired' : 'audit.n.kb_restored',
-          { target: tx(e.task_id ?? str(p, 'slug') ?? '') });
       case 'kb_published':
       case 'kb_updated':
         return say(e.action === 'kb_published' ? 'audit.n.kb_published' : 'audit.n.kb_updated',
