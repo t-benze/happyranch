@@ -665,6 +665,25 @@ class KBMaintenance(unittest.IsolatedAsyncioTestCase):
         receipt = await self.call("restore", archive_id=aid)
         self.assertIn(marker, json.dumps(receipt, sort_keys=True, separators=(",", ":")))
 
+    async def test_b10_single_restore_index(self) -> None:
+        for slug in ("alpha", "bravo", "charlie", "delta"):
+            self.seed(slug, "Shared rule")
+        KBStore(self.root).regenerate_index()
+        plan = (await self.call("cleanup-plan"))["plan"]
+        plan["actions"] = [edge("bravo", "alpha"), edge("charlie", "alpha")]
+        # Only restoring bravo alone puts its title directly above delta.
+        marker = "bravo\n- `delta`"
+        store = store_for(self.org.root)
+        store.mutate("create", "SYNTH_NAME", marker, operation())
+        preview = await self.call("cleanup-plan", plan=plan)
+        refusal = await self.apply(preview["plan"], 409)
+        self.assertEqual(refusal["code"], "org_secret_content_refused")
+        self.assertNotIn(marker, refusal["message"])
+        store.mutate("replace", "SYNTH_NAME", "unrelated marker", operation())
+        bravo, _ = (await self.apply(preview["plan"]))["archives"]
+        await self.call("restore", archive_id=bravo)
+        self.assertIn(marker, (self.root / "_index.md").read_text())
+
     async def test_b10_admission(self) -> None:
         self.pairs()
         self.pending(1)

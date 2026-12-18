@@ -419,6 +419,11 @@ class Maintenance:
             index = self.store._index_content(list(remaining.values()))
             self.check(active[slug].decode(), manifest, encoded, index, canonical(payload))
             steps.append((slug, archived, encoded, payload, retirement_id, index))
+        # Restoring just one entry can make lines adjacent that never touch
+        # in the original index or any intermediate cleanup index.
+        for action in actions:
+            restored = entries[action["slug"]]
+            self.check(self.store._index_content([*remaining.values(), restored]))
         self.authorize()
         # Keep other users of the shared connection from allocating audit IDs
         # between preflight and the per-move commits. A resumed prefix has IDs.

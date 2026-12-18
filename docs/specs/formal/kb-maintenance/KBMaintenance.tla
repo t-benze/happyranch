@@ -7,7 +7,8 @@ Init == /\ reversalMatch \in BOOLEAN
         /\ reversed = 0
         /\ files = 0 /\ rows = 0 /\ summary = 0 /\ stage = "validate"
         /\ installs = [i \in 1..N |-> 0]
-\* A match anywhere in the initial batch refuses before the first move.
+\* reversalMatch includes each restore audit and the index produced by
+\* adding any one retired entry back to the final active set.
 Refuse == /\ stage = "validate" /\ reversalMatch
           /\ stage' = "refused"
           /\ UNCHANGED <<files, rows, summary, installs, reversed>>

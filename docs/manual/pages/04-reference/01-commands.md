@@ -220,8 +220,9 @@ decode HTML character references and percent escapes repeatedly until the
 text stops changing. Lowercase ASCII letters, digits and hyphens belong to
 the token. Even ordinary prose can protect a note.
 
-Cleanup checks every proposed retirement and its restore audit before
-moving the first file. If any check finds an org secret, the whole batch
+Before moving the first file, cleanup checks every proposed retirement,
+its restore audit and the index that restoring that entry alone would
+produce after cleanup. If any check finds an org secret, the whole batch
 is refused. Restore checks again against current settings.
 
 Age, similar titles and broken links are hints only. A retired slug stays
