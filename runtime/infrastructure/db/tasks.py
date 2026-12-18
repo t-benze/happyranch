@@ -3692,7 +3692,7 @@ class TasksMixin:
                             or outer.status != TaskStatus.IN_PROGRESS
                             or outer.block_kind != BlockKind.DELEGATED or outer.cancelled_at is not None
                             or outer.active_fanout is None
-                            or current.id not in FanoutState.deserialize(outer.active_fanout).children_ids):
+                            or current.id not in FanoutState.child_ids(outer.active_fanout)):
                         return False
                     self._guard_coding_task_mutation_uncommitted(outer.id)
             cursor = self._conn.execute(

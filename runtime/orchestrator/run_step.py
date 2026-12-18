@@ -40,13 +40,19 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, NamedTuple
 
 from runtime.infrastructure.database import (
-    AttachmentCorrectionStopped, Committed, InvalidLineage, LostClaim, PendingRetry, RetryClaim, SpawnOutcome,
+    AttachmentCorrectionStopped, Committed, InvalidLineage, LostClaim, PendingRetry, RetryClaim,
 )
 from runtime.infrastructure.db.tasks import _ATTRIBUTES_ABSENT
 from runtime.task_attributes import AttributeValidationError
 from runtime.models import BlockKind, TaskStatus
 from runtime.orchestrator.org_config import load_org_config, OrgConfigError
 from runtime.orchestrator.executors import _meaningful_stderr
+from runtime.orchestrator.fanout_dispatch import (
+    _handle_fanout_decision,
+    _inject_fanout_join_context,
+    _prepare_fanout_join_payload,
+    _spawn_fanout_children,
+)
 from runtime.orchestrator.task_prompt_headers import (
     _list_candidate_agents,
     _REVISIT_DISCIPLINE_LINES,
@@ -1622,16 +1628,12 @@ def _run_step_body(orch: "Orchestrator", task_id: str, metadata: dict | None = N
                 job_outcomes=job_outcomes,
             )
 
-        # Fan-out dispatch: active_fanout can only be "spawned"
-        # (all children terminal — inject join context).
-        # pending_review removed — founder ruling THR-012 msg 129/131
-        # removed the fan-out review gate entirely.
+        # Join only after all children have reached a terminal outcome.
         from runtime.orchestrator.workflow_continuation import fanout_join_ready
         if task.active_fanout is not None and fanout_join_ready(orch, task):
             from runtime.orchestrator.fanout import FanoutState as _FanoutState
             fanout_state = _FanoutState.deserialize(task.active_fanout)
             if fanout_state.status == "spawned":
-                # status == "spawned" → all children terminal; inject join context.
                 _inject_fanout_join_context(orch, task_id, task.active_fanout)
                 db.update_task_active_fanout(task_id, None)
 
@@ -3490,198 +3492,11 @@ def _consume_completion_report_body(
         return
 
     if decision.action == "fanout":
-        # Phase 1: read-only native fan-out core.
-        # Validate structural correctness (width, cap ack, no per-child then/verdict).
-        from runtime.orchestrator.fanout import (
-            MAX_FANOUT_WIDTH,
-            FanoutState,
-            fanout_child_targets,
-            validate_fanout_decision,
+        _handle_fanout_decision(
+            orch, task, task_id, agent, decision, next_count,
+            step_audit_id=_step_audit_id, expected_claim=expected_claim,
+            reclaim_terminal_worktree=reclaim_terminal_worktree,
         )
-        err = validate_fanout_decision(decision)
-        if err is not None:
-            note = f"invalid fanout: {err}"
-            _fail(
-                orch, task_id, note=note,
-                **reclaim_kwargs,
-            )
-            _enqueue_parent_if_waiting(orch, task_id)
-            _maybe_post_thread_followup(
-                orch, task_id,
-                status=TaskStatus.FAILED, auto_revisit_spawned=False,
-            )
-            return
-
-        # Validate each child's workspace exists (reuse _validate_one_leg).
-        try:
-            reviewer_agents = _reviewer_agents_for(orch)
-        except (OrgConfigError, sqlite3.Error, OSError) as exc:
-            _fail(orch, task_id, note=f"invalid fanout: reviewer configuration unavailable: {exc}",
-                  **reclaim_kwargs)
-            _enqueue_parent_if_waiting(orch, task_id)
-            _maybe_post_thread_followup(orch, task_id, status=TaskStatus.FAILED, auto_revisit_spawned=False)
-            return
-        for i, child in enumerate(decision.children):
-            child_err = _validate_one_leg(
-                orch, agent=child.agent, where=f"fanout child {i + 1}",
-            )
-            if child_err is not None:
-                note = f"invalid fanout: {child_err}"
-                _fail(
-                    orch, task_id, note=note,
-                    **reclaim_kwargs,
-                )
-                _enqueue_parent_if_waiting(orch, task_id)
-                _maybe_post_thread_followup(
-                    orch, task_id,
-                    status=TaskStatus.FAILED, auto_revisit_spawned=False,
-                )
-                return
-            # THR-175: a pipeline-carrier first leg that is a configured
-            # reviewer must declare expect_verdict=APPROVE (only when the child
-            # actually carries a downstream ``then`` chain). Omission is a
-            # HARD REJECT — a recoverable authoring error, fed back to the
-            # owner for correction (never a root failure).
-            if child.then and child.agent in reviewer_agents and child.expect_verdict is None:
-                _reject_reviewer_omission(
-                    orch, task_id, agent, next_count,
-                    _reviewer_omitted_expectation_error(child.agent),
-                    expected_claim=expected_claim,
-                    action_label="fan-out",
-                )
-                return
-            # Validate carrier chain legs for pipeline children (Phase 2).
-            for j, leg in enumerate(child.then):
-                leg_err = _validate_one_leg(
-                    orch, agent=leg.agent,
-                    where=f"fanout child {i + 1} then leg {j + 1}",
-                )
-                if leg_err is not None:
-                    note = f"invalid fanout: {leg_err}"
-                    _fail(
-                        orch, task_id, note=note,
-                        **reclaim_kwargs,
-                    )
-                    _enqueue_parent_if_waiting(orch, task_id)
-                    _maybe_post_thread_followup(
-                        orch, task_id,
-                        status=TaskStatus.FAILED, auto_revisit_spawned=False,
-                    )
-                    return
-                if leg.agent in reviewer_agents and leg.expect_verdict is None:
-                    _reject_reviewer_omission(
-                        orch, task_id, agent, next_count,
-                        _reviewer_omitted_expectation_error(leg.agent),
-                        expected_claim=expected_claim,
-                        action_label="fan-out",
-                    )
-                    return
-
-        # Scope validation: manager own-team/self only; non-manager self-only.
-        # Reuse _legs_out_of_scope with the fan-out child targets.
-        targets = fanout_child_targets(decision)
-        out_of_scope: list[tuple[str, str]] = []
-        if orch.teams.is_team_manager(agent):
-            caller_team = orch.teams.team_for_manager(agent)
-            for a in targets:
-                if not a or a == agent:
-                    continue
-                t = orch.teams.team_for_agent(a)
-                if caller_team is None or t != caller_team:
-                    out_of_scope.append((a, f"on team {t!r}" if t else "not on a team"))
-        else:
-            for a in targets:
-                if not a or a == agent:
-                    continue
-                out_of_scope.append(
-                    (a, "non-manager owners may only delegate to themselves"),
-                )
-        if out_of_scope:
-            parts = [f"{name!r} ({reason})" for name, reason in out_of_scope]
-            if orch.teams.is_team_manager(agent):
-                caller_team = orch.teams.team_for_manager(agent)
-                feedback = (
-                    f"Invalid fan-out: you are on team {caller_team!r}, but "
-                    f"{'; '.join(parts)}. Pick agents on your own team or "
-                    "yourself, or escalate."
-                )
-            else:
-                feedback = (
-                    f"Invalid fan-out: {'; '.join(parts)}. You may only "
-                    f"fan-out sub-tasks to yourself ({agent!r}), or escalate."
-                )
-            _feedback_and_reenqueue(orch, expected_claim, feedback)
-            return
-
-        for i, child in enumerate(decision.children):
-            retry_link_err = _check_retry_link_required(
-                orch,
-                task_id,
-                target_agent=child.agent,
-                revisit_of_task_id=child.revisit_of_task_id,
-            )
-            if retry_link_err is not None:
-                _reject_retry_link_decision(
-                    orch,
-                    task_id,
-                    agent,
-                    next_count,
-                    f"fanout child {i + 1}: {retry_link_err}",
-                    expected_claim=expected_claim,
-                )
-                return
-
-        # Spawn children immediately — no review gate (founder ruling THR-012 msg 129/131).
-        from runtime.orchestrator.task_selection import TaskSelectionError
-        try:
-            selections = _validate_handoff_selections(orch, decision)
-        except TaskSelectionError as exc:
-            _feedback_and_reenqueue(orch, expected_claim, str(exc))
-            return
-        width = len(decision.children)
-        children_payload = []
-        for c in decision.children:
-            cd = {"agent": c.agent, "prompt": c.prompt}
-            cd.update(c.model_dump(include={"model", "reasoning_effort", "attributes"}, exclude_unset=True))
-            if c.revisit_of_task_id is not None:
-                cd["revisit_of_task_id"] = c.revisit_of_task_id
-            if c.expect_verdict is not None:
-                cd["expect_verdict"] = c.expect_verdict
-            if c.attachments:
-                cd["attachments"] = [ref.model_dump(exclude_none=True) for ref in c.attachments]
-            if c.then:
-                cd["then"] = [
-                    {"agent": l.agent, "prompt": l.prompt,
-                     "expect_verdict": l.expect_verdict,
-                     **({"attachments": [ref.model_dump(exclude_none=True) for ref in l.attachments]}
-                        if l.attachments else {}),
-                     **l.model_dump(include={"model", "reasoning_effort", "attributes"}, exclude_unset=True)}
-                    for l in c.then
-                ]
-            children_payload.append(cd)
-        try:
-            outcome = _spawn_fanout_children(
-                orch, task, task_id, next_count,
-                children=children_payload,
-                width=width,
-                manager_agent=agent,
-                join_summary=decision.join_summary,
-                step_audit_id=_step_audit_id,
-                expected_claim=expected_claim,
-                selections=selections,
-            )
-        except AttributeValidationError as exc:
-            _feedback_and_reenqueue(orch, expected_claim, f"Invalid task attributes: {exc}")
-            return
-        except _PreChildDecisionAttachmentError as exc:
-            _attachment_feedback_and_reenqueue(
-                orch, expected_claim, exc.detail, location=exc.location,
-                reclaim_terminal_worktree=reclaim_terminal_worktree,
-            )
-            return
-        if isinstance(outcome, InvalidLineage):
-            _reject_retry_link_decision(orch, task_id, agent, next_count, outcome.reason,
-                                        expected_claim=expected_claim)
         return
 
     if decision.action == "delegate":
@@ -4386,6 +4201,13 @@ def _legs_out_of_scope(orch: "Orchestrator", owner: str, decision) -> list[tuple
     Empty list = all legs in scope.
     """
     targets = [decision.agent] + [leg.agent for leg in (decision.then or [])]
+    return _targets_out_of_scope(orch, owner, targets)
+
+
+def _targets_out_of_scope(
+    orch: "Orchestrator", owner: str, targets: list[str | None],
+) -> list[tuple[str, str]]:
+    """Check the supplied targets in order, preserving duplicate violations."""
     out: list[tuple[str, str]] = []
     if orch.teams.is_team_manager(owner):
         caller_team = orch.teams.team_for_manager(owner)
@@ -5449,7 +5271,7 @@ def _advance_chain_for_completed_child(
     prefix = ""
     if outer is not None:
         from runtime.orchestrator.fanout import FanoutState
-        prefix = f"children[{FanoutState.deserialize(outer.active_fanout).children_ids.index(parent.id)}]."
+        prefix = f"children[{FanoutState.child_ids(outer.active_fanout).index(parent.id)}]."
     path = f"{prefix}then[{action.next_step_index - 1}].attributes"
     # Old unmarked/no-map chains create the next child with empty system
     # admission. Explicit material without trusted provenance must fail closed.
@@ -6541,417 +6363,3 @@ def _validate_handoff_selections(orch: "Orchestrator", decision) -> list[dict]:
             if handoff is child:
                 selections.append(selection)
     return selections
-
-
-@command_scope()
-def _spawn_fanout_children(
-    orch: "Orchestrator",
-    parent: "TaskRecord",
-    task_id: str,
-    next_count: int,
-    *,
-    expected_claim: RetryClaim,
-    children: list[dict],
-    width: int,
-    manager_agent: str,
-    join_summary: str | None = None,
-    step_audit_id: int | None = None,
-    selections: list[dict],
-) -> SpawnOutcome:
-    """Allocate child IDs, build TaskRecords, atomically insert all N children
-    and park the parent in in_progress(delegated) with active_fanout set.
-    Shared by the fresh dispatch path and the review-gate re-entry path.
-
-    Phase 2 pipeline: a child with non-empty ``then`` or ``expect_verdict`` is a
-    *carrier* — its inline chain is materialized (active_chain set) and its first
-    leg is spawned as a subtask of the carrier.  The carrier itself parks as
-    delegated; it does NOT run an agent session.  Plain children (empty ``then``,
-    no ``expect_verdict``) are dispatched as bare PENDING subtasks, unchanged.
-
-    Only Committed writes fanout_spawned and enqueues child/first-leg tasks.
-    InvalidLineage is returned to the consumer for owned retry feedback;
-    LostClaim drops stale input. Transaction exceptions propagate.
-    """
-    from runtime.models import TaskRecord
-    from runtime.orchestrator.fanout import FanoutState
-
-    # Children/attachments belong to the already-admitted decision.
-    db = orch._db
-
-    # THR-109: validate attachment refs per-child (count limit, per-child
-    # duplicates) and globally (cross-sibling duplicate keys, existence,
-    # claim status). Pipeline carriers own their declared refs; their first
-    # legs inherit.
-    #
-    # Decision-wide validation:
-    # 1. Per-child/per-leg: validate each child's top-level refs AND each
-    #    pipeline child's nested then[].attachments (count ≤ 5 per leg,
-    #    intra-leg duplicates, file exists, not claimed).
-    # 2. Cross-sibling global: one shared key ledger (all_keys) catches
-    #    duplicates across top-level-to-top-level, carrier-to-nested,
-    #    nested-to-nested, and cross-sibling keys. A duplicate, missing,
-    #    or already-claimed key anywhere rejects the entire fanout before
-    #    child, parent park, active_fanout, link/audit, claim, or queue.
-    children_att_params: list[list[dict] | None] = []
-    has_any_attachments = any(
-        child_info.get("attachments") or any(
-            leg.get("attachments") for leg in (child_info.get("then") or [])
-        )
-        for child_info in children
-    )
-    if has_any_attachments:
-        import json
-        from runtime.infrastructure.task_attachment_store import (
-            TaskAttachmentStore,
-            validate_task_attachment_refs,
-        )
-        from runtime.models import TaskAttachmentRef
-        store = TaskAttachmentStore(orch._paths.task_attachments_dir)
-
-        # One fanout-wide key ledger for all declared refs.
-        per_child_prevalidated: list[list[dict]] = []
-        all_keys: set[str] = set()
-        try:
-            for child_index, child_info in enumerate(children):
-                location = f"children[{child_index}].attachments"
-                child_refs_raw = child_info.get("attachments") or []
-                refs = [TaskAttachmentRef(
-                    storage_key=r["storage_key"],
-                    display_name=r.get("display_name"),
-                ) for r in child_refs_raw]
-                # Per-child count limit + intra-child duplicates + existence
-                # + claim status, AND global duplicate vs all_keys.
-                child_pv = validate_task_attachment_refs(
-                    store=store, db=db, refs=refs,
-                    external_seen_keys=all_keys,
-                )
-                for pva in child_pv:
-                    all_keys.add(pva["storage_key"])
-
-                # Validate pipeline nested attachments (each then[].attachments
-                # leg individually, with global duplicate detection).
-                pipeline_nested_refs: list[list] = []
-                for leg_index, leg in enumerate(child_info.get("then") or []):
-                    location = f"children[{child_index}].then[{leg_index}].attachments"
-                    leg_refs_raw = leg.get("attachments") or []
-                    if not leg_refs_raw:
-                        continue
-                    leg_refs = [TaskAttachmentRef(
-                        storage_key=r["storage_key"],
-                        display_name=r.get("display_name"),
-                    ) for r in leg_refs_raw]
-                    leg_pv = validate_task_attachment_refs(
-                        store=store, db=db, refs=leg_refs,
-                        external_seen_keys=all_keys,
-                    )
-                    for pva in leg_pv:
-                        all_keys.add(pva["storage_key"])
-
-                per_child_prevalidated.append(child_pv)
-        except ValueError as e:
-            detail = _classify_attachment_error(e)
-            if detail is not None:
-                raise _PreChildDecisionAttachmentError(detail, location) from e
-            import json as _json
-            error_detail = _json.loads(str(e))
-            note = (
-                f"fanout attachment validation failed: "
-                f"{error_detail.get('code', 'unknown')} "
-                f"({error_detail.get('storage_key', '')})"
-            )
-            _fail(orch, task_id, note=note)
-            _enqueue_parent_if_waiting(orch, task_id)
-            _maybe_post_thread_followup(
-                orch, task_id,
-                status=TaskStatus.FAILED, auto_revisit_spawned=False,
-            )
-            return LostClaim()
-
-        # Build per-child params from the per-child prevalidated lists.
-        for child_index, child_pv in enumerate(per_child_prevalidated):
-            if not child_pv:
-                children_att_params.append(None)
-            else:
-                try:
-                    child_params = _prepare_attachment_params(orch, child_pv)
-                except ValueError as exc:
-                    detail = _classify_attachment_error(exc)
-                    if detail is None:
-                        raise
-                    raise _PreChildDecisionAttachmentError(
-                        detail, f"children[{child_index}].attachments",
-                    ) from exc
-                children_att_params.append(child_params)
-    else:
-        children_att_params = [None] * len(children)
-
-    child_records: list[TaskRecord] = []
-    children_ids: list[str] = []
-    carrier_chains_data: list[dict] | None = None
-    pipeline_indices: set[int] = set()
-
-    def build_batch() -> dict:
-        nonlocal child_records, children_ids, carrier_chains_data, pipeline_indices
-        # Allocate sequential child IDs.
-        child_records = []
-        children_ids = []
-        base_id = db.next_task_id()
-        base_num = int(base_id.split("-")[-1])
-        for i, child_info in enumerate(children):
-            cid = f"TASK-{base_num + i:03d}"
-            children_ids.append(cid)
-            has_pipeline = bool(child_info.get("then")) or child_info.get("expect_verdict") is not None
-            # THR-056 option 3: mutating fan-out — children targeted at a team
-            # manager are task_type='task' so their delegate-chain decisions are
-            # parsed and can spawn implementation children. Pipeline carriers
-            # (has_pipeline=True) never run agent sessions themselves, so their
-            # task_type does not affect decision parsing; keep them as subtask.
-            is_manager = (
-                not has_pipeline
-                and orch.teams is not None
-                and bool(orch.teams.is_team_manager(child_info["agent"]))
-            )
-            child_task_type = "task" if is_manager else "subtask"
-            child_records.append(TaskRecord(
-                id=cid,
-                team=parent.team,
-                brief=child_info["prompt"] or "",
-                assigned_agent=child_info["agent"],
-                parent_task_id=task_id,
-                status=TaskStatus.IN_PROGRESS if has_pipeline else TaskStatus.PENDING,
-                block_kind=BlockKind.DELEGATED if has_pipeline else None,
-                session_timeout_seconds=parent.session_timeout_seconds,
-                task_type=child_task_type,
-                revisit_of_task_id=child_info.get("revisit_of_task_id"),
-                **selections[i],
-            ))
-
-        # Build FanoutState BEFORE the atomic insert so it's ready to persist.
-        fanout_state = FanoutState(
-            children_ids=children_ids,
-            children_details=children,
-            width=width,
-            manager_agent=manager_agent,
-            join_summary=join_summary,
-            status="spawned",
-        )
-        parent_note = (
-            f"Fan-out to {width} children: "
-            + ", ".join(
-                f"{c['agent']}={cid}"
-                for c, cid in zip(children, children_ids)
-            )
-        )
-
-        # Build ID-derived carrier metadata after complete writer admission.
-        # Carrier chains are materialized inside try_delegate_many so active_chain
-        # + first leg are atomic with the fanout spawn — no partial carrier state.
-        carrier_chains_data = None
-        pipeline_indices = set()
-        # First leg IDs start after the last child ID. Use base_num + len(children)
-        # (not another next_task_id() call — children aren't inserted yet so MAX
-        # hasn't moved).
-        carrier_leg_offset = 0
-        for i, child_info in enumerate(children):
-            has_pipeline = bool(child_info.get("then")) or child_info.get("expect_verdict") is not None
-            if not has_pipeline:
-                continue
-            pipeline_indices.add(i)
-            # Build the carrier chain and first leg data.
-            from runtime.orchestrator.chain import ChainState
-            from runtime.models import ChainLeg, TaskAttachmentRef
-            then_legs = [
-                ChainLeg(
-                    agent=leg["agent"], prompt=leg["prompt"],
-                    expect_verdict=leg.get("expect_verdict"),
-                    attachments=[TaskAttachmentRef(
-                        storage_key=a["storage_key"],
-                        display_name=a.get("display_name"),
-                    ) for a in leg.get("attachments", []) or []],
-                    **{key: leg[key] for key in ("model", "reasoning_effort", "attributes") if key in leg},
-                )
-                for leg in child_info.get("then", []) or []
-            ]
-            carrier_chain = ChainState(
-                step_index=0,
-                first_leg_expect_verdict=child_info.get("expect_verdict"),
-                legs=then_legs,
-                step_audit_id=step_audit_id or 0,
-                attributes_actor_id=manager_agent,
-            )
-            first_leg_id = f"TASK-{base_num + len(children) + carrier_leg_offset:03d}"
-            carrier_leg_offset += 1
-            first_leg_data = {
-                "id": first_leg_id,
-                "team": parent.team,
-                "brief": child_info["prompt"] or "",
-                "assigned_agent": child_info["agent"],
-                "status": TaskStatus.PENDING,
-                "session_timeout_seconds": parent.session_timeout_seconds,
-                "model_override": child_records[i].model_override,
-                "reasoning_effort_override": child_records[i].reasoning_effort_override,
-                "override_source": child_records[i].override_source,
-                "task_type": "subtask",
-                "revision_count": 0,
-                "orchestration_step_count": 0,
-            }
-            if carrier_chains_data is None:
-                carrier_chains_data = []
-            carrier_chains_data.append({
-                "child_index": i,
-                "active_chain_json": carrier_chain.serialize(),
-                "first_leg": first_leg_data,
-                "first_leg_id": first_leg_id,
-            })
-
-        return {"children": child_records, "parent_note": parent_note,
-                "active_fanout_json": fanout_state.serialize(), "carrier_chains": carrier_chains_data}
-
-    attribute_targets = []
-    for i, child in enumerate(children):
-        attribute_targets.append((f"children[{i}].attributes", child.get("attributes", _ATTRIBUTES_ABSENT)))
-        for j, leg in enumerate(child.get("then") or []):
-            attribute_targets.append((f"children[{i}].then[{j}].attributes", leg.get("attributes", _ATTRIBUTES_ABSENT)))
-        if child.get("then") or child.get("expect_verdict") is not None:
-            attribute_targets.append((f"children[{i}].first_leg.attributes", {}))
-
-    # Atomic insert-N + parent transition under a single explicit SQL
-    # transaction. active_fanout, carrier active_chain, and first-leg inserts
-    # are all written in the same transaction as child inserts + parent park +
-    # attachment links/audit — no crash gap between spawn and metadata
-    # persistence. Any failure rolls back everything.
-    outcome = db.try_delegate_many(
-        task_id, build_batch,
-        children_attachments=children_att_params,
-        uploaded_by=manager_agent,
-        attribute_targets=attribute_targets,
-        expected_claim=expected_claim,
-    )
-    if not isinstance(outcome, Committed):
-        logger.debug(
-            "run_step %s: cancelled between re-check and fanout spawn, dropping",
-            task_id,
-        )
-        return outcome
-
-    orch._audit.log_fanout_spawned(
-        task_id=task_id,
-        agent=manager_agent,
-        width=width,
-        children_ids=children_ids,
-    )
-
-    # Enqueue: plain children go directly to the queue; pipeline carriers'
-    # first legs are enqueued instead (carriers themselves never run sessions).
-    for i, child_info in enumerate(children):
-        cid = children_ids[i]
-        has_pipeline = i in pipeline_indices
-        if not has_pipeline:
-            _enqueue_task_generation_aware(orch, cid)
-            continue
-        # Find the carrier's first leg id from the pre-allocated data.
-        for cc in (carrier_chains_data or []):
-            if cc["child_index"] == i:
-                _enqueue_task_generation_aware(orch, cc["first_leg_id"])
-
-    return outcome
-
-
-@command_scope()
-def _prepare_fanout_join_payload(
-    orch: "Orchestrator", task_id: str, active_fanout_json: str,
-) -> dict | None:
-    """Pure prospective join, reused by final atomic admission."""
-    from runtime.orchestrator.fanout import (
-        FanoutState,
-        build_fanout_join_context,
-        collect_child_join_info,
-    )
-    fanout = FanoutState.deserialize(active_fanout_json)
-    if fanout.status != "spawned":
-        raise ValueError("fanout is not ready for final admission")
-
-    db = orch._db
-    # Collect child results for all children in the fan-out.
-    children = []
-    child_reports: dict[str, dict | None] = {}
-    for cid in fanout.children_ids:
-        child = db.get_task(cid)
-        if child is not None:
-            children.append(child)
-        # Fetch the latest completion report for verdict/confidence.
-        report = db.get_latest_completion_report(cid)
-        if report is not None:
-            child_reports[cid] = {
-                "verdict": report.verdict,
-                "confidence_score": report.confidence,
-            }
-        else:
-            child_reports[cid] = None
-
-    join_infos = collect_child_join_info(children, child_reports=child_reports)
-    join_context = build_fanout_join_context(
-        parent_task_id=task_id,
-        fanout=fanout,
-        child_results=join_infos,
-    )
-
-    return {"width": fanout.width, "children_ids": fanout.children_ids,
-            "context_markdown": join_context}
-
-
-@command_scope()
-def _inject_fanout_join_context(
-    orch: "Orchestrator", task_id: str, active_fanout_json: str,
-) -> None:
-    """On CAS win for a fan-out parent: collect child results, build join
-    context, and write a fanout_join audit row so the manager's prompt can
-    include it. Also clears active_fanout on the parent (caller must do this
-    separately or here; we just write the audit row).
-
-    The audit row written here is read by _fanout_join_header_if_applicable
-    in the prompt-build step.
-    """
-    from runtime.orchestrator.fanout import (
-        FanoutState,
-        build_fanout_join_context,
-        collect_child_join_info,
-    )
-    try:
-        fanout = FanoutState.deserialize(active_fanout_json)
-    except Exception:
-        logger.debug("run_step %s: active_fanout unparseable, skipping join", task_id)
-        return
-
-    db = orch._db
-    # Collect child results for all children in the fan-out.
-    children = []
-    child_reports: dict[str, dict | None] = {}
-    for cid in fanout.children_ids:
-        child = db.get_task(cid)
-        if child is not None:
-            children.append(child)
-        # Fetch the latest completion report for verdict/confidence.
-        report = db.get_latest_completion_report(cid)
-        if report is not None:
-            child_reports[cid] = {
-                "verdict": report.verdict,
-                "confidence_score": report.confidence,
-            }
-        else:
-            child_reports[cid] = None
-
-    join_infos = collect_child_join_info(children, child_reports=child_reports)
-    join_context = build_fanout_join_context(
-        parent_task_id=task_id,
-        fanout=fanout,
-        child_results=join_infos,
-    )
-
-    # Write a fanout_join audit row that the prompt builder reads.
-    orch._audit.log_fanout_join(
-        task_id=task_id,
-        width=fanout.width,
-        children_ids=fanout.children_ids,
-        context_markdown=join_context,
-    )
