@@ -77,9 +77,11 @@ function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slu
   const unconfirmed = retirable && (retiring || retire.unresolved);
   // While a Delete from this browser is unconfirmed the editor can't open, so Edit is not offered.
   const editable = w.actions.includes('edit') && !unconfirmed;
-  return <li className="border-border-default bg-surface-raised flex items-center gap-3.5 rounded-lg border px-4 py-3.5">
+  // The whole row opens the workflow: the title link is stretched over the row (no row onClick, so
+  // clicks in the portaled dialog never navigate) and the real inner controls sit above it.
+  return <li className="border-border-default bg-surface-raised hover:border-border-strong hover:bg-surface-hover has-[[data-row-link]:focus-visible]:ring-ring relative flex items-center gap-3.5 rounded-lg border px-4 py-3.5 transition-colors has-[[data-row-link]:focus-visible]:ring-2">
     <div className="flex min-w-0 flex-1 flex-col gap-y-0.5">
-      <div className="flex flex-wrap items-center gap-x-2.5"><h2 className="font-display m-0 min-w-0 text-lg font-medium wrap-anywhere"><Link className="text-text-primary hover:underline" to={detailPath(slug, w.definition_id)}>{name}</Link></h2>
+      <div className="flex flex-wrap items-center gap-x-2.5"><h2 className="font-display m-0 min-w-0 text-lg font-medium wrap-anywhere"><Link data-row-link className="text-text-primary outline-none after:absolute after:inset-0 after:rounded-lg hover:underline" to={detailPath(slug, w.definition_id)}>{name}</Link></h2>
         {w.origin === 'release' && <PresetTag />}
         {pending && <Tag tone="danger">{t('wfa.pendingTag')}</Tag>}
         {unconfirmed && <Tag tone="danger">{t('wfa.retire.pendingTag')}</Tag>}</div>
@@ -92,7 +94,7 @@ function Row({ w, slug, pending, retiring, shownClaim }: { w: AuthorSummary; slu
         {names.length > 4 && <span className="text-text-secondary font-semibold"> {t('wfa.more', { count: names.length - 4 })}</span>}
       </div>
     </div>
-    {(editable || retirable) && <div className="flex gap-0.5">
+    {(editable || retirable) && <div className="relative z-10 flex gap-0.5">
       {editable && <Button asChild variant="ghost" size="icon"><Link to={`${detailPath(slug, w.definition_id)}/edit`} aria-label={t('wfa.editNamed', { name })}><Pencil aria-hidden="true" /></Link></Button>}
       {retirable && <RetireButton flow={retire} preset={w.origin === 'release'} name={name} icon claim={shownClaim} />}
     </div>}
