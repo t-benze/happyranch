@@ -54,7 +54,9 @@ import { DiscussionRecovery } from './DiscussionRecovery';
 import {
   clearPendingDiscussion,
   clearRefusedDiscussionDraft,
+  activeForm,
   markInFlight,
+  newDraftId,
   newRequestKey,
   noteDiscussionWinner,
   readRefusedDiscussionDraft,
@@ -64,6 +66,7 @@ import {
   type DiscussionFormDraft,
   type DiscussionScope,
   type PendingDiscussionSend,
+  type RefusedDiscussionDraft,
 } from './discussionStore';
 
 interface Props {
@@ -77,6 +80,12 @@ interface Props {
    * required). Its record is kept until this dialog stores a new command.
    */
   editing?: PendingDiscussionSend;
+  /**
+   * The specific refused-send draft to restore (task detail's Edit). Without
+   * it nothing is restored: a plain open starts its own new draft, so it can
+   * never replace or remove another composer's draft.
+   */
+  draft?: RefusedDiscussionDraft;
   /**
    * The page's authoritative task or chain read is failing. The composer stays
    * open with its text (and `task` is the last snapshot of this step), but
@@ -94,6 +103,9 @@ type Phase = 'edit' | 'sending';
 const PREVIEW_DEBOUNCE_MS = 450;
 /** Automatic re-previews of one unchanged draft before an explicit refresh is required. */
 const MAX_AUTO_REFRESH = 3;
+
+/** Preview refusals meaning the text itself was rejected as sensitive. */
+const SENSITIVE_CODES = new Set(['org_secret_content_refused', 'reserved_content']);
 
 const REFUSAL_KEYS: Record<string, MessageKey> = {
   preview_changed: 'tasks.discuss.error.previewChanged',
@@ -218,7 +230,7 @@ function emptyForm(task: TaskRecord, agents: AgentSummary[], subject: string): D
   return { mode: 'new', subject, agents: owner, threadId: null, question: '' };
 }
 
-export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavailable = false }: Props): JSX.Element {
+export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, unavailable = false }: Props): JSX.Element {
   const { t, render } = useTranslation();
   const slug = useOrgSlug() ?? '';
   const taskId = task.task_id;
@@ -238,12 +250,24 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   // An earlier command for this step is still unresolved: no second send until its receipt is known.
   const blocked = records.some((r) => !r.undelivered);
 
-  // A refused send's kept draft for this step is restored once, only when no
-  // stored command is being edited. It is never sent from here without a
-  // fresh preview and an explicit click.
-  const [initialDraft] = useState(() => (!editing && target ? readRefusedDiscussionDraft({ target, slug, taskId }) : null));
+  // The refused-send draft task detail asked to edit is restored once (read
+  // again by its own identity, so a discarded draft is not revived). It is
+  // never sent from here without a fresh preview and an explicit click.
+  const [initialDraft] = useState(() => (
+    !editing && draft && target ? readRefusedDiscussionDraft({ target, slug, taskId }, draft.id) : null
+  ));
+  // This composer's own draft identity: the restored draft's, else a new one.
+  // A refusal writes (and a later send or Discard removes) only this draft,
+  // never another tab's or composer's draft for the same step.
+  const [draftId, setDraftId] = useState(() => initialDraft?.id ?? newDraftId());
   const [restored, setRestored] = useState(initialDraft !== null);
+  // The restored text has not been edited yet: a preview of it is the saved
+  // draft's own preview.
+  const pristineRef = useRef(initialDraft !== null || editing !== undefined);
   const [form, setForm] = useState<DiscussionFormDraft | null>(editing?.form ?? initialDraft?.form ?? null);
+  // Read by the preview callback, which must not restart on these changes.
+  const savedRef = useRef({ restored, draftId, source });
+  savedRef.current = { restored, draftId, source };
   const [phase, setPhase] = useState<Phase>('edit');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [search, setSearch] = useState('');
@@ -273,6 +297,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   }, [form, agentsQuery.isLoading, task, agents, defaultSubject]);
   const current = form ?? emptyForm(task, agents, defaultSubject);
   const update = (patch: Partial<DiscussionFormDraft>) => {
+    pristineRef.current = false;
     setNotice(null);
     setForm({ ...current, ...patch });
   };
@@ -291,7 +316,9 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   }, [target, slug, taskId, actions]);
 
   const discardRestored = () => {
-    if (target) clearRefusedDiscussionDraft({ target, slug, taskId });
+    if (target) clearRefusedDiscussionDraft({ target, slug, taskId }, draftId);
+    setDraftId(newDraftId());
+    pristineRef.current = false;
     setRestored(false);
     setNotice(null);
     setForm(emptyForm(task, agents, defaultSubject));
@@ -325,6 +352,21 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
         },
         (err: unknown) => {
           if (controller.signal.aborted) return;
+          // The saved draft's own unedited text was rejected as sensitive:
+          // remove that saved copy (the text stays only in this dialog).
+          const saved = savedRef.current;
+          if (pristineRef.current && target && SENSITIVE_CODES.has(errorCode(err) ?? '')) {
+            pristineRef.current = false;
+            if (saved.restored) {
+              clearRefusedDiscussionDraft({ target, slug, taskId }, saved.draftId);
+              setDraftId(newDraftId());
+              setRestored(false);
+            }
+            if (saved.source) {
+              clearPendingDiscussion(saved.source.scope, saved.source.command.request_key);
+              setSource(undefined);
+            }
+          }
           setPreview(null);
           setPreviewError(handleError(err));
           setPreviewLoading(false);
@@ -396,7 +438,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     const scope: DiscussionScope = { target, slug, taskId };
     const sent: PendingDiscussionSend = {
       scope,
-      form: current,
+      // Only the reviewed destination's fields: never hidden text from the other one.
+      form: activeForm(current),
       command: { ...body, preview_digest: confirmable.preview_digest, request_key: newRequestKey(confirmable.expires_at) },
       savedAt: Date.now(),
     };
@@ -413,8 +456,10 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     // The new stored command now holds this text: the edited draft is replaced.
     if (source) clearPendingDiscussion(source.scope, source.command.request_key);
     setSource(undefined);
-    // So does a kept refused draft: the stored command holds its text now.
-    clearRefusedDiscussionDraft(scope);
+    // So does this composer's own kept draft (only that one): the stored
+    // command holds its text now.
+    clearRefusedDiscussionDraft(scope, draftId);
+    const ownDraftId = draftId;
     setRestored(false);
     setNotice(null);
     setPhase('sending');
@@ -432,7 +477,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
       if (isDefinitiveRefusal(err)) {
         clearPendingDiscussion(scope, key);
         // The unsent form survives reload as a draft (never as a command).
-        if (keepsRefusedDraft(err)) writeRefusedDiscussionDraft({ scope, form: sent.form, savedAt: Date.now(), code: errorCode(err) });
+        // Written under this composer's own draft ID: replaces only its own earlier draft.
+        if (keepsRefusedDraft(err)) writeRefusedDiscussionDraft({ id: ownDraftId, scope, form: sent.form, savedAt: Date.now(), code: errorCode(err) });
         if (errorCode(err) === 'already_linked') {
           const detail = errorDetail(err);
           knowWinner(text(detail.thread_id), text(detail.root_id));
@@ -494,6 +540,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
               onEdit={(restored) => {
                 if (locked) return;
                 setNotice(null);
+                pristineRef.current = true;
                 setForm(restored.form);
                 setSource(restored);
               }}

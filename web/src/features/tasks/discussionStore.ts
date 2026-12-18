@@ -11,7 +11,7 @@
  * that was proven undelivered. A reload or lost response never loses the
  * draft and never resends automatically.
  */
-import { useMemo, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { DiscussionCommitArgs, TaskDiscussionActions } from '@/hooks/tasks';
 import type { TaskDiscussion } from '@/lib/api/types';
 import { currentTargetIdentity, verifiedRepin } from '@/lib/native/target';
@@ -25,6 +25,19 @@ export interface DiscussionFormDraft {
   agents: string;
   threadId: string | null;
   question: string;
+}
+
+/**
+ * Only the active destination's fields: a new thread keeps its subject and
+ * agents, an existing thread keeps its thread ID, and the inactive fields are
+ * empty. Text typed for the other destination (never checked by the preview
+ * that confirmed this send, and possibly refused as sensitive) is never
+ * persisted or restored.
+ */
+export function activeForm(form: DiscussionFormDraft): DiscussionFormDraft {
+  return form.mode === 'new'
+    ? { mode: 'new', subject: form.subject, agents: form.agents, threadId: null, question: form.question }
+    : { mode: 'existing', subject: '', agents: '', threadId: form.threadId, question: form.question };
 }
 
 /** Stable target identity (`browser` or desktop `kind:id`), org and selected step. */
@@ -44,12 +57,6 @@ export interface PendingDiscussionSend {
 }
 
 const PREFIX = 'happyranch.taskDiscussion.v2';
-/**
- * Refused-send drafts live under their own prefix: they hold the editable
- * form only (no preview digest, request key or command), so nothing here can
- * ever be replayed or resolved as a send.
- */
-const DRAFT_PREFIX = 'happyranch.taskDiscussionDraft.v1';
 const enc = encodeURIComponent;
 const orgPrefix = (target: string, slug: string) => `${PREFIX}:${enc(target)}:${enc(slug)}:`;
 const scopePrefix = (s: DiscussionScope) => `${orgPrefix(s.target, s.slug)}${enc(s.taskId)}:`;
@@ -69,7 +76,7 @@ function parse(raw: string | null, target: string, slug: string): PendingDiscuss
     const value = JSON.parse(raw) as PendingDiscussionSend;
     if (!value?.command?.request_key || typeof value.form?.question !== 'string') return null;
     if (value.scope?.target !== target || value.scope?.slug !== slug || !value.scope.taskId) return null;
-    return value;
+    return { ...value, form: activeForm(value.form) };
   } catch {
     return null;
   }
@@ -97,7 +104,7 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   // Another tab's write arrives as a `storage` event.
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(PREFIX) || event.key.startsWith(DRAFT_PREFIX)) listener();
+    if (event.key === null || event.key.startsWith(PREFIX) || event.key.startsWith('happyranch.taskDiscussionDraft.')) listener();
   };
   window.addEventListener('storage', onStorage);
   return () => {
@@ -110,7 +117,7 @@ function subscribe(listener: () => void): () => void {
 export function writePendingDiscussion(pending: PendingDiscussionSend): void {
   const store = storage();
   if (!store) throw new Error('discussion_storage_unavailable');
-  store.setItem(keyFor(pending.scope, pending.command.request_key), JSON.stringify(pending));
+  store.setItem(keyFor(pending.scope, pending.command.request_key), JSON.stringify({ ...pending, form: activeForm(pending.form) }));
   notify();
 }
 
@@ -124,14 +131,22 @@ export function clearPendingDiscussion(scope: DiscussionScope, requestKey: strin
 // Refused-send drafts (PRD acceptance: "Failure retains text" after reload)
 //
 // When the daemon definitively refuses a send after a valid preview (403, or
-// 409 such as already_linked), its command record is removed as before, and
-// the unsent form is kept here, one per target + org + step. A draft is never
+// 409 such as already_linked or preview_changed), its command record is
+// removed as before, and the unsent form is kept here. Every draft has its own
+// local identity (target + org + step + random draft ID), so tabs and
+// composers never overwrite or delete each other's drafts: a composer only
+// replaces or discards the one draft it restored or wrote. A draft is never
 // sent from storage: reopening it requires a fresh preview and another
 // explicit click, and it can always be discarded. Cancel never writes one.
-// Content the server refused as a stored secret is never written.
+// A draft holds the editable form only (no preview digest, request key or
+// command), so nothing here can ever be replayed or resolved as a send.
+// Content the server refused as a stored secret is never written, and only
+// the active destination's fields are kept (activeForm).
 // ---------------------------------------------------------------------------
 
 export interface RefusedDiscussionDraft {
+  /** Local identity of this draft (random; never sent to the server). */
+  id: string;
   scope: DiscussionScope;
   form: DiscussionFormDraft;
   savedAt: number;
@@ -139,8 +154,18 @@ export interface RefusedDiscussionDraft {
   code: string | null;
 }
 
+const DRAFT_PREFIX = 'happyranch.taskDiscussionDraft.v2';
+/**
+ * Before drafts had their own identity, one draft per step was kept under
+ * `v1:<target>:<org>:<step>` with the whole form. Such entries are migrated
+ * once per target + org: each gets a new draft ID and keeps only its active
+ * destination's fields, and the v1 entry is removed.
+ */
+const LEGACY_DRAFT_PREFIX = 'happyranch.taskDiscussionDraft.v1';
 const draftOrgPrefix = (target: string, slug: string) => `${DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
-const draftKey = (s: DiscussionScope) => `${draftOrgPrefix(s.target, s.slug)}${enc(s.taskId)}`;
+const draftKey = (s: DiscussionScope, id: string) => `${draftOrgPrefix(s.target, s.slug)}${enc(s.taskId)}:${enc(id)}`;
+
+export const newDraftId = (): string => crypto.randomUUID();
 
 function parseDraft(raw: string | null, target: string, slug: string): RefusedDiscussionDraft | null {
   if (!raw) return null;
@@ -148,10 +173,35 @@ function parseDraft(raw: string | null, target: string, slug: string): RefusedDi
     const value = JSON.parse(raw) as RefusedDiscussionDraft;
     if (typeof value?.form?.question !== 'string' || !value.form.question.trim()) return null;
     if (value.scope?.target !== target || value.scope?.slug !== slug || !value.scope.taskId) return null;
-    return value;
+    return { ...value, form: activeForm(value.form) };
   } catch {
     return null;
   }
+}
+
+/** Moves this target + org's v1 drafts to their own identities (active fields only). */
+function migrateLegacyDrafts(target: string, slug: string): boolean {
+  const store = storage();
+  if (!store) return false;
+  const legacy = `${LEGACY_DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
+  const keys: string[] = [];
+  for (let i = 0; i < store.length; i += 1) {
+    const key = store.key(i);
+    if (key?.startsWith(legacy)) keys.push(key);
+  }
+  for (const key of keys) {
+    const value = parseDraft(store.getItem(key), target, slug);
+    try {
+      if (value) {
+        const id = newDraftId();
+        store.setItem(draftKey(value.scope, id), JSON.stringify({ ...value, id }));
+      }
+      store.removeItem(key);
+    } catch {
+      // Left in place; it is still read (active fields only) below.
+    }
+  }
+  return keys.length > 0;
 }
 
 /** Every refused draft of one target + org (optionally one step), oldest first. */
@@ -159,37 +209,56 @@ export function listRefusedDiscussionDrafts(target: string, slug: string, taskId
   const store = storage();
   if (!store) return [];
   const prefix = draftOrgPrefix(target, slug);
+  const legacy = `${LEGACY_DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
   const out: RefusedDiscussionDraft[] = [];
   for (let i = 0; i < store.length; i += 1) {
     const key = store.key(i);
-    if (!key?.startsWith(prefix)) continue;
+    const isLegacy = !!key?.startsWith(legacy);
+    if (!key || (!key.startsWith(prefix) && !isLegacy)) continue;
     const value = parseDraft(store.getItem(key), target, slug);
-    if (value && (taskId === undefined || value.scope.taskId === taskId)) out.push(value);
+    if (!value || (taskId !== undefined && value.scope.taskId !== taskId)) continue;
+    // A not-yet-migrated v1 entry is addressed by its storage key.
+    out.push(isLegacy ? { ...value, id: `legacy:${key}` } : value);
   }
   return out.sort((a, b) => a.savedAt - b.savedAt);
 }
 
-export function readRefusedDiscussionDraft(scope: DiscussionScope): RefusedDiscussionDraft | null {
-  return listRefusedDiscussionDrafts(scope.target, scope.slug, scope.taskId)[0] ?? null;
+export function readRefusedDiscussionDraft(scope: DiscussionScope, id: string): RefusedDiscussionDraft | null {
+  return listRefusedDiscussionDrafts(scope.target, scope.slug, scope.taskId).find((d) => d.id === id) ?? null;
 }
 
-/** Best effort: a browser that refuses the write still keeps the text in the open dialog. */
+const storageKeyOf = (scope: DiscussionScope, id: string) => (id.startsWith('legacy:') ? id.slice('legacy:'.length) : draftKey(scope, id));
+
+/** Writes (or replaces) exactly this draft. Best effort: the open dialog still shows the text. */
 export function writeRefusedDiscussionDraft(draft: RefusedDiscussionDraft): void {
   try {
-    storage()?.setItem(draftKey(draft.scope), JSON.stringify(draft));
+    storage()?.setItem(storageKeyOf(draft.scope, draft.id), JSON.stringify({ ...draft, form: activeForm(draft.form) }));
   } catch {
     // Nothing else to do: the dialog still shows the text.
   }
   notify();
 }
 
-export function clearRefusedDiscussionDraft(scope: DiscussionScope): void {
-  storage()?.removeItem(draftKey(scope));
+/** Removes exactly this draft; every other draft (other tabs, same step) is untouched. */
+export function clearRefusedDiscussionDraft(scope: DiscussionScope, id: string): void {
+  storage()?.removeItem(storageKeyOf(scope, id));
   notify();
 }
 
-/** Live refused drafts for a target + org (+ optional step); none without a target. */
+const migrated = new Set<string>();
+
+/**
+ * Live refused drafts for a target + org (+ optional step); none without a
+ * target. The first use per target + org migrates any v1 drafts.
+ */
 export function useRefusedDiscussionDrafts(target: string | null, slug: string, taskId?: string): RefusedDiscussionDraft[] {
+  useEffect(() => {
+    if (!target) return;
+    const key = `${enc(target)}:${enc(slug)}`;
+    if (migrated.has(key)) return;
+    migrated.add(key);
+    if (migrateLegacyDrafts(target, slug)) notify();
+  }, [target, slug]);
   const snapshot = useSyncExternalStore(
     subscribe,
     () => (target ? JSON.stringify(listRefusedDiscussionDrafts(target, slug, taskId)) : '[]'),

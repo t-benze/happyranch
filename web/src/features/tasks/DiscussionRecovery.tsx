@@ -50,20 +50,21 @@ interface Props {
    */
   latest?: { discussion: TaskDiscussion | null | undefined } | null;
   /**
-   * The step's kept refused-send draft (task detail only; the composer shows
-   * its own restored-draft notice). `onEditDraft` reopens the composer, which
-   * restores it and requires a fresh preview and an explicit click.
+   * The step's kept refused-send drafts, each with its own identity (task
+   * detail only; the composer shows its own restored-draft notice).
+   * `onEditDraft` reopens the composer with that one draft, which requires a
+   * fresh preview and an explicit click.
    */
-  draft?: RefusedDiscussionDraft | null;
-  onEditDraft?: () => void;
+  drafts?: RefusedDiscussionDraft[];
+  onEditDraft?: (draft: RefusedDiscussionDraft) => void;
 }
 
-export function DiscussionRecovery({ scope, records, onEdit, latest, draft, onEditDraft }: Props): JSX.Element | null {
+export function DiscussionRecovery({ scope, records, onEdit, latest, drafts = [], onEditDraft }: Props): JSX.Element | null {
   const { t, render } = useTranslation();
   const threadRoutes = useThreadRoutes();
   const delivered = useDeliveredDiscussions(scope.target, scope.slug, scope.taskId);
 
-  if (records.length === 0 && delivered.length === 0 && !draft) return null;
+  if (records.length === 0 && delivered.length === 0 && drafts.length === 0) return null;
   return (
     <section
       aria-label={t('tasks.discuss.recovery.heading')}
@@ -86,7 +87,9 @@ export function DiscussionRecovery({ scope, records, onEdit, latest, draft, onEd
       {records.map((record) => (
         <RecoveryItem key={record.command.request_key} record={record} onEdit={onEdit} latest={latest} />
       ))}
-      {draft && <RefusedDraftItem draft={draft} onEdit={onEditDraft} latest={latest} />}
+      {drafts.map((draft) => (
+        <RefusedDraftItem key={draft.id} draft={draft} onEdit={onEditDraft ? () => onEditDraft(draft) : undefined} latest={latest} />
+      ))}
     </section>
   );
 }
@@ -138,7 +141,7 @@ function RefusedDraftItem({ draft, onEdit, latest }: {
         >
           {copied ? t('tasks.discuss.recovery.copied') : t('tasks.discuss.recovery.copy')}
         </Button>
-        <Button type="button" size="sm" variant="ghost" onClick={() => clearRefusedDiscussionDraft(draft.scope)}>{t('tasks.discuss.recovery.discard')}</Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => clearRefusedDiscussionDraft(draft.scope, draft.id)}>{t('tasks.discuss.recovery.discard')}</Button>
       </div>
     </div>
   );

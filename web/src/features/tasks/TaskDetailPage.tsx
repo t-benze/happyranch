@@ -71,7 +71,7 @@ import { TaskSelectionSummary, latestSessionSelection, type LastRunSelection, ty
 import { ResolveEscalationDialog } from './ResolveEscalationDialog';
 import { DiscussTaskDialog } from './DiscussTaskDialog';
 import { DiscussionRecovery } from './DiscussionRecovery';
-import { useDiscussionWinners, usePendingDiscussions, useRefusedDiscussionDrafts, type PendingDiscussionSend } from './discussionStore';
+import { useDiscussionWinners, usePendingDiscussions, useRefusedDiscussionDrafts, type PendingDiscussionSend, type RefusedDiscussionDraft } from './discussionStore';
 import { threadRef } from './TaskListRow';
 import { useTargetIdentity } from '@/lib/native/hooks';
 import { features } from '@/config/features';
@@ -1014,8 +1014,8 @@ export function TaskDetailPage(): JSX.Element {
   // Stored sends for this step on the current target are recovered whatever the link state.
   const targetIdentity = useTargetIdentity();
   const pendingDiscussions = usePendingDiscussions(targetIdentity, slug ?? '', taskId);
-  // A refused send's kept text for this step (never a command).
-  const refusedDraft = useRefusedDiscussionDrafts(targetIdentity, slug ?? '', taskId)[0] ?? null;
+  // Refused sends' kept texts for this step, each its own draft (never a command).
+  const refusedDrafts = useRefusedDiscussionDrafts(targetIdentity, slug ?? '', taskId);
   // The server already named this tree's destination in this tab; the cached
   // "none" is stale until the refetch lands, so Discuss task stays hidden.
   const knownWinner = useDiscussionWinners(targetIdentity, slug ?? '')[taskId] ?? null;
@@ -1023,7 +1023,7 @@ export function TaskDetailPage(): JSX.Element {
   // it was opened for. This route component is reused across task IDs, so a
   // change of any of them closes it instead of carrying it to another scope.
   const discussScopeKey = `${targetIdentity ?? ''}:${slug ?? ''}:${taskId}`;
-  const [discussFor, setDiscussFor] = useState<{ scopeKey: string; editing?: PendingDiscussionSend } | null>(null);
+  const [discussFor, setDiscussFor] = useState<{ scopeKey: string; editing?: PendingDiscussionSend; draft?: RefusedDiscussionDraft } | null>(null);
   const discussOpen = dialog === 'discuss' && discussFor?.scopeKey === discussScopeKey;
   useEffect(() => {
     if (discussFor && discussFor.scopeKey !== discussScopeKey) {
@@ -1207,6 +1207,7 @@ export function TaskDetailPage(): JSX.Element {
       task={discussTask}
       unavailable={!task.data || !presentation}
       editing={discussFor?.editing}
+      draft={discussFor?.draft}
       onClose={() => { setDialog(null); setDiscussFor(null); }}
       onCommitted={(threadId) => { setDialog(null); setDiscussFor(null); navigate(threadRoutes.detail(threadId)); }}
     />
@@ -1351,8 +1352,8 @@ export function TaskDetailPage(): JSX.Element {
                   records={pendingDiscussions}
                   latest={task.data ? { discussion: task.data.discussion } : null}
                   onEdit={(record) => { setDiscussFor({ scopeKey: discussScopeKey, editing: record }); setDialog('discuss'); }}
-                  draft={refusedDraft}
-                  onEditDraft={knownWinner ? undefined : () => { setDiscussFor({ scopeKey: discussScopeKey }); setDialog('discuss'); }}
+                  drafts={refusedDrafts}
+                  onEditDraft={knownWinner ? undefined : (draft) => { setDiscussFor({ scopeKey: discussScopeKey, draft }); setDialog('discuss'); }}
                 />
               )}
             </div>

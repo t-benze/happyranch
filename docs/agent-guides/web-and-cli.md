@@ -6118,19 +6118,32 @@ defines the disclosure and delivery rules.
 - **Recovery.** Before sending, the exact command is stored in `localStorage`
   under its stable target identity (`browser` or desktop `kind:id`), org,
   selected step and request key, so tabs never overwrite each other and
-  another Host never sees or resolves it. A definitive refusal (a 4xx other
+  another Host never sees or resolves it. Stored records and drafts keep only
+  the active destination's fields (subject and agents for a new thread, the
+  thread ID for an existing one); text typed for the other destination is
+  never persisted. A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) clears only that record, keeps the text and
   shows the reason. `preview_changed` and `already_linked` require a fresh
   preview. A 403, or a 409 after a valid preview (including `already_linked`),
   also keeps the unsent form as a separate refused-send draft
-  (`happyranch.taskDiscussionDraft.v1`, one per target, org and step). It holds
-  no preview digest, request key or command, so it is never replayed or
-  resolved. An `org_secret_content_refused` refusal is never stored. After a
-  reload, task detail shows the draft with **Edit and send** (only while the
-  current task read shows the tree unlinked), **Copy text** and **Discard**,
-  and the Tasks page counts it with the saved drafts. Opening the composer
-  restores it with a notice and **Discard**; it needs a fresh preview and an
-  explicit click, and a new send replaces it. Cancel stores nothing. A
+  (`happyranch.taskDiscussionDraft.v2`, keyed by target, org, step and a
+  random local draft ID). Each composer owns one draft ID (the restored
+  draft's, else a new one): its refusal writes, and its send or **Discard**
+  removes, only that draft, so another tab's draft for the same step is never
+  overwritten or deleted. It holds no preview digest, request key or command,
+  so it is never replayed or resolved. An `org_secret_content_refused`
+  refusal is never stored, and a preview-only refusal creates no draft. If a
+  restored, unedited draft's fresh preview is refused as
+  `org_secret_content_refused` or `reserved_content`, that saved draft is
+  removed. Older `v1` drafts (one per step) are migrated on first read: each
+  gets its own draft ID and only its active destination's fields. After a
+  reload, task detail lists every draft with **Edit and send** (only while
+  the current task read shows the tree unlinked), **Copy text** and
+  **Discard**, and the Tasks page counts each one with the saved drafts.
+  **Edit and send** opens the composer with that one draft and a notice with
+  **Discard**; it needs a fresh preview and an explicit click, and a new send
+  replaces only that draft. Opening **Discuss task** otherwise restores no
+  draft and starts a new one. Cancel stores nothing. A
   preview that shows an existing link, or a direct `already_linked` refusal,
   refreshes the task and thread views through the provider's `settled`
   invalidation (once per winner per tab) and hides **Discuss task** in the
