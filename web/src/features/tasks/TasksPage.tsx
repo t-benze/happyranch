@@ -51,6 +51,7 @@ import {
 } from './TaskListRow';
 import { DiscussTaskDialog } from './DiscussTaskDialog';
 import { PendingDiscussionNotice } from './DiscussionRecovery';
+import { useDiscussionWinners } from './discussionStore';
 import { useTargetIdentity } from '@/lib/native/hooks';
 import { TASK_LIST_STATUSES, useTasksListStreams, useTasksRoutes, type TaskListStream } from '@/hooks/tasks';
 import type { TaskRecord } from '@/lib/api/types';
@@ -345,6 +346,10 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
     discussOrigin.current = origin;
     setDiscussTask(task);
   }, [setDiscussTask]);
+  // Steps the server already reported as linked in this tab: their cached
+  // "none" is stale until the list refetches, so the cell offers no action.
+  const discussionWinners = useDiscussionWinners(targetIdentity, orgSlug ?? '');
+  const discussHandler = (task: TaskRecord) => (discussionWinners[task.task_id] ? undefined : openDiscuss);
   const closeDiscuss = useCallback(() => {
     setDiscussTask(null);
     const origin = discussOrigin.current;
@@ -740,7 +745,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
                     <ul>
                       {attentionTasks.map((task) => (
                         <li key={task.task_id}>
-                          <TaskListRow task={task} to={routes.detail(task.task_id)} taskRoutes={routes} threadRoutes={threadRoutes} onDiscuss={openDiscuss} />
+                          <TaskListRow task={task} to={routes.detail(task.task_id)} taskRoutes={routes} threadRoutes={threadRoutes} onDiscuss={discussHandler(task)} />
                         </li>
                       ))}
                     </ul>
@@ -777,7 +782,7 @@ function TasksList({ groupBy, setGroupBy, filters, setFilters, url }: {
                             to={routes.detail(t.task_id)}
                             taskRoutes={routes}
                             threadRoutes={threadRoutes}
-                            onDiscuss={openDiscuss}
+                            onDiscuss={discussHandler(t)}
                             attributeValues={url && <RowAttributeValues values={(t as TaskRecord & { attribute_values?: AttributeValues }).attribute_values} defs={defs} />}
                           />
                         </li>

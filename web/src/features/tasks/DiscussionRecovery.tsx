@@ -19,14 +19,17 @@ import { useTranslation } from '@/hooks/i18n';
 import type { TaskDiscussion } from '@/lib/api/types';
 import {
   clearPendingDiscussion,
+  clearRefusedDiscussionDraft,
   dismissDeliveredDiscussion,
   resolveDiscussion,
   showDiscussion,
   useDeliveredDiscussions,
   useDiscussionResolution,
   usePendingDiscussions,
+  useRefusedDiscussionDrafts,
   type DiscussionScope,
   type PendingDiscussionSend,
+  type RefusedDiscussionDraft,
 } from './discussionStore';
 
 interface Props {
@@ -46,14 +49,21 @@ interface Props {
    * failing read offers no Edit and send.
    */
   latest?: { discussion: TaskDiscussion | null | undefined } | null;
+  /**
+   * The step's kept refused-send draft (task detail only; the composer shows
+   * its own restored-draft notice). `onEditDraft` reopens the composer, which
+   * restores it and requires a fresh preview and an explicit click.
+   */
+  draft?: RefusedDiscussionDraft | null;
+  onEditDraft?: () => void;
 }
 
-export function DiscussionRecovery({ scope, records, onEdit, latest }: Props): JSX.Element | null {
+export function DiscussionRecovery({ scope, records, onEdit, latest, draft, onEditDraft }: Props): JSX.Element | null {
   const { t, render } = useTranslation();
   const threadRoutes = useThreadRoutes();
   const delivered = useDeliveredDiscussions(scope.target, scope.slug, scope.taskId);
 
-  if (records.length === 0 && delivered.length === 0) return null;
+  if (records.length === 0 && delivered.length === 0 && !draft) return null;
   return (
     <section
       aria-label={t('tasks.discuss.recovery.heading')}
@@ -76,7 +86,61 @@ export function DiscussionRecovery({ scope, records, onEdit, latest }: Props): J
       {records.map((record) => (
         <RecoveryItem key={record.command.request_key} record={record} onEdit={onEdit} latest={latest} />
       ))}
+      {draft && <RefusedDraftItem draft={draft} onEdit={onEditDraft} latest={latest} />}
     </section>
+  );
+}
+
+/**
+ * A send the daemon refused (403, or 409 after a valid preview). Its text is
+ * kept as an unsent draft: no command, no receipt, nothing to resolve. Edit
+ * reopens the composer only while the page's current read shows the tree
+ * unlinked; otherwise the text can be copied or discarded.
+ */
+function RefusedDraftItem({ draft, onEdit, latest }: {
+  draft: RefusedDiscussionDraft;
+  onEdit?: () => void;
+  latest?: Props['latest'];
+}): JSX.Element {
+  const { t, render } = useTranslation();
+  const threadRoutes = useThreadRoutes();
+  const [copied, setCopied] = useState(false);
+  const aliveRef = useRef(true);
+  useEffect(() => () => { aliveRef.current = false; }, []);
+  const discussion = latest?.discussion;
+  const winner = discussion && (discussion.kind === 'native' || discussion.kind === 'manual') && discussion.thread_id ? discussion.thread_id : null;
+  const editable = !winner && discussion?.kind === 'none';
+  const box = 'border-border-default flex min-w-0 flex-col gap-2 border-t pt-3 first-of-type:border-t-0 first-of-type:pt-0';
+  return (
+    <div role="status" className={box}>
+      <p className="text-text-primary font-medium">{t('tasks.discuss.draft.title')}</p>
+      {winner ? (
+        <p className="text-text-secondary break-words">
+          {render('tasks.discuss.recovery.winner', {
+            thread: <Link className="whitespace-nowrap underline" to={threadRoutes.detail(winner)}>{winner}</Link>,
+          })}
+        </p>
+      ) : (
+        <p className="text-text-secondary break-words">{editable ? t('tasks.discuss.recovery.undeliveredBody') : t('tasks.discuss.draft.body')}</p>
+      )}
+      <QuestionText text={draft.form.question} />
+      <div className="flex flex-wrap gap-2">
+        {editable && onEdit && (
+          <Button type="button" size="sm" variant="outline" onClick={onEdit}>{t('tasks.discuss.recovery.edit')}</Button>
+        )}
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            void navigator.clipboard?.writeText(draft.form.question).then(() => { if (aliveRef.current) setCopied(true); }, () => undefined);
+          }}
+        >
+          {copied ? t('tasks.discuss.recovery.copied') : t('tasks.discuss.recovery.copy')}
+        </Button>
+        <Button type="button" size="sm" variant="ghost" onClick={() => clearRefusedDiscussionDraft(draft.scope)}>{t('tasks.discuss.recovery.discard')}</Button>
+      </div>
+    </div>
   );
 }
 
@@ -202,10 +266,12 @@ export function PendingDiscussionNotice({ target, slug, detailHref }: {
 }): JSX.Element | null {
   const { t } = useTranslation();
   const records = usePendingDiscussions(target, slug);
+  const refused = useRefusedDiscussionDrafts(target, slug);
   const unconfirmed = records.filter((r) => !r.undelivered);
-  const drafts = records.filter((r) => r.undelivered);
-  if (records.length === 0) return null;
-  const group = (items: PendingDiscussionSend[], heading: string, aria: (task: string) => string) => {
+  // Saved drafts: proven-undelivered commands and refused-send drafts alike.
+  const drafts: { scope: DiscussionScope }[] = [...records.filter((r) => r.undelivered), ...refused];
+  if (records.length === 0 && refused.length === 0) return null;
+  const group = (items: { scope: DiscussionScope }[], heading: string, aria: (task: string) => string) => {
     const taskIds = [...new Set(items.map((r) => r.scope.taskId))];
     return (
       <div className="flex min-w-0 flex-col gap-2">

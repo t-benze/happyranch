@@ -6096,9 +6096,14 @@ defines the disclosure and delivery rules.
   points. New thread preselects the task's assignee when it is in the agent
   roster and defaults the editable subject to the localized task ID
   ("Discuss TASK-…"); brief text is never copied into a subject. Existing
-  thread searches the loaded open thread pages by subject or ID. Preview is
+  thread searches the loaded open thread pages by subject or ID. A failed
+  first page or **Load more** shows a localized error with **Retry** (the
+  list owner's `retry()`), keeps loaded rows, search, selection and the
+  question, and disables Load more until the retry succeeds. Preview is
   automatic, debounced and effect-free; every edit (including the subject)
-  needs a fresh preview. It shows readers, absent assignee, the selected step
+  needs a fresh preview. It shows readers (current guest seats use the thread
+  rail's translated seat states, unknown codes verbatim; ended seats are listed
+  separately and are not counted as readers), absent assignee, the selected step
   (a link to the server `href`, opened in a new tab so the draft stays), the
   top-level task, the permanent whole-tree warning, the later-reader note and
   either the exact reviewed summary (or **Summary not available**) or the
@@ -6116,7 +6121,21 @@ defines the disclosure and delivery rules.
   another Host never sees or resolves it. A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) clears only that record, keeps the text and
   shows the reason. `preview_changed` and `already_linked` require a fresh
-  preview. A former name refreshes identities and names the current name and
+  preview. A 403, or a 409 after a valid preview (including `already_linked`),
+  also keeps the unsent form as a separate refused-send draft
+  (`happyranch.taskDiscussionDraft.v1`, one per target, org and step). It holds
+  no preview digest, request key or command, so it is never replayed or
+  resolved. An `org_secret_content_refused` refusal is never stored. After a
+  reload, task detail shows the draft with **Edit and send** (only while the
+  current task read shows the tree unlinked), **Copy text** and **Discard**,
+  and the Tasks page counts it with the saved drafts. Opening the composer
+  restores it with a notice and **Discard**; it needs a fresh preview and an
+  explicit click, and a new send replaces it. Cancel stores nothing. A
+  preview that shows an existing link, or a direct `already_linked` refusal,
+  refreshes the task and thread views through the provider's `settled`
+  invalidation (once per winner per tab) and hides **Discuss task** in the
+  header and Tasks-list cell for the selected step and root it names. It
+  never navigates, resends or reports the losing question as delivered. A former name refreshes identities and names the current name and
   permanent ID; a code-only `invalid_body_mention` uses the localized
   fallback. Any other failure is resolved by the receipt read, never by
   resending. Only the composer that sent a command, while it is still open and

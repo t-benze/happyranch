@@ -44,6 +44,12 @@ export interface PendingDiscussionSend {
 }
 
 const PREFIX = 'happyranch.taskDiscussion.v2';
+/**
+ * Refused-send drafts live under their own prefix: they hold the editable
+ * form only (no preview digest, request key or command), so nothing here can
+ * ever be replayed or resolved as a send.
+ */
+const DRAFT_PREFIX = 'happyranch.taskDiscussionDraft.v1';
 const enc = encodeURIComponent;
 const orgPrefix = (target: string, slug: string) => `${PREFIX}:${enc(target)}:${enc(slug)}:`;
 const scopePrefix = (s: DiscussionScope) => `${orgPrefix(s.target, s.slug)}${enc(s.taskId)}:`;
@@ -91,7 +97,7 @@ function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   // Another tab's write arrives as a `storage` event.
   const onStorage = (event: StorageEvent) => {
-    if (event.key === null || event.key.startsWith(PREFIX)) listener();
+    if (event.key === null || event.key.startsWith(PREFIX) || event.key.startsWith(DRAFT_PREFIX)) listener();
   };
   window.addEventListener('storage', onStorage);
   return () => {
@@ -112,6 +118,129 @@ export function writePendingDiscussion(pending: PendingDiscussionSend): void {
 export function clearPendingDiscussion(scope: DiscussionScope, requestKey: string): void {
   storage()?.removeItem(keyFor(scope, requestKey));
   notify();
+}
+
+// ---------------------------------------------------------------------------
+// Refused-send drafts (PRD acceptance: "Failure retains text" after reload)
+//
+// When the daemon definitively refuses a send after a valid preview (403, or
+// 409 such as already_linked), its command record is removed as before, and
+// the unsent form is kept here, one per target + org + step. A draft is never
+// sent from storage: reopening it requires a fresh preview and another
+// explicit click, and it can always be discarded. Cancel never writes one.
+// Content the server refused as a stored secret is never written.
+// ---------------------------------------------------------------------------
+
+export interface RefusedDiscussionDraft {
+  scope: DiscussionScope;
+  form: DiscussionFormDraft;
+  savedAt: number;
+  /** The refusal code, verbatim (display only). */
+  code: string | null;
+}
+
+const draftOrgPrefix = (target: string, slug: string) => `${DRAFT_PREFIX}:${enc(target)}:${enc(slug)}:`;
+const draftKey = (s: DiscussionScope) => `${draftOrgPrefix(s.target, s.slug)}${enc(s.taskId)}`;
+
+function parseDraft(raw: string | null, target: string, slug: string): RefusedDiscussionDraft | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as RefusedDiscussionDraft;
+    if (typeof value?.form?.question !== 'string' || !value.form.question.trim()) return null;
+    if (value.scope?.target !== target || value.scope?.slug !== slug || !value.scope.taskId) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+/** Every refused draft of one target + org (optionally one step), oldest first. */
+export function listRefusedDiscussionDrafts(target: string, slug: string, taskId?: string): RefusedDiscussionDraft[] {
+  const store = storage();
+  if (!store) return [];
+  const prefix = draftOrgPrefix(target, slug);
+  const out: RefusedDiscussionDraft[] = [];
+  for (let i = 0; i < store.length; i += 1) {
+    const key = store.key(i);
+    if (!key?.startsWith(prefix)) continue;
+    const value = parseDraft(store.getItem(key), target, slug);
+    if (value && (taskId === undefined || value.scope.taskId === taskId)) out.push(value);
+  }
+  return out.sort((a, b) => a.savedAt - b.savedAt);
+}
+
+export function readRefusedDiscussionDraft(scope: DiscussionScope): RefusedDiscussionDraft | null {
+  return listRefusedDiscussionDrafts(scope.target, scope.slug, scope.taskId)[0] ?? null;
+}
+
+/** Best effort: a browser that refuses the write still keeps the text in the open dialog. */
+export function writeRefusedDiscussionDraft(draft: RefusedDiscussionDraft): void {
+  try {
+    storage()?.setItem(draftKey(draft.scope), JSON.stringify(draft));
+  } catch {
+    // Nothing else to do: the dialog still shows the text.
+  }
+  notify();
+}
+
+export function clearRefusedDiscussionDraft(scope: DiscussionScope): void {
+  storage()?.removeItem(draftKey(scope));
+  notify();
+}
+
+/** Live refused drafts for a target + org (+ optional step); none without a target. */
+export function useRefusedDiscussionDrafts(target: string | null, slug: string, taskId?: string): RefusedDiscussionDraft[] {
+  const snapshot = useSyncExternalStore(
+    subscribe,
+    () => (target ? JSON.stringify(listRefusedDiscussionDrafts(target, slug, taskId)) : '[]'),
+    () => '[]',
+  );
+  return useMemo(() => JSON.parse(snapshot) as RefusedDiscussionDraft[], [snapshot]);
+}
+
+// ---------------------------------------------------------------------------
+// Authoritative winners seen in this tab
+//
+// A preview showing an existing link, or a direct already_linked refusal, is
+// the server's answer that the tree is linked. The cached task views may still
+// say "none" until they refetch, so the steps the answer names are recorded
+// here (per target + org) and the Discuss task action is suppressed for them.
+// A linked tree never becomes unlinked, so the record never needs clearing.
+// ---------------------------------------------------------------------------
+
+const winners = new Map<string, string>();
+const winnerKey = (target: string, slug: string, taskId: string) => `${enc(target)}:${enc(slug)}:${enc(taskId)}`;
+
+/** Records the winner for these steps; true when anything was new. */
+export function noteDiscussionWinner(target: string, slug: string, taskIds: string[], threadId: string): boolean {
+  let changed = false;
+  for (const taskId of taskIds) {
+    if (!taskId) continue;
+    const key = winnerKey(target, slug, taskId);
+    if (winners.get(key) === threadId) continue;
+    winners.set(key, threadId);
+    changed = true;
+  }
+  if (changed) notify();
+  return changed;
+}
+
+/** Task IDs (of this target + org) known to be linked, with their winning thread. */
+export function useDiscussionWinners(target: string | null, slug: string): Record<string, string> {
+  const raw = useSyncExternalStore(
+    subscribe,
+    () => {
+      if (!target) return '{}';
+      const prefix = `${enc(target)}:${enc(slug)}:`;
+      const out: Record<string, string> = {};
+      for (const [key, threadId] of winners) {
+        if (key.startsWith(prefix)) out[decodeURIComponent(key.slice(prefix.length))] = threadId;
+      }
+      return JSON.stringify(out);
+    },
+    () => '{}',
+  );
+  return useMemo(() => JSON.parse(raw) as Record<string, string>, [raw]);
 }
 
 /** `<expires_at>.<random UUID>` per the slice-3 contract. */

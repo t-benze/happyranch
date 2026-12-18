@@ -12,7 +12,12 @@
  *   - The default subject is the task ID only: brief text is never copied
  *     into a thread subject the card itself would withhold.
  *   - A stale preview (409 preview_changed) needs a fresh preview and another
- *     explicit click; a refusal keeps the text and shows the reason.
+ *     explicit click; a refusal keeps the text and shows the reason. A 403 or
+ *     409 refusal also keeps the unsent form as a separate draft (never a
+ *     command) so a reload restores it; it is never sent without a fresh
+ *     preview and another click, and can be discarded.
+ *   - A preview showing an existing link, or a direct already_linked refusal,
+ *     refreshes the task views and hides Discuss task for the steps it names.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -48,10 +53,14 @@ import { currentTargetIdentity } from '@/lib/native/target';
 import { DiscussionRecovery } from './DiscussionRecovery';
 import {
   clearPendingDiscussion,
+  clearRefusedDiscussionDraft,
   markInFlight,
   newRequestKey,
+  noteDiscussionWinner,
+  readRefusedDiscussionDraft,
   usePendingDiscussions,
   writePendingDiscussion,
+  writeRefusedDiscussionDraft,
   type DiscussionFormDraft,
   type DiscussionScope,
   type PendingDiscussionSend,
@@ -101,6 +110,28 @@ const REFUSAL_KEYS: Record<string, MessageKey> = {
   invalid_task_id: 'tasks.discuss.error.generic',
   invalid_request_key: 'tasks.discuss.error.generic',
 };
+
+/**
+ * Guest seat states reuse the thread rail's catalog keys (features/threads
+ * guestSeatState.ts; features may not import each other). Unknown codes stay
+ * verbatim.
+ */
+const GUEST_STATE_KEYS: Record<string, MessageKey> = {
+  invited: 'threads.page.guest.state.invited',
+  joined: 'threads.page.guest.state.joined',
+  listening: 'threads.page.guest.state.listening',
+  ended: 'threads.page.guest.state.ended',
+};
+
+/**
+ * Refusals whose unsent form is kept as a draft across reload: a 403, or a
+ * 409 after a valid preview. A stored-secret refusal is never written.
+ */
+function keepsRefusedDraft(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.code === 'org_secret_content_refused') return false;
+  return err.status === 403 || err.status === 409;
+}
 
 const INELIGIBLE_KEYS: Record<string, MessageKey> = {
   thread_archived: 'tasks.discuss.ineligible.archived',
@@ -207,7 +238,12 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   // An earlier command for this step is still unresolved: no second send until its receipt is known.
   const blocked = records.some((r) => !r.undelivered);
 
-  const [form, setForm] = useState<DiscussionFormDraft | null>(editing?.form ?? null);
+  // A refused send's kept draft for this step is restored once, only when no
+  // stored command is being edited. It is never sent from here without a
+  // fresh preview and an explicit click.
+  const [initialDraft] = useState(() => (!editing && target ? readRefusedDiscussionDraft({ target, slug, taskId }) : null));
+  const [restored, setRestored] = useState(initialDraft !== null);
+  const [form, setForm] = useState<DiscussionFormDraft | null>(editing?.form ?? initialDraft?.form ?? null);
   const [phase, setPhase] = useState<Phase>('edit');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [search, setSearch] = useState('');
@@ -246,6 +282,21 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   const bodyKey = body ? JSON.stringify(body) : null;
   const locked = phase !== 'edit';
 
+  // The server named the tree's destination: refresh the task views through
+  // the existing invalidation path (once per winner per tab) and hide Discuss
+  // task for these steps. Never navigates, resends or marks this text sent.
+  const knowWinner = useCallback((threadId: string, rootId: string) => {
+    if (!target || !threadId) return;
+    if (noteDiscussionWinner(target, slug, [taskId, rootId], threadId)) void actions.settled(threadId).catch(() => undefined);
+  }, [target, slug, taskId, actions]);
+
+  const discardRestored = () => {
+    if (target) clearRefusedDiscussionDraft({ target, slug, taskId });
+    setRestored(false);
+    setNotice(null);
+    setForm(emptyForm(task, agents, defaultSubject));
+  };
+
   const handleError = useCallback((err: unknown): Notice => {
     // A former name means our identity data is stale: refresh it (read-only).
     if (errorCode(err) === 'former_name' && slug) void readIdentities.mutateAsync({ slug }).catch(() => undefined);
@@ -268,6 +319,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
       actions.preview(JSON.parse(bodyKey) as DiscussionDraftArgs, controller.signal).then(
         (value) => {
           if (controller.signal.aborted) return;
+          if (!('audience' in value)) knowWinner(value.thread_id, value.root_id);
           setPreview({ key: bodyKey, value });
           setPreviewLoading(false);
         },
@@ -361,6 +413,9 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     // The new stored command now holds this text: the edited draft is replaced.
     if (source) clearPendingDiscussion(source.scope, source.command.request_key);
     setSource(undefined);
+    // So does a kept refused draft: the stored command holds its text now.
+    clearRefusedDiscussionDraft(scope);
+    setRestored(false);
     setNotice(null);
     setPhase('sending');
     const onTarget = () => currentTargetIdentity() === target;
@@ -376,6 +431,12 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
       if (!onTarget()) return;
       if (isDefinitiveRefusal(err)) {
         clearPendingDiscussion(scope, key);
+        // The unsent form survives reload as a draft (never as a command).
+        if (keepsRefusedDraft(err)) writeRefusedDiscussionDraft({ scope, form: sent.form, savedAt: Date.now(), code: errorCode(err) });
+        if (errorCode(err) === 'already_linked') {
+          const detail = errorDetail(err);
+          knowWinner(text(detail.thread_id), text(detail.root_id));
+        }
         if (!aliveRef.current) return;
         setPreview(null);
         setNotice(handleError(err));
@@ -439,6 +500,12 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
             />
           )}
           {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
+          {restored && (
+            <div role="status" className="border-border-default bg-surface-raised flex min-w-0 flex-wrap items-center gap-2 rounded-md border p-2.5">
+              <p className="text-text-secondary min-w-0 flex-1 text-xs break-words">{t('tasks.discuss.draft.restored')}</p>
+              <Button type="button" size="sm" variant="ghost" onClick={discardRestored} disabled={locked}>{t('tasks.discuss.recovery.discard')}</Button>
+            </div>
+          )}
           {/* The page's own Retry sits behind this modal: re-read the task and chain here, keeping the draft. */}
           {(unavailable || recovering) && (
             <div className="flex flex-wrap items-center gap-2">
@@ -497,6 +564,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
               onSelect={(threadId) => update({ threadId })}
               loading={threadsQuery.isLoading}
               error={threadsQuery.isError}
+              onRetry={() => void threadsQuery.retry()}
               hasMore={threadsQuery.hasNextPage}
               loadingMore={threadsQuery.isFetchingNextPage}
               onMore={() => void threadsQuery.fetchNextPage()}
@@ -551,6 +619,7 @@ function ThreadPicker(props: {
   onSelect: (threadId: string) => void;
   loading: boolean;
   error: boolean;
+  onRetry: () => void;
   hasMore: boolean;
   loadingMore: boolean;
   onMore: () => void;
@@ -569,10 +638,9 @@ function ThreadPicker(props: {
       />
       {props.loading ? (
         <p className="text-text-muted text-xs">{t('tasks.discuss.threadsLoading')}</p>
-      ) : props.error ? (
-        <p className="text-feedback-danger text-xs">{t('tasks.discuss.threadsError')}</p>
       ) : props.threads.length === 0 ? (
-        <p className="text-text-muted text-xs">{t('tasks.discuss.noThreads')}</p>
+        // A failed read shows only its Retry below, not "no match".
+        props.error ? null : <p className="text-text-muted text-xs">{t('tasks.discuss.noThreads')}</p>
       ) : (
         <ul role="radiogroup" aria-label={t('tasks.discuss.threadList')} className="border-border-default flex max-h-48 flex-col overflow-y-auto rounded-md border">
           {props.threads.map((th) => {
@@ -602,8 +670,15 @@ function ThreadPicker(props: {
           })}
         </ul>
       )}
+      {/* A failed first page or Load more keeps loaded rows, search, selection and the question; Retry repeats the failed read. */}
+      {props.error && !props.loading && (
+        <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2">
+          <p className="text-feedback-danger min-w-0 flex-1 text-xs">{t('tasks.discuss.threadsError')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={props.onRetry} disabled={props.disabled}>{t('common.retry')}</Button>
+        </div>
+      )}
       {props.hasMore && !props.loading && (
-        <Button type="button" size="sm" variant="ghost" className="self-start" onClick={props.onMore} loading={props.loadingMore} disabled={props.disabled}>
+        <Button type="button" size="sm" variant="ghost" className="self-start" onClick={props.onMore} loading={props.loadingMore} disabled={props.disabled || props.error}>
           {t('tasks.discuss.loadMore')}
         </Button>
       )}
@@ -685,6 +760,9 @@ function PreviewPanel(props: {
     ? t('tasks.discuss.preview.newThread', { subject: p.destination.subject })
     : t('tasks.discuss.preview.existingThread', { thread: p.destination.thread_id ?? '', subject: p.destination.subject });
   const outcome = p.outcome;
+  const guestState = (state: string) => (Object.prototype.hasOwnProperty.call(GUEST_STATE_KEYS, state) ? t(GUEST_STATE_KEYS[state]) : state);
+  const currentGuests = p.audience.guests.filter((g) => g.state !== 'ended');
+  const endedGuests = p.audience.guests.filter((g) => g.state === 'ended');
   return (
     <section className={box} aria-busy={props.loading}>
       {heading}
@@ -718,11 +796,22 @@ function PreviewPanel(props: {
                 {p.audience.inactive_agents?.includes(agent) && <> {t('tasks.discuss.preview.inactive')}</>}
               </span>
             ))}
-            {p.audience.guests.map((g) => (
-              <span key={g.guest_id} className="text-attention-text text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: g.state })}</span>
+            {currentGuests.map((g) => (
+              <span key={g.guest_id} className="text-attention-text text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: guestState(g.state) })}</span>
             ))}
           </dd>
         </div>
+        {/* Ended seats no longer read the thread: shown apart from current readers. */}
+        {endedGuests.length > 0 && (
+          <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+            <dt className="text-text-muted text-xs">{t('tasks.discuss.preview.endedGuests')}</dt>
+            <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              {endedGuests.map((g) => (
+                <span key={g.guest_id} className="text-text-secondary text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: guestState(g.state) })}</span>
+              ))}
+            </dd>
+          </div>
+        )}
         <TaskLine label={t('tasks.discuss.preview.selected')} card={p.selected} link />
         <TaskLine label={t('tasks.discuss.preview.root')} card={p.root} />
       </dl>
