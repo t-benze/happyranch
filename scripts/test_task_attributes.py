@@ -3315,6 +3315,68 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.org.db.get_children(owner), [first])
         self.assertEqual(self.queue(), [owner])
 
+    async def test_second_attachment_correction_after_retired_handoff(self):
+        db = self.org.db
+        missing = {"storage_key": "missing-synthetic-file", "display_name": "missing.txt"}
+        direct = {"agent": "worker", "prompt": "Work", "attachments": [missing]}
+        for action, mismatch in (("delegate", None), ("fanout", None), ("parallel", None),
+                                 ("delegate", "model"), ("fanout", "reasoning_effort"),
+                                 ("parallel", "attributes"), ("delegate", "storage_key")):
+            with self.subTest(action=action, mismatch=mismatch):
+                owner = self.owner()
+                sid = db.get_task(owner).current_session_id
+                # Before retirement the result kept authored nulls. The step omitted
+                # ordinary nulls but preserved explicit clears and raw attributes.
+                leg = {"agent": "sibling", "prompt": "Review", "model": None,
+                       "reasoning_effort": None, "attributes": {"effort": 3},
+                       "attachments": [{"storage_key": "review-file"}]}
+                accepted = {**leg, "attachments": [{"storage_key": "review-file"}]}
+                if not mismatch:
+                    if action != "fanout":
+                        accepted["expect_verdict"] = None
+                    if action != "delegate":
+                        accepted["attachments"][0]["display_name"] = None
+                if mismatch == "storage_key":
+                    leg["attachments"][0]["storage_key"] = "other-file"
+                elif mismatch:
+                    del leg[mismatch]
+
+                def decision(kind, review):
+                    target = {**direct, "then": [review]}
+                    if kind == "delegate":
+                        return {"action": kind, **target}
+                    return {"action": kind, "width_cap_ack": 2,
+                            "children": [{"agent": "sibling", "prompt": "Other"}, target]}
+
+                db.insert_task_result(owner, "manager", sid, "Original", 90,
+                                      decision_json=json.dumps(decision(action, accepted)))
+                original = db.get_latest_task_result(owner, "manager", sid)
+                audited = decision("fanout" if action == "parallel" else action, leg)
+                self.org.orchestrator._audit.log_orchestration_step(owner, 1, audited)
+                reason = "Invalid initial decision attachments: task_attachment_not_found"
+                db.insert_task_result(owner, "manager", "", reason, 0, risks_flagged=[])
+                feedback = db.get_latest_task_result(owner, "manager", "")
+                db.insert_audit_log(owner, "orchestrator", "orchestration_step", {
+                    "step_number": 1, "decision": {"action": "feedback", "reason": reason},
+                    "attachment_correction": {"version": 1, "opportunity": 1,
+                        "accepted_result_id": original["id"], "accepted_session_id": sid,
+                        "feedback_result_id": feedback["id"], "error_code": "task_attachment_not_found"}})
+                db.update_task(owner, current_session_id=owner + "-second", orchestration_step_count=2)
+                retry = {"action": "delegate", **direct}
+                if mismatch:
+                    with self.assertRaisesRegex(ValueError, "attachment correction history is invalid"):
+                        self.consume(retry, owner)
+                else:
+                    self.consume(retry, owner)
+                markers = [a["payload"]["attachment_correction"] for a in db.get_audit_logs(owner)
+                           if "attachment_correction" in a["payload"]]
+                self.assertEqual([m["opportunity"] for m in markers], [1] if mismatch else [1, 2])
+                if not mismatch:
+                    self.assertEqual(markers[1]["error_code"], "task_attachment_not_found")
+                    self.assertEqual(db.get_task(owner).status, TaskStatus.PENDING)
+                self.assertEqual(db.get_children(owner), [])
+                self.assertEqual(self.queue(), [] if mismatch else [owner])
+
     async def test_d07_d09_d15_parallel_direct_children_and_join(self):
         d = await self.create()
         owner = self.owner()

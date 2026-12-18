@@ -10,6 +10,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
 
+from pydantic import Field
+
 from runtime.infrastructure.db._shared import _task_move_admission, _late_database_now as _now, _synchronized
 from runtime.task_attribute_admission import validate_initial_attributes, write_initial_attributes_uncommitted
 from runtime.task_attribute_filters import AttributeFilter, attribute_numeric_range
@@ -20,6 +22,8 @@ from runtime.infrastructure.db.task_reconciliation import (
 )
 from runtime.models import (
     BlockKind,
+    ChainLeg,
+    FanoutChild,
     ScheduleStatus,
     WorkHourStatus,
     DreamStatus,
@@ -238,6 +242,21 @@ class AttachmentCorrectionStopped:
     active_envelope: str | None
     worktree_before: str | None
     worktree_after: str | None
+
+
+class _AttachmentHistoryChild(FanoutChild):
+    then: list[ChainLeg] = Field(default_factory=list)
+
+
+class _AttachmentHistoryDecision(NextStep):
+    """Restore the pre-retirement wire types only for matched correction evidence.
+
+    Step audits omitted ordinary nulls, including nested attachment names.
+    ChainLeg preserves explicit model, effort and attribute fields on both sides.
+    Fresh refusals may contain unparseable legs and never spend a correction.
+    """
+    then: list[ChainLeg] = Field(default_factory=list)
+    children: list[_AttachmentHistoryChild] = Field(default_factory=list)
 
 
 def _attachment_material_digest(row) -> str:
@@ -2786,7 +2805,7 @@ class TasksMixin:
         _attachment_emitted_timestamp(row["created_at"])
         try:
             raw = strict_json(row["decision_json"], allow_floats=True)
-            decision = NextStep.model_validate(raw)
+            decision = _AttachmentHistoryDecision.model_validate(raw)
         except (ReconciliationError, ValueError) as exc:
             raise ValueError("attachment accepted decision evidence is invalid") from exc
         _attachment_history_require(decision.action in {"delegate", "fanout"})
@@ -2798,7 +2817,7 @@ class TasksMixin:
             # the existing parser's parallel alias/default interpretation.
             _attachment_history_require(before_audit_id is None or audit["id"] < before_audit_id)
             try:
-                audited_decision = NextStep.model_validate(payload["decision"])
+                audited_decision = _AttachmentHistoryDecision.model_validate(payload["decision"])
             except ValueError as exc:
                 raise ValueError("attachment initial step evidence is invalid") from exc
             _attachment_history_require(audit["agent"] == "orchestrator"

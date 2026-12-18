@@ -4352,7 +4352,7 @@ before connection; server HTTP422 includes executor, reason and valid effort
 options. Only explicit task effort uses finite membership; agent-default grammar
 is unchanged. Task GET/list expose override/effective fields and per-field source.
 Manager completion decisions use the same `model` / `reasoning_effort` names
-on delegate, then and fanout/parallel handoffs. Invalid target choices return
+on delegate and fanout/parallel handoffs. Invalid target choices return
 existing decision feedback before any child is created. Linked retry omission
 carries; explicit null clears independently. Handoffs never inherit the manager's
 own override.

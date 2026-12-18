@@ -114,7 +114,9 @@ explicit values replace, explicit null clears independently, and any explicit
 edit adopts manager provenance for the remaining tuple (both clear => NULL).
 Explicit null selection fields survive decision audit serialization, including
 fanout children, so attachment correction retains its exact accepted-result/audit
-binding. Historical omitted keys still match without normalization. The
+binding. For pre-retirement corrections the reader compares typed legs and
+nested attachment references. An omitted verdict or display name matches null.
+Omission of model, effort or attributes stays distinct from explicit null. The
 pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
 See [THR-356](../../specs/2026-11-13-task-model-reasoning-overrides.md).
@@ -1149,7 +1151,7 @@ continuation/completion limit. Active-set overflow stays unavailable until it
 settles. Native blocked/job waits, failed results and ordinary decisions do not
 require a workflow receipt or consume pending events. Final ordinary done still
 rechecks outstanding work under native admission. Event-session ordinary
-delegate/fanout/parallel/then dispatch refuses under that same fence while a
+delegate/fanout/parallel dispatch refuses under that same fence while a
 native join is unfinished, rolling back the result and retaining its exact
 chain/fanout bytes. With no unfinished join, ordinary dispatch is unchanged.
 
