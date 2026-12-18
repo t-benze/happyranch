@@ -102,7 +102,7 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    when needed. Repeat `--attr key=value` for distinct keys. Duplicate keys,
    unknown/archived keys and invalid values refuse the whole create. Missing
    values stay unset; no parent values are inherited. Plain `run`/POST creation,
-   including attachments, thread self-dispatch, and per-target delegate/fanout/then
+   including attachments, thread self-dispatch, and per-target delegate/fanout
    decisions support initial values (see the decision contract below). Editing
    later preserves the original
    admission and appends history. Set/clear use the read definition version and
@@ -431,23 +431,19 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    {"task_id":"<task_id>","session_id":"<session_id>","agent":"<your_agent_id>","status":"blocked","confidence":0,"summary":"Waiting for the submitted verification job's terminal receipt.","waiting_on_job_ids":["<actual_owned_job_id>"]}
    ```
 
-   **Optional per-task attributes (THR-390).** `delegate`, every
-   `fanout`/`parallel` child and every `then` leg accept an optional native JSON
+   **Optional per-task attributes (THR-390).** `delegate` and every
+   `fanout`/`parallel` child accept an optional native JSON
    object `attributes`, for example `"attributes":{"effort":4}`. Discover
    current definitions/rubrics first with `happyranch attributes list/show`.
-   Each task gets only its own supplied values: no parent, sibling, carrier or
+   Each task gets only its own supplied values. There is no parent, sibling or
    linked-retry inheritance. Re-supply retry values explicitly. Omission or `{}`
    records empty admission; explicit null/non-objects refuse. The actor is the
    original deciding agent's trusted permanent ID, never a caller-supplied actor.
-   All direct and saved-leg maps validate before any child allocation; a bad
-   map rejects the whole delegate/fanout with keyed authoring feedback. Saved
-   legs revalidate current definitions when created. A refusal creates no leg
-   and wakes the owner with its original path/key/reason. For a pipeline child,
-   `children[i].attributes` belongs to the carrier; its separate implicit first
-   executable leg has empty attributes. Each later leg has its own map.
+   All maps validate before any child allocation. A bad map rejects the
+   whole delegate/fanout with keyed authoring feedback.
 
-   **Ordinary handoff selections (THR-356).** `delegate`, every `then` leg and
-   every `fanout`/`parallel` child (including a carrier's nested legs) accept
+   **Ordinary handoff selections (THR-356).** `delegate` and every
+   `fanout`/`parallel` child accept
    optional `model` and `reasoning_effort`. Choose for the TARGET agent's
    current executor; unset means its own defaults, never the manager's task
    override. Built-in model shapes are checked even without effort; unusual
@@ -455,33 +451,28 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    `docs/agent-guides/agent-executors-and-permissions.md`, model pinning).
    Unset models and custom executor model contracts retain their existing behavior.
    Invalid choices anywhere reject the whole decision before any
-   child, returning the existing feedback result/step with the offending leg,
+   child, returning the existing feedback result/step with the offending target,
    reason and valid options; correct it in the next owner session. A linked
    retry carries omitted fields/source; a value replaces that field and explicit
    JSON null clears it. Any explicit edit records manager provenance for the
-   remaining tuple; clearing both removes it. Then choices persist and PR1
-   rechecks them before launch; changed executor/options can fail the leg with
+   remaining tuple. Clearing both removes it. The runtime rechecks saved
+   choices before launch. Changed options can fail the child with
    `saved model no longer valid for this agent`. These fields do not extend
    workflow-owned or sequential-coding decision shapes.
 
    - `delegate` — hand the next subtask to a worker; requires `agent` and `prompt`.
      Note the field is `prompt`, **not** `brief` — the orchestrator silently
      drops unknown keys, so writing `"brief"` produces a child task with an
-     empty brief. Managers can declare a multi-leg workflow chain inline by
-     adding `"then": [...]` to a delegate decision. The orchestrator
-     auto-advances routine legs without consuming orchestration steps.
+     empty brief. Use a Coding workflow run for code changes. For ordinary
+     delegation, send the next step when you wake.
      Optional `"attachments"`: a list of `{storage_key, display_name?}` refs
      to pre-uploaded task-attachment-store keys (upload-only, no path or URL).
      These become the spawned child's own attachment links.
-     Each `"then"` leg may also carry its own `"attachments"`, persisted
-     when the orchestrator auto-advances to that leg.
    - `fanout` (the `parallel` alias is also accepted) — spawn N child tasks in parallel (2 ≤ N ≤ 8).
      Requires `children` (array of `{agent, prompt}` objects)
      and `width_cap_ack` (must exactly equal the child count). Optional `join_summary`
-     (prose directive for the join prompt). Per-child `then`/`expect_verdict`
-     are accepted as a *pipeline carrier* — the child runs its own inline delegation chain.
-     Each child may have optional `"attachments"` (same shape). Pipeline
-     carriers own their declared refs; the first leg inherits by ancestry.
+     (prose directive for the join prompt). Each child may have optional
+     `"attachments"` in the same shape.
      Duplicate storage keys across siblings are a single invalid fanout.
      Children targeted at a **team manager** are decision-capable (mutating fan-out);
      children targeted at regular **workers** are read-only (structured decisions ignored,
@@ -549,27 +540,6 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    }
    ```
 
-   Example (inline chain with later-leg attachment):
-
-   ```json
-   {
-     "decision": {
-       "action": "delegate",
-       "agent": "<target_agent_id>",
-       "prompt": "Build feature X.",
-       "then": [
-         {"agent": "<target_agent_id>", "prompt": "Review the PR.", "expect_verdict": "APPROVE"},
-         {
-           "agent": "<target_agent_id>", "prompt": "QA the feature.", "expect_verdict": "PASS",
-           "attachments": [
-             {"storage_key": "upload-def456", "display_name": "test-plan.md"}
-           ]
-         }
-       ]
-     }
-   }
-   ```
-
    Example (fanout with per-child attachments — sibling keys must be unique):
 
    ```json
@@ -584,35 +554,6 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
          {
            "agent": "<target_agent_id>", "prompt": "Test module A.",
            "attachments": [{"storage_key": "upload-bbb", "display_name": "spec-b.png"}]
-         }
-       ],
-       "width_cap_ack": 2
-     }
-   }
-   ```
-
-   Example (two-child fanout with a pipeline carrier). The carrier owns
-   `upload-ccc`; its first review leg reads it through ancestry without claiming
-   it again. The second child has a disjoint scope and no claim on that key.
-   Nested `then` legs do not count toward `width_cap_ack`:
-
-   ```json
-   {
-     "decision": {
-       "action": "fanout",
-       "children": [
-         {
-           "agent": "<target_agent_id>", "prompt": "Review and QA the feature.",
-           "expect_verdict": "APPROVE",
-           "then": [
-             {"agent": "<target_agent_id>", "prompt": "QA pass.", "expect_verdict": "PASS"}
-           ],
-           "attachments": [
-             {"storage_key": "upload-ccc", "display_name": "review-checklist.md"}
-           ]
-         },
-         {
-           "agent": "<target_agent_id>", "prompt": "Independently inspect module B (disjoint scope)."
          }
        ],
        "width_cap_ack": 2
@@ -644,7 +585,7 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
 
 Fresh prompts may show current Name · ID for this turn. Use the permanent ID
 from the injected parameters for callback agent/composer/speaker, task/session/
-invocation proofs, configuration and delegate/then/fanout targets. A name is
+invocation proofs, configuration and delegate/fanout targets. A name is
 human-addressing/presentation data, never actor authority. Human destination
 arguments and @mentions accept current names or IDs; former names refuse with
 the current name and do not forward. Founder is a separate human; recipient
@@ -697,11 +638,8 @@ Parameters:
 ## Attachment ownership boundary
 
 Each attachment storage_key can be claimed by one task only, including within
-the same tree. Each direct, child or then-leg list allows at most five refs;
-keys must be unique across the entire initial decision, including siblings and
-nested legs. Carrier top-level refs belong to the carrier; its first leg reads
-through ancestry without a second claim. Initial fanout preserves both child
-and nested attachment fields; later chain advancement keeps its existing rules.
+the same tree. Each delegate or fanout child accepts at most five references.
+Keys must be unique across the whole decision, including across siblings.
 
 Recognized initial pre-child errors include too_many_attachments,
 duplicate_attachment, task_attachment_not_found, attachment_already_claimed,

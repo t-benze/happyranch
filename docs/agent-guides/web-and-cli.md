@@ -1395,7 +1395,7 @@ resources. The runtime loader's existing authority and API admission remain unch
 Legacy template publication, activation, selected review requests, handoffs and
 revisions have no HTTP route, CLI command or browser API mirror, including old
 replay/history paths. Earlier rollout descriptions elsewhere in this guide are
-historical. Current sequential APIs, ordinary task callbacks, then/fanout,
+historical. Current sequential APIs, ordinary task callbacks, delegate/fanout,
 reviewer_agents and Setup remain supported. Dormant tables and stored history
 are retained without a destructive migration or a live operation.
 
@@ -3172,6 +3172,11 @@ language defaulting; W5b supersedes the unset/invalid-English default.
 
 **W3b-1** translated the mounted Tasks route family (`tasks`, `tasks/:task_id`: `features/tasks/**` list/detail panes, filters, group/status/rollup presentation, fan-out band, chain/lineage timeline, recall tree, activity log, property rail and execution-status card, loading/empty/error states, and the owned Cancel/Revisit/ResolveEscalation dialogs). The shared `StatusBadge` takes an optional localized `waitingLabels` prop with an English default, so its Jobs and TaskCard callers are unchanged. Dialog errors are held as locale-neutral `TaskErrorView` descriptors (`features/tasks/strings.ts`: mapped catalog key; an unmapped daemon code or, with no code, a non-empty string diagnostic rendered verbatim; otherwise the localized fallback) and the Revisit validation message is a state-held key, so both re-translate in place. Briefs, summaries, notes, agent names, task/thread/job IDs, status/block-kind/verdict/reason machine values, unknown escalation flavors and work-status states (the daemon label), raw event actions/payloads, hrefs and shortcut keys stay verbatim; group and lineage React keys stay locale-neutral, so a locale switch keeps rows, selection, open dialogs, typed drafts and focus and issues no request. W3b-1 browser evidence runs `scripts/w3b-tasks-browser-evidence.mjs` against the ORDINARY dist.
 
+**Historical chains (THR-437 seq29).** Task detail, audit and recall retain
+the historical `chain_auto_advance` vocabulary and saved `active_chain` JSON.
+The following track rules describe existing records. New decisions cannot
+create a chain.
+
 **Fan-out tracks on Task detail (THR-358).** `GET /tasks/{id}/recall` adds read-only keys to every node: `block_kind` and `blocked_on_job_ids` (the existing task waiting fields; the job list is parsed JSON or `null`), and `track`: `null` for ordinary tasks, or `{planned_agents, step_index, plan_source}` for a chain carrier. A carrier may have its own executor session and `task_results` row: a fitting persisted chain plan plus launch provenance proves its track. Fan-out provenance is the unique `fanout_spawned` audit naming the carrier (newest 64 rows by parent id, with a sentinel to detect overflow); its first child has the same brief and agent. A plain delegate-then carrier is also recognized when its live chain references its own `orchestration_step` delegate decision, whose first agent/prompt matches the first child and whose remaining agents/prompts match the saved chain. The first delegate agent comes from that decision, rather than the carrier’s assigned agent. An ordinary session-running subtask without a fitting chain stays `track: null`. Existing no-result fan-out carriers retain their historical projection, including plan-unavailable tracks. `planned_agents` (first leg agent, then each `then` leg) is read, in order, from the carrier's live `active_chain` (`plan_source: active_chain`, the only source of the 0-based `step_index`), the parent's live `active_fanout` entry for this child (`fanout`), or the parent's persisted fan-out launch history (`launch_history`): the single `fanout_spawned` audit whose `children_ids` names the carrier fixes the order, and every persisted fan-out decision of the parent (`orchestration_step` audit payload or `task_results.decision_json`; the `fanout_spawned` audits and each decision stream are bounded to the newest 64 rows by parent id) whose children map one-to-one by agent and prompt onto those rows must agree on the plan. Each of these three bounded streams (`fanout_spawned`, `orchestration_step`, `task_results`) reads one sentinel row past its bound; if any stream exceeds 64 rows the history is treated as truncated and the plan is unavailable, never inferred from a partial candidate set. The created legs must also be a prefix of the plan. For existing historical carriers, missing, malformed, ambiguous or non-matching provenance returns all three as `null` (plan unavailable); result-bearing carriers require a proven fitting plan and otherwise stay `track: null`; the plan is never guessed. The projection writes nothing and changes no chain, schema or orchestrator behaviour. Execution subtasks render each carrier as a track group (`features/tasks/ExecutionTracks.tsx`): header with chevron, branch glyph, `Track` label, name (first brief line minus a 16+ character prefix shared by all sibling tracks, noted once above the list; full line as tooltip), step strip, header status and the carrier ID link. Header status: any failed step → `failed · at Step N`; any cancelled → `cancelled · at Step N`; else a failed/cancelled/superseded carrier wins over all-completed children → `failed`/`cancelled · at Step K` (K = last created step); all done → `completed · N/N steps`; else the last created step: waiting on a job (`in_progress` + `blocked_on_job`) → `in_progress · Step K waiting on JOB-…`, queued → `pending · Step K queued`, otherwise `in_progress · Step K of N`. For a failed carrier the last created step is drawn failed; its row keeps the child's real status badge and shows its `verdict` (e.g. a completed reviewer with `REQUEST_CHANGES`). Waiting steps use the clock chip, a hollow ring and `in_progress · waiting on JOB-…`. Legs are `Step N · agent` rows (a revisit child replaces its leg); planned legs not yet created are dashed `not created` rows (`Created when Step K completes`, or `Not created: track ended at Step N` once ended). A non-completed carrier without a plan shows a `Remaining steps unavailable` row and a trailing `?` chip. With 6+ children, completed tracks (never failed/cancelled ones) start collapsed; Expand/Collapse all appears with 2+ tracks. Step rows stack their task link and status under the step when the list column is narrower than 32rem (a container query, e.g. 1024px with the side rail), so the list never scrolls sideways. Without carriers the list is unchanged; ordinary children keep `SubtaskRow`. Strings are in `tasks.detail.tracks.*` (en/zh-CN).
 
 **Workflow chain timeline removed (THR-358).** Task detail no longer renders the 'Workflow chain — step N of M' timeline section for any task (roots with an active then-chain, fan-out/retry carriers or others). Display-only: the API `active_chain` field, `happyranch tasks show` chain output and orchestration are unchanged, and Task detail still reads the chain query for the escalation banner, fan-out band, job waits and lineage links.
@@ -3631,8 +3636,9 @@ The Settings surface ships as a full page (`web/src/features/settings/SettingsPa
 **Reviewer agents (B3, 2026-11-14; UI removed THR-336).** Since THR-336 the web
 app has no `reviewer_agents` control: Settings ▸ Organization never sends the key
 (every Save omits it), so the setting is changeable only through the settings
-API (PUT `/settings/org`), and new orgs default to none. Its runtime use (chain
-verdict safety net, authority validation) is unchanged. Historical B3 contract:
+API (PUT `/settings/org`), and new orgs default to none. Authority and
+configuration validation remain. Inline verdict gates retired under THR-437.
+Historical B3 contract:
 Settings ▸ Organization edited the generic
 inline-chain `reviewer_agents` setting; it did not select Coding workflow roles,
 install workflows or allow runs. The picker lists the active roster from the
@@ -4346,7 +4352,7 @@ before connection; server HTTP422 includes executor, reason and valid effort
 options. Only explicit task effort uses finite membership; agent-default grammar
 is unchanged. Task GET/list expose override/effective fields and per-field source.
 Manager completion decisions use the same `model` / `reasoning_effort` names
-on delegate, then and fanout/parallel handoffs. Invalid target choices return
+on delegate and fanout/parallel handoffs. Invalid target choices return
 existing decision feedback before any child is created. Linked retry omission
 carries; explicit null clears independently. Handoffs never inherit the manager's
 own override.
@@ -7210,7 +7216,7 @@ mutation. Current server definitions remain authoritative. Absent attributes
 and `{}` record positive empty admission; explicit null/non-object input
 refuses. Any invalid field refuses the whole create with field-keyed reasons
 and no task row. There is no inheritance, automatic scoring or default value.
-Delegate/fanout/then also support their own initial maps; thread dispatch accepts
+Delegate/fanout also support their own initial maps; thread dispatch accepts
 `attributes` in its `--from-file` JSON and repeatable `--attr KEY=VALUE` with
 the same parser as `run`. Distinct keys merge; duplicates across file/flags
 refuse. No attribute keys are special.
@@ -7234,8 +7240,8 @@ its optional SID is for discovery and introduces no new create authority.
 The reusable creation adapter is `runtime/task_attribute_admission.py`; its
 caller-owned writer contract is recorded in the PR3 spec. System producers record
 empty admission at creation (cleanup, schedule/work-hours tasks, orchestrator roots,
-distillation, supersession, sequential workflow carriers/visits and newly allocated
-legacy no-map chain legs), including orgs with no definitions. Internal knowledge
+distillation, supersession and sequential workflow carriers/visits), including
+orgs with no definitions. Internal knowledge
 distillation retains its binding
 transaction. Existing rows/recovery are never backfilled; see the spec for the
 complete creation-path inventory.

@@ -99,7 +99,7 @@ def host(c: Controller, name: str, total: int, active: int = 0) -> dict:
     return metrics
 
 
-def no_launch(c: Controller, root: str, pending: str, *, total: int, starts: int) -> dict:
+def no_launch(c: Controller, root: str, manager: dict, *, total: int, starts: int) -> dict:
     """Bounded negative window backed by executable, admission and audit facts."""
     begin = time.monotonic()
     end = begin + c.remaining(1)
@@ -108,29 +108,28 @@ def no_launch(c: Controller, root: str, pending: str, *, total: int, starts: int
         require(not select.select([c.server], [], [], 0)[0], "held tree has no unaccepted provider peer")
         require(len(c.starts) == starts and len([r for r in witnesses(c) if r["kind"] == "stub"]) == starts,
                 "no extra executable launch witness")
-        body = detail(c, pending)
-        require(body["task"]["status"] == "pending" and body["task"]["current_session_id"] is None
-                and body["task"]["parent_task_id"] == root, "genuine pending reviewer with no SID", body)
-        audit = c.stores["alpha"].query("SELECT * FROM audit_log WHERE task_id=? AND action='session_start'", (pending,))
-        require(not audit and not c.stores["alpha"].query("SELECT * FROM task_results WHERE task_id=?", (pending,)),
-                "held reviewer has no session admission/result", audit)
+        body = detail(c, root)
+        require(body["task"]["status"] == "in_progress" and body["task"]["block_kind"] == "delegated"
+                and body["task"]["current_session_id"] == manager["session"] and body["active_chain"] is None,
+                "held delegation retains its original manager session", body)
+        audit = c.stores["alpha"].query("SELECT * FROM audit_log WHERE task_id=? AND action='session_start'", (root,))
+        require(len(audit) == 1 and len(body["results"]) == 1, "no additional manager admission/result", audit)
         entries = json.loads(control_row(c, root)["admission_journal_json"])["entries"]
-        require(not any(e["task_id"] == pending for e in entries), "no reviewer admission reservation while held", entries)
-        observations.append(host(c, "held-reviewer-no-launch", total))
+        require(not any(e["task_id"] == root for e in entries), "no manager reservation while held", entries)
+        observations.append(host(c, "held-manager-no-launch", total))
         if time.monotonic() >= end:
             break
         time.sleep(min(0.1, max(0, end - time.monotonic())))
-    record = dict(root=root, pending=pending, seconds=time.monotonic() - begin, observations=observations)
+    record = dict(root=root, manager=manager["session"], seconds=time.monotonic() - begin, observations=observations)
     c.durable.append(dict(pause_no_launch=record))
     return record
 
 
-def open_chain(c: Controller, prefix: str) -> tuple[str, dict, dict, list[dict]]:
+def open_delegation(c: Controller, prefix: str) -> tuple[str, dict, dict, list[dict]]:
     root = c.create("alpha", prefix + "_ROOT")
     manager = c.start("alpha", root, "case_manager")
     require(detail(c, root)["task"]["parent_task_id"] is None, "true public NULL-parent root")
-    decision = dict(action="delegate", agent="case_worker", prompt=prefix + "_WORKER",
-                    then=[dict(agent="code_reviewer", prompt=prefix + "_REVIEW", expect_verdict="APPROVE")])
+    decision = dict(action="delegate", agent="case_worker", prompt=prefix + "_WORKER")
     first = c.payload(manager, prefix + "_DELEGATE", decision)
     c.callback("alpha", first)
     committed = c.stores["alpha"].result(first)
@@ -140,9 +139,7 @@ def open_chain(c: Controller, prefix: str) -> tuple[str, dict, dict, list[dict]]
     parent = detail(c, root)
     require(task["parent_task_id"] == root and task["brief"] == decision["prompt"], "real worker linkage", task)
     require(parent["task"]["status"] == "in_progress" and parent["task"]["block_kind"] == "delegated"
-            and parent["active_chain"]["step_index"] == 0
-            and parent["active_chain"]["legs"][0]["agent"] == "code_reviewer"
-            and parent["active_chain"]["legs"][0]["expect_verdict"] == "APPROVE", "actual public chain", parent)
+            and parent["active_chain"] is None, "actual public delegate", parent)
     # Recall projects the lifecycle note; accepted callback bytes stay separate.
     require(parent["task"]["note"] == f"Delegated to case_worker (child={worker['task']})",
             "original worker delegation note", parent["task"])
@@ -171,7 +168,7 @@ def pause_running(c: Controller, root: str, worker: dict) -> dict:
         for row in snap["tasks"]:
             row.pop("last_heartbeat", None)
             row.pop("updated_at", None)
-    require(before["tasks"] == after["tasks"] and before["results"] == after["results"], "Pause preserves lifecycle/chain/links/results")
+    require(before["tasks"] == after["tasks"] and before["results"] == after["results"], "Pause preserves lifecycle/delegation/links/results")
     entries = json.loads(control_row(c, root)["admission_journal_json"])["entries"]
     require(len([e for e in entries if e["session_id"] == worker["session"] and e["captured_generation"] == 1]) == 1,
             "actual worker captured once", entries)
@@ -191,45 +188,44 @@ def finish_worker(c: Controller, root: str, worker: dict, prefix: str, payloads:
     return dict(callback=callback, result=committed)
 
 
-def pending_reviewer(c: Controller, root: str, worker: dict) -> str:
-    def pending() -> str | None:
-        rows = c.stores["alpha"].snapshot(root)["tasks"]
-        children = [r for r in rows if r["parent_task_id"] == root and r["assigned_agent"] == "code_reviewer"]
-        if not children:
-            return None
-        require(len(children) == 1 and children[0]["status"] == "pending" and children[0]["current_session_id"] is None,
-                "one pending actual reviewer", children)
-        parent = detail(c, root)
-        require(parent["task"]["status"] == "in_progress" and parent["task"]["block_kind"] == "delegated"
-                and parent["active_chain"]["step_index"] == 1, "held chain advances only its settled leg", parent)
-        return children[0]["id"]
-    reviewer = c.poll(pending, "normal pending reviewer creation")
-    require(reviewer != worker["task"], "genuine distinct reviewer child")
-    return reviewer
-
-
-def finish_chain(c: Controller, root: str, manager: dict, worker: dict, reviewer: dict,
-                 prefix: str, payloads: list[dict]) -> dict:
-    review = dict(c.payload(reviewer, prefix + "_REVIEW_APPROVED"), verdict="APPROVE")
-    c.callback("alpha", review)
-    row = c.stores["alpha"].result(review)
-    require(row["verdict"] == "APPROVE", "genuine reviewer verdict persisted", row)
-    c.release(reviewer)
-    c.finish("alpha", reviewer["task"])
+def finish_delegation(c: Controller, root: str, manager: dict, worker: dict, prefix: str,
+                      payloads: list[dict], *, review_turn: dict | None = None) -> dict:
+    starts = [manager, worker]
+    expected = {root: "case_manager", worker["task"]: "case_worker"}
+    actions = ["delegate"]
+    if review_turn:
+        decision = dict(action="delegate", agent="code_reviewer", prompt=prefix + "_REVIEW")
+        handoff = c.payload(review_turn, prefix + "_REQUEST_REVIEW", decision)
+        c.callback("alpha", handoff)
+        c.release(review_turn)
+        reviewer = c.start("alpha", None, "code_reviewer")
+        require(reviewer["task"] not in expected, "genuine distinct reviewer child")
+        expected[reviewer["task"]] = "code_reviewer"
+        review = dict(c.payload(reviewer, prefix + "_REVIEW_APPROVED"), verdict="APPROVE")
+        c.callback("alpha", review)
+        row = c.stores["alpha"].result(review)
+        require(row["verdict"] == "APPROVE", "genuine reviewer verdict persisted", row)
+        c.release(reviewer)
+        c.finish("alpha", reviewer["task"])
+        starts.extend([review_turn, reviewer])
+        payloads.extend([handoff, review])
+        actions.append("delegate")
     continuation = c.start("alpha", root, "case_manager")
     final = c.payload(continuation, prefix + "_DONE", dict(action="done", summary=prefix + "_DONE"))
     c.callback("alpha", final)
     c.release(continuation)
     c.finish("alpha", root)
-    payloads.extend([review, final])
+    starts.append(continuation)
+    payloads.append(final)
+    actions.append("done")
+    count = 5 if review_turn else 3
     snap = c.stores["alpha"].snapshot(root)
     # Preserve sanitized diagnostic input even when a later closure assertion
     # fails. Only the record below all assertions is validated closure evidence.
     c.durable.append(dict(pause_chain_observation=dict(
         root=root, prefix=prefix, validation="partial/unvalidated", snapshot=snap)))
-    expected = {root: "case_manager", worker["task"]: "case_worker", reviewer["task"]: "code_reviewer"}
-    require(len(snap["tasks"]) == 3 and {r["id"] for r in snap["tasks"]} == set(expected)
-            and len(snap["results"]) == 4, "exact chain task/result closure", snap)
+    require(len(snap["tasks"]) == len(expected) and {r["id"] for r in snap["tasks"]} == set(expected)
+            and len(snap["results"]) == count, "exact delegation task/result closure", snap)
     for task in snap["tasks"]:
         require(task["status"] == "completed" and task["completed_at"] is not None and task["assigned_agent"] == expected[task["id"]]
                 and task["block_kind"] is None and task["active_chain"] is None and task["active_fanout"] is None,
@@ -237,19 +233,18 @@ def finish_chain(c: Controller, root: str, manager: dict, worker: dict, reviewer
         require(task["parent_task_id"] == (None if task["id"] == root else root), "final parent linkage", task)
         require(task["current_session_id"] == next(p["session_id"] for p in reversed(payloads) if p["task_id"] == task["id"]),
                 "final actual session binding", task)
-        require(task["orchestration_step_count"] == (2 if task["id"] == root else 1), "unchanged chain step count", task)
+        require(task["orchestration_step_count"] == (len(actions) if task["id"] == root else 1), "decision count", task)
     results = [c.stores["alpha"].result(p) for p in payloads]
     require(all(type(r["id"]) is int for r in results)
-            and len({r["id"] for r in results}) == 4
+            and len({r["id"] for r in results}) == count
             and results == snap["results"], "same genuine INTEGER results and snapshot contents", results)
     audits = {key: [r for r in snap["audit"] if r["action"] == key]
               for key in ("session_start", "session_end", "completion_report", "orchestration_step", "chain_auto_advance")}
-    starts = [manager, worker, reviewer, continuation]
     for key in ("session_start", "session_end", "completion_report"):
-        require(len(audits[key]) == 4, f"exact chain {key} count", audits[key])
-    require(len(payloads) == 4 and len({s["session"] for s in starts}) == 4
+        require(len(audits[key]) == count, f"exact delegation {key} count", audits[key])
+    require(len(payloads) == count and len({s["session"] for s in starts}) == count
             and [(s["task"], s["agent"], s["session"]) for s in starts]
-            == [(p["task_id"], p["agent"], p["session_id"]) for p in payloads], "real chain launch order/identity")
+            == [(p["task_id"], p["agent"], p["session_id"]) for p in payloads], "real delegation launch order/identity")
     for index, p in enumerate(payloads):
         a, b, d = (audits[key][index] for key in ("session_start", "session_end", "completion_report"))
         consumed = json.loads(d["payload"])
@@ -263,35 +258,27 @@ def finish_chain(c: Controller, root: str, manager: dict, worker: dict, reviewer
         require(consumed["status"] == result["status"] == p["status"] == "completed"
                 and consumed["confidence"] == result["confidence_score"] == p["confidence"]
                 and consumed["output_summary"] == result["output_summary"] == p["summary"]
-                and consumed["verdict"] == result["verdict"] == (p["verdict"] if index == 2 else None),
+                and consumed["verdict"] == result["verdict"] == (p.get("verdict")),
                 "exact consumed completion semantics", (result, consumed))
         accepted_decision = json.loads(result["decision_json"]) if result["decision_json"] is not None else None
         decision = consumed["decision"]
-        if index in (0, 3):
+        if p["task_id"] == root:
             require(accepted_decision == p["decision"], "exact original manager decision", result)
-            # NextStep/ChainLeg model_dump adds nullable fields and empty lists.
-            # Compare every declared value and refuse any extra active value.
             require({k: v for k, v in decision.items() if v is not None and k not in {"then", "children"}}
-                    == {k: v for k, v in accepted_decision.items() if k != "then"}
-                    and decision["children"] == []
-                    and [{k: v for k, v in leg.items() if v is not None} for leg in decision["then"]]
-                    == (accepted_decision["then"] if index == 0 else []), "exact consumed manager decision", consumed)
+                    == accepted_decision and decision["children"] == decision["then"] == [],
+                    "exact consumed manager decision", consumed)
         else:
             require(accepted_decision is None and decision is None, "worker/reviewer has no manager decision", consumed)
-    require([json.loads(a["payload"])["decision"]["action"] for a in audits["orchestration_step"]] == ["delegate", "done"],
-            "two genuine manager decisions", audits)
-    require(len(audits["chain_auto_advance"]) == 1, "one genuine chain advance", audits)
-    advance = json.loads(audits["chain_auto_advance"][0]["payload"])
-    require(advance["triggering_child_id"] == worker["task"] and advance["spawned_child_id"] == reviewer["task"]
-            and advance["leg_index"] == 1 and advance["chain_origin_step_audit_id"] == audits["orchestration_step"][0]["id"],
-            "chain advance actual owner/result lineage", advance)
-    require(audits["completion_report"][1]["id"] < audits["session_start"][2]["id"]
-            and audits["completion_report"][2]["id"] < audits["session_start"][3]["id"], "consumption before eligible next launch")
+    require([json.loads(a["payload"])["decision"]["action"] for a in audits["orchestration_step"]] == actions,
+            "explicit manager decisions", audits)
+    require(not audits["chain_auto_advance"], "no retired chain events", audits)
+    require(all(a["id"] < b["id"] for a, b in zip(audits["completion_report"], audits["session_start"][1:])),
+            "consumption before eligible next launch")
     public, recall = detail(c, root), c.get(f"/api/v1/orgs/alpha/tasks/{root}/recall?tree=true")
     require(public["task"]["status"] == recall["status"] == "completed" and recall["output_summary"] == prefix + "_DONE"
             and {r["id"] for r in public["results"]} == {r["id"] for r in snap["results"] if r["task_id"] == root},
             "public durable final result identity", public)
-    require({r["task_id"] for r in recall["children"]} == {worker["task"], reviewer["task"]}
+    require({r["task_id"] for r in recall["children"]} == set(expected) - {root}
             and all(r["status"] == "completed" for r in recall["children"]), "public final child closure", recall)
     record = dict(root=root, snapshot=snap, public=public, recall=recall, starts=starts)
     c.durable.append(dict(pause_chain_closure=record))
@@ -317,7 +304,7 @@ def exercise(c: Controller) -> None:
     begin = time.monotonic()
     host(c, "baseline-before-pause", 9)
     ui = PauseBrowser(c)
-    root, manager, worker, payloads = open_chain(c, "PAUSE_RESTART")
+    root, manager, worker, payloads = open_delegation(c, "PAUSE_RESTART")
     host(c, "restart-case-worker-running", 11, 1)
     paused = pause_running(c, root, worker)
     c.mark("Pause.chain-drain", paused)
@@ -340,7 +327,7 @@ def exercise(c: Controller) -> None:
                                                "block_kind", "current_session_id", "note")}
             value["task_id"] = task_id
             if task_id == root:
-                value["child_wait_state"] = "waiting_children" if hold_state == "pausing" else "pending_children"
+                value["child_wait_state"] = "waiting_children" if hold_state == "pausing" else "continuation_pending"
             return value
         def recall(task_id: str) -> dict:
             row = by_id[task_id]
@@ -365,7 +352,7 @@ def exercise(c: Controller) -> None:
         result["roots"] = dict(org="alpha", task=dict(task_id=root, brief="PAUSE_RESTART_ROOT", team="engineering",
             status="in_progress", parent_task_id=None, assigned_agent="case_manager", block_kind="delegated",
             current_session_id=manager["session"], note=f"Delegated to case_worker (child={worker['task']})",
-            child_wait_state="waiting_children" if hold_state == "pausing" else "pending_children"),
+            child_wait_state="waiting_children" if hold_state == "pausing" else "continuation_pending"),
             severity_rollup="in_progress", pause=dict(hold, lifecycle_status="in_progress"),
             forbidden=["PAUSE_RESTART_DONE"])
         if hold_state == "pausing":
@@ -384,14 +371,10 @@ def exercise(c: Controller) -> None:
         tree['children'].append(node(worker['task'], 'case_worker',
             'in_progress' if stage == 'pausing' else 'completed', 'PAUSE_RESTART_WORKER',
             None if stage == 'pausing' else 'PAUSE_RESTART_WORKER_OUTCOME'))
-        if stage != 'pausing':
+        if terminal:
             require(reviewer_id is not None, 'known rendered reviewer identity')
-            prior = ('PAUSE_RESTART_REVIEW\n---\n## Prior leg context (auto-generated by orchestrator)\n\n'
-                     f"Prior leg:    {worker['task']}  (agent: case_worker)\n"
-                     'Status:       completed\nVerdict:      -\nConfidence:   90\nSummary:\n'
-                     '  PAUSE_RESTART_WORKER_OUTCOME\n---')
-            tree['children'].append(node(reviewer_id, 'code_reviewer', 'completed' if terminal else 'pending',
-                prior, 'PAUSE_RESTART_REVIEW_APPROVED' if terminal else None))
+            tree['children'].append(node(reviewer_id, 'code_reviewer', 'completed',
+                'PAUSE_RESTART_REVIEW', 'PAUSE_RESTART_REVIEW_APPROVED'))
         return tree
     rendered_pausing = rendered_recall('pausing')
     for locale in ("en", "zh-CN"):
@@ -420,12 +403,11 @@ def exercise(c: Controller) -> None:
     require(control_row(c, root)["held"] == 1 and identity(worker["pid"]) == worker["pid_start"], "unheld progress preserves held tree")
     c.mark("Pause.same-org-unheld", dict(root=independent, callback=callback, public=detail(c, independent)))
     worker_finish = finish_worker(c, root, worker, "PAUSE_RESTART", payloads)
-    pending = pending_reviewer(c, root, worker)
-    rendered_paused = rendered_recall('paused', pending)
+    rendered_paused = rendered_recall('paused')
     metrics = host(c, "pre-restart-12", 12)
     p = c.poll(lambda: (p if (p := detail(c, root)["pause"])["control_state"] == "paused" else None), "genuine drained Pause")
     require(p["held"] and p["generation"] == 1 and p["evidence_complete"] and p["blockers"] == [], "positive quiescent paused projection", p)
-    bounded = no_launch(c, root, pending, total=12, starts=12)
+    bounded = no_launch(c, root, manager, total=12, starts=12)
     c.mark("Pause.drained-before-restart", dict(worker=worker_finish, metrics=metrics, no_launch=bounded))
     # Whole paused state including original INTEGER results and consumption
     # audits must survive same-files restart, without reinitialization.
@@ -435,24 +417,24 @@ def exercise(c: Controller) -> None:
     restart = c.restart_owned_daemon()
     anchor(c, "initial-B", 0)
     host(c, "post-restart-zero", 0)
-    require(state(c) == before, "same-files restart retains control/chain/results/consumption state", state(c))
+    require(state(c) == before, "same-files restart retains control/delegation/results/consumption state", state(c))
     p = detail(c, root)["pause"]
     require(p["control_state"] == "paused" and p["held"] and p["generation"] == 1
             and p["evidence_complete"] and p["blockers"] == [], "held public projection survives restart", p)
-    bounded = no_launch(c, root, pending, total=0, starts=12)
+    bounded = no_launch(c, root, manager, total=0, starts=12)
     c.mark("Pause.drained-restart", dict(restart=restart, no_launch=bounded, projection=p))
     for locale in ("en", "zh-CN"):
         before = state(c)
-        evidence = ui.held(root, pending, "paused", locale, expected=browser_expected(before, pending, "paused"), rendered=rendered_paused)
+        evidence = ui.held(root, worker["task"], "paused", locale, expected=browser_expected(before, worker["task"], "paused"), rendered=rendered_paused)
         require(state(c) == before, "post-restart browser/reload reads preserve state")
         c.mark("Pause.browser-paused-" + ("en" if locale == "en" else "zh"), evidence)
     overview(c, root, "paused")
     resume = control(c, "resume", root, 1, changed=True)
     require(resume["response"]["pause"]["generation"] == 2 and not resume["response"]["pause"]["held"], "explicit root Resume")
-    reviewer = c.start("alpha", pending, "code_reviewer")
-    c.poll(lambda: any(e["session_id"] == reviewer["session"] and e["phase"] == "running"
-                      for e in json.loads(control_row(c, root)["admission_journal_json"])["entries"]), "actual reviewer running journal")
-    host(c, "post-restart-reviewer-running", 1, 1)
+    review_turn = c.start("alpha", root, "case_manager")
+    c.poll(lambda: any(e["session_id"] == review_turn["session"] and e["phase"] == "running"
+                      for e in json.loads(control_row(c, root)["admission_journal_json"])["entries"]), "actual manager running journal")
+    host(c, "post-restart-manager-running", 1, 1)
     before_control = state(c)
     with c.case("Pause.resume-idempotent", lambda: require(state(c) == before_control, "failed idempotent Resume has no effects")):
         retry = control(c, "resume", root, 2, changed=False)
@@ -460,40 +442,38 @@ def exercise(c: Controller) -> None:
     newer = control(c, "pause", root, 2, changed=True)
     require(newer["response"]["pause"]["generation"] == 3 and newer["response"]["pause"]["held"], "newer actual hold")
     before_control = state(c)
-    with c.case("Pause.stale-resume", lambda: require(state(c) == before_control and identity(reviewer["pid"]) == reviewer["pid_start"], "failed stale Resume preserves state and reviewer")):
+    with c.case("Pause.stale-resume", lambda: require(state(c) == before_control and identity(review_turn["pid"]) == review_turn["pid_start"], "failed stale Resume preserves state and manager")):
         stale = control(c, "resume", root, 1, error=dict(code="control_generation_conflict", root_task_id=root, generation=3))
-        require(identity(reviewer["pid"]) == reviewer["pid_start"], "stale control preserves reviewer identity")
+        require(identity(review_turn["pid"]) == review_turn["pid_start"], "stale control preserves manager identity")
         c.mark("Pause.stale-resume", stale)
     control(c, "resume", root, 3, changed=True)
-    closure = finish_chain(c, root, manager, worker, reviewer, "PAUSE_RESTART", payloads)
+    closure = finish_delegation(c, root, manager, worker, "PAUSE_RESTART", payloads, review_turn=review_turn)
     require(c.stores["alpha"].result(payloads[1]) == worker_finish["result"], "original worker result byte equality after restart/Resume")
-    host(c, "post-restart-first-chain-2", 2)
+    host(c, "post-restart-first-delegation-3", 3)
     c.mark("Pause.restart-final", closure)
-    ui.terminal(root, rendered=rendered_recall('terminal', pending))
+    ui.terminal(root, rendered=rendered_recall('terminal', closure["starts"][3]["task"]))
     before_control = state(c)
     with c.case("Pause.terminal-denied", lambda: require(state(c) == before_control, "failed terminal controls have no effects")):
         for action in ("pause", "resume"):
             control(c, action, root, 4, error=dict(code="task_terminal", root_task_id=root))
         c.mark("Pause.terminal-denied", dict(root=root, generation=4, status=detail(c, root)["task"]["status"]))
     # Separate Resume-during-drain journey, with no daemon restart.
-    root2, manager2, worker2, payloads2 = open_chain(c, "PAUSE_DRAIN")
-    host(c, "drain-case-worker-running", 4, 1)
+    root2, manager2, worker2, payloads2 = open_delegation(c, "PAUSE_DRAIN")
+    host(c, "drain-case-worker-running", 5, 1)
     pause_running(c, root2, worker2)
     resume2 = control(c, "resume", root2, 1, changed=True)
     require(resume2["response"]["pause"]["generation"] == 2 and not resume2["response"]["pause"]["held"]
             and identity(worker2["pid"]) == worker2["pid_start"], "Resume during drain preserves original worker", worker2)
     require(detail(c, worker2["task"])["task"]["current_session_id"] == worker2["session"]
             and not c.stores["alpha"].query("SELECT * FROM task_results WHERE task_id=?", (worker2["task"],)), "same live worker SID/no premature callback")
-    host(c, "resumed-draining-worker-4", 4, 1)
+    host(c, "resumed-draining-worker-5", 5, 1)
     c.mark("Pause.resume-during-drain", dict(pause_root=root2, worker=worker2, resume=resume2))
     finish_worker(c, root2, worker2, "PAUSE_DRAIN", payloads2)
-    reviewer2 = c.start("alpha", None, "code_reviewer")
-    require(detail(c, reviewer2["task"])["task"]["parent_task_id"] == root2, "natural reviewer on second tree")
-    closure2 = finish_chain(c, root2, manager2, worker2, reviewer2, "PAUSE_DRAIN", payloads2)
+    closure2 = finish_delegation(c, root2, manager2, worker2, "PAUSE_DRAIN", payloads2)
     c.mark("Pause.drain-final", closure2)
     final_metrics = host(c, "final-post-restart-6", 6)
     require(len(c.starts) == 18, "exact combined baseline/Pause launches", c.starts)
-    for org, tasks, results in (("alpha", 13, 17), ("beta", 1, 1)):
+    for org, tasks, results in (("alpha", 12, 17), ("beta", 1, 1)):
         snap = c.stores[org].snapshot()
         require(len(snap["tasks"]) == tasks and len(snap["results"]) == results
                 and all(r["status"] == "completed" for r in snap["tasks"]), "exact combined org closure", snap)

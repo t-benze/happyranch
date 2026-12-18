@@ -24,7 +24,7 @@ thread/task/KB/memory posts and their compound destinations, including uploads
 regardless of MIME. Dream reflections, retained index text and every intermediate
 reflection index are preflighted before the optional founder thread or first memory
 write. Accepted completions stay historical during normal consumption and recovery.
-Future Todo/then/workflow copies recheck current values. Existing native lock bookkeeping and
+Future Todo/workflow copies recheck current values. Existing native lock bookkeeping and
 post-effect failure dispositions remain; the common refusal adds no audit action.
 Saved logs/transcripts and CLI diagnostic receipts remain D2.
 
@@ -1925,7 +1925,7 @@ without exact acknowledgment stays uncertain and is never blindly requeued.
 Cancellation commits a fence before containment. Startup, run_step, callback,
 zombie TTL and portability route owned work before ordinary lifecycle effects;
 malformed or dual closure requires reconciliation. Draft authors, even managers,
-receive no generic decision/delegate/then/fanout/code authority. F5 producers and
+receive no generic decision/delegate/fanout/code authority. F5 producers and
 U3 immutable submission/reviews, U4/U5 replacement operations, U6 mounted UI and
 operator acceptance remain separate. Independent review/QA/CI and deployment are
 not implied by source implementation. Earlier prerequisite descriptions above
@@ -2104,11 +2104,8 @@ cannot exclude future writers or a hostile same-UID race.
 ### Orchestration core
 
 Each attachment storage_key can be claimed by one task only, including within
-the same tree. Each direct, child or then-leg list allows at most five refs;
-keys must be unique across the entire initial decision, including siblings and
-nested legs. Carrier top-level refs belong to the carrier; its first leg reads
-through ancestry without a second claim. Initial fanout preserves both child
-and nested attachment fields; later chain advancement keeps its existing rules.
+the same tree. Each delegate or fanout child accepts at most five references.
+Keys must be unique across the whole decision, including across siblings.
 
 Recognized initial pre-child errors include too_many_attachments,
 duplicate_attachment, task_attachment_not_found, attachment_already_claimed,
@@ -2128,13 +2125,13 @@ limits. Other authoring, revise, slice and total-step rules stay unchanged.
 
 - **Task-owner decision loop & completion contract.** Task owners (task_type='task') end every turn with a `decision` (`delegate`/`fanout`/`done`/`escalate`; the `parallel` alias is accepted for `fanout`); subtask agents report a plain completion. **Only root tasks (`parent_task_id is None`) escalate to the founder; a non-root task that would escalate via `decision:escalate` instead fails and hands back to its parent, and bounded failure-recovery carries it up (THR-033 Change A).** `orchestration_step_count` remains monotonic telemetry and never independently escalates or fails a task. Contract and guide `docs/agent-guides/orchestrator-contracts.md`; implementation in `runtime/orchestrator/run_step.py`.
 - **Authority-v2 refusal lifecycle (THR-277).** Refused roots keep the founder-escalation lifecycle. Refused children become terminal FAILED with `authority_v2_refusal:<code>` and the closed `authority_v2_refusal_task_failed` audit, then use the bounded parent-wake path; no child `escalation` audit or founder/thread escalation is emitted. THR308 T-0 omits new ordinary attempts/admission audits/tokens using a server omission marker; exact replay requires original binding/digest/full payload and raw attempt/audit absence, independently of later lineage. Generic audits therefore show no new ordinary `admitted` event. Startup retains its broader classifier and ignores absent rows. It classifies an existing `admitted` non-escalate/blocked causal result without writes or fencing. It stays unfinalized on a live/escalated root; standing B (THR308seq366/367) independently rechecks terminal-root candidates after the loop and closes eligible rows to admitted/`inert_closed`/NULL with a separate strict audit, never continuation/refusal/receipt evidence. See [authority policy](contracts/authority-policy.md#standing-startup-inert-closure-thr-308-seq366367-task-14648) for custody and compatible-code rollback.
-- **Inline delegation chains.** A task owner can declare a multi-leg subtask chain inline via `then: [...]`; the orchestrator auto-advances routine legs on matching verdict without consuming orchestration steps. Spec `docs/specs/2026-05-30-inline-delegation-chain-design.md` (current); impl `runtime/orchestrator/chain.py`.
+- **Inline delegation retired (THR-437 seq29).** `then_retired` returns the owner to decision feedback before allocation. See [legacy completion and historical audit rules](contracts/task-orchestration.md#retired-inline-delegation).
 - **Task status model.** The canonical task status vocabulary and transition rules (`pending`, `in_progress`, `escalated`, `completed`, `failed`, `cancelled`, `superseded`). Under THR-037 Change B (Path B) a parent waiting on its children/jobs is `in_progress` with the reason in `block_kind`; the await-founder state is the top-level `escalated`; `cancelled` is a founder-initiated terminal. Specs `docs/specs/2026-04-19-task-status-redesign.md` + `docs/specs/2026-06-27-task-status-pathB-stored-design.md` (current); current vocabulary `docs/agent-guides/orchestrator-contracts.md`.
 - **Subtask / composite tasks.** Subtask agents spawn bounded subtasks under a parent task, for decomposing a single delegation into iterative steps. Spec `docs/specs/2026-06-03-subtask-composite-task-design.md`; impl in `runtime/orchestrator/run_step.py`.
 - **Revisit.** `happyranch revisit <task-id>` spawns a fresh root task inheriting brief and team from a terminal predecessor; old lineage freezes. Specs `docs/specs/2026-04-21-opc-revisit-design.md`, `docs/specs/2026-04-23-revisit-root-link-design.md`. See [Revisit](#revisit) below for traps.
 - **Session-timeout auto-route (RETIRED — TASK-3604).** Automatic daemon successor creation on opaque agent failures has been removed per founder direction. Opaque failures now end FAILED and hand to the existing parent/founder recovery paths (bounded manager-wake, escalation, explicit founder revisit). Legacy `auto_revisit_of` audit rows remain readable for historical compatibility. Original spec `docs/specs/2026-05-25-session-timeout-auto-route-design.md` (retired).
 - **Cancel (race + actor attribution).** Founder/agent task cancellation with race-safe state handling and audit attribution of who cancelled. Specs `docs/specs/2026-05-26-cancel-race-design.md`, `docs/specs/2026-06-06-cancel-actor-attribution-design.md`; impl in task routes and run-step helpers.
-- **Bounded failure-recovery (TASK-573 / THR-078 / THR-183).** When a subtask fails, the parent task is re-enqueued for a bounded manager-wake decision step (not cascade-failed). A linked historical failure remains durable causal context for the owning manager, never a runtime retry-ceiling escalation or upward cascade. A later COMPLETED or SUPERSEDED descendant retires earlier FAILED ancestors so a completed-child wake cannot select a stale reason. A manager may mechanically re-dispatch unchanged work or direct revised work with a valid predecessor link; the daemon neither compares briefs nor creates retry/successor loops. A manager may explicitly propose escalation through the configured THR-181 path; inactive/static policy is not evaluator CONTINUE, and committed escalations remain human-resolved. Passive pipeline carriers fail closed through their outer barrier with causal-leaf context, while fanout-dispatched `task` managers decide locally. Parent-wake deduplication is an in-memory, pending-only `TaskQueue.enqueue_if_absent` contract: a per-task reservation is claimed under the queue lock, generation-aware publication runs outside that lock, and the reservation is always released. Concurrent bounded producers lose to a reservation or pending item; refusal/failure permits a future wake, dequeue permits a later legitimate wake, unrelated FIFO entries are preserved, and ordinary task enqueue is not coalesced. Startup tests join every owned cleanup worker before another sweep, shared runner restoration, or queue assertions because durable settlement is not cleanup completion. Implementation: `runtime/orchestrator/run_step.py:_enqueue_parent_if_waiting`, `runtime/daemon/__main__.py:_sweep_on_startup`, and `runtime/daemon/queue.py:TaskQueue.enqueue_if_absent`. See [Bounded failure-recovery](#bounded-failure-recovery).
+- **Bounded failure-recovery (TASK-573 / THR-078 / THR-183).** When a subtask fails, the parent task is re-enqueued for a bounded manager-wake decision step (not cascade-failed). A linked historical failure remains durable causal context for the owning manager, never a runtime retry-ceiling escalation or upward cascade. A later COMPLETED or SUPERSEDED descendant retires earlier FAILED ancestors so a completed-child wake cannot select a stale reason. A manager may mechanically re-dispatch unchanged work or direct revised work with a valid predecessor link; the daemon neither compares briefs nor creates retry/successor loops. A manager may explicitly propose escalation through the configured THR-181 path; inactive/static policy is not evaluator CONTINUE, and committed escalations remain human-resolved. Legacy passive carriers fail closed through their outer barrier with causal-leaf context, while fanout-dispatched `task` managers decide locally. Parent-wake deduplication is an in-memory, pending-only `TaskQueue.enqueue_if_absent` contract: a per-task reservation is claimed under the queue lock, generation-aware publication runs outside that lock, and the reservation is always released. Concurrent bounded producers lose to a reservation or pending item; refusal/failure permits a future wake, dequeue permits a later legitimate wake, unrelated FIFO entries are preserved, and ordinary task enqueue is not coalesced. Startup tests join every owned cleanup worker before another sweep, shared runner restoration, or queue assertions because durable settlement is not cleanup completion. Implementation: `runtime/orchestrator/run_step.py:_enqueue_parent_if_waiting`, `runtime/daemon/__main__.py:_sweep_on_startup`, and `runtime/daemon/queue.py:TaskQueue.enqueue_if_absent`. See [Bounded failure-recovery](#bounded-failure-recovery).
 
 ### Agent runtime & executors
 
@@ -3128,13 +3125,12 @@ Contract (founder-approved in THR-028; refined in THR-078):
 5. **Fan-out join context.** `_inject_fanout_join_context` records per-child
    context in the `fanout_join` audit row for the parent’s next prompt.
 
-6. **Chain-leg failure.** A failed workflow chain leg (subtask FAILED, not
-   COMPLETED) clears the active chain and hands the actual decision owner back
-   to the bounded-wake path. Passive pipeline carriers instead fail closed
-   through their outer fanout barrier with causal-leaf context.
+6. **Legacy owners.** Completion releases a live legacy chain through the
+   ordinary sibling barrier. A passive carrier fails closed and feeds its
+   outer fanout join. The manager decides any remaining work.
 
 7. **Happy path unchanged.** All subtasks COMPLETED → parent enqueued for
-   next decision step. REVISE-verdict auto-advance in chains is unchanged.
+   next decision step.
 
 8. **Reviewer/QA verdict discipline.** A review/QA leg completes with a canonical verdict — review: `APPROVE | REQUEST_CHANGES | BLOCK`; QA: `PASS | REVISE | BLOCK` (plus the legacy persisted `FAIL`) — and never self-blocks. A `status=blocked`
    with empty `waiting_on_job_ids` is a malformed report; the leg is treated
@@ -3149,9 +3145,6 @@ Traps:
   committed escalation remains human-resolved. The causal reason names the
   current unresolved FAILED leaf rather than a stale sibling. Non-root owners
   do not route failure upward merely because a linked retry failed.
-- Chain-advance branch handles FAILED subtasks as well as COMPLETED:
-  FAILED subtasks clear the chain and fall through to sibling-check +
-  bounded-wake.
 
 The opener or its current executable team manager may explicitly resolve a
 task-composed thread in a substantive send from an active task session, or from
@@ -3508,18 +3501,15 @@ the DB/move locks never fenced external edits through COMMIT, and launch-time
 validation still applies. Transaction, binding and audit-row ordering are unchanged.
 
 Ordinary manager handoffs accept optional `model` and `reasoning_effort` on
-`delegate`, each `then` leg, and each `fanout`/`parallel` child, including
-pipeline-carrier nested legs. PR1's resolver validates the whole decision
+`delegate` and each `fanout`/`parallel` child. The resolver validates the whole decision
 against each target's current executor before creating children. An invalid
-choice returns the existing authoring feedback result/step, naming the child/leg, reason and
+choice returns the existing authoring feedback result/step, naming the child, reason and
 valid model shapes/escape hatch or effort options; the owner becomes PENDING and is re-enqueued once.
 Selected rows have source `manager`; unset handoffs use target defaults, never
 the manager's task overrides. Linked retries carry omitted fields and source;
 explicit values replace, explicit null clears independently, and any explicit
 edit adopts manager provenance for the remaining tuple (both clear => NULL).
-Then settings persist as optional additive JSON keys; omitted keys, legacy
-state and unset audits stay unchanged. Auto-advance stores the saved setting;
-the unchanged PR1 pre-launch check refuses invalidated choices with
+The pre-launch check refuses invalidated choices with
 `saved model no longer valid for this agent` before executor construction.
 See [THR-356](../specs/2026-11-13-task-model-reasoning-overrides.md).
 

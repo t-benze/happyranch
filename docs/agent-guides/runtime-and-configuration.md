@@ -3207,18 +3207,15 @@ constant, independent of the empty new-org default. Readers never use defaults
 to mask stale or invalid rows.
 Settings returns configured syntactically valid IDs (including missing IDs) and
 `reviewer_configuration={state, missing_agents}`; the list alone does not prove
-validity. None invents no reviewer leg; explicit saved verdict expectations and
-team/task review obligations still apply. Configured reviewer omission remains
-a HARD REJECT and only explicit APPROVE advances downstream.
+validity. Team and task review obligations still apply. THR-437 retired
+inline verdict gates. A reviewer reports the outcome to the owner, who
+decides the next step on wake.
 
 ## Bounded Failure-Recovery (TASK-573)
 
 Each attachment storage_key can be claimed by one task only, including within
-the same tree. Each direct, child or then-leg list allows at most five refs;
-keys must be unique across the entire initial decision, including siblings and
-nested legs. Carrier top-level refs belong to the carrier; its first leg reads
-through ancestry without a second claim. Initial fanout preserves both child
-and nested attachment fields; later chain advancement keeps its existing rules.
+the same tree. Each delegate or fanout child accepts at most five references.
+Keys must be unique across the whole decision, including across siblings.
 
 Recognized initial pre-child errors include too_many_attachments,
 duplicate_attachment, task_attachment_not_found, attachment_already_claimed,
@@ -3350,13 +3347,12 @@ Contract (founder-approved in THR-028, refined in THR-078):
    incomplete and no automatic retry/repair. See the
    [refusal safety contract](../specs/2026-09-29-authority-v2-schema-refusal-recovery.md).
 
-4. **Chain-leg failure.** A failed chain leg clears the chain and returns a
-   decision owner to bounded wake. Passive pipeline carriers instead fail
-   closed and settle through their outer fan-out barrier with causal-leaf
-   context intact.
+4. **Legacy owners.** Completion releases a live legacy chain through the
+   ordinary sibling barrier. A passive carrier fails closed and feeds its
+   outer fanout join. The manager decides any remaining work.
 
 5. **Happy path unchanged.** All subtasks COMPLETED → parent enqueued for
-   next decision step. REVISE-verdict auto-advance in chains is unchanged.
+   next decision step.
 
 6. **Reviewer/QA verdict discipline.** A review/QA leg completes with an
    APPROVE/REVISE/PASS/FAIL verdict and never self-blocks. A `status=blocked`
@@ -3364,7 +3360,7 @@ Contract (founder-approved in THR-028, refined in THR-078):
    as FAILED and wakes the parent for a decision step.
 
 Implementation: `runtime/orchestrator/run_step.py` —
-`_enqueue_parent_if_waiting`, `_advance_chain_for_completed_child`,
+`_enqueue_parent_if_waiting`, legacy chain release in `task_terminal_readers.py`,
 and the retry-link validation seam. See also
 `docs/agent-guides/features-and-invariants.md#bounded-failure-recovery` and
 `docs/agent-guides/orchestrator-contracts.md`.

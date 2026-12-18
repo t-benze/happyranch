@@ -20,7 +20,7 @@ from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.agent_def import render_agent_text
 from runtime.orchestrator.executor_registry import ExecutorProfile, get_registry
 from runtime.orchestrator.orchestrator import completion_report_from_result_row
-from runtime.orchestrator.run_step import _consume_completion_report
+from runtime.orchestrator.run_step import _build_agent_prompt, _consume_completion_report
 from runtime.orchestrator.task_selection import TaskSelectionError, resolve_task_selection
 from scripts.test_agent_retirement import PREFIX, fixture
 
@@ -87,23 +87,51 @@ async def test_exact_config_alias_and_composition(tmp_path: Path) -> None:
             assert response.status_code == 422 and "provider/model" in response.text
 
 
-@pytest.mark.parametrize("kind,location", [
-    ("delegate", "delegate first leg"), ("then", "delegate first leg then leg 1"),
-    ("fanout", "fanout child 2"), ("nested", "fanout child 2 then leg 1"),
+@pytest.mark.parametrize("action,placement,field,missing", [
+    ("delegate", "root", "model", False),
+    ("fanout", "child", "model", False),
+    ("delegate", "root", "then", False),
+    ("delegate", "root", "expect_verdict", False),
+    ("fanout", "child", "then", False),
+    ("parallel", "child", "expect_verdict", False),
+    *[(action, placement, field, missing)
+      for action, placement in (
+          ("fanout", "root"), ("parallel", "root"), ("delegate", "child"),
+          ("done", "root"), ("done", "child"), ("escalate", "root"), ("escalate", "child"),
+      )
+      for field in ("then", "expect_verdict")
+      for missing in (False, True)],
 ])
-async def test_whole_decision_refused_before_child_allocation(tmp_path: Path, kind: str, location: str) -> None:
+async def test_whole_decision_refused_before_child_allocation(
+    tmp_path: Path, action: str, placement: str, field: str, missing: bool,
+) -> None:
     async with fixture(tmp_path / "scratch", workers=("worker", "sibling")) as (org, _):
         pin(org, "codex", name="worker")
         pin(org, "codex", name="sibling")
         child = {"agent": "worker", "prompt": "Synthetic first", "model": "gpt-5"}
-        bad = {"agent": "sibling", "prompt": "Synthetic invalid", "model": "opus"}
-        if kind == "delegate":
-            decision = {"action": "delegate", **bad}
-        elif kind == "then":
-            decision = {"action": "delegate", **child, "then": [bad]}
+        sibling = {**child, "agent": "sibling", "prompt": "Synthetic second"}
+        decision = {"action": action}
+        if action in ("fanout", "parallel"):
+            decision.update(width_cap_ack=2, children=[child, sibling])
+            direct = child
         else:
-            second = bad if kind == "fanout" else {**child, "then": [bad]}
-            decision = {"action": "fanout", "width_cap_ack": 2, "children": [child, second]}
+            if action == "delegate":
+                decision.update(child)
+            if placement == "child":
+                decision["children"] = [sibling]
+            direct = decision
+        if missing:
+            direct["attachments"] = [{"storage_key": "missing-synthetic-file", "display_name": "missing.txt"}]
+        target = decision if placement == "root" else sibling
+        if field == "model":
+            target["model"] = "opus"
+        elif field == "then":
+            if (action, placement) in (("delegate", "root"), ("fanout", "child")):
+                target["then"] = [{"agent": "sibling", "prompt": "Review"}]
+            else:
+                target["then"] = [{}]
+        else:
+            target["expect_verdict"] = "PASS"
         db = org.db
         owner = "TASK-model-owner"
         sid = "synthetic-model-owner-session"
@@ -121,15 +149,28 @@ async def test_whole_decision_refused_before_child_allocation(tmp_path: Path, ki
                 result_row_id=row["id"], reclaim_terminal_worktree=False)
         finally:
             db._conn.set_trace_callback(None)
-        assert db.get_children(owner) == [], "invalid model must refuse the entire decision"
+        assert db.get_children(owner) == [], "invalid handoff must refuse the entire decision"
         assert not any(s.lstrip().upper().startswith("INSERT INTO TASKS ") for s in statements)
         assert db.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == len(before)
         current = db.get_task(owner)
         assert (current.status, current.active_chain, current.active_fanout) == (TaskStatus.PENDING, None, None)
         feedback = db.execute("SELECT output_summary FROM task_results WHERE task_id=? AND confidence_score=0", (owner,)).fetchall()
         assert len(feedback) == 1
-        for part in (location, "codex", "shape", "builtin_model_aliases", "Valid options"):
-            assert part in feedback[0]["output_summary"]
+        if field != "model":
+            expected = (
+                "then_retired: `then` chains are retired (THR-437); use a Coding workflow run for code changes, "
+                "or a plain delegate/fanout and send the next step when you wake."
+            )
+            assert feedback[0]["output_summary"] == expected
+            assert _build_agent_prompt(org.orchestrator, current, "manager").count(expected) == 1
+            org.orchestrator._audit.log_orchestration_step(
+                owner, current.orchestration_step_count + 1, {"action": "delegate", **child},
+            )
+            assert "then_retired" not in _build_agent_prompt(org.orchestrator, current, "manager")
+        else:
+            location = "delegate first leg" if action == "delegate" else "fanout child 2"
+            for part in (location, "codex", "shape", "builtin_model_aliases", "Valid options"):
+                assert part in feedback[0]["output_summary"]
         assert org.orchestrator._queue._queue.get_nowait()[1] == owner
         assert org.orchestrator._queue._queue.empty()
         assert not [a for a in db.get_audit_logs(owner) if a["action"] in {"fanout_spawned", "chain_auto_advance"}]

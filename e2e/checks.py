@@ -376,8 +376,8 @@ def validate_e04(row: dict, observations: dict, browser: list[dict], directory: 
           and (restart["new"]["pid"], restart["new"]["start"]) == (boot_b["daemon_pid"], boot_b["daemon_start"])
           and restart["old"] != restart["new"] and archive["finished"] < boot_b["entered"], "actual old/new boot binding")
     for key, expected in (("final_snapshot", {"alpha": (6, 8), "beta": (1, 1)}),
-                          ("pause_final_org", {"alpha": (13, 17), "beta": (1, 1)}),
-                          ("jobs_final_org", {"alpha": (19, 28), "beta": (1, 1)})):
+                          ("pause_final_org", {"alpha": (12, 17), "beta": (1, 1)}),
+                          ("jobs_final_org", {"alpha": (18, 28), "beta": (1, 1)})):
         records = [d for d in durable if key in d]
         check(len(records) == 2, "retained full original and final org snapshots")
         for d in records:
@@ -2193,7 +2193,7 @@ def validate_e05(row: dict, observations: dict, directory: Path) -> None:
     final_orgs = [d for d in durable if "threads_final_org" in d]
     check(len(final_orgs) == 2 and {d["threads_final_org"] for d in final_orgs} == {"alpha","beta"}, "both final orgs")
     for d in final_orgs:
-        expected = (20,29) if d["threads_final_org"] == "alpha" else (1,1)
+        expected = (19,29) if d["threads_final_org"] == "alpha" else (1,1)
         check((len(d["snapshot"]["tasks"]),len(d["snapshot"]["results"])) == expected
               and all(t["status"] == "completed" for t in d["snapshot"]["tasks"]), "global21tasks30results")
 
@@ -2828,10 +2828,10 @@ def validate_e07(row: dict, observations: dict, directory: Path) -> None:
     frozen_sql = e07_sql_state(freeze["sql"])
     tables = frozen_sql["alpha"]["tables"]
     tasks = {t["id"]:t for t in tables["tasks"]}
-    check(len(tasks) == (22 if point['name'] == 'D' else 21)
+    check(len(tasks) == (21 if point['name'] == 'D' else 20)
           and len(tables["task_results"]) == (30 if point['name'] == 'D' else 29)
-          and Counter(t["status"] for t in tasks.values()) == {"completed":20 if point['name'] == 'D' else 19,"cancelled":2}
-          and len(freeze["sql"]["beta"]["tables"]["tasks"]) == len(freeze["sql"]["beta"]["tables"]["task_results"]) == 1, "global23/31 and21completed/two cancelled")
+          and Counter(t["status"] for t in tasks.values()) == {"completed":19 if point['name'] == 'D' else 18,"cancelled":2}
+          and len(freeze["sql"]["beta"]["tables"]["tasks"]) == len(freeze["sql"]["beta"]["tables"]["task_results"]) == 1, "exact global population and two cancelled")
     for task,start in ((P,parent),(W,worker)):
         t = tasks[task]
         check(t["status"] == "cancelled" and t["block_kind"] is None and t["note"] == "cancelled by founder: E07_CANCEL_TREE"

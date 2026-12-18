@@ -495,7 +495,7 @@ def exercise(c: Controller) -> None:
         beta = c.stores["beta"].thread_frame()
         c.durable.append(dict(threads_beta=beta))
         require(not any(beta[k] for k in beta if k.startswith("thread") or k in {"jobs", "files"}), "no beta thread/job/file effects")
-        for org, counts in (("alpha", (20,29)), ("beta", (1,1))):
+        for org, counts in (("alpha", (19,29)), ("beta", (1,1))):
             snapshot = c.stores[org].snapshot()
             require((len(snapshot["tasks"]), len(snapshot["results"])) == counts
                     and all(t["status"] == "completed" for t in snapshot["tasks"]), "final composed task/result closure")

@@ -482,7 +482,7 @@ loop handles delegation natively.
 For a repeatable process covered by a bundled sequential workflow, read the
 [workflows skill](../workflows/SKILL.md). A direct thread invocation cannot start
 one; self-dispatch first. The resulting ordinary manager task must independently
-qualify for workflow start authority. Ordinary `then` chains and `fanout` remain supported.
+qualify for workflow start authority. Ordinary `delegate` and `fanout` remain supported.
 
 ### Patterns
 
@@ -685,7 +685,7 @@ Root Pause refuses work-starting Continue/supersede/revisit and thread dispatch(
 ## Naming, literal text and routing (THR-293 / THR310)
 
 Use `<your permanent agent ID>` for callback speaker/composer/dispatcher/agent,
-task/session/invocation proofs, configuration and delegate/then/fanout targets.
+task/session/invocation proofs, configuration and delegate/fanout targets.
 Human destination arguments and @mentions accept current ASCII names or permanent
 IDs; names confer no actor authority. Former names refuse409 with the current
 name and never forward, including mixed former/current/founder input. Fresh and
