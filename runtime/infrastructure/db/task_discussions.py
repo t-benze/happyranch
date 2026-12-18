@@ -165,7 +165,7 @@ def _deliver_uncommitted(db: Database, root_id: str) -> tuple[str, int] | None:
     seq = None
     if row["thread_status"] == "archived":
         reason = "thread_archived"
-    elif db._task_thread_audience_json_uncommitted(thread_id) != row["audience_json"]:
+    elif not db._task_thread_audience_matches_uncommitted(thread_id, row["audience_json"]):
         reason = "audience_changed"
     else:
         discussion = resolve_task_discussions(db, [root_id])[root_id]

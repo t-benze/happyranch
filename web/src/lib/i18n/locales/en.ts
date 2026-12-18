@@ -5793,6 +5793,7 @@ export const en = {
   "tasks.discuss.preview.newThread": "New thread · {subject}",
   "tasks.discuss.preview.existingThread": "{thread} · {subject}",
   "tasks.discuss.preview.readers": "Readers",
+  "tasks.discuss.preview.inactive": "(inactive)",
   "tasks.discuss.preview.founder": "You (Founder)",
   "tasks.discuss.preview.guest": "Guest {guest} ({state})",
   "tasks.discuss.preview.selected": "Selected step",

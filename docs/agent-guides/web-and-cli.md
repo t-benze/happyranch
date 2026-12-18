@@ -6041,6 +6041,13 @@ no-store responses.
    absent owner, selected and root cards, permanent whole-tree warning,
    later internal history access and inline or delayed outcome. Only an
    eligible preview returns a digest and Unix-second expiry five minutes out.
+   `audience.agents` lists all participant IDs. Optional `audience.inactive_agents`
+   marks completed retirements in the existing thread's reader list. At least
+   one agent needs an active definition and workspace. Any unresolved ID or
+   an entirely inactive roster returns `agent_unavailable`. New threads require
+   every chosen agent to be eligible. A classification change invalidates
+   confirmation. Only eligible agents receive the question. Delayed delivery
+   skips the confirmed inactive IDs and withholds on a later retirement.
    A former name anywhere in the question takes precedence over unknown
    mentions on preview and confirmation. HTTP 409 `former_name` provides
    `current_name` and `canonical_id`. Edit the draft and preview again.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import TYPE_CHECKING
 
@@ -34,17 +35,21 @@ def _held_uncommitted(
 def _settle_if_active(org: OrgState, root_id: str) -> tuple[str, int] | None:
     # teams_lock spans this read through settlement. Materialize before
     # loading files so the canonical roster read never owns Database._lock.
-    rows = org.db.execute(
-        """SELECT p.agent_name FROM task_thread_links l
-           LEFT JOIN thread_participants p ON p.thread_id=l.thread_id AND l.state='pending'
-           WHERE l.root_task_id=?""", (root_id,),
-    ).fetchall()
-    if not rows:
+    row = org.db.execute(
+        "SELECT state, thread_id, audience_json FROM task_thread_links WHERE root_task_id=?", (root_id,),
+    ).fetchone()
+    if row is None:
         return None
+    if row["state"] != "pending":
+        return settle_task_discussion(org.db, root_id)
+    # Only skip retirements proven at confirmation. Older snapshots had
+    # exclusively active readers. Never infer retirement from a missing file.
+    audience = json.loads(row["audience_json"])
+    inactive = set(audience.get("inactive_agents", ()))
     paths = OrgPaths(root=org.root)
-    for row in rows:
-        agent = row["agent_name"]
-        if agent is not None and load_agent(paths, agent) is None:
+    thread_id = row["thread_id"]
+    for agent in org.db.list_thread_participant_names_for_threads([thread_id])[thread_id]:
+        if agent not in inactive and load_agent(paths, agent) is None:
             logger.warning("Deferring task discussion %s/%s: no active definition for %s",
                            org.slug, root_id, agent)
             return None

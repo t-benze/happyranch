@@ -7,9 +7,9 @@ VARIABLE request
 vars == <<request, terminal, open, sameReaders, state, staged, lostAck, posts, withheld, agent>>
 
 Init == /\ terminal \in BOOLEAN /\ open = TRUE /\ sameReaders = TRUE /\ state = "unlinked"
-        /\ request = [preview |-> terminal, expired |-> FALSE, absent |-> FALSE,
+        /\ agent \in {"active", "retired"}
+        /\ request = [reader |-> agent, preview |-> terminal, expired |-> FALSE, absent |-> FALSE,
                        winner |-> 0, ack |-> 0, sends |-> 0]
-        /\ agent = "active"
         /\ staged = FALSE /\ lostAck = FALSE /\ posts = 0 /\ withheld = FALSE
 
 Finish == /\ ~terminal /\ terminal' = TRUE
@@ -25,7 +25,7 @@ Change == /\ ~staged
           /\ WithholdPending
           /\ UNCHANGED <<terminal, staged, lostAck, posts, agent>>
 
-\* One participant suffices. Retirement owns teams_lock while archiving.
+\* One participant can retire. Another always stays active. Retirement owns teams_lock while archiving.
 \* A crash releases the lock but leaves a missing active definition.
 Retirement == /\ ~staged
               /\ \/ /\ agent = "active" /\ agent' = "archiving"
@@ -41,7 +41,7 @@ Retirement == /\ ~staged
 \* Both terminal callback and sweep claim the same writer. A staged
 \* append is private until its pending CAS and audit commit together.
 Append == /\ ~staged /\ terminal /\ open /\ sameReaders
-          /\ agent = "active"
+          /\ agent = request.reader
           /\ state = "pending"
           /\ staged' = TRUE
           /\ UNCHANGED <<terminal, open, sameReaders, state, lostAck, posts, withheld, agent>>
@@ -62,7 +62,7 @@ Retry == /\ lostAck /\ state = "posted" /\ posts = 1 /\ lostAck' = FALSE
 \* indivisibly, even when no response arrives. A later preview is a new run.
 Confirm(k) ==
     /\ state = "unlinked" /\ ~request.expired /\ request.preview = terminal
-    /\ agent = "active" /\ open /\ sameReaders
+    /\ agent = request.reader /\ open /\ sameReaders
     /\ state' = IF terminal THEN "inline" ELSE "pending"
     /\ \E response \in {0, k} :
           request' = [request EXCEPT !.winner = k, !.ack = response, !.sends = @ + 1]
@@ -95,8 +95,8 @@ OneQuestion == /\ request.sends <= 1
                /\ request.ack \in {0, request.winner}
 NoLateSend == request.absent => (request.expired /\ request.winner = 0)
 PreviewedOutcome == request.winner # 0 => ((state = "inline") <=> request.preview)
-Serialized == staged => agent = "active"
-CleanupDecided == agent = "retired" => state # "pending"
+Serialized == staged => agent = request.reader
+CleanupDecided == (agent = "retired" /\ request.reader = "active") => state # "pending"
 AtMostOne == posts <= 1
 NeverAfterWithhold == withheld => (state = "withheld" /\ posts = 0)
 Receipt == (posts = 1) <=> (terminal /\ state = "posted")

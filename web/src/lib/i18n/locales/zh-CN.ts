@@ -5601,6 +5601,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   "tasks.discuss.preview.newThread": "新会话 · {subject}",
   "tasks.discuss.preview.existingThread": "{thread} · {subject}",
   "tasks.discuss.preview.readers": "读者",
+  "tasks.discuss.preview.inactive": "（已停用）",
   "tasks.discuss.preview.founder": "你（创始人）",
   "tasks.discuss.preview.guest": "访客 {guest}（{state}）",
   "tasks.discuss.preview.selected": "所选步骤",
