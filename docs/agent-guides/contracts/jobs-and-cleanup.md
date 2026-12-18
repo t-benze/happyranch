@@ -796,10 +796,28 @@ or `owner_nonterminal_job`. Unavailable, partial or unknown state returns
 `idle=false` with `owner_idle_unknown`. A successful CLI read alone grants
 nothing. Require the matching receipt, Boolean true and three empty lists.
 
+The same snapshot checks persisted tasks because startup can retain a live
+executor without rebuilding its tracker entry. Every other owner task in
+`in_progress` with no block counts as live, even before PID publication.
+A delegated or job-blocked task without an executor can be idle. Pending
+and escalated tasks without an executor and terminal history alone do not
+block. A retained session ID alone does not prove activity. An unexpected
+PID on a parked row, an unknown state or an unresolved launch in the
+admission journal makes idleness unknown.
+
+Sequential visits must agree with the native task's owner and session.
+Queued visits without a session can wait on a pending task. A running visit
+requires an executing task or an engine-2 job wait parked without a PID.
+Waiting or inconsistent visits refuse cleanup until resolved. Held and
+terminal visits do not independently establish activity. The native task,
+preparation and job checks still apply.
+
 Keep both task-bound scanner passes. A positive hit always vetoes, including
-use elsewhere in a cache’s containing worktree. Authenticated `unknown`
-(including ESRCH churn or scanner deadline) and verified scanner-job timeout
-without output need the same owner proof as a clear scan. Reject missing or
+use elsewhere in a cache’s containing worktree. A completed scan returning
+exit 2 with complete `unknown` JSON and no hits is inconclusive. A verified
+scanner-job timeout is also inconclusive with empty stdout or complete
+matching `unknown` JSON and no hits, regardless of exit code. Each needs
+the same owner proof as a clear scan. Reject missing or
 mismatched receipts. Check owner activity on each pass and again immediately
 before Git removal or cache isolation. Check once more with cache descriptors
 held before recursive deletion. Restore and verify on refusal, halting on any

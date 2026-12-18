@@ -237,6 +237,9 @@ class CleanupOwnerTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(temp.cleanup)
         self.org, self.client = await self.enterAsyncContext(fixture(Path(temp.name) / 'org'))
         seed(self.org, 'TASK-001', status=TaskStatus.IN_PROGRESS)
+        self.bind_caller()
+
+    def bind_caller(self) -> None:
         self.org.db.update_task('TASK-001', current_session_id='sess-current')
         self.org.sessions.set_active('TASK-001', 'worker', 'sess-current', org_slug='alpha')
         self.org.sessions.set_pid('TASK-001', 'worker', 'sess-current', 12345)
@@ -291,6 +294,61 @@ class CleanupOwnerTests(unittest.IsolatedAsyncioTestCase):
         body = await self.receipt('owner_live_session')
         self.assertEqual(body['sessions'], [{'kind': 'task', 'id': 'TASK-002'}])
         self.assertNotIn('sess-visit', str(body))
+
+    async def test_untracked_executor_survives_startup(self) -> None:
+        from runtime.daemon.__main__ import _sweep_on_startup
+
+        db = self.org.db
+        self.org.sessions.clear('TASK-001', 'worker')
+        db.update_task('TASK-001', status=TaskStatus.PENDING, current_session_id=None)
+        seed(self.org, 'TASK-002', status=TaskStatus.IN_PROGRESS)
+        db.update_task('TASK-002', current_session_id='sess-survivor', executor_pid=os.getpid())
+        _sweep_on_startup(db, self.org.orchestrator._queue, self.org.slug, self.org.orchestrator)
+        survivor = db.get_task('TASK-002')
+        self.assertEqual((survivor.status, survivor.block_kind, survivor.executor_pid),
+                         (TaskStatus.IN_PROGRESS, None, os.getpid()))
+        self.assertEqual(self.org.sessions.count_active(), 0)
+        self.assertFalse(self.org.orchestrator._team_moves.blockers())
+        db.update_task('TASK-001', status=TaskStatus.IN_PROGRESS)
+        self.bind_caller()
+        body = await self.receipt('owner_live_session')
+        self.assertEqual(body['sessions'], [{'kind': 'task', 'id': 'TASK-002'}])
+        self.assertNotIn('sess-survivor', str(body))
+
+    async def test_parked_owner_without_executor(self) -> None:
+        seed(self.org, 'TASK-002', status=TaskStatus.IN_PROGRESS, block=BlockKind.DELEGATED)
+        seed(self.org, 'TASK-003', parent='TASK-002', status=TaskStatus.PENDING)
+        self.org.db.update_task('TASK-002', current_session_id='sess-previous')
+        self.assertEqual((await self.receipt())['sessions'], [])
+        self.org.db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+
+    async def test_unresolved_visit_binding(self) -> None:
+        from scripts.workflow_storage_fixture import populate_sequential
+
+        db = self.org.db
+        with db._lock:
+            populate_sequential(db, org_slug=self.org.slug)
+        await self.receipt()
+        db.execute("UPDATE tasks SET assigned_agent='worker' WHERE id='visit-task'")
+        db.commit()
+        await self.receipt('owner_idle_unknown')
+
+    async def test_unresolved_preparation_after_task_end(self) -> None:
+        from runtime.orchestrator.task_pause import fingerprint
+
+        db = self.org.db
+        seed(self.org, 'TASK-002')
+        store = db._task_pause_store
+        with store.writer('TASK-002'):
+            row = store.ensure_uncommitted('TASK-002')
+            row['journal']['entries'].append(dict(
+                id='prior', org=self.org.slug, root_task_id='TASK-002', task_id='TASK-002',
+                agent='worker', session_id='sess-prior', owner='ordinary', owner_identity={},
+                fingerprint=fingerprint(db.get_task('TASK-002')), generation=0, phase='unknown',
+                retry={}, context={'execution_unknown': True}, started_at=None, captured_generation=None))
+            store.save_journal_uncommitted(row)
+        await self.receipt('owner_idle_unknown')
 
     async def test_thread_before_start_and_after_claim(self) -> None:
         from runtime.models import ThreadMessageKind, ThreadRecord

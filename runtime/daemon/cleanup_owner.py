@@ -4,7 +4,10 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from runtime.infrastructure.session_deadline import SessionDeadlineUnavailable, read_session_deadline
-from runtime.models import DreamStatus, JobStatus, ScheduleStatus, ThreadInvocationStatus, WorkHourStatus
+from runtime.infrastructure.task_pause_controls import decode_journal
+from runtime.models import (
+    BlockKind, DreamStatus, JobStatus, ScheduleStatus, TaskStatus, ThreadInvocationStatus, WorkHourStatus,
+)
 
 if TYPE_CHECKING:
     from runtime.daemon.org_state import OrgState
@@ -16,10 +19,72 @@ def _identifier(value: object) -> str:
     return value
 
 
+def _persisted_task_sessions(org: OrgState, task_id: str, agent: str, session_id: str) -> set[tuple[str, str]]:
+    """Reconcile durable owners in the caller's snapshot, even after registry loss."""
+    db = org.db
+    sessions: set[tuple[str, str]] = set()
+    for row in db.execute(
+        "SELECT id, status, block_kind, executor_pid FROM tasks WHERE assigned_agent=? AND id IS NOT ? "
+        "AND (status IS NULL OR status NOT IN ('completed','failed','cancelled','superseded'))",
+        (agent, task_id),
+    ).fetchall():
+        tid = _identifier(row["id"])
+        status, block = TaskStatus(row["status"]), row["block_kind"]
+        if status == TaskStatus.IN_PROGRESS and block is None:
+            # Startup can retain a live executor without re-registering it.
+            # A missing PID (including before publication) cannot prove closure.
+            sessions.add(("task", tid))
+            continue
+        if row["executor_pid"] is not None:
+            raise ValueError("unexpected executor on inactive task")
+        if status == TaskStatus.IN_PROGRESS:
+            if block not in (BlockKind.DELEGATED, BlockKind.BLOCKED_ON_JOB):
+                raise ValueError("unknown task block")
+        elif status not in (TaskStatus.PENDING, TaskStatus.ESCALATED) or block is not None:
+            raise ValueError("inconsistent parked task")
+
+    # A running visit normally has an executing native task. Engine 2 keeps
+    # the visit running across a closed native job wait (sequential_jobs.outer_wait).
+    for row in db.execute(
+        "SELECT v.principal, v.state, v.session_id, v.engine_version, t.assigned_agent, "
+        "t.status, t.block_kind, t.current_session_id FROM workflow_seq_visits v "
+        "LEFT JOIN tasks t ON t.id=v.task_id WHERE (v.principal=? OR t.assigned_agent=?) "
+        "AND (v.state IS NULL OR v.state NOT IN ('completed','failed','cancelled','held'))",
+        (agent, agent),
+    ).fetchall():
+        if row["principal"] != row["assigned_agent"] or row["session_id"] != row["current_session_id"]:
+            raise ValueError("inconsistent visit binding")
+        if row["state"] == "queued" and row["session_id"] is None and row["status"] == TaskStatus.PENDING:
+            continue
+        if row["state"] != "running" or not row["session_id"] or row["status"] != TaskStatus.IN_PROGRESS:
+            raise ValueError("unresolved visit")
+        if row["block_kind"] is not None and (row["engine_version"], row["block_kind"]) != (2, BlockKind.BLOCKED_ON_JOB):
+            raise ValueError("inconsistent visit wait")
+
+    # An unclosed launch can outlive even a terminal task. Use the same
+    # journal decoder as startup and skip only the two canonical empty forms.
+    for row in db.execute(
+        "SELECT root_task_id, admission_journal_json FROM task_pause_controls "
+        "WHERE admission_journal_json IS NULL OR admission_journal_json NOT IN (?, ?)",
+        ('{"version":1,"entries":[]}', '{"entries":[],"version":1}'),
+    ).fetchall():
+        for entry in decode_journal(row["admission_journal_json"])["entries"]:
+            if entry["agent"] != agent or entry["owner"] == "job":
+                continue
+            if entry["org"] != org.slug or entry["root_task_id"] != row["root_task_id"]:
+                raise ValueError("inconsistent preparation binding")
+            if (entry["task_id"], entry["session_id"]) == (task_id, session_id):
+                continue
+            if entry["phase"] == "unknown" or entry["context"].get("execution_unknown"):
+                raise ValueError("unresolved task preparation")
+            sessions.add(("task", entry["task_id"]))
+    return sessions
+
+
 def _blockers(org: OrgState, task_id: str, agent: str, session_id: str) -> tuple[list[dict], list[str]]:
     """Caller holds the binding lease and coherent DB read (including the org RLock)."""
     db, tracker = org.db, org.sessions
-    sessions: set[tuple[str, str]] = set()
+    sessions = _persisted_task_sessions(org, task_id, agent, session_id)
     jobs: set[str] = set()
     caller = (task_id, agent, session_id)
     active = tracker.iter_active()

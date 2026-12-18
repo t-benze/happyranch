@@ -259,6 +259,11 @@ exact cleanup task, including its batch and scanner jobs. Another owner session
 (`owner_idle_unknown`) refuses the row. Keep native capture and publication
 failures as batch halts. Never reuse a receipt.
 
+The daemon also checks persisted tasks, workflow visits and unclosed task
+preparations after restart. Another unblocked `in_progress` task counts as
+live even without a tracked session or PID. Delegated and job-blocked rows
+without an executor can be idle. Unresolved ownership refuses cleanup.
+
 After isolation, repeat the read with descriptors held after both tree walks,
 just before deletion. On refusal restore the cache and verify restoration.
 Unproven restoration is an anomaly and stops the batch. A new session can start
@@ -283,8 +288,10 @@ session-bearing rationale, nonce/title, interpreter, workspace cwd, script,
 fresh submission time, terminal status, exit code, complete stdout/stderr, and
 scanner JSON. A positive hit (including cwd, fd or mapping) always blocks.
 An authenticated `unknown` (exit 2, including ESRCH churn or deadline expiry)
-or a confirmed scanner-job timeout with no output is inconclusive. Either
-requires the same affirmative owner-idle proof as `clear_observation`.
+with no hits is inconclusive. A confirmed scanner-job timeout is also
+inconclusive with empty stdout or complete matching `unknown` JSON and
+no hits, regardless of exit code. Each requires the same affirmative
+owner-idle proof as `clear_observation`.
 Missing, stale, mismatched, truncated or malformed job receipts still refuse.
 
 For a whole-worktree candidate the containing worktree is the candidate itself,
@@ -431,7 +438,8 @@ path acquisition. This implementation therefore returns UNKNOWN for negative
 Darwin scans, with `public_region_negative_coverage_unestablished`; it never
 manufactures idle clearance. Its JSON has `coverage.platform=darwin`, native
 boot/ABI/population and explicit lane evidence. The authenticated shell consumer
-validates a separate closed Darwin schema; Linux receipt bytes/contracts remain.
+applies the separate closed Darwin schema only to clear scans. Inconclusive
+results follow the common rules above. Linux receipt bytes remain unchanged.
 The observation retains the caller's existing deadline and finite aggregate caps.
 Task-scratch reports use the same native leaf with their unchanged all-PID
 scope. EPERM/EACCES and incomplete region/thread evidence retain with null
