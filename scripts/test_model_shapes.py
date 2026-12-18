@@ -20,7 +20,7 @@ from runtime.orchestrator._paths import OrgPaths
 from runtime.orchestrator.agent_def import render_agent_text
 from runtime.orchestrator.executor_registry import ExecutorProfile, get_registry
 from runtime.orchestrator.orchestrator import completion_report_from_result_row
-from runtime.orchestrator.run_step import _consume_completion_report
+from runtime.orchestrator.run_step import _build_agent_prompt, _consume_completion_report
 from runtime.orchestrator.task_selection import TaskSelectionError, resolve_task_selection
 from scripts.test_agent_retirement import PREFIX, fixture
 
@@ -135,10 +135,16 @@ async def test_whole_decision_refused_before_child_allocation(tmp_path: Path, ki
         feedback = db.execute("SELECT output_summary FROM task_results WHERE task_id=? AND confidence_score=0", (owner,)).fetchall()
         assert len(feedback) == 1
         if location == "then_retired":
-            assert feedback[0]["output_summary"] == (
+            expected = (
                 "then_retired: `then` chains are retired (THR-437); use a Coding workflow run for code changes, "
                 "or a plain delegate/fanout and send the next step when you wake."
             )
+            assert feedback[0]["output_summary"] == expected
+            assert _build_agent_prompt(org.orchestrator, current, "manager").count(expected) == 1
+            org.orchestrator._audit.log_orchestration_step(
+                owner, current.orchestration_step_count + 1, {"action": "delegate", **child},
+            )
+            assert "then_retired" not in _build_agent_prompt(org.orchestrator, current, "manager")
         else:
             for part in (location, "codex", "shape", "builtin_model_aliases", "Valid options"):
                 assert part in feedback[0]["output_summary"]

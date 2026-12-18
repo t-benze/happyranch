@@ -36,7 +36,7 @@
 | [2026-05-28-thread-talk-self-dispatch-only-design.md](2026-05-28-thread-talk-self-dispatch-only-design.md) | current | not recorded | Thread / Talk Self-Dispatch-Only Rule — Design Spec |
 | [2026-05-28-thread-task-followup-design.md](2026-05-28-thread-task-followup-design.md) | implemented | THR-002 | Thread Task-Followup Re-Invocation — Design Spec |
 | [2026-05-30-dashboard-overhaul-design.md](2026-05-30-dashboard-overhaul-design.md) | implemented | not recorded | Dashboard overhaul — design spec |
-| [2026-05-30-inline-delegation-chain-design.md](2026-05-30-inline-delegation-chain-design.md) | current | not recorded | Inline Delegation Chain — Design |
+| [2026-05-30-inline-delegation-chain-design.md](2026-05-30-inline-delegation-chain-design.md) | retired | THR-437 seq29 | Inline Delegation Chain — Design |
 | [2026-05-30-thread-broadcast-only-design.md](2026-05-30-thread-broadcast-only-design.md) | current | not recorded | Threads: Broadcast-Only, Remove `addressed_to` — Design Spec |
 | [2026-06-01-thread-close-out-removal-and-resume-design.md](2026-06-01-thread-close-out-removal-and-resume-design.md) | current | not recorded | Thread close-out removal + resume — Design |
 | [2026-06-03-subtask-composite-task-design.md](2026-06-03-subtask-composite-task-design.md) | unlisted; retained reference | not recorded | Sub-tasks / Type-Driven Orchestration — Design |
