@@ -100,6 +100,11 @@ type Notice =
 
 type Phase = 'edit' | 'sending';
 
+/** Where the composer's text came from (its one saved copy), if anywhere. */
+type RecoverySource =
+  | { kind: 'draft'; id: string; form: DiscussionFormDraft }
+  | { kind: 'pending'; record: PendingDiscussionSend };
+
 const PREVIEW_DEBOUNCE_MS = 450;
 /** Automatic re-previews of one unchanged draft before an explicit refresh is required. */
 const MAX_AUTO_REFRESH = 3;
@@ -242,32 +247,35 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
   const agents = useMemo(() => agentsQuery.data?.agents ?? [], [agentsQuery.data]);
   const agentOptions = useIdentityOptions(agents);
   const idBase = useId();
-  // The draft being edited here (if any) stays stored until a new command replaces it.
-  const [source, setSource] = useState<PendingDiscussionSend | undefined>(editing);
-  const sourceKey = source?.command.request_key ?? null;
-  const allRecords = usePendingDiscussions(target, slug, taskId);
-  const records = useMemo(() => allRecords.filter((r) => r.command.request_key !== sourceKey), [allRecords, sourceKey]);
-  // An earlier command for this step is still unresolved: no second send until its receipt is known.
-  const blocked = records.some((r) => !r.undelivered);
-
   // The refused-send draft task detail asked to edit is restored once (read
   // again by its own identity, so a discarded draft is not revived). It is
   // never sent from here without a fresh preview and an explicit click.
   const [initialDraft] = useState(() => (
     !editing && draft && target ? readRefusedDiscussionDraft({ target, slug, taskId }, draft.id) : null
   ));
-  // This composer's own draft identity: the restored draft's, else a new one.
-  // A refusal writes (and a later send or Discard removes) only this draft,
-  // never another tab's or composer's draft for the same step.
+  // The composer's ONE recovery source: the saved copy its text came from (a
+  // refused-send draft or a proven-undelivered stored command), or none. It
+  // stays stored until a new command replaces it. Switching to another source
+  // releases this one without deleting it.
+  const [source, setSource] = useState<RecoverySource | null>(() => (
+    editing ? { kind: 'pending', record: editing } : initialDraft ? { kind: 'draft', id: initialDraft.id, form: initialDraft.form } : null
+  ));
+  const sourceKey = source?.kind === 'pending' ? source.record.command.request_key : null;
+  const allRecords = usePendingDiscussions(target, slug, taskId);
+  const records = useMemo(() => allRecords.filter((r) => r.command.request_key !== sourceKey), [allRecords, sourceKey]);
+  // An earlier command for this step is still unresolved: no second send until its receipt is known.
+  const blocked = records.some((r) => !r.undelivered);
+
+  // This composer's own draft identity: the restored draft's, else a new one
+  // (also a new one for each other source it switches to). A refusal writes
+  // (and a later send or Discard removes) only this draft, never another
+  // tab's, composer's or source's draft for the same step.
   const [draftId, setDraftId] = useState(() => initialDraft?.id ?? newDraftId());
   const [restored, setRestored] = useState(initialDraft !== null);
-  // The restored text has not been edited yet: a preview of it is the saved
-  // draft's own preview.
-  const pristineRef = useRef(initialDraft !== null || editing !== undefined);
   const [form, setForm] = useState<DiscussionFormDraft | null>(editing?.form ?? initialDraft?.form ?? null);
-  // Read by the preview callback, which must not restart on these changes.
-  const savedRef = useRef({ restored, draftId, source });
-  savedRef.current = { restored, draftId, source };
+  // Bumped on every source switch: a preview from before it never confirms a
+  // send, even for an identical body.
+  const [sourceEpoch, setSourceEpoch] = useState(0);
   const [phase, setPhase] = useState<Phase>('edit');
   const [notice, setNotice] = useState<Notice | null>(null);
   const [search, setSearch] = useState('');
@@ -297,7 +305,6 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
   }, [form, agentsQuery.isLoading, task, agents, defaultSubject]);
   const current = form ?? emptyForm(task, agents, defaultSubject);
   const update = (patch: Partial<DiscussionFormDraft>) => {
-    pristineRef.current = false;
     setNotice(null);
     setForm({ ...current, ...patch });
   };
@@ -306,6 +313,15 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
   const body = draftBody(current, resolved.unknown.length ? [] : resolved.ids);
   const bodyKey = body ? JSON.stringify(body) : null;
   const locked = phase !== 'edit';
+  // The saved copy's own body: a preview of exactly this body (whatever was
+  // clicked or retyped on the way) is that saved copy's preview.
+  const sourceForm = source ? (source.kind === 'pending' ? source.record.form : source.form) : null;
+  const sourceAgents = sourceForm ? resolveAgentIds(sourceForm.agents, agentOptions) : null;
+  const sourceBody = sourceForm && sourceAgents ? draftBody(activeForm(sourceForm), sourceAgents.unknown.length ? [] : sourceAgents.ids) : null;
+  const sourceBodyKey = sourceBody ? JSON.stringify(sourceBody) : null;
+  // Read by the preview callback, which must not restart on these changes.
+  const savedRef = useRef({ source, sourceBodyKey });
+  savedRef.current = { source, sourceBodyKey };
 
   // The server named the tree's destination: refresh the task views through
   // the existing invalidation path (once per winner per tab) and hide Discuss
@@ -318,7 +334,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
   const discardRestored = () => {
     if (target) clearRefusedDiscussionDraft({ target, slug, taskId }, draftId);
     setDraftId(newDraftId());
-    pristineRef.current = false;
+    setSource(null);
     setRestored(false);
     setNotice(null);
     setForm(emptyForm(task, agents, defaultSubject));
@@ -343,29 +359,29 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
     setPreviewLoading(true);
     setPreviewError(null);
     const timer = window.setTimeout(() => {
+      const previewKey = `${sourceEpoch}:${bodyKey}`;
       actions.preview(JSON.parse(bodyKey) as DiscussionDraftArgs, controller.signal).then(
         (value) => {
           if (controller.signal.aborted) return;
           if (!('audience' in value)) knowWinner(value.thread_id, value.root_id);
-          setPreview({ key: bodyKey, value });
+          setPreview({ key: previewKey, value });
           setPreviewLoading(false);
         },
         (err: unknown) => {
           if (controller.signal.aborted) return;
-          // The saved draft's own unedited text was rejected as sensitive:
-          // remove that saved copy (the text stays only in this dialog).
+          // The saved copy's own content was rejected as sensitive: remove
+          // that one copy (the text stays only in this dialog). Matched by the
+          // previewed body, never by which controls were clicked.
           const saved = savedRef.current;
-          if (pristineRef.current && target && SENSITIVE_CODES.has(errorCode(err) ?? '')) {
-            pristineRef.current = false;
-            if (saved.restored) {
-              clearRefusedDiscussionDraft({ target, slug, taskId }, saved.draftId);
+          if (saved.source && saved.sourceBodyKey === bodyKey && target && SENSITIVE_CODES.has(errorCode(err) ?? '')) {
+            if (saved.source.kind === 'draft') {
+              clearRefusedDiscussionDraft({ target, slug, taskId }, saved.source.id);
               setDraftId(newDraftId());
               setRestored(false);
+            } else {
+              clearPendingDiscussion(saved.source.record.scope, saved.source.record.command.request_key);
             }
-            if (saved.source) {
-              clearPendingDiscussion(saved.source.scope, saved.source.command.request_key);
-              setSource(undefined);
-            }
+            setSource(null);
           }
           setPreview(null);
           setPreviewError(handleError(err));
@@ -378,9 +394,9 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
       controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [actions, bodyKey, locked, refresh]);
+  }, [actions, bodyKey, locked, refresh, sourceEpoch]);
 
-  const shown = preview && preview.key === bodyKey ? preview.value : null;
+  const shown = preview && preview.key === `${sourceEpoch}:${bodyKey}` ? preview.value : null;
   const eligible = shown && shown.eligible ? shown : null;
 
   // Expiry is enforced by the server. Locally an expiring preview is refreshed
@@ -453,9 +469,10 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
       submittingRef.current = false;
       return;
     }
-    // The new stored command now holds this text: the edited draft is replaced.
-    if (source) clearPendingDiscussion(source.scope, source.command.request_key);
-    setSource(undefined);
+    // The new stored command now holds this text: the source it was edited
+    // from (only that one) is replaced.
+    if (source?.kind === 'pending') clearPendingDiscussion(source.record.scope, source.record.command.request_key);
+    setSource(null);
     // So does this composer's own kept draft (only that one): the stored
     // command holds its text now.
     clearRefusedDiscussionDraft(scope, draftId);
@@ -478,7 +495,12 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
         clearPendingDiscussion(scope, key);
         // The unsent form survives reload as a draft (never as a command).
         // Written under this composer's own draft ID: replaces only its own earlier draft.
-        if (keepsRefusedDraft(err)) writeRefusedDiscussionDraft({ id: ownDraftId, scope, form: sent.form, savedAt: Date.now(), code: errorCode(err) });
+        if (keepsRefusedDraft(err)) {
+          writeRefusedDiscussionDraft({ id: ownDraftId, scope, form: sent.form, savedAt: Date.now(), code: errorCode(err) });
+          // That draft is now this composer's source: if the fresh preview
+          // below rejects the same body as sensitive, it is removed again.
+          if (aliveRef.current) setSource({ kind: 'draft', id: ownDraftId, form: sent.form });
+        }
         if (errorCode(err) === 'already_linked') {
           const detail = errorDetail(err);
           knowWinner(text(detail.thread_id), text(detail.root_id));
@@ -537,12 +559,21 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, draft, 
               scope={{ target, slug, taskId }}
               records={records}
               latest={unavailable ? null : { discussion: task.discussion }}
-              onEdit={(restored) => {
+              onEdit={(record) => {
                 if (locked) return;
+                // Switch to this one source: the previous one (a restored or
+                // just-written draft) is released, NOT deleted, and this record
+                // gets its own draft identity. Any preview is invalidated, so
+                // a fresh preview and an explicit click are required.
                 setNotice(null);
-                pristineRef.current = true;
-                setForm(restored.form);
-                setSource(restored);
+                setForm(record.form);
+                setSource({ kind: 'pending', record });
+                setDraftId(newDraftId());
+                setRestored(false);
+                setPreview(null);
+                setExpiredPreview(null);
+                autoRefreshes.current = 0;
+                setSourceEpoch((n) => n + 1);
               }}
             />
           )}

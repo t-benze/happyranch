@@ -97,6 +97,37 @@ export function listPendingDiscussions(target: string, slug: string, taskId?: st
   return out.sort((a, b) => a.savedAt - b.savedAt);
 }
 
+/**
+ * Records written before stored forms were limited to the active destination
+ * can still hold the other destination's text (for example a subject the
+ * preview refused before the Founder switched to an existing thread). Rewrites
+ * each such record of this target + org in place with only its active
+ * fields. The key, exact command, `savedAt` and `undelivered` state are kept
+ * byte for byte, and a record that no longer exists is never written back.
+ */
+function sanitizePendingDiscussions(target: string, slug: string): void {
+  const store = storage();
+  if (!store) return;
+  const prefix = orgPrefix(target, slug);
+  const keys: string[] = [];
+  for (let i = 0; i < store.length; i += 1) {
+    const key = store.key(i);
+    if (key?.startsWith(prefix)) keys.push(key);
+  }
+  for (const key of keys) {
+    try {
+      const raw = store.getItem(key);
+      if (raw === null || !parse(raw, target, slug)) continue;
+      const value = JSON.parse(raw) as Record<string, unknown> & { form: DiscussionFormDraft };
+      const form = activeForm(value.form);
+      if (JSON.stringify(form) === JSON.stringify(value.form)) continue;
+      store.setItem(key, JSON.stringify({ ...value, form }));
+    } catch {
+      // Left as is; it is still read with active fields only.
+    }
+  }
+}
+
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((l) => l());
 
@@ -333,6 +364,10 @@ export function isInFlight(requestKey: string): boolean {
  * with no current Host) yields nothing: no draft is shown or resolved there.
  */
 export function usePendingDiscussions(target: string | null, slug: string, taskId?: string): PendingDiscussionSend[] {
+  // Older records keep inactive fields in durable storage: rewrite them now.
+  useEffect(() => {
+    if (target) sanitizePendingDiscussions(target, slug);
+  }, [target, slug]);
   const snapshot = useSyncExternalStore(
     subscribe,
     () => (target ? JSON.stringify(listPendingDiscussions(target, slug, taskId).map((p) => [p, isInFlight(p.command.request_key)])) : '[]'),

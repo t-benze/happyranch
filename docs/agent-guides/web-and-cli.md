@@ -6121,7 +6121,10 @@ defines the disclosure and delivery rules.
   another Host never sees or resolves it. Stored records and drafts keep only
   the active destination's fields (subject and agents for a new thread, the
   thread ID for an existing one); text typed for the other destination is
-  never persisted. A definitive refusal (a 4xx other
+  never persisted. Records written by an earlier build that still hold the
+  other destination's text are rewritten in place with only the active fields
+  whenever the current target and org's records are read (same key, command
+  and state; a removed record is never written back). A definitive refusal (a 4xx other
   than 408 or 499, or a coded 503) clears only that record, keeps the text and
   shows the reason. `preview_changed` and `already_linked` require a fresh
   preview. A 403, or a 409 after a valid preview (including `already_linked`),
@@ -6132,10 +6135,16 @@ defines the disclosure and delivery rules.
   removes, only that draft, so another tab's draft for the same step is never
   overwritten or deleted. It holds no preview digest, request key or command,
   so it is never replayed or resolved. An `org_secret_content_refused`
-  refusal is never stored, and a preview-only refusal creates no draft. If a
-  restored, unedited draft's fresh preview is refused as
-  `org_secret_content_refused` or `reserved_content`, that saved draft is
-  removed. Older `v1` drafts (one per step) are migrated on first read: each
+  refusal is never stored, and a preview-only refusal creates no draft. The
+  composer has one recovery source at a time: the restored draft, the draft
+  its own refused send just wrote, or a proven-undelivered record opened with
+  its **Edit and send**. Opening another record that way releases the previous
+  source without deleting it, gives the new one its own draft ID and discards
+  any preview, so a fresh preview and an explicit click are needed even for an
+  identical question. If any preview of exactly the source's saved content
+  (compared by the previewed body, however it was reached) is refused as
+  `org_secret_content_refused` or `reserved_content`, that one saved copy is
+  removed and the text stays only in the open dialog. Older `v1` drafts (one per step) are migrated on first read: each
   gets its own draft ID and only its active destination's fields. After a
   reload, task detail lists every draft with **Edit and send** (only while
   the current task read shows the tree unlinked), **Copy text** and
