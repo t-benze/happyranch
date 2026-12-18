@@ -470,6 +470,140 @@ class CleanupOwnerTests(unittest.IsolatedAsyncioTestCase):
             store.save_journal_uncommitted(row)
         await self.receipt('owner_idle_unknown')
 
+    async def test_return_history_bound_and_duplicate(self) -> None:
+        self.historical_attempt(TaskStatus.FAILED, settled=True)
+        self.returned()
+        db = self.org.db
+        # The coherent read joins the caller transaction. Roll back just
+        # the padding to test duplicate matching independently of overflow.
+        db.execute('BEGIN')
+        try:
+            for i in range(255):
+                db.insert_audit_log_uncommitted('TASK-002', 'worker', 'memory_runtime_terminal',
+                                                dict(session_id=f'sess-other-{i}'))
+            await self.receipt()
+            db.insert_audit_log_uncommitted('TASK-002', 'worker', 'memory_runtime_terminal',
+                                            dict(session_id='sess-extra'))
+            with self.subTest(history='unique in overflowing prefix'):
+                await self.receipt('owner_idle_unknown')
+        finally:
+            db.rollback()
+        await self.receipt()
+        self.returned()
+        await self.receipt('owner_idle_unknown')
+
+    async def callback_exit(self, owner, callback) -> None:
+        from runtime.daemon.__main__ import _sweep_on_startup
+        from runtime.orchestrator.producer_move import ProducerMoveAdmission
+        from runtime.orchestrator.thread_move import ThreadMoveAdmission
+        from runtime.platform.session_backend import CleanupStatus, Receipt, TerminalReason
+
+        db, orch = self.org.db, self.org.orchestrator
+        moves = orch._team_moves
+        self.assertTrue(owner.commit())
+        with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                              stdin=subprocess.PIPE) as child:
+            owner.on_started()
+            await callback()
+            await self.receipt('owner_live_session')
+            self.org.sessions.clear('TASK-001', 'worker')
+            db.update_task('TASK-001', status=TaskStatus.PENDING, current_session_id=None)
+            moves.threads = ThreadMoveAdmission(moves)
+            moves.producers = ProducerMoveAdmission(moves)
+            _sweep_on_startup(db, orch._queue, self.org.slug, orch)
+            db.update_task('TASK-001', status=TaskStatus.IN_PROGRESS)
+            self.bind_caller()
+            self.assertTrue(owner.state.attempts[-1].launched)
+            self.assertFalse(owner.state.attempts[-1].settled)
+            self.assertIsNone(child.poll())
+            await self.receipt('owner_idle_unknown')
+            child.communicate(timeout=5)
+            self.assertEqual(child.returncode, 0)
+        # The lost registry cannot supply exit proof. Only the original
+        # writer can publish both attempt and producer settlement.
+        clean = Receipt('synthetic', 'success', CleanupStatus.CLEAN, 0, True, 0)
+        owner.terminal(SimpleNamespace(receipt=clean, terminal_reason=TerminalReason.SUCCESS, cleanup_error=None))
+        await self.receipt('owner_idle_unknown')
+        owner.finish(deferred=False, failed=False)
+        await self.receipt()
+
+    async def thread_callback(self, action: str) -> None:
+        from runtime.models import ThreadMessageKind, ThreadRecord
+
+        db = self.org.db
+        db.insert_thread(ThreadRecord(id='THR-001', subject='Synthetic callback'))
+        db.add_thread_participant('THR-001', 'worker', added_by='founder')
+        db.record_conversational_arrival(thread_id='THR-001', speaker='founder',
+            kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic', recipients=['worker'])
+        token = db.get_reply_delivery_state('THR-001', 'worker').queued_invocation_token
+        owner = db._team_move_coordinator.threads.reserve(token)
+        owner.claim = db.peek_conversational_reply(token)
+        owner.retry_schedule('host', ())
+
+        async def commit_callback():
+            body = dict(thread_id='THR-001', speaker='worker', invocation_token=token, in_response_to_seq=1)
+            if action == 'reply':
+                body['body_markdown'] = 'Synthetic reply'
+            response = await self.client.post(f'{PREFIX}/threads/THR-001/{action}', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(db.get_pending_invocation(token))
+
+        await self.callback_exit(owner, commit_callback)
+
+    async def test_reply_after_registry_loss(self) -> None:
+        await self.thread_callback('reply')
+
+    async def test_decline_after_registry_loss(self) -> None:
+        await self.thread_callback('decline')
+
+    async def test_dream_after_registry_loss(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import DreamStatus
+
+        seed_future(self.org)
+        db = self.org.db
+        owner = db._team_move_coordinator.producers.reserve('dream', 'DRM-001')
+        db.update_dream('DRM-001', status=DreamStatus.RUNNING)
+
+        async def complete():
+            db.commit_dream_completion('DRM-001', 'worker', summary='Done', transcript_path='synthetic',
+                                       new_learnings_count=0, founder_thread_id=None, publications=[])
+
+        await self.callback_exit(owner, complete)
+
+    async def test_wake_after_registry_loss(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import WorkHourStatus
+
+        seed_future(self.org)
+        db = self.org.db
+        owner = db._team_move_coordinator.producers.reserve('wake', 'WH-001')
+        db.work_hours.update('WH-001', status=WorkHourStatus.RUNNING)
+
+        async def spawn():
+            response = await self.client.post(f'{PREFIX}/work-hours/WH-001/spawn',
+                json=dict(summary='Done', routines=[dict(brief='Synthetic')]))
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(db.work_hours.get('WH-001').status, WorkHourStatus.COMPLETED)
+
+        await self.callback_exit(owner, spawn)
+
+    async def test_schedule_after_registry_loss(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import ScheduleStatus
+
+        seed_future(self.org)
+        db = self.org.db
+        db.schedules.update('SCH-001', status=ScheduleStatus.FIRING)
+        owner = db._team_move_coordinator.producers.reserve('schedule', 'SCH-001')
+
+        async def spawn():
+            response = await self.client.post(f'{PREFIX}/schedules/SCH-001/spawn', json=dict(summary='Done'))
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(db.schedules.get('SCH-001').fire_count, 1)
+
+        await self.callback_exit(owner, spawn)
+
     async def test_thread_before_start_and_after_claim(self) -> None:
         from runtime.models import ThreadMessageKind, ThreadRecord
         db = self.org.db

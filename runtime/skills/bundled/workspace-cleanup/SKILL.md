@@ -266,6 +266,13 @@ rows can be idle without a PID. A retained PID requires a unique result for
 the current task, agent and session plus a fresh positive PID absence check.
 An occupied, invalid or indeterminate PID refuses cleanup.
 
+A reply, decline, dream, wake or schedule callback can commit while its
+executor still runs. The daemon checks durable attempts even after losing
+its in-memory owners, including past schedule occurrences. Missing or
+conflicting exit evidence refuses cleanup. When a task needs its own
+executor return, require one matching return within a complete history of
+at most 256 return records for that task. Overflow or duplicates refuse.
+
 An ordinary terminal task may retain unknown Pause history after producer
 exit. The daemon matches ownership and step, checks for live or conflicting
 owners and requires an exact result and absent PID for the last session.

@@ -796,6 +796,20 @@ or `owner_nonterminal_job`. Unavailable, partial or unknown state returns
 `idle=false` with `owner_idle_unknown`. A successful CLI read alone grants
 nothing. Require the matching receipt, Boolean true and three empty lists.
 
+A reply, decline or native completion can commit before the executor exits.
+Within the same bounded snapshot, replay thread attempts by invocation and
+native dream, wake and schedule attempts across all occurrences, even after
+a fire advances the schedule. Registry loss does not close an attempt.
+Require matching ownership, producer settlement and settled, quiescent
+attempts. An unclaimed thread preparation with no attempts cannot have
+launched. A failed thread spawn may instead have the unique THR-407 seq88
+retirement record for its final unlaunched attempt, bound to that preparation
+and final lifecycle row. Earlier attempts must still be quiescent.
+Keep terminal legacy records that predate lifecycle recording separate.
+Missing or conflicting exit evidence, more than 32,768 thread lifecycle
+rows for the owner, or exhaustion of the shared snapshot budget refuses
+cleanup. These reads never settle a producer or change delivery state.
+
 The same snapshot checks persisted tasks because startup can retain a live
 executor without rebuilding its tracker entry. Every other owner task in
 `in_progress` with no block counts as live, even before PID publication.
@@ -833,6 +847,11 @@ quiescence, Pause release or permission to retry.
   the first and current session, a zombie flag, cancellation timestamp,
   later `zombie_cancelled` audit and fresh PID absence. Ordinary cancellation
   alone cannot establish exit.
+
+When a task needs a `memory_runtime_terminal` return, read at most 257
+records for that task using the task ID index. The 257th record means
+overflow. Require exactly one matching session in the complete history
+of at most 256 records. Duplicate matches and overflow both refuse.
 
 Terminal status or settlement alone never suffices. Other unresolved
 preparations, unknown states and failed reads refuse cleanup.

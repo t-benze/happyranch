@@ -1,6 +1,7 @@
 """Read-only owner snapshot for a live cleanup task. No admission reservation."""
 from __future__ import annotations
 
+from datetime import datetime
 import json
 from typing import TYPE_CHECKING
 
@@ -42,19 +43,26 @@ def _result_id(org: OrgState, tid: str, agent: str, sid: str) -> int | None:
 def _returned(org: OrgState, entry: dict) -> bool:
     # The orchestrator records returned only after _run_agent_impl returns.
     # A newer SID's PID cannot establish exit of this earlier executor.
-    matches = []
-    for row in org.db.execute(
-        "SELECT agent, payload FROM audit_log WHERE task_id=? AND action='memory_runtime_terminal'",
+    rows = org.db.execute(
+        "SELECT agent, payload FROM audit_log INDEXED BY idx_audit_log_task_id "
+        "WHERE task_id=? AND action='memory_runtime_terminal' ORDER BY id LIMIT 257",
         (entry["task_id"],),
-    ).fetchall():
+    ).fetchall()
+    if len(rows) > 256:
+        return False
+    found = False
+    for row in rows:
         record = json.loads(row["payload"])
-        if record["session_id"] == entry["session_id"]:
-            matches.append(row["agent"] == entry["agent"]
-                           and all(record[k] == entry[k] for k in ("org", "task_id", "agent"))
-                           and record["binding_known"] is True and record["outcome"] == "returned"
-                           and type(record["launched_callbacks"]) is int and record["launched_callbacks"] == 1
-                           and type(record["returncode"]) is int)
-    return matches == [True]
+        if record["session_id"] != entry["session_id"]:
+            continue
+        if (found or row["agent"] != entry["agent"]
+                or any(record[k] != entry[k] for k in ("org", "task_id", "agent"))
+                or record["binding_known"] is not True or record["outcome"] != "returned"
+                or type(record["launched_callbacks"]) is not int or record["launched_callbacks"] != 1
+                or type(record["returncode"]) is not int):
+            return False
+        found = True
+    return found
 
 
 def _launch_boundary(org: OrgState, entry: dict, kind: str) -> bool:
@@ -192,6 +200,117 @@ def _persisted_task_sessions(org: OrgState, task_id: str, agent: str, session_id
     return sessions, closed
 
 
+def _thread_exits(org: OrgState, agent: str, sessions: set[tuple[str, str]]) -> None:
+    threads = org.orchestrator._team_moves.threads
+    # Group once per snapshot. Replaying every sibling for every invocation
+    # can exhaust the census budget on a long-running thread.
+    histories = {}
+    rows = org.db.execute(
+        "SELECT id, task_id, agent, payload FROM audit_log INDEXED BY idx_audit_log_action "
+        "WHERE action='thread_move_lifecycle' AND agent=? ORDER BY id LIMIT 32769", (agent,),
+    ).fetchall()
+    if len(rows) > 32768:
+        raise ValueError("thread history overflow")
+    for row in rows:
+        (_, state), = threads.store._decode_states(row["task_id"], (row,), check=lambda: None)
+        histories.setdefault(state.invocation_id, []).append((row, state))
+
+    for row in org.db.execute("SELECT * FROM thread_invocations WHERE agent_name=?", (agent,)).fetchall():
+        inv = org.db._row_to_invocation(row)
+        history = histories.pop(inv.id, ())
+        if inv.status == ThreadInvocationStatus.PENDING and inv.started_at is not None:
+            sessions.add(("thread", _identifier(inv.thread_id)))
+            continue
+        if inv.id in threads.live:
+            if threads.live[inv.id].state.agent_id != agent:
+                raise ValueError("conflicting thread owner")
+            continue  # Already a veto, including before claim.
+        if not history:
+            if (inv.started_at is not None or inv.session_id is not None) and not (
+                    threads._pre_lifecycle_settled_uncommitted(inv, threads.controls.get(inv.id))):
+                raise ValueError("missing thread history")
+            continue
+        item, state = list(threads.store._replay_selected(inv, history, check=lambda: None))[-1]
+        if state.thread_id != inv.thread_id:
+            raise ValueError("conflicting thread binding")
+        # Claim and possible launch commit together. An unclaimed, empty
+        # preparation never got as far as an executor.
+        if not state.attempts and inv.started_at is None and inv.session_id is None:
+            continue
+        if (not state.attempts or inv.session_id != state.session_id or inv.started_at is None
+                or not state.producer_settled or state.failed_cleanup
+                or any(not a.settled for a in state.attempts)):
+            raise ValueError("unresolved thread attempt")
+        if inv.status in (ThreadInvocationStatus.CONSUMED, ThreadInvocationStatus.DECLINED) and not any(
+                a.launched for a in state.attempts):
+            raise ValueError("missing thread launch")
+        if all(a.quiescent for a in state.attempts):
+            continue
+        # THR-407 seq88 records failed pre-launch retirement separately,
+        # without rewriting the non-quiescent final attempt.
+        last = state.attempts[-1]
+        facts = threads.store.spawn_failure_evidence_uncommitted(inv)
+        if len(facts) != 1:
+            raise ValueError("missing or ambiguous spawn retirement")
+        audit_id, fact = facts[0]
+        if (inv.status != ThreadInvocationStatus.FAILED or state.deferred or last.launched
+                or last.boundary != "host" or last.no_launch_deferred or not last.possible_launch
+                or last.quiescent or not all(a.quiescent for a in state.attempts[:-1])
+                or audit_id <= item["id"] or fact.lifecycle_audit_id != item["id"]
+                or fact.owner.preparation_id != state.preparation_id or fact.owner.attempt_id != last.attempt_id):
+            raise ValueError("unproven thread exit")
+    if histories:
+        raise ValueError("orphan thread history")
+
+
+def _native_exits(org: OrgState, agent: str, sessions: set[tuple[str, str]]) -> None:
+    producers = org.orchestrator._team_moves.producers
+    # One strict replay under the caller's cumulative row/byte/VM/time
+    # budget. A schedule callback advances the occurrence before exit.
+    sources = set()
+    callbacks = {}
+    for kind, table, running, completion in (
+        ("dream", "dreams", DreamStatus.RUNNING, "ended_at"),
+        ("wake", "work_hours", WorkHourStatus.RUNNING, "ended_at"),
+        ("schedule", "schedules", ScheduleStatus.FIRING, "last_fired_at"),
+    ):
+        for row in org.db.execute(
+            f"SELECT id, status, {completion} AS finished FROM {table} WHERE agent_name=?", (agent,),
+        ).fetchall():
+            key = (kind, _identifier(row["id"]))
+            sources.add(key)
+            status = type(running)(row["status"])
+            if status == running:
+                sessions.add(key)
+            elif status in ("completed", "fired") or (kind == "schedule" and row["finished"] is not None):
+                callbacks[key] = datetime.fromisoformat(row["finished"])
+    for state in producers.history_uncommitted().values():
+        if state.kind not in {"dream", "wake", "schedule"}:
+            continue
+        key = (state.kind, state.source_id)
+        if (state.agent_id == agent) != (key in sources):
+            raise ValueError("conflicting producer binding")
+        if state.agent_id != agent:
+            continue
+        if state.kind != "schedule" and state.occurrence_id != state.source_id:
+            raise ValueError("conflicting producer occurrence")
+        if any(a.launched for a in state.attempts):
+            callbacks.pop(key, None)
+        if key in sessions:
+            continue  # A running source or registered producer already vetoes removal.
+        if (not state.producer_settled or state.failed_cleanup
+                or any(not a.settled or not a.quiescent for a in state.attempts)):
+            raise ValueError("unresolved native attempt")
+    if callbacks:
+        # Legacy callbacks can predate native lifecycle recording. Never
+        # interpret a missing current launch history as a closed producer.
+        first = org.db.execute(
+            "SELECT timestamp FROM audit_log WHERE action='producer_move_lifecycle' ORDER BY id LIMIT 1",
+        ).fetchone()
+        if first is None or max(callbacks.values()) >= datetime.fromisoformat(first["timestamp"]):
+            raise ValueError("missing native callback history")
+
+
 def _blockers(org: OrgState, task_id: str, agent: str, session_id: str) -> tuple[list[dict], list[str]]:
     """Caller holds the binding lease and coherent DB read (including the org RLock)."""
     db, tracker = org.db, org.sessions
@@ -258,21 +377,8 @@ def _blockers(org: OrgState, task_id: str, agent: str, session_id: str) -> tuple
         else:
             raise ValueError("unrecognized producer")
 
-    # Do not page presentation lists or filter out unrecognized states.
-    for row in db.execute(
-        "SELECT thread_id, status, started_at FROM thread_invocations WHERE agent_name = ? "
-        "AND (status IS NULL OR status NOT IN ('consumed','declined','timeout','failed'))", (agent,),
-    ).fetchall():
-        if ThreadInvocationStatus(row["status"]) == ThreadInvocationStatus.PENDING and row["started_at"] is not None:
-            sessions.add(("thread", _identifier(row["thread_id"])))
-    for kind, table, running in (
-        ("dream", "dreams", DreamStatus.RUNNING),
-        ("wake", "work_hours", WorkHourStatus.RUNNING),
-        ("schedule", "schedules", ScheduleStatus.FIRING),
-    ):
-        for row in db.execute(f"SELECT id, status FROM {table} WHERE agent_name = ?", (agent,)).fetchall():
-            if type(running)(row["status"]) == running:
-                sessions.add((kind, _identifier(row["id"])))
+    _thread_exits(org, agent, sessions)
+    _native_exits(org, agent, sessions)
     for row in db.execute(
         "SELECT id, task_id, status FROM jobs WHERE agent_name = ? "
         "AND (status IS NULL OR status NOT IN (?, ?, ?))",
