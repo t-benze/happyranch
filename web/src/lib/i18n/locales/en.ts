@@ -5802,6 +5802,7 @@ export const en = {
   "tasks.discuss.preview.inactive": "(inactive)",
   "tasks.discuss.preview.founder": "You (Founder)",
   "tasks.discuss.preview.guest": "Guest {guest} ({state})",
+  "tasks.discuss.preview.endedGuests": "Ended guest seats (no longer readers)",
   "tasks.discuss.preview.selected": "Selected step",
   "tasks.discuss.preview.root": "Top-level task",
   "tasks.discuss.preview.ownerAbsent": "The assignee {agent} isn’t in this thread and won’t be added.",

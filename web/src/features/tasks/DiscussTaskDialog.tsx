@@ -13,6 +13,8 @@
  *     into a thread subject the card itself would withhold.
  *   - A stale preview (409 preview_changed) needs a fresh preview and another
  *     explicit click; a refusal keeps the text and shows the reason.
+ *   - A preview showing an existing link, or a direct already_linked refusal,
+ *     refreshes the task views and hides Discuss task for the steps it names.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -56,6 +58,7 @@ import {
   type DiscussionScope,
   type PendingDiscussionSend,
 } from './discussionStore';
+import { noteDiscussionWinner } from './discussionWinners';
 
 interface Props {
   /** The selected task (any step of the tree). */
@@ -100,6 +103,18 @@ const REFUSAL_KEYS: Record<string, MessageKey> = {
   org_secret_content_refused: 'tasks.discuss.error.secretContent',
   invalid_task_id: 'tasks.discuss.error.generic',
   invalid_request_key: 'tasks.discuss.error.generic',
+};
+
+/**
+ * Guest seat states reuse the thread rail's catalog keys (features/threads
+ * guestSeatState.ts; features may not import each other). Unknown codes stay
+ * verbatim.
+ */
+const GUEST_STATE_KEYS: Record<string, MessageKey> = {
+  invited: 'threads.page.guest.state.invited',
+  joined: 'threads.page.guest.state.joined',
+  listening: 'threads.page.guest.state.listening',
+  ended: 'threads.page.guest.state.ended',
 };
 
 const INELIGIBLE_KEYS: Record<string, MessageKey> = {
@@ -246,6 +261,14 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   const bodyKey = body ? JSON.stringify(body) : null;
   const locked = phase !== 'edit';
 
+  // The server named the tree's destination: refresh the task views through
+  // the existing invalidation path (once per winner per tab) and hide Discuss
+  // task for these steps. Never navigates, resends or marks this text sent.
+  const knowWinner = useCallback((threadId: string, rootId: string) => {
+    if (!target || !threadId) return;
+    if (noteDiscussionWinner(target, slug, [taskId, rootId], threadId)) void actions.settled(threadId).catch(() => undefined);
+  }, [target, slug, taskId, actions]);
+
   const handleError = useCallback((err: unknown): Notice => {
     // A former name means our identity data is stale: refresh it (read-only).
     if (errorCode(err) === 'former_name' && slug) void readIdentities.mutateAsync({ slug }).catch(() => undefined);
@@ -268,6 +291,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
       actions.preview(JSON.parse(bodyKey) as DiscussionDraftArgs, controller.signal).then(
         (value) => {
           if (controller.signal.aborted) return;
+          if (!('audience' in value)) knowWinner(value.thread_id, value.root_id);
           setPreview({ key: bodyKey, value });
           setPreviewLoading(false);
         },
@@ -376,6 +400,10 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
       if (!onTarget()) return;
       if (isDefinitiveRefusal(err)) {
         clearPendingDiscussion(scope, key);
+        if (errorCode(err) === 'already_linked') {
+          const detail = errorDetail(err);
+          knowWinner(text(detail.thread_id), text(detail.root_id));
+        }
         if (!aliveRef.current) return;
         setPreview(null);
         setNotice(handleError(err));
@@ -497,6 +525,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
               onSelect={(threadId) => update({ threadId })}
               loading={threadsQuery.isLoading}
               error={threadsQuery.isError}
+              onRetry={() => void threadsQuery.retry()}
               hasMore={threadsQuery.hasNextPage}
               loadingMore={threadsQuery.isFetchingNextPage}
               onMore={() => void threadsQuery.fetchNextPage()}
@@ -551,6 +580,7 @@ function ThreadPicker(props: {
   onSelect: (threadId: string) => void;
   loading: boolean;
   error: boolean;
+  onRetry: () => void;
   hasMore: boolean;
   loadingMore: boolean;
   onMore: () => void;
@@ -569,10 +599,9 @@ function ThreadPicker(props: {
       />
       {props.loading ? (
         <p className="text-text-muted text-xs">{t('tasks.discuss.threadsLoading')}</p>
-      ) : props.error ? (
-        <p className="text-feedback-danger text-xs">{t('tasks.discuss.threadsError')}</p>
       ) : props.threads.length === 0 ? (
-        <p className="text-text-muted text-xs">{t('tasks.discuss.noThreads')}</p>
+        // A failed read shows only its Retry below, not "no match".
+        props.error ? null : <p className="text-text-muted text-xs">{t('tasks.discuss.noThreads')}</p>
       ) : (
         <ul role="radiogroup" aria-label={t('tasks.discuss.threadList')} className="border-border-default flex max-h-48 flex-col overflow-y-auto rounded-md border">
           {props.threads.map((th) => {
@@ -602,8 +631,15 @@ function ThreadPicker(props: {
           })}
         </ul>
       )}
+      {/* A failed first page or Load more keeps loaded rows, search, selection and the question; Retry repeats the failed read. */}
+      {props.error && !props.loading && (
+        <div role="alert" className="flex min-w-0 flex-wrap items-center gap-2">
+          <p className="text-feedback-danger min-w-0 flex-1 text-xs">{t('tasks.discuss.threadsError')}</p>
+          <Button type="button" size="sm" variant="outline" onClick={props.onRetry} disabled={props.disabled}>{t('common.retry')}</Button>
+        </div>
+      )}
       {props.hasMore && !props.loading && (
-        <Button type="button" size="sm" variant="ghost" className="self-start" onClick={props.onMore} loading={props.loadingMore} disabled={props.disabled}>
+        <Button type="button" size="sm" variant="ghost" className="self-start" onClick={props.onMore} loading={props.loadingMore} disabled={props.disabled || props.error}>
           {t('tasks.discuss.loadMore')}
         </Button>
       )}
@@ -685,6 +721,9 @@ function PreviewPanel(props: {
     ? t('tasks.discuss.preview.newThread', { subject: p.destination.subject })
     : t('tasks.discuss.preview.existingThread', { thread: p.destination.thread_id ?? '', subject: p.destination.subject });
   const outcome = p.outcome;
+  const guestState = (state: string) => (Object.prototype.hasOwnProperty.call(GUEST_STATE_KEYS, state) ? t(GUEST_STATE_KEYS[state]) : state);
+  const currentGuests = p.audience.guests.filter((g) => g.state !== 'ended');
+  const endedGuests = p.audience.guests.filter((g) => g.state === 'ended');
   return (
     <section className={box} aria-busy={props.loading}>
       {heading}
@@ -718,11 +757,22 @@ function PreviewPanel(props: {
                 {p.audience.inactive_agents?.includes(agent) && <> {t('tasks.discuss.preview.inactive')}</>}
               </span>
             ))}
-            {p.audience.guests.map((g) => (
-              <span key={g.guest_id} className="text-attention-text text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: g.state })}</span>
+            {currentGuests.map((g) => (
+              <span key={g.guest_id} className="text-attention-text text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: guestState(g.state) })}</span>
             ))}
           </dd>
         </div>
+        {/* Ended seats no longer read the thread: shown apart from current readers. */}
+        {endedGuests.length > 0 && (
+          <div className="flex min-w-0 flex-col gap-1 sm:col-span-2">
+            <dt className="text-text-muted text-xs">{t('tasks.discuss.preview.endedGuests')}</dt>
+            <dd className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+              {endedGuests.map((g) => (
+                <span key={g.guest_id} className="text-text-secondary text-xs">{t('tasks.discuss.preview.guest', { guest: g.guest_id, state: guestState(g.state) })}</span>
+              ))}
+            </dd>
+          </div>
+        )}
         <TaskLine label={t('tasks.discuss.preview.selected')} card={p.selected} link />
         <TaskLine label={t('tasks.discuss.preview.root')} card={p.root} />
       </dl>
