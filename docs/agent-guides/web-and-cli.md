@@ -6135,14 +6135,20 @@ defines the disclosure and delivery rules.
   thread ID and question), never the preview digest, request key or command.
   `org_secret_content_refused` and `reserved_content`, from the commit or a
   preview, keep nothing and remove the tab's copy for that step, as do a
-  successful send and **Discard**. When **Send** starts the commit request
-  for exactly the text the tab's copy holds, the same click synchronously
-  removes that copy (after the request starts, with no await or storage step
-  before it), so the pending command's receipt recovery alone owns that text:
-  the dialog never shows both "Send not confirmed yet" and "not sent" for it,
-  and no delivered copy is left after a receipt proves delivery. A different,
-  unrelated copy for the step stays stored. A renewed definitive refusal
-  writes the text again. Reopening
+  successful send and **Discard**. Matching is by submitted destination and
+  question: the tab's copy is resolved through the same path that builds the
+  preview and commit body (recipients resolved to agent IDs with the current
+  agent list, so `qa_engineer` and `qa_engineer, ` match) and compared with
+  the body actually sent. When **Send** starts a commit whose submitted body
+  matches the tab's copy, the same click synchronously removes that copy, so
+  the pending command's receipt recovery alone owns that text: the dialog
+  never shows both "Send not confirmed yet" and "not sent" for it, and no
+  delivered copy is left after a receipt proves delivery. The existing
+  pending-command write still precedes the commit request; only this new
+  tab-storage work follows commit initiation, with no await or storage step
+  added before it. A copy with a different destination or question, or one
+  that cannot be resolved (unknown recipient, blank field), stays stored. A
+  renewed definitive refusal writes the text again. Reopening
   **Discuss task** for the step in the same tab (for example after a reload)
   restores it into the composer with a localized notice and **Discard**;
   sending still needs a fresh preview and the explicit click. Choosing **Edit

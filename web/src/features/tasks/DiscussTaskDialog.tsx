@@ -150,6 +150,19 @@ function draftBody(form: DiscussionFormDraft, agentIds: string[]): DiscussionDra
   return form.threadId ? { question: form.question, existing: { thread_id: form.threadId } } : null;
 }
 
+/** The preview/commit body for a form: any unknown recipient token blocks it. */
+function submittedBody(form: DiscussionFormDraft, resolved: { ids: string[]; unknown: string[] }): DiscussionDraftArgs | null {
+  return draftBody(form, resolved.unknown.length ? [] : resolved.ids);
+}
+
+/**
+ * The one definition of "the same send": the submitted destination (resolved
+ * recipient IDs) and question of a preview or commit body.
+ */
+function submittedKey(body: DiscussionDraftArgs): string {
+  return JSON.stringify([body.question, body.new?.subject ?? null, body.new?.agent_ids ?? null, body.existing?.thread_id ?? null]);
+}
+
 function errorCode(err: unknown): string | null {
   if (err instanceof ApiError) return err.code;
   const code = (err as { code?: unknown } | null)?.code;
@@ -293,7 +306,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   };
 
   const resolved = resolveAgentIds(current.agents, agentOptions);
-  const body = draftBody(current, resolved.unknown.length ? [] : resolved.ids);
+  const body = submittedBody(current, resolved);
   const bodyKey = body ? JSON.stringify(body) : null;
   const locked = phase !== 'edit';
 
@@ -429,10 +442,16 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     try {
       const committing = actions.commit(sent.command);
       // The commit request has started. If this tab's refused copy for the step
-      // is this exact text, the pending command's receipt recovery owns it from
-      // now on (synchronously, in this click); a renewed definitive refusal
-      // writes it again. A different, unrelated copy stays stored.
-      retireRefusedDraft(scope, sent.form);
+      // would submit this exact destination and question (resolved through the
+      // same path as this body), the pending command's receipt recovery owns it
+      // from now on (synchronously, in this click); a renewed definitive
+      // refusal writes it again. A different or unresolvable copy stays stored.
+      const sentKey = submittedKey(sent.command);
+      retireRefusedDraft(scope, (draft) => {
+        const stored = restoredForm(sent.form, draft);
+        const storedBody = submittedBody(stored, resolveAgentIds(stored.agents, agentOptions));
+        return storedBody !== null && submittedKey(storedBody) === sentKey;
+      });
       setRestored(null);
       setNotKept(false);
       const receipt = await committing;

@@ -100,12 +100,14 @@ export function removeRefusedDraft(scope: DiscussionScope): void {
 }
 
 /**
- * Removes this tab's draft for the step only when it holds exactly the sent
- * form's reviewed fields (best-effort, synchronous): the pending command now
- * owns that text. A different draft for the step is left as it is.
+ * Removes this tab's draft for the step only when it describes the submitted
+ * command (best-effort, synchronous): the pending command now owns that text.
+ * `isSubmitted` is the caller's single definition of equality: the stored
+ * draft normalized through the same path that builds the preview and commit
+ * body (resolved recipients), compared with the body actually sent. A draft
+ * that differs, or cannot be normalized (unknown recipient, blank field), stays.
  */
-export function retireRefusedDraft(scope: DiscussionScope, form: DiscussionFormDraft): void {
-  const sent = fromForm(form);
+export function retireRefusedDraft(scope: DiscussionScope, isSubmitted: (draft: RefusedDraft) => boolean): void {
   const stored = readRefusedDraft(scope);
-  if (sent && stored && JSON.stringify(stored) === JSON.stringify(sent)) removeRefusedDraft(scope);
+  if (stored && isSubmitted(stored)) removeRefusedDraft(scope);
 }
