@@ -404,6 +404,12 @@ class NextStep(BaseModel):
     rationale: str | None = None
     attestation: ManagerSupersessionAttestation | None = None
 
+    def has_retired_chain_fields(self) -> bool:
+        """Include children even when the selected action ignores them."""
+        return bool(self.then) or self.expect_verdict is not None or any(
+            child.then or child.expect_verdict is not None for child in self.children
+        )
+
     @model_validator(mode="before")
     @classmethod
     def _supersede_is_a_closed_payload(cls, value: object) -> object:

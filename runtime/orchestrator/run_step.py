@@ -3135,11 +3135,7 @@ def _consume_completion_report_body(
         )
 
     # ---- 7. Dispatch on action ----
-    # Ordinary decisions accept both fields at the root and on every child,
-    # even in positions the selected action would otherwise ignore.
-    if decision.then or decision.expect_verdict is not None or any(
-        child.then or child.expect_verdict is not None for child in decision.children
-    ):
+    if decision.has_retired_chain_fields():
         _feedback_and_reenqueue(orch, expected_claim, THEN_RETIRED)
         return
 

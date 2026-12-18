@@ -176,7 +176,12 @@ def _child_landed_terminal_report_in_view(orch: "Orchestrator", child: "TaskReco
             return None
     # Use the ordinary consumer's parser for both structured decisions and
     # its supported legacy JSON-in-output_summary representation.
-    if Orchestrator._parse_next_step(orch, report).action in (
+    decision = Orchestrator._parse_next_step(orch, report)
+    # A task owner must correct even a done/escalate before its parent can join.
+    # Subtask summaries are leaf output, not owner decisions.
+    if child.task_type == "task" and decision.has_retired_chain_fields():
+        return None
+    if decision.action in (
         'delegate', 'fanout', 'parallel', 'workflow_start', 'workflow_control', 'workflow_wait',
     ):
         # Delegation/fanout opens more work; wait for the child's terminal row.

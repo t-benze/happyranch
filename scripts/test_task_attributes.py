@@ -3400,6 +3400,50 @@ class DecisionCreationTests(unittest.IsolatedAsyncioTestCase):
         self.finish(children[-1])
         self.assertEqual(self.queue(), [owner])
 
+    async def test_fanout_waits_for_corrected_manager_decision(self):
+        from runtime.orchestrator.fanout_dispatch import fanout_join_ready
+        from runtime.orchestrator.orchestrator import completion_report_from_result_row
+        from runtime.orchestrator.run_step import _consume_completion_report
+
+        db, orch = self.org.db, self.org.orchestrator
+        for decision in (
+            {"action": "done", "then": [{}]},
+            {"action": "escalate", "children": [{"agent": "worker", "prompt": "Unused", "expect_verdict": "PASS"}]},
+        ):
+            for sibling_first in (True, False):
+                with self.subTest(action=decision["action"], sibling_first=sibling_first):
+                    owner = self.consume({"action": "fanout", "width_cap_ack": 2, "children": [
+                        {"agent": "manager", "prompt": "Decide"},
+                        {"agent": "worker", "prompt": "Independent"}]})
+                    manager, sibling = db.get_children(owner)
+                    self.assertCountEqual(self.queue(), [manager, sibling])
+                    sid = manager + "-first"
+                    db.update_task(manager, status=TaskStatus.IN_PROGRESS,
+                        current_session_id=sid, orchestration_step_count=1)
+                    db.insert_task_result(manager, "manager", sid, "Needs correction", 90,
+                        decision_json=json.dumps(decision))
+                    row = db.get_latest_task_result(manager, "manager", sid)
+
+                    # A sibling can finish after the callback lands but before consumption.
+                    if sibling_first:
+                        self.finish(sibling)
+                        self.assertEqual(self.queue(), [])
+                        self.assertFalse(fanout_join_ready(orch, db.get_task(owner)))
+                    _consume_completion_report(orch, manager, completion_report_from_result_row(manager, row),
+                        result_row_id=row["id"], reclaim_terminal_worktree=False)
+                    self.feedback(manager, "then_retired")
+                    if not sibling_first:
+                        self.finish(sibling)
+                        self.assertEqual(self.queue(), [])
+                    self.assertFalse(fanout_join_ready(orch, db.get_task(owner)))
+
+                    db.update_task(manager, status=TaskStatus.IN_PROGRESS,
+                        current_session_id=manager + "-corrected", orchestration_step_count=2)
+                    self.consume({"action": "done", "summary": "Corrected"}, manager)
+                    self.assertEqual(db.get_task(manager).status, TaskStatus.COMPLETED)
+                    self.assertTrue(fanout_join_ready(orch, db.get_task(owner)))
+                    self.assertEqual(self.queue(), [owner])
+
     async def test_d08_d09_all_fanout_targets_before_allocation(self):
         await self.create()
         import runtime.infrastructure.db.tasks as task_writers

@@ -68,6 +68,9 @@ THR-437 seq29 retired inline delegation. For `delegate`, `fanout` (including
 `expect_verdict` at the decision root or on any `children` entry returns
 `then_retired` before dispatch, even if the action ignores that entry.
 The owner returns to PENDING with one feedback wake for correction.
+For a decision-capable fanout child, a rejected `done` or `escalate` cannot
+wake the parent or satisfy the join, even before feedback is recorded.
+The parent waits for a terminal outcome from that child.
 Use a Coding workflow run for code changes or issue a new delegate or
 fanout decision on wake.
 
