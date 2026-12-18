@@ -3125,9 +3125,8 @@ Contract (founder-approved in THR-028; refined in THR-078):
    fresh decision step. Multiple independent failures remain distinct durable
    context; they do not activate a runtime ceiling, reset, or upward route.
 
-5. **Fan-out join context.** On a fan-out parent, per-slice terminal context
-   (including the exhausted-slice trigger) is injected via
-   `_inject_fanout_join_context`, giving the task owner per-slice detail.
+5. **Fan-out join context.** `_inject_fanout_join_context` records per-child
+   context in the `fanout_join` audit row for the parent’s next prompt.
 
 6. **Chain-leg failure.** A failed workflow chain leg (subtask FAILED, not
    COMPLETED) clears the active chain and hands the actual decision owner back

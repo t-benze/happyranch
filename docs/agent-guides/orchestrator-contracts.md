@@ -4345,6 +4345,39 @@ stays a plumbing test. Genuine recovered subprocess CLI Part C and multi-org
 `DaemonState` Part D remain the following serial work; the feature is not
 complete and the dual-text feature remains unaccepted.
 
+## Fan-out
+
+Use `fanout` (alias `parallel`) to run 2–8 independent children in parallel.
+Set `width_cap_ack` to the exact child count. Assign disjoint file sets and
+delegate any shared-file work serially after the join.
+
+- **Hard failure.** Dispatch fails the task for an invalid width, a missing
+  or mismatched acknowledgement, or unavailable reviewer configuration.
+  Each child and `then` leg needs an agent and an existing workspace.
+  An empty `then` leg prompt also fails the task.
+- **Feedback.** The owner gets another decision step if a child is out of
+  scope, a required retry link is missing or invalid, or a model, effort or
+  attribute selection is invalid. The same applies when a configured reviewer
+  omits `expect_verdict` on the first or any later leg of a pipeline with
+  `then`. No children spawn. Initial attachment errors follow the
+  [bounded feedback rules](#manager-decision-contract).
+- **Retries (THR-078).** If this parent has a failed child assigned to the
+  target agent, even the first retry requires `revisit_of_task_id`. Link to
+  that agent’s failed child under this parent. A verified predecessor root
+  may supply the link only if no unresolved local failure is bypassed.
+
+Plain worker children (`task_type=subtask`) are read-only result contributors.
+Plain team-manager children (`task_type=task`) can make decisions and delegate.
+A nonempty `then` or a non-null `expect_verdict` makes the child a passive
+pipeline carrier. Its legs run the [inline chain](#inline-delegation-chains)
+and the carrier contributes one outcome. Carriers retire with `then` (THR-437).
+
+The orchestrator creates all children atomically and parks the parent in
+`in_progress(delegated)` with `active_fanout` set to the `spawned` state.
+Once all children have terminal outcomes, the parent wakes once for the join.
+The orchestrator records `width`, `children_ids` and `context_markdown` in
+the `fanout_join` audit row for the owner’s prompt and clears `active_fanout`.
+
 ## Inline Delegation Chains
 
 Per-target optional attributes, carrier/implicit-first values, trusted provenance

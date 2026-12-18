@@ -29,8 +29,8 @@ reads, Web, wake notices and step task text display the same readable run ID.
 
 Use a bundled sequential workflow for a well-scoped, repeatable process whose
 declared roles, inputs, outcomes and correction edges fit the authorized request.
-Keep ordinary `delegate`/`then` and disjoint `fanout` chains for open-ended work;
-use a manager-led root when scope, design or dependencies need ongoing judgment.
+Keep ordinary `delegate`/`then` chains and disjoint `fanout` for open-ended work.
+Use a manager-led root when scope, design or dependencies need ongoing judgment.
 These mechanisms remain supported. Do not create a parallel chain for steps
 already owned by a workflow run. This guidance grants no adoption, setup or live
 run authorization beyond your actual brief.
@@ -540,7 +540,7 @@ For formal invariants and historical binding details consult the
 [reusable workflow contract](../../../../docs/agent-guides/contracts/reusable-workflows.md)
 and [Coding contract](../../../../docs/agent-guides/contracts/coding-workflow.md).
 Keep generic task lifecycle and final callback ordering in [start-task](../start-task/SKILL.md).
-then/fanout retirement, setup/Allow changes, deployment, restart and live pilots
+`then` retirement, setup/Allow changes, deployment, restart and live pilots
 remain separately authorized operations; PR1252 stays held.
 
 
