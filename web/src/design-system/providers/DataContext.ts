@@ -214,8 +214,10 @@ export interface TaskDiscussionActions {
   receipt: (key: string, generation: string) => Promise<DiscussionReceiptLookup>;
   /**
    * Fresh server read of this task's discussion projection, pinned to
-   * `generation`; updates the cached task views. Used after a receipt proved
-   * a send absent, before any action is offered.
+   * `generation`. Used after a receipt proved a send absent, before any
+   * action is offered. The read itself never writes the cached task views
+   * (a late, superseded read cannot hide a newer link); it refreshes them
+   * through their own queries.
    */
   destination: (generation: string) => Promise<TaskDiscussion | null>;
   settled: (threadId: string) => Promise<void>;
@@ -223,7 +225,8 @@ export interface TaskDiscussionActions {
    * Re-read the task views (retry after "Discussion unavailable"). Performs
    * this call's own task and chain reads and resolves true only when both of
    * those reads succeeded; false when either failed. The result never comes
-   * from shared cache state. Never rejects for a failed read.
+   * from shared cache state, and those reads never write it: the shown task
+   * views refresh through their own queries. Never rejects for a failed read.
    */
   refresh: () => Promise<boolean>;
 }

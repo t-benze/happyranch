@@ -78,6 +78,14 @@ function invalidateTaskViews(
   return Promise.all(refreshes).then(() => undefined);
 }
 
+// Refetch one task's shown task and chain views through their queries. A
+// newer refetch cancels an older one, so a late response never wins.
+function refreshTaskDetails(qc: ReturnType<typeof useQueryClient>, slug: string, taskId: string): Promise<void> {
+  return Promise.all(
+    TASK_DETAIL_KEYS.map((family) => qc.invalidateQueries({ queryKey: [family, slug, taskId] })),
+  ).then(() => undefined);
+}
+
 function useTasksList(params?: { status?: string; limit?: number }) {
   const slug = useRealOrgSlug();
   return useQuery({
@@ -448,9 +456,12 @@ function useTaskDiscussion(taskId: string): TaskDiscussionActions {
     receipt: (key, generation) => tasksApi.getTaskDiscussionReceipt(slug, taskId, key, generation),
     destination: async (generation) => {
       const response = await tasksApi.getTask(slug, taskId, { pinnedRead: generation });
-      qc.setQueryData(['task', slug, taskId], response);
-      // The Tasks list shows the same tree: refresh it (other steps' details refetch when shown).
+      // This read only answers the lookup and never writes the shared cache:
+      // a superseded lookup landing after a newer send was settled must not
+      // replace the verified link. Shown views refresh through their own
+      // ordered queries (the Tasks list too; other steps refetch when shown).
       void invalidateTaskViews(qc, slug);
+      await refreshTaskDetails(qc, slug, taskId);
       return response.task.discussion ?? null;
     },
     settled: async (threadId) => {
@@ -467,16 +478,20 @@ function useTaskDiscussion(taskId: string): TaskDiscussionActions {
       // The outcome comes only from this call's OWN task and chain reads,
       // never from cache state: another writer (a saved draft's destination
       // lookup, a progress refresh, a receipt settle) can put success in the
-      // cache, and invalidation absorbs fetch errors. Each successful read
-      // still updates its cached view for display.
+      // cache, and invalidation absorbs fetch errors. These reads are
+      // gate-only and never write the cache: a superseded Retry landing after
+      // a newer send was settled must not replace the verified link. Shown
+      // views refresh through their own ordered queries.
       void invalidateTaskViews(qc, slug);
-      const reads = await Promise.allSettled(
-        TASK_DETAIL_KEYS.map(async (family) => {
-          const response = await tasksApi.getTask(slug, taskId);
-          if (response.task?.task_id !== taskId) throw new Error('task_selection_mismatch');
-          qc.setQueryData([family, slug, taskId], response);
-        }),
-      );
+      const [reads] = await Promise.all([
+        Promise.allSettled(
+          TASK_DETAIL_KEYS.map(async () => {
+            const response = await tasksApi.getTask(slug, taskId);
+            if (response.task?.task_id !== taskId) throw new Error('task_selection_mismatch');
+          }),
+        ),
+        refreshTaskDetails(qc, slug, taskId),
+      ]);
       return reads.every((read) => read.status === 'fulfilled');
     },
   }), [qc, slug, taskId]);

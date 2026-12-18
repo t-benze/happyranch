@@ -6150,7 +6150,11 @@ defines the disclosure and delivery rules.
   offered, and an earlier overlapping Retry cannot re-enable it. Other
   updates of the same task views (a saved draft's destination check, a
   progress refresh, a settled receipt) may change what is shown but never
-  end Retry's hold. Sending still needs the explicit Send.
+  end Retry's hold. Retry's own reads and the saved draft's destination
+  check never write the shown task views; those refresh through their
+  ordinary queries, so a late, superseded read cannot replace a newer link
+  (for example after the send was confirmed). Sending still needs the
+  explicit Send.
 - **Thread transcript.** A Founder question with `discussion_card` shows the
   frozen card beneath it. The step link opens the selected task, the top-level
   task is listed when different, and the inline outcome or the conditional
