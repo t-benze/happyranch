@@ -799,7 +799,12 @@ nothing. Require the matching receipt, Boolean true and three empty lists.
 A reply, decline or native completion can commit before the executor exits.
 Within the same bounded snapshot, replay thread attempts by invocation and
 native dream, wake and schedule attempts across all occurrences, even after
-a fire advances the schedule. Registry loss does not close an attempt.
+a fire advances the schedule. Match each modern schedule dispatch to a
+distinct launch open at the spawn audit, checking the claimed fire time
+and prior successful count against the producer occurrence. A date end
+with zero dispatches, no last fire and no spawned tasks needs no callback.
+Any claims and attempts still require reconciliation. Registry loss does
+not close an attempt.
 Require matching ownership, producer settlement and settled, quiescent
 attempts. An unclaimed thread preparation with no attempts cannot have
 launched. A failed thread spawn may instead have the unique THR-407 seq88

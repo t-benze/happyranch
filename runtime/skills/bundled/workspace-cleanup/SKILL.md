@@ -268,7 +268,9 @@ An occupied, invalid or indeterminate PID refuses cleanup.
 
 A reply, decline, dream, wake or schedule callback can commit while its
 executor still runs. The daemon checks durable attempts even after losing
-its in-memory owners, including past schedule occurrences. Missing or
+its in-memory owners. Each modern schedule callback needs its own launch
+and exit evidence. A date end without any dispatch needs no callback,
+but the daemon still checks every claim and attempt. Missing or
 conflicting exit evidence refuses cleanup. When a task needs its own
 executor return, require one matching return within a complete history of
 at most 256 return records for that task. Overflow or duplicates refuse.

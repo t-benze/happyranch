@@ -263,28 +263,106 @@ def _thread_exits(org: OrgState, agent: str, sessions: set[tuple[str, str]]) -> 
         raise ValueError("orphan thread history")
 
 
+def _schedule_callbacks(org: OrgState, row, history, first) -> None:
+    """Match each spawn to the launch open at that point in audit order."""
+    sid, count = row["id"], row["fire_count"]
+    tasks = json.loads(row["spawned_task_ids"])
+    last = datetime.fromisoformat(row["last_fired_at"]) if row["last_fired_at"] is not None else None
+    if (type(count) is not int or not isinstance(tasks, list) or count != len(tasks)
+            or len({_identifier(task) for task in tasks}) != count
+            or (count == 0) != (last is None) or (last is not None and last.tzinfo is None)):
+        raise ValueError("inconsistent schedule dispatches")
+    # Both stale and failed final recurrences can end without a callback.
+    # Neither case exempts a claimed occurrence from producer reconciliation.
+    if not count and row["status"] == ScheduleStatus.FIRED and (
+            row["kind"] != "recurring" or row["end_reason"] != "date_ended"
+            or row["active"] != 0 or row["session_id"] is not None):
+        raise ValueError("unproven schedule end")
+
+    # Project only the open occurrence ID from the already validated lifecycle
+    # sequence. A terminal event clears it, including failed fires that did
+    # not advance the count. The shared 100k-row meter also covers this read.
+    events = org.db.execute(
+        "SELECT id, agent, action, CASE WHEN action='producer_move_lifecycle' THEN "
+        "CASE WHEN json_extract(payload, '$.attempts[#-1].launched') "
+        "AND NOT json_extract(payload, '$.attempts[#-1].settled') "
+        "THEN json_extract(payload, '$.occurrence_id') END ELSE payload END AS evidence "
+        "FROM audit_log INDEXED BY idx_audit_log_task_id WHERE task_id=? "
+        "AND action IN ('schedule_claimed','schedule_spawned','producer_move_lifecycle') "
+        "ORDER BY id LIMIT 100001", (sid,),
+    ).fetchall()
+    if len(events) > 100000:
+        raise ValueError("schedule history overflow")
+    claimed = launched = None
+    dispatched = 0
+    used = set()
+    for event in events:
+        if event["agent"] != row["agent_name"]:
+            raise ValueError("conflicting schedule owner")
+        evidence = event["evidence"]
+        if event["action"] == "producer_move_lifecycle":
+            launched = evidence
+            continue
+        payload = json.loads(evidence)
+        modern = first is None or event["id"] >= first["id"]
+        if event["action"] == "schedule_claimed":
+            # The native epoch uses the successful count BEFORE this fire.
+            claimed = org.orchestrator._team_moves.producers.occurrence("schedule", dict(
+                id=sid, fire_count=dispatched, fire_at=_identifier(payload["fire_at"])))
+            if modern and ("schedule", sid, claimed) not in history:
+                raise ValueError("missing claimed schedule history")
+            launched = None
+            continue
+        if dispatched >= count or payload["spawned_task_ids"] != [tasks[dispatched]]:
+            raise ValueError("conflicting schedule callback")
+        dispatched += 1
+        if modern:
+            if (not launched or launched in used or (claimed is not None and claimed != launched)
+                    or ("schedule", sid, launched) not in history):
+                raise ValueError("missing schedule launch")
+            used.add(launched)
+        elif dispatched == count and last >= datetime.fromisoformat(first["timestamp"]):
+            raise ValueError("conflicting legacy schedule callback")
+        claimed = launched = None
+    if dispatched != count:
+        raise ValueError("missing schedule callback")
+
+
 def _native_exits(org: OrgState, agent: str, sessions: set[tuple[str, str]]) -> None:
     producers = org.orchestrator._team_moves.producers
     # One strict replay under the caller's cumulative row/byte/VM/time
     # budget. A schedule callback advances the occurrence before exit.
     sources = set()
     callbacks = {}
-    for kind, table, running, completion in (
-        ("dream", "dreams", DreamStatus.RUNNING, "ended_at"),
-        ("wake", "work_hours", WorkHourStatus.RUNNING, "ended_at"),
-        ("schedule", "schedules", ScheduleStatus.FIRING, "last_fired_at"),
+    for kind, table, running in (
+        ("dream", "dreams", DreamStatus.RUNNING),
+        ("wake", "work_hours", WorkHourStatus.RUNNING),
     ):
         for row in org.db.execute(
-            f"SELECT id, status, {completion} AS finished FROM {table} WHERE agent_name=?", (agent,),
+            f"SELECT id, status, ended_at AS finished FROM {table} WHERE agent_name=?", (agent,),
         ).fetchall():
             key = (kind, _identifier(row["id"]))
             sources.add(key)
             status = type(running)(row["status"])
             if status == running:
                 sessions.add(key)
-            elif status in ("completed", "fired") or (kind == "schedule" and row["finished"] is not None):
+            elif status == "completed":
                 callbacks[key] = datetime.fromisoformat(row["finished"])
-    for state in producers.history_uncommitted().values():
+    history = producers.history_uncommitted()
+    first = org.db.execute(
+        "SELECT id, timestamp FROM audit_log WHERE action='producer_move_lifecycle' ORDER BY id LIMIT 1",
+    ).fetchone()
+    for row in org.db.execute(
+        "SELECT id, agent_name, kind, status, active, end_reason, session_id, fire_count, "
+        "last_fired_at, spawned_task_ids FROM schedules WHERE agent_name=?", (agent,),
+    ).fetchall():
+        key = ("schedule", _identifier(row["id"]))
+        sources.add(key)
+        if ScheduleStatus(row["status"]) == ScheduleStatus.FIRING:
+            sessions.add(key)
+        elif key not in sessions:
+            _schedule_callbacks(org, row, history, first)
+    for state in history.values():
         if state.kind not in {"dream", "wake", "schedule"}:
             continue
         key = (state.kind, state.source_id)
@@ -304,9 +382,6 @@ def _native_exits(org: OrgState, agent: str, sessions: set[tuple[str, str]]) -> 
     if callbacks:
         # Legacy callbacks can predate native lifecycle recording. Never
         # interpret a missing current launch history as a closed producer.
-        first = org.db.execute(
-            "SELECT timestamp FROM audit_log WHERE action='producer_move_lifecycle' ORDER BY id LIMIT 1",
-        ).fetchone()
         if first is None or max(callbacks.values()) >= datetime.fromisoformat(first["timestamp"]):
             raise ValueError("missing native callback history")
 

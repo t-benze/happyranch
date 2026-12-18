@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -603,6 +603,73 @@ class CleanupOwnerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(db.schedules.get('SCH-001').fire_count, 1)
 
         await self.callback_exit(owner, spawn)
+
+    async def daily_schedule(self, *, count: int | None = None):
+        tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+        rule = dict(freq='DAILY', interval=1, time='12:00', tz='UTC')
+        rule.update(dict(until=tomorrow) if count is None else dict(count=count))
+        response = await self.client.post(f'{PREFIX}/schedules', json=dict(
+            task_id='TASK-001', session_id='sess-current', agent='worker', kind='recurring',
+            source_instruction='Daily check', normalized_brief='Check', start_date=tomorrow, recurrence=rule))
+        self.assertEqual(response.status_code, 200, response.text)
+        return self.org.db.schedules.get(response.json()['schedule_id'])
+
+    async def test_schedule_stale_final_recurrence(self) -> None:
+        from runtime.daemon.schedule_scheduler import schedule_due_schedules
+
+        record = await self.daily_schedule()
+        await self.receipt()
+        self.assertEqual(schedule_due_schedules(org=self.org, now=record.fire_at + timedelta(minutes=5)), 0)
+        ended = self.org.db.schedules.get(record.id)
+        self.assertEqual((ended.status, ended.end_reason, ended.fire_count, ended.last_fired_at),
+                         ('fired', 'date_ended', 0, None))
+        await self.receipt()
+        self.org.db.schedules.update(record.id, fire_count=1)
+        await self.receipt('owner_idle_unknown')
+
+    async def two_schedule_fires(self, second: str) -> None:
+        from runtime.daemon.schedule_scheduler import schedule_due_schedules
+        from runtime.orchestrator.producer_move import ProducerMoveAdmission
+        from runtime.platform.session_backend import CleanupStatus, Receipt, TerminalReason
+
+        moves = self.org.orchestrator._team_moves
+        record = await self.daily_schedule(count=2)
+        for evidence in ('clean', second):
+            self.assertEqual(schedule_due_schedules(org=self.org, now=record.fire_at), 1)
+            job = await asyncio.wait_for(self.org.schedule_queue.get(), timeout=2)
+            self.assertEqual(job.schedule_id, record.id)
+            if evidence == 'conflicting':
+                # Two clean launches, but the latter belongs to a different
+                # fire instant than the one the scheduler actually claimed.
+                self.org.db.schedules.update(record.id, fire_at=record.fire_at + timedelta(minutes=1))
+            if evidence != 'missing':
+                owner = moves.producers.reserve('schedule', record.id)
+                self.assertTrue(owner.commit())
+                owner.on_started()
+            response = await self.client.post(f'{PREFIX}/schedules/{record.id}/spawn', json=dict(summary='Done'))
+            self.assertEqual(response.status_code, 200, response.text)
+            updated = self.org.db.schedules.get(record.id)
+            self.assertEqual(updated.fire_count, record.fire_count + 1)
+            record = updated
+            if evidence != 'missing':
+                clean = Receipt('synthetic', 'success', CleanupStatus.CLEAN, 0, True, 0)
+                owner.terminal(SimpleNamespace(receipt=clean, terminal_reason=TerminalReason.SUCCESS,
+                                               cleanup_error=None))
+                owner.finish()
+            self.org.schedule_queue.release(job)
+            moves.producers = ProducerMoveAdmission(moves)
+            if evidence == 'clean':
+                await self.receipt()
+            else:
+                await self.receipt('owner_idle_unknown')
+        self.assertEqual((record.fire_count, record.end_reason), (2, 'count_exhausted'))
+
+    async def test_schedule_occurrence_returns(self) -> None:
+        await self.two_schedule_fires('clean')
+        await self.two_schedule_fires('missing')
+
+    async def test_schedule_conflicting_occurrence(self) -> None:
+        await self.two_schedule_fires('conflicting')
 
     async def test_thread_before_start_and_after_claim(self) -> None:
         from runtime.models import ThreadMessageKind, ThreadRecord
