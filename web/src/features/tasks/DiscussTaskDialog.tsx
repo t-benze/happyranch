@@ -63,7 +63,7 @@ import {
   type PendingDiscussionSend,
 } from './discussionStore';
 import { noteDiscussionWinner } from './discussionWinners';
-import { isSensitiveRefusal, readRefusedDraft, removeRefusedDraft, saveRefusedDraft, type RefusedDraft } from './refusedDraft';
+import { isSensitiveRefusal, readRefusedDraft, removeRefusedDraft, retireRefusedDraft, saveRefusedDraft, type RefusedDraft } from './refusedDraft';
 
 interface Props {
   /** The selected task (any step of the tree). */
@@ -241,6 +241,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
   const [restored, setRestored] = useState<RefusedDraft | null>(() => (
     !editing && target && !isLinked(task) ? readRefusedDraft({ target, slug, taskId }) : null
   ));
+  // The last refused text could not be kept in this tab (storage full or unavailable).
+  const [notKept, setNotKept] = useState(false);
   const [form, setForm] = useState<DiscussionFormDraft | null>(editing?.form ?? null);
   const [phase, setPhase] = useState<Phase>('edit');
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -281,6 +283,8 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     if (locked) return;
     dropRestored();
     setNotice(null);
+    // No hidden recovery record stays selected as the replacement source.
+    setSource(undefined);
     setForm(emptyForm(task, agents, defaultSubject));
   };
   const update = (patch: Partial<DiscussionFormDraft>) => {
@@ -423,7 +427,15 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
     setPhase('sending');
     const onTarget = () => currentTargetIdentity() === target;
     try {
-      const receipt = await actions.commit(sent.command);
+      const committing = actions.commit(sent.command);
+      // The commit request has started. If this tab's refused copy for the step
+      // is this exact text, the pending command's receipt recovery owns it from
+      // now on (synchronously, in this click); a renewed definitive refusal
+      // writes it again. A different, unrelated copy stays stored.
+      retireRefusedDraft(scope, sent.form);
+      setRestored(null);
+      setNotKept(false);
+      const receipt = await committing;
       // Delivered: this tab's refused copy for the step is no longer needed.
       removeRefusedDraft(scope);
       // Fence: a completion after a target switch belongs to the original target's record.
@@ -438,9 +450,13 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
         clearPendingDiscussion(scope, key);
         // Keep the refused, unsent text for this tab (synchronously, after the
         // response); sensitive content is never kept.
+        let kept = true;
         if (isSensitiveRefusal(errorCode(err))) removeRefusedDraft(scope);
-        else saveRefusedDraft(scope, sent.form);
-        if (aliveRef.current) setRestored(null);
+        else kept = saveRefusedDraft(scope, sent.form);
+        if (aliveRef.current) {
+          setRestored(null);
+          setNotKept(!kept);
+        }
         if (errorCode(err) === 'already_linked') {
           const detail = errorDetail(err);
           knowWinner(text(detail.thread_id), text(detail.root_id));
@@ -502,6 +518,10 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
               onEdit={(restored) => {
                 if (locked) return;
                 setNotice(null);
+                // The composer now shows this record: the restored notice (and
+                // its Discard) no longer describe it. The tab copy stays stored.
+                setRestored(null);
+                setNotKept(false);
                 setForm(restored.form);
                 setSource(restored);
               }}
@@ -513,6 +533,7 @@ export function DiscussTaskDialog({ task, onClose, onCommitted, editing, unavail
               <Button type="button" size="sm" variant="outline" onClick={discardRestored} disabled={locked}>{t('tasks.discuss.restored.discard')}</Button>
             </div>
           )}
+          {notKept && <p role="status" className="text-text-secondary text-xs break-words">{t('tasks.discuss.restored.notKept')}</p>}
           {blocked && <p className="text-text-secondary text-xs">{t('tasks.discuss.recovery.blocksSend')}</p>}
           {/* The page's own Retry sits behind this modal: re-read the task and chain here, keeping the draft. */}
           {(unavailable || recovering) && (

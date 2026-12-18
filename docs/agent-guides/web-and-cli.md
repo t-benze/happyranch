@@ -6135,11 +6135,25 @@ defines the disclosure and delivery rules.
   thread ID and question), never the preview digest, request key or command.
   `org_secret_content_refused` and `reserved_content`, from the commit or a
   preview, keep nothing and remove the tab's copy for that step, as do a
-  successful send and **Discard**. Reopening **Discuss task** for the step in
-  the same tab (for example after a reload) restores it into the composer with
-  a localized notice and **Discard**; sending still needs a fresh preview and
-  the explicit click. Nothing is restored when the tree is already linked or a
-  stored draft is being edited. Cancel and close store nothing. A preview
+  successful send and **Discard**. When **Send** starts the commit request
+  for exactly the text the tab's copy holds, the same click synchronously
+  removes that copy (after the request starts, with no await or storage step
+  before it), so the pending command's receipt recovery alone owns that text:
+  the dialog never shows both "Send not confirmed yet" and "not sent" for it,
+  and no delivered copy is left after a receipt proves delivery. A different,
+  unrelated copy for the step stays stored. A renewed definitive refusal
+  writes the text again. Reopening
+  **Discuss task** for the step in the same tab (for example after a reload)
+  restores it into the composer with a localized notice and **Discard**;
+  sending still needs a fresh preview and the explicit click. Choosing **Edit
+  and send** on a recovery record hides that notice and its **Discard** (the
+  tab's copy stays stored, untouched), and **Discard** never leaves a recovery
+  record selected as the replacement source. Storage is best-effort: when it
+  is unavailable or full, a failed write removes the step's older entry (so it
+  is never offered as the latest refusal) and a localized notice says the text
+  is kept only in the open dialog; sending and page load are unaffected.
+  Nothing is restored when the tree is already linked or a stored draft is
+  being edited. Cancel and close store nothing. A preview
   that shows an existing link, or a direct `already_linked`
   refusal, refreshes the task and thread views through the provider's
   `settled` invalidation (once per winner per tab) and hides **Discuss task**

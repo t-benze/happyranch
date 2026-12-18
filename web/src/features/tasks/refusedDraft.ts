@@ -70,16 +70,24 @@ export function readRefusedDraft(scope: DiscussionScope): RefusedDraft | null {
   }
 }
 
-/** Replaces this tab's draft for the step with the refused form (best-effort). */
-export function saveRefusedDraft(scope: DiscussionScope, form: DiscussionFormDraft): void {
+/**
+ * Replaces this tab's draft for the step with the refused form (best-effort).
+ * Returns false when refused text could not be kept (storage unavailable or
+ * full): the now-obsolete older entry for the step is then removed, so it is
+ * never offered as the latest refusal, and the text survives only in the open
+ * composer.
+ */
+export function saveRefusedDraft(scope: DiscussionScope, form: DiscussionFormDraft): boolean {
   const draft = fromForm(form);
   const store = storage();
-  if (!store) return;
+  if (!store) return draft === null;
   try {
     if (draft) store.setItem(keyFor(scope), JSON.stringify(draft));
     else store.removeItem(keyFor(scope));
+    return true;
   } catch {
-    // Storage refused: nothing is kept; the text stays in the open composer only.
+    removeRefusedDraft(scope);
+    return false;
   }
 }
 
@@ -89,4 +97,15 @@ export function removeRefusedDraft(scope: DiscussionScope): void {
   } catch {
     // Storage unavailable: there is nothing this tab could have kept.
   }
+}
+
+/**
+ * Removes this tab's draft for the step only when it holds exactly the sent
+ * form's reviewed fields (best-effort, synchronous): the pending command now
+ * owns that text. A different draft for the step is left as it is.
+ */
+export function retireRefusedDraft(scope: DiscussionScope, form: DiscussionFormDraft): void {
+  const sent = fromForm(form);
+  const stored = readRefusedDraft(scope);
+  if (sent && stored && JSON.stringify(stored) === JSON.stringify(sent)) removeRefusedDraft(scope);
 }
