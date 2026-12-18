@@ -1088,8 +1088,8 @@ def compose_cleanup_brief(
             "THIS RUN MAY PERFORM BOUNDED CLEANUP ACTIONS per the approved "
             "TASK-5552 §4 contract — but ONLY after the first two report-only "
             "runs, ONLY on action-time-re-derived eligibility, and ONLY with "
-            "the exact non-force mechanisms below. Any uncertainty is a "
-            "skip.",
+            "the exact non-force mechanisms below. Apply the scanner exception "
+            "below only with fresh owner-idle evidence.",
             "",
             "Begin read-only and create output/<task_id>/inventory.json, "
             "final-ledger.jsonl, and report.md. Do not act on an inventory "
@@ -1101,28 +1101,22 @@ def compose_cleanup_brief(
             "acknowledgement afterward. Eligibility is not an outcome or "
             "reusable permission. Evidence failure halts further actions.",
             "",
-            "Current-use evidence follows the shared workspace-cleanup skill "
-            "and the approved THR-259 seq171/seq185 rule: an authoritative "
-            "recorded terminal status PLUS a fresh complete same-user process "
-            "observation replaces separate live-session/task-to-process "
-            "identity for terminal candidates, terminal cleanup peers, and the "
-            "two prior joined terminal scheduled occurrences. Invoke the bundled "
-            "read-only scripts/check_path_use.py helper only through the supported "
-            "task-bound host-visible HappyRanch job path; authenticate its exact "
-            "job receipt across task/session/job/status/exit/output/scanner fields, with no direct "
-            "in-session fallback. Only clear_observation may act; blocked, unknown, "
-            "rejected, failed, timed-out, capped, stale, mismatched, malformed, or "
-            "missing job evidence always skips. The "
-            "fixed login/session daemons (sshd-session, systemd --user, "
-            "(sd-pam), ssh-agent, gpg-agent, gcr-ssh-agent) qualify only by "
-            "exact readable process name AND exact bounded cgroup role and are "
-            "deliberately uninspected; every other unreadable same-user "
-            "process is unknown and skips. Pending job rows and "
-            "blocked_on_job_ids are diagnostics only, never liveness proof.",
+            "Follow workspace-cleanup (THR-407 seq107). Keep authoritative "
+            "terminal status, peer and prior occurrence checks. Run the bundled "
+            "scripts/check_path_use.py only via the task-bound host-visible job. "
+            "Any positive use blocks. An authenticated unknown scan, including "
+            "ESRCH churn or timeout, needs the same fresh owner-idle proof as "
+            "a clear scan. Missing or mismatched receipts refuse. Never fall back "
+            "to an in-session scan. Keep the THR-259 seq185 name and cgroup rules.",
+            "Use happyranch cleanup owner-idle for your exact live task, agent and "
+            "session on both gate passes and again immediately before every "
+            "worktree removal, cache isolation and cache deletion. Require idle=true. "
+            "Any other owner session, nonterminal owner job outside this task, "
+            "or uncertain owner evidence refuses the row.",
             "The accepted host-job receipt is structured and closed-schema: it "
             "must bind the current task/session to the actual job, agent, stored "
             "command, interpreter, resolved cwd, timestamps, terminal result, "
-            "complete non-truncated output, and exact scanner coverage. PR "
+            "complete non-truncated output, and scanner outcome. PR "
             "evidence is completely paginated and repeated; open, "
             "closed-unmerged, duplicate, changing, or malformed rows refuse.",
             "",
@@ -1131,7 +1125,7 @@ def compose_cleanup_brief(
             "worktree of YOUR workspace, only when its immediate parent has "
             "the accepted lock/manifest, the owning task has been terminal "
             "for 24 hours, its commit is durably preserved with no open or "
-            "closed-unmerged PR, the shared current-use job observation clears, "
+            "closed-unmerged PR, the owner is idle, no scan hit exists, "
             "path ownership is unambiguous, it is not a symlink/shared target, "
             "and it is not protected. For an otherwise dirty worktree, remove "
             "only that literal cache and prove tracked source bytes and Git "
@@ -1148,7 +1142,7 @@ def compose_cleanup_brief(
             "",
             "Allowed whole-worktree action: after seven terminal days, remove "
             "one clean registered non-primary worktree only when the shared "
-            "current-use observation clears, no open/unmerged PR uses it, "
+            "owner-idle check passes, the scan finds no use, no open/unmerged PR uses it, "
             "HEAD is preserved by the existing accepted durable ref, a freshly "
             "verified matching remote task branch on origin, or a confirmed merged "
             "PR, and no protection applies. A merged PR preserves integrated "

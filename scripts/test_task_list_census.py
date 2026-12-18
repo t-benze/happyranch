@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from types import SimpleNamespace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -229,6 +229,515 @@ class TaskListCensusTests(unittest.IsolatedAsyncioTestCase):
         response = await self.response()
         self.assertEqual(response.status_code, 409)
         self.assertEqual(response.json()["detail"]["code"], "pause_control_unavailable")
+
+
+class CleanupOwnerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.org, self.client = await self.enterAsyncContext(fixture(Path(temp.name) / 'org'))
+        seed(self.org, 'TASK-001', status=TaskStatus.IN_PROGRESS)
+        self.bind_caller()
+
+    def bind_caller(self) -> None:
+        self.org.db.update_task('TASK-001', current_session_id='sess-current')
+        self.org.sessions.set_active('TASK-001', 'worker', 'sess-current', org_slug='alpha')
+        self.org.sessions.set_pid('TASK-001', 'worker', 'sess-current', 12345)
+        recorder = Orchestrator._session_deadline_recorder(SimpleNamespace(_db=self.org.db), 'TASK-001', 'worker')
+        executors._record_communicate_deadline(recorder, 'sess-current', 12345, 120)
+
+    async def read(self, **params: str) -> httpx.Response:
+        return await self.client.get(f'{PREFIX}/tasks/TASK-001/jobs/owner-idle/receipt', params={
+            'agent': 'worker', 'session_id': 'sess-current', **params})
+
+    async def receipt(self, *reasons: str) -> dict:
+        response = await self.read()
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertIs(body['idle'], not reasons)
+        self.assertEqual(body['reasons'], list(reasons))
+        return body
+
+    def job(self, number: int, status: JobStatus, task: str = 'TASK-002', agent: str = 'worker') -> None:
+        self.org.db.insert_job(JobRecord(
+            id=f'JOB-{number:03d}', task_id=task, agent_name=agent, title='Synthetic job',
+            rationale='Observe owner', script_text='true', interpreter=JobInterpreter.BASH,
+            status=status, created_at=STAMP))
+
+    async def test_idle_excludes_only_self_and_ignores_other_agents(self) -> None:
+        self.org.db.insert_task(TaskRecord(id='TASK-003', assigned_agent='manager',
+            team='retiring', brief='Independent work', status=TaskStatus.IN_PROGRESS))
+        self.org.sessions.set_active('TASK-003', 'manager', 'sess-other', org_slug='alpha')
+        self.job(1, JobStatus.RUNNING, 'TASK-001')
+        self.job(2, JobStatus.PENDING, 'TASK-001')
+        self.job(3, JobStatus.RUNNING, 'TASK-003', 'manager')
+        moves = self.org.orchestrator._team_moves
+        with self.org.db._lock:
+            moves.reserve_task_uncommitted(SimpleNamespace(task=self.org.db.get_task('TASK-001'),
+                agent='worker', session_id='sess-current', identity='current'))
+        self.assertIsNotNone(moves.producers.reserve('job', 'JOB-002'))
+        body = await self.receipt()
+        self.assertEqual((body['sessions'], body['jobs']), ([], []))
+        code, out, err, _ = await invoke_cli(self.client, 'cmd_cleanup_owner_idle')
+        self.assertEqual((code, err), (0, ''))
+        self.assertEqual(json.loads(out), body)
+        print('cleanup owner-idle (ASGI)', code, out.strip())
+        # A retained preparation of the same task with a different SID still blocks.
+        with self.org.db._lock:
+            moves.reserve_task_uncommitted(SimpleNamespace(task=self.org.db.get_task('TASK-001'),
+                agent='worker', session_id='sess-previous', identity='previous'))
+        other = await self.receipt('owner_live_session')
+        self.assertEqual(other['sessions'], [{'kind': 'task', 'id': 'TASK-001'}])
+
+    async def test_other_task_session(self) -> None:
+        self.org.sessions.set_active('TASK-002', 'worker', 'sess-visit', org_slug='alpha')
+        body = await self.receipt('owner_live_session')
+        self.assertEqual(body['sessions'], [{'kind': 'task', 'id': 'TASK-002'}])
+        self.assertNotIn('sess-visit', str(body))
+
+    async def test_untracked_executor_survives_startup(self) -> None:
+        from runtime.daemon.__main__ import _sweep_on_startup
+
+        db = self.org.db
+        self.org.sessions.clear('TASK-001', 'worker')
+        db.update_task('TASK-001', status=TaskStatus.PENDING, current_session_id=None)
+        seed(self.org, 'TASK-002', status=TaskStatus.IN_PROGRESS)
+        db.update_task('TASK-002', current_session_id='sess-survivor', executor_pid=os.getpid())
+        _sweep_on_startup(db, self.org.orchestrator._queue, self.org.slug, self.org.orchestrator)
+        survivor = db.get_task('TASK-002')
+        self.assertEqual((survivor.status, survivor.block_kind, survivor.executor_pid),
+                         (TaskStatus.IN_PROGRESS, None, os.getpid()))
+        self.assertEqual(self.org.sessions.count_active(), 0)
+        self.assertFalse(self.org.orchestrator._team_moves.blockers())
+        db.update_task('TASK-001', status=TaskStatus.IN_PROGRESS)
+        self.bind_caller()
+        body = await self.receipt('owner_live_session')
+        self.assertEqual(body['sessions'], [{'kind': 'task', 'id': 'TASK-002'}])
+        self.assertNotIn('sess-survivor', str(body))
+
+    async def test_parked_owner_without_executor(self) -> None:
+        seed(self.org, 'TASK-002', status=TaskStatus.IN_PROGRESS, block=BlockKind.DELEGATED)
+        seed(self.org, 'TASK-003', parent='TASK-002', status=TaskStatus.PENDING)
+        self.org.db.update_task('TASK-002', current_session_id='sess-previous')
+        self.assertEqual((await self.receipt())['sessions'], [])
+        self.org.db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+
+    def reaped_pid(self) -> int:
+        with subprocess.Popen([sys.executable, '-c', 'pass']) as child:
+            self.assertEqual(child.wait(timeout=5), 0)
+            return child.pid
+
+    async def test_delegation_retains_reaped_executor(self) -> None:
+        from runtime.infrastructure.db.tasks import Committed, RetryClaim
+
+        db = self.org.db
+        seed(self.org, 'TASK-002', status=TaskStatus.IN_PROGRESS)
+        pid = self.reaped_pid()
+        db.update_task('TASK-002', current_session_id='sess-parent', executor_pid=pid)
+        db.insert_task_result('TASK-002', 'worker', 'sess-parent', 'Delegate', 90)
+        result = db.get_latest_task_result('TASK-002', 'worker', 'sess-parent')
+        claim = RetryClaim.from_task(db.get_task('TASK-002'), result_row_id=result['id'])
+        child = TaskRecord(id='TASK-003', assigned_agent='manager', team='retiring',
+                           parent_task_id='TASK-002', task_type='subtask', brief='Delegated work')
+        self.assertIsInstance(db.try_delegate('TASK-002', child, parent_note='Waiting',
+                                            expected_claim=claim), Committed)
+        parked = db.get_task('TASK-002')
+        self.assertEqual((parked.block_kind, parked.executor_pid), (BlockKind.DELEGATED, pid))
+        await self.receipt()
+        db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+        db.update_task('TASK-002', executor_pid=pid, current_session_id='sess-mismatch')
+        await self.receipt('owner_idle_unknown')
+
+    def historical_attempt(self, status: TaskStatus, *, settled: bool, steps: int = 1) -> None:
+        from runtime.orchestrator.task_pause import fingerprint
+
+        db = self.org.db
+        seed(self.org, 'TASK-002', status=TaskStatus.PENDING)
+        store = db._task_pause_store
+        with store.writer('TASK-002'):
+            row = store.ensure_uncommitted('TASK-002')
+            row['journal']['entries'].append(dict(
+                id='prior', org=self.org.slug, root_task_id='TASK-002', task_id='TASK-002',
+                agent='worker', session_id='sess-prior', owner='ordinary', owner_identity={},
+                fingerprint=fingerprint(db.get_task('TASK-002')), generation=0, phase='unknown',
+                retry={}, context=dict(execution_unknown=True, producer_settled=True) if settled else {},
+                started_at=None, captured_generation=None))
+            store.save_journal_uncommitted(row)
+        db.update_task('TASK-002', status=status, orchestration_step_count=steps,
+                       current_session_id='sess-prior' if steps else None,
+                       executor_pid=self.reaped_pid() if steps else None)
+
+    async def test_closed_result_with_retained_uncertainty(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=True)
+        db = self.org.db
+        db.insert_task_result('TASK-002', 'worker', 'sess-other', 'Wrong session', 90)
+        await self.receipt('owner_idle_unknown')
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Finished', 90)
+        await self.receipt()
+        db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+
+    async def test_unmarked_completed_attempt(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=False)
+        db = self.org.db
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Finished', 90)
+        await self.receipt()
+        self.org.sessions.set_active('TASK-002', 'worker', 'sess-prior', org_slug='alpha')
+        await self.receipt('owner_live_session')
+
+    async def test_retained_preparation_after_release(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=True)
+        db, moves = self.org.db, self.org.orchestrator._team_moves
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Finished', 90)
+        invocation = SimpleNamespace(task=db.get_task('TASK-002'), agent='worker',
+                                     session_id='sess-prior', identity='prior', unsettled=False)
+        with db._lock:
+            invocation.move_reservation = moves.reserve_task_uncommitted(invocation)
+            invocation.move_reservation.possible_launch = True
+        moves.release_task(invocation)
+        self.assertIs(moves.blockers()[0]['owner_live'], False)
+        await self.receipt()
+        moves.release_task(invocation, failed=True)
+        await self.receipt('owner_idle_unknown')
+
+    def returned(self) -> None:
+        self.org.db.insert_audit_log('TASK-002', 'worker', 'memory_runtime_terminal', dict(
+            org=self.org.slug, task_id='TASK-002', agent='worker', session_id='sess-prior',
+            outcome='returned', binding_known=True, launched_callbacks=1, returncode=1))
+
+    async def test_superseded_attempt_needs_own_return(self) -> None:
+        self.historical_attempt(TaskStatus.COMPLETED, settled=True, steps=2)
+        db = self.org.db
+        db.insert_task_result('TASK-002', 'worker', 'sess-prior', 'Waiting', 90, status='blocked')
+        db.update_task('TASK-002', current_session_id='sess-next')
+        db.insert_task_result('TASK-002', 'worker', 'sess-next', 'Finished', 90)
+        await self.receipt('owner_idle_unknown')
+        self.returned()
+        await self.receipt()
+
+    async def test_settled_failed_executor(self) -> None:
+        self.historical_attempt(TaskStatus.FAILED, settled=True)
+        await self.receipt('owner_idle_unknown')
+        self.returned()
+        await self.receipt()
+
+    async def test_failed_before_binding(self) -> None:
+        self.historical_attempt(TaskStatus.FAILED, settled=True, steps=0)
+        await self.receipt('owner_idle_unknown')
+        self.org.db.insert_audit_log('TASK-002', 'worker', 'task_native_launch_boundary', dict(
+            kind='refused', invocation_id='prior', session_id='sess-prior', count=1,
+            disposition='unclosed_preparation'))
+        await self.receipt()
+
+    async def test_unmarked_zombie_cancellation(self) -> None:
+        self.historical_attempt(TaskStatus.CANCELLED, settled=False)
+        db = self.org.db
+        db.update_task('TASK-002', cancelled_at=STAMP, zombie_flagged_at=STAMP)
+        db.insert_audit_log('TASK-002', 'worker', 'task_native_launch_boundary', dict(
+            kind='started', invocation_id='prior', session_id='sess-prior', count=0))
+        await self.receipt('owner_idle_unknown')
+        db.insert_audit_log('TASK-002', 'worker', 'zombie_cancelled', dict(reason='Expired'))
+        await self.receipt()
+        db.update_task('TASK-002', executor_pid=os.getpid())
+        await self.receipt('owner_idle_unknown')
+
+    async def test_unresolved_visit_binding(self) -> None:
+        from scripts.workflow_storage_fixture import populate_sequential
+
+        db = self.org.db
+        with db._lock:
+            populate_sequential(db, org_slug=self.org.slug)
+        await self.receipt()
+        db.execute("UPDATE tasks SET assigned_agent='worker' WHERE id='visit-task'")
+        db.commit()
+        await self.receipt('owner_idle_unknown')
+
+    async def test_unresolved_preparation_after_task_end(self) -> None:
+        from runtime.orchestrator.task_pause import fingerprint
+
+        db = self.org.db
+        seed(self.org, 'TASK-002')
+        store = db._task_pause_store
+        with store.writer('TASK-002'):
+            row = store.ensure_uncommitted('TASK-002')
+            row['journal']['entries'].append(dict(
+                id='prior', org=self.org.slug, root_task_id='TASK-002', task_id='TASK-002',
+                agent='worker', session_id='sess-prior', owner='ordinary', owner_identity={},
+                fingerprint=fingerprint(db.get_task('TASK-002')), generation=0, phase='unknown',
+                retry={}, context={'execution_unknown': True}, started_at=None, captured_generation=None))
+            store.save_journal_uncommitted(row)
+        await self.receipt('owner_idle_unknown')
+
+    async def test_return_history_bound_and_duplicate(self) -> None:
+        self.historical_attempt(TaskStatus.FAILED, settled=True)
+        self.returned()
+        db = self.org.db
+        # The coherent read joins the caller transaction. Roll back just
+        # the padding to test duplicate matching independently of overflow.
+        db.execute('BEGIN')
+        try:
+            for i in range(255):
+                db.insert_audit_log_uncommitted('TASK-002', 'worker', 'memory_runtime_terminal',
+                                                dict(session_id=f'sess-other-{i}'))
+            await self.receipt()
+            db.insert_audit_log_uncommitted('TASK-002', 'worker', 'memory_runtime_terminal',
+                                            dict(session_id='sess-extra'))
+            with self.subTest(history='unique in overflowing prefix'):
+                await self.receipt('owner_idle_unknown')
+        finally:
+            db.rollback()
+        await self.receipt()
+        self.returned()
+        await self.receipt('owner_idle_unknown')
+
+    async def callback_exit(self, owner, callback) -> None:
+        from runtime.daemon.__main__ import _sweep_on_startup
+        from runtime.orchestrator.producer_move import ProducerMoveAdmission
+        from runtime.orchestrator.thread_move import ThreadMoveAdmission
+        from runtime.platform.session_backend import CleanupStatus, Receipt, TerminalReason
+
+        db, orch = self.org.db, self.org.orchestrator
+        moves = orch._team_moves
+        self.assertTrue(owner.commit())
+        with subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'],
+                              stdin=subprocess.PIPE) as child:
+            owner.on_started()
+            await callback()
+            await self.receipt('owner_live_session')
+            self.org.sessions.clear('TASK-001', 'worker')
+            db.update_task('TASK-001', status=TaskStatus.PENDING, current_session_id=None)
+            moves.threads = ThreadMoveAdmission(moves)
+            moves.producers = ProducerMoveAdmission(moves)
+            _sweep_on_startup(db, orch._queue, self.org.slug, orch)
+            db.update_task('TASK-001', status=TaskStatus.IN_PROGRESS)
+            self.bind_caller()
+            self.assertTrue(owner.state.attempts[-1].launched)
+            self.assertFalse(owner.state.attempts[-1].settled)
+            self.assertIsNone(child.poll())
+            await self.receipt('owner_idle_unknown')
+            child.communicate(timeout=5)
+            self.assertEqual(child.returncode, 0)
+        # The lost registry cannot supply exit proof. Only the original
+        # writer can publish both attempt and producer settlement.
+        clean = Receipt('synthetic', 'success', CleanupStatus.CLEAN, 0, True, 0)
+        owner.terminal(SimpleNamespace(receipt=clean, terminal_reason=TerminalReason.SUCCESS, cleanup_error=None))
+        await self.receipt('owner_idle_unknown')
+        owner.finish(deferred=False, failed=False)
+        await self.receipt()
+
+    async def thread_callback(self, action: str) -> None:
+        from runtime.models import ThreadMessageKind, ThreadRecord
+
+        db = self.org.db
+        db.insert_thread(ThreadRecord(id='THR-001', subject='Synthetic callback'))
+        db.add_thread_participant('THR-001', 'worker', added_by='founder')
+        db.record_conversational_arrival(thread_id='THR-001', speaker='founder',
+            kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic', recipients=['worker'])
+        token = db.get_reply_delivery_state('THR-001', 'worker').queued_invocation_token
+        owner = db._team_move_coordinator.threads.reserve(token)
+        owner.claim = db.peek_conversational_reply(token)
+        owner.retry_schedule('host', ())
+
+        async def commit_callback():
+            body = dict(thread_id='THR-001', speaker='worker', invocation_token=token, in_response_to_seq=1)
+            if action == 'reply':
+                body['body_markdown'] = 'Synthetic reply'
+            response = await self.client.post(f'{PREFIX}/threads/THR-001/{action}', json=body)
+            self.assertEqual(response.status_code, 200)
+            self.assertIsNone(db.get_pending_invocation(token))
+
+        await self.callback_exit(owner, commit_callback)
+
+    async def test_reply_after_registry_loss(self) -> None:
+        await self.thread_callback('reply')
+
+    async def test_decline_after_registry_loss(self) -> None:
+        await self.thread_callback('decline')
+
+    async def test_dream_after_registry_loss(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import DreamStatus
+
+        seed_future(self.org)
+        db = self.org.db
+        owner = db._team_move_coordinator.producers.reserve('dream', 'DRM-001')
+        db.update_dream('DRM-001', status=DreamStatus.RUNNING)
+
+        async def complete():
+            db.commit_dream_completion('DRM-001', 'worker', summary='Done', transcript_path='synthetic',
+                                       new_learnings_count=0, founder_thread_id=None, publications=[])
+
+        await self.callback_exit(owner, complete)
+
+    async def test_wake_after_registry_loss(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import WorkHourStatus
+
+        seed_future(self.org)
+        db = self.org.db
+        owner = db._team_move_coordinator.producers.reserve('wake', 'WH-001')
+        db.work_hours.update('WH-001', status=WorkHourStatus.RUNNING)
+
+        async def spawn():
+            response = await self.client.post(f'{PREFIX}/work-hours/WH-001/spawn',
+                json=dict(summary='Done', routines=[dict(brief='Synthetic')]))
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(db.work_hours.get('WH-001').status, WorkHourStatus.COMPLETED)
+
+        await self.callback_exit(owner, spawn)
+
+    async def test_schedule_after_registry_loss(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import ScheduleStatus
+
+        seed_future(self.org)
+        db = self.org.db
+        db.schedules.update('SCH-001', status=ScheduleStatus.FIRING)
+        owner = db._team_move_coordinator.producers.reserve('schedule', 'SCH-001')
+
+        async def spawn():
+            response = await self.client.post(f'{PREFIX}/schedules/SCH-001/spawn', json=dict(summary='Done'))
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(db.schedules.get('SCH-001').fire_count, 1)
+
+        await self.callback_exit(owner, spawn)
+
+    async def daily_schedule(self, *, count: int | None = None):
+        tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
+        rule = dict(freq='DAILY', interval=1, time='12:00', tz='UTC')
+        rule.update(dict(until=tomorrow) if count is None else dict(count=count))
+        response = await self.client.post(f'{PREFIX}/schedules', json=dict(
+            task_id='TASK-001', session_id='sess-current', agent='worker', kind='recurring',
+            source_instruction='Daily check', normalized_brief='Check', start_date=tomorrow, recurrence=rule))
+        self.assertEqual(response.status_code, 200, response.text)
+        return self.org.db.schedules.get(response.json()['schedule_id'])
+
+    async def test_schedule_stale_final_recurrence(self) -> None:
+        from runtime.daemon.schedule_scheduler import schedule_due_schedules
+
+        record = await self.daily_schedule()
+        await self.receipt()
+        self.assertEqual(schedule_due_schedules(org=self.org, now=record.fire_at + timedelta(minutes=5)), 0)
+        ended = self.org.db.schedules.get(record.id)
+        self.assertEqual((ended.status, ended.end_reason, ended.fire_count, ended.last_fired_at),
+                         ('fired', 'date_ended', 0, None))
+        await self.receipt()
+        self.org.db.schedules.update(record.id, fire_count=1)
+        await self.receipt('owner_idle_unknown')
+
+    async def two_schedule_fires(self, second: str) -> None:
+        from runtime.daemon.schedule_scheduler import schedule_due_schedules
+        from runtime.orchestrator.producer_move import ProducerMoveAdmission
+        from runtime.platform.session_backend import CleanupStatus, Receipt, TerminalReason
+
+        moves = self.org.orchestrator._team_moves
+        record = await self.daily_schedule(count=2)
+        for evidence in ('clean', second):
+            self.assertEqual(schedule_due_schedules(org=self.org, now=record.fire_at), 1)
+            job = await asyncio.wait_for(self.org.schedule_queue.get(), timeout=2)
+            self.assertEqual(job.schedule_id, record.id)
+            if evidence == 'conflicting':
+                # Two clean launches, but the latter belongs to a different
+                # fire instant than the one the scheduler actually claimed.
+                self.org.db.schedules.update(record.id, fire_at=record.fire_at + timedelta(minutes=1))
+            if evidence != 'missing':
+                owner = moves.producers.reserve('schedule', record.id)
+                self.assertTrue(owner.commit())
+                owner.on_started()
+            response = await self.client.post(f'{PREFIX}/schedules/{record.id}/spawn', json=dict(summary='Done'))
+            self.assertEqual(response.status_code, 200, response.text)
+            updated = self.org.db.schedules.get(record.id)
+            self.assertEqual(updated.fire_count, record.fire_count + 1)
+            record = updated
+            if evidence != 'missing':
+                clean = Receipt('synthetic', 'success', CleanupStatus.CLEAN, 0, True, 0)
+                owner.terminal(SimpleNamespace(receipt=clean, terminal_reason=TerminalReason.SUCCESS,
+                                               cleanup_error=None))
+                owner.finish()
+            self.org.schedule_queue.release(job)
+            moves.producers = ProducerMoveAdmission(moves)
+            if evidence == 'clean':
+                await self.receipt()
+            else:
+                await self.receipt('owner_idle_unknown')
+        self.assertEqual((record.fire_count, record.end_reason), (2, 'count_exhausted'))
+
+    async def test_schedule_occurrence_returns(self) -> None:
+        await self.two_schedule_fires('clean')
+        await self.two_schedule_fires('missing')
+
+    async def test_schedule_conflicting_occurrence(self) -> None:
+        await self.two_schedule_fires('conflicting')
+
+    async def test_thread_before_start_and_after_claim(self) -> None:
+        from runtime.models import ThreadMessageKind, ThreadRecord
+        db = self.org.db
+        db.insert_thread(ThreadRecord(id='THR-001', subject='Synthetic reply'))
+        db.add_thread_participant('THR-001', 'worker', added_by='founder')
+        db.record_conversational_arrival(thread_id='THR-001', speaker='founder',
+            kind=ThreadMessageKind.MESSAGE, body_markdown='Synthetic', recipients=['worker'])
+        token = db.get_reply_delivery_state('THR-001', 'worker').queued_invocation_token
+        await self.receipt()
+        owner = db._team_move_coordinator.threads.reserve(token)
+        body = await self.receipt('owner_live_session')
+        self.assertEqual(body['sessions'], [{'kind': 'thread', 'id': 'THR-001'}])
+        owner.claim = db.peek_conversational_reply(token)
+        owner.retry_schedule('host', ())
+        owner.commit()
+        self.assertEqual(await self.receipt('owner_live_session'), body)
+        self.assertNotIn(token, str(body))
+
+    async def test_scheduled_dream_and_wake(self) -> None:
+        from scripts.test_agent_retirement import seed_future
+        from runtime.models import DreamStatus, ScheduleStatus, WorkHourStatus
+        seed_future(self.org)
+        await self.receipt()
+        self.assertIsNotNone(self.org.orchestrator._team_moves.producers.reserve('dream', 'DRM-001'))
+        preparing = await self.receipt('owner_live_session')
+        self.assertEqual(preparing['sessions'], [{'kind': 'dream', 'id': 'DRM-001'}])
+        self.org.db.update_dream('DRM-001', status=DreamStatus.RUNNING)
+        self.org.db.work_hours.update('WH-001', status=WorkHourStatus.RUNNING)
+        self.org.db.schedules.update('SCH-001', status=ScheduleStatus.FIRING)
+        body = await self.receipt('owner_live_session')
+        self.assertCountEqual(body['sessions'], [
+            {'kind': 'dream', 'id': 'DRM-001'}, {'kind': 'wake', 'id': 'WH-001'},
+            {'kind': 'schedule', 'id': 'SCH-001'}])
+
+    async def test_pending_and_running_behind_history(self) -> None:
+        seed(self.org, 'TASK-002')
+        await self.receipt()
+        self.job(1, JobStatus.PENDING)
+        self.job(2, JobStatus.RUNNING)
+        for i in range(3, 205):
+            self.job(i, JobStatus.COMPLETED)
+        body = await self.receipt('owner_nonterminal_job')
+        self.assertCountEqual(body['jobs'], ['JOB-001', 'JOB-002'])
+        code, out, _, _ = await invoke_cli(self.client, 'cmd_cleanup_owner_idle')
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), body)
+        print('cleanup owner-idle (ASGI)', code, out.strip())
+
+    async def test_cross_agent_and_stale_refused(self) -> None:
+        for params in ({'agent': 'manager'}, {'session_id': 'sess-old'}):
+            with self.subTest(params=params):
+                response = await self.read(**params)
+                self.assertEqual(response.status_code, 409)
+                self.assertNotIn('sessions', response.json())
+
+    async def test_unreadable_store_unknown_status_and_partial_tracker(self) -> None:
+        db = self.org.db
+        with patch.object(self.org.sessions, 'iter_active', return_value=[]):
+            await self.receipt('owner_idle_unknown')
+        seed(self.org, 'TASK-002')
+        self.job(1, JobStatus.PENDING)
+        db.execute("UPDATE jobs SET status='unrecognized' WHERE id='JOB-001'")
+        db.commit()
+        await self.receipt('owner_idle_unknown')
+        db.execute('ALTER TABLE jobs RENAME TO unavailable_jobs')
+        db.commit()
+        await self.receipt('owner_idle_unknown')
 
 
 class SessionDeadlineTests(unittest.IsolatedAsyncioTestCase):

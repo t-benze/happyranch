@@ -695,7 +695,7 @@ TASK11742/JOB4898 recovery and root11948/PR1128 remain separate. Read the [curre
 and runtime guide before changing it; independent review/scoped disposable QA and
 normal hooks/static checks remain mandatory. Python units stay retired.
 
-**Current THR-259 workspace-cleanup safety contract.** The shared cleanup procedure accepts only a closed-schema, non-truncated host-job receipt binding the current task/session to the actual job, agent, stored command, interpreter, resolved cwd, timestamps, terminal result, complete output totals, and exact scanner coverage; it has no direct fallback. PR evidence is completely paginated and repeated, and open, closed-unmerged, duplicate, changing, conflicting, or malformed rows refuse. A removable containing worktree must be registered at its owning primary checkout's exact `.claude/worktrees/<TASK>` path on `task/<TASK>`. A cache must be positively Git-ignored, untracked, and absent from status before isolation. Before action and again at the action boundary, the literal candidate is completely walked without following symlinks; nested mounts, cross-device or foreign-owned entries, protected descendants, unreadable/capped/changing evidence, and identity drift refuse. The only external-link exception is a recorded `python`/`python3`/`python3.N` link directly under an owned literal `.venv/bin`, resolving to its configured uv store or `pyvenv.cfg` home outside every protected/workspace/candidate root; deletion unlinks and never follows it. Measurement includes the root inode, and success requires literal absence plus unchanged protected-path identities. Failed restoration after isolation is measured `isolation_anomaly`; failure after deletion starts is measured `removed_with_anomaly`. Both are exit-3 batch halts, never refusals, and account for original, isolated, and isolation-directory residuals without false zeroes. Batch resume accepts only a unique closed-schema terminal row exactly bound to the current manifest and argv; timeout, signal, malformed/mismatched output, unreceipted nonzero exit, runner exception, exit 3, or any unclassifiable outcome halts after journaling and before another candidate. Preparation compares explicit aware terminal instants with exact inclusive604800/86400-second floors and both action-time rechecks; naive/missing/malformed/changed times refuse. The packaged preparation helper freezes cap40/historical overlap exclusions without refill and distinguishes useful, honest complete empty/no-repo, and incomplete evidence. The packaged outer observer validates one supported request with omitted/relative cwd and actual remaining budget, never submits or retries a job, requires readable self host-init/unstacked-proc and protected metadata including workspace .codex/.aws without content reads, and adds no root-PID1 namespace-equality veto. Baseline failure admits no default packaged batch; batch and postcheck failures/drift retain both native causes and stay nonzero/incomplete. Empty leaves preserve native receipts without fabricated host baselines. Failed/unpublished authoritative lifecycle overrides local success/results; the genuine bound callback is the final session action. Known-excluded nonempty inventory requires verified same-bound preparation, original/copied inventory and manifest/history hashes, owner/native receipts and consistent excluded rows for no-action completion; state labels alone never suffice. Admitted result/pending facts do not bypass missing/failed inventory, baseline, postcheck or write evidence. Native batch argv/cwd/exit/raw is retained before fallible postwrites; after/sequence write failure stays unknown/nonzero with source/binding and both causes, using bounded captured cleanup_sequence_fallback JSON when sequence persistence fails. JSON writers flush/fsync/close one exclusive .NAME.pending sibling before no-clobber hard-link publication; pending siblings remain evidence and are never canonical inputs, with no unlink dependency or added directory-fsync/crash guarantee. Report --sequence accepts the exact captured failure fallback, retains native causes/source/binding/pending facts and blocks; missing canonical sequence also yields blocked intent. THR259seq506 repair grants no new cleanup allocation.
+**Current THR-259 workspace-cleanup safety contract.** The shared cleanup procedure accepts only a closed-schema, non-truncated host-job receipt binding the current task/session to the actual job, agent, stored command, interpreter, resolved cwd, timestamps, terminal result, complete output totals, and exact scanner coverage except for the [verified timeout and no-hit unknown cases](#workspace-cleanup-owner-activity) with fresh owner proof. There is no direct fallback. PR evidence is completely paginated and repeated, and open, closed-unmerged, duplicate, changing, conflicting, or malformed rows refuse. A removable containing worktree must be registered at its owning primary checkout's exact `.claude/worktrees/<TASK>` path on `task/<TASK>`. A cache must be positively Git-ignored, untracked, and absent from status before isolation. Before action and again at the action boundary, the literal candidate is completely walked without following symlinks; nested mounts, cross-device or foreign-owned entries, protected descendants, unreadable/capped/changing evidence, and identity drift refuse. The only external-link exception is a recorded `python`/`python3`/`python3.N` link directly under an owned literal `.venv/bin`, resolving to its configured uv store or `pyvenv.cfg` home outside every protected/workspace/candidate root; deletion unlinks and never follows it. Measurement includes the root inode, and success requires literal absence plus unchanged protected-path identities. Failed restoration after isolation is measured `isolation_anomaly`; failure after deletion starts is measured `removed_with_anomaly`. Both are exit-3 batch halts, never refusals, and account for original, isolated, and isolation-directory residuals without false zeroes. Batch resume accepts only a unique closed-schema terminal row exactly bound to the current manifest and argv; timeout, signal, malformed/mismatched output, unreceipted nonzero exit, runner exception, exit 3, or any unclassifiable outcome halts after journaling and before another candidate. Preparation compares explicit aware terminal instants with exact inclusive604800/86400-second floors and both action-time rechecks; naive/missing/malformed/changed times refuse. The packaged preparation helper freezes cap40/historical overlap exclusions without refill and distinguishes useful, honest complete empty/no-repo, and incomplete evidence. The packaged outer observer validates one supported request with omitted/relative cwd and actual remaining budget, never submits or retries a job, requires readable self host-init/unstacked-proc and protected metadata including workspace .codex/.aws without content reads, and adds no root-PID1 namespace-equality veto. Baseline failure admits no default packaged batch; batch and postcheck failures/drift retain both native causes and stay nonzero/incomplete. Empty leaves preserve native receipts without fabricated host baselines. Failed/unpublished authoritative lifecycle overrides local success/results; the genuine bound callback is the final session action. Known-excluded nonempty inventory requires verified same-bound preparation, original/copied inventory and manifest/history hashes, owner/native receipts and consistent excluded rows for no-action completion; state labels alone never suffice. Admitted result/pending facts do not bypass missing/failed inventory, baseline, postcheck or write evidence. Native batch argv/cwd/exit/raw is retained before fallible postwrites; after/sequence write failure stays unknown/nonzero with source/binding and both causes, using bounded captured cleanup_sequence_fallback JSON when sequence persistence fails. JSON writers flush/fsync/close one exclusive .NAME.pending sibling before no-clobber hard-link publication; pending siblings remain evidence and are never canonical inputs, with no unlink dependency or added directory-fsync/crash guarantee. Report --sequence accepts the exact captured failure fallback, retains native causes/source/binding/pending facts and blocks; missing canonical sequence also yields blocked intent. THR259seq506 repair grants no new cleanup allocation.
 
 The nightly THR-407 open-root rule applies independently of the THR-195
 workspace-cleanup hook below. It grants no additional hook or agent authority.
@@ -724,7 +724,7 @@ the line only on their next guard setup; the 91 observed guard-only dirty trees
 are not a removal promise. Dirty/removal/containment and every other cleanup gate
 remain unchanged. There is no bulk real-clone rollout in this source change.
 
-**Daemon-managed workspace cleanup scheduler (THR-195).** Cleanup is a **system-default daemon capability**, independent of all user Schedules (founder ruling THR-195 seq 129; per-agent defaults TASK-6036). `runtime/daemon/workspace_cleanup_scheduler.py` — a sixth daemon-owned loop registered in `runtime/daemon/app.py` — measures EACH AGENT's own workspace on a bounded, fail-open budget (one wall-clock deadline shared across every git subprocess via `min(cap, remaining)` + post-call expiry checks; workspace/repo/worktree caps propagate truncation). A bounded timeout, error, or cap/truncation result that makes measurement unavailable bypasses only numeric threshold evaluation, so otherwise-due spawning continues with honest unavailable advisory context; only an available numeric result below 1 GiB skips. Per agent, when the latest due daily local 03:30 occurrence (org-tz; existing occurrences delimit half-open windows compared as UTC instants, nonexistent spring-forward times are skipped and ambiguous fall-back times use `fold=0`) is unserviced — no marker at/after it, including legacy weekly rows — and no prior cleanup task of that agent anywhere in the complete history is non-terminal, the daemon triggers an ordinary root task ASSIGNED TO THAT OWNING AGENT with a daemon-composed brief carrying the fresh advisory snapshot — never through the repository-refresh prompt seam, never touching `schedules`. The first TWO triggered runs per agent are STRICTLY report-only; from run #3 the brief is the approved TASK-5552 §4 cleanup contract (bounded, Git-aware, non-force, action-time-re-derived eligibility; the advisory block itself never authorizes removal). Both the daemon daily marker and manual dispatch use the ONE shared `workspace-cleanup` TASK system contract (`requires_repo=false`); the exact manual first line is `HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)` and an unmarked manual request is inventory-only. Its bundled read-only `runtime/skills/bundled/workspace-cleanup/scripts/check_path_use.py` implements the approved THR-259 seq171/seq185 observation: an authoritative recorded terminal status plus a fresh complete same-user process scan replaces separate live-session/task-to-process identity; the fixed login/session daemons (sshd-session, systemd --user, (sd-pam), ssh-agent, gpg-agent, gcr-ssh-agent) qualify only by exact readable process name AND exact bounded cgroup role and are deliberately uninspected, while every other unreadable same-user process is unknown and skips. That is a snapshot with accepted later-opener/data-loss residual, never proof of OS-wide absence or executable identity. The shared procedure runs the scanner only through a task-bound host-visible HappyRanch job and accepts only an exact fresh matching receipt, with no direct fallback; candidate-specific task and trigger joins exhaust their keyset pages and fail closed on missing, changing, conflicting, malformed, or incomplete relevant evidence. A clean candidate may prove preservation through the accepted durable ref, an owning origin task branch whose head equals or descends from the candidate, an owning-task merged PR, or a containing any-task merged PR. The any-task route requires complete stable double-read discovery, merged/default-branch confirmation, and an independent complete stable compare; discovery alone and other-task unmerged PRs never count, while owning-branch unmerged evidence still refuses. Merged integration may not preserve original commit topology. Whole dirty worktrees remain protected; only a literal root `.venv` or `node_modules` cache may be removed after every cache gate and the 24-hour floor while tracked source bytes and Git status remain unchanged. Advisory content is aggregate-only and prominently ADVISORY / STALE ON ARRIVAL / not eligibility/candidate/safe-removal guidance; no path is enumerated; no pending jobs or `blocked_on_job_ids` are used as liveness. Routine scheduled and exact-marker manual cleanup reports remain durable on the existing agent page through normal task completion/results (THR-259 seq418). The scheduler creates no cleanup-report thread and workers have no routine thread posting or reuse obligation. Preserve all historical threads, messages, associations, results and audits; explicit founder-requested coordination, truthful anomalies, partial failures, unknown bytes, independent verification gaps and required current-session final report-completion remain. Kill switch: `workspace_cleanup.enabled` in the org `config.yaml` (default true). Docs: `docs/agent-guides/agent-executors-and-permissions.md`, `docs/agent-guides/orchestrator-contracts.md` §Daemon-managed workspace cleanup scheduler. First-two bookkeeping and the exact ordinal persist via existing durable mechanisms only (daemon-marked task rows via the complete read-only `Database.summarize_workspace_cleanup_marker_history` — bounded rowid keyset pages computing the exact all-history count, newest UTC instant and any-unfinished flag with no logical cutoff; lookup failures fail closed for triggering). After awaited measurement, task ID allocation, brief composition and ordinary task insertion run synchronously under existing `org.db_lock`, with no reporting-thread dependency; failed insertion is audited and never enqueued; workspaces are enumerated in bounded batches so no agent is starved; no schema/API/CLI/auth change. Disclosed unchanged limitations (daily cadence does not cure them): the selector's 1001-row history refusal and sixth-raw-terminal-row whole-batch refusal and the selector's bytewise-order refusal.
+**Daemon-managed workspace cleanup scheduler (THR-195).** Cleanup is a **system-default daemon capability**, independent of all user Schedules (founder ruling THR-195 seq 129; per-agent defaults TASK-6036). `runtime/daemon/workspace_cleanup_scheduler.py` — a sixth daemon-owned loop registered in `runtime/daemon/app.py` — measures EACH AGENT's own workspace on a bounded, fail-open budget (one wall-clock deadline shared across every git subprocess via `min(cap, remaining)` + post-call expiry checks; workspace/repo/worktree caps propagate truncation). A bounded timeout, error, or cap/truncation result that makes measurement unavailable bypasses only numeric threshold evaluation, so otherwise-due spawning continues with honest unavailable advisory context; only an available numeric result below 1 GiB skips. Per agent, when the latest due daily local 03:30 occurrence (org-tz; existing occurrences delimit half-open windows compared as UTC instants, nonexistent spring-forward times are skipped and ambiguous fall-back times use `fold=0`) is unserviced — no marker at/after it, including legacy weekly rows — and no prior cleanup task of that agent anywhere in the complete history is non-terminal, the daemon triggers an ordinary root task ASSIGNED TO THAT OWNING AGENT with a daemon-composed brief carrying the fresh advisory snapshot — never through the repository-refresh prompt seam, never touching `schedules`. The first TWO triggered runs per agent are STRICTLY report-only; from run #3 the brief is the approved TASK-5552 §4 cleanup contract (bounded, Git-aware, non-force, action-time-re-derived eligibility; the advisory block itself never authorizes removal). Both the daemon daily marker and manual dispatch use the ONE shared `workspace-cleanup` TASK system contract (`requires_repo=false`); the exact manual first line is `HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)` and an unmarked manual request is inventory-only. Its bundled read-only `runtime/skills/bundled/workspace-cleanup/scripts/check_path_use.py` retains the THR-259 seq185 name and bounded cgroup exceptions for fixed login/session daemons. Positive use blocks. Under THR-407 seq107 a scan can be inconclusive only with fresh [owner-idle evidence](#workspace-cleanup-owner-activity). That is a snapshot with accepted later-opener/data-loss residual, never proof of OS-wide absence or executable identity. The shared procedure runs the scanner only through a task-bound host-visible HappyRanch job and accepts only an exact fresh matching receipt, with no direct fallback; candidate-specific task and trigger joins exhaust their keyset pages and fail closed on missing, changing, conflicting, malformed, or incomplete relevant evidence. A clean candidate may prove preservation through the accepted durable ref, an owning origin task branch whose head equals or descends from the candidate, an owning-task merged PR, or a containing any-task merged PR. The any-task route requires complete stable double-read discovery, merged/default-branch confirmation, and an independent complete stable compare; discovery alone and other-task unmerged PRs never count, while owning-branch unmerged evidence still refuses. Merged integration may not preserve original commit topology. Whole dirty worktrees remain protected; only a literal root `.venv` or `node_modules` cache may be removed after every cache gate and the 24-hour floor while tracked source bytes and Git status remain unchanged. Advisory content is aggregate-only and prominently ADVISORY / STALE ON ARRIVAL / not eligibility/candidate/safe-removal guidance; no path is enumerated; the advisory never establishes owner idleness. Routine scheduled and exact-marker manual cleanup reports remain durable on the existing agent page through normal task completion/results (THR-259 seq418). The scheduler creates no cleanup-report thread and workers have no routine thread posting or reuse obligation. Preserve all historical threads, messages, associations, results and audits; explicit founder-requested coordination, truthful anomalies, partial failures, unknown bytes, independent verification gaps and required current-session final report-completion remain. Kill switch: `workspace_cleanup.enabled` in the org `config.yaml` (default true). Docs: `docs/agent-guides/agent-executors-and-permissions.md`, `docs/agent-guides/orchestrator-contracts.md` §Daemon-managed workspace cleanup scheduler. First-two bookkeeping and the exact ordinal persist via existing durable mechanisms only (daemon-marked task rows via the complete read-only `Database.summarize_workspace_cleanup_marker_history` — bounded rowid keyset pages computing the exact all-history count, newest UTC instant and any-unfinished flag with no logical cutoff; lookup failures fail closed for triggering). After awaited measurement, task ID allocation, brief composition and ordinary task insertion run synchronously under existing `org.db_lock`, with no reporting-thread dependency; failed insertion is audited and never enqueued; workspaces are enumerated in bounded batches so no agent is starved; no schema/API/CLI/auth change. Disclosed unchanged limitations (daily cadence does not cure them): the selector's 1001-row history refusal and sixth-raw-terminal-row whole-batch refusal and the selector's bytewise-order refusal.
 
 **Cleanup local evidence admission (THR307seq4).** The local evidence ordering is attempt envelope → fresh native gates → canonical
 eligibility → first mutation → native terminal outcome → verified fsynced journal
@@ -776,6 +776,115 @@ permission to retry. Possible mutation remains partial/unknown without reuse.
 
 **Owning-branch cleanup authority.** For daemon-managed workspace cleanup, an existing owning origin task branch is authoritative: if it does not contain the candidate commit, or its containment evidence fails, cleanup refuses without falling through to owning-task or any-task merged-PR proofs.
 
+### Workspace cleanup owner activity
+
+For daily and marked manual tasks, use
+`happyranch cleanup owner-idle --org ORG --agent AGENT --task-id TASK --session-id SID --json`.
+The CLI-only `GET /tasks/{task_id}/jobs/owner-idle/receipt` uses the same live
+ordinary binding and deadline as `session-deadline`. The agent must match the
+caller and task assignment. Stale or cross-agent requests return 409. The
+receipt names the caller and lists blocking source IDs in `sessions` and
+`jobs`, without other session IDs or invocation tokens.
+
+The daemon checks SessionTracker, retained task preparations (including
+workflow visits and recovery), thread and native producer owners, started
+pending invocations, running dreams and wakes, firing schedules and every
+nonterminal job in the owner’s store without pagination. Only the exact
+calling session and jobs of the calling task are excluded. A live owner session
+or another pending/running job returns `idle=false` with `owner_live_session`
+or `owner_nonterminal_job`. Unavailable, partial or unknown state returns
+`idle=false` with `owner_idle_unknown`. A successful CLI read alone grants
+nothing. Require the matching receipt, Boolean true and three empty lists.
+
+A reply, decline or native completion can commit before the executor exits.
+Within the same bounded snapshot, replay thread attempts by invocation and
+native dream, wake and schedule attempts across all occurrences, even after
+a fire advances the schedule. Match each modern schedule dispatch to a
+distinct launch open at the spawn audit, checking the claimed fire time
+and prior successful count against the producer occurrence. A date end
+with zero dispatches, no last fire and no spawned tasks needs no callback.
+Any claims and attempts still require reconciliation. Registry loss does
+not close an attempt.
+Require matching ownership, producer settlement and settled, quiescent
+attempts. An unclaimed thread preparation with no attempts cannot have
+launched. A failed thread spawn may instead have the unique THR-407 seq88
+retirement record for its final unlaunched attempt, bound to that preparation
+and final lifecycle row. Earlier attempts must still be quiescent.
+Keep terminal legacy records that predate lifecycle recording separate.
+Missing or conflicting exit evidence, more than 32,768 thread lifecycle
+rows for the owner, or exhaustion of the shared snapshot budget refuses
+cleanup. These reads never settle a producer or change delivery state.
+
+The same snapshot checks persisted tasks because startup can retain a live
+executor without rebuilding its tracker entry. Every other owner task in
+`in_progress` with no block counts as live, even before PID publication.
+Pending tasks without a PID and terminal history alone do not block. Delegated,
+job-blocked and escalated tasks can retain the last session ID and executor
+PID. A saved ID alone does not prove activity. A retained PID on these parked
+rows requires a unique completed or blocked result for the exact task, agent
+and current session plus a fresh signal-zero probe returning process absent.
+Invalid, occupied (including possible reuse) or indeterminate PIDs refuse,
+as does any PID on a pending task.
+
+Pause can retain `unknown` after an ordinary session ends. Only the following
+terminal histories can establish producer closure. Match the journal org,
+root, task, agent, parent and step fingerprint. Require ordinary ownership
+(including ordinary job wakes), no later retry ordinal, no running capture
+and no live Pause owner. Live trackers and reservations still veto. A released
+reservation with no cleanup failure must match the closed invocation, task
+and session exactly. No entry is changed. These checks establish no descendant
+quiescence, Pause release or permission to retry.
+
+- For the last session, require one step advanced, the same session ID, a
+  unique exact result and fresh PID absence. The result binds the producer,
+  while PID absence rules out a still-running executor after its callback.
+  This covers histories with or without `producer_settled`.
+- For a superseded session also require `producer_settled`, at least two steps
+  advanced, ordered exact results for that session and the later current one,
+  and the earlier session's own bound `memory_runtime_terminal` return with a
+  single launch and integer return code. The current PID belongs to the later
+  session and must also be absent.
+- A failed last session without a result needs the same exact return,
+  settlement and PID absence. A failure before first binding needs settlement,
+  zero steps, no session binding, PID or result, and a sole matching native
+  launch refusal for that invocation and session with `unclosed_preparation`.
+- A cancellation without a result needs a sole matching native start for
+  the first and current session, a zombie flag, cancellation timestamp,
+  later `zombie_cancelled` audit and fresh PID absence. Ordinary cancellation
+  alone cannot establish exit.
+
+When a task needs a `memory_runtime_terminal` return, read at most 257
+records for that task using the task ID index. The 257th record means
+overflow. Require exactly one matching session in the complete history
+of at most 256 records. Duplicate matches and overflow both refuse.
+
+Terminal status or settlement alone never suffices. Other unresolved
+preparations, unknown states and failed reads refuse cleanup.
+
+Sequential visits must agree with the native task's owner and session.
+Queued visits without a session can wait on a pending task. A running visit
+requires an executing task or an engine-2 job wait meeting the parked PID rule.
+Waiting or inconsistent visits refuse cleanup until resolved. Held and
+terminal visits do not independently establish activity. The native task,
+preparation and job checks still apply.
+
+Keep both task-bound scanner passes. A positive hit always vetoes, including
+use elsewhere in a cache’s containing worktree. A completed scan returning
+exit 2 with complete `unknown` JSON and no hits is inconclusive. A verified
+scanner-job timeout is also inconclusive with empty stdout or complete
+matching `unknown` JSON and no hits, regardless of exit code. Each needs
+the same owner proof as a clear scan. Reject missing or
+mismatched receipts. Check owner activity on each pass and again immediately
+before Git removal or cache isolation. Check once more with cache descriptors
+held before recursive deletion. On a late denial or evidence failure, restore
+and verify the cache first. Unproven restoration halts as an isolation anomaly.
+A captured busy or unknown response then refuses the row. Failed capture or
+publication emits `evidence_failure` and halts with exit 3 before another
+admission, even without a capture file. The snapshot cannot exclude later openers. New task
+sessions create their own worktrees and never reuse terminal-task ones.
+External processes remain a residual risk. Root-terminal and nightly cleanup
+retain their separate rules.
+
 The current-use scanner treats a parseable leader `Z` as evidence for that task
 only. It independently enumerates the bounded group frontier before requiring
 leader namespaces or references. Repeated PID/TID, Tgid, starttime and complete
@@ -812,7 +921,7 @@ or its containing worktree yields `unknown` with `host_mount_alias`.
 A directory FD through that mount can reach a child outside the observed
 path prefix. Check stacked rows too. An unproven mapping or failed final
 host table digest check gives `host_mount_unverified`. Positive hits
-still block and any uncertainty prevents removal.
+still block. Uncertainty prevents a clear scan.
 
 If a foreign thread cannot see the candidate at its host path, the Linux
 scanner can establish exclusion only for a direct ext4 root mount with
@@ -839,7 +948,7 @@ match the mount at `/`. A directory on the candidate device always
 prevents exclusion because a retained ancestor can still reach the tree,
 even through an alias or after a rename out of a bind subtree. Two matching
 no-follow inode inventories share the scanner deadline, with at most
-200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
+200000 entries and depth 128 per walk. A hit blocks. Uncertainty yields `unknown`.
 
 Before final validation, a fully observed group in the scanner's mount
 namespace can use two spare census passes if its thread membership changed.

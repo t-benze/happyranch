@@ -1,6 +1,6 @@
 ---
 name: workspace-cleanup
-description: Shared daily/manual own-workspace cleanup contract — bounded, Git-aware, non-force reclamation of registered non-primary task worktrees and their dependency caches, with an exact same-user process observation and authoritative terminal/history/peer joins.
+description: Shared daily/manual own-workspace cleanup contract — bounded, Git-aware, non-force reclamation of registered non-primary task worktrees and their dependency caches, with a fresh owner-idle check, a same-user process veto and authoritative terminal/history/peer joins.
 ---
 
 
@@ -46,7 +46,7 @@ cleanup authority.
 
 Use the current task/session binding and an exact marker above. Keep complete
 native inventory, owner/peer/trigger receipts and maintained history exclusions;
-unknown history, ownership, process use, protection or remaining budget refuses
+unknown history, ownership, owner activity, protection or remaining budget refuses
 action. Installed scripts require external PATH `python3`, Git and the supported
 HappyRanch readers. Source delivery, a witness or a merge grants no live cleanup,
 deployment, restart or activation authority.
@@ -184,11 +184,9 @@ joined terminal daemon occurrences before it may act.
 
 ## Authoritative joins (R5 / R6.5 / R7)
 
-Authoritative recorded terminal status plus a fresh, complete, current scan of
-folder use replaces separate live-session/task-to-process identity for terminal
-candidates, terminal cleanup peers, and the two prior joined terminal scheduled
-occurrences. Nonterminal peers block. Missing, conflicting, or incomplete
-non-exempt evidence is a skip. Positive use blocks.
+Require authoritative recorded terminal status, complete history joins and
+fresh owner-idle evidence. Nonterminal peers and positive path use block.
+Only the scanner may be inconclusive under the rule below.
 
 - **R5 (target task).** The owning task must be terminal and older than the
   retention floor (24 hours for a cache, 7 days for a whole worktree). The
@@ -245,6 +243,59 @@ and after the cache action.
 
 ## Current-use observation
 
+For both worktrees and caches, the runner must obtain a fresh receipt on
+both gate passes and again after eligibility publication immediately before
+each non-force worktree removal or cache isolation (THR-407 seq107).
+
+```sh
+happyranch cleanup owner-idle --org "$ORG" --agent "$AGENT" --task-id "$ACTING_TASK" --session-id "$SESSION_ID" --json
+```
+
+Require exit 0, the exact binding, Boolean `idle=true` and empty `sessions`,
+`jobs` and `reasons`. Exclude only this live session and jobs bound to this
+exact cleanup task, including its batch and scanner jobs. Another owner session
+(`owner_live_session`), any other nonterminal owner job
+(`owner_nonterminal_job`) or missing, partial, stale or failed owner evidence
+(`owner_idle_unknown`) refuses the row. Keep native capture and publication
+failures as batch halts. Never reuse a receipt.
+
+The daemon also checks persisted tasks, workflow visits and unclosed task
+preparations after restart. Another unblocked `in_progress` task counts as
+live even without a tracked session or PID. Delegated, job-blocked or escalated
+rows can be idle without a PID. A retained PID requires a unique result for
+the current task, agent and session plus a fresh positive PID absence check.
+An occupied, invalid or indeterminate PID refuses cleanup.
+
+A reply, decline, dream, wake or schedule callback can commit while its
+executor still runs. The daemon checks durable attempts even after losing
+its in-memory owners. Each modern schedule callback needs its own launch
+and exit evidence. A date end without any dispatch needs no callback,
+but the daemon still checks every claim and attempt. Missing or
+conflicting exit evidence refuses cleanup. When a task needs its own
+executor return, require one matching return within a complete history of
+at most 256 return records for that task. Overflow or duplicates refuse.
+
+An ordinary terminal task may retain unknown Pause history after producer
+exit. The daemon matches ownership and step, checks for live or conflicting
+owners and requires an exact result and absent PID for the last session.
+An earlier session additionally needs settlement, its own executor return
+and an ordered later result. Without a result, only a settled failed return
+with absent PID, a settled exact pre-binding launch refusal or an exact
+launch followed by zombie cancellation and fresh PID absence can qualify.
+See the [owner activity contract](../../../../docs/agent-guides/contracts/jobs-and-cleanup.md#workspace-cleanup-owner-activity).
+Unresolved launches still refuse. Never alter Pause records or infer
+descendant cleanup from producer exit.
+
+After isolation, repeat the read with descriptors held after both tree walks,
+just before deletion. Restore the cache and verify restoration first. A
+captured busy or unknown response then refuses the row. Capture or publication
+failure emits `evidence_failure` and stops the batch with exit 3 even if no
+receipt file exists. Unproven restoration is an anomaly and stops the batch.
+A new session can start
+between a read and an action. New tasks create their own worktrees and never
+reuse old terminal-task worktrees, limiting this race. An unobserved external
+opener can still lose access or data. The read reserves no paths.
+
 Before acting, run the bundled read-only helper **only through a task-bound,
 host-visible HappyRanch job**. Never run it directly in the cleanup session and
 never fall back to an in-session scan. A whole-worktree candidate is passed as
@@ -260,9 +311,13 @@ unique receipt nonce. Submit it with the single-line `happyranch jobs submit
 `jobs show` and `jobs output`. Authenticate the exact job id, task, agent,
 session-bearing rationale, nonce/title, interpreter, workspace cwd, script,
 fresh submission time, terminal status, exit code, complete stdout/stderr, and
-scanner JSON. Only exact `completed` + exit `0` + empty stderr + matching target
-+ `clear_observation` continues. Rejected, failed, timeout, output-cap, nonzero,
-stale, mismatched, malformed, or missing output refuses without mutation.
+scanner JSON. A positive hit (including cwd, fd or mapping) always blocks.
+An authenticated `unknown` (exit 2, including ESRCH churn or deadline expiry)
+with no hits is inconclusive. A confirmed scanner-job timeout is also
+inconclusive with empty stdout or complete matching `unknown` JSON and
+no hits, regardless of exit code. Each requires the same affirmative
+owner-idle proof as `clear_observation`.
+Missing, stale, mismatched, truncated or malformed job receipts still refuse.
 
 For a whole-worktree candidate the containing worktree is the candidate itself,
 so `--containing-worktree` may be omitted. For a cache candidate the helper
@@ -293,8 +348,7 @@ It returns exactly one of `clear_observation`, `blocked`, or `unknown`
   unreadable `exe`/namespace does not veto it, and it is not proof the service
   cannot use the path.
 - Root-owned processes are outside the scan — never permission to run as root.
-- Any **other** unreadable same-user process makes coverage `unknown` ->
-  skip. A readable occupied non-exempt member is `blocked`. Positive use
+- Any **other** unreadable same-user process makes coverage `unknown`. A readable occupied non-exempt member is `blocked`. Positive use
   blocks even when coverage is otherwise incomplete.
 - An independently absent PID/TID `stat` confirms that sampled process or
   thread exited. If the corresponding `stat` remains readable, a missing,
@@ -343,7 +397,7 @@ or its containing worktree yields `unknown` with `host_mount_alias`.
 A directory FD through that mount can reach a child outside the observed
 path prefix. Check stacked rows too. An unproven mapping or failed final
 host table digest check gives `host_mount_unverified`. Positive hits
-still block and any uncertainty prevents removal.
+still block. Uncertainty prevents a clear scan.
 
 If a foreign thread cannot see the candidate at its host path, the Linux
 scanner can establish exclusion only for a direct ext4 root mount with
@@ -370,7 +424,7 @@ match the mount at `/`. A directory on the candidate device always
 prevents exclusion because a retained ancestor can still reach the tree,
 even through an alias or after a rename out of a bind subtree. Two matching
 no-follow inode inventories share the scanner deadline, with at most
-200000 entries and depth 128 per walk. A hit blocks. Uncertainty refuses.
+200000 entries and depth 128 per walk. A hit blocks. Uncertainty yields `unknown`.
 
 Before final validation, a fully observed group in the scanner's mount
 namespace can use two spare census passes if its thread membership changed.
@@ -409,7 +463,8 @@ path acquisition. This implementation therefore returns UNKNOWN for negative
 Darwin scans, with `public_region_negative_coverage_unestablished`; it never
 manufactures idle clearance. Its JSON has `coverage.platform=darwin`, native
 boot/ABI/population and explicit lane evidence. The authenticated shell consumer
-validates a separate closed Darwin schema; Linux receipt bytes/contracts remain.
+applies the separate closed Darwin schema only to clear scans. Inconclusive
+results follow the common rules above. Linux receipt bytes remain unchanged.
 The observation retains the caller's existing deadline and finite aggregate caps.
 Task-scratch reports use the same native leaf with their unchanged all-PID
 scope. EPERM/EACCES and incomplete region/thread evidence retain with null
@@ -455,9 +510,8 @@ operation; this does not authorize a dangling link at admission.
 
 ## Eligibility gates (literal commands)
 
-Every gate below is re-derived at action time, before the current-use scan and
-again immediately before each action. Each command is the literal check; a
-non-zero exit refuses. `$CANDIDATE` is the literal cache or worktree path;
+Re-derive every gate below on both the initial and pre-action passes.
+Repeat owner-idle at each mutation boundary. A gate failure refuses. `$CANDIDATE` is the literal cache or worktree path;
 `$CONTAINING` is the containing registered worktree (equal to `$CANDIDATE` for a
 whole-worktree candidate), and for a cache candidate it must be the actual
 registered root and is supplied explicitly. Worktree-level gates
@@ -493,8 +547,9 @@ That order, in both the initial and immediately-pre-action passes, is:
 12. `clean` (whole worktree only)
 13. `cache-gitignored-and-untracked` (cache only)
 14. `durable-preservation-and-pr`
-15. `current-use-scan`
-16. `recursive-boundary`
+15. `current-use-scan` (positive veto)
+16. `owner-idle`
+17. `recursive-boundary`
 
 The shared helper allows up to 4 MiB of serialized metadata for a whole
 worktree and 1 MiB for a cache. Both the fresh and held snapshots must fit.
@@ -525,19 +580,16 @@ refuses as `pre_action_task_unavailable`, `pre_action_task_invalid` or
 `pre_action_task_changed`; original `task.json` and its receipt remain intact.
 The pre-action gates read the fresh recall. No gate is omitted from either pass.
 Gate refusals name the exact gate as `gate:<gate-id>` on the initial pass and
-`pre_action_gate:<gate-id>` on the pre-action pass; the established
-`cache_not_gitignored` reason remains unchanged.
+`pre_action_gate:<gate-id>` on the pre-action pass; owner-idle uses the per-row codes above.
+The established `cache_not_gitignored` reason remains unchanged.
 
 `cache-immediate-parent-manifest` applies only to a `node_modules`/`.venv`
 cache; skip it for a whole worktree. `clean` applies only to a whole worktree;
 every other gate applies to both. A cache must also be positively Git-ignored
 at its containing worktree, have no tracked entry beneath it, and produce no
 tracked or untracked status row; any Git error or negative result refuses as
-`cache_not_gitignored` before isolation. A
-non-exempt unreadable same-user process, a missing/ambiguous containing
-worktree, or any incomplete listing makes the scan `unknown` -> skip; a positive
-non-exempt use makes it `blocked` -> skip; only `clear_observation` with every
-gate exit 0 permits the non-force action.
+`cache_not_gitignored` before isolation. Registration and all other independent
+gates remain mandatory even when the scanner returns `unknown`.
 
 ## Bootstrap and read-only collection
 
@@ -978,8 +1030,7 @@ uncertainty for its owner. Recovery can only skip uniquely acknowledged terminal
 rows under the unchanged task/session/output binding, with complete successful
 enclosing batch, sequence and post-observations. An ended-session or incomplete
 attempt is not an actionable continuation manifest. Cross-task recovery needs a
-separate design; never weaken or rebind the saved context. An `unknown` scanner
-result remains an ordinary fail-closed refusal rather than a batch-wide stop.
+separate design; never weaken or rebind the saved context.
 
 ## Authorized actions (non-force only)
 
@@ -999,7 +1050,7 @@ result remains an ordinary fail-closed refusal rather than a batch-wide stop.
   removal is allowed only when its
   immediate parent has the accepted lock/manifest, the owning task has been
   terminal past the 24-hour floor, durable preservation/no-open-or-unmerged-PR
-  evidence clears, and the exact host-job current-use receipt clears. The
+  evidence clears, the owner is idle and no scan hit exists. The
   containing worktree may otherwise be dirty; preserve its source bytes and
   exact Git status and never remove or clean that worktree.
 - **Whole worktree.** After seven terminal days, remove one clean registered

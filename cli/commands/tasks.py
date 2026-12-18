@@ -346,6 +346,32 @@ def _cmd_pause_overview(args: argparse.Namespace, client: OpcClient, slug: str) 
         seen.add(cursor)
 
 
+def cmd_cleanup_owner_idle(args: argparse.Namespace) -> None:
+    """Return a task-bound snapshot. Only an explicit idle=true permits action."""
+    try:
+        client = OpcClient.from_env()
+        slug = resolve_org_slug(args_org=args.org, available=_shared._fetch_available_orgs(client))
+        agent = identities.filter_target(client, slug, args.agent)
+        response = client.get(
+            f"/api/v1/orgs/{quote(slug, safe='')}/tasks/{quote(args.task_id, safe='')}/jobs/owner-idle/receipt",
+            params={"agent": agent, "session_id": args.session_id},
+        )
+        if not _ok(response):
+            raise SystemExit(1)
+        body = strict_json(response.content)
+        binding = dict(task_id=args.task_id, agent=agent, session_id=args.session_id)
+        if (set(body) != binding.keys() | {"idle", "sessions", "jobs", "reasons"}
+                or any(body[key] != value for key, value in binding.items())
+                or any(not isinstance(body[key], list) for key in ("sessions", "jobs", "reasons"))
+                or body["idle"] is not (not body["reasons"] and not body["sessions"] and not body["jobs"])):
+            raise ValueError("owner_idle_response_mismatch")
+        print(json.dumps(body, separators=(",", ":")) if args.json else
+              "idle" if body["idle"] else "busy or unknown")
+    except (DaemonNotRunning, DaemonStateInconsistent, httpx.HTTPError, ValueError, ReconciliationError) as exc:
+        print("Error: owner_idle_unknown", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
 def cmd_session_deadline(args: argparse.Namespace) -> None:
     """Read the current ordinary attempt's retained deadline, or refuse."""
     try:
@@ -1569,6 +1595,15 @@ def register(sub) -> None:
     p_tail.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")
     p_tail.add_argument("task_id", help="Task ID")
     p_tail.set_defaults(func=cmd_tail)
+
+    cleanup = sub.add_parser("cleanup", help="Read workspace cleanup evidence")
+    idle = cleanup.add_subparsers(required=True).add_parser("owner-idle", help="Check current task owner activity")
+    idle.add_argument("--org", required=True)
+    idle.add_argument("--agent", required=True, help="Current task owner name/permanent ID")
+    idle.add_argument("--task-id", required=True)
+    idle.add_argument("--session-id", required=True)
+    idle.add_argument("--json", action="store_true")
+    idle.set_defaults(func=cmd_cleanup_owner_idle)
 
     p_deadline = sub.add_parser("session-deadline", help="Read current ordinary session launch deadline")
     p_deadline.add_argument("task_id", help="Current task ID")

@@ -20,7 +20,7 @@ import tempfile
 from typing import Any
 
 CASES = ('T1', 'T2', 'T3', 'T4', 'O1', 'O2', 'O3', 'O4', 'B1', 'B2', 'B3', 'B4', 'B5', 'B6',
-         'B7', 'B8', 'B9', 'N1', 'J1', 'P1', 'R1', 'R2', 'R3')
+         'B7', 'B8', 'B9', 'B10', 'N1', 'J1', 'P1', 'R1', 'R2', 'R3')
 MARKER = 'HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)'
 
 
@@ -836,6 +836,131 @@ sys.exit(int(bool(message)))
         captures = sorted(attempt.glob('peer-tasks-1*.native.json'))
         w.check([json.loads(path.read_text())['stdout'] for path in captures]
                 == [(message or '[]') + '\n' for message in replies], 'B8_captures_' + name)
+
+
+def b10(w: Witness) -> None:
+    """Real candidate, journal and Git actions. No live remote, daemon or scanner."""
+    w.env['REAL_GIT'] = shutil.which('git') or 'missing'
+    for name, body in {
+        'git': """#!/bin/sh
+case "$1" in
+  remote) echo https://github.com/example/fixture ;;
+  ls-remote) echo "$("$REAL_GIT" rev-parse HEAD) $4" ;;
+  *) exec "$REAL_GIT" "$@" ;;
+esac
+""",
+        'gh': """#!/bin/sh
+echo '[{"data":{"repository":{"pullRequests":{"totalCount":0,"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}}]'
+""",
+        'happyranch': f'#!{sys.executable}\n' + r"""
+import datetime, json, os, pathlib, sys
+env, args = os.environ, sys.argv[1:]
+scenario = env['SCENARIO']
+auth = dict(task_id=env['ACTING_TASK'], session_id=env['SESSION_ID'])
+peers = ['TASK-501', 'TASK-502']
+if args[0] == 'recall':
+    result = dict(json.loads(pathlib.Path(env['WITNESS_REPLIES']).read_text())['tasks'][args[-1]], output_summary='')
+elif args[0] == 'tasks':
+    result = [dict(task_id=p, assigned_agent='witness', status='completed',
+        cleanup_marker='HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (daemon-triggered)') for p in peers]
+elif args[0] == 'audit':
+    result = [dict(task_id=p, agent='witness', action='workspace_cleanup_triggered') for p in peers]
+elif args[:2] == ['cleanup', 'owner-idle']:
+    assert args[2:] == ['--org', 'fixture', '--agent', 'witness', '--task-id', auth['task_id'],
+                       '--session-id', auth['session_id'], '--json']
+    count = pathlib.Path(env['COUNT'])
+    n = int(count.read_text()) + 1 if count.exists() else 1
+    count.write_text(str(n))
+    if scenario == 'publication' and n == 4:
+        scratch, = pathlib.Path(env['WC_ATTEMPT']).glob('gates.*')
+        (scratch / '.owner-delete.native.json.pending').mkdir()
+    busy = (scenario, n) in [('late', 3), ('restore', 4)]
+    result = dict(**auth, agent='witness', idle=not busy, sessions=[],
+        jobs=['JOB-77'] if busy else [], reasons=['owner_nonterminal_job'] if busy else [])
+    if scenario == 'partial':
+        del result['jobs']
+elif args[:2] == ['jobs', 'submit']:
+    pathlib.Path(env['WITNESS_SINK']).write_text(datetime.datetime.now(datetime.timezone.utc).isoformat())
+    result = dict(id='JOB-10', status='running', authentication=auth, created_at='', started_at='',
+                  cwd_resolved=env['WORKSPACE'], timeout_seconds=20, events_url='')
+elif args[:2] == ['jobs', 'wait']:
+    result = dict(status='failed' if scenario == 'timeout' else 'completed', timed_out=False)
+elif args[:2] in (['jobs', 'show'], ['jobs', 'output']):
+    hit = scenario == 'hit'
+    stamp = pathlib.Path(env['WITNESS_SINK']).read_text()
+    job = dict(id='JOB-10', task_id=auth['task_id'], agent_name='witness', title=env['title'],
+        rationale=env['rationale'], script_text=env['scan_script']+'\n', interpreter='bash',
+        cwd_hint=None, cwd_resolved=env['WORKSPACE'], status='completed', exit_code=3 if hit else 2,
+        reason=None, duration_ms=1, created_at=stamp, started_at=stamp, finished_at=stamp)
+    out = json.dumps(dict(state='blocked' if hit else 'unknown', target=env['CANDIDATE'],
+        hits=[dict(kind='cwd')] if hit else [], reasons=['deadline_exceeded'], coverage={}, exempt=[], cycles=[]))
+    if scenario == 'timeout':
+        job.update(status='failed', reason='timeout', exit_code=-15)
+        out = ''
+    result = dict(authentication=auth, job=job, output=dict(stdout=out, stderr='', truncated_stdout=False,
+        truncated_stderr=False, total_stdout_bytes=len(out.encode()), total_stderr_bytes=0))
+else:
+    sys.exit(91)
+print(json.dumps(result))
+""",
+    }.items():
+        fixture = w.fixtures / name
+        fixture.write_text(body)
+        fixture.chmod(0o700)
+    for number, (scenario, reason) in enumerate((
+        ('idle', None), ('hit', 'gate:current-use-scan'), ('late', 'owner_nonterminal_job'),
+        ('partial', 'owner_idle_unknown'), ('timeout', None), ('restore', 'owner_nonterminal_job'),
+        ('cache', None), ('publication', None),
+    ), 700):
+        tree = Path(w.candidate(f'TASK-{number}')['candidate'])
+        cache = scenario in ('restore', 'cache', 'publication')
+        target = tree / 'node_modules' if cache else tree
+        targets = [target]
+        if scenario == 'publication':
+            targets.append(Path(w.candidate('TASK-799')['candidate']) / 'node_modules')
+        if cache:
+            for path in targets:
+                (path.parent / '.gitignore').write_text('node_modules/\n')
+                (path.parent / 'package-lock.json').write_text('{}')
+                path.mkdir()
+                (path / 'keep').write_text('restore')
+        manifest = w.write(w.root / f'{scenario}.json', [
+            dict(candidate=str(path), containing=str(path.parent if cache else path),
+                 kind='cache' if cache else 'worktree', allocated_bytes=0) for path in targets])
+        output = w.workspace / 'output/TASK-actor' / scenario
+        count = w.root / f'{scenario}.count'
+        result = w.run([sys.executable, str(w.scripts / 'run_cleanup_batch.py'), '--manifest', str(manifest),
+            '--history-exclusions', str(w.history), '--journal', str(output / 'journal.jsonl'),
+            '--evidence-dir', str(output), '--deadline-seconds', '35', '--candidate-timeout-seconds', '30'],
+            env=dict(w.env, SCENARIO=scenario, COUNT=str(count)))
+        if scenario == 'publication':
+            rows = [json.loads(line) for line in (output / 'journal.jsonl').read_text().splitlines()]
+            scratch, = (output / 'attempts/1').glob('gates.*')
+            w.check((scratch / '.owner-delete.native.json.pending').is_dir()
+                    and not (scratch / 'owner-delete.native.json').exists()
+                    and (scratch / 'restored-index.json').is_file()
+                    and (target / 'keep').read_text() == 'restore'
+                    and not list(tree.glob('.workspace-cleanup-isolate.*')), 'B10_publication_restored')
+            w.check(result['exit_code'] == 3 and rows[0]['exit_code'] == 3
+                    and rows[0]['receipt']['decision'] == 'evidence_failure'
+                    and rows[0]['error'] == 'native_capture_or_publication_uncertain',
+                    f"B10_publication_failure: {rows[0]['receipt']} {result['stdout']}")
+            w.check(json.loads(result['stdout']) == dict(invoked=1, remaining=1, stop_reason=rows[0]['error'])
+                    and len(rows) == 1 and count.read_text() == '4'
+                    and not (output / 'attempts/2').exists()
+                    and (targets[1] / 'keep').read_text() == 'restore', 'B10_publication_stopped')
+            continue
+        journal = json.loads((output / 'journal.jsonl').read_text())
+        receipt = journal['receipt']
+        w.check(result['exit_code'] == 0 and (output / 'attempts/1/ack.json').is_file()
+                and (receipt == {'decision': 'refused', 'reason': reason} if reason else
+                     receipt['decision'] == ('removed_cache' if cache else 'removed_worktree')) and target.exists() == bool(reason),
+                f'B10_{scenario}: {receipt}')
+        if cache:
+            w.check(tree.is_dir() and count.read_text() == '4', 'B10_cache_boundary_' + scenario)
+        if scenario == 'restore':
+            w.check((target / 'keep').read_text() == 'restore'
+                    and not list(tree.glob('.workspace-cleanup-isolate.*')), 'B10_cache_restored')
 
 
 def n1(w: Witness) -> None:

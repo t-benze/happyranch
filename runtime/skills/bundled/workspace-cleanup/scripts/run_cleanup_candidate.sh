@@ -303,10 +303,14 @@ _wc_delete_isolated_cache() {
   export WC_DELETE_STARTED
   python3 - --workspace-cleanup-delete-isolated-v1 \
     "$CANDIDATE" "$WC_ISOLATED_CANDIDATE" "$WC_ISOLATION_DIR" \
-    "$CONTAINING" "$WC_TMP/tree-boundary.json" "$WC_DELETE_STARTED" <<'PY'
+    "$CONTAINING" "$WC_TMP/tree-boundary.json" "$WC_DELETE_STARTED" "$_WC_RUNNER_SKILL_DIR/scripts" <<'PY'
 import json, os, re, stat, subprocess, sys
 
-marker, candidate, isolated, isolation_dir, containing, snapshot_path, started = sys.argv[1:]
+from pathlib import Path
+marker, candidate, isolated, isolation_dir, containing, snapshot_path, started, scripts = sys.argv[1:]
+sys.dont_write_bytecode = True
+sys.path.insert(0, scripts)
+from prepare_cleanup import owner_idle
 if marker != "--workspace-cleanup-delete-isolated-v1":
     raise SystemExit(2)
 candidate, isolated, isolation_dir, containing, snapshot_path, started = map(
@@ -532,6 +536,22 @@ try:
             or protected_snapshot(expected["protected"]) != expected["protected"]):
         raise RuntimeError("action_boundary_changed")
 
+    # Both descriptor walks can be expensive. Check again with the FDs held.
+    try:
+        idle_rc = owner_idle(Path(started).with_name("owner-delete.native.json"))
+    except Exception as exc:
+        # The capture itself may be absent. Carry the failure across restoration
+        # without setting evidence-failed yet (that would prevent the move back).
+        print(json.dumps({"kind": "owner_delete_evidence_failure", "error": type(exc).__name__,
+                          "errno": getattr(exc, "errno", None), "cause": str(exc)}), file=sys.stderr)
+        raise SystemExit(23)
+    if idle_rc:
+        raise SystemExit(idle_rc)
+    if (os.path.lexists(candidate)
+            or identity(os.lstat(isolation_dir)) != identity(isolation_value)
+            or identity(os.lstat(isolated)) != identity(isolated_value)
+            or protected_snapshot(expected["protected"]) != expected["protected"]):
+        raise RuntimeError("action_boundary_changed")
     started_fd = os.open(
         started, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
     )
@@ -619,6 +639,26 @@ _wc_git_preserved() {
   _wc_native "$WC_TMP/preserved-${WC_GATE_PHASE}.json" python3 "$_WC_SAFETY_HELPER" preserved "$CONTAINING" "$PRIMARY" "$TASK" >/dev/null
 }
 
+_wc_owner_reason() {
+  case "$1" in
+    20) WC_GATE_REASON=owner_live_session ;;
+    21) WC_GATE_REASON=owner_nonterminal_job ;;
+    *) WC_GATE_REASON=owner_idle_unknown ;;
+  esac
+}
+
+_wc_owner_idle() {
+  local rc=0
+  python3 "$_WC_RUNNER_SKILL_DIR/scripts/prepare_cleanup.py" owner-idle \
+    --output "$WC_TMP/owner-$1.native.json" || rc=$?
+  case "$rc" in
+    0) return 0 ;;
+    20|21|22) _wc_owner_reason "$rc" ;;
+    *) WC_NATIVE_UNCERTAIN=1; WC_GATE_REASON=owner_idle_unknown ;;
+  esac
+  return 1
+}
+
 _wc_scan_job() {
   local nonce title rationale scan_script payload submit_json wait_json
   local job_id show_json output_json started_epoch
@@ -657,7 +697,7 @@ print(job)' "$submit_json")"
     return 1
   fi
   if ! python3 -c 'import json,sys
-d=json.load(open(sys.argv[1])); raise SystemExit(0 if d=={"status":"completed","timed_out":False} else 1)' "$wait_json"; then
+d=json.load(open(sys.argv[1])); raise SystemExit(0 if d in ({"status":"completed","timed_out":False},{"status":"failed","timed_out":False}) else 1)' "$wait_json"; then
     return 1
   fi
   show_json="$WC_TMP/scan-show-$nonce.json"
@@ -668,7 +708,7 @@ d=json.load(open(sys.argv[1])); raise SystemExit(0 if d=={"status":"completed","
     --org "$ORG" --json --task-id "$ACTING_TASK" --session-id "$SESSION_ID" \
     > "$output_json" 2>/dev/null || return 1
   export job_id started_epoch
-  if ! cmp -s "$show_json" "$output_json" || ! python3 - "$show_json" "$_WC_RUNNER_SKILL_DIR/scripts/darwin_process.py" <<'PY'
+  if ! cmp -s "$show_json" "$output_json" || ! python3 - "$show_json" "$_WC_RUNNER_SKILL_DIR/scripts/darwin_process.py" "$wait_json" <<'PY'
 import datetime, json, os, re, sys, time
 
 receipt = json.load(open(sys.argv[1]))
@@ -685,7 +725,7 @@ job_keys = {
     "interpreter", "cwd_hint", "cwd_resolved", "status", "exit_code",
     "reason", "duration_ms", "created_at", "started_at", "finished_at",
 }
-if not isinstance(job, dict) or set(job) != job_keys:
+if not isinstance(job, dict) or set(job) != job_keys or job["status"] != json.load(open(sys.argv[3]))["status"]:
     raise SystemExit(1)
 if job != job | {
     "id": os.environ["job_id"],
@@ -697,9 +737,6 @@ if job != job | {
     "interpreter": "bash",
     "cwd_hint": None,
     "cwd_resolved": os.path.realpath(os.environ["WORKSPACE"]),
-    "status": "completed",
-    "exit_code": 0,
-    "reason": None,
 }:
     raise SystemExit(1)
 if isinstance(job["duration_ms"], bool) or not isinstance(job["duration_ms"], int) or job["duration_ms"] < 0:
@@ -726,7 +763,28 @@ if output["truncated_stdout"] is not False or output["truncated_stderr"] is not 
     raise SystemExit(1)
 if output["total_stdout_bytes"] != len(output["stdout"].encode()) or output["total_stderr_bytes"] != 0:
     raise SystemExit(1)
-scan = json.loads(output["stdout"])
+# A verified timeout with no output is inconclusive. Never accept a hit,
+# a truncated stream or malformed data as a negative observation.
+timeout = job["status"] == "failed" and job["reason"] == "timeout"
+if timeout and not output["stdout"]:
+    raise SystemExit(0)
+if not timeout and (job["status"] != "completed" or job["reason"] is not None):
+    raise SystemExit(1)
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("duplicate scanner key")
+    return dict(pairs)
+scan = json.loads(output["stdout"], object_pairs_hook=unique)
+if (not isinstance(scan, dict) or scan.get("target") != os.path.realpath(os.environ["CANDIDATE"])
+        or scan.get("hits") != [] or scan.get("state") == "blocked"):
+    raise SystemExit(1)
+if (scan.get("state") == "unknown" and (timeout or (type(job["exit_code"]) is int and job["exit_code"] == 2))
+        and set(scan) == {"state", "target", "hits", "reasons", "coverage", "exempt", "cycles"}
+        and isinstance(scan["coverage"], dict) and isinstance(scan["reasons"], list)
+        and isinstance(scan["cycles"], list) and isinstance(scan["exempt"], list)):
+    raise SystemExit(0)
+if timeout or type(job["exit_code"]) is not int or job["exit_code"] != 0:
+    raise SystemExit(1)
 if sys.platform == "darwin":
     import importlib.util
     spec = importlib.util.spec_from_file_location("darwin_process", sys.argv[2])
@@ -997,6 +1055,8 @@ raise SystemExit(0 if common(primary)==common(want) else 1)' "$PRIMARY" "$CONTAI
   _wc_git_preserved || { WC_GATE_REASON="${reason_prefix}:durable-preservation-and-pr"; export WC_GATE_REASON; return 1; }
   # gate current-use-scan
   _wc_scan_job || { WC_GATE_REASON="${reason_prefix}:current-use-scan"; export WC_GATE_REASON; return 1; }
+  # gate owner-idle
+  _wc_owner_idle "$reason_prefix" || return 1
   # gate recursive-boundary
   _wc_snapshot_tree || { WC_GATE_REASON="${reason_prefix}:recursive-boundary"; export WC_GATE_REASON; return 1; }
 # eligibility-commands:end
@@ -1224,6 +1284,7 @@ PY_TARGET
       if ! _wc_publish_eligible "$bytes_before"; then
         _wc_evidence_failure "eligibility_publication_or_revalidation_failed"; return 3
       fi
+      _wc_owner_idle isolate || { _wc_refuse "$WC_GATE_REASON"; return 2; }
       if ! _wc_isolate_cache; then
         if [ "${WC_CACHE_ISOLATED:-}" = "1" ]; then
           _wc_restore_isolated_cache || { _wc_anomaly_receipt "isolation_restore_failed" "$bytes_before" "isolation_anomaly"; return 3; }
@@ -1238,12 +1299,18 @@ PY_TARGET
         fi
         _wc_evidence_failure "isolation_creation_unproven"; return 3
       fi
-      if ! _wc_delete_isolated_cache; then
+      local delete_rc=0
+      _wc_delete_isolated_cache || delete_rc=$?
+      if [ "$delete_rc" -ne 0 ]; then
         if [ ! -e "${WC_DELETE_STARTED:-}" ]; then
           if ! _wc_restore_isolated_cache || ! _wc_restoration_proven; then
             _wc_anomaly_receipt "isolation_restore_failed" "$bytes_before" "isolation_anomaly"
             return 3
           fi
+          case "$delete_rc" in
+            20|21|22) _wc_owner_reason "$delete_rc"; _wc_refuse "$WC_GATE_REASON"; return 2 ;;
+            23) _wc_evidence_failure "native_capture_or_publication_uncertain"; return 3 ;;
+          esac
         fi
         _wc_action_failure "action_failed" "$bytes_before"; return $?
       fi
@@ -1283,6 +1350,7 @@ PY_TARGET
       if ! _wc_publish_eligible "$bytes_before"; then
         _wc_evidence_failure "eligibility_publication_or_revalidation_failed"; return 3
       fi
+      _wc_owner_idle remove || { _wc_refuse "$WC_GATE_REASON"; return 2; }
       WC_DELETE_STARTED="$WC_TMP/worktree-remove-invoked"; export WC_DELETE_STARTED
       if ! printf 'git-worktree-remove-invoked\n' > "$WC_DELETE_STARTED"; then
         { _wc_refuse "action_marker_failed"; return 2; }

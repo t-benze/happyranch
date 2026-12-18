@@ -4487,6 +4487,36 @@
         ]
       }
     },
+    "/api/v1/orgs/{slug}/tasks/{task_id}/jobs/owner-idle/receipt": {
+      "GET": {
+        "params": [
+          [
+            "agent",
+            "query"
+          ],
+          [
+            "authorization",
+            "header"
+          ],
+          [
+            "session_id",
+            "query"
+          ],
+          [
+            "slug",
+            "path"
+          ],
+          [
+            "task_id",
+            "path"
+          ]
+        ],
+        "responses": [
+          "200",
+          "422"
+        ]
+      }
+    },
     "/api/v1/orgs/{slug}/tasks/{task_id}/pause": {
       "POST": {
         "params": [

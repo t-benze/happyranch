@@ -2825,13 +2825,13 @@ The daemon-composed daily brief and manual dispatch both follow the ONE shared
 `runtime/skills/bundled/workspace-cleanup/SKILL.md`), whose exact manual first
 line is `HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)` (an unmarked
 manual request is inventory-only). Its bundled read-only
-`scripts/check_path_use.py` applies the approved THR-259 seq171/seq185
-observation: an authoritative recorded terminal status plus a fresh complete
-same-user process scan replaces separate live-session/task-to-process identity,
-and a fixed login/session daemon (sshd-session, systemd --user, (sd-pam),
+`scripts/check_path_use.py` applies the approved THR-259 seq185 scanner rules. Daily and manual cleanup require fresh
+[owner-idle proof](contracts/jobs-and-cleanup.md#workspace-cleanup-owner-activity)
+even for clear scans. THR-407 seq107 allows inconclusive scans only with that
+proof. Positive use vetoes. A fixed login/session daemon (sshd-session, systemd --user, (sd-pam),
 ssh-agent, gpg-agent, gcr-ssh-agent) qualifies only by exact readable process
 name AND exact bounded cgroup role and is deliberately uninspected; any other
-unreadable same-user process is `unknown` and skips.
+unreadable same-user process is `unknown`.
 
 Preparation and outer-batch evidence use the packaged `prepare_cleanup.py` and
 `observe_cleanup_batch.py` (THR-259 seq506). Compare explicit aware terminal

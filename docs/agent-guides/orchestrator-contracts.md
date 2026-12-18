@@ -2132,12 +2132,13 @@ system contract (`requires_repo=false`; source
 the exact first line `HAPPYRANCH SYSTEM WORKSPACE CLEANUP RUN (manual-dispatch)`;
 an unmarked manual request is inventory-only. The bundled read-only
 `scripts/check_path_use.py` returns only `clear_observation`, `blocked`, or
-`unknown`: an authoritative recorded terminal status plus a fresh complete
-same-user process scan replaces separate live-session/task-to-process identity
-(THR-259 seq171), and a fixed login/session daemon qualifies only by exact
+`unknown`. Daily and manual cleanup require fresh
+[owner-idle proof](contracts/jobs-and-cleanup.md#workspace-cleanup-owner-activity)
+even for clear scans. THR-407 seq107 allows inconclusive scans only with that
+proof. Positive use vetoes. A fixed login/session daemon qualifies only by exact
 readable process name AND exact bounded cgroup role (THR-259 seq185) and is
-deliberately uninspected. Any other unreadable same-user process is `unknown`
-and skips; root is outside the scan; positive non-exempt use blocks. This is a
+deliberately uninspected. Any other unreadable same-user process is `unknown`.
+Root is outside the scan. This is a
 snapshot with disclosed later-opener/data-loss residual, not proof of OS-wide
 absence.
 
