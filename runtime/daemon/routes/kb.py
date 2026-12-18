@@ -8,6 +8,13 @@ import hashlib
 import logging
 from typing import Optional
 
+import yaml
+
+from runtime.daemon.kb_maintenance import Maintenance, refuse
+from runtime.daemon.routes.identities import _BINDING_FIELDS
+from runtime.daemon.routes.task_attributes import _context, _roster, _session_reason
+from runtime.orchestrator.canonical_roster import canonical_roster
+
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
@@ -248,3 +255,60 @@ async def delete_kb(
         except Exception:  # noqa: BLE001 — regen is non-fatal per spec §6.3
             _log.warning("kb _index.md regeneration failed after write", exc_info=True)
     return {"ok": True, "slug": entry_slug}
+
+
+async def _maintenance(request: Request, org: OrgState, operation: str, body: dict) -> dict:
+    params = request.query_params
+    sid = params.get("session_id")
+    if (set(params) - {"session_id"} or len(params.getlist("session_id")) > 1
+            or body.keys() & (_BINDING_FIELDS | {"as_founder", "as_agent"})):
+        refuse("kb_manager_required", 403)
+
+    def authorize() -> str:
+        if sid is None:
+            return "founder"  # router already required the shared bearer
+        context = _context(org, sid)
+        if not context:
+            refuse("kb_manager_required", 403)
+        _, task, agent = context
+        with canonical_roster(org.root), org.sessions.binding_lease(task, agent), org.db._lock:
+            if _session_reason(request, org, sid, context):
+                refuse("kb_manager_required", 403)
+            teams, actor = _roster(org, agent)
+            if (not teams or actor.role != "manager" or teams.teams_for_manager(agent) != (actor.team,)
+                    or teams.executable_manager_for_team(actor.team) != agent):
+                refuse("kb_manager_required", 403)
+        return agent
+
+    def execute() -> dict:
+        manager = Maintenance(org, authorize)
+        try:
+            kind, mode = operation.split("-")
+            return manager.plan(kind, mode == "apply", body)
+        except (KeyError, TypeError, ValueError, AttributeError, yaml.YAMLError, IndexError):
+            refuse()
+        except OSError:
+            refuse("kb_maintenance_unavailable", 503)
+
+    async with org.teams_lock, org.db_lock, org.kb_lock:
+        return await _finish_consumer_write(asyncio.to_thread(execute))
+
+
+_MAINTENANCE = {403: {"description": "Manager task session required for agent context"},
+                409: {"description": "kb_plan_stale"},
+                422: {"description": "kb_plan_invalid"}}
+
+
+@router.post("/kb/~maintenance/cleanup-plan", responses=_MAINTENANCE)
+async def kb_cleanup_plan(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "cleanup-plan", body)
+
+
+@router.post("/kb/~maintenance/import-plan", responses=_MAINTENANCE)
+async def kb_import_plan(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "import-plan", body)
+
+
+@router.post("/kb/~maintenance/import-apply", responses=_MAINTENANCE)
+async def kb_import_apply(request: Request, org: OrgDep, body: dict, session_id: str | None = None) -> dict:
+    return await _maintenance(request, org, "import-apply", body)

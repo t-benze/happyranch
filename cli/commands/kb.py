@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 import re
 import sys
 
@@ -203,9 +205,52 @@ def cmd_kb_reindex(args: argparse.Namespace) -> None:
 
 
 
+def cmd_maintenance(args: argparse.Namespace) -> None:
+    params = {"session_id": args.session_id} if args.session_id is not None else {}
+    body = {}
+    op = "cleanup-plan"
+    if args.kb_command == "import-legacy":
+        op = "import-apply" if args.apply else "import-plan"
+        if args.apply:
+            if not args.expect_digest or not args.from_file or args.out:
+                sys.exit("Apply requires --from-file and --expect-digest and disallows --out")
+            body.update(expect_digest=args.expect_digest, confirmation_ref=args.confirmation_ref)
+        elif args.expect_digest or args.confirmation_ref:
+            sys.exit("--expect-digest and --confirmation-ref require --apply")
+    if args.from_file:
+        try:
+            body["plan"] = json.loads(Path(args.from_file).read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            sys.exit("Cannot read KB plan")
+    client = OpcClient.from_env()
+    response = client.post(f"/api/v1/orgs/{args.org}/kb/~maintenance/{op}", params=params, json=body, timeout=180)
+    if not response.is_success:
+        _ok(response)
+        return
+    result = response.json()
+    if op.endswith("-plan") and args.out:
+        Path(args.out).write_text(json.dumps(result["plan"], ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False))
+
+
 def register(sub) -> None:
     p_kb = sub.add_parser("kb", help="Shared knowledge base")
     kb_sub = p_kb.add_subparsers(dest="kb_command", required=True)
+
+    for command, purpose in (("cleanup", "Preview KB cleanup suggestions without making changes"),
+                             ("import-legacy", "Preview or import pending dream entries")):
+        parser = kb_sub.add_parser(command, help=purpose, description=purpose)
+        parser.add_argument("--org", required=True)
+        parser.add_argument("--session-id", help="Live manager task session. Omit only for Founder.")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--dry-run", action="store_true", help="Preview without writes (default)")
+        parser.add_argument("--out", help="Write the preview plan to this JSON file")
+        parser.add_argument("--from-file", help="Reviewed JSON plan or edited actions for a fresh preview")
+        if command == "import-legacy":
+            mode.add_argument("--apply", action="store_true", help="Requires --from-file and --expect-digest")
+            parser.add_argument("--expect-digest", help="SHA-256 of the confirmed plan")
+            parser.add_argument("--confirmation-ref", help="Approval reference recorded in the audit")
+        parser.set_defaults(func=cmd_maintenance)
 
     p_kb_list = kb_sub.add_parser("list", help="List KB entries")
     p_kb_list.add_argument("--org", default=None, help="Org slug (or set HAPPYRANCH_ORG_SLUG; auto-inferred when only one org)")

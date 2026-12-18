@@ -192,6 +192,39 @@ Any agent can read or write. Team managers can delete. The founder can override 
 
 For `kb add` and `kb update`, put each YAML fence (`---`) on its own line. Slugs contain 1–64 lowercase ASCII letters, digits or hyphens and must start with a letter or digit. Whitespace is invalid. Use the complete allocated slug in both the update command and the file, including consecutive hyphens such as `oak---2`.
 
+### KB maintenance
+
+Use a live manager task session for every command. Only the Founder omits
+`--session-id`. The shared bearer cannot identify a human. Preview is the default.
+
+```bash
+happyranch kb cleanup --org ORG --session-id SID --dry-run --out plan.json
+happyranch kb cleanup --org ORG --session-id SID --from-file plan.json --out reviewed.json
+happyranch kb import-legacy --org ORG --session-id SID --dry-run --out import.json
+happyranch kb import-legacy --org ORG --session-id SID --apply --from-file import.json --expect-digest SHA --confirmation-ref REFERENCE
+```
+
+Cleanup is preview-only in this release. Applying cleanup and restoring
+entries are deferred to a follow-up PR (A2). No cleanup command changes KB
+files, candidate rows or audits. Edit only `actions` in the exported plan.
+Supply a survivor and evidence for judgment calls, then preview again with
+`--from-file` to validate your edits.
+
+Review `protected` and `protection_reasons` alongside the suggestions.
+The preview checks links and whole slug tokens in other active notes.
+It normalizes line endings and repeatedly decodes HTML character references
+and percent escapes. Lowercase ASCII letters, digits and hyphens form a
+token. Even ordinary prose can protect a note. Age, similar titles and
+broken links are hints only.
+
+For legacy import, obtain explicit Founder confirmation of the refreshed
+plan and its displayed SHA-256. The optional `--confirmation-ref` records
+the approval reference. Import publishes entries and leaves all cleanup
+suggestions untouched. If interrupted, inspect files, candidate rows and
+audits before retrying the same import plan. Preview cleanup immediately
+after import and weekly. Check the suggested survivor again because lexical
+order can reverse the import preview’s choice.
+
 ## Per-agent memory
 
 Each agent has its own private notes under `<runtime>/orgs/<slug>/workspaces/<agent>/memory/`, one Markdown file per entry with YAML frontmatter. The bootstrap shows a bounded overview and leaves the full `_index.md` on disk.

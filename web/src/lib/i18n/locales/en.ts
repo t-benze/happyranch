@@ -3555,6 +3555,7 @@ export const en = {
   'audit.n.job_stopped.on': '{agent} stopped {job} for {target}.',
   'audit.n.dream_scheduled': '{agent} scheduled a dream.',
   'audit.n.dream_started': '{agent} started a dream.',
+  'audit.n.kb_import_completed': '{agent} imported historical knowledge base submissions.',
   'audit.n.kb_published': '{agent} published {target}.',
   'audit.n.kb_updated': '{agent} updated {target}.',
   'audit.n.dream_completed': '{agent} completed a dream.',

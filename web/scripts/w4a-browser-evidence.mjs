@@ -417,6 +417,12 @@ const kbAudit = ['kb_published', 'kb_updated'].map((action, i) => ({
   payload: { v: 1, source: 'agent', actor_id: 'worker', slug: 'oak', revision_sha256: 'a'.repeat(64),
     ...(i ? { before_sha256: 'b'.repeat(64) } : { author_id: 'worker', requested_slug: 'oak', dream_id: null, candidate_id: null }) },
 }));
+const importRun = 'e'.repeat(64);
+kbAudit.unshift(
+  { id: 7, task_id: 'kb:~import', agent: 'manager', action: 'kb_import_completed', timestamp: iso(40000),
+    payload: { v: 1, actor_id: 'manager', run_id: importRun, plan_digest: importRun, confirmation_ref: null,
+      counts: { scanned: 2, protected: 0, flagged: 0, publish: 1, blocked: 0, collisions: 1 } } },
+);
 const API_ROUTES = {
   [`/api/v1/orgs/${ORG}/kb/oak`]: { ...W4D_KB, slug: 'oak', body: 'Ordinary oak body' },
   [`/api/v1/orgs/${ORG}/kb/oak%0A`]: { ...W4D_KB, slug: 'oak\n', body: 'Legacy oak body' },
@@ -623,7 +629,7 @@ function startServer(root) {
             response.end(JSON.stringify(fixture === 'empty' ? { dreams: [], entries: [] } : { detail: 'Unavailable' }));
             return;
           }
-          if (ref.searchParams.get('task_id') === 'kb:oak' && p === `/api/v1/orgs/${ORG}/audit`) {
+          if (ref.searchParams.get('task_id')?.startsWith('kb:') && p === `/api/v1/orgs/${ORG}/audit`) {
             response.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
             response.end(JSON.stringify({ entries: kbAudit.filter(e => e.task_id === url.searchParams.get('task_id')
               && (!url.searchParams.has('action') || url.searchParams.get('action') === e.action)), next_cursor: null }));
@@ -829,6 +835,12 @@ const VIEW_ROUTES = [
       ['no task or thread links', `![...document.querySelectorAll('a')].some(a => a.textContent.includes('kb:oak'))`, true],
     ],
   })),
+  {
+    id: 'kbScopeFilters-import', route: 'audit',
+    path: `/orgs/${ORG}/audit?task_id=kb%3A~import`,
+    ready: () => bodyHas('manager'), verbatim: [],
+    keys: [['audit.n.kb_import_completed', { agent: 'manager' }]],
+  },
   {
     id: 'health', route: 'health', path: `/orgs/${ORG}/health`,
     // THR-376 r2 H1 renders the HTTP method as a badge beside the verbatim route template.
@@ -1869,7 +1881,8 @@ async function main() {
           }
           if (row.route.startsWith('kb')) check('no dreams fetch on Knowledge', LEDGER.slice(start).filter(r => r.path.includes('/dreams')), []);
           if (row.id.startsWith('kbScopeFilters')) check('audit scope reaches API',
-            LEDGER.slice(start).some(r => r.path.endsWith('/audit') && new URLSearchParams(r.search).get('task_id') === 'kb:oak'), true);
+            LEDGER.slice(start).some(r => r.path.endsWith('/audit') && new URLSearchParams(r.search).get('task_id')
+              === new URL(row.path, base).searchParams.get('task_id')), true);
           if (/^(knowledgeWithoutQueue|dreamHistoryPublishedLinks|kbScopeFilters)/.test(row.id)) {
             check('no untranslated keys', await evaluate(page, `!/(?:kb|dreams|audit)\\.[a-z]+\\.[a-z]+/.test(document.body.innerText)`), true);
             check('no browser exceptions', browserObservations.exceptions.filter(e => e.sessionId === page.sessionId), []);

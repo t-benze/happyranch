@@ -71,6 +71,8 @@ Other store failures return closed 503. See [org secrets](../../../../docs/agent
    happyranch kb get --org {ORG_SLUG} <slug>
    ```
 
+   Managers preview KB cleanup weekly and after a confirmed legacy import. Cleanup is preview-only in this release. A follow-up PR will address applying cleanup and restoring entries. Use your own live manager task `--session-id` for maintenance. Workers cannot perform it.
+
    **Consult triggers** — scan the KB whenever your brief touches:
    - regulatory / compliance rules that bind your org;
    - partner / vendor APIs, integration quirks, rate limits;

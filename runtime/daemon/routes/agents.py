@@ -3672,13 +3672,14 @@ async def promote_learning(
         raise HTTPException(
             status_code=400, detail={"error": "invalid_kb_slug", "kb_slug": body.kb_slug},
         )
-    if not kb_store.path_for(body.kb_slug).exists():
-        raise HTTPException(
-            status_code=404,
-            detail={"error": "kb_slug_not_found", "kb_slug": body.kb_slug},
-        )
-    store = _workspace_memory_store(org, agent_name)
-    async with org.db_lock:
+    async with org.db_lock, org.kb_lock:
+        if not kb_store.path_for(body.kb_slug).exists():
+            raise HTTPException(
+                status_code=404,
+                detail={"error": "kb_slug_not_found", "kb_slug": body.kb_slug},
+            )
+        # Opening the store may migrate a legacy workspace.
+        store = _workspace_memory_store(org, agent_name)
         try:
             written = store.promote(id, kb_slug=body.kb_slug, agent=agent_name)
         except InvalidLearningId:

@@ -225,6 +225,9 @@
     "POST /api/v1/orgs/{slug}/thread-message-operations/{send_id}/status"
   ],
   "excluded": {
+    "POST /api/v1/orgs/{slug}/kb/~maintenance/import-apply": "CLI-only KB maintenance",
+    "POST /api/v1/orgs/{slug}/kb/~maintenance/import-plan": "CLI-only KB maintenance",
+    "POST /api/v1/orgs/{slug}/kb/~maintenance/cleanup-plan": "CLI-only KB maintenance",
     "POST /api/v1/secrets/get": "cli-only audited live-agent secret read (THR-400 seq65)",
     "POST /api/v1/secrets/list": "cli-only live-agent names projection (THR-400 seq65)",
     "POST /api/v1/orgs/{slug}/guests/mcp": "loopback external-app MCP only; never browser-consumed or remotely allowed",

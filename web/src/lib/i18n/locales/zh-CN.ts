@@ -3431,6 +3431,7 @@ export const zhCN: Record<MessageKey, MessageValue> = {
   'audit.n.job_stopped.on': '{agent} 停止了 {target} 的 {job}。',
   'audit.n.dream_scheduled': '{agent} 安排了一次梦境。',
   'audit.n.dream_started': '{agent} 开始了一次梦境。',
+  'audit.n.kb_import_completed': '{agent} 导入了历史知识库投稿。',
   'audit.n.kb_published': '{agent} 发布了 {target}。',
   'audit.n.kb_updated': '{agent} 更新了 {target}。',
   'audit.n.dream_completed': '{agent} 完成了一次梦境。',

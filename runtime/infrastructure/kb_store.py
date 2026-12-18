@@ -70,6 +70,8 @@ class KBEntry:
     updated_by: Optional[str] = None
     updated_at: Optional[str] = None
     requested_slug: str | None = None
+    # Read-only historical pointers for the maintenance reference scan.
+    related_entries: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -164,27 +166,36 @@ class KBStore:
     def prepare_batch(self, entries: list[KBEntry], agent: str, *, dream_id: str | None = None,
                       update: bool = False) -> tuple[list[KBWrite], str]:
         """Caller holds the org writer interval through install. No staging on disk."""
-        if not entries:
-            return [], ""
-        active = self._summaries_by_path()
-        occupied = {p.stem for p in self.root.glob("*.md")} | {"search", "stats", "reindex"}
-        reusable: dict[str, list[str]] = {}
-        if dream_id:
-            occupied.update(p.stem for p in (self.root / ".retired").glob("*/*.md"))
-            for path, summary in active.items():
-                # A claimed slug alone cannot identify a prior installation.
-                if (summary.source_task == dream_id and isinstance(summary.requested_slug, str)
-                        and SLUG_RE.fullmatch(summary.slug) and path == self.path_for(summary.slug)):
-                    reusable.setdefault(summary.requested_slug, []).append(summary.slug)
         writes = []
         index = ""
-        for entry in entries:
+        for write, index in self.prepare_sequence(
+            [(entry, agent, dream_id) for entry in entries], update=update,
+        ):
+            writes.append(write)
+        return writes, index
+
+    def prepare_sequence(
+        self, submissions: list[tuple[KBEntry, str, str | None]], *, update: bool = False,
+    ) -> Iterator[tuple[KBWrite, str]]:
+        """Preflight in publication order, sharing allocations across dream owners."""
+        if not submissions:
+            return
+        active = self._summaries_by_path()
+        occupied = {p.stem for p in self.root.glob("*.md")} | {"search", "stats", "reindex"}
+        occupied.update(p.stem for p in (self.root / ".retired").glob("*/*.md"))
+        reusable: dict[tuple[str, str], list[str]] = {}
+        for path, summary in active.items():
+            # A claimed slug alone cannot identify a prior installation.
+            if (isinstance(summary.source_task, str) and isinstance(summary.requested_slug, str)
+                    and SLUG_RE.fullmatch(summary.slug) and path == self.path_for(summary.slug)):
+                reusable.setdefault((summary.source_task, summary.requested_slug), []).append(summary.slug)
+        for entry, agent, dream_id in submissions:
             self.validate_slug(entry.slug)
             self._validate_entry_structure(entry)
             write = None
             if dream_id:
                 requested = entry.slug
-                for target in reusable.get(requested, []):
+                for target in reusable.get((dream_id, requested), []):
                     self.validate_slug(target)
                     raw = self.path_for(target).read_bytes()
                     body = entry.body if entry.body.endswith("\n") else entry.body + "\n"
@@ -203,7 +214,6 @@ class KBStore:
                         number += 1
                     entry = replace(entry, slug=slug, requested_slug=requested, source_task=dream_id)
             write = write or self.prepare(entry, agent, update=update)
-            writes.append(write)
             item = write.entry
             occupied.add(item.slug)
             # Retain historical files even when their header claims this slug.
@@ -212,7 +222,7 @@ class KBStore:
                 item.source_task, item.requested_slug)
             index = self._index_content([active[p] for p in sorted(active)])
             admit(self._root.parent, index)
-        return writes, index
+            yield write, index
 
     def install(self, writes: list[KBWrite], index: str) -> None:
         if not writes:
@@ -415,8 +425,8 @@ class KBStore:
         self.check_proposed()
         self._atomic_write(self._root / '_index.md', self._index_content(self.list_entries()))
 
-    def _index_content(self, summaries: list[KBSummary]) -> str:
-        groups: dict[str, list[KBSummary]] = {}
+    def _index_content(self, summaries: list[KBSummary] | list[KBEntry]) -> str:
+        groups: dict[str, list[KBSummary | KBEntry]] = {}
         for s in summaries:
             groups.setdefault(s.topic, []).append(s)
         for topic in groups:
@@ -506,6 +516,7 @@ class KBStore:
             tags=tags,
             source_task=fm.get("source_task"),
             requested_slug=fm.get("requested_slug"),
+            related_entries=fm.get("related_entries") or [],
             supersedes=fm.get("supersedes"),
             authored_by=fm.get("authored_by"),
             authored_at=fm.get("authored_at"),

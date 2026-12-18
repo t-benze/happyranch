@@ -595,6 +595,8 @@ export function describeAuditEntry(e: AuditEntry, locale: Locale): AuditNarrativ
   /** Actions whose sentence shape depends on payload refs, plus the fallback. */
   function describeSpecial(): NarrativeSegment[] {
     switch (e.action) {
+      case 'kb_import_completed':
+        return say('audit.n.kb_import_completed', {});
       case 'kb_published':
       case 'kb_updated':
         return say(e.action === 'kb_published' ? 'audit.n.kb_published' : 'audit.n.kb_updated',

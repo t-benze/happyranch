@@ -29,6 +29,9 @@ _UPLOAD_OPERATIONS = frozenset({
 _GUARDED_OPERATIONS = frozenset({
     'activate_workflow',
     'add_kb',
+    'kb_import_apply',
+    'kb_import_plan',
+    'kb_cleanup_plan',
     'add_learning',
     'add_version',
     'agent_create',
