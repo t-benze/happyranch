@@ -48,9 +48,7 @@ def _is_carrier(orch: "Orchestrator", parent: "TaskRecord") -> bool:
         return False
     try:
         from runtime.orchestrator.fanout import FanoutState
-        return parent.id in FanoutState.deserialize(
-            grandparent.active_fanout
-        ).children_ids
+        return parent.id in FanoutState.child_ids(grandparent.active_fanout)
     except Exception:
         return False
 

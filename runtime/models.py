@@ -237,13 +237,13 @@ class ChainLeg(BaseModel):
 
 
 class FanoutChild(BaseModel):
-    """One child in a fanout/parallel NextStep. Phase 1: read-only children only —
-    each carries agent + prompt. ``then`` and ``expect_verdict`` are NOT allowed in
-    Phase 1 and are parse-rejected (mutating fan-out is out of scope).
+    """One fanout/parallel target.
+
+    A nonempty ``then`` or a non-null ``expect_verdict`` makes this child a
+    pipeline carrier. Its first leg runs the supplied agent and prompt.
     """
     agent: str
     prompt: str
-    # Phase 1 rejects these fields — they exist only for Phase 2+ forward compat.
     then: list[ChainLeg] = Field(default_factory=list)
     expect_verdict: str | None = None
     model: str | None = None
@@ -324,9 +324,7 @@ class NextStep(BaseModel):
     then: list[ChainLeg] = Field(default_factory=list)
     children: list[FanoutChild] = Field(default_factory=list)
     width_cap_ack: int | None = None
-    # THR-078: when a fan-out owner re-delegates a failed slice, this field
-    # carries the failed child's task id so the orchestrator can track
-    # per-slice retry count from existing DB lineage (no schema migration).
+    # A delegate retry links to the failed child's task ID for lineage tracking.
     revisit_of_task_id: str | None = None
     # THR-109: direct delegate attachments. Keys must have been pre-uploaded
     # via `happyranch tasks attach-upload`; no ambient paths or upload-on-

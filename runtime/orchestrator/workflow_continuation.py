@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from typing import Any
 
 from runtime.infrastructure.async_work import joined_thread
+from runtime.orchestrator.fanout_dispatch import fanout_join_ready
 
 from runtime.workflows.sequential_history import _bytes, _require
 
@@ -121,18 +122,6 @@ def ready(orch: Any, task: Any) -> bool:
             and task.cancelled_at is None)
     except (ValueError, TypeError, sqlite3.Error):
         return False
-
-
-def fanout_join_ready(orch: Any, task: Any) -> bool:
-    from runtime.orchestrator.fanout import FanoutState
-    from runtime.orchestrator.task_terminal_readers import _child_landed_terminal_report
-    fanout = FanoutState.deserialize(task.active_fanout)
-    for task_id in fanout.children_ids:
-        child = orch._db.get_task(task_id)
-        if child is None or (child.status not in {'completed', 'failed', 'cancelled', 'superseded'}
-                and _child_landed_terminal_report(orch, child) is None):
-            return False
-    return True
 
 
 def ordinary_children(orch: Any, task: Any) -> list | None:

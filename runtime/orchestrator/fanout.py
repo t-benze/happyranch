@@ -1,16 +1,8 @@
 """Native fan-out (parallel) — state model + pure-logic helpers.
 
-Phase 1: read-only fan-out core. A manager declares N children in one
-NextStep.fanout decision; the orchestrator atomically mints all N,
-parks the parent in in_progress(delegated) with active_fanout set, and
-wakes the manager once when all children are terminal. The manager
-receives a bounded structured join context.
-
-This module is pure logic — no DB, no orchestrator, no I/O. Integration
-with the orchestrator lives in run_step.py.
-
-See KB fanout-primitive-founder-ratification and
-output/TASK-1101/native-fanout-phase1-refresh.md.
+A task owner declares parallel children in one decision. The orchestrator
+parks the parent while the children run and wakes it once to see their
+outcomes. Dispatch and database reads live in fanout_dispatch.py.
 """
 from __future__ import annotations
 
@@ -21,8 +13,6 @@ from dataclasses import dataclass
 # --- Constants (founder-ratified) ---
 
 MAX_FANOUT_WIDTH = 8   # hard cap, parse-time rejection, no silent truncation (resource bound)
-# FANOUT_REVIEW_THRESHOLD removed — founder ruling THR-012 msg 129/131:
-# no fan-out review gate of any kind. Width cap is a pure resource limit.
 
 
 # --- FanoutState (in-flight metadata stored on tasks.active_fanout) ---
@@ -37,18 +27,14 @@ class FanoutState:
     reconstruct structured join context without re-deriving it from raw
     task records.
 
-    Status transitions:
-    - ``"spawned"`` — children have been atomically inserted; parent
-      is in_progress(delegated) waiting for all children to become terminal.
-      No review gate exists — the founder ruling THR-012 msg 129/131
-      removed the pending_review status entirely.
+    The persisted status is ``"spawned"`` while the parent waits for the join.
     """
     children_ids: list[str]
-    children_details: list[dict]  # [{"agent": ..., "prompt": ...}, ...]
+    children_details: list[dict]  # Full child payloads in children_ids order.
     width: int
     manager_agent: str
     join_summary: str | None = None
-    status: str = "spawned"       # "spawned" (pending_review removed per THR-012 msg 129/131)
+    status: str = "spawned"
 
     def serialize(self) -> str:
         return json.dumps({
@@ -72,15 +58,33 @@ class FanoutState:
             status=data.get("status", "spawned"),
         )
 
+    @classmethod
+    def child_ids(cls, payload: str) -> list[str]:
+        """Read ordered child IDs for membership, indexing and join checks."""
+        return cls.deserialize(payload).children_ids
+
 
 # --- Join context rendering ---
+
+
+@dataclass
+class ChildJoinInfo:
+    """Per-child result collected from the DB for join context rendering."""
+    id: str
+    agent: str
+    status: str
+    verdict: str | None
+    confidence: int
+    summary_excerpt: str | None
+    output_dir: str | None
+    failure_note: str | None
 
 
 def build_fanout_join_context(
     *,
     parent_task_id: str,
     fanout: FanoutState,
-    child_results: list[_ChildJoinInfo],
+    child_results: list[ChildJoinInfo],
 ) -> str:
     """Render the structured join context block appended to the manager's
     wake prompt after all fan-out children are terminal.
@@ -130,28 +134,15 @@ def build_fanout_join_context(
     return "\n".join(lines)
 
 
-@dataclass
-class _ChildJoinInfo:
-    """Per-child result collected from the DB for join context rendering."""
-    id: str
-    agent: str
-    status: str
-    verdict: str | None
-    confidence: int
-    summary_excerpt: str | None
-    output_dir: str | None
-    failure_note: str | None
-
-
 def collect_child_join_info(
     children: list,
     *,
     child_reports: dict[str, dict | None] | None = None,
-) -> list[_ChildJoinInfo]:
+) -> list[ChildJoinInfo]:
     """Collect structured join info from a list of TaskRecord children.
 
     ``children`` is a list of TaskRecord objects for the fan-out's child
-    tasks, fetched from the DB. Returns one _ChildJoinInfo per child in the
+    tasks, fetched from the DB. Returns one ChildJoinInfo per child in the
     order provided (caller maintains fan-out ordering).
 
     ``child_reports`` is an optional dict mapping child task_id to its
@@ -161,7 +152,7 @@ def collect_child_join_info(
     the actual child outcomes.
     """
     reports = child_reports or {}
-    result: list[_ChildJoinInfo] = []
+    result: list[ChildJoinInfo] = []
     for child in children:
         # Summary excerpt: first 200 chars of note, or "(no summary)".
         note = child.note or ""
@@ -169,7 +160,7 @@ def collect_child_join_info(
         report = reports.get(child.id)
         verdict = report.get("verdict") if report else None
         confidence = report.get("confidence_score", 80) if report else 80
-        result.append(_ChildJoinInfo(
+        result.append(ChildJoinInfo(
             id=child.id,
             agent=child.assigned_agent or "unknown",
             status=child.status.value if hasattr(child.status, 'value') else str(child.status),
@@ -191,9 +182,9 @@ def validate_fanout_decision(
     """Validate a fanout decision. Returns None on success or an error string.
 
     Checks:
-    - children is non-empty and within MAX_FANOUT_WIDTH
+    - child count is between 2 and MAX_FANOUT_WIDTH
     - width_cap_ack matches actual child count
-    - No per-child then/expect_verdict (Phase 1 only)
+    - each nested then leg has an agent and prompt
     """
     n = len(decision.children)
     if n == 0:
@@ -210,8 +201,6 @@ def validate_fanout_decision(
             f"actual child count ({n})"
         )
     for i, child in enumerate(decision.children):
-        # Per-child then/expect_verdict are now supported for pipeline carriers (Phase 2).
-        # Validate each then leg structurally (agent + prompt non-empty).
         for j, leg in enumerate(child.then):
             if not leg.agent:
                 return f"fanout child {i + 1}, then leg {j + 1}: missing agent"
@@ -220,13 +209,6 @@ def validate_fanout_decision(
     return None
 
 
-# fanout_needs_review removed — founder ruling THR-012 msg 129/131.
-# No fan-out review gate of any kind.
-
-
 def fanout_child_targets(decision) -> list[str]:
-    """Return the list of agent targets from a fanout decision's children.
-
-    Used for scope validation (reusing _legs_out_of_scope).
-    """
+    """Return direct child targets for team-scope validation."""
     return [child.agent for child in (decision.children or [])]
